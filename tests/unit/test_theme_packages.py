@@ -11,20 +11,22 @@ from PIL import Image
 
 from main_routers import theme_packages_router
 from main_routers.system_router._shared import AUTOSTART_CSRF_TOKEN
-from services.theme_packages import MAX_PACKAGE_BYTES, ThemePackageError, ThemePackageStore, parse_package
+from services.theme_packages import FORMAT_VERSION, MAX_PACKAGE_BYTES, ThemePackageError, ThemePackageStore, parse_package
 
 
-def pack(*, light=None, dark=None, version=1, entries=()):
+def pack(*, light=None, dark=None, version=1, entries=(), materials=None):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("manifest.json", json.dumps({
             "format_version": version, "id": "test", "name": "Test theme",
             "author": "Neko", "version": "1.0.0", "description": "",
         }))
-        archive.writestr("theme.json", json.dumps({
-            "vars": light if light is not None else {"--nts-accent": "#123abc"},
-            "dark_vars": dark if dark is not None else {},
-        }))
+        if version == 1:
+            archive.writestr("theme.json", json.dumps({
+                "vars": light if light is not None else {"--nts-accent": "#123abc"},
+                "dark_vars": dark if dark is not None else {},
+                **({"materials": materials} if materials is not None else {}),
+            }))
         for name, data in entries:
             archive.writestr(name, data)
     return buffer.getvalue()
@@ -37,9 +39,157 @@ def test_package_is_data_only_and_falls_back_per_mode():
         "--nts-chat-blur": "blur(8px)",
     }, dark={"--nts-ai-bubble-text": "#fff"}))
     assert theme.light["--nts-accent"] == "#123abc"
+    assert theme.ignored_fields == 1
     assert "--nts-new-key" not in theme.stylesheet()
     assert theme.dark == {"--nts-ai-bubble-text": "#fff"}
     assert theme.stylesheet().endswith(':root[data-theme="dark"]{--nts-ai-bubble-text:#fff}')
+
+
+def test_resource_pack_overrides_only_named_fields_and_modes():
+    data = pack(version=2, entries=[
+        ("assets/", b""),
+        ("assets/neko/ui/composer.json", json.dumps({
+            "light": {"background": "#336699", "border": "#224466", "future_property": "ignored"},
+            "dark": {"text": "#fff", "future_property": "ignored"},
+        })),
+        ("assets/neko/ui/typography.json", '{"light":{"family":"Georgia, serif"}}'),
+        ("assets/neko/ui/future-surface.json", '{"light":{"background":"#fff"}}'),
+    ])
+    theme = parse_package(data)
+    assert theme.light == {
+        "--nts-input-bg": "#336699", "--nts-input-border": "#224466", "--nts-font-family": "Georgia, serif",
+    }
+    assert theme.dark == {"--nts-input-text": "#fff"}
+    assert theme.ignored_fields == 2
+    assert "future" not in theme.stylesheet()
+
+
+@pytest.mark.parametrize(("version", "path", "content"), [
+    (1, "assets/neko/ui/composer.json", "{}"),
+    (2, "theme.json", '{"vars":{},"dark_vars":{}}'),
+    (2, "assets/neko/ui/composer.css", ""),
+    (2, "assets/neko/ui/composer.json", '{"light":{"background":"invalid"}}'),
+    (2, "assets/neko/ui/composer.json", '{"light":[]}'),
+    (2, "assets/neko/ui/chat.json", '{"light":{"image":"images/missing.png"}}'),
+])
+def test_resource_format_validates_layout_and_known_values(version, path, content):
+    with pytest.raises(ThemePackageError, match="invalid"):
+        parse_package(pack(version=version, entries=[(path, content)]))
+
+
+def test_resource_pack_resolves_packaged_image():
+    picture = io.BytesIO()
+    Image.new("RGB", (1, 1), "#552244").save(picture, format="PNG")
+    theme = parse_package(pack(version=2, entries=[
+        ("assets/neko/ui/chat.json", '{"dark":{"image":"images/wall.png","image_fit":"contain"}}'),
+        ("images/wall.png", picture.getvalue()),
+    ]))
+    assert theme.light == {}
+    assert theme.dark == {"--nts-chat-bg-image": "wall.png", "--nts-chat-bg-fit": "contain"}
+    assert f'/api/theme-packages/image/{theme.info["sha256"]}/wall.png' in theme.stylesheet()
+
+
+def workshop_pack(theme, entries=()):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("theme.json", json.dumps({
+            "schema_version": 1, "name": "Workshop export", "light": {}, "dark": {}, **theme,
+        }))
+        for filename, content in entries:
+            archive.writestr(filename, content)
+    return data.getvalue()
+
+
+def test_workshop_import_retains_supported_settings_and_reports_others():
+    picture = io.BytesIO()
+    Image.new("RGB", (1, 1), "#552244").save(picture, format="PNG")
+    data = workshop_pack({
+        "light": {
+            "surface": "#112233", "background_image": "wall.png", "blur_px": 0,
+            "panel_opacity": 0.25, "bubble_opacity": 0.3,
+            "gradients": {"surface": {"angle": 160, "stops": [["#11223380", 0], ["#445566", 1]]}},
+            "chrome": {
+                "radii": {"bubble": 40, "window": 15},
+                "surfaces": {"composer": {"bg": "#112233", "border": "#224466", "text": "#ffffff"}},
+            },
+        },
+        "material": {"preset": "liquid", "quality": "ultra"},
+    }, [("wall.png", picture.getvalue())])
+    theme = parse_package(data)
+    assert theme.info["name"] == "Workshop export"
+    assert theme.light == {
+        "--nts-chat-bg": "#112233", "--nts-chat-bg-image": "wall.png", "--nts-chat-blur": "none",
+        "--nts-chat-opacity": "0.25", "--nts-chat-gradient": "linear-gradient(160deg, #11223380 0%, #445566 100%)",
+        "--nts-bubble-radius": "40px", "--nts-shell-radius": "15px",
+        "--nts-input-bg": "#112233", "--nts-input-border": "#224466",
+        "--nts-input-text": "#ffffff",
+    }
+    assert theme.dark == {}
+    assert theme.ignored_fields == 2
+    assert theme.images["wall.png"][1] == "image/png"
+    assert f'/api/theme-packages/image/{theme.info["sha256"]}/wall.png' in theme.stylesheet()
+
+
+@pytest.mark.parametrize(("theme", "entries", "error"), [
+    ({"schema_version": 2}, (), "newer"),
+    ({"light": {"background_image": "images/missing.png"}}, (), "invalid"),
+    ({"light": {"background_image": "wall.png"}}, (("wall.png", b"not an image"),), "invalid"),
+    (
+        {"light": {"gradients": {"panel": {"angle": 90, "stops": [["#112233", 1], ["#445566", 0]]}}}},
+        (),
+        "invalid",
+    ),
+    ({"light": {"blur_px": True}}, (), "invalid"),
+])
+def test_workshop_import_validates_images_schema_and_values(theme, entries, error):
+    with pytest.raises(ThemePackageError, match=error):
+        parse_package(workshop_pack(theme, entries))
+
+
+def test_package_preserves_chat_appearance_settings():
+    light = {
+        "--nts-chat-panel-bg": "rgba(255, 251, 245, 0.34)",
+        "--nts-font-family": 'Georgia, "宋体", serif',
+        "--nts-font-size": "0.94rem",
+        "--nts-line-height": "1.8",
+        "--nts-shadow": "0 14px 34px rgba(107, 62, 32, 0.16), inset 0 -2px #224466",
+        "--nts-panel-glow-color": "#5fb8e8",
+        "--nts-panel-glow-strength": "0.55",
+        "--nts-panel-glow-size": "26px",
+    }
+    dark = {"--nts-shadow": "none", "--nts-font-family": "system-ui, sans-serif"}
+    theme = parse_package(pack(light=light, dark=dark, materials={"enabled": False}))
+    assert theme.light == light
+    assert theme.dark == dark
+    assert theme.ignored_fields == 0
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("--nts-font-family", "Arial; color:red"),
+    ("--nts-font-family", "url(https://neko.test/font)"),
+    ("--nts-font-family", "'unclosed"),
+    ("--nts-font-size", "200px"),
+    ("--nts-line-height", "0"),
+    ("--nts-shadow", "0 2px 1000px #fff"),
+    ("--nts-shadow", "0 0 -4px #fff"),
+    ("--nts-shadow", "0 #fff 2px"),
+    ("--nts-shadow", "0 2px url(https://neko.test/a)"),
+    ("--nts-panel-glow-strength", "1.1"),
+    ("--nts-panel-glow-size", "200px"),
+])
+def test_rejects_invalid_extra_chat_appearance_settings(key, value):
+    with pytest.raises(ThemePackageError, match="invalid"):
+        parse_package(pack(light={key: value}))
+
+
+def test_package_counts_ignored_fields_once_across_palettes_and_warns_for_materials():
+    theme = parse_package(pack(
+        light={"--nts-panel-glow-pulse": "0.5"},
+        dark={"--nts-panel-glow-pulse": "0.3", "--nts-panel-glow-speed": "4s"},
+        materials={"enabled": True},
+    ))
+    assert theme.ignored_fields == 3
+    assert theme.light == theme.dark == {}
 
 
 def test_package_emits_only_consumed_chrome_tokens_and_pairs_compact_text_per_mode():
@@ -118,7 +268,7 @@ def test_rejects_oversized_and_newer_packages():
         with pytest.raises(ThemePackageError, match="tooLarge"):
             parse_package(data)
     with pytest.raises(ThemePackageError, match="newer"):
-        parse_package(pack(version=2))
+        parse_package(pack(version=FORMAT_VERSION + 1))
 
 
 def test_image_is_rebound_to_package_and_must_exist():
@@ -178,6 +328,7 @@ def test_host_routes_require_local_same_origin_csrf_and_explicit_apply(tmp_path,
         preview = client.post(base + "/preview", content=data, headers=zip_headers)
         assert preview.status_code == 200
         assert preview.json()["sha256"] == digest
+        assert preview.json()["ignored_fields"] == 0
         assert client.get(base).json() == {"packages": [], "active": None}
         assert client.post(base + "/install", params={"sha256": digest}, content=data, headers=zip_headers).status_code == 200
         assert client.get(base + "/active.css").text == ""

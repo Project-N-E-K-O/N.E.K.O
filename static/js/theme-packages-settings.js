@@ -96,6 +96,7 @@
         const description = byId('preview-description');
         description.textContent = data.description;
         description.hidden = !data.description;
+        byId('preview-compatibility').hidden = !data.ignored_fields;
         swatches('light', data.preview[0]);
         swatches('dark', data.preview[1]);
         preview.hidden = false;

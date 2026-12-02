@@ -11,6 +11,13 @@
 :root {
   --neko-ui-font: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --neko-chat-content-font: "Neko Chat Hand", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --chat-theme-edge-glow: inset 0 0 var(--nts-panel-glow-size, 24px)
+    color-mix(in srgb, var(--nts-panel-glow-color)
+      calc(100% * var(--nts-panel-glow-strength, 1) * var(--neko-chat-opacity-factor, 1)), transparent);
+  --chat-theme-composer-fill: color-mix(in srgb, var(--nts-input-bg)
+    calc(100% * var(--neko-chat-opacity-factor, 1)), transparent);
+  --chat-theme-composer-edge: color-mix(in srgb, var(--nts-input-border)
+    calc(100% * var(--neko-chat-opacity-factor, 1)), transparent);
   color: #1f2329;
   font-family: var(--neko-ui-font);
   line-height: 1.5;
@@ -645,7 +652,9 @@ svg {
   display: grid;
   grid-template-rows: auto 1fr auto;
   overflow: hidden;
+  border-radius: var(--nts-shell-radius, 0);
   background: transparent;
+  box-shadow: var(--nts-shadow, none);
   --chat-theme-blur: var(--nts-chat-blur, none);
   --chat-theme-tint: linear-gradient(var(--nts-glass-tint), var(--nts-glass-tint));
   --chat-theme-body-fill: color-mix(in srgb, var(--nts-chat-bg) calc(100% * var(--nts-chat-opacity, 1)), transparent);
@@ -656,9 +665,8 @@ svg {
    surface while the backend is in Focus (thinking-on). Deliberately subtle —
    see docs/design/focus-truename-mode.md. Inset (not an outer box-shadow) so it
    renders inside the surface in BOTH compact (overflow:visible) and full
-   (overflow:hidden) modes without being clipped. The .chat-window has no
-   box-shadow of its own in any mode, so nothing is stomped. Inert by default —
-   the backend only emits focus_state when FOCUS_MODE_ENABLED. */
+   (overflow:hidden) modes without being clipped. Inert by default — the
+   backend only emits focus_state when FOCUS_MODE_ENABLED. */
 .app-shell[data-focus-active="true"] .chat-window {
   animation: chat-surface-focus-breathe 4.2s ease-in-out infinite;
 }
@@ -947,10 +955,10 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   padding: 0;
   --chat-body-native-background: rgba(255, 255, 255, calc(0.91 * var(--neko-chat-opacity-factor, 1)));
   background-color: var(--chat-theme-body-fill, var(--chat-body-native-background));
-  background-image: var(--chat-theme-tint, none), var(--nts-chat-bg-image, none);
-  background-size: var(--nts-chat-bg-fit, cover);
-  background-position: var(--nts-chat-bg-position, center);
-  background-repeat: var(--nts-chat-bg-repeat, no-repeat);
+  background-image: var(--chat-theme-tint, none), var(--nts-chat-bg-image, none), var(--nts-chat-gradient, none);
+  background-size: auto, var(--nts-chat-bg-fit, cover), auto;
+  background-position: center, var(--nts-chat-bg-position, center), center;
+  background-repeat: no-repeat, var(--nts-chat-bg-repeat, no-repeat), no-repeat;
   backdrop-filter: var(--chat-theme-blur, none);
   position: relative;
 }
@@ -978,6 +986,10 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   flex-direction: column;
   gap: 12px;
   scrollbar-width: none;
+  border-radius: var(--nts-chat-panel-radius, 0);
+  background-color: color-mix(in srgb, var(--nts-chat-panel-bg, transparent) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent);
+  background-image: var(--nts-chat-panel-gradient, none);
+  box-shadow: var(--chat-theme-edge-glow, none);
 }
 
 .message-list::-webkit-scrollbar {
@@ -1156,7 +1168,8 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   max-width: 100%;
   padding: 9px 11px;
   border-radius: var(--nts-bubble-radius, 8px 16px 16px 16px);
-  box-shadow: 0 5px 14px rgba(53, 72, 104, 0.05);
+  box-shadow: inset 0 0 0 var(--chat-theme-bubble-border-width, 1px) var(--chat-theme-bubble-border, transparent),
+    0 5px 14px rgba(53, 72, 104, 0.05);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1165,12 +1178,16 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 }
 
 .message-bubble-assistant {
+  --chat-theme-bubble-border: var(--nts-ai-bubble-border);
+  --chat-theme-bubble-border-width: var(--nts-ai-bubble-border-width);
   --chat-theme-markdown-text: var(--nts-ai-bubble-text);
   background: var(--nts-ai-bubble-gradient, none), var(--nts-ai-bubble-bg, #fff);
   color: var(--nts-ai-bubble-text, #273042);
 }
 
 .message-bubble-user {
+  --chat-theme-bubble-border: var(--nts-user-bubble-border);
+  --chat-theme-bubble-border-width: var(--nts-user-bubble-border-width);
   --chat-theme-markdown-text: var(--nts-user-bubble-text);
   border-radius: var(--nts-bubble-radius, 16px 8px 16px 16px);
   color: var(--nts-user-bubble-text, #142033);
@@ -1231,13 +1248,15 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 
 .message-block-text {
   white-space: pre-wrap;
+  font-size: var(--nts-font-size, inherit);
+  line-height: var(--nts-line-height, inherit);
 }
 
 .message-block-text,
 .message-block-markdown,
 .composer-input,
 .compact-chat-capsule-text {
-  font-family: var(--neko-chat-content-font);
+  font-family: var(--nts-font-family, var(--neko-chat-content-font));
   font-weight: 500;
   font-synthesis: weight;
 }
@@ -1305,8 +1324,8 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 
 .message-block-markdown {
   min-width: 0;
-  font-size: 0.94rem;
-  line-height: 1.58;
+  font-size: var(--nts-font-size, 0.94rem);
+  line-height: var(--nts-line-height, 1.58);
 }
 
 .message-block-markdown> :first-child {
@@ -1944,9 +1963,9 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   min-height: 98px;
   min-width: 0;
   padding: 0 16px;
-  border-radius: 16px;
-  background: rgba(255, 255, 255, calc(0.91 * var(--neko-chat-opacity-factor, 1)));
-  border: 1.5px solid rgba(127, 144, 170, 0.25);
+  border-radius: var(--nts-radius, 16px);
+  background: var(--chat-theme-composer-fill, rgba(255, 255, 255, calc(0.91 * var(--neko-chat-opacity-factor, 1))));
+  border: 1.5px solid var(--nts-input-border, rgba(127, 144, 170, 0.25));
   transition: border-color 140ms ease, box-shadow 140ms ease, background 140ms ease;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.78),
@@ -1955,7 +1974,7 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 
 .composer-input-shell:focus-within {
   border-color: rgba(64, 197, 241, 0.55);
-  background: rgba(255, 255, 255, calc(0.91 * var(--neko-chat-opacity-factor, 1)));
+  background: var(--chat-theme-composer-fill, rgba(255, 255, 255, calc(0.91 * var(--neko-chat-opacity-factor, 1))));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.92),
     0 0 0 3px rgba(64, 197, 241, 0.14),
@@ -1976,9 +1995,10 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   appearance: none;
   -webkit-appearance: none;
   background: transparent;
-  color: #1f2329;
+  color: var(--nts-input-text, #1f2329);
   padding: 12px 0 10px;
-  line-height: 1.34;
+  font-size: var(--nts-font-size, inherit);
+  line-height: var(--nts-line-height, 1.34);
   vertical-align: top;
   box-shadow: none !important;
 }
@@ -1992,7 +2012,7 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 }
 
 .composer-input::placeholder {
-  color: rgba(102, 117, 141, 0.5);
+  color: var(--nts-input-placeholder, rgba(102, 117, 141, 0.5));
   font-size: 0.85em;
   line-height: 1.34;
 }
@@ -3639,7 +3659,8 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   --compact-chat-surface-edge-bottom: rgba(255, 255, 255, calc(0.06 * var(--neko-chat-opacity-factor, 1)));
   --compact-chat-surface-edge-left: rgba(255, 255, 255, calc(0.35 * var(--neko-chat-opacity-factor, 1)));
   --compact-chat-surface-glow: rgba(255, 255, 255, calc(0.2 * var(--neko-chat-opacity-factor, 1)));
-  --compact-chat-surface-shadow:
+  --compact-chat-surface-shadow: var(--nts-shadow, var(--compact-chat-native-shadow));
+  --compact-chat-native-shadow:
     0 8px 20px rgba(12, 20, 34, 0.16),
     0 2px 7px rgba(49, 104, 154, 0.08),
     inset 0 2px 4px rgba(255, 255, 255, 0.34),
@@ -3681,6 +3702,10 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 }
 
 .compact-chat-surface-frame[data-compact-chat-state="input"] {
+  --chat-theme-compact-input-fill: var(--chat-theme-composer-fill);
+  border-color: var(--chat-theme-composer-edge,
+    var(--compact-chat-surface-edge-top) var(--compact-chat-surface-edge-right)
+    var(--compact-chat-surface-edge-bottom) var(--compact-chat-surface-edge-left));
   height: calc(54px + (var(--compact-input-rows, 1) - 1) * var(--compact-input-line-height));
   gap: 0;
   padding: 5px var(--compact-input-tool-gutter, 62px) 5px var(--compact-chat-minimize-ball-slot);
@@ -3788,7 +3813,8 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   background:
     var(--chat-theme-tint, none),
     var(--nts-chat-bg-image, none) var(--nts-chat-bg-position, center) / var(--nts-chat-bg-fit, cover) var(--nts-chat-bg-repeat, no-repeat),
-    var(--chat-theme-compact-background, var(--compact-chat-capsule-surface-bg));
+    var(--nts-chat-gradient, none),
+    var(--chat-theme-compact-input-fill, var(--chat-theme-compact-background, var(--compact-chat-capsule-surface-bg)));
 }
 
 .compact-chat-surface-frame::after {
@@ -3799,6 +3825,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   border-radius: inherit;
   background-image: linear-gradient(180deg, var(--compact-chat-surface-glow) 0%, rgba(255, 255, 255, calc(0.05 * var(--neko-chat-opacity-factor, 1))) 16%, transparent 40%, transparent 82%, rgba(115, 181, 229, calc(0.05 * var(--neko-chat-opacity-factor, 1))) 100%);
   box-shadow:
+    var(--chat-theme-edge-glow, inset 0 0 transparent),
     inset 0 2px 6px var(--compact-chat-highlight-top),
     inset 0 -1px 3px var(--compact-chat-highlight-bottom),
     inset 2px 0 4px var(--compact-chat-highlight-left),
@@ -3929,9 +3956,9 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   text-overflow: ellipsis;
   white-space: nowrap;
   scrollbar-width: none;
-  font-size: 1.04rem;
+  font-size: var(--nts-font-size, 1.04rem);
   font-weight: 500;
-  line-height: 1.35;
+  line-height: var(--nts-line-height, 1.35);
   color: var(--chat-theme-compact-text, #34536c);
   text-shadow: 0 1px 1px rgba(255, 255, 255, 0.64);
 }
@@ -5446,7 +5473,7 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   padding: 10px 8px 10px 0;
   border: 0;
   background: transparent;
-  color: #2f526b;
+  color: var(--nts-input-text, #2f526b);
   caret-color: #167fbd;
   font-weight: 500;
   line-height: var(--compact-input-line-height);
@@ -5459,7 +5486,7 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 .compact-chat-surface-frame[data-compact-chat-state="input"] .composer-input::placeholder {
   font-size: 1em;
   line-height: var(--compact-input-line-height);
-  color: rgba(70, 96, 122, 0.66);
+  color: var(--nts-input-placeholder, rgba(70, 96, 122, 0.66));
   text-shadow:
     0 1px 1px rgba(255, 255, 255, 0.88),
     0 0 4px rgba(255, 255, 255, 0.58);
@@ -5486,6 +5513,25 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 .compact-chat-surface-frame[data-compact-tool-toggle-visible="true"] .send-button-circle img {
   width: 46px;
   height: 46px;
+}
+
+.send-button-circle[type="submit"],
+.compact-chat-surface-frame[data-compact-tool-toggle-visible="true"] .send-button-circle[type="submit"] {
+  background: var(--nts-send-bg, transparent);
+}
+
+.send-button-circle[type="submit"] img {
+  display: var(--chat-theme-send-image-display, block);
+}
+
+.send-button-circle[type="submit"]::after {
+  content: "";
+  display: var(--chat-theme-send-glyph-display, none);
+  width: 19px;
+  height: 19px;
+  background: var(--chat-theme-send-glyph, transparent);
+  clip-path: polygon(0 12%, 100% 50%, 0 88%, 18% 55%, 66% 50%, 18% 45%);
+  pointer-events: none;
 }
 
 .compact-chat-surface-frame[data-compact-tool-toggle-visible="true"] .compact-input-tool-toggle {
@@ -10626,8 +10672,8 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 [data-theme="dark"] .composer-input-shell {
-  background: rgba(42, 42, 60, calc(0.85 * var(--neko-chat-opacity-factor, 1)));
-  border-color: rgba(255, 255, 255, 0.08);
+  background: var(--chat-theme-composer-fill, rgba(42, 42, 60, calc(0.85 * var(--neko-chat-opacity-factor, 1))));
+  border-color: var(--nts-input-border, rgba(255, 255, 255, 0.08));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.04),
     0 4px 14px rgba(0, 0, 0, 0.15);
@@ -10635,7 +10681,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 
 [data-theme="dark"] .composer-input-shell:focus-within {
   border-color: rgba(64, 197, 241, 0.4);
-  background: rgba(48, 48, 74, calc(0.85 * var(--neko-chat-opacity-factor, 1)));
+  background: var(--chat-theme-composer-fill, rgba(48, 48, 74, calc(0.85 * var(--neko-chat-opacity-factor, 1))));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.06),
     0 0 0 3px rgba(64, 197, 241, 0.1),
@@ -10643,11 +10689,11 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 [data-theme="dark"] .composer-input {
-  color: #e8eaed;
+  color: var(--nts-input-text, #e8eaed);
 }
 
 [data-theme="dark"] .composer-input::placeholder {
-  color: #9aa0ac;
+  color: var(--nts-input-placeholder, #9aa0ac);
 }
 
 [data-theme="dark"] .send-button-circle:hover {
@@ -10670,7 +10716,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   --compact-chat-surface-edge-bottom: rgba(132, 189, 232, calc(0.07 * var(--neko-chat-opacity-factor, 1)));
   --compact-chat-surface-edge-left: rgba(177, 216, 255, calc(0.24 * var(--neko-chat-opacity-factor, 1)));
   --compact-chat-surface-glow: rgba(176, 219, 255, calc(0.1 * var(--neko-chat-opacity-factor, 1)));
-  --compact-chat-surface-shadow:
+  --compact-chat-native-shadow:
     0 8px 20px rgba(0, 0, 0, 0.28),
     0 2px 7px rgba(0, 0, 0, 0.16),
     inset 0 2px 4px rgba(225, 242, 255, 0.12),
@@ -10698,13 +10744,13 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 [data-theme="dark"] .compact-chat-surface-frame[data-compact-chat-state="input"] .composer-input {
-  color: #e9f4ff;
+  color: var(--nts-input-text, #e9f4ff);
   caret-color: #74d7ff;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.42);
 }
 
 [data-theme="dark"] .compact-chat-surface-frame[data-compact-chat-state="input"] .composer-input::placeholder {
-  color: rgba(202, 222, 244, 0.66);
+  color: var(--nts-input-placeholder, rgba(202, 222, 244, 0.66));
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.34);
 }
 

@@ -9,6 +9,7 @@
         "light": "Vista previa clara",
         "dark": "Vista previa oscura",
         "install": "Instalar",
+        "partial": "Esta versión de N.E.K.O. omitirá los ajustes no compatibles al aplicar este paquete de tema.",
         "installed": "Paquete de tema instalado.",
         "applied": "Tema actualizado.",
         "invalid": "El formato del paquete de tema no es válido.",

@@ -1,6 +1,43 @@
 # Theme packages
 
-Theme Studio can export a ZIP file for the host's **Theme packages** settings. The user selects the file, reviews its metadata and light and dark colors, installs the package, and chooses whether to apply it. Only one package is active at a time. The **Default theme** option restores the host's own values.
+A theme package is a ZIP file for the host's **Theme packages** settings. The user selects the file, reviews its metadata and light and dark colors, installs the package, and chooses whether to apply it. Only one package is active at a time. The **Default theme** option restores the host's own values.
+
+## Importing Workshop exports
+
+The same file picker accepts Workshop's `.neko-theme` format. These ZIP files contain a root `theme.json` with `schema_version: 1`, a name, and light and dark palettes. Referenced background images are stored at the root. The host validates the images and uses the same installation and activation flow as its own ZIP packs.
+
+The import maps palette colors, opacity, blur, background images, all four gradient slots, chat and control radii, shadow, composer, send and top bar colors, bubble outlines and text, and typography. The compatibility notice covers settings without a host equivalent, including material profiles, independent bubble opacity and the remaining chrome properties. Older Workshop share ZIP files that use a root `schema`, `vars` and `dark_vars` without a manifest must be converted to a supported package format before import.
+
+## Version 2 resource packs
+
+Use the manifest shown below with `"format_version": 2`. Put each override in a JSON file under `assets/neko/ui/`. The file name identifies a stable UI resource. Include only the resources and fields you want to change. A missing light or dark field uses the host's default for that mode.
+
+For example, `assets/neko/ui/composer.json` can customize only the light input area.
+
+```json
+{
+  "light": {
+    "background": "#edf5ff",
+    "text": "#152d44",
+    "border": "#7aa4ca",
+    "placeholder": "#556b80"
+  }
+}
+```
+
+| File under `assets/neko/ui/` | Fields in each mode |
+| --- | --- |
+| `chat.json` | `background`, `panel_background`, `gradient`, `panel_gradient`, `shell_radius`, `panel_radius`, `opacity`, `blur`, `tint`, `shadow`, `image`, `image_fit`, `image_position`, `image_repeat`, `glow_color`, `glow_strength`, `glow_size` |
+| `composer.json` | `background`, `text`, `border`, `placeholder`, `radius` |
+| `send.json` | `background`, `text` |
+| `topbar.json` | `background`, `text` |
+| `chrome.json` | `accent`, `surface`, `text` |
+| `bubbles.json` | `radius` |
+| `assistant-bubble.json`, `user-bubble.json` | `background`, `text`, `gradient`, `border`, `border_width` |
+| `tool-bubble.json` | `background`, `text` |
+| `typography.json` | `family`, `size`, `line_height` |
+
+Each property takes a JSON string. Colors, sizes, effects and other values use the same validation as the equivalent v1 values below. The `image` field takes a plain path such as `images/chat.webp` or the value `none`. The ZIP may also include `images/` and `README.txt`. Version 2 omits `theme.json`. The preview reports ignored settings when it encounters an unknown resource or field. Invalid values for known fields fail validation.
 
 ## Version 1 ZIP
 
@@ -38,15 +75,20 @@ Place the following files at the ZIP root.
 }
 ```
 
-Use UTF-8 JSON with unique keys. The package ID is 1–64 characters using lowercase ASCII letters, digits, periods, underscores, and hyphens. It must start with a letter or digit. Both palettes may be empty and inherit the host's defaults independently. The host ignores unknown palette keys and rejects malformed values for supported keys. If the manifest declares a newer format, the user needs a host version that supports it.
+Use UTF-8 JSON with unique keys. The package ID is 1–64 characters using lowercase ASCII letters, digits, periods, underscores, and hyphens. It must start with a letter or digit. Both palettes may be empty and inherit the host's defaults independently. The preview warns when either palette includes unknown keys or the package contains a workshop material configuration that the host will skip. The host rejects malformed values for supported keys. If the manifest declares a newer format, the user needs a host version that supports it.
 
 ### Supported tokens
 
 | Group | Version 1 tokens |
 | --- | --- |
-| Colors | `--nts-accent`, `--nts-chat-bg`, `--nts-glass-tint`, `--nts-topbar-bg`, `--nts-topbar-text`, `--nts-chrome-surface`, `--nts-chrome-ink`, `--nts-ai-bubble-bg`, `--nts-ai-bubble-text`, `--nts-user-bubble-bg`, `--nts-user-bubble-text`, `--nts-tool-bubble-bg`, `--nts-tool-bubble-text` |
-| Bubble gradients | `--nts-ai-bubble-gradient`, `--nts-user-bubble-gradient` |
-| Chat effects | `--nts-chat-opacity` (0–1), `--nts-chat-blur` (`none` or `blur(0px)` to `blur(24px)`), `--nts-bubble-radius` (0–32px) |
+| Colors | `--nts-accent`, `--nts-chat-bg`, `--nts-chat-panel-bg`, `--nts-glass-tint`, `--nts-topbar-bg`, `--nts-topbar-text`, `--nts-chrome-surface`, `--nts-chrome-ink`, `--nts-ai-bubble-bg`, `--nts-ai-bubble-text`, `--nts-user-bubble-bg`, `--nts-user-bubble-text`, `--nts-tool-bubble-bg`, `--nts-tool-bubble-text`, `--nts-input-bg`, `--nts-input-text`, `--nts-input-border`, `--nts-input-placeholder` |
+| Gradients | `--nts-chat-gradient`, `--nts-chat-panel-gradient`, `--nts-ai-bubble-gradient`, `--nts-user-bubble-gradient` |
+| Chat effects | `--nts-chat-opacity` (0–1), `--nts-chat-blur` (`none` or `blur(0px)` to `blur(24px)`), `--nts-bubble-radius` (0–40px) |
+| Chat controls | `--nts-send-bg`, `--nts-send-text` (send icon color), `--nts-shell-radius`, `--nts-chat-panel-radius`, `--nts-radius` (composer radius), each radius 0–40px |
+| Bubble outlines | `--nts-ai-bubble-border`, `--nts-user-bubble-border` (colors), `--nts-ai-bubble-border-width`, `--nts-user-bubble-border-width` (0–4px, defaults to 1px with a border color) |
+| Chat typography | `--nts-font-family` (local font names and generic fallbacks), `--nts-font-size` (8–32px or 0.5–2rem/em), `--nts-line-height` (0.8–3) |
+| Chat surface shadow | `--nts-shadow` (`none` or up to four shadow layers with 2–4 lengths in px, rem or em, an optional color and optional `inset`) |
+| Static chat edge glow | `--nts-panel-glow-color` enables the glow. `--nts-panel-glow-strength` (0–1) and `--nts-panel-glow-size` (0–64px) are optional. |
 | Background | `--nts-chat-bg-image`, `--nts-chat-bg-position`, `--nts-chat-bg-repeat`, `--nts-chat-bg-fit` |
 
 Colors accept hex, `transparent`, and comma separated `rgb()`, `rgba()`, `hsl()`, or `hsla()`. Linear gradients can have an angle in degrees and two to eight color stops with optional percentages. Background image values use `none` or a reference to a packaged image. Fit accepts `cover` and `contain`. Position accepts `center`, `top`, `bottom`, `left`, and `right`. Repeat accepts `no-repeat`, `repeat`, `repeat-x`, and `repeat-y`.

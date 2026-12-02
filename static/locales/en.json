@@ -9,6 +9,7 @@
         "light": "Light preview",
         "dark": "Dark preview",
         "install": "Install",
+        "partial": "Some settings in this package are unsupported by this version of N.E.K.O. and will be skipped.",
         "installed": "Theme package installed.",
         "applied": "Theme updated.",
         "invalid": "This theme package is invalid.",

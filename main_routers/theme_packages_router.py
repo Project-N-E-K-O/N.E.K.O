@@ -85,8 +85,9 @@ async def preview(request: Request):
         return _error(exc)
     return JSONResponse({
         **package.info,
+        "ignored_fields": package.ignored_fields,
         "preview": [
-            {key: palette[key] for key in ("--nts-accent", "--nts-chat-bg", "--nts-ai-bubble-bg") if key in palette}
+            {key: palette[key] for key in ("--nts-accent", "--nts-chat-bg", "--nts-ai-bubble-bg", "--nts-input-bg") if key in palette}
             for palette in (package.light, package.dark)
         ],
     }, headers=_NO_STORE)
