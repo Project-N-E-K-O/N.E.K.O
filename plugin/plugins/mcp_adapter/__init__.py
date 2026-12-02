@@ -56,6 +56,8 @@ _LLM_TOOL_NAME_MAX_SUFFIX = 100
 # Polling window to confirm remote registration (register_llm_tool only queues registration to the host).
 _REMOTE_CONFIRM_TIMEOUT_S = 5.0
 _REMOTE_CONFIRM_INTERVAL_S = 0.2
+# Wait for main_server's answer when removing a chat-injected tool; past it the mapping is kept for retry.
+_CHAT_TOOL_UNREGISTER_TIMEOUT_S = 10.0
 
 
 class _MCPInternalTransport:
@@ -1692,18 +1694,43 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
         across plugins (deduplicated with this plugin's registered names); append runtime numeric suffixes on conflict.
         Return None if suffixes are exhausted and conflicts remain, letting the caller skip injection.
         """
+        # Names held by another tool's mapping stay reserved even without a local
+        # handler (a pending one kept after its removal failed); a tool reuses its own.
+        mappings = (getattr(self, "_chat_tools", {}), getattr(self, "_pending_chat_tools", {}))
+        own = mappings[1].get(tool_id) or mappings[0].get(tool_id) or {}
+        own_name = str(own.get("llm_name") or "")
+        if own_name and own_name not in self._llm_tools and own_name not in taken:
+            return own_name
+        reserved = {
+            str(info.get("llm_name") or "")
+            for mapping in mappings
+            for tid, info in mapping.items()
+            if tid != tool_id
+        }
         base = re.sub(r"[^A-Za-z0-9_\-]+", "_", tool_id).strip("_-")
         if not base:
             base = "mcp_tool"
         base = base[:56]
         candidate = base
         suffix = 2
-        while candidate in self._llm_tools or candidate in taken:
+        while candidate in self._llm_tools or candidate in taken or candidate in reserved:
             if suffix > _LLM_TOOL_NAME_MAX_SUFFIX:
                 return None
             candidate = f"{base}_{suffix}"
             suffix += 1
         return candidate
+
+    def _chat_tool_injected(self, tool_id: str) -> bool:
+        """Whether ``tool_id`` already has a chat injection with a local handler.
+
+        A pending mapping whose removal failed after its handler was released
+        is kept only so a later disable can retry the remote removal; enabling
+        registers it again.
+        """
+        if tool_id in self._chat_tools:
+            return True
+        pending = self._pending_chat_tools.get(tool_id)
+        return pending is not None and self._holds_llm_tool_locally(str(pending.get("llm_name") or ""))
 
     async def _confirm_pending_chat_tools_locked(self, server_name: str) -> int:
         """Confirm a server's pending chat injections have taken effect on main_server in one batch.
@@ -1784,20 +1811,29 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
             return 0
 
         confirmed_count = 0
+        rolled_back_count = 0
+        kept_pending_count = 0
         for tid in pending_ids:
             info = self._pending_chat_tools.pop(tid, None)
             if info is None:
                 continue
             llm_name = str(info.get("llm_name") or "")
-            if llm_name in confirmed_names:
+            if not self._holds_llm_tool_locally(llm_name):
+                # No local handler (released by a removal that then failed): never
+                # confirm it; keep it pending so a later disable retries the removal.
+                self._pending_chat_tools[tid] = info
+                kept_pending_count += 1
+            elif llm_name in confirmed_names:
                 self._chat_tools[tid] = info
                 confirmed_count += 1
             else:
                 _rollback(llm_name)
-        if confirmed_count < len(pending_ids):
+                rolled_back_count += 1
+        if rolled_back_count or kept_pending_count:
             self.ctx.logger.warning(
                 f"Remote registration confirmed for {confirmed_count}/{len(pending_ids)} "
-                f"chat tool(s) of server '{server_name}'; unconfirmed ones rolled back"
+                f"chat tool(s) of server '{server_name}'; rolled back {rolled_back_count}, "
+                f"kept {kept_pending_count} pending for a later removal retry"
             )
         return confirmed_count
 
@@ -1816,8 +1852,10 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
         ``_confirm_pending_chat_tools_locked``. Registration paths (connection callbacks,
         enabling the toggle) must not await each tool's confirmation here, which would multiply stalls by tool count.
         """
-        if tool_id in self._chat_tools or tool_id in self._pending_chat_tools:
+        if self._chat_tool_injected(tool_id):
             return "registered"
+        # A pending mapping without a local handler is registered again below (its
+        # name is free locally, so normally reused) and replaced once that succeeds.
         try:
             parameters = portable_chat_schema(
                 schema if isinstance(schema, dict) else {"type": "object", "properties": {}}
@@ -1859,55 +1897,41 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
         return "registered"
 
     async def _remote_unregister_llm_tool(self, llm_name: str) -> str:
-        """Synchronously call main_server directly to unregister an LLM tool.
+        """Unregister an LLM tool through the host and wait for main_server's answer.
 
         Return "removed" (removed or already absent), "refused" (name owned by another
-        source, so the server refused deletion and our registration never took effect), or "failed" (remote
-        temporarily unreachable). SDK ``unregister_llm_tool`` guarantees only local cleanup; remote
-        removal is asynchronous, failures are logged only by the host, and the plugin cannot observe results. Include
-        ``expected_source`` for server-side ownership verification, never accidentally deleting a same-named
-        tool owned by another plugin across sources.
+        source, so the server refused deletion and our registration never took effect), or "failed"
+        (outcome not confirmed: host or main_server unreachable, timeout, or some roles failed).
+        Uses SDK ``unregister_llm_tool_async``: the host scopes the removal to this plugin
+        (``expected_source=plugin:{plugin_id}``), never deleting a same-named tool owned by
+        another source, and returns main_server's real result. The SDK drops its local
+        registration only when the result is ``ok``.
         """
-        from config import MAIN_SERVER_PORT
-
         try:
-            from utils.internal_http_client import internal_service_event_hooks
-
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(5.0, connect=2.0),
-                proxy=None,
-                trust_env=False,
-                event_hooks=internal_service_event_hooks(),
-            ) as client:
-                resp = await client.post(
-                    f"http://127.0.0.1:{int(MAIN_SERVER_PORT)}/api/tools/unregister",
-                    json={
-                        "name": llm_name,
-                        "role": None,
-                        "expected_source": f"plugin:{self.plugin_id}",
-                    },
-                )
-            if resp.status_code >= 400:
-                return "failed"
-            body = resp.json()
-        except (httpx.HTTPError, OSError, ValueError):
+            result = await self.unregister_llm_tool_async(
+                llm_name, request_timeout=_CHAT_TOOL_UNREGISTER_TIMEOUT_S,
+            )
+        except ValueError:
             return "failed"
-        if not isinstance(body, dict):
-            return "removed"
-        # Evaluate failed_roles before refused_roles: partial failure (some roles still carrying
-        # our tools) needs mapping retention for retry more than a name entirely owned by someone else.
-        if body.get("failed_roles"):
+        # "not_registered": no local record and nothing of ours on main_server, so it is
+        # already absent; any other failure leaves the outcome unconfirmed.
+        if not result.get("ok") and result.get("error") != "not_registered":
             return "failed"
-        if body.get("refused_roles"):
+        # "different registration" refusals are this plugin's own stale registrations;
+        # only a name held by another source means ours never took effect.
+        if any(
+            refusal.get("reason") != "different registration"
+            for refusal in result.get("refused_roles") or []
+        ):
             return "refused"
         return "removed"
 
     async def _unregister_chat_tool_locked(self, tool_id: str) -> str:
         """Remove one chat injection. Return "removed" / "absent" / "refused" / "failed".
 
-        Requires ``_chat_tools_lock``. Pending unconfirmed mappings use SDK unregistration (the host
-        removes remotely asynchronously with source verification); confirmed mappings synchronously confirm
-        remote removal first. "refused" means another source owns the name on main_server: invalidate local
+        Requires ``_chat_tools_lock``. A pending (unconfirmed) mapping first queues the SDK's sync
+        unregister behind its registration; every mapping then waits for main_server's answer
+        through the SDK (scoped to this plugin's source). "refused" means another source owns the name on main_server: invalidate local
         mappings and registration without touching others' tools. "failed" means the remote is temporarily
         unreachable; retain mappings for retry.
         """
@@ -1920,6 +1944,17 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
             self._chat_tools.pop(tool_id, None)
             self._pending_chat_tools.pop(tool_id, None)
             return "absent"
+        if pending is not None:
+            # The registration may still be queued on its way to main_server. The sync
+            # unregister is queued behind it, so a registration landing late is removed
+            # too; the async call below then confirms the result.
+            try:
+                self.unregister_llm_tool(llm_name)
+            except Exception as exc:
+                self.ctx.logger.warning(
+                    f"Queued unregister failed for pending chat tool '{llm_name}' "
+                    f"(MCP tool '{tool_id}'): {exc}"
+                )
         remote = await self._remote_unregister_llm_tool(llm_name)
         if remote == "failed":
             # Retain mappings until remote removal is confirmed, allowing retry on the next toggle/disconnect;
@@ -3049,7 +3084,7 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
                         tool_id = f"mcp_{server_name}_{tool.name}"
                         if self._route_engine is None or self._route_engine.get_tool_server(tool_id) != server_name:
                             continue
-                        if tool_id in self._chat_tools or tool_id in self._pending_chat_tools:
+                        if self._chat_tool_injected(tool_id):
                             expected_tool_ids.add(tool_id)
                             continue
                         outcome = await self._register_chat_tool_local_locked(

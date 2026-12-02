@@ -949,6 +949,7 @@ def _consent_app(monkeypatch, decisions, report, tmp_path):
     app = FastAPI()
     app.include_router(routes.router)
     app.dependency_overrides[routes.require_plugin_mutation_access] = lambda: None
+    app.dependency_overrides[routes.require_plugin_token_mutation_access] = lambda: None
     return app
 
 
@@ -1128,6 +1129,7 @@ async def test_stale_notice_approval_schedules_a_new_report(tmp_path, reports, m
     app = FastAPI()
     app.include_router(routes.router)
     app.dependency_overrides[routes.require_plugin_mutation_access] = lambda: None
+    app.dependency_overrides[routes.require_plugin_token_mutation_access] = lambda: None
     try:
         async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
             notice = (await client.get("/plugin-consent/notices")).json()[0]
