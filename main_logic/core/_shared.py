@@ -18,7 +18,6 @@ behavior change). The package ``__init__`` re-exports every name defined here,
 so existing ``main_logic.core.<name>`` imports and test monkeypatches keep
 working unchanged.
 """
-import contextlib
 import contextvars
 import json
 import re
@@ -202,20 +201,6 @@ _proactive_expected_sid: contextvars.ContextVar[str | None] = contextvars.Contex
 _proactive_expected_engagement: contextvars.ContextVar[Any] = contextvars.ContextVar(
     '_proactive_expected_engagement', default=Ellipsis,
 )
-_proactive_phase2_tool_call: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    '_proactive_phase2_tool_call', default=False,
-)
-
-
-@contextlib.contextmanager
-def proactive_phase2_tool_call_scope():
-    """Mark tool execution as originating from proactive Phase 2 so handlers
-    do not inherit an unrelated earlier user utterance as ``user_text``."""
-    token = _proactive_phase2_tool_call.set(True)
-    try:
-        yield
-    finally:
-        _proactive_phase2_tool_call.reset(token)
 
 # Startup greeting text that crossed the real frontend publish boundary in the
 # current proactive task.  ``prompt_ephemeral`` accumulates model output before

@@ -77,7 +77,7 @@ from config.prompts.prompts_memory import (
     RECALL_MEMORY_TOOL_FOUND_HEADER,
     _normalize_memory_prompt_lang,
 )
-from ._shared import _proactive_phase2_tool_call, logger
+from ._shared import logger
 
 
 class ToolCallingMixin:
@@ -717,10 +717,7 @@ class ToolCallingMixin:
         input_id = getattr(owner, "observation_input_id", None)
         current_turn = str(getattr(self, "current_speech_id", "") or "")
         dispatch_turn = getattr(owner, "speech_id", None) or current_turn
-        if _proactive_phase2_tool_call.get():
-            user_text = ""
-        else:
-            user_text = getattr(self, "_latest_user_utterance", "") if dispatch_turn == current_turn else ""
+        user_text = getattr(self, "_latest_user_utterance", "") if dispatch_turn == current_turn else ""
         input_mode = str(getattr(self, "input_mode", "") or "").strip().lower()
         data, may_have_arrived = await self._post_to_task_system(
             "/nekopower/dispatch",

@@ -17,9 +17,7 @@
 
 import asyncio
 from contextlib import aclosing, suppress
-import json
 import logging
-import os
 import unicodedata
 import re
 from dataclasses import dataclass
@@ -36,7 +34,6 @@ from config import (
     PROACTIVE_PHASE1_FETCH_PER_SOURCE,
     PROACTIVE_PHASE1_UNIFIED_MAX_TOKENS,
     PROACTIVE_PHASE2_GENERATE_MAX_TOKENS,
-    PROACTIVE_PHASE2_MAX_TOOL_ROUNDS,
     PROACTIVE_PHASE2_OUTPUT_MAX_TOKENS,
     focus_extra_body,
     leaks_thinking_in_content,
@@ -53,13 +50,6 @@ from config.prompts.prompts_proactive import (
     get_proactive_generate_prompt,
 )
 from config.prompts.prompts_sys import _loc
-from config.prompts.prompts_task_tools import (
-    DISPATCH_TOOL_NAME,
-    QUERY_TOOL_NAME,
-    TASK_TOOL_EMPTY,
-    TASK_TOOL_UNREACHABLE,
-)
-from main_logic.tool_calling import ToolCall, ToolResult, parse_arguments_json
 from memory.anti_repeat_effects import (
     KEEP_INITIAL_SIGNATURE,
     AntiRepeatDecision,
@@ -67,7 +57,6 @@ from memory.anti_repeat_effects import (
     record_anti_repeat_decision,
 )
 from utils.llm_client import (
-    ChatOpenAI,
     HumanMessage,
     SystemMessage,
     ThinkingStreamStripper,
@@ -77,7 +66,7 @@ from utils.llm_client import (
 )
 from utils.logger_config import get_module_logger
 from utils.meme_fetcher import fetch_meme_content
-from utils.tokenize import count_tokens, truncate_to_tokens
+from utils.tokenize import count_tokens
 
 from .contracts import (
     PROACTIVE_REASON_DELIVERY_PREEMPTED,
@@ -470,8 +459,6 @@ async def _make_proactive_llm(
     live_consent_check: Callable[[], bool] | None = None,
     round_is_current: Callable[[], bool] | None = None,
     vision_consent_required: bool = False,
-    tools: list[dict[str, Any]] | None = None,
-    tool_choice: Any = None,
 ):
     """Create the configured proactive-chat model without owning lifecycle state.
 
@@ -514,10 +501,6 @@ async def _make_proactive_llm(
     }
     if not disable_thinking:
         kwargs["extra_body"] = focus_extra_body(model, base_url)
-    if tools:
-        kwargs["tools"] = tools
-        if tool_choice is not None:
-            kwargs["tool_choice"] = tool_choice
     llm = await create_chat_llm_async(  # noqa: LLM_OUTPUT_BUDGET
         model,
         base_url,
@@ -637,9 +620,6 @@ class Phase2Generation:
     full_text: str = ""
     response_text: str = ""
     source_tag: str = ""
-    tool_rounds: tuple[dict[str, Any], ...] = ()
-    live_tool_rounds: tuple[dict[str, Any], ...] = ()
-    acted_through_tools: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -653,160 +633,6 @@ class Phase2GuardedOutput:
     selected_music_link: dict[str, Any] | None = None
     music_content: dict[str, Any] | None = None
     is_music_used: bool = False
-    tool_rounds: tuple[dict[str, Any], ...] = ()
-    acted_through_tools: bool = False
-
-
-_PROACTIVE_TOOL_RESULT_MAX_TOKENS = 800
-_PROACTIVE_READONLY_TOOL_NAMES = frozenset({"recall_memory", QUERY_TOOL_NAME})
-_DISPATCH_NON_ACTING_OUTPUTS = frozenset(
-    text.strip()
-    for table in (TASK_TOOL_UNREACHABLE, TASK_TOOL_EMPTY)
-    for text in table.values()
-    if isinstance(text, str) and text.strip()
-)
-
-
-def _proactive_phase2_tool_route(
-    model_config: ProactiveModelConfig | None,
-    *,
-    phase2_use_vision: bool,
-    fallback_model: str = "",
-) -> tuple[tuple[str, str, str], bool]:
-    """Return ``((provider_type, base_url, model), is_separate_vision_route)``
-    identifying the exact endpoint that Phase 2 will call."""
-    if model_config is None:
-        return ("", "", (fallback_model or "").strip()), False
-    conv_route = (
-        str(model_config.conversation_provider_type or "").strip().lower(),
-        str(model_config.conversation_base_url or "").strip().rstrip("/").lower(),
-        str(model_config.conversation_model or "").strip(),
-    )
-    if phase2_use_vision and model_config.has_vision_model:
-        vision_route = (
-            str(model_config.vision_provider_type or "").strip().lower(),
-            str(model_config.vision_base_url or "").strip().rstrip("/").lower(),
-            str(model_config.vision_model or "").strip(),
-        )
-        return vision_route, (vision_route != conv_route)
-    return conv_route, False
-
-
-def _collect_proactive_phase2_tools(
-    mgr: Any,
-    *,
-    phase2_use_vision: bool,
-    model_config: ProactiveModelConfig,
-) -> tuple[list[dict[str, Any]], frozenset[str], dict[str, Any]]:
-    """Collect whitelisted built-in tool schemas exposed during Phase 2.
-
-    Respects ``NEKO_DISABLE_BUILTIN_TOOLS``, avoids sending tools to legacy
-    vision-only endpoints, and exposes only built-in ``recall_memory`` plus
-    (when NekoPower is enabled) ``dispatch_task`` and ``query_tasks``.
-    """
-    if os.environ.get("NEKO_DISABLE_BUILTIN_TOOLS", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-    ):
-        return [], frozenset(), {}
-    if phase2_use_vision and getattr(model_config.image_choice, "using_legacy", False):
-        return [], frozenset(), {}
-    session = getattr(mgr, "session", None)
-    if session is not None:
-        route_key, is_separate_vision = _proactive_phase2_tool_route(
-            model_config,
-            phase2_use_vision=phase2_use_vision,
-        )
-        unsupported_routes = getattr(
-            session, "_proactive_tools_unsupported_routes", ()
-        )
-        if route_key in unsupported_routes:
-            return [], frozenset(), {}
-        if phase2_use_vision:
-            unsupported_img_routes = getattr(
-                session, "_proactive_tools_unsupported_image_routes", ()
-            )
-            if route_key in unsupported_img_routes:
-                return [], frozenset(), {}
-        if not is_separate_vision:
-            if getattr(session, "_openai_tools_unsupported", False):
-                return [], frozenset(), {}
-            if phase2_use_vision and getattr(
-                session, "_openai_tools_unsupported_with_images", False
-            ):
-                return [], frozenset(), {}
-    tool_registry = getattr(mgr, "tool_registry", None)
-    if tool_registry is None or not callable(getattr(tool_registry, "get", None)):
-        return [], frozenset(), {}
-
-    candidate_names: list[str] = ["recall_memory"]
-    agent_enabled = False
-    try:
-        is_agent_enabled_fn = getattr(mgr, "_is_agent_enabled", None)
-        agent_enabled = bool(callable(is_agent_enabled_fn) and is_agent_enabled_fn())
-    except Exception:
-        agent_enabled = False
-    if agent_enabled:
-        candidate_names.extend((DISPATCH_TOOL_NAME, QUERY_TOOL_NAME))
-
-    schemas: list[dict[str, Any]] = []
-    allowed: set[str] = set()
-    offered_defs: dict[str, Any] = {}
-    for name in candidate_names:
-        definition = tool_registry.get(name)
-        if definition is None:
-            continue
-        metadata = getattr(definition, "metadata", None) or {}
-        if metadata.get("source") != "builtin":
-            continue
-        to_openai_chat = getattr(definition, "to_openai_chat", None)
-        if not callable(to_openai_chat):
-            continue
-        schemas.append(to_openai_chat())
-        allowed.add(name)
-        offered_defs[name] = definition
-    return schemas, frozenset(allowed), offered_defs
-
-
-def _bound_proactive_tool_output(raw_output: str) -> str:
-    """Keep Phase 2 tool outputs inside a bounded token budget while preserving JSON."""
-    if not raw_output:
-        return raw_output
-    budget = _PROACTIVE_TOOL_RESULT_MAX_TOKENS
-    if count_tokens(raw_output) <= budget:
-        return raw_output
-    wrapper_overhead = count_tokens(
-        json.dumps({"output": "", "truncated": True}, ensure_ascii=False)
-    )
-    target = max(0, budget - wrapper_overhead)
-    for _ in range(12):
-        capped = truncate_to_tokens(raw_output, target) if target > 0 else ""
-        serialized = json.dumps(
-            {"output": capped, "truncated": True},
-            ensure_ascii=False,
-        )
-        actual = count_tokens(serialized)
-        if actual <= budget or target <= 0:
-            return serialized
-        target = max(0, target - max(1, actual - budget))
-    lo, hi = 0, target
-    best = json.dumps({"output": "", "truncated": True}, ensure_ascii=False)
-    while lo <= hi:
-        mid = (lo + hi) // 2
-        candidate = json.dumps(
-            {
-                "output": truncate_to_tokens(raw_output, mid) if mid > 0 else "",
-                "truncated": True,
-            },
-            ensure_ascii=False,
-        )
-        if count_tokens(candidate) <= budget:
-            best = candidate
-            lo = mid + 1
-        else:
-            hi = mid - 1
-    return best
 
 
 async def _run_unified_phase1(
@@ -1099,21 +925,6 @@ async def _run_phase2_generation(
                 raise
         return llm
     silence_since_before_generation = _proactive_silence_since(mgr)
-    proactive_tools, allowed_tool_names, allowed_tool_defs = _collect_proactive_phase2_tools(
-        mgr,
-        phase2_use_vision=use_vision,
-        model_config=model_config,
-    )
-    tool_stream_kwargs: dict[str, Any] = (
-        {
-            "proactive_tools": proactive_tools,
-            "allowed_tool_names": allowed_tool_names,
-            "allowed_tool_defs": allowed_tool_defs,
-            "model_config": model_config,
-        }
-        if proactive_tools
-        else {}
-    )
     generated = await _generate_phase2_stream(
         mgr=mgr,
         proactive_sid=proactive_sid,
@@ -1131,22 +942,9 @@ async def _run_phase2_generation(
         log=active_logger,
         on_model_reply=on_model_reply,
         on_image_refused=_chat_image_refusal_hook(model_config),
-        **tool_stream_kwargs,
     )
-
-    def _persist_abandoned_acted_rounds() -> None:
-        if generated.acted_through_tools and generated.tool_rounds:
-            recorder = getattr(mgr, "record_proactive_tool_rounds", None)
-            if callable(recorder):
-                recorder(list(generated.tool_rounds))
-
     if generated.result is not None:
-        _persist_abandoned_acted_rounds()
-        return Phase2GuardedOutput(
-            result=generated.result,
-            tool_rounds=generated.tool_rounds,
-            acted_through_tools=generated.acted_through_tools,
-        )
+        return Phase2GuardedOutput(result=generated.result)
 
     silence_since_after_generation = _proactive_silence_since(mgr)
     if silence_since_after_generation is not None and (
@@ -1157,7 +955,6 @@ async def _run_phase2_generation(
             "[%s] proactive Phase 2 abandoned after user interaction during generation",
             lanlan_name,
         )
-        _persist_abandoned_acted_rounds()
         if _proactive_turn_still_owned(mgr, proactive_sid):
             await mgr.handle_new_message()
         return Phase2GuardedOutput(
@@ -1166,51 +963,34 @@ async def _run_phase2_generation(
                     PROACTIVE_REASON_DELIVERY_PREEMPTED,
                     message="用户已在主动搭话生成期间恢复互动",
                 )
-            ),
-            tool_rounds=generated.tool_rounds,
-            acted_through_tools=generated.acted_through_tools,
+            )
         )
 
-    guard_tool_kwargs: dict[str, Any] = {}
-    if generated.tool_rounds:
-        guard_tool_kwargs["tool_rounds"] = generated.tool_rounds
-    if generated.live_tool_rounds:
-        guard_tool_kwargs["live_tool_rounds"] = generated.live_tool_rounds
-    if generated.acted_through_tools:
-        guard_tool_kwargs["acted_through_tools"] = True
-    try:
-        guarded = await _guard_phase2_output(
-            mgr=mgr,
-            proactive_sid=proactive_sid,
-            lanlan_name=lanlan_name,
-            response_text=generated.response_text,
-            full_text=generated.full_text,
-            source_tag=generated.source_tag,
-            active_channels=active_channels,
-            selected_music_link=selected_music_link,
-            selected_meme_link=selected_meme_link,
-            music_content=music_content,
-            meme_content=meme_content,
-            is_playing_music=is_playing_music,
-            music_cooldown=music_cooldown,
-            expects_source_tag=expects_source_tag,
-            make_llm=make_llm,
-            messages=messages,
-            human_text=human_text,
-            screenshot_b64=screenshot_b64,
-            phase2_use_vision=use_vision,
-            phase2_disable_thinking=disable_thinking,
-            proactive_lang=proactive_lang,
-            master_name=master_name,
-            log=active_logger,
-            **guard_tool_kwargs,
-        )
-    except asyncio.CancelledError:
-        _persist_abandoned_acted_rounds()
-        raise
-    if guarded.result is not None:
-        _persist_abandoned_acted_rounds()
-    return guarded
+    return await _guard_phase2_output(
+        mgr=mgr,
+        proactive_sid=proactive_sid,
+        lanlan_name=lanlan_name,
+        response_text=generated.response_text,
+        full_text=generated.full_text,
+        source_tag=generated.source_tag,
+        active_channels=active_channels,
+        selected_music_link=selected_music_link,
+        selected_meme_link=selected_meme_link,
+        music_content=music_content,
+        meme_content=meme_content,
+        is_playing_music=is_playing_music,
+        music_cooldown=music_cooldown,
+        expects_source_tag=expects_source_tag,
+        make_llm=make_llm,
+        messages=messages,
+        human_text=human_text,
+        screenshot_b64=screenshot_b64,
+        phase2_use_vision=use_vision,
+        phase2_disable_thinking=disable_thinking,
+        proactive_lang=proactive_lang,
+        master_name=master_name,
+        log=active_logger,
+    )
 
 
 def _decide_phase1_channels(
@@ -1219,20 +999,14 @@ def _decide_phase1_channels(
     *,
     has_unfinished_thread: bool,
     has_due_commitment: bool = False,
-    has_nekopower_candidate: bool = False,
 ) -> Phase1Decision:
     """Finalize Phase 1 without changing source order or continuation rules.
 
-    A promise coming due or a fresh NekoPower task/space cue keeps the round
-    alive like an unfinished thread: Phase 2 follows up on it text-only.
+    A promise coming due (its cue already in the memory context) keeps the
+    round alive like an unfinished thread: Phase 2 follows up on it text-only.
     """
-    if (
-        not phase1_topics
-        and not vision_content
-        and not has_unfinished_thread
-        and not has_due_commitment
-        and not has_nekopower_candidate
-    ):
+    if (not phase1_topics and not vision_content and not has_unfinished_thread
+            and not has_due_commitment):
         return Phase1Decision(
             result=ProactiveChatResult(
                 body=_proactive_pass_body(
@@ -1288,10 +1062,6 @@ async def _generate_phase2_stream(
     log: logging.Logger | None = None,
     on_model_reply: Callable[[], None] | None = None,
     on_image_refused: Callable[[], None] | None = None,
-    proactive_tools: list[dict[str, Any]] | None = None,
-    allowed_tool_names: frozenset[str] = frozenset(),
-    allowed_tool_defs: dict[str, Any] | None = None,
-    model_config: ProactiveModelConfig | None = None,
 ) -> Phase2Generation:
     """Run the guarded Phase 2 stream and preserve its legacy abort semantics.
 
@@ -1311,19 +1081,6 @@ async def _generate_phase2_stream(
     abort_reason_code: str | None = None
     pass_probe = ""
     pass_probe_len = 5  # len("[PASS]") - 1
-    loop_messages: list[Any] = list(messages)
-    base_message_count = len(loop_messages)
-    persisted_tool_messages: list[dict[str, Any]] = []
-    acted_through_tools = False
-    from uuid import uuid4
-
-    fallback_call_prefix = f"proactive_{uuid4().hex[:8]}"
-    max_tool_rounds = (
-        max(0, int(PROACTIVE_PHASE2_MAX_TOOL_ROUNDS))
-        if proactive_tools
-        else 0
-    )
-    stream_timeout = 35.0 if proactive_tools else 25.0
 
     def _abort(reason_code: str) -> None:
         nonlocal aborted, abort_reason_code
@@ -1363,404 +1120,106 @@ async def _generate_phase2_stream(
         full_text += text
         return False
 
-    def _make_thinking_stripper():
-        return (
-            ThinkingStreamStripper()
-            if not phase2_disable_thinking and leaks_thinking_in_content(conversation_model)
-            else None
-        )
-
-    def _persist_acted_tool_rounds_on_cancel() -> None:
-        if acted_through_tools and persisted_tool_messages:
-            recorder = getattr(mgr, "record_proactive_tool_rounds", None)
-            if callable(recorder):
-                recorder(list(persisted_tool_messages))
-
-    thinking_stripper = _make_thinking_stripper()
+    thinking_stripper = (
+        ThinkingStreamStripper()
+        if not phase2_disable_thinking and leaks_thinking_in_content(conversation_model)
+        else None
+    )
     try:
-        async with asyncio.timeout(stream_timeout):
-            for tool_round_idx in range(max_tool_rounds + 1):
-                round_tools = (
-                    proactive_tools
-                    if (proactive_tools and tool_round_idx < max_tool_rounds)
-                    else None
-                )
-                round_tool_deltas: list[list[dict] | None] = []
-                round_has_tool_deltas = False
-                round_reasoning = ""
-                round_raw_content = ""
-                llm_kwargs: dict[str, Any] = {
-                    "max_completion_tokens": PROACTIVE_PHASE2_GENERATE_MAX_TOKENS,
-                    "use_vision": phase2_use_vision,
-                    "disable_thinking": phase2_disable_thinking,
-                }
-                if round_tools:
-                    llm_kwargs["tools"] = round_tools
-                for _attempt in range(2):
-                    received_any_chunk = False
-                    try:
-                        async with await make_llm(**llm_kwargs) as llm:
-                            if messages and loop_messages:
-                                # make_llm may degrade messages[0] in place when privacy
-                                # mode enables mid-round; mirror it before streaming.
-                                loop_messages[0] = messages[0]
-                            async with aclosing(llm.astream(loop_messages)) as stream:
-                                async for chunk in stream:
-                                    received_any_chunk = True
-                                    if on_model_reply is not None:
-                                        on_model_reply()
-                                        on_model_reply = None
-                                    if mgr.state.is_proactive_preempted(proactive_sid):
-                                        print(
-                                            f"[{lanlan_name}] Phase 2 astream chunk 前检测到抢占，abort"
-                                        )
-                                        _abort(PROACTIVE_REASON_DELIVERY_PREEMPTED)
-                                        break
-                                    chunk_deltas = getattr(chunk, "tool_call_deltas", None)
-                                    if chunk_deltas:
-                                        round_tool_deltas.append(chunk_deltas)
-                                        round_has_tool_deltas = True
-                                    chunk_reasoning = getattr(chunk, "reasoning_content", None)
-                                    if chunk_reasoning:
-                                        round_reasoning += str(chunk_reasoning)
-                                    content = chunk.content if hasattr(chunk, "content") else ""
-                                    if thinking_stripper is not None and content:
-                                        content = thinking_stripper.feed(content)
-                                    if not content:
-                                        continue
-                                    round_raw_content += content
-                                    if round_has_tool_deltas:
-                                        # Intermediate text emitted alongside tool_calls is
-                                        # kept for the tool-call assistant turn, never parsed
-                                        # as the final spoken proactive reply.
-                                        continue
-
-                                    if not tag_parsed:
-                                        buffer += content
-                                        if "[PASS]" in buffer.upper():
-                                            _abort(PROACTIVE_REASON_PASS_MODEL_PASS)
-                                            break
-                                        parsed = _parse_proactive_phase2_prefix(buffer)
-                                        if parsed is None:
-                                            # Recovery needs the complete output: a chunk may
-                                            # end inside a label, separator, or ordinary path.
-                                            # Bound pending data by the provider's generation
-                                            # budget; the cleaned body keeps its stricter limit.
-                                            if (
-                                                sum(buffer.count(mark) for mark in ("|", "｜")) >= 2
-                                                or count_tokens(buffer)
-                                                > PROACTIVE_PHASE2_GENERATE_MAX_TOKENS
-                                            ):
-                                                _abort(PROACTIVE_REASON_PASS_GENERATION_EMPTY)
-                                                break
-                                            continue
-                                        cleaned, source_tag = parsed
-                                        tag_parsed = True
-                                        buffer = ""
-
-                                        if (
-                                            source_tag == "PASS"
-                                            or "[PASS]" in cleaned.upper()
-                                            or _text_is_pass_sentinel(cleaned)
-                                        ):
-                                            print(f"[{lanlan_name}] Phase 2 流式检测到 PASS，abort")
-                                            _abort(PROACTIVE_REASON_PASS_MODEL_PASS)
-                                            break
-
-                                        if cleaned.strip():
-                                            combined = pass_probe + cleaned
-                                            if "[PASS]" in combined.upper():
-                                                print(
-                                                    f"[{lanlan_name}] Phase 2 流式检测到 [PASS]，abort"
-                                                )
-                                                _abort(PROACTIVE_REASON_PASS_MODEL_PASS)
-                                                break
-                                            safe_text = (
-                                                combined[:-pass_probe_len]
-                                                if len(combined) > pass_probe_len
-                                                else ""
-                                            )
-                                            pass_probe = (
-                                                combined[-pass_probe_len:]
-                                                if len(combined) >= pass_probe_len
-                                                else combined
-                                            )
-                                            if await _emit_safe(safe_text):
-                                                break
-                                        continue
-
-                                    combined = pass_probe + content
-                                    if "[PASS]" in combined.upper():
-                                        print(f"[{lanlan_name}] Phase 2 流式检测到内嵌 [PASS]，abort")
-                                        _abort(PROACTIVE_REASON_PASS_MODEL_PASS)
-                                        break
-                                    safe_text = (
-                                        combined[:-pass_probe_len]
-                                        if len(combined) > pass_probe_len
-                                        else ""
-                                    )
-                                    pass_probe = (
-                                        combined[-pass_probe_len:]
-                                        if len(combined) >= pass_probe_len
-                                        else combined
-                                    )
-                                    if safe_text and await _emit_safe(safe_text):
-                                        break
-                        break
-                    except Exception as stream_exc:
-                        refusal = None
-                        if not received_any_chunk and "tools" in llm_kwargs:
-                            from main_logic.omni_offline_client import OmniOfflineClient
-
-                            refusal = OmniOfflineClient._classify_openai_tools_refusal(
-                                stream_exc
+        async with asyncio.timeout(25.0):
+            async with await make_llm(
+                max_completion_tokens=PROACTIVE_PHASE2_GENERATE_MAX_TOKENS,
+                use_vision=phase2_use_vision,
+                disable_thinking=phase2_disable_thinking,
+            ) as llm:
+                async with aclosing(llm.astream(messages)) as stream:
+                    async for chunk in stream:
+                        if on_model_reply is not None:
+                            on_model_reply()
+                            on_model_reply = None
+                        if mgr.state.is_proactive_preempted(proactive_sid):
+                            print(
+                                f"[{lanlan_name}] Phase 2 astream chunk 前检测到抢占，abort"
                             )
-                        if refusal is None or _attempt > 0:
-                            raise
-                        active_logger.warning(
-                            "[%s] Phase 2 endpoint declined tools (%s); retrying without tools%s",
-                            lanlan_name,
-                            stream_exc,
-                            " and disabling tools for session"
-                            if refusal == "model"
-                            else "",
-                        )
-                        session = getattr(mgr, "session", None)
-                        if session is not None:
-                            route_key, is_separate_vision = _proactive_phase2_tool_route(
-                                model_config,
-                                phase2_use_vision=phase2_use_vision,
-                                fallback_model=conversation_model,
-                            )
-                            if refusal == "model":
-                                routes = getattr(
-                                    session, "_proactive_tools_unsupported_routes", None
-                                )
-                                if not isinstance(routes, set):
-                                    routes = set()
-                                    setattr(
-                                        session,
-                                        "_proactive_tools_unsupported_routes",
-                                        routes,
-                                    )
-                                routes.add(route_key)
-                                if not is_separate_vision:
-                                    setattr(session, "_openai_tools_unsupported", True)
-                            elif phase2_use_vision:
-                                img_routes = getattr(
-                                    session,
-                                    "_proactive_tools_unsupported_image_routes",
-                                    None,
-                                )
-                                if not isinstance(img_routes, set):
-                                    img_routes = set()
-                                    setattr(
-                                        session,
-                                        "_proactive_tools_unsupported_image_routes",
-                                        img_routes,
-                                    )
-                                img_routes.add(route_key)
-                                if not is_separate_vision:
-                                    setattr(
-                                        session,
-                                        "_openai_tools_unsupported_with_images",
-                                        True,
-                                    )
-                        llm_kwargs.pop("tools", None)
-                        round_tools = None
-                        proactive_tools = None
-                        round_tool_deltas = []
-                        round_has_tool_deltas = False
-                        round_reasoning = ""
-                        round_raw_content = ""
-
-                collected_calls = (
-                    ChatOpenAI.collect_tool_calls(round_tool_deltas)
-                    if round_tool_deltas
-                    else []
-                )
-                if not collected_calls:
-                    break
-                if abort_reason_code == PROACTIVE_REASON_DELIVERY_PREEMPTED:
-                    break
-                if not round_tools:
-                    active_logger.warning(
-                        "[%s] Phase 2 model emitted %d tool call(s) on final tool-disabled round; ignoring and aborting draft",
-                        lanlan_name,
-                        len(collected_calls),
-                    )
-                    # Discard any draft accumulated before stray final-round tool
-                    # deltas so spoken text cannot claim unexecuted tool effects.
-                    buffer = ""
-                    full_text = ""
-                    pass_probe = ""
-                    _abort(PROACTIVE_REASON_PASS_GENERATION_EMPTY)
-                    break
-
-                # Intermediate tool-call round: discard any partial spoken draft
-                # accumulated before the tool_call deltas arrived.
-                buffer = ""
-                tag_parsed = False
-                source_tag = ""
-                full_text = ""
-                pipe_count = 0
-                aborted = False
-                abort_reason_code = None
-                pass_probe = ""
-                thinking_stripper = _make_thinking_stripper()
-
-                from main_logic.core._shared import proactive_phase2_tool_call_scope
-
-                tool_registry = getattr(mgr, "tool_registry", None)
-                only_looks_up_fn = getattr(mgr, "_only_looks_up", None)
-                executed_loop_calls: list[dict[str, Any]] = []
-                executed_safe_calls: list[dict[str, Any]] = []
-                round_tool_results: list[dict[str, Any]] = []
-                preempted_during_tools = False
-
-                def _is_offered_builtin_tool(name: str) -> bool:
-                    if name not in allowed_tool_names or tool_registry is None:
-                        return False
-                    get_def = getattr(tool_registry, "get", None)
-                    if not callable(get_def):
-                        return allowed_tool_defs is None
-                    live_def = get_def(name)
-                    if live_def is None:
-                        return False
-                    live_meta = getattr(live_def, "metadata", None) or {}
-                    if live_meta.get("source") != "builtin":
-                        return False
-                    if allowed_tool_defs is not None:
-                        offered_def = allowed_tool_defs.get(name)
-                        if offered_def is None:
-                            return False
-                        offered_handler = getattr(offered_def, "handler", None)
-                        live_handler = getattr(live_def, "handler", None)
-                        if offered_handler is not None and live_handler != offered_handler:
-                            return False
-                        if offered_handler is None and live_def is not offered_def:
-                            return False
-                    return True
-
-                try:
-                    for idx, call_agg in enumerate(collected_calls):
-                        if mgr.state.is_proactive_preempted(proactive_sid) or not _proactive_turn_still_owned(
-                            mgr, proactive_sid
-                        ):
-                            preempted_during_tools = True
+                            _abort(PROACTIVE_REASON_DELIVERY_PREEMPTED)
                             break
-                        call_id = call_agg.id or f"{fallback_call_prefix}_{tool_round_idx}_{idx}"
-                        tool_name = (call_agg.name or "").strip()
-                        raw_args = call_agg.arguments or "{}"
-                        if not _is_offered_builtin_tool(tool_name):
-                            result = ToolResult(
-                                call_id=call_id,
-                                name=tool_name,
-                                output={"error": f"tool '{tool_name}' is not allowed during proactive chat"},
-                                is_error=True,
-                                error_message="disallowed proactive tool",
-                            )
-                        else:
-                            tc = ToolCall(
-                                name=tool_name,
-                                arguments=parse_arguments_json(raw_args),
-                                call_id=call_id,
-                                raw_arguments=raw_args,
-                            )
-                            try:
-                                with proactive_phase2_tool_call_scope():
-                                    result = await tool_registry.execute(tc)
-                            except Exception as tool_exc:
-                                active_logger.warning(
-                                    "[%s] Phase 2 tool '%s' raised %s",
-                                    lanlan_name,
-                                    tool_name,
-                                    type(tool_exc).__name__,
-                                )
-                                result = ToolResult(
-                                    call_id=call_id,
-                                    name=tool_name,
-                                    output={"error": f"{type(tool_exc).__name__}: {tool_exc}"},
-                                    is_error=True,
-                                    error_message=str(tool_exc),
-                                )
-                            is_readonly = (
-                                bool(only_looks_up_fn(tool_name))
-                                if callable(only_looks_up_fn)
-                                else (tool_name in _PROACTIVE_READONLY_TOOL_NAMES)
-                            )
-                            raw_out = getattr(result, "output", None)
-                            is_confirmed_noop_dispatch = (
-                                tool_name == DISPATCH_TOOL_NAME
-                                and isinstance(raw_out, str)
-                                and raw_out.strip() in _DISPATCH_NON_ACTING_OUTPUTS
-                            )
+                        content = chunk.content if hasattr(chunk, "content") else ""
+                        if thinking_stripper is not None and content:
+                            content = thinking_stripper.feed(content)
+                        if not content:
+                            continue
+
+                        if not tag_parsed:
+                            buffer += content
+                            if "[PASS]" in buffer.upper():
+                                _abort(PROACTIVE_REASON_PASS_MODEL_PASS)
+                                break
+                            parsed = _parse_proactive_phase2_prefix(buffer)
+                            if parsed is None:
+                                # Recovery needs the complete output: a chunk may
+                                # end inside a label, separator, or ordinary path.
+                                # Bound pending data by the provider's generation
+                                # budget; the cleaned body keeps its stricter limit.
+                                if (
+                                    sum(buffer.count(mark) for mark in ("|", "｜")) >= 2
+                                    or count_tokens(buffer)
+                                    > PROACTIVE_PHASE2_GENERATE_MAX_TOKENS
+                                ):
+                                    _abort(PROACTIVE_REASON_PASS_GENERATION_EMPTY)
+                                    break
+                                continue
+                            cleaned, source_tag = parsed
+                            tag_parsed = True
+                            buffer = ""
+
                             if (
-                                not is_readonly
-                                and not getattr(result, "is_error", False)
-                                and not is_confirmed_noop_dispatch
+                                source_tag == "PASS"
+                                or "[PASS]" in cleaned.upper()
+                                or _text_is_pass_sentinel(cleaned)
                             ):
-                                acted_through_tools = True
+                                print(f"[{lanlan_name}] Phase 2 流式检测到 PASS，abort")
+                                _abort(PROACTIVE_REASON_PASS_MODEL_PASS)
+                                break
 
-                        safe_call_entry: dict[str, Any] = {
-                            "id": call_id,
-                            "type": "function",
-                            "function": {
-                                "name": tool_name,
-                                "arguments": raw_args,
-                            },
-                        }
-                        loop_call_entry = dict(safe_call_entry)
-                        extra_content = getattr(call_agg, "extra_content", None)
-                        if extra_content:
-                            loop_call_entry["extra_content"] = extra_content
-                        executed_loop_calls.append(loop_call_entry)
-                        executed_safe_calls.append(safe_call_entry)
-                        round_tool_results.append(
-                            {
-                                "role": "tool",
-                                "tool_call_id": call_id,
-                                "name": tool_name,
-                                "content": _bound_proactive_tool_output(
-                                    result.output_as_json_string()
-                                ),
-                            }
-                        )
-                finally:
-                    # Flush any calls that already returned before a mid-batch
-                    # preemption, timeout, or cancellation so side effects stay
-                    # recorded in conversation history (never unfinished calls).
-                    if executed_loop_calls:
-                        loop_assistant_turn: dict[str, Any] = {
-                            "role": "assistant",
-                            "content": round_raw_content or "",
-                            "tool_calls": executed_loop_calls,
-                        }
-                        if round_reasoning:
-                            loop_assistant_turn["reasoning_content"] = round_reasoning
-                        safe_assistant_turn: dict[str, Any] = {
-                            "role": "assistant",
-                            "content": "",
-                            "tool_calls": executed_safe_calls,
-                        }
-                        loop_messages.append(loop_assistant_turn)
-                        loop_messages.extend(round_tool_results)
-                        persisted_tool_messages.append(safe_assistant_turn)
-                        persisted_tool_messages.extend(round_tool_results)
-                        active_logger.info(
-                            "[%s] Phase 2 tool round %d completed (%d call(s), acted=%s)",
-                            lanlan_name,
-                            tool_round_idx + 1,
-                            len(executed_loop_calls),
-                            acted_through_tools,
-                        )
+                            if cleaned.strip():
+                                combined = pass_probe + cleaned
+                                if "[PASS]" in combined.upper():
+                                    print(
+                                        f"[{lanlan_name}] Phase 2 流式检测到 [PASS]，abort"
+                                    )
+                                    _abort(PROACTIVE_REASON_PASS_MODEL_PASS)
+                                    break
+                                safe_text = (
+                                    combined[:-pass_probe_len]
+                                    if len(combined) > pass_probe_len
+                                    else ""
+                                )
+                                pass_probe = (
+                                    combined[-pass_probe_len:]
+                                    if len(combined) >= pass_probe_len
+                                    else combined
+                                )
+                                if await _emit_safe(safe_text):
+                                    break
+                            continue
 
-                if preempted_during_tools or not executed_loop_calls:
-                    _abort(PROACTIVE_REASON_DELIVERY_PREEMPTED)
-                    break
-    except asyncio.CancelledError:
-        _persist_acted_tool_rounds_on_cancel()
-        raise
+                        combined = pass_probe + content
+                        if "[PASS]" in combined.upper():
+                            print(f"[{lanlan_name}] Phase 2 流式检测到内嵌 [PASS]，abort")
+                            _abort(PROACTIVE_REASON_PASS_MODEL_PASS)
+                            break
+                        safe_text = (
+                            combined[:-pass_probe_len]
+                            if len(combined) > pass_probe_len
+                            else ""
+                        )
+                        pass_probe = (
+                            combined[-pass_probe_len:]
+                            if len(combined) >= pass_probe_len
+                            else combined
+                        )
+                        if safe_text and await _emit_safe(safe_text):
+                            break
     except (asyncio.TimeoutError, Exception) as exc:
         active_logger.warning(
             "[%s] Phase 2 流式调用异常: %s: %s",
@@ -1827,31 +1286,14 @@ async def _generate_phase2_stream(
                         use_vision=phase2_use_vision,
                         disable_thinking=phase2_disable_thinking,
                     ) as fix_llm:
-                        if messages and loop_messages:
-                            # make_llm may degrade messages[0] in place when privacy
-                            # mode enables mid-round; mirror it before invoking fix_llm.
-                            loop_messages[0] = messages[0]
-                        fix_messages = (
-                            [
-                                *loop_messages,
-                                HumanMessage(
-                                    content=render_format_fix_instruction(
-                                        proactive_lang, master_name
-                                    )
-                                ),
-                            ]
-                            if persisted_tool_messages
-                            else [messages[0], HumanMessage(content=fix_human_content)]
+                        fix_response = await fix_llm.ainvoke(
+                            [messages[0], HumanMessage(content=fix_human_content)]
                         )
-                        fix_response = await fix_llm.ainvoke(fix_messages)
                         fix_text = (
                             fix_response.content
                             if hasattr(fix_response, "content")
                             else ""
                         ) or ""
-            except asyncio.CancelledError:
-                _persist_acted_tool_rounds_on_cancel()
-                raise
             except Exception as exc:
                 active_logger.warning(
                     "[%s] Phase 2 格式自救 regen 失败: %s",
@@ -1892,11 +1334,7 @@ async def _generate_phase2_stream(
     if aborted or not full_text.strip():
         final_reason = abort_reason_code or PROACTIVE_REASON_PASS_GENERATION_EMPTY
         if _proactive_turn_still_owned(mgr, proactive_sid):
-            try:
-                await mgr.handle_new_message()
-            except asyncio.CancelledError:
-                _persist_acted_tool_rounds_on_cancel()
-                raise
+            await mgr.handle_new_message()
             active_logger.debug(
                 "[%s] Phase 2 abort，已中断 TTS + 前端音频", lanlan_name
             )
@@ -1912,10 +1350,7 @@ async def _generate_phase2_stream(
                     final_reason,
                     message="Phase 2 流式输出被拦截或为空",
                 )
-            ),
-            tool_rounds=tuple(persisted_tool_messages),
-            live_tool_rounds=tuple(loop_messages[base_message_count:]),
-            acted_through_tools=acted_through_tools,
+            )
         )
 
     full_text, leak_tag = _strip_proactive_screen_tag_leak(full_text)
@@ -1924,11 +1359,7 @@ async def _generate_phase2_stream(
     response_text = _strip_proactive_intent_label_leak(full_text.strip())
     if not response_text:
         if _proactive_turn_still_owned(mgr, proactive_sid):
-            try:
-                await mgr.handle_new_message()
-            except asyncio.CancelledError:
-                _persist_acted_tool_rounds_on_cancel()
-                raise
+            await mgr.handle_new_message()
         else:
             active_logger.info(
                 "[%s] cleaned proactive output is empty but user already "
@@ -1941,10 +1372,7 @@ async def _generate_phase2_stream(
                     PROACTIVE_REASON_PASS_GENERATION_EMPTY,
                     message="Phase 2 清理后输出为空",
                 )
-            ),
-            tool_rounds=tuple(persisted_tool_messages),
-            live_tool_rounds=tuple(loop_messages[base_message_count:]),
-            acted_through_tools=acted_through_tools,
+            )
         )
     active_logger.debug(
         "[%s] Phase 2 流式完成 (vision=%s, len=%s chars)",
@@ -1961,9 +1389,6 @@ async def _generate_phase2_stream(
         full_text=full_text,
         response_text=response_text,
         source_tag=source_tag,
-        tool_rounds=tuple(persisted_tool_messages),
-        live_tool_rounds=tuple(loop_messages[base_message_count:]),
-        acted_through_tools=acted_through_tools,
     )
 
 
@@ -1992,9 +1417,6 @@ async def _guard_phase2_output(
     proactive_lang: str,
     master_name: str,
     log: logging.Logger | None = None,
-    tool_rounds: tuple[dict[str, Any], ...] = (),
-    live_tool_rounds: tuple[dict[str, Any], ...] = (),
-    acted_through_tools: bool = False,
 ) -> Phase2GuardedOutput:
     """Apply Phase 2 dedup and data guards in their established order."""
     active_logger = log or logger
@@ -2012,8 +1434,6 @@ async def _guard_phase2_output(
             selected_music_link=selected_music_link,
             music_content=music_content,
             is_music_used=is_music_used,
-            tool_rounds=tool_rounds,
-            acted_through_tools=acted_through_tools,
         )
 
     music_only_pending = (
@@ -2366,31 +1786,16 @@ async def _guard_phase2_output(
                     use_vision=phase2_use_vision,
                     disable_thinking=phase2_disable_thinking,
                 ) as regen_llm:
-                    regen_tool_rounds = live_tool_rounds or tool_rounds
-                    if regen_tool_rounds and len(messages) >= 2:
-                        regen_messages: list[Any] = [
-                            messages[0],
-                            messages[1],
-                            *regen_tool_rounds,
-                            HumanMessage(content=avoid_message),
-                        ]
-                    else:
-                        regen_messages = [
-                            messages[0],
-                            HumanMessage(content=regen_human_content),
-                        ]
+                    regen_messages = [
+                        messages[0],
+                        HumanMessage(content=regen_human_content),
+                    ]
                     regen_response = await regen_llm.ainvoke(regen_messages)
                     regen_text = (
                         regen_response.content
                         if hasattr(regen_response, "content")
                         else ""
                     ) or ""
-        except asyncio.CancelledError:
-            if acted_through_tools and tool_rounds:
-                recorder = getattr(mgr, "record_proactive_tool_rounds", None)
-                if callable(recorder):
-                    recorder(list(tool_rounds))
-            raise
         except Exception as exc:
             active_logger.warning(
                 "[%s] proactive BM25 regen LLM call failed: %s",

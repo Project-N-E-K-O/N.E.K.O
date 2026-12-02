@@ -730,87 +730,6 @@ class ProactiveMixin:
                     self._respawn_tts_worker()
             return True
 
-    def record_proactive_tool_rounds(self, tool_rounds: list[dict]) -> int:
-        """Persist route-safe proactive Phase 2 tool rounds onto the active session."""
-        if not tool_rounds or not self.session:
-            return 0
-        recorder = getattr(self.session, "record_proactive_tool_rounds", None)
-        if callable(recorder):
-            return int(recorder(tool_rounds) or 0)
-        history = getattr(self.session, "_conversation_history", None)
-        if not isinstance(history, list):
-            return 0
-        existing_call_ids: set[str] = set()
-        for existing in history:
-            if not isinstance(existing, dict):
-                continue
-            if existing.get("role") == "tool" and existing.get("tool_call_id"):
-                existing_call_ids.add(str(existing["tool_call_id"]))
-            elif existing.get("role") == "assistant" and existing.get("tool_calls"):
-                for tc in existing.get("tool_calls") or ():
-                    if isinstance(tc, dict) and tc.get("id"):
-                        existing_call_ids.add(str(tc["id"]))
-        recorded = 0
-        added_call_ids: set[str] = set()
-        for msg in tool_rounds:
-            if not isinstance(msg, dict):
-                continue
-            role = msg.get("role")
-            if role == "assistant" and msg.get("tool_calls"):
-                clean_calls = []
-                for tc in (msg.get("tool_calls") or ()):
-                    if not isinstance(tc, dict):
-                        continue
-                    tc_id = str(tc.get("id") or "")
-                    if tc_id and (tc_id in existing_call_ids or tc_id in added_call_ids):
-                        continue
-                    clean_calls.append({k: v for k, v in tc.items() if k != "extra_content"})
-                    if tc_id:
-                        added_call_ids.add(tc_id)
-                if not clean_calls:
-                    continue
-                history.append({
-                    "role": "assistant",
-                    "content": msg.get("content") or "",
-                    "tool_calls": clean_calls,
-                })
-                recorded += 1
-            elif role == "tool":
-                tc_id = str(msg.get("tool_call_id") or "")
-                if tc_id and (tc_id in existing_call_ids or tc_id not in added_call_ids):
-                    continue
-                history.append(dict(msg))
-        return recorded
-
-    def drop_consumed_passive_callbacks(self, commission_ids) -> int:
-        """Drop queued passive task callbacks already surfaced by proactive chat.
-
-        Only removes passive callbacks whose ``task_id`` matches and that carry
-        no unshown ``media_images``; proactive callbacks and image-bearing
-        callbacks stay intact.
-        """
-        target_ids = {str(cid).strip() for cid in (commission_ids or ()) if str(cid or "").strip()}
-        if not target_ids:
-            return 0
-        pending = getattr(self, "pending_agent_callbacks", None)
-        if not pending:
-            return 0
-        kept = []
-        removed = 0
-        for cb in pending:
-            if (
-                isinstance(cb, dict)
-                and (cb.get("delivery_mode") or "").strip().lower() == "passive"
-                and str(cb.get("task_id") or "").strip() in target_ids
-                and not (cb.get("media_images") or [])
-            ):
-                removed += 1
-                continue
-            kept.append(cb)
-        if removed:
-            self.pending_agent_callbacks = kept
-        return removed
-
     async def finish_proactive_delivery(
         self,
         full_text: str,
@@ -821,8 +740,6 @@ class ProactiveMixin:
         expected_user_engagement_time: Any = Ellipsis,
         expected_round_id: str | None = None,
         vision_consent_epoch: int | None = None,
-        tool_rounds: list[dict] | None = None,
-        acted_through_tools: bool = False,
     ) -> bool:
         """Wrap-up after streaming completes: deliver the full text in one shot + record history + TTS/turn end signals.
 
@@ -978,8 +895,6 @@ class ProactiveMixin:
             self._flush_ai_turn_text_to_tracker(turn_type="proactive_reply")
 
             if self.session and hasattr(self.session, '_conversation_history'):
-                if tool_rounds:
-                    self.record_proactive_tool_rounds(tool_rounds)
                 # action_note enters history only, never frontend send_lanlan_response
                 # or TTS. Empty full_text with nonempty notes currently cannot occur
                 # (proactive requires text), but concatenation still handles it defensively.
@@ -1094,11 +1009,9 @@ class ProactiveMixin:
                 self.current_speech_id == commit_sid
                 and getattr(self, "last_user_engagement_time", None) == engagement_at_commit
             ):
-                # Carried as by every other turn end; Phase 2 built-in tools
-                # may also have acted on this proactive turn.
+                # Carried as by every other turn end, though a turn she
+                # starts herself has no task tools to act through.
                 if self._close_turn_tool_state():
-                    turn_end_msg['acted_through_tools'] = True
-                if acted_through_tools:
                     turn_end_msg['acted_through_tools'] = True
             else:
                 # The user began a turn while this one was being delivered

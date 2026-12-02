@@ -77,21 +77,6 @@ def ledger_path() -> Any:
     return HostPaths(root).ledger_db()
 
 
-def configured_root() -> Any:
-    """Return the ``root`` option passed to ``configure``, or None. Builds nothing."""
-    with _lock:
-        return _options.get("root")
-
-
-def space_path() -> Any:
-    """Return where this process's task agent space directory is, or would be. Builds nothing."""
-    from nekopower.host.paths import HostPaths
-
-    with _lock:
-        root = _options.get("root")
-    return HostPaths(root).space().root
-
-
 def get_host() -> Any:
     """Return the process's host, building it on the first call.
 
