@@ -952,6 +952,7 @@ function CompactChatApp({
   messageListAriaLabel: _messageListAriaLabel,
   composerToolsAriaLabel: _composerToolsAriaLabel,
   composerHidden = false,
+  goodbyeComposerHidden = false,
   composerDisabled = false,
   compactInputLocked = false,
   catLocalTextOnly = false,
@@ -1110,7 +1111,6 @@ function CompactChatApp({
   const compactSpeechFallbackTimerRef = useRef<number | null>(null);
   const isCompactSurfaceRef = useRef(false);
   const speechPlaybackStateRef = useRef<SpeechPlaybackState | null>(null);
-  const [compactPreviewTextVisible, setCompactPreviewTextVisible] = useState('');
   const [compactSpeechVisibleLength, setCompactSpeechVisibleLength] = useState(0);
   const [compactSpeechFallbackRevealActive, setCompactSpeechFallbackRevealActive] = useState(false);
   const [speechPlaybackState, setSpeechPlaybackState] = useState<SpeechPlaybackState | null>(null);
@@ -1991,7 +1991,7 @@ function CompactChatApp({
   const compactSpeechPreservedText = (compactSpeechModeActive && !compactMessagePreview?.isStreaming)
     ? compactSpeechPreviewTextRef.current
     : '';
-  const compactEmptyStateText = guideChatButtonsLocked
+  const compactEmptyStateText = guideChatButtonsLocked || goodbyeComposerHidden
     ? ''
     : theaterFreeInputHint || (composerHidden
       ? i18n('chat.companionEmptyState', getChatCompanionEmptyStateFallback())
@@ -2009,6 +2009,9 @@ function CompactChatApp({
       : compactMessagePreview?.text
       || compactEmptyStateText;
   const compactPreviewIsStreaming = compactSpeechModeActive;
+  const [compactPreviewTextVisible, setCompactPreviewTextVisible] = useState(
+    compactPreviewIsStreaming ? '' : compactPreviewText,
+  );
   const compactPreviewAllowsScroll = compactPreviewIsStreaming || !!compactMessagePreview?.isGuide;
   const compactPreviewSpeechDuration = useMemo(() => {
     if (!compactPreviewIsStreaming || !compactMatchedSpeechPlaybackState) {
@@ -2023,10 +2026,11 @@ function CompactChatApp({
   }, [compactMatchedSpeechPlaybackState, compactPreviewIsStreaming, compactPreviewText.length]);
   const compactPreviewDisplayText = useMemo(() => {
     if (!compactPreviewIsStreaming) {
-      if (!compactPreviewText) {
-        return '';
+      if (!isCompactSurface || compactMessagePreview?.isGuide) {
+        return compactPreviewText;
       }
-      return compactPreviewTextVisible || compactPreviewText;
+      // An empty prefix is the first frame of the reveal.
+      return compactPreviewText.startsWith(compactPreviewTextVisible) ? compactPreviewTextVisible : '';
     }
     const visibleLength = Math.min(compactPreviewText.length, compactSpeechVisibleLength);
     if (visibleLength <= 0) {
@@ -2034,11 +2038,12 @@ function CompactChatApp({
     }
     return compactPreviewText.slice(0, visibleLength);
   }, [
+    compactMessagePreview?.isGuide,
     compactPreviewIsStreaming,
-    compactPreviewSpeechDuration,
     compactSpeechVisibleLength,
     compactPreviewText,
     compactPreviewTextVisible,
+    isCompactSurface,
   ]);
   const compactPreviewDisplayContent = useMemo(() => {
     if (!compactPreviewIsStreaming || !compactPreviewDisplayText) {
