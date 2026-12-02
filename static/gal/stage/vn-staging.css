@@ -1,19 +1,19 @@
-/* vn-staging.css — 人物 / 背景 / 文字出场效果（M19） */
+/* vn-staging.css — character / background / text entrance effects */
 
-/* ---- 附加效果层 ---- */
+/* ---- Extra effect layer ---- */
 .vnst-fx { position: fixed; inset: 0; pointer-events: none; z-index: 8; }
 .vnst-flash { background: #fff; animation: vnst-flash var(--vnst-ms, 420ms) ease-out forwards; }
 @keyframes vnst-flash { 0% { opacity: .95; } 100% { opacity: 0; } }
-.vnst-curtain { z-index: 3; opacity: 0; }          /* 背景转场黑 / 白场：在背景之上、立绘(1)之上？不——只盖背景，所以放 0.5 */
+.vnst-curtain { z-index: 3; opacity: 0; }          /* Background transition black/white fade: covers only the background, not the sprite (overridden below) */
 .vnst-curtain { z-index: 0; }
 .vnst-black { background: #05050a; }
 .vnst-white { background: #fbf8f2; }
 #vnst-bg-old { position: fixed; inset: 0; background-size: cover; background-position: center; pointer-events: none; }
 
-/* 残影：立绘后面拖两层半透明影子 */
+/* Afterimage: two translucent shadows trailing behind the sprite */
 #live2d-container.vnst-ghost { filter: drop-shadow(-40px 0 0 rgba(255,255,255,.28)) drop-shadow(-80px 0 0 rgba(255,255,255,.14)); }
 
-/* ---- 文字出场：每个字一个 span，加 .on 时出现 ---- */
+/* ---- Text entrance: one span per character, shown when .on is added ---- */
 #demovn-text .vnst-ch { display: inline-block; white-space: pre; opacity: 0; }
 #demovn-text .vnst-ch.on { opacity: 1; }
 #demovn-text[data-reveal="typewriter"] .vnst-ch.on { opacity: 1; }
@@ -30,7 +30,7 @@
 #demovn-text[data-reveal="spread"] .vnst-ch { letter-spacing: .6em; transition: opacity .5s ease, letter-spacing .9s cubic-bezier(.2,.8,.2,1); }
 #demovn-text[data-reveal="spread"] .vnst-ch.on { letter-spacing: inherit; }
 
-/* ---- 设置面板 ---- */
+/* ---- Settings panel ---- */
 .vnst-panel { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; }
 .vnst-panel label { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: rgba(244,238,232,.6); }
 .vnst-panel select, .vnst-panel input[type=range] { width: 100%; }

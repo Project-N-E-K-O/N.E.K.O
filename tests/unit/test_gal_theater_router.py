@@ -1,0 +1,100 @@
+"""The /theater-gen/* forwarder only lets local pages modify, and always sends the service token."""
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from main_routers import gal_theater_router as gtr
+
+
+@pytest.fixture
+def client(monkeypatch):
+    calls = {'ensure': 0, 'forward': []}
+
+    def fake_ensure():
+        calls['ensure'] += 1
+        return True
+
+    async def fake_forward(method, url, body, headers, timeout):
+        calls['forward'].append({'method': method, 'url': url, 'body': body, 'headers': headers})
+        return httpx.Response(200, json={'ok': True}, headers={'content-type': 'application/json'})
+
+    monkeypatch.setattr(gtr, 'ensure_service', fake_ensure)
+    monkeypatch.setattr(gtr, '_forward', fake_forward)
+    monkeypatch.setattr(gtr, '_gen_port', 4321)
+    app = FastAPI()
+    app.include_router(gtr.router)
+    with TestClient(app, base_url='http://testserver') as c:
+        yield c, calls
+
+
+@pytest.mark.parametrize('headers', [
+    {},                                                    # no Origin / Referer at all
+    {'Origin': 'https://evil.example'},                    # foreign page
+    {'Referer': 'https://evil.example/page'},
+    {'Origin': 'http://127.0.0.1.evil.example'},           # look-alike host
+    {'Origin': 'null'},
+])
+def test_modifying_request_from_a_foreign_page_is_refused(client, headers):
+    c, calls = client
+    r = c.post('/theater-gen/sources', json={'image': 'api'}, headers=headers)
+    assert r.status_code == 403
+    assert r.json()['reason'] == 'csrf_validation_failed'
+    # Refused before anything starts or is forwarded.
+    assert calls['ensure'] == 0
+    assert calls['forward'] == []
+
+
+def test_same_origin_post_is_forwarded_with_the_service_token(client):
+    c, calls = client
+    r = c.post('/theater-gen/cg?x=1', content=b'{"line": "a"}', headers={
+        'Origin': 'http://testserver', 'Content-Type': 'application/json',
+        gtr._TOKEN_HEADER: 'forged-by-the-page'})
+    assert r.status_code == 200
+    assert calls['ensure'] == 1
+    [fwd] = calls['forward']
+    assert fwd['method'] == 'POST'
+    assert fwd['url'] == 'http://127.0.0.1:4321/theater-gen/cg?x=1'
+    assert fwd['body'] == b'{"line": "a"}'
+    # The token is the router's own secret, never whatever the page sent.
+    assert fwd['headers'][gtr._TOKEN_HEADER] == gtr._HOST_TOKEN
+    assert gtr._HOST_TOKEN and gtr._HOST_TOKEN != 'forged-by-the-page'
+
+
+def test_get_is_forwarded_with_the_service_token_without_origin(client):
+    c, calls = client
+    r = c.get('/theater-gen/media')
+    assert r.status_code == 200
+    [fwd] = calls['forward']
+    assert fwd['method'] == 'GET' and fwd['body'] is None
+    assert fwd['headers'][gtr._TOKEN_HEADER] == gtr._HOST_TOKEN
+
+
+def test_path_traversal_is_refused(client):
+    c, calls = client
+    r = c.get('/theater-gen/%2e%2e/secret')
+    assert r.status_code == 400
+    assert calls['forward'] == []
+
+
+def test_fallback_origin_check_accepts_only_loopback(client, monkeypatch):
+    # Without the shared allow-list helper the router falls back to a loopback-only rule.
+    import main_routers.system_router._shared as shared
+
+    def boom(request):
+        raise RuntimeError('unavailable')
+
+    monkeypatch.setattr(shared, '_get_allowed_local_origins', boom)
+    c, calls = client
+    assert c.post('/theater-gen/sources', json={}, headers={'Origin': 'http://localhost:48911'}).status_code == 200
+    assert c.post('/theater-gen/sources', json={}, headers={'Origin': 'http://localhost.evil.example'}).status_code == 403
+    assert len(calls['forward']) == 1
+
+
+def test_unavailable_service_answers_503(client, monkeypatch):
+    c, calls = client
+    monkeypatch.setattr(gtr, 'ensure_service', lambda: False)
+    r = c.get('/theater-gen/sources')
+    assert r.status_code == 503 and r.json()['reason'] == 'gen_unavailable'
+    assert calls['forward'] == []

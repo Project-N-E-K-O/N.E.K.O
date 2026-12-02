@@ -1,23 +1,15 @@
 # -*- coding: utf-8 -*-
-"""M22 image quality: unified art style, mood-based style selection, CG with character-card references, and post-render quality checks with retries.
+"""Image quality for the curtain: one art style, mood-based lighting, character references, quality checks.
 
-Why this layer exists (2026-11-25 user feedback + measurements):
-  - With "complex, many elements, many light sources" prompts, GPT image generation tends to: blur overall, smear details into a mess,
-    fill the frame with highlights / specular reflections, and bleed colors into each other.
-  - CG rendering first asks the text model for a prompt; when step-3.5-flash is rate-limited (429) / reasoning eats the budget (empty body), the whole CG fails,
-    and the frontend can only show an "illustration card" (a text blurb), so the user sees "text instead of a picture".
-  - Characters in CGs were described by text alone, so they did not look like her.
-
-Approach:
-  (1) STYLE_BASE: a shared style base for all images (clean cel shading, crisp line art, limited palette, a single soft key light, low reflectivity),
-     plus NEGATIVE (things explicitly unwanted). Mood -> STYLE_MOOD picks a lighting / color set (more complex is not better).
-  (2) Prompt slimming: trim the text model's long prompt to its core (location + 3 props + lighting) and drop words like "highly detailed / intricate /
-     glossy / reflections / volumetric" that push the image toward blur and highlights.
-  (3) CG: when a character card exists (assets/cast/<id>/turnaround.png turnaround, else fullbody.png), use /images/edits
-     and pass the character reference to the model; the prompt states "same person as the reference image".
-  (4) CG prompt: when the text model fails (429 / empty / bad JSON), build one locally from "scene + shot description + type" instead of failing the whole image.
-  (5) Quality check: after rendering, compute sharpness (edge variance), highlight ratio, and color separation; if it fails, re-render once with a more conservative style
-     and keep the higher-scoring of the two. Scores are written into the result for the admin view.
+  (1) STYLE_BASE is shared by every image (clean cel shading, crisp line art, limited palette,
+      one soft key light, matte surfaces) plus NEGATIVE; the scene mood picks one STYLE_MOOD set.
+  (2) The text model's prompt is slimmed to its core (place, a few props, light) and words that
+      push image models towards blur and glare ("highly detailed", "glossy", ...) are dropped.
+  (3) An illustration showing a character with a reference sheet under CAST_DIR/<id>/ is rendered
+      with /images/edits and that sheet as the reference.
+  (4) When the text model gives no illustration prompt, one is built locally.
+  (5) After rendering: sharpness, highlight ratio and colour separation are measured; a failing
+      image is re-rendered once in a plainer style and the better of the two is kept.
 """
 from __future__ import annotations
 
@@ -30,8 +22,8 @@ import urllib.error
 import urllib.request
 import uuid
 
-import gal_paths  # M45
-DEMO_ENV = gal_paths.HOME
+import gal_paths
+
 CAST_DIR = gal_paths.CAST_IMG
 
 STYLE_BASE = ('anime visual novel art, clean cel shading, crisp clean lineart, sharp focus, '
@@ -39,7 +31,7 @@ STYLE_BASE = ('anime visual novel art, clean cel shading, crisp clean lineart, s
               'soft single key light, matte surfaces, gentle contrast, uncluttered composition')
 NEGATIVE = ('no blur, no haze, no bloom, no lens flare, no glare, no glossy reflections, no wet shiny floor, '
             'no blown-out highlights, no muddy or blended colors, no noise, no text, no watermark, no signature')
-# 氛围 → 光线 / 色调（每组只给 1 个主光 + 1 个色调，避免多光源）
+# Mood -> light / palette (one key light and one palette each: no multi-light setups).
 STYLE_MOOD = {
     'warm':    'warm afternoon light from one window, soft beige and peach tones',
     'dusk':    'golden hour sunlight from the side, warm orange and soft violet tones',
@@ -52,10 +44,10 @@ STYLE_MOOD = {
     'dream':   'soft diffuse light, pale lavender and white tones',
     'default': 'soft daylight, natural balanced colors',
 }
-# 重画时用的更保守的一组（再平一点、颜色再少一点）
+# Plainer set used for the single re-render (flatter light, fewer colours).
 SAFE_RETRY = ('flat even lighting, simple background shapes, fewer objects, large clean color areas, '
               'very crisp lineart')
-# 会把画面推向发糊 / 高光 / 颜色乱的词，提示词里出现就删
+# Words that push images towards blur / glare / muddy colours; removed from prompts.
 BAD_WORDS = re.compile(r'\b(highly detailed|hyper[- ]?detailed|intricate( details)?|ultra[- ]?detailed|8k|4k|'
                        r'photorealistic|glossy|reflections?|reflective|volumetric( lighting)?|god ?rays|bloom|'
                        r'lens flare|glowing|sparkling|shimmering|bokeh|depth of field|cinematic lighting|'
@@ -90,7 +82,7 @@ def re_any(t, *ws):
 
 
 def slim(prompt, keep=55):
-    """Remove words that cause blur / highlights and trim to roughly the first `keep` English words (core: location + a few objects + lighting)."""
+    """Drop blur / glare words and keep about the first ``keep`` words (place, props, light)."""
     p = BAD_WORDS.sub('', str(prompt or ''))
     p = re.sub(r'\s*,\s*,+', ', ', p)
     p = re.sub(r'(,\s*)?(empty scene|no people|no characters|no text|no watermark)(,\s*)?', ', ', p, flags=re.I)
@@ -122,14 +114,18 @@ def build_cg_prompt(body, kind, scene_text, has_ref):
 
 
 def local_cg_body(scene, show, kind):
-    """When the text model cannot provide a CG prompt, build a usable one locally (the Chinese shot description goes straight to the image model, which understands it)."""
+    """Local illustration prompt for when the text model gives none (the shot text is passed as is)."""
     return 'Scene: %s. What happens: %s.' % (scene or 'indoors', show)
 
 
-# ---------------------------------------------------------------- 质检
+# ---------------------------------------------------------------- quality check
 def score_image(raw):
-    """Return {sharp, highlight, colors, ok, why}. Thresholds come from measuring the existing 29 backgrounds on 2026-11-25:
-    the one with sharpness <1000 is visibly blurry; highlights >1.5% are already glaring; saturation edge strength <14 means colors have merged (clear images are 18~36)."""
+    """Return {sharp, highlight, colors, ok, why}.
+
+    Thresholds were measured on generated backgrounds: sharpness < 1000 looks blurry,
+    highlights > 1.5% look glaring, saturation edge strength < 14 means colours have
+    merged (clean images score 18-36).
+    """
     try:
         from PIL import Image, ImageFilter, ImageStat
     except Exception:
@@ -139,7 +135,7 @@ def score_image(raw):
     sharp = ImageStat.Stat(g.filter(ImageFilter.FIND_EDGES)).var[0]
     hist = g.histogram()
     highlight = sum(hist[246:]) / float(768 * 512)
-    # 色彩分离度：饱和度通道的边缘强度——色块边界清楚时高，颜色互相渗透成一片时低
+    # Colour separation: edge strength of the saturation channel (high when colour areas are clean).
     sat = im.convert('HSV').split()[1]
     colors = round(ImageStat.Stat(sat.filter(ImageFilter.FIND_EDGES)).mean[0], 1)
     why = []
@@ -147,7 +143,7 @@ def score_image(raw):
         why.append('发糊')
     if highlight > 0.015:
         why.append('高光过多')
-    # 低饱和的画（雨天 / 夜晚 / 回忆的灰调）饱和度边缘天然低，只在画面本身有颜色时才判「融成一片」
+    # Low-saturation images (rain / night / memories) naturally score low; only judge colourful ones.
     mean_sat = ImageStat.Stat(sat).mean[0]
     if colors < 14 and mean_sat > 70:
         why.append('颜色融成一片')
@@ -164,8 +160,9 @@ def better(a, b):
     return a if sa >= sb else b
 
 
-# ---------------------------------------------------------------- 角色卡参考图
-def cast_ref(cast_id='yui'):
+# ---------------------------------------------------------------- character references
+def cast_ref(cast_id):
+    """Reference sheet of one character (turnaround preferred), or None."""
     for fn in ('turnaround.png', 'fullbody.png'):
         p = os.path.join(CAST_DIR, cast_id, fn)
         if os.path.exists(p):
@@ -200,7 +197,7 @@ def image_edit_call(cfg, prompt, ref_path, size):
             except Exception:
                 pass
             raise RuntimeError('image_http_%s %s' % (e.code, detail))
-        except Exception:   # 连接被对方断开 / 超时：图像服务偶发，重试一次
+        except Exception:   # dropped connection / timeout from the image service: retry once
             if attempt:
                 raise
     if data is None:
@@ -212,3 +209,28 @@ def image_edit_call(cfg, prompt, ref_path, size):
         with urllib.request.urlopen(item['url'], timeout=120) as r2:
             return r2.read()
     raise RuntimeError('image_bad_response')
+
+
+def read_card(cid):
+    """card.json of one character reference directory, or None."""
+    try:
+        with open(os.path.join(CAST_DIR, cid, 'card.json'), 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def ref_for_names(text):
+    """(reference image, name) of the carded character named in the shot / line, or (None, None)."""
+    if not os.path.isdir(CAST_DIR):
+        return None, None
+    t = str(text or '')
+    for cid in sorted(os.listdir(CAST_DIR)):
+        card = read_card(cid) or {}
+        names = [card.get('name')] + list(card.get('aliases') or [])
+        if any(n and n in t for n in names):
+            for fn in ('turnaround.png', 'fullbody.png', 'face.png'):
+                p = os.path.join(CAST_DIR, cid, fn)
+                if os.path.exists(p):
+                    return p, card.get('name') or cid
+    return None, None

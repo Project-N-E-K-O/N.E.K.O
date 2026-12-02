@@ -1,23 +1,26 @@
 /*!
- * vn-face.js — 说话时的「脸」（M17）
+ * vn-face.js — the "face" while speaking
  *
- * 真人说话时脸不只是嘴在动。这里按语音的节奏，在表情层之上叠很小的「说话附加动作」：
- *   · 重音（音量突起的字）：眉毛轻抬一下 + 头轻点一下（像在强调）
- *   · 句尾最后一个字：头轻轻收一点、眼睛微眯（说完的放松）
- *   · 长句中间换气：一次自然眨眼（真人在停顿处眨眼）
- *   · 大开口（a/o）时：脸颊和下巴随嘴微动（ParamAngleY 下沉一点、ParamCheek 微升），嘴不再像贴上去的
- *   · i/e（咧嘴）时：笑眼微微带一点（ParamEyeL/RSmile），表情更活
- * 全部是「相对表情的增量」，幅度很小，说完 300ms 淡出，不会改掉当前表情。
- * 优先级 55：在表情层(50)之后叠加，在口型嘴形(60)之前。
+ * When people talk, more than the mouth moves. Following the rhythm of the voice, this layers
+ * small "speech accents" on top of the expression layer:
+ *   · Accent (a syllable with a loudness spike): brows lift slightly + a small head nod (emphasis)
+ *   · Last syllable of a sentence: head settles slightly, eyes narrow a bit (relaxing after speaking)
+ *   · Breath pause in a long sentence: one natural blink (people blink at pauses)
+ *   · Wide-open vowels (a/o): cheeks and jaw follow the mouth (ParamAngleY dips, ParamCheek rises)
+ *     so the mouth no longer looks pasted on
+ *   · Spread vowels (i/e): a hint of smiling eyes (ParamEyeL/RSmile) for a livelier face
+ * Everything is a small delta relative to the current expression; it fades out 300ms after
+ * speech ends and never overwrites the expression itself.
+ * Priority 55: applied after the expression layer (50) and before the lip-sync mouth shape (60).
  *
- * 对外：window.DemoVNFace = { start(track, duration), drive(frame), end(), state() }
+ * API: window.DemoVNFace = { start(track, duration), drive(frame), end(), state() }
  */
 (function () {
   'use strict';
 
   var OWNER = 'demo_vn_face';
   var active = false, held = false;
-  var w = 0;                 // 整体权重（说话淡入淡出）
+  var w = 0;                 // overall weight (fades in/out with speech)
   var add = { browY: 0, angY: 0, angX: 0, angZ: 0, cheek: 0, smile: 0, eyeOpen: 0 };
   var goal = { browY: 0, angY: 0, angX: 0, angZ: 0, cheek: 0, smile: 0, eyeOpen: 0 };
   var rmsAvg = 0, lastAccent = -1, lastWordIdx = -1, blinkAt = -1, sway = 0;
@@ -37,7 +40,7 @@
         try {
           var cur = cm.getParameterValueById(id) || 0;
           cm.setParameterValueById(id, clamp(cur + v * w, lo, hi));
-        } catch (e) { /* 参数不存在则跳过 */ }
+        } catch (e) { /* skip parameters the model does not have */ }
       }
       addTo('ParamBrowLY', add.browY, -1, 1); addTo('ParamBrowRY', add.browY, -1, 1);
       addTo('ParamAngleY', add.angY, -30, 30);
@@ -52,10 +55,10 @@
     var m = mgr();
     if (!held || !m) return;
     held = false;
-    try { m.clearTemporaryPoseOverride(OWNER); } catch (e) { /* 忽略 */ }
+    try { m.clearTemporaryPoseOverride(OWNER); } catch (e) { /* ignore */ }
   }
 
-  // 独立的平滑循环（drive 只更新目标；这里每帧把实际值追过去，说完继续淡出）
+  // Independent smoothing loop (drive only updates goals; each frame the actual values chase them and keep fading out after speech)
   function loop(ts) {
     var dt = lastT ? Math.min(0.05, (ts - lastT) / 1000) : 0.016;
     lastT = ts;
@@ -63,10 +66,10 @@
     for (var k in add) {
       var rate = k === 'eyeOpen' ? 30 : (k === 'browY' ? 14 : 8);
       add[k] += (goal[k] - add[k]) * Math.min(1, dt * rate);
-      // 目标自己衰减回 0（重音是一下就过去的）
+      // goals decay back to 0 on their own (an accent is momentary)
       goal[k] *= Math.max(0, 1 - dt * (k === 'eyeOpen' ? 0 : 3.5));
     }
-    if (blinkAt >= 0) {   // 眨眼：120ms 闭 → 120ms 开
+    if (blinkAt >= 0) {   // blink: 120ms close -> 120ms open
       var e = ts - blinkAt;
       goal.eyeOpen = e < 120 ? -0.95 * (e / 120) : (e < 240 ? -0.95 * (1 - (e - 120) / 120) : 0);
       if (e >= 240) blinkAt = -1;
@@ -87,7 +90,7 @@
     for (var k in goal) goal[k] = 0;
   }
 
-  /** 每帧由 vn-voice 调：{ level 开口, rms 音量, sh 当前口型, t 秒, track } */
+  /** Called every frame by vn-voice: { level mouth openness, rms loudness, sh current viseme, t seconds, track } */
   function drive(f) {
     if (!active) return;
     var rms = f.rms || 0, sh = f.sh;
@@ -95,27 +98,27 @@
     var z = sh && sh.z;
     var idx = z && f.track ? f.track.indexOf(z) : -1;
 
-    // ① 重音：进入一个新字、且这个字比平均响 40% 以上 → 眉毛一抬、头一点（同一句至少隔 0.6 秒）
+    // (1) Accent: entering a new syllable that is 40%+ louder than average -> brow lift + head nod (at least 0.6s apart)
     if (idx >= 0 && idx !== lastWordIdx) {
       lastWordIdx = idx;
       if (rms > rmsAvg * 1.4 && f.t - lastAccent > 0.6) {
         lastAccent = f.t; stats.accents++;
         goal.browY = 0.35;
-        goal.angY = -2.2;               // 头往下点
-        goal.angX = sway * 1.2;         // 带一点点侧向，每句方向随机
+        goal.angY = -2.2;               // nod down
+        goal.angX = sway * 1.2;         // slight sideways tilt, random direction per sentence
       }
     }
-    // ② 大开口时：下巴 / 脸颊随嘴（a、o）；咧嘴（i、e）时眼睛带笑
+    // (2) Wide-open vowels (a, o): jaw / cheeks follow the mouth; spread vowels (i, e): eyes smile
     if (z) {
       var big = (z.v === 'a' || z.v === 'o') ? f.level : 0;
       goal.angY = Math.min(goal.angY, -1.2 * big);
       goal.cheek = Math.max(goal.cheek, 0.12 * big);
       var wide = (z.v === 'i' || z.v === 'e' || z.v2 === 'i') ? f.level : 0;
       goal.smile = Math.max(goal.smile, 0.18 * wide);
-      // ③ 句尾最后一个字的后半段：头轻收、眼微眯
+      // (3) Second half of the sentence's last syllable: head settles, eyes narrow slightly
       if (z.last && sh.p > 0.5) { goal.angY = Math.min(goal.angY, -1.5); goal.smile = Math.max(goal.smile, 0.12); }
     }
-    // ④ 换气停顿（rest）里眨一次眼（一句话最多一次，且不在开头 0.8 秒）
+    // (4) Blink once during a breath pause (rest); at most once per sentence, not within the first 0.8s
     if (sh && sh.rest && blinkAt < 0 && !drive._blinked) {
       drive._blinked = true; blinkAt = performance.now(); stats.blinks++;
     }

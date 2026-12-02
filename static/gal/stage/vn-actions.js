@@ -1,22 +1,23 @@
 /*!
- * vn-actions.js — 预设动作库运行时（工作包 F，M3 / B1）
+ * vn-actions.js - runtime for the preset action library.
  *
- * 依据：docs/action-library-plan-20261123.md（第二节 schema、第四节挂载机制、第四节 4.3 执行顺序）。
+ * Schema: static/gal/stage/actions/schema.json.
  *
- * 三层可移植结构：
- *   ① 动作定义  /static/vn/actions/library.json（只写语义通道，跨模型通用；缺失时用内置桩数据）
- *   ② 模型绑定  /static/vn/actions/bindings/<model_key>.json（可选；exp3 / motion3）
- *   ③ 本运行时  把 ①② 翻译成 DemoVNMotion 的公开调用 + setTemporaryPoseOverride
+ * Three portable layers:
+ *   1. Action definitions  /static/gal/stage/actions/library.json (semantic channels only, so they
+ *      work across models; falls back to built-in stub data if missing)
+ *   2. Model bindings      /static/gal/stage/actions/bindings/<model_key>.json (optional; exp3 / motion3)
+ *   3. This runtime        translates 1 + 2 into public DemoVNMotion calls + setTemporaryPoseOverride
  *
- * 公开接口：
- *   window.DemoVNActions.play(id, args)   播放一个动作，返回 Promise<report>
- *   window.DemoVNActions.list()           返回动作库数组（副本）
- *   window.DemoVNActions.lastReport()     最近一次播放的回退/覆盖率报告
- *   window.DemoVNActions.match(text)      用标签把一段文字匹配成动作 id
- *   window.DemoVNActions.stop()           立即清除动作姿态
+ * Public API:
+ *   window.DemoVNActions.play(id, args)   play an action, returns Promise<report>
+ *   window.DemoVNActions.list()           copy of the action library array
+ *   window.DemoVNActions.lastReport()     fallback/coverage report of the last play
+ *   window.DemoVNActions.match(text)      match text to action ids via tags
+ *   window.DemoVNActions.stop()           clear the action pose immediately
  *
- * 不修改任何受保护文件：通过 vn-player 的 hook op（act）接入，收听 demovnactor:snapshot 旁路。
- * 优先级 40 < vn-motion 的 50，因此 peek/表情永远优先。
+ * Touches no other files: hooks in via vn-player's `act` hook op and listens to demovnactor:snapshot.
+ * Priority 40 < vn-motion's 50, so peek/expressions always win.
  */
 (function () {
   'use strict';
@@ -26,24 +27,24 @@
   var LIB_URL = '/static/gal/stage/actions/library.json';
 
   // ---------------------------------------------------------------
-  // 状态
+  // State
   // ---------------------------------------------------------------
-  var lib = [];              // 动作定义数组
+  var lib = [];              // action definitions
   var libIndex = {};         // id -> action
-  var bindings = {};         // 当前模型的绑定表
-  var overridesApplied = false; // 是否已安装 pose override
+  var bindings = {};         // bindings for the current model
+  var overridesApplied = false; // whether the pose override is installed
 
-  // 当前动作姿态
-  var targets = Object.create(null);   // channel -> value（已乘 intensity）
-  var weight = 0;                      // 0..1 淡入淡出
+  // Current action pose
+  var targets = Object.create(null);   // channel -> value (intensity applied)
+  var weight = 0;                      // 0..1 fade weight
   var fadeTimer = null;
   var holdMode = 'none';
-  var seqToken = 0;                    // 每次 play 递增，避免旧回调清掉新动作
+  var seqToken = 0;                    // bumped on every play so stale callbacks can't clear a newer action
   var timers = [];
   var lastReport = null;
 
   // ---------------------------------------------------------------
-  // 内置桩数据（WP-A 的 library.json 到位前使用；schema 与文档 2.2 一致）
+  // Built-in stub data (used until library.json loads; same schema as schema.json)
   // ---------------------------------------------------------------
   var STUB_LIB = [
     {
@@ -122,18 +123,18 @@
   ];
 
   // ---------------------------------------------------------------
-  // 库加载
+  // Library loading
   // ---------------------------------------------------------------
   function setLibrary(arr) {
     lib = Array.isArray(arr) ? arr.slice() : [];
     libIndex = {};
     lib.forEach(function (a) { if (a && a.id) libIndex[a.id] = a; });
-    matchIndex = null;     // 库变了，匹配索引与共享标签集合必须重建
+    matchIndex = null;     // library changed: rebuild match index and shared-tag set
     sharedTags = null;
   }
 
   function loadLibrary() {
-    setLibrary(STUB_LIB);         // 先有桩数据，页面立刻可用
+    setLibrary(STUB_LIB);         // stub data first so the page is usable immediately
     return fetch(LIB_URL, { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
@@ -167,7 +168,7 @@
       .catch(function () { bindings = {}; return null; });
   }
 
-  // 模型加载完成后重新加载一次绑定（初次初始化时模型往往还没就绪）
+  // Reload bindings once the model has loaded (it is often not ready at first init)
   var lastBindingKey = null;
   var bindingRetryTimer = null;
   function ensureBindingsLoaded() {
@@ -189,19 +190,19 @@
         });
         return;
       }
-      if (tries < 40) bindingRetryTimer = setTimeout(tick, 500);   // 最多等 20 秒
+      if (tries < 40) bindingRetryTimer = setTimeout(tick, 500);   // wait up to 20 s
     };
     bindingRetryTimer = setTimeout(tick, 300);
-    // 引擎加载完模型后会派发事件（不同版本名字不一，全部监听）
+    // The engine fires an event after loading a model (name varies by version, so listen to all)
     ['live2d-model-loaded', 'live2d:model-loaded', 'demovn:model-ready'].forEach(function (ev) {
       window.addEventListener(ev, function () { setTimeout(function () { loadBindings(); }, 200); });
     });
-    // 动作层 ready 事件里再补一次
+    // Retry once more on the motion layer's start event
     window.addEventListener('demovn:start', function () { ensureBindingsLoaded(); });
   }
 
   // ---------------------------------------------------------------
-  // 引擎访问
+  // Engine access
   // ---------------------------------------------------------------
   function manager() { return window.live2dManager || null; }
   function coreModel() {
@@ -209,8 +210,8 @@
     var model = m && m.currentModel;
     return (model && model.internalModel) ? model.internalModel.coreModel : null;
   }
-  // 从多个位置探测模型名（实测 0.9.1 里 currentModel.modelUrl 不存在，
-  // 真正的名字在 live2dManager.modelName / settings.jsonPath 上）。
+  // Probe the model name from several places (in practice currentModel.modelUrl may not exist;
+  // the real name lives on live2dManager.modelName / settings.jsonPath).
   function modelKey() {
     var candidates = [];
     var m = safe(function () { return window.live2dManager; }, null);
@@ -221,7 +222,7 @@
       candidates.push(m._lastLoadedModelPath);
       candidates.push(m.modelRootPath);
     }
-    // 最可靠：internalModel.settings.jsonPath
+    // Most reliable: internalModel.settings.jsonPath
     var jsonPath = safe(function () {
       return model && model.internalModel && model.internalModel.settings &&
              (model.internalModel.settings.jsonPath || model.internalModel.settings.url);
@@ -240,15 +241,15 @@
     for (var i = 0; i < candidates.length; i++) {
       var s = candidates[i];
       if (typeof s !== 'string' || !s) continue;
-      // 形如 /static/yui-sister/yui-sister.model3.json -> yui-sister
+      // e.g. /static/yui-sister/yui-sister.model3.json -> yui-sister
       var mm = /\/([^/\\]+?)\.model3\.json/i.exec(s);
       if (mm) return mm[1];
-      // 形如 yui-sister.model3.json（无目录）
+      // e.g. yui-sister.model3.json (no directory)
       mm = /^([^/\\]+?)\.model3\.json$/i.exec(s);
       if (mm) return mm[1];
-      // 形如 modelName 直接是 "yui-sister"
+      // e.g. modelName is just "yui-sister"
       if (/^[A-Za-z0-9._一-龥-]+$/.test(s) && !/\//.test(s)) return s;
-      // 形如目录名 .../yui-sister
+      // e.g. a directory path .../yui-sister
       mm = /\/([^/\\]+)\/?$/.exec(s);
       if (mm && mm[1] && !/\.(json|moc3|png|jpg)$/i.test(mm[1])) return mm[1];
     }
@@ -259,14 +260,14 @@
 
   function safe(fn, d) { try { return fn(); } catch (e) { return d; } }
 
-  // exp3 文件名 → vn-motion 公开接口名（yui-sister 的原生表情文件）
+  // exp3 file name -> vn-motion public name (yui-sister's native expression files)
   //
-  // 依据模型实测的 exp3 语义：
-  //   by=＞＜闭眼  xxy=星星眼  wuyu=无语  z3=生气嘟嘴  z2=慌张张嘴  z1=齿口
-  //   syhs/szhs=左右挥手  sbx=比心  swz=捂嘴  yyy=眩晕眼
-  // 注意：vn-motion 没有「眩晕」表情，yyy **故意不映射**——
-  //   emo.dizzy 靠 pose.channels（headZ 0.35 / eyeBallX 0.5 / 半睁眼）表现眩晕，
-  //   若硬映射成 flustered 就会和「慌张」撞成同一个画面（曾出现过的缺陷）。
+  // exp3 meanings, as observed on the model:
+  //   by=>< squint  xxy=sparkle eyes  wuyu=speechless  z3=angry pout  z2=flustered open mouth
+  //   z1=teeth showing  syhs/szhs=wave right/left  sbx=finger heart  swz=cover mouth  yyy=dizzy eyes
+  // Note: vn-motion has no "dizzy" expression, so yyy is deliberately NOT mapped.
+  //   emo.dizzy conveys dizziness through pose.channels (headZ 0.35 / eyeBallX 0.5 / half-open eyes);
+  //   mapping it to flustered would make it look identical to "flustered" (a past bug).
   var EXP3_MAP = {
     syhs: { kind: 'gesture', name: 'wave_r' },
     szhs: { kind: 'gesture', name: 'wave_l' },
@@ -276,9 +277,9 @@
     xxy: { kind: 'expression', name: 'sparkle' },
     wuyu: { kind: 'expression', name: 'speechless' },
     z3: { kind: 'expression', name: 'pout' },
-    z2: { kind: 'expression', name: 'flustered' },   // 慌张张嘴
-    z1: { kind: 'expression', name: 'surprised' }    // 齿口（惊讶）
-    // yyy（眩晕眼）：不映射，交给 pose.channels 表现眩晕
+    z2: { kind: 'expression', name: 'flustered' },   // flustered open mouth
+    z1: { kind: 'expression', name: 'surprised' }    // teeth showing (surprised)
+    // yyy (dizzy eyes): not mapped, dizziness is left to pose.channels
   };
 
   function exp3ToMotion(path) {
@@ -286,9 +287,9 @@
     return m ? (EXP3_MAP[m[1].toLowerCase()] || null) : null;
   }
 
-  // 该动作的 compose 里是否已显式给了 expression？
-  // 有的话以动作自己的语义为准，跳过 exp3 绑定（避免绑定把语义带偏，
-  // 例如 expr.surprised 绑定的 z2 是「慌张张嘴」，不是惊讶）。
+  // Does the action's compose already specify an expression explicitly?
+  // If so, the action's own semantics win and the exp3 binding is skipped (otherwise the binding
+  // can distort the meaning, e.g. expr.surprised is bound to z2 which is "flustered", not surprised).
   function composeHasExpression(action) {
     var list = action.compose || [];
     for (var i = 0; i < list.length; i++) {
@@ -298,7 +299,7 @@
   }
 
   // ---------------------------------------------------------------
-  // pose override：priority 40，唯一写入点
+  // Pose override: priority 40, the only write point
   // ---------------------------------------------------------------
   function applyPose(cm) {
     if (!cm || weight <= 0) return;
@@ -308,7 +309,7 @@
     for (var ch in targets) {
       var v = targets[ch];
       if (!v) continue;
-      // 双向通道 0 = 模型默认（中心），单向通道 0 = 默认；乘 weight 即是淡入淡出
+      // 0 = model default for both bipolar (center) and unipolar channels, so scaling by weight is the fade
       safe(function () { ad.set(cm, ch, v * w); });
     }
   }
@@ -336,7 +337,7 @@
   }
 
   // ---------------------------------------------------------------
-  // 淡入淡出
+  // Fading
   // ---------------------------------------------------------------
   function clearTimers() {
     timers.forEach(function (t) { clearTimeout(t); });
@@ -372,7 +373,7 @@
   }
 
   // ---------------------------------------------------------------
-  // 通道解算：报告每个动作在本模型上能落地多少
+  // Channel resolution: report how much of an action this model can actually express
   // ---------------------------------------------------------------
   function coverageOf(action) {
     var ad = adapter();
@@ -391,7 +392,7 @@
   }
 
   // ---------------------------------------------------------------
-  // 主播放逻辑
+  // Main playback
   // ---------------------------------------------------------------
   function execCompose(step, token) {
     if (token !== seqToken) return;
@@ -420,7 +421,7 @@
     }
   }
 
-  // 只执行 pose.channels（不碰舞台）
+  // Runs pose.channels only (never touches the stage)
   function runPose(action, args, token) {
     var chans = (action.pose && action.pose.channels) || {};
     var intensity = args && typeof args.intensity === 'number'
@@ -430,12 +431,12 @@
     Object.keys(chans).forEach(function (ch) {
       next[ch] = chans[ch] * intensity;
     });
-    // side 镜像（文档 2.2 mirror_on）
+    // side mirroring (pose.mirror_on)
     var mirror = action.pose && action.pose.mirror_on;
     if (mirror && args && args.side && args.side === mirror.side) {
       (mirror.flip || []).forEach(function (ch) { if (next[ch]) next[ch] = -next[ch]; });
     }
-    // M10：上一个姿态还挂着时先淡出再换目标，不再把通道值直接跳到新动作（看起来像两个动作叠在一起）
+    // If a previous pose is still active, fade it out before switching targets instead of jumping (which looked like two actions overlapping)
     var swap = weight > 0.05 && Object.keys(targets).length > 0 ? CROSS_OUT_MS : 0;
     installOverride();
     if (swap) {
@@ -459,14 +460,14 @@
   }
 
   // ---------------------------------------------------------------
-  // M10 动作队列：上一个动作没演完时，新动作排队，等它自然结束再开始。
-  // 之前 play() 直接抢占（清掉计时器、立刻换姿态），连续两个动作就会叠在一起。
-  //   · busyUntil：当前动作「演完」的时刻（舞台动作 + 姿态时长，至少 MIN_SHOW_MS）
-  //   · 队列最多 MAX_QUEUE 个；再多时丢掉最旧的待播动作（新的更贴近当前台词）
-  //   · args.now = true 时立即抢占（动作浏览页逐个试播用）
+  // Action queue: if the current action hasn't finished, new actions wait until it ends naturally.
+  // (Preempting immediately made back-to-back actions overlap.)
+  //   - busyUntil: when the current action finishes (stage move + pose duration, at least MIN_SHOW_MS)
+  //   - at most MAX_QUEUE pending; beyond that the oldest is dropped (newer ones fit the current line better)
+  //   - args.now = true preempts immediately (used by the action browser to preview one by one)
   // ---------------------------------------------------------------
-  var MIN_SHOW_MS = 700;      // 再短的动作也至少让人看清
-  var CROSS_OUT_MS = 160;     // 换动作时旧姿态淡出
+  var MIN_SHOW_MS = 700;      // even short actions stay visible this long
+  var CROSS_OUT_MS = 160;     // fade-out of the old pose when switching
   var MAX_QUEUE = 2;
   var queue = [];
   var queueTimer = null;
@@ -485,7 +486,7 @@
     return stageDur + Math.max(MIN_SHOW_MS, dur, compose + 300) + tail;
   }
 
-  /** 当前动作 + 排队动作还要多久演完（播放器据此决定纯动作拍何时推进） */
+  /** Time left for the current + queued actions (the player uses it to advance action-only beats) */
   function remaining() {
     var t = Math.max(0, busyUntil - nowMs());
     queue.forEach(function (q) { t += estimateMs(libIndex[q.id], q.args) + CROSS_OUT_MS; });
@@ -532,15 +533,15 @@
     seqToken += 1;
     var token = seqToken;
     clearTimers();
-    // 必修 2：换动作前先清掉上一个动作留下的手势（否则「捂嘴」会一直挂着）
+    // Clear any gesture left by the previous action first (otherwise e.g. "cover mouth" stays on)
     clearGesture();
     holdMode = action.hold || 'none';
     var chain = [id];
     var report = { id: id, ok: true, chain: chain, coverage: null, fellBack: false, usedBinding: null };
 
-    // ① 绑定优先：exp3 文件（映射到 vn-motion 的 gesture/expression 名）或 motion3（仅待机类）
-    //    但若动作自己的 compose 里已显式声明了 expression，则以它为准——
-    //    否则绑定会把语义带偏（expr.surprised 的绑定 z2 是「慌张张嘴」，不是惊讶）。
+    // 1. Bindings first: exp3 file (mapped to a vn-motion gesture/expression name) or motion3 (idle only).
+    //    But if the action's compose declares an expression explicitly, that wins; otherwise the
+    //    binding distorts the meaning (expr.surprised is bound to z2, which is "flustered", not surprised).
     var bind = bindings[id];
     if (bind && motion()) {
       var composeOwnsExpression = composeHasExpression(action);
@@ -555,14 +556,14 @@
           markGesture();
           report.usedBinding = 'exp3→gesture:' + mapped.name;
         } else if (mapped && mapped.kind === 'expression' && composeOwnsExpression) {
-          // 动作自带表情为准，绑定跳过（记进报告便于排查）
+          // The action's own expression wins; skip the binding (recorded in the report for debugging)
           report.bindingSkipped = 'exp3:' + bind.exp3 + '（动作自带 ' +
             '(compose) 语义优先）';
         } else if (mapped && mapped.kind === 'expression') {
           safe(function () { motion().expression(mapped.name, { duration: 250 }); });
           report.usedBinding = 'exp3→expression:' + mapped.name;
         } else if (!mapped) {
-          // 未映射（如 yyy 眩晕眼）：不硬套表情，交给 pose.channels
+          // Unmapped (e.g. yyy dizzy eyes): don't force an expression, leave it to pose.channels
           report.bindingSkipped = 'exp3:' + bind.exp3 + '（无对应表情）';
         }
       }
@@ -572,7 +573,7 @@
       }
     }
 
-    // ② 覆盖率：通道一半以上解析不了 → 回退链
+    // 2. Coverage: if more than half the channels can't be resolved, use the fallback chain
     var cov = coverageOf(action);
     report.coverage = cov;
     if (cov.total > 0 && cov.ratio < 0.5) {
@@ -584,7 +585,7 @@
       }
     }
 
-    // ③ 舞台级动作：先做舞台，错开一拍再做姿态（R1/R2）
+    // 3. Stage-level actions: run the stage move first, then the pose one beat later
     var stageDur = 0;
     if (action.stage) {
       var mm2 = motion();
@@ -601,13 +602,13 @@
     later(startDelay, function () {
       if (token !== seqToken) return;
       var dur = runPose(action, args, token);
-      // ④ compose 步骤（带 at_ms 的延迟）
+      // 4. compose steps (delayed by at_ms)
       (action.compose || []).forEach(function (step) {
         var at = Math.max(0, Number(step.at_ms) || 0);
         if (!at) { execCompose(step, token); return; }
         later(startDelay + at, function () { execCompose(step, token); });
       });
-      // ⑤ 动作结束后：若最终仍无可播放通道，回退到中性
+      // 5. If no channel is playable at all, fall back to neutral
       if (cov.total > 0 && cov.ratio === 0 && (!action.compose || !action.compose.length)) {
         safe(function () { if (motion()) motion().expression('neutral', { duration: 250 }); });
         chain.push('expr.neutral');
@@ -615,7 +616,7 @@
       }
     });
 
-    // M10：记下这个动作演完的时刻（换姿态的淡出也算进去）
+    // Record when this action finishes (including the pose-switch fade-out)
     busyUntil = nowMs() + estimateMs(action, args) + (weight > 0.05 ? CROSS_OUT_MS : 0);
     report.busyMs = Math.round(busyUntil - nowMs());
     lastReport = report;
@@ -637,8 +638,8 @@
     return libIndex['expr.neutral'] ? 'expr.neutral' : null;
   }
 
-  // exp3 手势（被 vn-motion 以「瞬时表情」实现）会一直挂着直到显式清除。
-  // 记录「当前是否播放过手势」，在换动作/收场时主动 gesture('none')。
+  // exp3 gestures (implemented by vn-motion as transient expressions) stay on until cleared explicitly.
+  // Track whether a gesture was played and call gesture('none') on action switch / finish.
   var gestureActive = false;
   function clearGesture() {
     if (!gestureActive) return;
@@ -658,20 +659,21 @@
     targets = Object.create(null);
     weight = 0;
     removeOverride();
-    clearGesture();      // 必修 2：停止播放时清掉残留手势
+    clearGesture();      // clear leftover gesture on stop
   }
 
   // ---------------------------------------------------------------
-  // 文字 → 动作匹配（与 WP-A 的 action_match.py 同一算法：覆盖长度加权占位）
-  // 「害羞地转过身去」里 turn_away 命中「害羞」+「转过身」(5 字)
-  // 胜过 shy.basic 只命中「害羞」(2 字)。
+  // Text -> action matching (same algorithm as services/gal_theater/action_match.py:
+  // weighted coverage length with greedy span claiming).
+  // 'shyly turns away' matches turn_away on both 'shy' and 'turn around' (5 chars),
+  // beating shy.basic which only matches 'shy' (2 chars).
   // ---------------------------------------------------------------
   var CATEGORY_WEIGHT = { stage: 5, emo: 4, pose: 4, gest: 3, react: 3, look: 2, idle: 1, expr: 0 };
   var SEG_SPLIT = /[。！？!?；;\n，,]+/;
 
-  // 索引与「共享标签」集合（与 WP-A 的 action_match.py 保持一致）
-  //   · 权重 = 分类权重 + id 深度 × 0.8（id 段数多 => 更具体）
-  //   · 不用 tag 数量做惩罚（早先版本 (4 - tag_count) 在 tag > 4 时会变负）
+  // Index and shared-tag set (kept consistent with action_match.py)
+  //   - weight = category weight + id depth * 0.8 (more id segments => more specific)
+  //   - no penalty by tag count (an earlier (4 - tag_count) went negative with more than 4 tags)
   var matchIndex = null;
   var sharedTags = null;
 
@@ -692,13 +694,13 @@
     Object.keys(owners).forEach(function (t) {
       if (Object.keys(owners[t]).length > 1) sharedTags[t] = 1;
     });
-    // 长 tag 优先，其次权重高
+    // longer tags first, then higher weight
     matchIndex.sort(function (x, y) {
       return (y.tag.length - x.tag.length) || (y.w - x.w);
     });
   }
 
-  // 共享标签的支撑度：1.0 = 有独立证据，0.45 = 只靠共享标签
+  // Support for shared tags: 1.0 = has independent evidence, 0.45 = only shared tags
   function supportScore(aid, seg, hitTags) {
     var independent = hitTags.filter(function (t) { return !sharedTags[t]; });
     if (independent.length) return 1.0;
@@ -715,7 +717,7 @@
   function matchSegment(seg) {
     if (!seg) return [];
     if (!matchIndex) buildMatchIndex();
-    // 1) 收集每个动作在本段的全部 tag 命中位置
+    // 1) collect every tag hit position per action in this segment
     var perAction = {};
     matchIndex.forEach(function (rec) {
       var tag = rec.tag, from = 0, at;
@@ -724,7 +726,7 @@
         from = at + 1;
       }
     });
-    // 2) 打分：覆盖总长度 × (1 + 权重×0.25) × 支撑度
+    // 2) score: covered length * (1 + weight * 0.25) * support
     var scored = [];
     Object.keys(perAction).forEach(function (aid) {
       var spans = perAction[aid].slice().sort(function (x, y) { return x[0] - y[0]; });
@@ -743,7 +745,7 @@
         support: support, spans: picked, at: picked[0][0]
       });
     });
-    // 3) 分数降序贪心占位（避免两个动作抢同一段文字）
+    // 3) greedily claim spans by descending score (no two actions share the same text)
     scored.sort(function (x, y) { return (y.score - x.score) || (x.at - y.at); });
     var taken = [];
     var hits = [];
@@ -778,17 +780,17 @@
   }
 
   // ---------------------------------------------------------------
-  // 接线：hook act + actor snapshot + 收场清理
+  // Wiring: act hook + actor snapshot + cleanup on finish
   // ---------------------------------------------------------------
   function wireHooks() {
     var vn = window.DemoVN;
     if (vn && typeof vn.registerHook === 'function') {
       vn.registerHook('act', function (args) {
         if (args && args.id) play(args.id, args);
-        return [];   // 不插入新步骤
+        return [];   // insert no new steps
       });
     }
-    // AI 真演旁路：演员回复里的（动作）文字 → 匹配播放
+    // Live AI acting: match parenthesised action text in the actor's reply and play it
     window.addEventListener('demovnactor:snapshot', function (e) {
       var snap = e.detail || {};
       var perf = latestPerformance(snap);
@@ -812,11 +814,11 @@
   }
 
   // ---------------------------------------------------------------
-  // 初始化
+  // Init
   // ---------------------------------------------------------------
   loadLibrary().then(function () { return loadBindings(); }).then(function () {
     wireHooks();
-    watchForModel();   // 模型晚于本脚本加载：就绪后再加载一次绑定
+    watchForModel();   // model loads after this script: reload bindings once ready
     safe(function () { window.dispatchEvent(new CustomEvent('demovnactions:ready', { detail: { count: lib.length } })); });
   });
 

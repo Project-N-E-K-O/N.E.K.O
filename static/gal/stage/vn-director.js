@@ -1,47 +1,63 @@
 /*!
- * vn-director.js — 小剧场「导演层」v2（M5）
+ * vn-director.js — theater "director layer".
  *
- * 输入：剧本（v1 线性 scenes[]，或 v2 剧情图 nodes{}：分支 / 支线 / 结局 / 好感路由）
- * 输出：播放器可直接 load 的 steps + 全剧分镜表（每一拍都带「为什么这样拍」）。
+ * Input: a script (linear scenes[], or a story graph nodes{} with branches / side
+ * routes / endings / affection routing).
+ * Output: steps the player can load directly, plus a full shot list where every
+ * beat carries a "why it is shot this way" explanation.
  *
- * 一、剧情图（GAL 机制）
+ * 1. Story graph (visual-novel mechanics)
  *   node = { id, title, setting, time, weather, mood, beats[],
- *            next?: id,                                  // 无条件接续
+ *            next?: id,                                  // unconditional continuation
  *            choices?: [{ text, goto, effects?: {affection, flag}, optional?, memory? }],
- *            route?: [{ if?: {affection: '>=3'} | {flag: 'x'}, goto }],   // 按好感 / 标记分流
+ *            route?: [{ if?: {affection: '>=3'} | {flag: 'x'}, goto }],   // branch on affection / flags
  *            ending?: { type: 'true'|'good'|'normal'|'bad', title },
- *            optional?: true, memory?: '本节用到的人物记忆（短语）', foreshadow?: '埋下的伏笔' }
- *   运行时：选项 → hook 'goto' 现编目标节点（导演状态连续）；route → hook 'route'；结局 → hook 'ending'。
+ *            optional?: true, memory?: 'character memory used here (short phrase)', foreshadow?: 'planted foreshadowing' }
+ *   Runtime: a choice fires hook 'goto', which compiles the target node on demand
+ *   (director state carries over); route -> hook 'route'; ending -> hook 'ending'.
  *
- * 二、镜头语法（规则表 SHOT_RULES，按顺序取第一条命中的规则；理由由规则 + 命中的具体线索拼出）
- *   告白高潮 → 「間」0.6s + 1.4s 慢推大特写 ECU + 黑边：观众无法回避她的表情
- *   普通高潮 → 「間」0.45s + 0.9s 推特写 CU + 黑边
- *   坦白/真相 → 停顿 + 1.2s 缓推一级：像观众凑近去听
- *   恐惧      → 人物后缩 recoil（不是镜头后拉）+ 5° 荷兰角 + 手持微晃：画面失衡传递不安
- *   惊吓      → 0.18s 急推一级 + 白闪（每节至多一次）：模仿心跳一跳
- *   愤怒      → 0.3s 快推到近景，正中构图：压迫感
- *   孤独/落寞 → 拉成全景 FS，人物偏左、右侧留白 + 缓慢漂移：空间放大孤单
- *   温柔/害羞 → 1.1s 缓推到近景：距离不知不觉拉近
- *   下定决心  → 推到近景、正中、回正：直视
- *   回落      → 情绪平稳且停在近景以上 → 拉回中景：给身体表演留空间
- *   保持      → 不动也是选择；上一句刚换过景别时只有强线索才再换（防抖）
- *   听者反应  → 玩家/配角说话时镜头不动，女主按对方台词内容反应（问句→思考歪头、告白→害羞…）
- *   回忆节点  → 每句缓慢漂移；紧张节点 → 每句手持微晃
+ * 2. Shot grammar (SHOT_RULES, first matching rule wins; the explanation is built
+ *    from the rule plus the concrete cue that matched)
+ *   confession peak -> 0.6s pause ("ma") + 1.4s slow push to ECU + letterbox: no escaping her face
+ *   regular peak    -> 0.45s pause + 0.9s push to CU + letterbox
+ *   reveal / truth  -> pause + 1.2s slow push one step: the audience leans in to listen
+ *   fear            -> character recoils (not a camera pull-back) + 5deg dutch angle + handheld shake
+ *   shock           -> 0.18s snap push one step + white flash (at most once per node): a heartbeat skip
+ *   anger           -> 0.3s quick push to MCU, centered: pressure
+ *   lonely / low    -> pull out to FS, character left, empty space right + slow drift
+ *   tender / shy    -> 1.1s slow push to MCU: distance closes unnoticed
+ *   determination   -> push to MCU, centered, level: looking straight at you
+ *   settle          -> emotion calm while closer than MS -> pull back to MS, room for body acting
+ *   hold            -> not moving is a choice; right after a shot change only strong cues
+ *                      change it again (anti-jitter)
+ *   listener        -> camera holds while player / support characters talk; the heroine reacts
+ *                      to their line (question -> thinking head tilt, confession -> shy ...)
+ *   memory node -> slow drift on every line; tense node -> handheld shake on every line
  *
- * 三、硬规则（沿用已验收的 R1–R6）
- *   R1 每拍至多一个「独占舞台」操作（enter/exit/peek/unpeek/shot/recoil）。
- *   R2 独占舞台操作不与表情/眨眼/歪头同拍（它们会 stopTweens 打断表情过渡）。
- *   R7 「镜头质感」操作（dutch/drift/handheld）可与台词同拍，但不与独占舞台操作同拍。
- *   粒子只在室外；旁白和玩家台词不加屏幕特效；黑边在高潮打开、回落或换场时关闭。
+ * 3. Hard rules
+ *   - At most one "stage-exclusive" op per beat (enter/exit/peek/unpeek/shot/recoil).
+ *   - Stage-exclusive ops never share a beat with expression/blink/head tilt (they call
+ *     stopTweens and would cut the expression transition).
+ *   - "Camera texture" ops (dutch/drift/handheld) may share a beat with a line, but not
+ *     with a stage-exclusive op.
+ *   - Particles only outdoors; no screen effects on narration or player lines; letterbox
+ *     opens at the peak and closes on settle or scene change.
  *
- * 对外：window.DemoVNDirector = { compile, createRuntime, normalize, normalizeStory, parseText, toText,
- *        describe, inferEmotion, sceneEnv, EMOTIONS, EMOTION_LABEL, SHOT_RULES }
- * 纯数据函数，不依赖 DOM；Node 下可 require 做单元测试。
+ * Exports: window.DemoVNDirector = { compile, createRuntime, normalize, normalizeStory, parseText, toText,
+ *          describe, inferEmotion, sceneEnv, EMOTIONS, EMOTION_LABEL, SHOT_RULES, ... }
+ * Pure data functions with no DOM dependency; can be required under Node for unit tests.
  */
 (function (root) {
   'use strict';
 
-  // ================================================================== 词表
+  // English alternatives match whole words only ("rain" but not "brain"), any case.
+  function en(words) { return '(?<![a-z])(?:' + words + ')(?![a-z])'; }
+  // Extend a keyword regex with extra CJK alternatives and English words.
+  function widen(re, cjk, english) {
+    return new RegExp(re.source + (cjk ? '|' + cjk : '') + (english ? '|' + en(english) : ''), 'i');
+  }
+
+  // ================================================================== vocabulary
   var EMOTIONS = ['neutral', 'happy', 'laugh', 'surprised', 'shy', 'sad', 'pout',
     'speechless', 'flustered', 'sparkle',
     'afraid', 'tearful', 'determined', 'tender', 'smug', 'lonely', 'angry',
@@ -65,7 +81,7 @@
    ['羞窘', 'embarrassed'], ['心痛', 'pained'], ['痛苦', 'pained'], ['困', 'sleepy'],
    ['晕', 'dizzy'], ['疑惑', 'thinking'], ['困惑', 'thinking']].forEach(function (p) { EMOTION_ZH[p[0]] = p[1]; });
 
-  // 台词里没写情绪时的推断（按顺序，先命中先用）
+  // Emotion inference when a line has no explicit emotion (in order, first match wins)
   var EMOTION_RULES = [
     [/哈哈|嘿嘿嘿|笑死|好好笑|噗哈/, 'laugh'],
     [/别过来|好可怕|害怕|不要走|别丢下|救命|有人吗/, 'afraid'],
@@ -85,6 +101,29 @@
     [/……$|算了|随便你/, 'speechless'],
     [/呀|吧|呢|哦|啦/, 'happy']
   ];
+  // Story text follows the user's language. Each rule above also accepts Traditional
+  // Chinese / Japanese forms (only spellings that cannot occur in Simplified Chinese
+  // text, so Simplified results are unchanged) and English whole words, case-insensitive.
+  var EMOTION_I18N = {
+    laugh: ['あはは|ははは|ふふっ', 'ha(?:ha)+|lol|lmao'],
+    afraid: ['別過來|別丟下|有人嗎|怖い|こわい|来ないで|助けて|誰か', 'scared|afraid|terrified|help me|stay away|don[\'’]?t leave me|(?:is )?any(?:one|body) there'],
+    tearful: ['嗚|眼淚|淚水|別哭|泣い|泣き|泣か|涙|うぅ|ぐすっ', 'sob(?:s|bing|bed)?|crying|tears|don[\'’]?t cry'],
+    sparkle: ['真的嗎[！!]|好厲害|すごい|やった|楽しみ|きれい|綺麗', 'amazing|awesome|wonderful|can[\'’]?t wait|so (?:pretty|beautiful|cool)|yay'],
+    surprised: ['えっ|ええ[っ！!？?]|なに[？?！!]|なんで[？?！!]|うそ[？?！!]', 'what[?!]|huh[?!]|whoa|no way'],
+    angry: ['可惡|氣死|太過分|不可原諒|許さない|ふざけ|ムカつく', 'damn it|how dare|unforgivable|furious'],
+    pout: ['才沒有|討厭|ふん[！!。]|バカ|ばか|別に', 'hmph|idiot|dummy|baka'],
+    smug: ['我就說|ふふん|ほらね|でしょ[？?]', 'told you|i knew it'],
+    lonely: ['一個人|沒人|孤單|ひとり|一人で|寂しい|さみしい', 'alone|lonely|nobody|no one'],
+    determined: ['我決定|我會的|絕對不會放棄|決めた|頑張る|がんばる|絶対', 'i[\'’]?ve decided|i will|never give up'],
+    tender: ['沒關係的|陪著你|慢慢來|大丈夫(?:だ|よ|です)|そばにいる|ゆっくり', 'it[\'’]?s (?:okay|ok|alright)|i[\'’]?m here|take your time'],
+    sad: ['對不起|難過|沒帶|ごめん|悲しい|二度と', 'sorry|sigh|never again'],
+    shy: ['其實|喜歡|謝謝你|あの[…、]|実は|好き|ありがとう', 'um+|uh+|actually|thank you|thanks|i like you'],
+    flustered: ['怎麼辦|快點|來不及|どうしよう|やばい|急いで|間に合わ', 'oh no|what do i do|hurry|too late'],
+    thinking: ['為什麼呢|是這樣嗎|讓我想想|なんでだろう|そうなの[？?]|うーん', 'i wonder|let me think|hm+|is that so'],
+    speechless: ['隨便你|もういい|勝手に', 'whatever|forget it|never mind'],
+    happy: ['ね[。！!～~]*$|よ[。！!～~]*$', 'glad|happy|great|nice|fun']
+  };
+  EMOTION_RULES.forEach(function (r) { var x = EMOTION_I18N[r[1]]; if (x) r[0] = widen(r[0], x[0], x[1]); });
 
   var STRONG = { surprised: 1, afraid: 1, angry: 1, tearful: 1, pained: 1, flustered: 1 };
   var WARM = { shy: 1, tender: 1, sparkle: 1, embarrassed: 1 };
@@ -104,13 +143,26 @@
     apology: /对不起|抱歉|是我不好/
   };
 
-  // M29：天气特效按「她站在哪」分三档——露天：雨雪花瓣落在镜头前；有遮挡（屋檐下 / 门口 / 站台）：落在她身后的背景里；
-  // 室内：完全不落，雨声隔着墙变小。判断顺序：遮挡 → 室内 → 露天（「楼下」「门外」这种字眼说明人在外面）
+  // Weather effects depend on where she stands. Open air: rain / snow / petals fall in front of the
+  // camera. Covered (under eaves / at a doorway / on a platform): they fall in the background behind her.
+  // Indoors: nothing falls and rain is muffled by the walls. Check order: covered -> indoor -> open
+  // (words like "downstairs" or "outside the door" mean the person is outdoors).
   var SHELTER_COVERED = /檐|门廊|雨棚|凉亭|亭子|站台|月台|候车|伞下|桥洞|隧道|骑楼|长廊|阳台|窗边|窗前/;
   var SHELTER_DOOR = /门口|门前/;
   var BUILDING = /店|馆|家|车站|楼|房|屋|院|室|社|堂|医院|商场|学校|校舍/;
   var SHELTER_INDOOR = /教室|卧室|房间|房里|工具房|病房|走廊|楼道|图书馆|咖啡|店里|店内|超市|便利店里|办公室|社团|活动室|家里|客厅|厨房|室内|屋里|屋内|车厢|车里|宿舍|医院|诊所|馆内|大厅|礼堂|体育馆|电影院|教堂|神殿|宠物医院|食堂/;
   var SHELTER_OUT = /楼下|门外|屋外|店外|外面|院子|庭院|操场|天台|屋顶|街|路|河|公园|海|山|森林|广场|桥|田|野|摊|参道|鸟居|堤|潮/;
+  // Other languages (Traditional Chinese / Japanese / English place words). Consulted only
+  // when the Chinese rules above recognise nothing, so Chinese results never change.
+  var SHELTER_COVERED_I18N = widen(/簷|門廊|涼亭|站臺|候車|傘下|橋洞|騎樓|長廊|陽台|陽臺|窗邊|軒下|ベランダ|ホーム/,
+    '', 'eaves|porch|awning|gazebo|platform|bus stop|under (?:an|the|one|her|his|my) umbrella|tunnel|arcade|balcony|by the window');
+  var SHELTER_DOOR_I18N = widen(/門口|門前|玄関/, '', 'doorway|entrance|in front of');
+  var BUILDING_I18N = widen(/館|車站|樓|醫院|學校|駅|病院|校舎|部屋/, '',
+    'shop|store|caf[eé]|station|school|house|home|hospital|library|building');
+  var SHELTER_INDOOR_I18N = widen(/臥室|房間|房裡|樓道|圖書館|図書館|店裡|店內|辦公室|社團|家裡|客廳|廚房|屋裡|屋內|車廂|車裡|醫院|診所|館內|大廳|禮堂|體育館|体育館|電影院|寵物醫院|部屋|寝室|居間|廊下|保健室|病院|教会|喫茶|コンビニ|カフェ|パン屋|本屋|リビング|自宅|実家/, '',
+    'classroom|bedroom|room|library|caf[eé]|coffee shop|shop|store|bakery|bookstore|home|house|apartment|hospital|clinic|infirmary|office|kitchen|hall|hallway|corridor|gym|cinema|church|cafeteria|indoors|inside');
+  var SHELTER_OUT_I18N = widen(/樓下|門外|操場|天臺|屋頂|公園|廣場|橋|攤|參道|鳥居|屋上|校庭|川辺|河原|浜|砂浜|海辺|外で/, '',
+    'outside|outdoors|street|road|alley|river|riverbank|park|beach|sea|seaside|shore|rooftop|roof|bridge|schoolyard|playground|garden|forest|mountain|square|field');
   function shelterOf(where) {
     where = str(where);
     if (!where) return 'indoor';
@@ -118,6 +170,10 @@
     if (SHELTER_DOOR.test(where) && BUILDING.test(where)) return 'covered';
     if (SHELTER_OUT.test(where)) return 'open';
     if (SHELTER_INDOOR.test(where) || /房$|馆$|室$|店$/.test(where)) return 'indoor';
+    if (SHELTER_COVERED_I18N.test(where)) return 'covered';
+    if (SHELTER_DOOR_I18N.test(where) && (BUILDING.test(where) || BUILDING_I18N.test(where))) return 'covered';
+    if (SHELTER_OUT_I18N.test(where)) return 'open';
+    if (SHELTER_INDOOR_I18N.test(where) || /館$/.test(where)) return 'indoor';
     return 'open';
   }
   var SHELTER_LABEL = { open: '露天', covered: '有遮挡', indoor: '室内' };
@@ -128,7 +184,7 @@
   var TRANSITION_MS = { fade_black: 900, fade_white: 900, dissolve: 700, wipe_left: 700, iris: 900, flash_cut: 260 };
   var ENDING_LABEL = { 'true': '真结局', good: '好结局', normal: '普通结局', bad: '坏结局' };
 
-  // ================================================================== 工具
+  // ================================================================== helpers
   function str(v) { return (v === null || v === undefined) ? '' : String(v); }
   function has(re, s) { return re.test(str(s)); }
   function normEmotion(e) {
@@ -151,16 +207,18 @@
   }
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
 
-  // ================================================================== M13 演出音效
+  // ================================================================== staging sound effects
   /*
-   * 音效只跟「画面上真的发生的事」走，不跟每句台词走（GAL 惯例：音效稀疏，同类动作同一个音）：
-   *   出场 / 退场 / 靠近   跟着立绘的 enter / exit / 推到近景，对齐到动画的关键帧
-   *   情绪反应             只在表情「变成」惊讶、害羞、期待、尴尬、生气、难过的那一拍响；
-   *                        同一种情绪的音效一节只响一次，两次情绪音效之间至少隔 3 句
-   *   插图 / 回忆 / 结局   插图出现、回忆闪回、结局字幕各一声
-   *   冲击                 文本写到撞、摔、巨响时（和震屏同一拍）
-   *   选项                 选项出现、选中（播放器自己处理）
-   * 高潮前的「間」和高潮那一句不加情绪音效——那一刻留给台词和沉默。
+   * Sound effects follow what actually happens on screen, not every line (visual-novel convention:
+   * sparse effects, one sound per kind of action):
+   *   enter / exit / approach   follow the sprite's enter / exit / push to MCU, aligned to animation keyframes
+   *   emotional reaction        only on the beat where the expression *becomes* surprised, shy, eager,
+   *                             awkward, angry or sad; each emotion sound plays once per node, with at
+   *                             least 3 lines between two emotion sounds
+   *   CG / memory / ending      one sound each when a CG appears, a flashback starts, or ending credits show
+   *   impact                    when the text mentions a crash, fall or loud bang (same beat as the screen shake)
+   *   choices                   choice appear / select (handled by the player)
+   * The pause before a peak and the peak line itself get no emotion sound; that moment belongs to the line and silence.
    */
   var EMO_SFX = {
     surprised: 'sfx_surprise', shy: 'sfx_shy', embarrassed: 'sfx_shy', tender: null,
@@ -175,24 +233,31 @@
     sfx_angry: '生气：短促的「嘭」', sfx_sad: '失落：一个下行的低音'
   };
 
-  // ================================================================== M11 插图（CG）
+  // ================================================================== CG illustrations
   /*
-   * GAL 里的插图（一枚绘 / CG）只在立绘做不到、或者必须让玩家看清的那一刻出现：
-   *   event  事件CG：牵手、拥抱、递伞、并肩、背影离开……立绘只能站着，这些动作要靠一张图
-   *   item   道具特写：信、照片、手机消息、礼物、伏笔里的东西——让玩家看清台词在说的那个东西
-   *   memory 回忆插图：台词进入回忆时，把回忆里的那个画面给出来
-   *   ending 结局一枚绘：结局的定格画面
-   *   cutin  特写插入：画面一角的小框（手指勾住衣角、攥紧的手、屏幕上的一行字），立绘留在画面上继续演——
-   *          细节值得看清、又不值得打断整个画面时用；停留 1–2 句
-   * 每张图都要有 because（前因：上一句或前面的伏笔把它引出来），hold 句台词接着说图里的事（后果），
-   * 然后图淡出、立绘回来。没有前因的图在规范化时就被去掉。
+   * A CG (single illustration) only appears when the sprite cannot show something, or the player must see it clearly:
+   *   event  event CG: holding hands, a hug, handing over an umbrella, side by side, walking away... the
+   *          sprite can only stand, so these actions need a picture
+   *   item   item close-up: a letter, photo, phone message, gift, a foreshadowed object, so the player
+   *          sees the thing the line is about
+   *   memory memory CG: when the dialogue enters a memory, show that remembered scene
+   *   ending ending still: the closing frame of an ending
+   *   cutin  cut-in: a small frame in a corner (fingers hooking a sleeve, a clenched hand, a line on a
+   *          screen) while the sprite keeps acting; for details worth seeing but not worth replacing the
+   *          whole frame; stays 1-2 lines
+   * Every CG needs a `because` (the setup: the previous line or earlier foreshadowing leads to it); the
+   * next `hold` lines talk about what it shows (the payoff), then it fades out and the sprite returns.
+   * CGs without a setup are dropped during normalization.
    */
-  // ================================================================== M31 插图运镜 + 立绘做不到的动作
+  // ================================================================== CG camera moves + actions the sprite cannot do
   /*
-   * 整幅插图停留的几句里，镜头按这几句的节奏在图上走（Ken Burns）：
-   *   出图那句：按类型定起手——事件 CG 先给全景慢推，道具特写从物件处慢慢推近，回忆图缓慢漂移，结局一枚绘缓缓拉远；
-   *   之后每句：情绪起伏大（高潮 / 告白 / 惊讶 / 哭）→ 推近到她的脸；安静的叙述 → 缓慢横移；结束前一句 → 拉回全景，准备收图。
-   * 运镜参数只是图上的取景框（缩放 + 焦点位置），不改图，也不和立绘镜头冲突（插图在场时立绘已退场）。
+   * While a full CG is up, the camera moves over it following the rhythm of those lines (Ken Burns):
+   *   first line: opening move by kind; event CG starts wide and pushes slowly, item close-ups push in from
+   *     the object, memory CGs drift slowly, ending stills pull out slowly;
+   *   each later line: big emotion (peak / confession / surprise / crying) -> push to her face; quiet
+   *     narration -> slow pan; the line before the end -> pull back to full view, ready to close.
+   * Camera params are only a viewport on the image (zoom + focus point); the image is untouched and there
+   * is no conflict with the sprite camera (the sprite has exited while a CG is up).
    */
   var CG_CAM_OPEN = {
     event:  { z: 1.0, x: 50, y: 50, to: { z: 1.08, x: 50, y: 45 }, why: '事件 CG：先给全景，再慢慢推近，让玩家看清发生了什么' },
@@ -201,7 +266,7 @@
     ending: { z: 1.2, x: 50, y: 45, to: { z: 1.0, x: 50, y: 50 }, why: '结局一枚绘：缓缓拉远，把整幅画面交给玩家' }
   };
   function cgCamFor(kind, text, emo, idx, total, peak) {
-    if (kind === 'cutin') return null;   // 角落小框不运镜
+    if (kind === 'cutin') return null;   // corner cut-ins have no camera move
     if (idx === 0) return CG_CAM_OPEN[kind] || CG_CAM_OPEN.event;
     if (idx === total - 1 && total > 2) return { to: { z: 1.0, x: 50, y: 50 }, ms: 2200, why: '插图最后一句：拉回全景，准备收图' };
     if (peak || /喜欢|爱你|对不起|谢谢你|一直|永远/.test(text) || STRONG[emo] || emo === 'tearful' || emo === 'surprised')
@@ -209,7 +274,8 @@
     if (emo === 'shy' || emo === 'tender') return { to: { z: 1.2, x: 50, y: 42 }, ms: 2600, why: '柔软的一句：轻轻推近' };
     return { to: { z: 1.12, x: idx % 2 ? 42 : 58, y: 48 }, ms: 3200, why: '叙述句：缓慢横移，画面不停住' };
   }
-  // 立绘做不到、但台词 / 旁白明确写到的动作（两人互动、全身动作、离场）——不硬演，交给插图或镜头
+  // Actions the sprite cannot perform but the line / narration explicitly describes (two-person
+  // interaction, full-body moves, leaving): don't fake them; leave them to a CG or the camera.
   var BODY_ONLY = /牵(住|起)?.{0,3}手|拥抱|抱住|抱紧|搂|靠在.{0,4}肩|依偎|背起|公主抱|摔倒|跌倒|扶住|跑(过来|过去|开|走)|转身(就)?(走|跑|离开)|蹲(下|在)|坐(下|在)|躺|跪|踮(起)?脚|弯腰|跳(起来|进)|递(给|过来|到)|接过|撑(着)?伞|戴上|围上|系上|写(字|信|下)|翻(开|书)|捧着|拿起|放下/;
   var CG_KINDS = { event: '事件CG', item: '道具特写', memory: '回忆插图', ending: '结局一枚绘', cutin: '特写插入' };
   function normCg(c) {
@@ -224,10 +290,10 @@
     return out;
   }
 
-  // ================================================================== 规范化
+  // ================================================================== normalization
   /**
-   * 任意来源（模板 / AI / 用户文本）→ 统一剧情图 { title, cast, start, order[], nodes{} }，并修补非法内容。
-   * v1（scenes[]）按顺序串成 next 链。
+   * Any source (template / AI / user text) -> a unified story graph { title, cast, start, order[], nodes{} },
+   * repairing invalid content. Linear scripts (scenes[]) are chained in order via `next`.
    */
   function normalizeStory(input, opts) {
     opts = opts || {};
@@ -277,7 +343,7 @@
         else repairs.push(where + '：动作库里没有「' + b.action + '」，已忽略');
       }
       if (b.peak) beat.peak = true;
-      // M11：插图（CG）——必须有类型、画面、出图理由；第一句不能出图（没有前因），结局一枚绘除外
+      // CG: requires kind, picture and reason; the first line cannot show one (no setup), except ending stills
       if (b.cg && typeof b.cg === 'object') {
         var cg = normCg(b.cg);
         if (cg) beat.cg = cg;
@@ -299,10 +365,11 @@
         weather: str(s.weather), mood: str(s.mood), beats: []
       };
       ['memory', 'foreshadow', 'summary'].forEach(function (k) { if (s[k]) nd[k] = str(s[k]).slice(0, 120); });
-      ['bg_url', 'bg_prompt', 'bgm_url'].forEach(function (k) { if (s[k]) nd[k] = str(s[k]).slice(0, 1500); });   // M12 后台编辑过的背景；M52 自己上传的配乐
+      ['bg_url', 'bg_prompt', 'bgm_url'].forEach(function (k) { if (s[k]) nd[k] = str(s[k]).slice(0, 1500); });   // background edited in the studio; user-uploaded music
       if (s.optional) nd.optional = true;
       if (s.transition) nd.transition = str(s.transition);
-      // M41：自由对话——这一节台词演完后玩家可以自己打字跟她聊（goal = 她这一段在意的事，hint = 给玩家的提示）
+      // Free talk: after this node's lines the player can type to chat with her
+      // (goal = what she cares about here, hint = prompt shown to the player)
       if (s.talk && typeof s.talk === 'object' && !s.ending) {
         nd.talk = { goal: str(s.talk.goal).slice(0, 120), hint: str(s.talk.hint).slice(0, 60),
                     turns: Math.max(1, Math.min(6, Math.round(Number(s.talk.turns)) || 3)) };
@@ -315,7 +382,7 @@
       nd.beats.forEach(function (b) {
         if (b.peak) { if (seen) { delete b.peak; repairs.push(where + '有多个高潮，只保留第一个'); } seen = true; }
       });
-      var cgSeen = { full: 0, cutin: 0 }, lastCgAt = -9;   // M50：整幅插图、特写各最多两张，相邻至少隔 2 句
+      var cgSeen = { full: 0, cutin: 0 }, lastCgAt = -9;   // at most two full CGs and two close-ups per node, at least 2 lines apart
       nd.beats.forEach(function (b, bi) {
         if (!b.cg) return;
         if (bi === 0 && b.cg.kind !== 'ending') { delete b.cg; repairs.push(where + '第 1 句的插图没有前因，已去掉'); return; }
@@ -381,7 +448,7 @@
       }
     }
 
-    // 空节点：没有台词的删掉，指向它的跳转改到它的 next
+    // Empty nodes: drop nodes without lines and redirect jumps to their `next`
     order.slice().forEach(function (id) {
       if (!nodes[id].beats.length && !nodes[id].ending) {
         repairs.push('节点「' + (nodes[id].title || id) + '」没有台词，已移除');
@@ -396,7 +463,7 @@
         });
       }
     });
-    // 悬空跳转修补
+    // Repair dangling jumps
     order.forEach(function (id) {
       var n = nodes[id];
       if (n.next && !nodes[n.next]) { repairs.push('「' + (n.title || id) + '」的后续「' + n.next + '」不存在，改为结局'); delete n.next; }
@@ -423,18 +490,20 @@
     };
   }
 
-  /** v1 兼容：返回 { script: {title, cast, scenes[]}, repairs }（线性顺序） */
+  /** Linear-format compatibility: returns { script: {title, cast, scenes[]}, repairs } in linear order */
   function normalize(input, opts) {
     var r = normalizeStory(input, opts);
     var scenes = r.story.order.map(function (id) { return r.story.nodes[id]; });
     return { script: { title: r.story.title, cast: r.story.cast, scenes: scenes }, repairs: r.repairs, story: r.story };
   }
 
-  // ================================================================== M32 场景连贯性
+  // ================================================================== scene continuity
   /*
-   * 「旧车站门口台阶」「旧车站台阶」「旧车站门口」「旧车站檐下」是同一个地方的不同角落，
-   * 不能当成三个地点：背景换三张画风不同的图、配乐每场都换、她退场再重新出场，看起来就是跳的。
-   * 地点归一：去掉「门口 / 台阶 / 檐下 / 旁边 / 里 / 外…」这类方位词，剩下的就是「同一个地方」。
+   * "old station entrance steps", "old station steps", "old station entrance" and "under the old station
+   * eaves" are corners of one place, not separate locations. Treating them as different places swaps in
+   * backgrounds of different styles, changes the music every scene and makes her exit and re-enter, which
+   * looks jumpy. Place normalization strips positional suffixes (entrance / steps / under the eaves /
+   * beside / inside / outside ...); what remains is "the same place".
    */
   var PLACE_TAIL = /(的)?(门口|门前|门外|台阶|檐下|屋檐下|旁边?|边上?|前面?|后面?|里面?|内|外面?|角落|一角|入口|出口|尽头|附近|窗边|楼下|楼上|长椅|座位)$/;
   function placeKey(where) {
@@ -447,70 +516,107 @@
     var ka = placeKey(a), kb = placeKey(b);
     return ka === kb || (ka.length >= 2 && kb.length >= 2 && (ka.indexOf(kb) >= 0 || kb.indexOf(ka) >= 0));
   }
-  // 氛围大类：同一类之间换场不换配乐
+  // Mood categories: changing scenes within one category keeps the music
   var MOOD_CAT = [['memory', /回忆|过去|从前|小时候/], ['tense', /紧张|危机|恐|不安|害怕/], ['sad', /伤感|悲伤|难过|离别|寂寞|落寞|失落/],
                   ['sweet', /甜蜜|告白|心动|浪漫|约会/], ['warm', /温暖|温柔|治愈|热闹|快乐|期待/], ['calm', /安静|日常|平淡|轻松|好奇/]];
+  var MOOD_I18N = {
+    memory: ['回憶|過去|從前|小時候|思い出|子供の頃|幼い頃', 'memor(?:y|ies)|childhood|nostalgi[ac]|long ago|remember(?:ed|s)?'],
+    tense: ['緊張|危機|怖い|怖く', 'tense|nervous|anxious|afraid|scared|fear|uneasy|danger(?:ous)?'],
+    sad: ['傷感|悲傷|難過|離別|寂し|悲し|別れ|切ない', 'sad(?:ness)?|lonely|loneliness|farewell|parting|goodbye'],
+    sweet: ['心動|約會|デート|ドキドキ', 'sweet|romantic|confess(?:ion|es|ed)?|date|heart (?:beat|racing)'],
+    warm: ['溫暖|溫柔|療癒|熱鬧|楽し|優し|温か', 'warm|gentle|cheerful|lively|happy|fun|cozy|cosy'],
+    calm: ['安靜|輕鬆|穏やか', 'calm|quiet|everyday|daily|relaxed|peaceful|curious']
+  };
+  MOOD_CAT.forEach(function (c) { var x = MOOD_I18N[c[0]]; if (x) c[1] = widen(c[1], x[0], x[1]); });
   function moodCat(m) {
     for (var i = 0; i < MOOD_CAT.length; i++) if (MOOD_CAT[i][1].test(str(m))) return MOOD_CAT[i][0];
     return 'calm';
   }
 
-  // ================================================================== 场景环境
+  // ================================================================== scene environment
+  // Scene keywords. Each keeps the original Chinese alternatives first and adds
+  // Traditional Chinese / Japanese spellings (never valid Simplified Chinese) and English words.
+  var RAIN = widen(/雨/, '', 'rain[a-z]*|drizzl[a-z]*|downpour|storm[a-z]*|thunderstorm');
+  var RAIN_STOP = widen(/雨停|雨后|雨过|停雨|雨止/, '雨後|雨過|雨上が|雨が止', 'after the rain|rain (?:has )?stopped|stopped raining');
+  var RAIN_OVER = widen(/雨停|雨后|雨过|停了/, '雨後|雨過|雨上が|雨が止', 'after the rain|rain (?:has )?stopped|stopped raining');
+  var NIGHT = widen(/夜|晚上|深夜|凌晨|日落后/, '日落後', 'night[a-z]*|midnight|tonight|evening');
+  var NIGHT_FILTER = widen(/夜|深夜|晚上/, '', 'night[a-z]*|midnight|tonight|evening');
+  var CLASSROOM = widen(/教室/, '', 'classrooms?');
+  var MEMORY_OR_DREAM = widen(/回忆|梦/, '回憶|夢|思い出', 'memor(?:y|ies)|dreams?');
+  var MEMORY = widen(/回忆|过去|从前|小时候/, MOOD_I18N.memory[0], MOOD_I18N.memory[1]);
+  var DREAM = widen(/梦/, '夢', 'dreams?|dreamlike');
+  var TENSE = widen(/紧张|危机|恐|不安/, '緊張|危機|怖い|怖く', 'tense|nervous|anxious|afraid|scared|fear|uneasy');
+  var SAD = widen(/伤感|悲伤|难过|离别/, '傷感|悲傷|難過|離別|悲し|別れ|切ない', 'sad(?:ness)?|farewell|parting|goodbye');
+  var SWEET = widen(/告白|约会|甜蜜/, '約會|デート', 'confess(?:ion|es|ed)?|date|sweet');
+  var DUSK = widen(/黄昏|傍晚|夕阳/, '黃昏|夕陽|夕方|夕暮|夕焼|日暮れ', 'dusk|sunset|twilight|sundown');
+  var HEAVY_RAIN = widen(/大雨|暴雨/, '', 'heavy rain|downpour|storm[a-z]*|thunderstorm');
+  var SNOW = widen(/雪/, '', 'snow[a-z]*|blizzard');
+  var SNOW_STOP = widen(/雪停|雪后/, '雪後|雪が止', 'snow (?:has )?stopped|after the snow');
+  var SAKURA = widen(/樱/, '櫻|桜', 'cherry blossoms?|sakura');
+  var LEAVES = widen(/落叶|秋/, '落葉|紅葉', 'fallen leaves|autumn');
+  var FIREFLY = widen(/萤/, '螢|蛍', 'firefl(?:y|ies)');
+  var SUNNY = widen(/光|阳|晴/, '陽|日差し', 'sun[a-z]*|clear sky');
+  var QUIET_BGM = widen(/伤感|悲伤|回忆|安静|寂寞|离别/, '傷感|悲傷|回憶|安靜|離別|悲し|寂し|思い出', 'sad(?:ness)?|memor(?:y|ies)|quiet|lonely|farewell');
+  var TIME_JUMP = widen(/夜|晚|早|晨|午|黄昏|傍晚|第二天|隔天|翌|后/, '後|黃昏|夕方|夕暮|次の日', 'night[a-z]*|evening|morning|noon|afternoon|dusk|dawn|sunset|next day');
   function sceneEnv(sc, prev) {
     var where = sc.setting, t = sc.time, w = sc.weather, m = sc.mood;
     var same = !!(prev && samePlace(where, prev.setting));
-    if (!w && same && prev.weather) w = prev.weather;   // M32：天气沿用上一场（同一地点、没写天气时）
+    if (!w && same && prev.weather) w = prev.weather;   // same place and no weather given: keep the previous scene's weather
     var shelter = shelterOf(where);
-    // 「雨停」「雨后」「雨过天晴」不是在下雨
-    var rain = (has(/雨/, w) || has(/雨/, where)) && !has(/雨停|雨后|雨过|停雨|雨止/, w);
-    var night = has(/夜|晚上|深夜|凌晨|日落后/, t);
+    // "rain stopped", "after the rain", "clearing after rain" do not mean it is raining
+    var rain = (has(RAIN, w) || has(RAIN, where)) && !has(RAIN_STOP, w);
+    var night = has(NIGHT, t);
     var env = { bg: null, dim: 1, fxbg: null, filter: 'none', particles: 'none', particleLayer: 'front',
                 bgm: 'bgm_gentle', sfxRain: false, rainGain: 1, shelter: shelter, night: night,
                 indoor: shelter === 'indoor', why: [] };
 
-    if (has(/教室/, where)) {
+    if (has(CLASSROOM, where)) {
       env.bg = rain ? 'bg_classroom_rain' : 'bg_classroom_dusk';
       env.dim = rain ? 0.7 : 1;
     }
-    // M29：雨声跟着遮挡变——室内隔着墙只剩一点，屋檐下稍小；以前室内还会铺一层下雨的着色器底，整屏在下雨
+    // Rain volume follows shelter: faint indoors through the walls, slightly quieter under eaves.
+    // No rain shader background indoors (it would make the whole screen rain).
     if (rain) {
       env.sfxRain = true;
       env.rainGain = shelter === 'indoor' ? 0.35 : (shelter === 'covered' ? 0.8 : 1);
       if (shelter === 'indoor') env.why.push('室内下雨：不落雨，雨声隔着墙变小');
     }
-    if (!env.bg && !env.fxbg) env.fxbg = has(/回忆|梦/, m) ? 'fog' : 'light';
+    if (!env.bg && !env.fxbg) env.fxbg = has(MEMORY_OR_DREAM, m) ? 'fog' : 'light';
 
-    if (has(/回忆|过去|从前|小时候/, m + sc.title)) { env.filter = 'memory'; env.why.push('「回忆」→ 褐色回忆滤镜，与现在的时间线区分'); }
-    else if (has(/梦/, m)) { env.filter = 'dream'; env.why.push('梦境 → 柔光滤镜'); }
-    else if (has(/夜|深夜|晚上/, t)) { env.filter = 'night'; env.why.push('时间是「' + t + '」→ 夜晚冷色调'); }
-    else if (has(/紧张|危机|恐|不安/, m)) { env.filter = 'tension'; env.why.push('氛围「' + m + '」→ 高对比暗角'); }
-    else if (has(/伤感|悲伤|难过|离别/, m)) { env.filter = 'sad'; env.why.push('氛围「' + m + '」→ 降低饱和度'); }
-    // M10：甜蜜滤镜只在明确的恋爱高光（告白 / 约会）用；「心动」「恋」太宽，日常害羞段落也会整屏染粉
-    else if (has(/告白|约会|甜蜜/, m)) { env.filter = 'sweet'; env.why.push('氛围「' + m + '」→ 背景淡粉柔光'); }
-    else if (has(/黄昏|傍晚|夕阳/, t) && env.bg !== 'bg_classroom_dusk') { env.filter = 'dusk'; env.why.push('时间是黄昏，背景没有夕阳 → 暖橙滤镜补色'); }
+    if (has(MEMORY, m + sc.title)) { env.filter = 'memory'; env.why.push('「回忆」→ 褐色回忆滤镜，与现在的时间线区分'); }
+    else if (has(DREAM, m)) { env.filter = 'dream'; env.why.push('梦境 → 柔光滤镜'); }
+    else if (has(NIGHT_FILTER, t)) { env.filter = 'night'; env.why.push('时间是「' + t + '」→ 夜晚冷色调'); }
+    else if (has(TENSE, m)) { env.filter = 'tension'; env.why.push('氛围「' + m + '」→ 高对比暗角'); }
+    else if (has(SAD, m)) { env.filter = 'sad'; env.why.push('氛围「' + m + '」→ 降低饱和度'); }
+    // The sweet filter is only for explicit romantic highlights (confession / date); broader words like
+    // "heart flutter" or "love" would tint ordinary shy passages pink.
+    else if (has(SWEET, m)) { env.filter = 'sweet'; env.why.push('氛围「' + m + '」→ 背景淡粉柔光'); }
+    else if (has(DUSK, t) && env.bg !== 'bg_classroom_dusk') { env.filter = 'dusk'; env.why.push('时间是黄昏，背景没有夕阳 → 暖橙滤镜补色'); }
 
     if (shelter !== 'indoor') {
-      if (has(/大雨|暴雨/, w) && rain) env.particles = 'heavy_rain';
+      if (has(HEAVY_RAIN, w) && rain) env.particles = 'heavy_rain';
       else if (rain) env.particles = 'rain';
-      else if (has(/雪/, w) && !has(/雪停|雪后/, w)) env.particles = 'snow';
-      else if (has(/樱/, w + where)) env.particles = 'sakura';
-      else if (has(/落叶|秋/, w)) env.particles = 'leaves';
-      else if (has(/萤/, w) && night) env.particles = 'fireflies';   // 萤火虫只在夜里
-      // 有遮挡（屋檐下 / 门口 / 站台）：雨雪落在她身后的背景里，不落在脸前；大雨在檐下也降成小雨的量
+      else if (has(SNOW, w) && !has(SNOW_STOP, w)) env.particles = 'snow';
+      else if (has(SAKURA, w + where)) env.particles = 'sakura';
+      else if (has(LEAVES, w)) env.particles = 'leaves';
+      else if (has(FIREFLY, w) && night) env.particles = 'fireflies';   // fireflies only at night
+      // Covered (eaves / doorway / platform): rain and snow fall in the background behind her, not in
+      // front of her face; heavy rain is reduced to light rain under cover.
       if (shelter === 'covered' && env.particles !== 'none') {
         env.particleLayer = 'back';
         if (env.particles === 'heavy_rain') env.particles = 'rain';
       }
       if (env.particles !== 'none') env.why.push(SHELTER_LABEL[shelter] + '（' + where + '）+ 天气「' + w + '」→ ' +
         env.particles + (env.particleLayer === 'back' ? '，落在人物身后' : '，落在镜头前'));
-    } else if (has(/光|阳|晴/, w) && !night) {
+    } else if (has(SUNNY, w) && !night) {
       env.particles = 'dust';
       env.particleLayer = 'back';
       env.why.push('室内晴天：只有光里飘的浮尘');
     }
 
-    if (has(/伤感|悲伤|回忆|安静|寂寞|离别/, m) || rain) env.bgm = 'bgm_rain';
-    // M18：之前「为她而唱」生成过的配乐按氛围复用（scene_media 没生成好之前的兜底，不再永远是这两首）
+    if (has(QUIET_BGM, m) || rain) env.bgm = 'bgm_rain';
+    // Reuse music previously generated by the singing plugin, matched by mood (fallback until
+    // scene_media is ready, instead of always the same two built-in tracks).
     var lib = (typeof window !== 'undefined' && window.DemoVNSceneMedia && window.DemoVNSceneMedia.bgmFor)
       ? window.DemoVNSceneMedia.bgmFor([m, t, w, where].join(' ')) : null;
     if (lib) { env.bgm = lib.url; env.why.push('配乐：复用为她而唱生成过的「' + (lib.mood || '') + '」'); }
@@ -519,14 +625,15 @@
     else if (!prev) env.transition = 'fade_black';
     else if (env.filter === 'memory' || prev.filter === 'memory') env.transition = 'fade_white';
     else if (sc.setting && samePlace(sc.setting, prev.setting) && !(env.night !== prev.night)) env.transition = 'dissolve';
-    // M27：GAL 里黑场（暗転）只用在时间跳跃；单纯换地点用溶解（背景图本身还有滑动 / 推移等出场），不让画面频繁变黑
-    else if (sc.time && prev.time && sc.time !== prev.time && /夜|晚|早|晨|午|黄昏|傍晚|第二天|隔天|翌|后/.test(sc.time)) env.transition = 'fade_black';
+    // Fade to black (anten) is only for time skips; a plain location change dissolves (the background
+    // has its own slide / push entrance), so the screen does not keep going black.
+    else if (sc.time && prev.time && sc.time !== prev.time && TIME_JUMP.test(sc.time)) env.transition = 'fade_black';
     else env.transition = 'dissolve';
     env.setting = sc.setting;
     env.weather = w;
     env.place = placeKey(where);
     env.mood = moodCat(m);
-    env.rain = !!(w && /雨/.test(w) && !/雨停|雨后|雨过|停了/.test(w));
+    env.rain = !!(w && RAIN.test(w) && !RAIN_OVER.test(w));
     env.time = sc.time;
     return env;
   }
@@ -540,9 +647,9 @@
     flash_cut: '冲击性的切换'
   };
 
-  // ================================================================== 镜头规则表
+  // ================================================================== shot rules
   /*
-   * 每条规则：{ id, name, test(f) → 命中的线索文字 | false, cam(f) → 镜头方案, why(f, cue) }
+   * Each rule: { id, name, test(f) -> matched cue text | false, cam(f) -> camera plan, why(f, cue) }
    * f = { emo, text, peak, cues, prev, idx, since, shot, mood, peakUsed, ecuUsed, flashUsed, dutch, strong }
    */
   var SHOT_RULES = [
@@ -609,9 +716,9 @@
   ];
 
   /*
-   * M6 特效 / 震动规则：台词或旁白里的具体线索 → 预设 id（来自 presets.json 的 camera_fx / shakes）。
-   * 每条规则：{ re, who: 'heroine'|'narr'|'any', fx?, shake?, why }。同一节点内同一预设只用一次；
-   * 震动之间至少隔 3 拍，特效之间至少隔 2 拍——特效是标点，不是背景音乐。
+   * Effect / shake rules: concrete cues in a line or narration -> preset ids (camera_fx / shakes in presets.json).
+   * Each rule: { re, who: 'heroine'|'narr'|'any', fx?, shake?, why }. Each preset is used at most once per
+   * node; shakes are at least 3 beats apart, effects at least 2. Effects are punctuation, not background music.
    */
   var FX_RULES = [
     { re: /雷|轰隆/, who: 'narr', fx: 'flash_double', shake: 'thunder', why: '旁白写到打雷：双闪模拟闪电，低频震动是雷声' },
@@ -645,18 +752,18 @@
     { re: /流血|受伤|好痛|疼得|好疼|伤口/, who: 'any', fx: 'flash_red', shake: 'impact_medium', why: '受伤 / 疼痛：红闪 + 冲击' },
     { re: /撞上|撞到|砸中|砸到|打中/, who: 'any', shake: 'impact_medium', why: '撞击：中等冲击震动' }
   ];
-  // 情绪 → 特效 / 震动（只在女主台词，且没有被上面的具体线索命中时）
+  // Emotion -> effect / shake (heroine lines only, when no concrete cue above matched)
   var EMO_FX = {
     afraid: { shake: 'nervous_jitter', why: '情绪「害怕」：画面细碎地抖，像她止不住的紧张' },
-    // M10：Yui 的生气是鼓脸嘟嘴那种，红色暗角太凶，只留轻微的发抖
+    // Her anger is the puffed-cheek pouting kind; a red vignette is too harsh, so only a slight tremble
     angry: { shake: 'tremble_anger', why: '情绪「生气」：气鼓鼓地轻轻发抖' },
-    // M10：含泪 / 大笑不再震整个画面（镜头一抖反而出戏），交给表情和动作
+    // Tearful / laughing no longer shake the frame (a shake breaks immersion); expression and motion carry it
     sparkle: { fx: 'sparkle_burst', why: '情绪「期待」：一瞬间亮晶晶' },
     dizzy: { shake: 'dizzy_sway', why: '情绪「头晕」：画面摇晃' },
     lonely: { fx: 'desaturate', why: '情绪「寂寞」：颜色慢慢褪去' }
   };
 
-  // 玩家 / 配角说话时女主的反应（镜头不动）
+  // Heroine reactions while the player / support characters speak (camera holds)
   var LISTEN_RULES = [
     { re: /喜欢你|爱你|和我交往/, emo: 'shy', act: null, why: '对方在告白：她害羞地垂下视线' },
     { re: /对不起|抱歉|是我不好/, emo: 'tender', act: null, why: '对方在道歉：她的表情软下来' },
@@ -666,7 +773,7 @@
     { re: /[！!]/, emo: null, act: null, blink: true, why: '对方语气重：她眨了眨眼' }
   ];
 
-  // ================================================================== 编译
+  // ================================================================== compilation
   var STAGE_OPS = { enter: 1, exit: 1, peek: 1, unpeek: 1, shot: 1, recoil: 1 };
 
   function makeCtx(story, opts) {
@@ -678,8 +785,8 @@
       story: story, opts: opts, names: names, castById: castById, n: 0,
       st: { visible: false, shot: 'W', side: 'right', cinema: false, lastEmotion: null, dutch: 0, since: 9, ecuUsed: false },
       prevEnv: null,
-      seen: {},     // 本次演出已经走过的节点（看过的支线不再出现在选项里）
-      played: {}    // M35：正文已经演过的节点（再次进入时不重演）
+      seen: {},     // nodes visited in this run (seen side routes drop out of the choices)
+      played: {}    // nodes whose body has been played (not replayed when re-entered)
     };
   }
 
@@ -692,7 +799,7 @@
     }
     function isHeroine(id) { return id && castById[id] && castById[id].role === 'heroine'; }
     function sub(t) { return str(t).replace(/\{heroine\}/g, names.heroine).replace(/\{player\}/g, names.player); }
-    var curRk = null;   // M26：正在编的这一拍在剧本里的位置（节点:第几拍）
+    var curRk = null;   // script position of the beat being compiled (node:beatIndex)
     function push(step, info) {
       ctx.n += 1;
       step.id = step.id || ('d' + ctx.n);
@@ -706,16 +813,16 @@
 
     var env = sceneEnv(node, ctx.prevEnv);
     var flashUsed = false, heroLines = 0, peakUsed = false;
-    var sfxUsedEmo = {}, lastEmoSfxAt = -9, prevEmoForSfx = null, memorySfxUsed = false;   // M13：情绪音效稀疏化
+    var sfxUsedEmo = {}, lastEmoSfxAt = -9, prevEmoForSfx = null, memorySfxUsed = false;   // keeps emotion sounds sparse
     var fxUsed = {}, lastFxAt = -9, lastShakeAt = -9, beatNo = 0, heldFx = false;
-    /** M29：特效要和场景对得上——风 / 结霜只在室外或屋檐下，逆光只在白天 */
+    /** Effects must fit the scene: wind / frost only outdoors or under cover, lens flare only by day */
     function envAllows(need) {
       if (!need) return true;
       if (need === 'outside') return env.shelter !== 'indoor';
       if (need === 'day') return !env.night;
       return true;
     }
-    /** 按线索挑特效 / 震动；返回 { ops, fx, shake, why } */
+    /** Pick an effect / shake from cues; returns { ops, fx, shake, why } */
     function pickFx(text, role, emo) {
       beatNo += 1;
       var r = { ops: [], fx: null, shake: null, why: '' };
@@ -731,19 +838,20 @@
       if (fxOk) { r.ops.push(H('camfx', { id: rule.fx })); r.fx = rule.fx; fxUsed[rule.fx] = 1; lastFxAt = beatNo; if (/blur_in|rain_on_lens|frost|desaturate|vignette_red|lens_flare|god_rays|scanlines/.test(rule.fx)) heldFx = true; }
       if (shOk) { r.ops.push(H('shake', { id: rule.shake })); r.shake = rule.shake; fxUsed[rule.shake] = 1; lastShakeAt = beatNo; }
       if (r.fx || r.shake) r.why = rule.why;
-      else if (rule.fx || rule.shake) r.why = '';   // 冷却中：不重复使用同一效果
+      else if (rule.fx || rule.shake) r.why = '';   // cooling down: don't repeat the same effect
       return r;
     }
     var memoryMood = has(/回忆|梦/, node.mood) || env.filter === 'memory';
     var tenseMood = has(/紧张|危机|恐|不安/, node.mood);
 
-    // M41：自由对话里她的回应——同一个场景接着演，不转场、不换背景、不放标题字卡
+    // Her replies in free talk continue the same scene: no transition, no background change, no title card
     if (node._cont) env = ctx.prevEnv || env;
     if (!node._cont) {
-    // ---- ① 转场 ----
+    // ---- (1) transition ----
     var first = !ctx.prevEnv;
-    // M31：一次换场只做一个转场。黑场 / 白场（时间跳跃、进出回忆）用整屏遮罩，遮罩下直接换背景；
-    // 其他换场不盖遮罩，交给背景自己的出场方式（溶解 / 滑动 / 推移…）。以前两个都做，看起来像连着转了两次
+    // One transition per scene change. Fade to black / white (time skip, entering / leaving a memory)
+    // uses a full-screen mask and swaps the background under it; other changes use no mask and rely on
+    // the background's own entrance (dissolve / slide / push ...). Doing both looks like two transitions.
     var useMask = !first && (env.transition === 'fade_black' || env.transition === 'fade_white' || env.transition === 'iris');
     if (useMask) {
       var tms = TRANSITION_MS[env.transition] || 900;
@@ -751,34 +859,39 @@
         { kind: '转场', fx: env.transition, why: TRANSITION_WHY[env.transition] || '' });
     }
 
-    // ---- ② 遮罩下换环境 ----
-    // M19：背景出场方式（同地点溶解、换地点黑场或滑动、回忆白场、紧张推进、天台向上推…）
+    // ---- (2) swap the environment under the mask ----
+    // Background entrance style (dissolve for the same place, black or slide for a new place, white for
+    // memories, push for tension, upward push for rooftops ...)
     var STG = (typeof window !== 'undefined') ? window.DemoVNStaging : null;
     var bgStyle = useMask ? null : STG ? STG.pickBg({ first: first, sameSetting: !!(ctx.prevEnv && samePlace(ctx.prevEnv.setting, node.setting)),
       memory: env.filter === 'memory', prevMemory: !!(ctx.prevEnv && ctx.prevEnv.filter === 'memory'),
       mood: node.mood, setting: node.setting, prevSetting: ctx.prevEnv && ctx.prevEnv.setting, index: ctx.n }) : null;
-    if (bgStyle === 'fade_black' || bgStyle === 'fade_white') bgStyle = 'dissolve';   // 黑白场只走遮罩那一条路
-    // M23：这一场已经有生成好的背景（剧本里写了 bg_url）→ 换场时直接放它，不再先变黑 / 先放教室图再替换；
-    // 没有时才用内置教室图或着色器背景兜底（背景层永远不留空，避免全黑）
+    if (bgStyle === 'fade_black' || bgStyle === 'fade_white') bgStyle = 'dissolve';   // black / white fades only go through the mask path
+    // If the scene already has a generated background (bg_url in the script), show it directly instead of
+    // going black or showing the classroom image first; only otherwise fall back to the built-in classroom
+    // image or a shader background (the background layer is never left empty, to avoid a black screen).
     var bgName = node.bg_url || env.bg || null;
-    // M32：同一个地方、同一段时间（昼夜不变、下不下雨不变）→ 沿用上一场的背景图，不换成另一张画风不同的同一地点；
-    // 时间跳到夜里、开始下雨 / 雨停了，才换图（那是画面上真的变了）
+    // Same place and same time (day/night and rain unchanged) -> keep the previous background rather than a
+    // differently styled image of the same place; change it only when night falls or rain starts / stops
+    // (the picture really changed).
     var pe = ctx.prevEnv;
     var samePl = !!(pe && samePlace(pe.setting, node.setting));
     var keepBg = !!(samePl && pe.bgUsed && pe.night === env.night && pe.rain === env.rain && env.filter !== 'memory' && pe.filter !== 'memory');
     if (keepBg) bgName = pe.bgUsed;
     env.bgUsed = bgName;
-    // 配乐：同一个地方或同一类氛围就接着放，不每场一换；换地点 + 换氛围、进出回忆、时间跳跃才换
+    // Music: keep playing for the same place or mood category; change only on a new place plus a new
+    // mood, entering / leaving a memory, or a time skip.
     var keepBgm = !!(pe && !useMask && (samePl || pe.mood === env.mood) && env.filter !== 'memory' && pe.filter !== 'memory');
     var envOps = [
-      // M27：这一场没有现成背景时不发「背景退场」——旧背景留着，等 scene_media 换上兜底图 / 生成图，画面不留黑
+      // No ready background for this scene: don't send a background exit; keep the old one until
+      // scene_media swaps in a fallback / generated image, so the screen never goes black.
       (bgName && !keepBg) ? { op: 'bg', name: bgName, fade: first ? 1200 : 0, dim: node.bg_url ? 1 : env.dim, style: bgStyle } : { op: 'wait' },
       { op: 'fxbg', name: node.bg_url ? null : env.fxbg },
       H('filter', { id: env.filter, ms: first ? 1200 : 0 }),
       H('particles', { id: env.particles, layer: env.particleLayer }),
       keepBgm ? { op: 'wait' } : { op: 'bgm', name: env.bgm, fade: 1200 },
       { op: 'sfx', name: 'sfx_rain_loop', on: env.sfxRain, gain: env.rainGain },
-      // M10：场景生成素材（背景图 + BGM）；没开 / 没生成好时什么也不做，用上面的默认素材
+      // Generated scene media (background + BGM); does nothing when disabled / not ready, defaults above apply
       H('scene_media', { node: node.id, lines: (node.beats || []).length, bg_url: keepBg ? bgName : (node.bg_url || null), style: bgStyle,
                          keepBg: keepBg, keepBgm: keepBgm && !node.bgm_url, bgm_url: node.bgm_url || null })
     ];
@@ -806,9 +919,9 @@
     st.since = 9;
     }
 
-    // ---- ③ 逐句 ----
+    // ---- (3) line by line ----
     var prevKind = null;
-    var cgOpen = null;   // { left: 还要盖住几句 }
+    var cgOpen = null;   // { left: lines the CG still covers }
     function closeCg(reason) {
       if (!cgOpen) return;
       cgOpen = null;
@@ -831,7 +944,8 @@
         if (b.cg.url) cgArgs.url = b.cg.url;
         var cam0 = cgCamFor(b.cg.kind, text, b.emotion, 0, b.cg.hold, !!b.peak);
         if (cam0) cgArgs.cam = { z: cam0.z, x: cam0.x, y: cam0.y, to: cam0.to, ms: 4200 };
-        // 差分：这张图停留的几句里女主会出现哪些情绪，先告诉播放层去准备（同一张图换表情）
+        // Variants: tell the player which heroine emotions occur while this CG is up, so it can
+        // prepare expression variants of the same image
         if (b.cg.kind !== 'item' && b.cg.kind !== 'cutin') {
           cgArgs.emotions = node.beats.slice(bi, bi + b.cg.hold)
             .filter(function (x) { return isHeroine(x.who); })
@@ -842,11 +956,11 @@
           { kind: '插图', cg: b.cg.kind, text: text,
             why: CG_KINDS[b.cg.kind] + '「' + sub(b.cg.show) + '」——前因：' + sub(b.cg.because) +
                  '；这一句起共 ' + b.cg.hold + ' 句台词都在说这件事，说完图淡出、立绘回来' + (cam0 ? '；运镜：' + cam0.why : '') });
-        cgOpen = { left: b.cg.hold - 1, kind: b.cg.kind, idx: 0, total: b.cg.hold };   // hold = 连同出图这一句在内，一共盖住几句
+        cgOpen = { left: b.cg.hold - 1, kind: b.cg.kind, idx: 0, total: b.cg.hold };   // hold = total lines covered, including the one that shows it
       } else if (cgOpen) {
         cgOpen.idx += 1;
       }
-      // M31：插图在场时，这一句的镜头 / 表情交给插图（立绘已退场，再演动作就是在画面外硬演）
+      // While a CG is up, camera / expression go to the CG (the sprite has exited; acting would happen off screen)
       var cgNow = cgOpen && cgOpen.kind !== 'cutin' ? cgOpen : null;
       if (cgNow && cgNow.idx > 0) {
         var cemo = isHeroine(b.who) ? (b.emotion || inferEmotion(text) || null) : null;
@@ -858,13 +972,14 @@
           why: (cc ? cc.why : '') + (cemo ? '；插图差分：她的表情换成「' + (EMOTION_LABEL[cemo] || cemo) + '」' : '') });
       }
 
-      // 旁白
+      // Narration
       if (b.who === null) {
         var nops = [], act = null, nwhy = '旁白：镜头不动，让文字自己说话';
         if (st.visible && opts.matchAction && /她/.test(text) && !cgNow) {
           act = opts.matchAction(text);
           if (act && /^stage\./.test(act)) act = null;
-          // M31：写的是立绘做不到的全身 / 两人互动动作（牵手、拥抱、蹲下、递东西…）→ 不硬套一个相近的小动作
+          // Full-body / two-person actions the sprite cannot do (holding hands, hugging, crouching,
+          // handing something over ...): don't force a similar small gesture
           if (act && BODY_ONLY.test(text)) { nwhy = '旁白写的是立绘做不到的动作（' + (text.match(BODY_ONLY) || [''])[0] + '）：不硬演，镜头不动'; act = null; }
           if (act) { nops.push(H('act', { id: act })); nwhy = '旁白描写了她的动作 → 让她演出来（' + act + '）'; }
         }
@@ -880,11 +995,11 @@
         return;
       }
 
-      // 女主
+      // Heroine
       if (isHeroine(b.who)) {
         heroLines += 1;
         if (!st.visible) {
-          // M19：出场方式按氛围 / 她第一句的情绪挑，同一部剧不连用同一种
+          // Entrance style picked from the mood / her first line's emotion, never the same one twice in a row
           var STG2 = (typeof window !== 'undefined') ? window.DemoVNStaging : null;
           var est = STG2 ? STG2.pickEntrance({ mood: node.mood, emotion: b.emotion || inferEmotion(text), memory: memoryMood,
                                              side: st.side, prev: st.entrances || [] }) : null;
@@ -907,22 +1022,22 @@
         }
         var cam = rule.cam(f);
         var why = rule.why(f, cue);
-        // 防抖：上一句刚换过景别，只有强线索才再换
+        // Anti-jitter: right after a shot change, only strong cues change it again
         if (cam.shot && cam.shot !== st.shot && !cam.strong && st.since < 1) {
           why = '本想' + (SHOT_ORDER[cam.shot] > SHOT_ORDER[st.shot] ? '推' : '拉') + '到' + SHOT_LABEL[cam.shot] +
                 '（' + rule.name + '），但上一句刚换过景别——连续变化会让观众晕，先保持一拍';
           cam = { shot: st.shot };
         }
 
-        // 高潮前的停顿
+        // Pause before the peak
         if (cam.pause) {
           push({ hold: cam.pause, ops: [] }, { kind: '停顿', rule: rule.id,
             why: '「間」：' + (cam.pause >= 600 ? '最关键的一句之前，沉默比任何镜头都有力' : '在情绪顶点前留白，让观众先感到悬念') });
         }
-        // 镜头一拍（独占舞台）
+        // Camera beat (stage-exclusive)
         if (cam.shot && cam.shot !== st.shot) {
           var shotOps = [M('shot', cam.shot, { duration: cam.dur || 600, ease: cam.ease || 'inout', dx: cam.dx === undefined ? 0 : cam.dx })];
-          // 「凑近」：只在从中景以外推到近景 / 特写、而且不是高潮慢推时给一声轻响（高潮留给沉默）
+          // "Approach" sound: only when pushing in to MCU / CU and not on a peak push (peaks belong to silence)
           if (SHOT_ORDER[cam.shot] >= SHOT_ORDER.MCU && SHOT_ORDER[cam.shot] > SHOT_ORDER[st.shot] && !f.peak) shotOps.push(H('sfx', { id: 'sfx_approach' }));
           push({ hold: (cam.dur || 600) + 80, ops: shotOps },
             { kind: SHOT_ORDER[cam.shot] < SHOT_ORDER[st.shot] ? '拉镜' : '推镜', camera: cam.shot, rule: rule.id,
@@ -935,12 +1050,12 @@
             { kind: '后缩', camera: st.shot, rule: rule.id, why: '恐惧的身体本能：她向后缩半步' });
         }
 
-        // 台词一拍（表情 + 动作 + 镜头质感 + 特效）
+        // Line beat (expression + action + camera texture + effects)
         var ops = [];
         var action = b.action || (opts.matchAction ? opts.matchAction(text) : null);
         if (action && /^stage\./.test(action)) action = null;
-        if (action && !b.action && BODY_ONLY.test(text)) action = null;   // M31：立绘做不到的动作不硬套
-        if (cgNow) action = null;                                           // M31：插图在场，立绘不在画面上
+        if (action && !b.action && BODY_ONLY.test(text)) action = null;   // don't force actions the sprite cannot do
+        if (cgNow) action = null;                                           // CG is up, sprite is off screen
         if (action) ops.push(H('act', { id: action }));
         if (b.emotion || !st.lastEmotion || emo !== st.lastEmotion || action) ops.push(M('expression', emo, { duration: 380 }));
         st.lastEmotion = emo;
@@ -980,7 +1095,7 @@
         return;
       }
 
-      // 玩家 / 配角
+      // Player / support character
       var lops = [], react = null, lwhy = '对方说话时镜头不动，留给她的反应';
       if (st.visible) {
         for (var li = 0; li < LISTEN_RULES.length; li++) {
@@ -1006,7 +1121,7 @@
       st.since += 1; prevKind = role === '玩家' ? 'player' : 'support';
     });
 
-    // 结局一枚绘一直留到结局字幕；其他插图在节点结束前收起，不带进下一场
+    // Ending stills stay until the ending card; other CGs close before the node ends, not carried into the next scene
     curRk = null;
     if (cgOpen && !node.ending) closeCg('这一节结束：插图收起，不带到下一个场景');
     if (heldFx) out.steps[out.steps.length - 1].ops.push(H('camfx_clear', {}));
@@ -1044,7 +1159,7 @@
     push({ hold: 600, ops: [H('transition', { id: tid })] }, { kind: '转场', fx: tid,
       why: en.type === 'bad' ? '坏结局：黑场，干脆利落' : (en.type === 'true' ? '真结局：白场，像光' : '结局：圆形收拢，故事收回到中心') });
     push({ hold: 3000, ops: [
-      // M27：结局字幕压在最后一个场景上（背景压暗留着），不清成纯黑
+      // Ending card sits over the last scene (background dimmed, not cleared to black)
       H('bg_dim', { dim: 0.45, ms: 900 }),
       H('filter', { id: 'none', ms: 0 }), H('particles', { id: 'none' }),
       H('ending', { node: node.id, type: en.type, title: en.title }),
@@ -1056,8 +1171,9 @@
   }
 
   /**
-   * M35：回到已经演过的节点。只做「回到这里」的交代：同一个地方就不换场（背景 / 音乐 / 立绘都接着），
-   * 换了地方才换回这里的环境；然后一句过渡旁白（「回到刚才的话题」），选项照常接在后面。
+   * Return to a node that has already played. Only signal "back here": in the same place nothing changes
+   * (background / music / sprite continue); from a different place, restore this node's environment. Then one
+   * bridging narration line ("back to the earlier topic"), followed by the choices as usual.
    */
   function compileReturn(ctx, node, out) {
     var names = ctx.names;
@@ -1073,7 +1189,7 @@
     }
     var pe = ctx.prevEnv;
     if (!(pe && samePlace(pe.setting, node.setting))) {
-      // 支线去了别的地方：回到这里要把环境换回来（背景 / 滤镜 / 粒子 / 配乐），不放标题字卡
+      // The side route went elsewhere: restore the environment (background / filter / particles / music), no title card
       var env = sceneEnv(node, pe);
       var bg = node.bg_url || env.bg || null;
       var ops = [H('transition', { id: 'dissolve' })];
@@ -1095,7 +1211,7 @@
     return { push: push, M: M, H: H, sub: sub };
   }
 
-  /** M41：这一节要不要留自由对话。剧本写了 talk 就用；打开「每个选项点都能自由对话」时，没写的选项点用梗概兜底 */
+  /** Whether this node offers free talk. Uses the script's `talk`; with opts.talk === 'choices', choice nodes without one fall back to the summary */
   function talkOf(ctx, node) {
     if (node.ending || ctx.opts.talk === false) return null;
     if (node.talk) return node.talk;
@@ -1103,14 +1219,14 @@
     return null;
   }
 
-  /** M41：把自由对话里她的回应编成分镜（同一套导演规则：表情 / 动作 / 镜头 / 插图），接着当前场景演 */
+  /** Compile her free-talk replies into steps (same director rules: expression / action / camera / CG), continuing the current scene */
   function compileTalk(ctx, nodeId, beats) {
     var n = ctx.story.nodes[nodeId] || {};
     var norm = normalizeStory({ cast: ctx.story.cast, start: 't', nodes: [{ id: 't', title: n.title, setting: n.setting, time: n.time, weather: n.weather, mood: n.mood, beats: beats, ending: null }] },
                               { names: ctx.opts.names, actionExists: ctx.opts.actionExists });
     var tn = norm.story.nodes.t;
     if (!tn) return [];
-    // 回应第一句的插图前因是你刚才那句话（不是节点开头），规范化时被去掉的这里补回来
+    // A CG on the first reply line is set up by the player's message (not the node start); restore it if normalization dropped it
     if (beats[0] && beats[0].cg && tn.beats[0] && !tn.beats[0].cg) { var c0 = normCg(beats[0].cg); if (c0) tn.beats[0].cg = c0; }
     var out = { steps: [], plan: [] };
     compileNode(ctx, Object.assign({}, tn, { id: nodeId, _cont: true }), out);
@@ -1118,14 +1234,14 @@
     return out.steps;
   }
 
-  /** 从 nodeId 开始编译一条链：沿无条件 next 内联，遇到选项 / 路由 / 结局为止 */
+  /** Compile a chain from nodeId: inline unconditional `next` links until a choice / route / ending */
   function compileChain(ctx, nodeId, out) {
     var visited = {};
     var id = nodeId;
     while (id && ctx.story.nodes[id]) {
       var node = ctx.story.nodes[id];
       visited[id] = true;
-      // M35：支线演完回到分岔的那个节点时，这个节点的正文已经演过了——不重演，直接回到它的选项
+      // Returning to the branch node after a side route: its body already played, so go straight to its choices
       var replay = !!ctx.played[id];
       ctx.seen[id] = true;
       ctx.played[id] = true;
@@ -1137,7 +1253,7 @@
           { kind: '自由对话', why: '这一节演完，把话筒交给你：自己打字跟她说，她按这一节的处境回应' + (talk.goal ? '（她在意：' + talk.goal + '）' : '') +
             '；最多 ' + talk.turns + ' 轮，好感变化会影响后面的分流' });
       }
-      // GAL 惯例：看过的支线从选项里消失；如果所有选项都被隐藏，就不弹选项，直接走第一个主线选项
+      // Convention: seen side routes vanish from the choices; if all are hidden, skip the menu and take the first choice
       var avail = (node.choices || []).filter(function (c) {
         var tgt = ctx.story.nodes[c.goto];
         return !(tgt && tgt.optional && ctx.seen[c.goto]);
@@ -1153,7 +1269,7 @@
         });
         var last = out.steps[out.steps.length - 1];
         if (last && last.talk && !last.choice) {
-          last.choice = { options: options };   // M41：聊完（或点「继续剧情」）再弹选项
+          last.choice = { options: options };   // show choices after the chat (or "continue story")
           out.plan[out.plan.length - 1].choices = avail.map(function (c) { return c.text; });
         } else if (last && last.say && !last.choice) {
           last.choice = { options: options };
@@ -1171,7 +1287,8 @@
         break;
       }
       if (node.next) {
-        // M41：这一节有自由对话 → 后面的节点等聊完再现编（导演状态要停在这一节，聊天时的好感也要算进去）
+        // Node has free talk: compile the following node after the chat (director state stays here, and
+        // affection gained while chatting must count)
         if (visited[node.next] || (talk && !replay)) {
           tools.push({ hold: 0, ops: [tools.H('goto', { node: node.next, from: node.id })] }, { kind: '跳转' });
           break;
@@ -1179,7 +1296,7 @@
         id = node.next;
         continue;
       }
-      compileEnding(ctx, node, out, tools);   // 没有后续 = 普通结局
+      compileEnding(ctx, node, out, tools);   // no continuation = normal ending
       break;
     }
     return out;
@@ -1187,8 +1304,8 @@
 
   /**
    * compile(script, opts) -> { meta, steps, plan, story, repairs, runtime }
-   *   steps：从起点开始的分镜（选项处挂 goto hook，目标节点由 runtime 现编）
-   *   plan ：全剧预览（每个节点按图顺序编排一遍，带 node 字段与理由）
+   *   steps: steps from the start node (choices carry a goto hook; the runtime compiles targets on demand)
+   *   plan : whole-story preview (each node compiled once in graph order, with node field and reasons)
    */
   function compile(input, opts) {
     opts = opts || {};
@@ -1211,7 +1328,7 @@
     };
   }
 
-  /** 全图预览：按 BFS 顺序把每个节点各编排一遍（入口状态取自第一个前驱） */
+  /** Whole-graph preview: compile each node once in BFS order (entry state taken from the first predecessor) */
   function previewPlan(story, opts) {
     var byNode = {}, plan = [];
     if (!story.start) return { plan: plan, byNode: byNode };
@@ -1241,7 +1358,7 @@
     return { plan: plan, byNode: byNode };
   }
 
-  // ================================================================== 运行时（选项 / 路由 / 结局）
+  // ================================================================== runtime (choices / routes / endings)
   function evalCond(cond, vars) {
     if (!cond) return true;
     if (cond.flag) return !!vars.flags[cond.flag];
@@ -1283,7 +1400,7 @@
         return [];
       },
       ending: function (args) { vars.endings.push(args); return []; },
-      // M41：自由对话——回应编成分镜；好感 / 标记记进本场（后面的好感分流会用到）
+      // Free talk: compile replies into steps; record affection / flags for this run (used by later routing)
       talkSteps: function (nodeId, beats, effects) {
         var ef = effects || {};
         if (ef.affection) vars.affection += ef.affection;
@@ -1294,21 +1411,24 @@
     };
   }
 
-  // ================================================================== 文本格式
+  // ================================================================== text format
   /*
-   *   # 标题
-   *   @角色 班长 | support                     （可选：声明配角）
-   *   [节点] start | 放学后 | 教室 | 黄昏 | 晴 | 日常      （id | 标题 | 地点 | 时间 | 天气 | 氛围）
-   *   [支线] side1 | 天台的秘密 | 天台 | 傍晚 | | 安静       （支线节点）
-   *   旁白：……   /   梦梦（害羞｜gest.cover_mouth）：台词   /   !梦梦（难过）：本节高潮
-   *   > 一起回家 -> walk (+好感1) (#约定)       （选项：跳到节点；括号是效果）
-   *   >> 去天台看看 -> side1                    （支线选项）
-   *   -> next_id                                （无条件接续）
-   *   ?? 好感>=2 -> good_end  /  ?? -> normal_end   （分流）
-   *   [结局] good | 雨过天晴                     （本节点是结局：true / good / normal / bad）
-   *   > 选项 => 梦梦（开心）：回应               （旧格式：句内小选项，选完回到主线）
-   *   [场景] 标题 | 地点 | 时间 | 天气 | 氛围     （旧格式：线性场景，按顺序自动接续）
-   *   [插图] 事件 | 两人共撑一把伞走进雨里 | 上一句她把伞递给我 | 2   （挂在下一句台词上：类型 | 画面 | 前因 | 停留句数）
+   * Plain-text script syntax (the keywords are Chinese and are parsed literally):
+   *   "# title"                                              story title
+   *   "@<role keyword> name | support"                       optional: declare a support character
+   *   "[<node keyword>] id | title | place | time | weather | mood"        story node
+   *   "[<side-route keyword>] id | title | place | time | weather | mood"  optional side-route node
+   *   "<narrator>: text" / "Name(emotion|gest.cover_mouth): line" / "!Name(emotion): line"   ("!" marks the node's peak)
+   *   "> text -> node_id (+<affection>1) (#flag)"            choice jumping to a node; parentheses are effects
+   *   ">> text -> side1"                                     side-route choice
+   *   "-> next_id"                                           unconditional continuation
+   *   "?? <affection>>=2 -> good_end" / "?? -> normal_end"   routing
+   *   "[<ending keyword>] good | title"                      this node is an ending: true / good / normal / bad
+   *   "> option => Name(emotion): reply"                     legacy: inline mini-choice, returns to the main line
+   *   "[<scene keyword>] title | place | time | weather | mood"   legacy: linear scene, auto-chained in order
+   *   "[<CG keyword>] kind | picture | setup | hold lines"   attaches to the next line
+   *   "[<talk keyword>] goal | hint | turns"                 free talk for the current node
+   * Full-width brackets / colons / bars are accepted as well; see the regexes below for the exact keywords.
    */
   var LINE_RE = /^(!?)\s*([^（(：:>\-?\[@#]{1,12}?)\s*(?:[（(]([^）)]*)[）)])?\s*[：:]\s*(.+)$/;
 
@@ -1404,7 +1524,7 @@
         cur.beats.push(b); last = b;
       }
     });
-    // 旧 [场景] 格式：按顺序自动接续
+    // Legacy [scene] format: chain nodes in order
     if (linear) {
       for (var i = 0; i < out.nodes.length - 1; i++) {
         var nd = out.nodes[i];

@@ -1,19 +1,20 @@
 /**
- * 《雨停之前》VN 演出 demo · 模型动态层
- * window.DemoVNMotion —— 冻结接口见《设计计划与素材需求_20261121.md》§2.2
+ * VN staging · model motion layer
+ * window.DemoVNMotion — public interface for the VN player and director.
  *
- * 全部方法返回 Promise，永远不 reject；模型未就绪或失败时 resolve 为 false。
+ * Every method returns a Promise that never rejects; it resolves to false when the model is not ready or the call fails.
  *
- * 三条硬约束（来自实测，违反即失效）：
- *   1. 参数只能走 live2dManager.setTemporaryPoseOverride('demo_vn', fn, {priority:50})。
- *      在 beforeModelUpdate 里写、或给 coreModel.update 打补丁，都会被引擎同帧的
- *      视线 / 常驻表情写入覆盖（F3）。
- *   2. 出场、退场、镜头推拉只改 pixi_app.stage 的变换，绝不改模型本体坐标 ——
- *      引擎在 window resize 时会重算模型的 x/y/scale（F8）。
- *   3. 台词演出期间不播内置 motion3：它们都是约 6 秒循环，会写 ParamAngle* /
- *      ParamCheek / ParamMouthForm，与探头和表情抢参数（F2）。
- *   4. 景别以「头高占屏高的比例」定义（F13）；stage 缩放值由 MODEL_LANDMARKS 在运行时
- *      推算（calibrate），不准写死。立绘底部永远出画，眼线锚定在 (FACE_X, shot.eye)。
+ * Hard constraints (found in testing; violating any of them breaks the effect):
+ *   1. Parameters may only be written via live2dManager.setTemporaryPoseOverride('demo_vn', fn, {priority:50}).
+ *      Writing in beforeModelUpdate, or patching coreModel.update, gets overwritten in the same frame by the
+ *      engine's gaze / persistent expression writes.
+ *   2. Entrances, exits and camera push/pull only change the pixi_app.stage transform, never the model's own
+ *      coordinates -- the engine recomputes the model's x/y/scale on window resize.
+ *   3. Do not play built-in motion3 clips during dialogue: they are ~6s loops that write ParamAngle* /
+ *      ParamCheek / ParamMouthForm and fight with peek and expression parameters.
+ *   4. Shot sizes are defined as "head height as a fraction of screen height"; the stage scale is derived at
+ *      runtime from MODEL_LANDMARKS (calibrate), never hard-coded. The bottom of the sprite always stays off-screen,
+ *      and the eye line is anchored at (FACE_X, shot.eye).
  */
 (function () {
   'use strict';
@@ -22,17 +23,17 @@
   var POSE_SOURCE = 'demo_vn';
   var POSE_PRIORITY = 50;
 
-  // ---------------------------------------------------------------- 状态
+  // ---------------------------------------------------------------- State
 
   var started = false;
 
   /**
-   * 用户进入 VN 模式**之前**的鼠标跟踪设置。
-   * null 表示当前没有会话持有它（已还原或从未进入过）。
+   * The user's mouse-tracking setting from **before** entering VN mode.
+   * null means no session currently holds it (already restored, or never entered).
    *
-   * 关键：begin() 只在它为 null 时才捕获，绝不能每次 begin 都用「当前值」重写 ——
-   * 重播路径是 resetPlayback() → reset() → begin()，若 reset() 不还原，
-   * 第二次 begin 就会把已经关掉的 false 当成原值，用户的 true 永久丢失。
+   * Key point: begin() captures it only when it is null and must never overwrite it with the "current value" on every begin --
+   * the replay path is resetPlayback() -> reset() -> begin(); if reset() did not restore it,
+   * the second begin would record the already-disabled false as the original, losing the user's true forever.
    */
   var mouseTrackingOriginal = null;
 
@@ -40,43 +41,43 @@
   var currentGesture = null;
   var currentPeek = null;
 
-  /** 目标姿态：参数名 -> 目标值。只有非零项会被写入。 */
+  /** Target pose: parameter name -> target value. Only non-zero entries are written. */
   var trailTargets = Object.create(null);
-  /** 0..1。为 0 时回调完全不写参数，引擎的待机/呼吸/眨眼照常工作。 */
+  /** 0..1. At 0 the callback writes nothing, so the engine's idle / breathing / blinking run as usual. */
   var trailWeight = 0;
 
-  /** 构图：脸部锚点落在视口宽度 62%（F12）、高度 38% 处。 */
+  /** Composition: the face anchor sits at 62% of viewport width and 38% of its height. */
   var stageBase = { ratio: 0.62, yRatio: 0.38, anchor: null, dx: 0 };
 
   /**
-   * yui-sister 定标常量（F13）：stage 为单位变换、待机姿态下，以 model.getBounds()
-   * 包围盒归一化。实测见 _demo_env/opus_review/shot_plan/model_head_zoom.png。
+   * yui-sister calibration constants: measured with an identity stage transform in the idle pose, normalized to the
+   * model.getBounds() bounding box.
    */
   var MODEL_LANDMARKS = {
     faceX: 0.500, crownY: 0.080, eyeY: 0.170, chinY: 0.225,
     earTipY: 0.035, feetY: 0.957
   };
 
-  /** 眼线中点的横向槽位（屏宽比例，沿用 F12 的 0.62）。 */
+  /** Horizontal slot of the eye-line midpoint (fraction of screen width, 0.62 as above). */
   var FACE_X = 0.62;
 
-  /** 景别表：head = 头高/屏高，eye = 眼线/屏高。W = 空镜（隐去角色）。 */
+  /** Shot table: head = head height / screen height, eye = eye line / screen height. W = empty shot (character hidden). */
   var SHOTS = {
     W:   { hidden: true },
-    FS:  { head: 0.20, eye: 0.27 },   // M5 全身偏远：人物小、留环境（孤独、疏离、开场站位）
+    FS:  { head: 0.20, eye: 0.27 },   // full shot, distant: small figure, lots of environment (loneliness, distance, opening blocking)
     MS:  { head: 0.30, eye: 0.31 },
     MCU: { head: 0.39, eye: 0.36 },
     CU:  { head: 0.51, eye: 0.38 },
-    ECU: { head: 0.66, eye: 0.42 }    // M5 大特写：只留眼睛到下巴（窒息感、真相、告白的一瞬）
+    ECU: { head: 0.66, eye: 0.42 }    // extreme close-up: eyes to chin only (suffocation, revelation, the moment of a confession)
   };
 
-  /** 定标缓存：只在单位变换下测量（begin / resize 重排）。 */
+  /** Calibration cache: only measured under an identity transform (begin / resize relayout). */
   var calib = null;        // { pivotX, pivotY, headPx, bbH }
   var currentShot = null;  // 'W' | 'MS' | 'MCU' | 'CU' | null
   var shotBeforePeek = null;
-  var view = { eye: 0, dx: 0 };  // 当前眼线屏高比例与横向偏移（像素）
+  var view = { eye: 0, dx: 0 };  // current eye line (fraction of screen height) and horizontal offset (px)
 
-  // ---------------------------------------------------------------- 基础工具
+  // ---------------------------------------------------------------- Basic utilities
 
   function now() {
     return (window.performance && performance.now) ? performance.now() : Date.now();
@@ -93,8 +94,8 @@
   function easeInOutSine(t) { return -(Math.cos(Math.PI * t) - 1) / 2; }
 
   /**
-   * 带回弹的缓出。overshoot 是超过终点的比例（0.06 = 冲过 6%）。
-   * 由 easeOutBack 的标准参数 c1 反推，保证语义直观。
+   * Ease-out with overshoot. overshoot is the fraction past the end point (0.06 = overshoot by 6%).
+   * Converted back into easeOutBack's standard c1 parameter so the meaning stays intuitive.
    */
   function easeOutBack(t, overshoot) {
     var s = (overshoot === undefined) ? 0.06 : overshoot;
@@ -128,7 +129,7 @@
     return (m && m.internalModel) ? m.internalModel.coreModel : null;
   }
 
-  // ---------------------------------------------------------------- tween 池
+  // ---------------------------------------------------------------- Tween pool
 
   var activeTweens = [];
 
@@ -138,16 +139,16 @@
   }
 
   /**
-   * duration 毫秒内驱动 onUpdate(进度 0..1, 已缓动)。
-   * duration 为 0 时同步跳到终点（SKIP 模式依赖这一点）。
+   * Drives onUpdate(progress 0..1, eased) over duration ms.
+   * With duration 0 it jumps synchronously to the end (SKIP mode relies on this).
    */
   function tween(duration, onUpdate, onDone, easing) {
     var ease = easing || easeOutCubic;
     var ms = Math.max(0, Number(duration) || 0);
 
     if (ms === 0) {
-      try { onUpdate(1); } catch (e) { /* 单帧异常不中断 */ }
-      if (onDone) { try { onDone(); } catch (e2) { /* 忽略 */ } }
+      try { onUpdate(1); } catch (e) { /* a single-frame error does not abort */ }
+      if (onDone) { try { onDone(); } catch (e2) { /* ignore */ } }
       return Promise.resolve(true);
     }
 
@@ -159,11 +160,11 @@
       function frame() {
         if (token.cancelled) { resolve(false); return; }
         var p = clamp01((now() - t0) / ms);
-        try { onUpdate(ease(p)); } catch (e) { /* 单帧失败继续 */ }
+        try { onUpdate(ease(p)); } catch (e) { /* keep going after a single-frame failure */ }
         if (p >= 1) {
           var idx = activeTweens.indexOf(token);
           if (idx >= 0) activeTweens.splice(idx, 1);
-          if (onDone) { try { onDone(); } catch (e3) { /* 忽略 */ } }
+          if (onDone) { try { onDone(); } catch (e3) { /* ignore */ } }
           resolve(true);
           return;
         }
@@ -173,20 +174,21 @@
     });
   }
 
-  // ---------------------------------------------------------------- 姿态写入
+  // ---------------------------------------------------------------- Pose writing
 
   /**
-   * 唯一的参数写入点，每帧由引擎在 update 之后调用（渲染前最后一步）。
+   * The single parameter write point, called by the engine every frame after update (the last step before rendering).
    *
-   *   普通参数：值 = lerp(引擎当前值, 目标值, 权重)
-   *   眼睛开度：按乘系数处理（base * target 再按权重过渡），不写绝对值，
-   *             这样不会破坏引擎的自动眨眼。
+   *   Regular parameters: value = lerp(current engine value, target, weight)
+   *   Eye openness: treated as a multiplier (base * target, then blended by weight), never an absolute value,
+   *             so the engine's automatic blinking keeps working.
    *
-   * 目标为 0 或权重为 0 的参数一律不写 —— 引擎自己的待机与呼吸照常工作。
+   * Parameters whose target or weight is 0 are never written -- the engine's own idle and breathing keep working.
    */
   /*
-   * M9 身体平滑：演出模式下，模型自带待机动作的头 / 身体角度先经过一个「跟随弹簧」再写回——
-   * 动作的节奏保留，但幅度乘 BODY_AMP、急转被抹圆（待机里有 0.7 秒头转 20° 的急摆，看起来像抽动）。
+   * Body smoothing: in staging mode the head / body angles from the model's idle motion first pass through a
+   * follower spring before being written back -- the rhythm survives, but amplitude is scaled by BODY_AMP and sharp turns
+   * are rounded off (the idle has a 0.7s, 20-degree head flick that looks like a twitch).
    */
   var BODY_PARAMS = ['ParamAngleX', 'ParamAngleY', 'ParamAngleZ', 'ParamBodyAngleX', 'ParamBodyAngleY', 'ParamBodyAngleZ'];
   var BODY_AMP = { ParamAngleX: 0.6, ParamAngleY: 0.55, ParamAngleZ: 0.55, ParamBodyAngleX: 0.7, ParamBodyAngleY: 0.7, ParamBodyAngleZ: 0.7 };
@@ -199,25 +201,26 @@
       try { raw = coreModel.getParameterValueById(id) || 0; } catch (e) { continue; }
       var target = raw * BODY_AMP[id];
       if (body.x[id] === undefined) { body.x[id] = target; body.v[id] = 0; }
-      // 临界阻尼弹簧（k=40, c=2√k）：约 0.35 秒追上，无回弹
+      // critically damped spring (k=40, c=2*sqrt(k)): catches up in ~0.35s, no overshoot
       var k = 40, c = 12.6;
       for (var j = 0; j < 2; j++) {
         var h = dt / 2, a = k * (target - body.x[id]) - c * body.v[id];
         body.v[id] += a * h; body.x[id] += body.v[id] * h;
       }
       var w = clamp01(faceOwn);
-      try { coreModel.setParameterValueById(id, lerp(raw, body.x[id], w)); } catch (e2) { /* 忽略 */ }
+      try { coreModel.setParameterValueById(id, lerp(raw, body.x[id], w)); } catch (e2) { /* ignore */ }
     }
   }
 
-  // 引擎每帧调用覆盖两次（相隔几毫秒）：第一次计算并记录所有写入，第二次原样重放 → 完全幂等
+  // The engine calls the override twice per frame (a few ms apart): the first call computes and records all writes,
+  // the second replays them verbatim -> fully idempotent
   var poseFrame = { t: -1, writes: null };
   function poseApply(coreModel) {
     if (!coreModel) return;
     var tNow = now();
     if (poseFrame.writes && tNow - poseFrame.t <= 8) {
       for (var rid in poseFrame.writes) {
-        try { coreModel.setParameterValueById(rid, poseFrame.writes[rid]); } catch (e0) { /* 忽略 */ }
+        try { coreModel.setParameterValueById(rid, poseFrame.writes[rid]); } catch (e0) { /* ignore */ }
       }
       return;
     }
@@ -236,40 +239,43 @@
       try { return coreModel.getParameterValueById(id) || 0; } catch (e) { return 0; }
     }
     function set(id, v) {
-      try { coreModel.setParameterValueById(id, v); } catch (e) { /* 参数不存在则跳过 */ }
+      try { coreModel.setParameterValueById(id, v); } catch (e) { /* skip parameters the model does not have */ }
     }
     if (faceOwn > 0.001) bodySmooth(coreModel, tNow);
-    // 开关层（exp3 等价）：值本身就是 0..1 的淡入进度。
-    // M8：模型自带的待机 / 情绪动作会自己打开这些开关（idle2/6 → 半睁眼 Param86，idle5/6 → 捂嘴 Param76，
-    // idle3 → 无语 Param67…），在 VN 模式下就会出现「表情没要求、脸却半张半闭」的状态。
-    // 所以 VN 模式（faceOwn）下所有开关都归表情层：没被表情 / 手势点名的一律按 0 写。
+    // Switch layer (exp3 equivalent): the value itself is the 0..1 fade-in progress.
+    // The model's own idle / emotion motions flip these switches on their own (idle2/6 -> half-closed eyes Param86,
+    // idle5/6 -> hand over mouth Param76, idle3 -> speechless Param67...), which in VN mode yields a face
+    // that is half-open/half-closed without any expression asking for it.
+    // So in VN mode (faceOwn) every switch belongs to the expression layer: anything not named by an expression / gesture is written as 0.
     updateMouthMute(tNow);
-    var foreignSw = foreignModel();   // M33：Param66… 只是 Yui 的开关编号，别的模型上是别的东西，不写
+    var foreignSw = foreignModel();   // Param66... are Yui-specific switch IDs that mean something else on other models; do not write them
     for (var si = 0; si < ALL_SWITCHES.length && !foreignSw; si++) {
       var sid = ALL_SWITCHES[si];
       var sv = switchVals[sid] || 0;
-      // M10：说话时把「整张换嘴」的开关淡出，否则口型被盖住、嘴不动（眼睛眉毛仍保留表情）
+      // While speaking, fade out the switches that replace the whole mouth, otherwise the lip sync is covered and the mouth
+      // does not move (eyes and brows keep the expression)
       if (mouthMute > 0 && MOUTH_SWITCHES[sid]) sv *= (1 - mouthMute);
       if (faceOwn > 0.001) set(sid, lerp(get(sid), sv, faceOwn));
       else if (sv > 0.001) set(sid, Math.max(get(sid), sv));
     }
     if (faceOwn > 0.001) rigWrite(coreModel);
-    if (faceOwn > 0.001) fxLayerWrite(coreModel, tNow);   // M33：模型自己的大表情（心心眼 / 脸红 / 哭 / 嘟嘴…）
+    if (faceOwn > 0.001) fxLayerWrite(coreModel, tNow);   // the model's own big expressions (heart eyes / blush / crying / pout...)
     if (trailWeight <= 0) return;
     var w = clamp01(trailWeight);
 
     for (var id in trailTargets) {
-      if (faceOwn > 0.001 && RIG_IDS[id]) continue;          // 脸归 face rig
+      if (faceOwn > 0.001 && RIG_IDS[id]) continue;          // the face belongs to the face rig
       if (faceOwn > 0.001 && FACE_OWNED.indexOf(id) !== -1) continue;
       if ((mouthYielded || hostLipSync()) && id === 'ParamMouthOpenY') continue;
       var target = trailTargets[id];
       var cur = get(id);
       if (id === 'ParamEyeLOpen' || id === 'ParamEyeROpen') {
         if (target === 1) continue;
-        // M9：不再写 cur * target（每帧两次覆盖会把系数乘两遍 → 0.7 变 0.49 来回闪）；改为以 1 为基准的绝对值
+        // No longer writes cur * target (two overrides per frame would apply the factor twice -> 0.7 becomes 0.49 and flickers);
+        // instead write an absolute value relative to 1
         set(id, lerp(cur, target, w));
       } else {
-        // 目标正在淡回 0 时也要写（lerp 到 0），否则在最后一帧会从中间值直接跳回引擎值
+        // Also write while the target is fading back to 0 (lerp toward 0), otherwise the last frame jumps from a mid value straight to the engine value
         if (target === 0) continue;
         set(id, lerp(cur, target, w));
       }
@@ -277,19 +283,19 @@
   }
 
   /**
-   * 面部所有权：VN 模式下表情层接管这些面部参数（idle 动作在循环衔接处会把
-   * ParamEyeLSmile 等从 0.7 硬切到 0，实测 M5）。不在当前表情里的键按 0 写入，
-   * 由 faceOwn 权重在 begin/end 时 400ms 平滑交接，不会突变。
-   * 不接管：睁眼（引擎自动眨眼）、嘴开合（口型）、头身角度（呼吸与待机摆动）。
+   * Face ownership: in VN mode the expression layer takes over these face parameters (at loop seams the idle motions
+   * hard-cut ParamEyeLSmile etc. from 0.7 to 0, observed in testing). Keys not in the current expression are written as 0,
+   * and the faceOwn weight hands over smoothly over 400ms at begin/end, so nothing snaps.
+   * Not taken over: eye openness (engine auto-blink), mouth open/close (lip sync), head/body angles (breathing and idle sway).
    */
   var FACE_OWNED = ['ParamEyeLSmile', 'ParamEyeRSmile', 'ParamBrowLY', 'ParamBrowRY',
     'ParamBrowLAngle', 'ParamBrowRAngle', 'ParamBrowLForm', 'ParamBrowRForm', 'ParamMouthForm'];
   var faceOwn = 0;
-  var mouthYielded = false;   // M8：说话时把 ParamMouthOpenY 交给引擎口型
+  var mouthYielded = false;   // while speaking, ParamMouthOpenY is handed to the engine's lip sync
   /**
-   * M10：这几个开关直接换掉整张嘴的画法（实测截图：开关为 1 时 MouthOpenY 0↔1 嘴型完全不变）：
-   *   Param71 齿口（surprised）、Param72 慌张嘴（flustered / afraid）、Param78 生气嘟嘴（pout / angry，几乎不动）。
-   * 说话期间按 mouthMute（0..1，约 180ms 渐变）把它们压下去，说完再恢复。
+   * These switches replace the entire mouth drawing (verified by screenshot: with the switch at 1, MouthOpenY 0<->1 does not change the mouth at all):
+   *   Param71 teeth mouth (surprised), Param72 panicked mouth (flustered / afraid), Param78 angry pout (pout / angry, barely moves).
+   * While speaking they are suppressed by mouthMute (0..1, ~180ms ramp) and restored afterwards.
    */
   var MOUTH_SWITCHES = { Param71: 1, Param72: 1, Param78: 1 };
   var mouthMute = 0, mouthMuteT = 0;
@@ -316,31 +322,31 @@
   }
   function applyFaceOwnership(coreModel) {
     if (faceOwn <= 0.001) return;
-    if (foreignModel()) return;   // M33：换角色时由骨架按通道写
-    // 所有权内：值 = 表情目标（没写的键 = 0，即中性脸）；所有权权重在交接时从引擎值平滑过渡过来
+    if (foreignModel()) return;   // on other models the rig writes by channel instead
+    // Within ownership: value = expression target (unset keys = 0, i.e. neutral face); the ownership weight blends over from the engine value during hand-over
     for (var i = 0; i < FACE_OWNED.length; i++) {
       var id = FACE_OWNED[i];
       var want = trailTargets[id] || 0;
       var cur;
       try { cur = coreModel.getParameterValueById(id) || 0; } catch (e) { continue; }
-      try { coreModel.setParameterValueById(id, lerp(cur, want, faceOwn)); } catch (e2) { /* 忽略 */ }
+      try { coreModel.setParameterValueById(id, lerp(cur, want, faceOwn)); } catch (e2) { /* ignore */ }
     }
-    // M8：不说话时嘴巴也归表情层（待机动作会把 MouthOpenY 抬到 0.1–0.16，看起来像「半张开又张不开」）；
-    // 说话时（mouthYielded）完全交给引擎口型
+    // When not speaking the mouth also belongs to the expression layer (idle motions lift MouthOpenY to 0.1-0.16, which looks
+    // like a mouth stuck half open); while speaking (mouthYielded) it is handed fully to the engine's lip sync
     if (!mouthYielded) {
       try {
         var mc = coreModel.getParameterValueById('ParamMouthOpenY') || 0;
         coreModel.setParameterValueById('ParamMouthOpenY', lerp(mc, trailTargets.ParamMouthOpenY || 0, faceOwn));
-      } catch (e3) { /* 忽略 */ }
+      } catch (e3) { /* ignore */ }
     }
   }
 
-  // ================================================================ M9 面部骨架（face rig）
+  // ================================================================ Face rig
   /*
-   * 演出模式下，眼睛 / 眼皮 / 眉毛 / 嘴 / 笑眼 全部由这里以「绝对值」写入（与模型当前值无关），
-   * 所以引擎一帧调用两次覆盖也得到同样的结果；待机动作只能动头身和头发，不能动脸。
-   * 每个通道都有自己的弹簧（spring）：位置 x 追目标 t，速度 v，刚度 k、阻尼 c 决定这个部位的「性格」——
-   * 眉毛快而带一点回弹，眼皮稳，嘴最后到。
+   * In staging mode, eyes / eyelids / brows / mouth / eye smile are all written here as absolute values (independent of the
+   * model's current values), so two override calls per frame give the same result; idle motions may only move head, body and hair, not the face.
+   * Each channel has its own spring: position x chases target t with velocity v; stiffness k and damping c define the part's "personality" --
+   * brows are quick with a little overshoot, eyelids are steady, the mouth arrives last.
    */
   var FACE = {
     eyeL: 'ParamEyeLOpen', eyeR: 'ParamEyeROpen', smileL: 'ParamEyeLSmile', smileR: 'ParamEyeRSmile',
@@ -352,10 +358,10 @@
   var RIG_IDS = {};
   FACE_KEYS.forEach(function (k) { RIG_IDS[FACE[k]] = true; });
   var FACE_NEUTRAL = { eyeL: 1, eyeR: 1 };
-  // 通道性格：k 刚度、c 阻尼（临界阻尼 c≈2√k；小于它会回弹）、lag 起步延迟（ms）
+  // Channel personality: k stiffness, c damping (critical damping c ~= 2*sqrt(k); lower overshoots), lag start delay (ms)
   var FACE_SPRING = {
-    // M9 调参：眉毛先动、略带回弹（情绪「起」），眼睛随后稳定落位，嘴最后到（情绪「落」）。
-    // 刚度降低让中间态持续 250–450ms，肉眼能看清「表情在形成」；每帧最大变化约 0.15–0.25。
+    // Tuning: brows move first with slight overshoot (the emotion "rises"), eyes settle next, the mouth arrives last (the emotion "lands").
+    // Lower stiffness keeps the in-between state visible for 250-450ms so the expression is seen forming; max change per frame is ~0.15-0.25.
     browLY: { k: 95, c: 15, lag: 0 }, browRY: { k: 95, c: 15, lag: 0 },
     browLA: { k: 85, c: 15, lag: 0 }, browRA: { k: 85, c: 15, lag: 0 },
     browLF: { k: 75, c: 16, lag: 30 }, browRF: { k: 75, c: 16, lag: 30 },
@@ -381,7 +387,7 @@
     });
   }
 
-  // 自然眨眼：闭 80ms、停 40ms、睁 140ms；2.6–5.6 秒一次，四分之一概率连眨两下
+  // Natural blink: close 80ms, hold 40ms, open 140ms; every 2.6-5.6s, with a 1-in-4 chance of a double blink
   var blinkPlan = { next: 0, t0: -1, double: false };
   function blinkValue(t) {
     if (blinkPlan.t0 < 0) {
@@ -401,7 +407,7 @@
     else v = easeOutCubic((ph - 120) / 140);
     return v;
   }
-  var forcedBlink = null;   // 过渡时的「眨眼拍」：{t0, dur}
+  var forcedBlink = null;   // transition "blink beat": {t0, dur}
   function forcedBlinkValue(t) {
     if (!forcedBlink) return 1;
     var e = t - forcedBlink.t0, d = forcedBlink.dur;
@@ -412,7 +418,7 @@
     return easeOutCubic((e - d * 0.55) / (d * 0.45));
   }
 
-  // 微表情：眼珠小幅跳动（saccade）+ 慢漂移，眉毛随呼吸轻动
+  // Micro-expressions: small eye saccades + slow drift; brows move lightly with breathing
   var microPlan = { nextDart: 0, dx: 0, dy: 0 };
   function microValues(t) {
     var p = rigProfile;
@@ -436,7 +442,7 @@
     FACE_KEYS.forEach(function (k) {
       if (t < rig.startAt[k]) return;
       var sp = FACE_SPRING[k] || { k: 160, c: 25 };
-      // 半隐式欧拉，分两小步更稳
+      // semi-implicit Euler, two half steps for stability
       for (var i = 0; i < 2; i++) {
         var h = dt / 2;
         var a = sp.k * (rig.t[k] - rig.x[k]) - sp.c * rig.v[k];
@@ -446,15 +452,15 @@
     });
   }
 
-  /** 每帧调用两次也只推进一次物理（按时间戳），写入的值相同 → 幂等 */
-  // 引擎每帧调用覆盖两次（注入点 3 + update 之后），两次之间相隔几毫秒。
-  // 同一帧内只计算一次，第二次直接复用 → 两次写入完全相同，不会在一帧内来回跳。
+  /** Physics advances only once per frame (by timestamp) even if called twice, and writes the same values -> idempotent */
+  // The engine calls the override twice per frame (injection point 3 + after update), a few ms apart.
+  // Compute once per frame and reuse on the second call -> both writes are identical, no jitter within a frame.
   var rigFrame = { t: -1, vals: null };
   function rigCompute(t) {
     rigStep(t);
     var m = microValues(t);
     var lids = Math.min(blinkValue(t), forcedBlinkValue(t));
-    // 眨眼一律完整闭合（之前笑眼时只闭一半，看起来像「眼睛闭不上」）
+    // Blinks always close fully (previously smiling eyes only closed halfway, which looked like the eyes could not shut)
     var blinkMix = lids;
     var v = {};
     v[FACE.eyeL] = Math.max(0, rig.x.eyeL) * blinkMix;
@@ -488,11 +494,11 @@
     var foreign = foreignModel();
     for (var pid in vals) {
       if (pid === FACE.mouth && mouthFree) continue;
-      if (foreign) { foreignWrite(coreModel, pid, vals[pid], w); continue; }   // M33：换角色时按通道写
+      if (foreign) { foreignWrite(coreModel, pid, vals[pid], w); continue; }   // other models: write by channel
       try {
         if (w >= 0.999) coreModel.setParameterValueById(pid, vals[pid]);
         else coreModel.setParameterValueById(pid, lerp(coreModel.getParameterValueById(pid) || 0, vals[pid], w));
-      } catch (e) { /* 参数不存在则跳过 */ }
+      } catch (e) { /* skip parameters the model does not have */ }
     }
   }
 
@@ -525,14 +531,14 @@
     rigProfile = p;
   }
 
-  // ================================================================ M33 换角色时的表情适配
+  // ================================================================ Expression adaptation for other models
   /*
-   * 上面的面部骨架、开关表都是按 Yui（yui-sister）逐个核对的：Param66 = ＞＜、Param78 = 生气嘟嘴……
-   * 换成别的模型，这些编号是别的东西（Param66 可能是衣服开关），标准参数的区间也不同（mao_pro 没有嘴形）。
-   * 所以非 Yui 模型时：
-   *   · 面部骨架的值按「通道」经 NekoParamAdapter 写（标准 ID → 分组 → 显示名，认不出就跳过）；
-   *   · Yui 的编号开关一律不写；
-   *   · 心心眼 / 脸红 / 哭 / 嘟嘴这类大表情，用模型自己的表情文件（vn-expr-adapt 按舞台的规则归好类），按情绪强度叠加。
+   * The face rig and switch tables above were verified one by one against Yui (yui-sister): Param66 = squeezed-shut eyes, Param78 = angry pout...
+   * On other models these IDs mean something else (Param66 may be a clothing toggle), and standard parameter ranges differ (mao_pro has no mouth form).
+   * So for non-Yui models:
+   *   · face rig values are written by "channel" via NekoParamAdapter (standard ID -> group -> display name; skipped if unrecognized);
+   *   · Yui's numbered switches are never written;
+   *   · big expressions such as heart eyes / blush / crying / pout use the model's own expression files (classified by vn-expr-adapt with the stage's rules), layered by emotion intensity.
    */
   var RIG_CHANNEL = {
     ParamEyeLSmile: 'eyeLSmile', ParamEyeRSmile: 'eyeRSmile', ParamBrowLY: 'browLY', ParamBrowRY: 'browRY',
@@ -543,11 +549,11 @@
   var EYE_OPEN = { ParamEyeLOpen: 'eyeLOpen', ParamEyeROpen: 'eyeROpen' };
   function exprAdapt() { return window.DemoVNExprAdapt || null; }
   function foreignModel() { var X = exprAdapt(); return !!(X && X.active()); }
-  /** 非 Yui 模型：把骨架算出的一个值（Yui 单位：±1 / 0..1，睁眼 0..1.5 默认 1）写到对应通道 */
+  /** Non-Yui models: write one value computed by the rig (Yui units: +-1 / 0..1, eye open 0..1.5 default 1) to the matching channel */
   function foreignWrite(coreModel, pid, v, w) {
     var A = window.NekoParamAdapter;
     if (EYE_OPEN[pid]) {
-      // 睁眼：标准 ID 几乎都有，按这个模型自己的区间钳住（白毛宝宝最大 1、小侦探 1.3）
+      // Eye open: almost every model has the standard ID; clamp to this model's own range (max 1 on some models, 1.3 on others)
       try {
         var idx = coreModel.getParameterIndex ? coreModel.getParameterIndex(pid) : 0;
         if (idx < 0) return;
@@ -555,16 +561,16 @@
         var hi = coreModel.getParameterMaximumValue ? coreModel.getParameterMaximumValue(idx) : 1;
         var raw = Math.max(lo, Math.min(hi, v));
         coreModel.setParameterValueById(pid, w >= 0.999 ? raw : lerp(coreModel.getParameterValueById(pid) || 0, raw, w));
-      } catch (e) { /* 忽略 */ }
+      } catch (e) { /* ignore */ }
       return;
     }
     var ch = RIG_CHANNEL[pid];
     if (!ch || !A) return;
-    var r = A.rawOf(coreModel, ch, v);   // [真实参数 ID, 值]；这个模型没有这个通道时返回 null
+    var r = A.rawOf(coreModel, ch, v);   // [real parameter ID, value]; null when this model lacks the channel
     if (!r) return;
-    try { coreModel.setParameterValueById(r[0], w >= 0.999 ? r[1] : lerp(coreModel.getParameterValueById(r[0]) || 0, r[1], w)); } catch (e) { /* 忽略 */ }
+    try { coreModel.setParameterValueById(r[0], w >= 0.999 ? r[1] : lerp(coreModel.getParameterValueById(r[0]) || 0, r[1], w)); } catch (e) { /* ignore */ }
   }
-  // 大表情层：当前 / 上一个表情各一组表情文件，切换时交叉淡变
+  // Big-expression layer: one set of expression files each for the current / previous expression, cross-faded on switch
   var fxLayer = { cur: [], prev: [], t0: 0, dur: 420 };
   function setFxLayer(name, ms) {
     var X = exprAdapt();
@@ -592,12 +598,12 @@
   function uninstallPose() {
     var g = window.live2dManager;
     if (g && typeof g.clearTemporaryPoseOverride === 'function') {
-      try { g.clearTemporaryPoseOverride(POSE_SOURCE); } catch (e) { /* 忽略 */ }
+      try { g.clearTemporaryPoseOverride(POSE_SOURCE); } catch (e) { /* ignore */ }
     }
   }
 
   /**
-   * 把姿态渐变到 targets。未列出的旧参数会一起淡出，避免上一个表情的残留。
+   * Fade the pose to targets. Old parameters not listed fade out too, so nothing lingers from the previous expression.
    */
   function setTrail(targets, duration, easing) {
     var ms = (duration === undefined) ? 400 : duration;
@@ -605,14 +611,14 @@
     var keys = Object.keys(targets || {});
     var i;
 
-    // 起点：当前所有非零目标值（含即将被淡出的旧键）
+    // Start point: all current non-zero targets (including old keys about to fade out)
     var allKeys = Object.create(null);
     for (i = 0; i < keys.length; i++) allKeys[keys[i]] = true;
     for (var oldId in trailTargets) allKeys[oldId] = true;
 
     var list = Object.keys(allKeys);
-    // 睁眼是「乘系数」，中性值是 1 而不是 0：以 0 为起点会让眼睛在过渡第一帧闭上，
-    // 看起来就是「卡一下 / 眨一下才变」（M5 实测：EyeLOpen 1 → 0 → 1.3）
+    // Eye openness is a multiplier whose neutral value is 1, not 0: starting from 0 would close the eyes on the first frame of the transition,
+    // which looks like a hitch / blink before the change (observed: EyeLOpen 1 -> 0 -> 1.3)
     function neutralOf(id) { return (id === 'ParamEyeLOpen' || id === 'ParamEyeROpen') ? 1 : 0; }
     for (i = 0; i < list.length; i++) {
       var id = list[i];
@@ -632,7 +638,7 @@
         trailTargets[k] = lerp(from[k], to[k], p);
       }
       if (p >= 1) {
-        // 收敛后清掉归零的键，保持轨迹表精简
+        // After convergence drop keys that reached zero to keep the track table small
         for (var id2 in trailTargets) {
           if (trailTargets[id2] === neutralOf(id2)) delete trailTargets[id2];
         }
@@ -640,7 +646,7 @@
     }, null, easing);
   }
 
-  /** 把所有姿态平滑放回引擎默认（权重一起降到 0）。 */
+  /** Smoothly return every pose to the engine defaults (weight goes to 0 as well). */
   function releaseTrail(duration) {
     var ms = (duration === undefined) ? 400 : duration;
     var list = Object.keys(trailTargets);
@@ -660,15 +666,15 @@
     });
   }
 
-  /** 立即清空，无过渡。 */
+  /** Clear immediately, no transition. */
   function clearTrail() {
     for (var id in trailTargets) delete trailTargets[id];
     trailWeight = 0;
   }
 
-  // ---------------------------------------------------------------- 舞台变换
+  // ---------------------------------------------------------------- Stage transform
 
-  /** stage 只有模型一个子节点，还原单位变换即可（F8 实测安全）。 */
+  /** The stage has the model as its only child, so restoring the identity transform is enough (verified safe). */
   function resetStage() {
     var s = getStage();
     if (!s) return;
@@ -680,21 +686,21 @@
       s.alpha = 1;
       s.visible = true;
     } catch (e) {
-      console.warn('[DemoVNMotion] 复位舞台失败:', e);
+      console.warn('[DemoVNMotion] stage reset failed:', e);
     }
   }
 
   /**
-   * 读取模型当前的「脸部锚点」，单位是**屏幕像素**。
+   * Read the model's current "face anchor" in **screen pixels**.
    *
-   * 必须用 getBounds()（stage 为单位变换时它等于屏幕坐标），不能用
-   * getLocalBounds() —— 后者返回的是 5000x7000 的画布坐标，与 stage.pivot
-   * 所处的坐标系不同，用它当 pivot 会把模型推出画面（已实测）。
+   * Must use getBounds() (equal to screen coordinates while the stage has an identity transform), not
+   * getLocalBounds() -- the latter returns 5000x7000 canvas coordinates, a different space from stage.pivot,
+   * and using it as the pivot pushes the model off-screen (verified).
    *
-   * 由于 getBounds 会随 stage 变换改变，调用前必须保证 stage 是单位变换，
-   * 且结果要缓存，不能在 tween 里每帧重算（否则形成锚点漂移的反馈回路）。
+   * Because getBounds changes with the stage transform, the stage must be identity when this is called,
+   * and the result must be cached rather than recomputed every tween frame (that creates an anchor-drift feedback loop).
    *
-   * 注：景别化之后构图改由 calibrate() 负责，本函数不再被调用（保留备查）。
+   * Note: since shot sizes were introduced, composition is handled by calibrate(); this function is no longer called (kept for reference).
    */
   function measureAnchor(focus) {
     var model = getModel();
@@ -704,7 +710,7 @@
       if (!b || !(b.width > 0)) return null;
       return {
         x: b.x + b.width / 2,
-        // 脸部在包围盒上部 20% 处；body 取中点
+        // the face sits at the top 20% of the bounding box; body uses the middle
         y: b.y + b.height * (focus === 'body' ? 0.5 : 0.2),
         w: b.width,
         h: b.height
@@ -715,13 +721,13 @@
   }
 
   /**
-   * 把 stage 摆成「以 anchor 为中心缩放 scale，并整体平移 (dx, dy)」。
+   * Arrange the stage as "scale by `scale` around anchor, then translate by (dx, dy)".
    *
-   * PIXI 关系：world = position + (local - pivot) * scale。
-   * 取 pivot = anchor、position = anchor + (dx, dy) 时，
-   * 锚点处的世界坐标恰好平移 (dx, dy)，其余部分以锚点为中心缩放。
+   * PIXI relation: world = position + (local - pivot) * scale.
+   * With pivot = anchor and position = anchor + (dx, dy),
+   * the anchor's world position moves by exactly (dx, dy) and everything else scales around it.
    *
-   * 注：景别化之后放置改由 placeView() 负责，本函数不再被调用（保留备查）。
+   * Note: since shot sizes were introduced, placement is handled by placeView(); this function is no longer called (kept for reference).
    */
   function placeStage(anchor, scale, dx, alpha, visible) {
     var s = getStage();
@@ -730,7 +736,7 @@
       var ax = anchor ? anchor.x : 0;
       var ay = anchor ? anchor.y : 0;
       if (s.pivot) s.pivot.set(ax, ay);
-      // 垂直方向：把脸部锚点放到视口约 38% 高度处，给上下都留出画面
+      // vertically: put the face anchor at ~38% of viewport height, leaving room above and below
       var viewH = window.innerHeight || 720;
       var dy = anchor ? (viewH * stageBase.yRatio - ay) : 0;
       s.position.set(ax + (dx || 0), ay + dy);
@@ -738,13 +744,13 @@
       if (alpha !== undefined) s.alpha = alpha;
       if (visible !== undefined) s.visible = visible;
     } catch (e) {
-      console.warn('[DemoVNMotion] 舞台写入失败:', e);
+      console.warn('[DemoVNMotion] stage write failed:', e);
     }
   }
 
-  // ---------------------------------------------------------------- 景别定标
+  // ---------------------------------------------------------------- Shot calibration
 
-  /** 在单位变换下测量定标。调用前会 resetStage()。成功返回 true。 */
+  /** Measure calibration under an identity transform. Calls resetStage() first. Returns true on success. */
   function calibrate() {
     resetStage();
     var model = getModel();
@@ -761,7 +767,7 @@
     return true;
   }
 
-  /** 某景别的 stage 缩放值 k（W 返回 null）。 */
+  /** Stage scale k for a shot (null for W). */
   function shotScale(name) {
     var sh = SHOTS[name];
     if (!sh || sh.hidden || !calib) return null;
@@ -769,10 +775,10 @@
   }
 
   /**
-   * 放置 stage：眼线落在 (FACE_X·W + dx, eye·H)，以眼线为中心缩放 k。
-   * alpha / visible 传 undefined 时保持不变。
+   * Place the stage: eye line at (FACE_X*W + dx, eye*H), scaled by k around the eye line.
+   * alpha / visible are left unchanged when undefined.
    */
-  var viewRot = 0;   // M5 荷兰角（弧度）
+  var viewRot = 0;   // Dutch angle (radians)
   function placeView(k, eye, dx, alpha, visible) {
     var s = getStage();
     if (!s || !calib) return;
@@ -786,42 +792,42 @@
       if (visible !== undefined) s.visible = visible;
       view.eye = eye; view.dx = dx || 0;
     } catch (e) {
-      console.warn('[DemoVNMotion] 舞台写入失败:', e);
+      console.warn('[DemoVNMotion] stage write failed:', e);
     }
   }
 
-  // ---------------------------------------------------------------- 表情
+  // ---------------------------------------------------------------- Expressions
 
   /*
-   * M9 表情表（逐个重新设计）。设计原则：
-   *   · 眼皮只有三种状态：明确睁开（≥0.85）/ 有意义的柔和（0.6–0.75，必须配合眉毛或嘴说明「为什么半闭」）/ 明确闭上（0）。
-   *     不再出现说不清的 0.3–0.5 半睁。
-   *   · 每个表情都有一个「一眼能认出」的主特征（眉、眼、嘴里至少一个推到极值），其余部位只做支撑。
-   *   · 笑眼（EyeSmile）和睁眼不混用：笑就笑弯，不笑就别半弯。
-   *   · 张嘴只由口型或模型自带的嘴型开关负责，这里不写 MouthOpenY。
+   * Expression table (each redesigned individually). Design principles:
+   *   · Eyelids have only three states: clearly open (>=0.85) / meaningfully soft (0.6-0.75, must be explained by brows or mouth) / clearly closed (0).
+   *     No more ambiguous 0.3-0.5 half-open eyes.
+   *   · Each expression has one instantly recognizable main feature (at least one of brows, eyes or mouth pushed to an extreme); other parts only support it.
+   *   · Eye smile (EyeSmile) and eye openness are not mixed: either a full smile curve or none at all.
+   *   · Mouth opening is handled only by lip sync or the model's own mouth switches; MouthOpenY is not written here.
    */
   var EXPRESSION_PARAMS = {
     neutral: {
-      // 平静：眼睛完全睁开，眉毛自然，嘴角微微上扬（不是死板的一字嘴）
+      // Calm: eyes fully open, brows natural, mouth corners slightly raised (not a rigid flat line)
       'ParamMouthForm': 0.15
     },
     laugh: {
-      // 闭眼笑：主特征是 ＞＜ 开关；脸颊红、嘴角大幅上扬、眉毛抬起
+      // Closed-eye laugh: main feature is the squeezed-shut-eyes switch; blushing cheeks, wide smile, raised brows
       'ParamMouthForm': 1, 'ParamBrowLY': 0.6, 'ParamBrowRY': 0.6, 'ParamCheek': 0.5
     },
     happy: {
-      // 开心：笑弯眼（0.85，眼神还在）+ 嘴角上扬 + 眉毛轻抬
+      // Happy: curved smiling eyes (0.85, still looking out) + raised mouth corners + slightly raised brows
       'ParamEyeLSmile': 0.85, 'ParamEyeRSmile': 0.85,
       'ParamMouthForm': 1,
       'ParamBrowLY': 0.45, 'ParamBrowRY': 0.45, 'ParamCheek': 0.25
     },
     surprised: {
-      // 惊讶：主特征是瞪大的眼睛 + 高挑的眉毛；张嘴交给「齿口」开关
+      // Surprised: main feature is wide eyes + high brows; mouth opening left to the teeth-mouth switch
       'ParamEyeLOpen': 1.35, 'ParamEyeROpen': 1.35,
       'ParamBrowLY': 1, 'ParamBrowRY': 1, 'ParamBrowLForm': 0.4, 'ParamBrowRForm': 0.4
     },
     shy: {
-      // 害羞：脸红是主特征；眼皮柔和（0.72）因为在躲视线——视线向下、头微低微歪，眉毛轻轻上提成八字
+      // Shy: blush is the main feature; soft eyelids (0.72) because she avoids eye contact -- gaze down, head slightly lowered and tilted, brows lifted into a worried slant
       'ParamCheek': 1, 'ParamAngleY': -8, 'ParamAngleZ': 6,
       'ParamEyeBallY': -0.55, 'ParamEyeBallX': 0.2,
       'ParamEyeLOpen': 0.72, 'ParamEyeROpen': 0.72,
@@ -829,7 +835,7 @@
       'ParamMouthForm': 0.25
     },
     sad: {
-      // 难过：主特征是八字眉（内侧上提）+ 下垂嘴角；眼皮 0.7 是因为低落、看着下方
+      // Sad: main feature is worried brows (inner ends raised) + drooping mouth corners; eyelids 0.7 because she is low and looking down
       'ParamBrowLY': -0.3, 'ParamBrowRY': -0.3,
       'ParamBrowLAngle': 1, 'ParamBrowRAngle': 1,
       'ParamBrowLForm': -0.8, 'ParamBrowRForm': -0.8,
@@ -838,164 +844,164 @@
       'ParamAngleY': -10
     },
     pout: {
-      // 嘟嘴：主特征是「生气嘟嘴」开关；眼睛完全睁开盯着你，眉毛压低一点
+      // Pout: main feature is the angry-pout switch; eyes fully open staring at you, brows slightly lowered
       'ParamMouthForm': -0.6, 'ParamBrowLY': -0.35, 'ParamBrowRY': -0.35,
       'ParamBrowLAngle': -0.4, 'ParamBrowRAngle': -0.4, 'ParamCheek': 0.45
     },
     speechless: {
-      // 无语：主特征是「无语」开关（黑线眼）；嘴平、眉一高一低
+      // Speechless: main feature is the speechless switch (shadowed eyes); flat mouth, uneven brows
       'ParamMouthForm': -0.3,
       'ParamBrowLY': -0.5, 'ParamBrowRY': 0.4
     },
     flustered: {
-      // 慌张：瞪眼 + 高眉 + 脸红；张嘴交给「慌张嘴」开关；眼珠乱动由微表情负责
+      // Flustered: wide eyes + high brows + blush; mouth opening left to the panicked-mouth switch; eye darting handled by micro-expressions
       'ParamEyeLOpen': 1.3, 'ParamEyeROpen': 1.3,
       'ParamBrowLY': 0.9, 'ParamBrowRY': 0.9, 'ParamBrowLAngle': 0.6, 'ParamBrowRAngle': 0.6,
       'ParamCheek': 0.7
     },
     sparkle: {
-      // 期待：主特征是「星星眼」开关；眼睛睁大不笑弯（笑弯会把星星眼挡住）+ 嘴角上扬 + 眉毛抬
+      // Expectant: main feature is the starry-eyes switch; eyes wide, not curved (curving would hide the stars) + raised mouth corners + raised brows
       'ParamEyeLOpen': 1.15, 'ParamEyeROpen': 1.15,
       'ParamMouthForm': 1,
       'ParamBrowLY': 0.7, 'ParamBrowRY': 0.7, 'ParamCheek': 0.3
     },
     afraid: {
-      // 害怕：眉心上提内收（八字 + 上抬）+ 瞪大眼 + 嘴角向下；张嘴交给「慌张嘴」；视线略向下回避
+      // Afraid: brows raised and drawn together (worried slant + lift) + wide eyes + mouth corners down; mouth opening left to the panicked-mouth switch; gaze slightly down and away
       'ParamBrowLY': 0.7, 'ParamBrowRY': 0.7, 'ParamBrowLAngle': 1, 'ParamBrowRAngle': 1,
       'ParamBrowLForm': -0.7, 'ParamBrowRForm': -0.7,
       'ParamEyeLOpen': 1.25, 'ParamEyeROpen': 1.25, 'ParamEyeBallY': -0.15,
       'ParamMouthForm': -0.7, 'ParamAngleY': -5
     },
     tearful: {
-      // 含泪：难过的眉（更强）+ 眼皮 0.65 + 视线向下 + 嘴角下压 + 脸颊发红（哭过）
+      // Tearful: sad brows (stronger) + eyelids 0.65 + gaze down + mouth corners pressed down + flushed cheeks (has been crying)
       'ParamBrowLY': -0.1, 'ParamBrowRY': -0.1, 'ParamBrowLAngle': 1, 'ParamBrowRAngle': 1,
       'ParamBrowLForm': -1, 'ParamBrowRForm': -1,
       'ParamEyeLOpen': 0.65, 'ParamEyeROpen': 0.65, 'ParamEyeBallY': -0.5,
       'ParamMouthForm': -0.85, 'ParamCheek': 0.6, 'ParamAngleY': -10
     },
     determined: {
-      // 坚定：眼睛完全睁开直视（眼珠居中）+ 眉毛压低成一字、略向内 + 嘴抿 + 下巴微抬
+      // Determined: eyes fully open looking straight ahead (pupils centered) + brows lowered into a flat line, slightly inward + lips pressed + chin slightly up
       'ParamBrowLY': -0.35, 'ParamBrowRY': -0.35, 'ParamBrowLAngle': -0.7, 'ParamBrowRAngle': -0.7,
       'ParamBrowLForm': 0.6, 'ParamBrowRForm': 0.6,
       'ParamMouthForm': -0.15, 'ParamAngleY': 4
     },
     tender: {
-      // 温柔：轻笑眼（0.55，不完全弯）+ 嘴角上扬 + 头轻歪 + 淡淡脸红；眼皮保持睁开 0.9，让眼神在
+      // Tender: light smiling eyes (0.55, not fully curved) + raised mouth corners + slight head tilt + faint blush; eyelids stay open at 0.9 so the gaze remains
       'ParamEyeLSmile': 0.55, 'ParamEyeRSmile': 0.55,
       'ParamEyeLOpen': 0.9, 'ParamEyeROpen': 0.9,
       'ParamMouthForm': 0.75, 'ParamBrowLY': 0.2, 'ParamBrowRY': 0.2,
       'ParamAngleZ': 5, 'ParamCheek': 0.3
     },
     smug: {
-      // 得意：单边挑眉 + 右眼笑弯更多（坏笑的不对称）+ 嘴角上扬 + 头一歪下巴一抬
+      // Smug: one raised brow + right eye curved more (asymmetric grin) + raised mouth corners + head tilt with chin up
       'ParamEyeLSmile': 0.25, 'ParamEyeRSmile': 0.7,
       'ParamBrowLY': 0.75, 'ParamBrowRY': -0.25,
       'ParamMouthForm': 0.85, 'ParamAngleZ': -4, 'ParamAngleY': 3
     },
     lonely: {
-      // 寂寞：眉内侧轻抬 + 视线落在下方远处 + 嘴角平 + 低头；眼皮 0.75 因为在出神
+      // Lonely: inner brows slightly raised + gaze resting low in the distance + flat mouth + head down; eyelids 0.75 because she is lost in thought
       'ParamBrowLY': -0.15, 'ParamBrowRY': -0.15, 'ParamBrowLAngle': 0.6, 'ParamBrowRAngle': 0.6,
       'ParamEyeLOpen': 0.75, 'ParamEyeROpen': 0.75,
       'ParamEyeBallX': -0.5, 'ParamEyeBallY': -0.45,
       'ParamMouthForm': -0.3, 'ParamAngleY': -8, 'ParamAngleX': -6
     },
     angry: {
-      // 生气：倒八字眉压低（主特征）+ 瞪眼 + 「生气嘟嘴」开关 + 脸红
+      // Angry: lowered V-shaped brows (main feature) + wide eyes + angry-pout switch + blush
       'ParamBrowLY': -0.85, 'ParamBrowRY': -0.85, 'ParamBrowLAngle': -1, 'ParamBrowRAngle': -1,
       'ParamBrowLForm': 1, 'ParamBrowRForm': 1,
       'ParamEyeLOpen': 1.1, 'ParamEyeROpen': 1.1, 'ParamCheek': 0.5
     },
     embarrassed: {
-      // 窘迫：脸红（主特征）+ 汗 + 眼睛睁开但视线躲向一边 + 八字眉 + 嘴角发僵
+      // Embarrassed: blush (main feature) + sweat + eyes open but gaze averted to one side + worried brows + stiff mouth corners
       'ParamCheek': 1, 'ParamEyeBallX': 0.55, 'ParamEyeBallY': -0.25,
       'ParamBrowLY': 0.35, 'ParamBrowRY': 0.35, 'ParamBrowLAngle': 0.6, 'ParamBrowRAngle': 0.6,
       'ParamMouthForm': -0.3, 'ParamAngleZ': 4
     },
     pained: {
-      // 强忍：眉心紧皱（最强的八字 + 变形）+ 眼睛闭紧（0，明确地闭上，不是半闭）+ 嘴角紧抿下压
+      // Holding back: tightly knit brows (strongest worried slant + deformation) + eyes shut tight (0, clearly closed, not half) + lips pressed down
       'ParamBrowLY': -0.3, 'ParamBrowRY': -0.3, 'ParamBrowLAngle': 1, 'ParamBrowRAngle': 1,
       'ParamBrowLForm': -1, 'ParamBrowRForm': -1,
       'ParamEyeLOpen': 0, 'ParamEyeROpen': 0,
       'ParamMouthForm': -1, 'ParamAngleY': -6
     },
     sleepy: {
-      // 犯困：主特征是模型的「半睁眼」开关（专门画的困眼，而不是把普通眼皮压到一半）+ 眉放松 + 头歪
+      // Sleepy: main feature is the model's half-closed-eyes switch (purpose-drawn sleepy eyes, not normal lids pushed halfway) + relaxed brows + head tilt
       'ParamBrowLY': -0.2, 'ParamBrowRY': -0.2, 'ParamAngleZ': 7, 'ParamMouthForm': 0.1
     },
     dizzy: {
-      // 头晕：「晕晕眼」开关 + 头歪 + 嘴角松
+      // Dizzy: dizzy-eyes switch + head tilt + slack mouth corners
       'ParamAngleZ': 10, 'ParamMouthForm': -0.3, 'ParamBrowLAngle': 0.4, 'ParamBrowRAngle': 0.4
     },
     awkward: {
-      // 尴尬：「省略号」开关 + 汗意 + 眉一高一低 + 视线飘开 + 嘴角发僵；眼睛保持睁开
+      // Awkward: ellipsis switch + a hint of sweat + uneven brows + wandering gaze + stiff mouth corners; eyes stay open
       'ParamBrowLY': 0.3, 'ParamBrowRY': -0.3, 'ParamMouthForm': -0.4,
       'ParamEyeBallX': 0.45, 'ParamEyeBallY': 0.1
     },
     thinking: {
-      // 思考：视线看向上方一侧（主特征）+ 眉一高一低 + 嘴平 + 头一歪
+      // Thinking: gaze toward an upper side (main feature) + uneven brows + flat mouth + head tilt
       'ParamEyeBallX': 0.55, 'ParamEyeBallY': 0.65, 'ParamBrowLY': 0.45, 'ParamBrowRY': -0.1,
       'ParamMouthForm': -0.1, 'ParamAngleZ': -6, 'ParamAngleX': 6
     }
   };
 
-  /** M5：表情附带的点缀开关（汗、省略号、半睁眼、晕晕眼），随表情一起淡入淡出。 */
+  /** Accent switches attached to expressions (sweat, ellipsis, half-closed eyes, dizzy eyes), faded in and out with the expression. */
   var EXPRESSION_ACCENT = {
     afraid: 'sweat', embarrassed: 'sweat', awkward: 'dots', sleepy: 'halfeye', dizzy: 'dizzy'
   };
 
   /**
-   * 表情额外叠加的原生 exp3（F5）。同一时刻只能有一个瞬时表情，新的顶掉旧的。
-   * 注意 exp3 只提供「眼睛/嘴型」这一层，脸的朝向与红晕仍由参数表负责，
-   * 所以这里允许两者叠加，不互斥。
+   * Native exp3 layered on top of an expression. Only one transient expression at a time; a new one replaces the old.
+   * exp3 only provides the eyes / mouth-shape layer; face direction and blush still come from the parameter table,
+   * so the two are allowed to stack rather than being mutually exclusive.
    */
   var EXPRESSION_EXP3 = {
-    laugh: 'expressions/by.exp3.json',     // ＞＜ 闭眼笑
-    sparkle: 'expressions/xxy.exp3.json',  // 星星眼
+    laugh: 'expressions/by.exp3.json',     // squeezed-shut-eyes laugh
+    sparkle: 'expressions/xxy.exp3.json',  // starry eyes
     speechless: 'expressions/wuyu.exp3.json',
     pout: 'expressions/z3.exp3.json',
     flustered: 'expressions/z2.exp3.json',
     surprised: 'expressions/z1.exp3.json',
-    angry: 'expressions/z3.exp3.json',      // 生气嘟嘴
-    afraid: 'expressions/z2.exp3.json'      // 慌张嘴
+    angry: 'expressions/z3.exp3.json',      // angry pout
+    afraid: 'expressions/z2.exp3.json'      // panicked mouth
   };
 
-  /** 原生 exp3 手势。 */
+  /** Native exp3 gestures. */
   var GESTURE_EXP3 = {
     wave_r: 'expressions/syhs.exp3.json',
     wave_l: 'expressions/szhs.exp3.json',
     heart: 'expressions/sbx.exp3.json',
     cover_mouth: 'expressions/swz.exp3.json'
   };
-  // 注：han（流汗）没有在 model3 里登记，使用会报 warning，故不提供（F5）。
+  // Note: han (sweat) is not registered in model3 and using it logs a warning, so it is not offered.
 
   /**
-   * M5：exp3 文件里只有一个「开关参数 = 1, Blend: Add」（例如 by → Param66 ＞＜眼）。
-   * 引擎的 playExpression 会先 clearExpression 再硬切，表现为「卡一下才变」。
-   * 改为直接在姿态层里把开关参数从 0 渐变到 1（旧开关同时 1→0），和面部参数一起交叉淡化，
-   * 全程无清空帧。映射来自 yui-sister/expressions/*.exp3.json（已逐个核对）。
+   * Each exp3 file contains just one "switch parameter = 1, Blend: Add" (e.g. by -> Param66 squeezed-shut eyes).
+   * The engine's playExpression clears the expression first and then hard-cuts, which looks like a hitch before the change.
+   * Instead the pose layer ramps the switch parameter from 0 to 1 (old switch 1 -> 0 at the same time), cross-fading with the face
+   * parameters, with no cleared frame at all. Mapping taken from yui-sister/expressions/*.exp3.json (verified one by one).
    */
   var EXP3_PARAM = {
-    'expressions/by.exp3.json': 'Param66',    // ＞＜
-    'expressions/xxy.exp3.json': 'Param68',   // 星星眼
-    'expressions/wuyu.exp3.json': 'Param67',  // 无语
-    'expressions/z1.exp3.json': 'Param71',    // 齿口
-    'expressions/z2.exp3.json': 'Param72',    // 慌张嘴
-    'expressions/z3.exp3.json': 'Param78',    // 生气嘟嘴
-    'expressions/yyy.exp3.json': 'Param73',   // 眩晕眼
-    'expressions/sbx.exp3.json': 'Param74',   // 比心
-    'expressions/swz.exp3.json': 'Param76',   // 捂嘴
-    'expressions/syhs.exp3.json': 'Param75',  // 右挥手
-    'expressions/szhs.exp3.json': 'Param77'   // 左挥手
+    'expressions/by.exp3.json': 'Param66',    // squeezed-shut eyes
+    'expressions/xxy.exp3.json': 'Param68',   // starry eyes
+    'expressions/wuyu.exp3.json': 'Param67',  // speechless
+    'expressions/z1.exp3.json': 'Param71',    // teeth mouth
+    'expressions/z2.exp3.json': 'Param72',    // panicked mouth
+    'expressions/z3.exp3.json': 'Param78',    // angry pout
+    'expressions/yyy.exp3.json': 'Param73',   // dizzy eyes
+    'expressions/sbx.exp3.json': 'Param74',   // finger heart
+    'expressions/swz.exp3.json': 'Param76',   // cover mouth
+    'expressions/syhs.exp3.json': 'Param75',  // wave right
+    'expressions/szhs.exp3.json': 'Param77'   // wave left
   };
-  /** 模型里全部的表情 / 手势 / 点缀开关（cdi3 核对）：VN 模式下统一由表情层控制。 */
+  /** Every expression / gesture / accent switch in the model (checked against cdi3): in VN mode all are controlled by the expression layer. */
   var ALL_SWITCHES = ['Param66', 'Param67', 'Param68', 'Param69', 'Param70', 'Param71', 'Param72',
     'Param73', 'Param74', 'Param75', 'Param76', 'Param77', 'Param78', 'Param86'];
-  /** 额外的「点缀」开关（模型自带、未登记为 exp3，但参数存在）：汗、省略号、半睁眼。 */
+  /** Extra accent switches (built into the model, not registered as exp3, but the parameters exist): sweat, ellipsis, half-closed eyes. */
   var ACCENT_PARAM = { sweat: 'Param69', dots: 'Param70', halfeye: 'Param86', dizzy: 'Param73' };
 
-  // 开关层：参数名 -> 当前值（0..1），由 poseApply 每帧写入；独立于 trail，不受表情权重影响
+  // Switch layer: parameter name -> current value (0..1), written every frame by poseApply; independent of trail and of the expression weight
   var switchVals = Object.create(null);
-  var switchTarget = Object.create(null);   // 'face' | 'hand' | 'accent' -> 参数名
+  var switchTarget = Object.create(null);   // 'face' | 'hand' | 'accent' -> parameter name
   var switchTweens = Object.create(null);
 
   function fadeSwitch(slot, param, ms) {
@@ -1009,7 +1015,7 @@
     var fromOld = old ? (switchVals[old] || 0) : 0;
     var fromNew = param ? (switchVals[param] || 0) : 0;
     installPose();
-    // 不进共享 tween 池：舞台动作（shot/enter）会 stopTweens()，开关不能被它打断停在半途
+    // Not in the shared tween pool: stage actions (shot/enter) call stopTweens(), and switches must not be cut off halfway
     return new Promise(function (resolve) {
       var t0 = now();
       function step() {
@@ -1056,19 +1062,19 @@
     fadeSwitch('hand', null, 0);
     var g = window.live2dManager;
     if (g && typeof g.clearExpression === 'function') {
-      try { g.clearExpression(); } catch (e) { /* 忽略 */ }
+      try { g.clearExpression(); } catch (e) { /* ignore */ }
     }
   }
 
-  // ---------------------------------------------------------------- 探头姿态
+  // ---------------------------------------------------------------- Peek poses
 
   /**
-   * F7：这个模型上 AngleX=10 几乎看不出，
-   * AngleZ=30 + BodyAngleZ=10 才构成明显的歪头。
+   * On this model AngleX=10 is barely visible;
+   * it takes AngleZ=30 + BodyAngleZ=10 to read as a clear head tilt.
    *
-   * dir 的语义是「朝画面哪一侧探身」：
-   *   left  向画面左侧倾身，头向左歪，从左侧探进来
-   *   right 向画面右侧倾身，头向右歪，从右侧探进来
+   * dir means "which side of the frame she leans toward":
+   *   left  leans toward the left of the frame, head tilts left, peeks in from the left
+   *   right leans toward the right of the frame, head tilts right, peeks in from the right
    */
   var PEEK_POSES = {
     front: {
@@ -1097,20 +1103,16 @@
     }
   };
 
-  // ---------------------------------------------------------------- 舞台守卫
+  // ---------------------------------------------------------------- Stage guard
 
   /**
-   * 舞台类方法（出场/退场/探头/镜头）必须先进入 VN 模式。
+   * Stage methods (enter / exit / peek / camera) require VN mode to have been entered first.
    *
-   * 未 begin() 时以 false 短路，避免在演示页的日常状态下把模型移出画面 ——
-   * 这是 M5 验收提到的小问题④在运动层侧的可修部分。
-   * 表情、手势、歪头、眨眼只写参数，不碰 stage，因此不受此守卫限制。
+   * Without begin() they short-circuit with false, so the model is never moved off-screen in the page's everyday state.
+   * Expressions, gestures, head tilt and blinks only write parameters and never touch the stage, so this guard does not apply to them.
    */
   function requireStaging(what) {
     if (started && getStage()) return true;
-    if (!started) {
-      console.log('[DemoVNMotion] ' + what + ' 已忽略：尚未进入 VN 模式（请先调用 begin()）');
-    }
     return false;
   }
 
@@ -1118,7 +1120,7 @@
 
   var api = {};
 
-  /** 等待 live2dManager.currentModel 可用；就绪后派发 demovnmotion:ready。 */
+  /** Wait for live2dManager.currentModel to become available; dispatches demovnmotion:ready once ready. */
   api.ready = function () {
     return new Promise(function (resolve) {
       if (getManager()) { resolve(true); return; }
@@ -1127,7 +1129,7 @@
       var timer = setInterval(function () {
         if (getManager()) {
           clearInterval(timer);
-          try { window.dispatchEvent(new Event('demovnmotion:ready')); } catch (e) { /* 忽略 */ }
+          try { window.dispatchEvent(new Event('demovnmotion:ready')); } catch (e) { /* ignore */ }
           resolve(true);
           return;
         }
@@ -1137,7 +1139,7 @@
     });
   };
 
-  /** 进入 VN 模式：关鼠标跟踪、装姿态钩子、构图到 62%。 */
+  /** Enter VN mode: disable mouse tracking, install the pose hook, compose at 62%. */
   api.begin = function () {
     return api.ready().then(function (ok) {
       if (!ok) return false;
@@ -1145,17 +1147,17 @@
       if (!getStage()) return false;
 
       try {
-        // 只在没有会话持有原值时捕获一次。
-        // 重播时 reset() 已把原值还原回引擎，这里的当前值就等于用户原值；
-        // 即使中间出现异常路径，也不会用被改过的值覆盖真正的原值。
+        // Capture only once, when no session holds the original value.
+        // On replay reset() has already restored the original to the engine, so the current value equals the user's original;
+        // even on an abnormal path the true original is never overwritten by a modified value.
         if (mouseTrackingOriginal === null && typeof g.isMouseTrackingEnabled === 'function') {
           mouseTrackingOriginal = g.isMouseTrackingEnabled();
         }
         if (typeof g.setMouseTrackingEnabled === 'function') g.setMouseTrackingEnabled(false);
-      } catch (e) { /* 忽略 */ }
+      } catch (e) { /* ignore */ }
 
       installPose();
-      // M9：face rig 从模型当前的脸起步（不跳），再追到中性
+      // the face rig starts from the model's current face (no jump), then chases neutral
       try {
         var core0 = getCore();
         if (core0) FACE_KEYS.forEach(function (k) {
@@ -1163,12 +1165,12 @@
           rig.x[k] = (typeof v0 === 'number' && isFinite(v0)) ? v0 : (FACE_NEUTRAL[k] || 0);
           rig.v[k] = 0;
         });
-      } catch (e0) { /* 忽略 */ }
+      } catch (e0) { /* ignore */ }
       rigTargets({}, now());
       blinkPlan.next = now() + 1200; blinkPlan.t0 = -1;
       setFaceOwn(1, 400);
 
-      // 景别定标 + 直接以 MS 落位（F13）
+      // shot calibration + place directly at MS
       calibrate();
       placeView(shotScale('MS'), SHOTS.MS.eye, 0, 1, true);
 
@@ -1180,17 +1182,17 @@
       shotBeforePeek = null;
       return true;
     }).catch(function (e) {
-      console.warn('[DemoVNMotion] begin 失败:', e);
+      console.warn('[DemoVNMotion] begin failed:', e);
       return false;
     });
   };
 
   /**
-   * 退出 VN 模式并恢复鼠标跟踪。
+   * Leave VN mode and restore mouse tracking.
    *
-   * 注意 reset() 是「瞬间回到引擎原始状态」（重播用），会立刻跳回画面最右侧。
-   * 正常收场应该用 end()：先把 stage 平滑淡出，再走 reset()，观众看不出跳变。
-   * 鼠标跟踪的还原由 reset() 负责，这里不再重复处理，避免两条路径各写一份。
+   * Note reset() is an instant return to the engine's original state (used for replay) and jumps straight back to the far right.
+   * A normal ending should use end(): fade the stage out smoothly first, then reset(), so the audience sees no jump.
+   * Mouse tracking is restored by reset(); it is not handled again here to avoid two code paths each writing it.
    */
   api.end = function () {
     var g = window.live2dManager;
@@ -1199,7 +1201,7 @@
 
     var p = canAnimate
       ? tween(420, function (t) {
-          try { s.alpha = lerp(s.alpha, 0, t); } catch (e) { /* 忽略 */ }
+          try { s.alpha = lerp(s.alpha, 0, t); } catch (e) { /* ignore */ }
         }).then(function () { return api.reset(); })
       : api.reset();
 
@@ -1209,7 +1211,7 @@
     });
   };
 
-  /** 恢复用户的原始鼠标跟踪设置；没有会话持有原值时不动。 */
+  /** Restore the user's original mouse-tracking setting; does nothing when no session holds the original. */
   function restoreMouseTracking() {
     var g = window.live2dManager;
     try {
@@ -1217,16 +1219,16 @@
           && mouseTrackingOriginal !== null) {
         g.setMouseTrackingEnabled(mouseTrackingOriginal);
       }
-    } catch (e) { /* 忽略 */ }
+    } catch (e) { /* ignore */ }
     mouseTrackingOriginal = null;
   }
 
   /**
-   * 同步复位：清钩子、清表情、stage 回单位变换、alpha=1、停所有 tween。
+   * Synchronous reset: clear the hook and expressions, stage back to identity, alpha=1, stop all tweens.
    *
-   * 同时把鼠标跟踪还原成用户原值：这是重播路径（resetPlayback → begin）上
-   * 唯一的还原点。还原后原值清空，下一次 begin 会重新从引擎捕获（此时正是
-   * 用户原值），因此重播任意多次都不会丢失或累积错误。
+   * Also restores mouse tracking to the user's original value: this is the only restore point on the replay path
+   * (resetPlayback -> begin). The stored original is cleared afterwards and the next begin captures it again from the engine
+   * (which is then the user's original), so any number of replays never loses or accumulates errors.
    */
   api.reset = function () {
     stopTweens();
@@ -1248,7 +1250,7 @@
     viewRot = 0;
     if (shakeToken) { shakeToken.cancelled = true; shakeToken = null; }
 
-    // 景别状态（F13）
+    // shot state
     calib = null;
     currentShot = null;
     shotBeforePeek = null;
@@ -1257,7 +1259,7 @@
     return Promise.resolve(true);
   };
 
-  /** 从画外滑入，末端回弹。shot 指定落位景别（默认 MS；W 或未知值按 MS）。 */
+  /** Slide in from off-screen with overshoot at the end. shot sets the landing shot (default MS; W or unknown values use MS). */
   api.enter = function (opts) {
     opts = opts || {};
     var from = opts.from === 'left' ? 'left' : 'right';
@@ -1276,7 +1278,7 @@
       var k = shotScale(shotName);
       var eye = SHOTS[shotName].eye;
       var viewW = window.innerWidth || 1280;
-      // 从画外滑入：起点把立绘整体推到屏幕之外
+      // slide in from off-screen: the start point pushes the whole sprite outside the screen
       var dx0 = (from === 'left' ? -1 : 1) * 0.95 * viewW;
 
       placeView(k, eye, dx0, 0, true);
@@ -1284,17 +1286,17 @@
       return tween(duration, function (p) {
         try {
           placeView(k, eye, lerp(dx0, 0, p), clamp01(p / 0.4), true);
-        } catch (e) { /* 忽略 */ }
+        } catch (e) { /* ignore */ }
       }, function () {
         currentShot = shotName;
       }, function (t) { return easeOutBack(t, overshoot); });
     }).catch(function (e) {
-      console.warn('[DemoVNMotion] enter 失败:', e);
+      console.warn('[DemoVNMotion] enter failed:', e);
       return false;
     });
   };
 
-  /** 后退并淡出（B9：「后退半步」用缩小表达比平移更像后退）。 */
+  /** Step back and fade out (shrinking reads more like "stepping back half a step" than translating). */
   api.exit = function (opts) {
     opts = opts || {};
     var dx = (opts.dx === undefined) ? 40 : opts.dx;
@@ -1308,7 +1310,7 @@
       var s = getStage();
       if (!s) return false;
 
-      // scale 是相对当前景别的倍数（F13 语义变更），不是绝对缩放值
+      // scale is a multiple of the current shot, not an absolute scale value
       var k0 = s.scale ? s.scale.x : 1;
       var k1 = k0 * relScale;
       var eye0 = view.eye;
@@ -1318,27 +1320,27 @@
       return tween(duration, function (p) {
         try {
           placeView(lerp(k0, k1, p), eye0, dx0 + dx * p, lerp(alpha0, 0, p));
-        } catch (e) { /* 忽略 */ }
+        } catch (e) { /* ignore */ }
       }, function () {
-        // 退场结束保持透明，避免闪回；变换留给 reset() 收拾
-        try { s.visible = false; } catch (e) { /* 忽略 */ }
+        // stay transparent after the exit to avoid flashing back; the transform is left for reset() to clean up
+        try { s.visible = false; } catch (e) { /* ignore */ }
         currentShot = 'W';
       }, easeInCubic);
     }).catch(function (e) {
-      console.warn('[DemoVNMotion] exit 失败:', e);
+      console.warn('[DemoVNMotion] exit failed:', e);
       return false;
     });
   };
 
   /**
-   * 探头。
-   *   front：原地前倾
-   *   left/right：侧身探头，默认从画外滑进来（slide:false 则原地侧身）
+   * Peek.
+   *   front: lean forward in place
+   *   left/right: lean in sideways, sliding in from off-screen by default (slide:false leans in place)
    *
-   * 目标景别 T 的确定顺序（F13）：
+   * Target shot T is resolved in this order:
    *   1. opts.shot
-   *   2. 旧参数 push 换算：≥1.4 → CU，≥1.15 → MCU，否则 MS
-   *   3. 保持 currentShot（为 W 或 null 时用 MS）
+   *   2. legacy push parameter: >=1.4 -> CU, >=1.15 -> MCU, otherwise MS
+   *   3. keep currentShot (MS when it is W or null)
    */
   api.peek = function (opts) {
     opts = opts || {};
@@ -1355,7 +1357,7 @@
       var s = getStage();
       if (!s) return false;
 
-      // ---- 确定目标景别 ----
+      // ---- resolve the target shot ----
       var target = null;
       if (opts.shot && SHOTS[opts.shot] && !SHOTS[opts.shot].hidden) {
         target = opts.shot;
@@ -1375,7 +1377,7 @@
       var viewW = window.innerWidth || 1280;
       var k0 = s.scale ? s.scale.x : 1;
 
-      // ---- 起点：侧探从画外，其余从当前 ----
+      // ---- start point: side peeks come from off-screen, others from the current pose ----
       var dx0;
       if (dir !== 'front' && opts.slide !== false) {
         dx0 = (dir === 'left' ? -0.5 : 0.5) * viewW;
@@ -1392,21 +1394,21 @@
       var pCam = tween(duration, function (p) {
         try {
           placeView(lerp(k0, kT, p), lerp(view.eye, eyeT, p), lerp(dx0, 0, p));
-        } catch (e) { /* 忽略 */ }
+        } catch (e) { /* ignore */ }
       }, function () {
         currentShot = target;
       });
 
       return Promise.all([pPose, pCam]).then(function () { return true; });
     }).catch(function (e) {
-      console.warn('[DemoVNMotion] peek 失败:', e);
+      console.warn('[DemoVNMotion] peek failed:', e);
       return false;
     });
   };
 
   /**
-   * 回到某景别：姿态淡出，舞台回到该景别的位置。
-   * 目标景别 T 依次取 opts.shot、shotBeforePeek、'MS'。
+   * Return to a shot: the pose fades out and the stage goes back to that shot's position.
+   * Target shot T is opts.shot, then shotBeforePeek, then 'MS'.
    */
   api.unpeek = function (opts) {
     opts = opts || {};
@@ -1435,7 +1437,7 @@
       var pCam = tween(duration, function (p) {
         try {
           placeView(lerp(k0, kT, p), lerp(eye0, eyeT, p), lerp(dx0, 0, p), 1, true);
-        } catch (e) { /* 忽略 */ }
+        } catch (e) { /* ignore */ }
       }, function () {
         placeView(kT, eyeT, 0, 1, true);
         currentShot = target;
@@ -1444,14 +1446,14 @@
 
       return Promise.all([pPose, pCam]).then(function () { return true; });
     }).catch(function (e) {
-      console.warn('[DemoVNMotion] unpeek 失败:', e);
+      console.warn('[DemoVNMotion] unpeek failed:', e);
       return false;
     });
   };
 
   /**
-   * 切换到某个表情。参数表立即生效；laugh / sparkle 额外叠一个原生 exp3。
-   * 未知名字安全返回 false，不抛异常。
+   * Switch to an expression. The parameter table applies immediately; laugh / sparkle also layer a native exp3.
+   * Unknown names safely return false without throwing.
    */
   api.expression = function (name, opts) {
     opts = opts || {};
@@ -1460,18 +1462,18 @@
     return api.ready().then(function (ok) {
       if (!ok) return false;
       if (EXPRESSION_PARAMS[name] === undefined) return false;
-      if (!trailWeight) installPose(); // reset 后再次使用表情时把钩子装回来
+      if (!trailWeight) installPose(); // reinstall the hook when an expression is used again after reset
 
       var params = EXPRESSION_PARAMS[name];
       var exp3 = EXPRESSION_EXP3[name];
 
       currentExpression = name;
 
-      // 与参数渐变同时开始切换 exp3，而不是等渐变结束后再硬切：
-      // 旧表情随渐变淡出，新表情随渐变淡入，中间不再有停顿或跳变
-      // M9：分段过渡——眼睛先「换一口气」（大幅变化时快速眨一下 / 小变化时只柔化），
-      // 然后眉毛先到、眼睛跟上、嘴最后到；每个部位用自己的弹簧，所以中间态是连贯的「表情在形成」，
-      // 不是所有参数一起线性混合出来的四不像。
+      // Switch exp3 at the same time as the parameter ramp instead of hard-cutting after it finishes:
+      // the old expression fades out with the ramp and the new one fades in, with no pause or jump in between.
+      // Staged transition: the eyes "take a breath" first (a quick blink for large changes / just softening for small ones),
+      // then brows arrive first, eyes follow, mouth last; each part has its own spring, so the in-between state reads as one
+      // expression forming rather than a linear blend of every parameter at once.
       var tNow = now();
       var change = faceDistance(params);
       if (change > 1.1 && opts.blink !== false) forcedBlink = { t0: tNow, dur: 230 };
@@ -1484,12 +1486,12 @@
       fadeSwitch('accent', acc ? ACCENT_PARAM[acc] : null, Math.max(duration, 480));
       return pParams.then(function () { return true; });
     }).catch(function (e) {
-      console.warn('[DemoVNMotion] expression 失败:', e);
+      console.warn('[DemoVNMotion] expression failed:', e);
       return false;
     });
   };
 
-  /** 原生手势（exp3）。none 清掉当前瞬时表情。 */
+  /** Native gesture (exp3). none clears the current transient expression. */
   api.gesture = function (name) {
     return api.ready().then(function (ok) {
       if (!ok) return false;
@@ -1504,7 +1506,7 @@
     }).catch(function () { return false; });
   };
 
-  /** 歪头：写 AngleZ，联动 BodyAngleZ（1/4）。 */
+  /** Head tilt: writes AngleZ, with BodyAngleZ following at 1/4. */
   api.tilt = function (deg, opts) {
     opts = opts || {};
     var duration = (opts.duration === undefined) ? 400 : opts.duration;
@@ -1521,8 +1523,8 @@
   };
 
   /**
-   * 连续眨眼。走姿态覆盖的眼睛乘系数，不用 SDK 的 blink，
-   * 这样和表情同时存在也不会互相打架。
+   * Repeated blinks. Uses the pose override's eye multiplier instead of the SDK blink,
+   * so it never fights with an active expression.
    */
   api.blink = function (opts) {
     opts = opts || {};
@@ -1542,7 +1544,7 @@
       };
 
       if (faceOwn > 0.001) {
-        // M9：演出模式下眼睛归 face rig：用「眨眼拍」实现，闭得完整、睁得自然
+        // in staging mode the eyes belong to the face rig: use a "blink beat" so they close fully and open naturally
         var seqR = Promise.resolve();
         for (var bi = 0; bi < times; bi++) {
           seqR = seqR.then(function () {
@@ -1554,7 +1556,7 @@
       }
 
       function one() {
-        // 睁眼系数 1 -> 0 -> 1
+        // eye-open factor 1 -> 0 -> 1
         return tween(closeMs, function (p) {
           var k = (p < 0.5) ? (1 - p * 2) : ((p - 0.5) * 2);
           trailTargets['ParamEyeLOpen'] = k;
@@ -1574,10 +1576,10 @@
   };
 
   /**
-   * 镜头兼容层（旧剧本可能仍在用，新剧本禁止使用 camera）。
+   * Camera compatibility layer (older scripts may still use it; new scripts must not use camera).
    *
-   * 有 opts.shot 时等同于 shot(opts.shot)。否则把 scale 视为**相对 MS 的倍数**，
-   * 以眼线为锚点缩放；focus 参数忽略（保留签名以兼容旧调用）。
+   * With opts.shot it is equivalent to shot(opts.shot). Otherwise scale is treated as a **multiple of MS**,
+   * scaled around the eye line; focus is ignored (the signature is kept for compatibility with old callers).
    */
   api.camera = function (opts) {
     opts = opts || {};
@@ -1604,7 +1606,7 @@
       return tween(duration, function (p) {
         try {
           placeView(lerp(k0, k1, p), eye0, lerp(dx0, 0, p));
-        } catch (e) { /* 忽略 */ }
+        } catch (e) { /* ignore */ }
       }, function () {
         currentShot = (target === 1) ? 'MS' : null;
       });
@@ -1612,12 +1614,12 @@
   };
 
   /**
-   * 切换景别（F13）。name 取 'W' | 'MS' | 'MCU' | 'CU'。
+   * Switch shot. name is 'W' | 'MS' | 'MCU' | 'CU'.
    *
-   * 可见景别：duration 内把 scale 与 eye 从当前值插值到目标值，dx 归零，
-   *           easeOutCubic，**不改 alpha / visible**。
-   * 'W'：duration 内把 alpha 淡到 0，结束时 visible = false，不改缩放和位置。
-   * 未知名称返回 false。永不 reject。
+   * Visible shots: over duration, interpolate scale and eye from current to target, reset dx to zero,
+   *           easeOutCubic, **without changing alpha / visible**.
+   * 'W': over duration fade alpha to 0, then visible = false; scale and position are unchanged.
+   * Unknown names return false. Never rejects.
    */
   api.shot = function (name, opts) {
     opts = opts || {};
@@ -1632,60 +1634,60 @@
       if (!s) return false;
       if (!calib && !calibrate()) return false;
 
-      // ---- W：空镜，隐去角色 ----
+      // ---- W: empty shot, character hidden ----
       if (sh.hidden) {
         var duration = (opts.duration === undefined) ? 600 : opts.duration;
         var a0 = (s.alpha === undefined) ? 1 : s.alpha;
         return tween(duration, function (p) {
-          try { s.alpha = lerp(a0, 0, p); } catch (e) { /* 忽略 */ }
+          try { s.alpha = lerp(a0, 0, p); } catch (e) { /* ignore */ }
         }, function () {
-          try { s.visible = false; } catch (e) { /* 忽略 */ }
+          try { s.visible = false; } catch (e) { /* ignore */ }
           currentShot = 'W';
         });
       }
 
-      // ---- 可见景别 ----
+      // ---- visible shots ----
       var dur = (opts.duration === undefined) ? 350 : opts.duration;
       var k1 = shotScale(name);
       if (k1 === null) return false;
-      // M6：dy 为眼线的纵向偏移（屏高比例，正 = 人物下移，镜头上摇；负 = 人物上移，镜头下摇）
+      // dy is the vertical eye-line offset (fraction of screen height; positive = figure moves down / camera tilts up, negative = figure up / camera tilts down)
       var eye1 = sh.eye + (Number(opts.dy) || 0);
       var k0 = s.scale ? s.scale.x : 1;
       var eye0 = view.eye;
       var dx0 = view.dx;
-      // M5：dx 为屏宽比例的构图偏移（负 = 人物偏左，给右侧留白）；未给时回到正中槽位
+      // dx is a horizontal composition offset as a fraction of screen width (negative = figure left, leaving space on the right); defaults back to the center slot
       var dx1 = (opts.dx === undefined) ? 0 : Number(opts.dx) * (window.innerWidth || 1280);
       var ease = EASINGS[opts.ease] || null;
-      try { if (!s.visible) { s.visible = true; s.alpha = 1; } } catch (e0) { /* 忽略 */ }
+      try { if (!s.visible) { s.visible = true; s.alpha = 1; } } catch (e0) { /* ignore */ }
 
       return tween(dur, function (p) {
         try {
           placeView(lerp(k0, k1, p), lerp(eye0, eye1, p), lerp(dx0, dx1, p));
-        } catch (e) { /* 忽略 */ }
+        } catch (e) { /* ignore */ }
       }, function () {
         currentShot = name;
       }, ease);
     }).catch(function (e) {
-      console.warn('[DemoVNMotion] shot 失败:', e);
+      console.warn('[DemoVNMotion] shot failed:', e);
       return false;
     });
   };
 
-  // ---------------------------------------------------------------- M5 运镜扩展
+  // ---------------------------------------------------------------- Camera move extensions
   var EASINGS = {
     linear: function (t) { return t; },
     in: easeInCubic,
     out: easeOutCubic,
     inout: easeInOutSine,
     slow: function (t) { return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; },
-    // M6：回弹 / 弹性 / 落地弹跳
+    // overshoot / elastic / landing bounce
     back: function (t) { var c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); },
     elastic: function (t) { if (t === 0 || t === 1) return t; return Math.pow(2, -10 * t) * Math.sin((t * 10 - 0.75) * (2 * Math.PI) / 3) + 1; },
     bounce: function (t) { var n = 7.5625, d = 2.75; if (t < 1 / d) return n * t * t; if (t < 2 / d) return n * (t -= 1.5 / d) * t + 0.75; if (t < 2.5 / d) return n * (t -= 2.25 / d) * t + 0.9375; return n * (t -= 2.625 / d) * t + 0.984375; }
   };
   api.easings = function () { return Object.keys(EASINGS); };
 
-  /** 荷兰角：画面倾斜 deg 度（0 = 回正）。用于失衡、恐惧、错乱。 */
+  /** Dutch angle: tilt the frame by deg degrees (0 = level). For imbalance, fear, confusion. */
   api.dutch = function (deg, opts) {
     opts = opts || {};
     var dur = (opts.duration === undefined) ? 700 : opts.duration;
@@ -1702,8 +1704,8 @@
   };
 
   /**
-   * 手持晃动：在当前构图上叠加 duration 毫秒的低频抖动（不进 tween 池，不打断其他动画）。
-   * amp 为屏高比例（0.004 约 3px）。用于紧张、心跳、奔跑后的喘息。
+   * Handheld shake: low-frequency jitter over the current composition for duration ms (not in the tween pool, does not interrupt other animations).
+   * amp is a fraction of screen height (0.004 ~= 3px). For tension, heartbeat, catching breath after running.
    */
   var shakeToken = null;
   api.handheld = function (opts) {
@@ -1721,10 +1723,10 @@
           if (token.cancelled || !s) { resolve(false); return; }
           var H = window.innerHeight || 720, W = window.innerWidth || 1280;
           var t = now() - t0, p = clamp01(t / ms);
-          var fade = Math.sin(Math.PI * p);           // 起止都平滑，不会突然停
+          var fade = Math.sin(Math.PI * p);           // smooth at both ends, no abrupt stop
           var ox = (Math.sin(t / 97) + Math.sin(t / 53) * 0.5) * amp * H * fade;
           var oy = (Math.cos(t / 83) + Math.sin(t / 41) * 0.5) * amp * H * fade;
-          try { s.position.set(FACE_X * W + view.dx + ox, view.eye * H + oy); } catch (e) { /* 忽略 */ }
+          try { s.position.set(FACE_X * W + view.dx + ox, view.eye * H + oy); } catch (e) { /* ignore */ }
           if (p >= 1) { resolve(true); return; }
           requestAnimationFrame(step);
         }
@@ -1734,8 +1736,8 @@
   };
 
   /**
-   * 缓慢漂移（呼吸镜头）：在 duration 内把当前景别再推/拉 amount（相对缩放，0.04 = 4%）。
-   * 用于长台词、沉默、回忆，让画面「活着」而不是定格。
+   * Slow drift (breathing camera): push/pull the current shot by amount over duration (relative scale, 0.04 = 4%).
+   * For long lines, silence and memories, so the frame feels alive instead of frozen.
    */
   api.drift = function (opts) {
     opts = opts || {};
@@ -1753,8 +1755,8 @@
   };
 
   /**
-   * 后缩：人物向后退半步（缩小 + 微下沉 + 身体后仰参数），用于害怕、被吓到、想逃。
-   * 与镜头后拉不同：镜头不动，是「人」在退。
+   * Recoil: the character steps back half a step (shrink + slight sink + body lean-back parameters), for fear, being startled, wanting to flee.
+   * Unlike a camera pull-back, the camera stays still and the character is the one retreating.
    */
   api.recoil = function (opts) {
     opts = opts || {};
@@ -1775,7 +1777,7 @@
     }).catch(function () { return false; });
   };
 
-  /** 点缀开关：sweat 汗 / dots 省略号 / halfeye 半睁眼 / dizzy 晕晕眼；on=false 淡出。 */
+  /** Accent switches: sweat / dots (ellipsis) / halfeye (half-closed eyes) / dizzy; on=false fades out. */
   api.accent = function (name, on, opts) {
     opts = opts || {};
     var p = ACCENT_PARAM[name];
@@ -1787,8 +1789,8 @@
   };
 
   /**
-   * 报告当前画面的几何信息（屏幕比例），供验收脚本读取。
-   * 未 begin 或没有定标时返回 null。
+   * Report the current frame geometry (as screen fractions) for acceptance scripts.
+   * Returns null before begin or without calibration.
    *
    * screenY(f) = (py + (bboxY(f) − vy) × k) / innerHeight
    * bboxY(f)   = calib.pivotY + (f − eyeY) × calib.bbH
@@ -1826,7 +1828,7 @@
     };
   };
 
-  /** 可选：直接播放 SDK 动作组。剧本默认不使用（F2）。 */
+  /** Optional: play an SDK motion group directly. Scripts do not use this by default. */
   api.motion = function (group) {
     return api.ready().then(function (ok) {
       if (!ok) return false;
@@ -1834,7 +1836,7 @@
       if (!g || typeof g.playMotion !== 'function') return false;
       try {
         if (typeof g.stopAllMotions === 'function') g.stopAllMotions();
-      } catch (e) { /* 忽略 */ }
+      } catch (e) { /* ignore */ }
       return Promise.resolve(g.playMotion(group)).then(
         function (r) { return r !== false; },
         function () { return false; }
@@ -1842,23 +1844,23 @@
     }).catch(function () { return false; });
   };
 
-  /** M9：演出中身体动作的幅度（0..1，默认按参数 0.55–0.7） */
+  /** Body motion amplitude during staging (0..1, default 0.55-0.7 per parameter) */
   api.bodyAmplitude = function (k) {
     if (typeof k === 'number') BODY_PARAMS.forEach(function (id) { BODY_AMP[id] = Math.max(0, Math.min(1, k)); });
     return BODY_AMP;
   };
 
-  /** M9：face rig 状态（验收脚本用） */
+  /** Face rig state (for acceptance scripts) */
   api.faceRig = function () {
     var o = {};
     FACE_KEYS.forEach(function (k) { o[k] = { x: +rig.x[k].toFixed(3), t: rig.t[k] }; });
     return { on: faceOwn > 0.5, profile: rigProfile, ch: o };
   };
 
-  /** M8：说话时让出嘴巴（vn-voice 调用）；结束后恢复表情层对嘴的控制 */
+  /** Yield the mouth while speaking (called by vn-voice); afterwards the expression layer regains control of the mouth */
   api.yieldMouth = function (on) { mouthYielded = !!on; };
 
-  /** M5：可用表情名（导演层与界面用来校验） */
+  /** Available expression names (used by the director layer and UI for validation) */
   api.expressions = function () { return Object.keys(EXPRESSION_PARAMS); };
 
   api.state = function () {
@@ -1880,16 +1882,16 @@
   // ---------------------------------------------------------------- resize
 
   /**
-   * 引擎在 resize 时会重算模型的 x/y/scale（F8），所以构图位移必须按新视口重算。
-   * 动画进行中不打断，交给动画自己收尾。
+   * The engine recomputes the model's x/y/scale on resize, so the composition offset must be recomputed for the new viewport.
+   * Running animations are not interrupted; they finish on their own.
    */
   /**
-   * resize 后重算构图。
+   * Recompute composition after resize.
    *
-   * 必须延后执行：resize 事件触发时，PIXI 的 renderer 分辨率与引擎的模型重排
-   * （F8：引擎会重算模型 x/y/scale）都还没落地，此时 getBounds() 读到的仍是旧
-   * 变换，会算出错误的 dx，导致构图漂移（实测 0.62 → 0.40）。
-   * 用 rAF 等到下一帧渲染完再测，读到的才是重排后的真实坐标。
+   * Must be deferred: when the resize event fires, neither the PIXI renderer resolution nor the engine's model relayout
+   * (the engine recomputes model x/y/scale) has landed yet, so getBounds() still reads the old
+   * transform and yields a wrong dx, drifting the composition (observed 0.62 -> 0.40).
+   * Waiting one rAF for the next rendered frame reads the real post-relayout coordinates.
    */
   var resizeTimer = null;
 
@@ -1897,15 +1899,15 @@
     if (!started) return;
     if (!getStage()) return;
     if (resizeTimer) clearTimeout(resizeTimer);
-    // 双保险：rAF 等渲染帧，再加一个小延时吸收引擎的防抖重排
+    // belt and braces: rAF waits for a rendered frame, plus a short delay to absorb the engine's debounced relayout
     resizeTimer = setTimeout(function () {
       resizeTimer = null;
       if (!started) return;
-      // 动画进行中不打断，交给动画自身收尾
+      // running animations are not interrupted; they finish on their own
       if (activeTweens.length > 0) return;
       requestAnimationFrame(function () {
         if (!started || !getStage() || activeTweens.length > 0) return;
-        // 引擎已按新视口重排模型坐标，必须重新定标（F13）
+        // the engine has relaid out the model for the new viewport, so calibration must be redone
         var keepShot = currentShot;
         var keepDx = view.dx;
         if (!calibrate()) return;
@@ -1926,10 +1928,10 @@
 
   window.DemoVNMotion = api;
 
-  // 若模型此刻已就绪，补发一次 ready，避免监听方错过。
+  // If the model is already ready, dispatch ready once more so listeners do not miss it.
   if (getManager()) {
     setTimeout(function () {
-      try { window.dispatchEvent(new Event('demovnmotion:ready')); } catch (e) { /* 忽略 */ }
+      try { window.dispatchEvent(new Event('demovnmotion:ready')); } catch (e) { /* ignore */ }
     }, 0);
   }
 })();

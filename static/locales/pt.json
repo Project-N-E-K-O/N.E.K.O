@@ -3835,6 +3835,10 @@
         }
     },
   "theater": {
+    "galImageConsentTitle": "Gerar imagens da apresentação",
+    "galImageConsent": "Desenhar fundos e ilustrações para esta apresentação? As descrições de cena e as falas serão enviadas ao serviço de imagens configurado nas configurações de API, que pode cobrar por imagem.",
+    "galImageConsentYes": "Gerar",
+    "galImageConsentNo": "Agora não",
     "safePauseAction": "(faz uma breve pausa)",
     "safePause": "Como você gostaria de continuar?",
     "handoffPending": "A entrega ainda não terminou. Quer oferecer {item} pessoalmente e esperar que seja recebido, ou perguntar como entregá-lo?",

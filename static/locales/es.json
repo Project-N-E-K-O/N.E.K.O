@@ -3835,6 +3835,10 @@
         }
     },
   "theater": {
+    "galImageConsentTitle": "Generar imágenes de la función",
+    "galImageConsent": "¿Dibujar fondos e ilustraciones para esta función? Las descripciones de escena y los diálogos se enviarán al servicio de imágenes configurado en los ajustes de API, que puede cobrar por imagen.",
+    "galImageConsentYes": "Generar",
+    "galImageConsentNo": "Ahora no",
     "safePauseAction": "(hace una breve pausa)",
     "safePause": "¿Cómo te gustaría continuar?",
     "handoffPending": "La entrega sigue pendiente. ¿Quieres ofrecer {item} en persona y esperar a que lo reciban, o preguntar cómo entregarlo?",

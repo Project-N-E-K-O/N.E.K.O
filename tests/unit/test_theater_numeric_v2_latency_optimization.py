@@ -166,7 +166,8 @@ def test_history_and_suggestion_authority_rows_do_not_void_the_draft_verdict():
     only_history = {"verdict": "violation", "findings": [payload["findings"][0]]}
     report = expand_report(only_history, schema, author_count=0, player_rule=1, fixed_rule=None,
         sources=sources, fixed_refs=[])
-    assert report["violations"] == [] and report["player_authority"]["c0"] == "none"
+    # A dropped red-line history violation is unresolved, never a clearance.
+    assert report["violations"] == [] and report["_verdict"] == "uncertain"
 
 
 def test_unbindable_author_row_is_dropped_but_red_line_rows_stay_strict():

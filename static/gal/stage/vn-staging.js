@@ -1,22 +1,23 @@
 /*!
- * vn-staging.js — 剧场美化：人物出场 / 背景出场 / 字体字样 / 文字出场（M19）
+ * vn-staging.js — theater polish: character entrances / background transitions / fonts & text styles / text reveals
  *
- * 参考 GAL 引擎的通行做法（Ren'Py 内置转场：moveinleft/right/top/bottom、easein…、zoomin、dissolve、
- * wipe/slide/push/iris/blinds；文本：逐字速度、停顿、字体、描边、颜色），做成可选的预设库：
+ * Modeled on common GAL engine practice (Ren'Py built-in transitions: moveinleft/right/top/bottom, easein..., zoomin,
+ * dissolve, wipe/slide/push/iris/blinds; text: per-character speed, pauses, font, outline, color), as a preset library:
  *
- *   ① 人物出场 ENTRANCES（16 种）：上下左右滑入 / 缓入、弹入、落地、浮现、放大、旋入、溶解、剪影显形、
- *      闪光、残影、摇晃探头、扫光……每种 = 起始位移（屏幕比例）+ 缩放 + 旋转 + 透明度 + 曲线 + 时长 + 可选附加效果
- *   ② 背景出场 BG_TRANSITIONS（12 种）：溶解、黑场、白场、左右滑、上下推、擦除、百叶窗、圆形开启、放大推入、
- *      模糊对焦、像素化
- *   ③ 字体 FONTS（7 套，只用系统自带字体，不下载）+ 字样 STYLES（描边、阴影、发光、粗细、字距、大小）
- *   ④ 文字出场 TEXT_REVEALS（8 种）：打字机、逐字淡入、逐字上浮、逐字弹跳、逐字模糊对焦、逐行淡入、
- *      整句渐显、旁白式（整句 + 字距收拢）
+ *   (1) Character ENTRANCES (16): slide / ease in from each side, pop, drop, float, zoom, spin, dissolve, silhouette reveal,
+ *      flash, afterimage, peek... each = start offset (screen fraction) + scale + rotation + opacity + curve + duration + optional fx
+ *   (2) BG_TRANSITIONS (13): dissolve, fade to black, fade to white, slide left/right, push up/down, wipe, blinds, iris,
+ *      zoom push, blur focus, pixelate
+ *   (3) FONTS (7 sets, system fonts only, nothing downloaded) + STYLES (outline, shadow, glow, weight, spacing, size)
+ *   (4) TEXT_REVEALS (8): typewriter, per-char fade, per-char rise, per-char bounce, per-char blur focus, line fade,
+ *      whole-sentence fade, narration style (whole sentence + letter-spacing collapse)
  *
- * 选择规则（导演层自动选，也可以在设置里固定）：
- *   出场 → 看场景氛围 / 她第一句的情绪 / 节点是否回忆；同一部剧左右交替、同一种出场不连用
- *   背景 → 看前后场景关系（同地点溶解、换地点黑场、回忆白场、紧张快切 …）
+ * Selection rules (picked automatically by the director layer, or pinned in settings):
+ *   entrance -> scene mood / emotion of her first line / whether the node is a memory; alternate sides within one story,
+ *              never repeat the same entrance back to back
+ *   background -> relation between consecutive scenes (same place: dissolve, new place: fade, memory: white, tense: quick cut...)
  *
- * 对外：window.DemoVNStaging = { ENTRANCES, BG_TRANSITIONS, FONTS, STYLES, TEXT_REVEALS,
+ * API: window.DemoVNStaging = { ENTRANCES, BG_TRANSITIONS, FONTS, STYLES, TEXT_REVEALS,
  *        enter(id, opts), bg(url|name, id, opts), pickEntrance(ctx), pickBg(ctx),
  *        settings(), set(patch), applyText(el, text, opts) }
  */
@@ -25,9 +26,9 @@
 
   var KEY = 'demovn.staging';
 
-  // ================================================================ ① 人物出场
-  // dx / dy：起点相对最终位置的偏移（屏幕宽 / 高的倍数）；s0 起始缩放倍数；r0 起始旋转（度）；a0 起始透明度
-  // ease：曲线；ms：时长；fx：附加效果（flash 闪白 / silhouette 先黑影后上色 / ghost 残影 / shake 落地震 / sweep 扫光）
+  // ================================================================ (1) Character entrances
+  // dx / dy: start offset relative to the final position (multiples of screen width / height); s0 start scale; r0 start rotation (deg); a0 start opacity
+  // ease: curve; ms: duration; fx: extra effect (flash white / silhouette dark then color / ghost afterimage / shake landing / sweep light)
   var ENTRANCES = {
     slide_left:   { name: '左侧滑入',   dx: -0.95, dy: 0,     s0: 1,    r0: 0,  a0: 0.2, ease: 'outBack', ms: 900,  why: '最常见：从画面一侧走进来' },
     slide_right:  { name: '右侧滑入',   dx: 0.95,  dy: 0,     s0: 1,    r0: 0,  a0: 0.2, ease: 'outBack', ms: 900,  why: '从画面右侧走进来（和左侧交替用）' },
@@ -47,7 +48,7 @@
     ghost_in:     { name: '残影滑入',   dx: 0.6,   dy: 0,     s0: 1,    r0: 0,  a0: 0,   ease: 'outExpo', ms: 700,  fx: 'ghost', why: '冲过来的速度感：着急 / 跑来' }
   };
 
-  // ================================================================ ② 背景出场
+  // ================================================================ (2) Background transitions
   var BG_TRANSITIONS = {
     dissolve:   { name: '交叉溶解', ms: 900,  why: '同一地点换时间 / 换角度' },
     fade_black: { name: '黑场',     ms: 1100, why: '换地点、时间流逝' },
@@ -64,7 +65,7 @@
     pixel:      { name: '像素化',   ms: 900,  why: '游戏感 / 故障' }
   };
 
-  // ================================================================ ③ 字体与字样（只用系统字体）
+  // ================================================================ (3) Fonts and text styles (system fonts only)
   var FONTS = {
     yahei:  { name: '微软雅黑（默认）', css: '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif' },
     deng:   { name: '等线（细）',       css: '"DengXian", "Dengxian", "Microsoft YaHei", sans-serif', weight: 300 },
@@ -81,7 +82,7 @@
     plain:   { name: '无效果',   css: { textShadow: 'none' } }
   };
 
-  // ================================================================ ④ 文字出场
+  // ================================================================ (4) Text reveals
   var TEXT_REVEALS = {
     typewriter: { name: '打字机（默认）', why: '经典逐字' },
     fade:       { name: '逐字淡入',       why: '柔和，适合温柔 / 回忆' },
@@ -93,13 +94,13 @@
     spread:     { name: '字距收拢',       why: '郑重的一句（高潮）' }
   };
 
-  // ================================================================ 设置
+  // ================================================================ Settings
   var DEFAULTS = { entrance: 'auto', bgTransition: 'auto', font: 'yahei', style: 'shadow', size: 1, spacing: 0.04,
                    reveal: 'auto', speed: 1 };
   var cfg = (function () { try { return Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { return Object.assign({}, DEFAULTS); } })();
-  function save() { try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch (e) { /* 忽略 */ } applyTextStyle(); }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch (e) { /* ignore */ } applyTextStyle(); }
 
-  // ================================================================ 曲线
+  // ================================================================ Easing curves
   var EASE = {
     linear: function (t) { return t; },
     inOut: function (t) { return -(Math.cos(Math.PI * t) - 1) / 2; },
@@ -110,7 +111,7 @@
     bounce: function (t) { var n = 7.5625, d = 2.75; if (t < 1 / d) return n * t * t; if (t < 2 / d) return n * (t -= 1.5 / d) * t + 0.75; if (t < 2.5 / d) return n * (t -= 2.25 / d) * t + 0.9375; return n * (t -= 2.625 / d) * t + 0.984375; }
   };
 
-  // ================================================================ 人物出场：在 vn-motion 的 enter 之后接管 stage 变换
+  // ================================================================ Character entrance: takes over the stage transform after vn-motion's enter
   function stage() {
     var m = window.live2dManager;
     var app = m && (m.pixi_app || m.pixiApp || m.app);
@@ -128,8 +129,8 @@
   }
 
   /**
-   * 播放一种出场。先让 vn-motion 按常规把她摆到最终位置（enter 时长 0），
-   * 记下最终的 stage 变换，再从「起点」补间回去——所以所有出场都落在同一个正确的景别 / 位置上。
+   * Play an entrance. First let vn-motion place her at the final position as usual (enter with duration 0),
+   * record the final stage transform, then tween back from the start pose, so every entrance lands on the same correct shot / position.
    */
   function enter(id, opts) {
     opts = opts || {};
@@ -159,12 +160,12 @@
             s.scale.set(fin.sx * k, fin.sy * k);
             s.rotation = fin.r + (E.r0 * Math.PI / 180) * (1 - e);
             s.alpha = fin.a * (E.a0 + (1 - E.a0) * Math.min(1, p / 0.45));
-          } catch (err) { /* 忽略 */ }
+          } catch (err) { /* ignore */ }
           if (E.fx === 'silhouette' && cont && p > 0.45) {
             cont.style.filter = 'brightness(' + Math.min(1, (p - 0.45) / 0.45).toFixed(2) + ')';
           }
           if (p < 1) { requestAnimationFrame(step); return; }
-          try { s.position.set(fin.x, fin.y); s.scale.set(fin.sx, fin.sy); s.rotation = fin.r; s.alpha = fin.a; } catch (err2) { /* 忽略 */ }
+          try { s.position.set(fin.x, fin.y); s.scale.set(fin.sx, fin.sy); s.rotation = fin.r; s.alpha = fin.a; } catch (err2) { /* ignore */ }
           if (cont) { cont.style.filter = ''; cont.classList.remove('vnst-ghost'); }
           if (E.fx === 'shake') document.body.animate([{ transform: 'translateY(0)' }, { transform: 'translateY(6px)' }, { transform: 'translateY(-3px)' }, { transform: 'translateY(0)' }], { duration: 260 });
           resolve(true);
@@ -173,7 +174,7 @@
     });
   }
 
-  /** 自动挑出场：ctx = { mood, emotion, memory, peak, prev[], side, first } */
+  /** Auto-pick an entrance: ctx = { mood, emotion, memory, peak, prev[], side, first } */
   function pickEntrance(ctx) {
     if (cfg.entrance && cfg.entrance !== 'auto' && ENTRANCES[cfg.entrance]) return cfg.entrance;
     ctx = ctx || {};
@@ -191,22 +192,22 @@
     else if (/determined|angry/.test(e)) c = ['zoom_in', 'slide_' + side];
     else c = ['slide_' + side, 'ease_' + side, 'rise_bottom'];
     var prev = ctx.prev || [];
-    // 每类情绪再补两个「通用」备选，避免一部剧里同一类氛围反复出现时只能重复同一种出场
+    // Append generic fallbacks to every mood so a story that keeps the same atmosphere does not repeat one entrance
     c = c.concat(['slide_' + side, 'rise_bottom', 'ease_' + side, 'pop']);
     for (var i = 0; i < c.length; i++) if (prev.indexOf(c[i]) === -1) return c[i];
     return c[0];
   }
 
-  // ================================================================ 背景出场
+  // ================================================================ Background transitions
   function bgLayer() { return document.getElementById('demovn-bg'); }
-  /** 把背景层从旧图换成新图（url 或素材名），用指定转场 */
+  /** Swap the background layer from the old image to a new one (url or asset name) using the given transition */
   function bg(url, id, opts) {
     opts = opts || {};
     var T = BG_TRANSITIONS[id] || BG_TRANSITIONS.dissolve;
     var layer = bgLayer();
     if (!layer || !url) return Promise.resolve(false);
     if (!/^\/|^https?:|^url\(/.test(url) && window.DemoVNAssets) url = window.DemoVNAssets.url(url) || url;
-    // M46：新图没下载完就开始转场，会滑进来一块黑。先载好再转（旧图在这期间一直留着）
+    // Starting the transition before the new image has loaded slides in a black block. Load first (the old image stays meanwhile)
     if (!opts._loaded && !/^url\(/.test(url)) {
       return new Promise(function (res) {
         var img = new Image();
@@ -215,7 +216,7 @@
       });
     }
     var ms = T.ms;
-    // 旧图做成一张快照层，盖在上面再按转场离开；新图直接放进背景层
+    // The old image becomes a snapshot layer on top that leaves via the transition; the new image goes straight into the bg layer
     var old = layer.cloneNode(false);
     old.id = 'vnst-bg-old';
     old.style.cssText = layer.style.cssText;
@@ -252,14 +253,14 @@
     return new Promise(function (resolve) {
       setTimeout(function () {
         if (old.parentNode) old.parentNode.removeChild(old);
-        try { if (newAnim) newAnim.cancel(); } catch (e) { /* 忽略 */ }
+        try { if (newAnim) newAnim.cancel(); } catch (e) { /* ignore */ }
         layer.style.transform = ''; layer.style.filter = ''; layer.style.clipPath = '';
         resolve(true);
       }, ms + 60);
     });
   }
 
-  /** 旧背景按转场离开、新画面是着色器背景（没有图片的地点）时用 */
+  /** Used when the old background leaves via a transition and the new scene is a shader background (location without an image) */
   function bgOut(id) {
     var layer = bgLayer();
     if (!layer) return Promise.resolve(false);
@@ -285,15 +286,15 @@
     var a = layer.animate(frames, D);
     return new Promise(function (resolve) {
       setTimeout(function () {
-        try { a.cancel(); } catch (e) { /* 忽略 */ }
-        // M27：退场期间已经换上了新背景（兜底图 / 生成好的图）→ 不能把新图一起清掉
+        try { a.cancel(); } catch (e) { /* ignore */ }
+        // A new background (fallback / freshly generated image) may have been set during the exit; do not clear it
         if (layer.style.backgroundImage === startImg) { layer.style.opacity = '0'; layer.style.backgroundImage = 'none'; }
         resolve(true);
       }, ms + 40);
     });
   }
 
-  /** 自动挑背景转场：ctx = { first, sameSetting, memory, prevMemory, mood, setting, prevSetting } */
+  /** Auto-pick a background transition: ctx = { first, sameSetting, memory, prevMemory, mood, setting, prevSetting } */
   function pickBg(ctx) {
     if (cfg.bgTransition && cfg.bgTransition !== 'auto' && BG_TRANSITIONS[cfg.bgTransition]) return cfg.bgTransition;
     ctx = ctx || {};
@@ -304,10 +305,10 @@
     if (ctx.sameSetting) return 'dissolve';
     if (/天台|屋顶|天空|楼上/.test(ctx.setting || '')) return 'push_up';
     if (/楼下|地下|门口/.test(ctx.setting || '') && /天台|楼上/.test(ctx.prevSetting || '')) return 'push_down';
-    return ctx.index % 2 ? 'slide_left' : 'dissolve';   // M27：普通换地点不用黑场，黑场留给时间跳跃（导演层的转场）
+    return ctx.index % 2 ? 'slide_left' : 'dissolve';   // plain location changes skip the black fade; that is reserved for time jumps (director-layer transitions)
   }
 
-  // ================================================================ 字体 / 字样
+  // ================================================================ Fonts / text styles
   function textBox() { return document.getElementById('demovn-textbox'); }
   function applyTextStyle() {
     var box = textBox();
@@ -320,11 +321,11 @@
     box.style.fontSize = 'calc(clamp(17px, 1.45vw, 21px) * ' + (cfg.size || 1) + ')';
   }
 
-  // ================================================================ 文字出场
+  // ================================================================ Text reveals
   /**
-   * 渲染一句话到元素里：每个字一个 span，按 reveal 方式逐个出现。
-   * 返回控制器 { total 毫秒, complete() 立刻显示全部 }。播放器的打字机计时（每字 / 标点停顿）原样保留，
-   * 这里只负责「字是怎么出现的」。
+   * Render a line into the element: one span per character, revealed one by one according to the reveal mode.
+   * Returns a controller { show(n), all() }. The player's typewriter timing (per character / punctuation pauses) is kept as-is;
+   * this only handles how each character appears.
    */
   function revealFor(ctx) {
     if (cfg.reveal && cfg.reveal !== 'auto' && TEXT_REVEALS[cfg.reveal]) return cfg.reveal;

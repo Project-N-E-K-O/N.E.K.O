@@ -3835,6 +3835,10 @@
         }
     },
   "theater": {
+    "galImageConsentTitle": "공연 이미지 생성",
+    "galImageConsent": "이번 공연의 배경과 일러스트를 생성할까요? 장면 설명과 대사가 「API 설정」에 입력한 이미지 서비스로 전송되며, 장당 요금이 부과될 수 있습니다.",
+    "galImageConsentYes": "생성",
+    "galImageConsentNo": "나중에",
     "safePauseAction": "（잠시 멈춘다）",
     "safePause": "이제 어떻게 이어가고 싶어?",
     "handoffPending": "아직 전달이 끝나지 않았어. {item}을 직접 건네고 상대가 받을 때까지 기다릴까, 아니면 먼저 전달 방법을 물어볼까?",

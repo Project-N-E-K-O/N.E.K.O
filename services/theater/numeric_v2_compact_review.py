@@ -99,12 +99,22 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
     # exactly one allowed candidate block, point the finding there. A quote that
     # occurs nowhere (or in several blocks) still fails below.
     allowed_refs = item_schema["candidate_ref"]["enum"]
+    def _is_history(ref):
+        return isinstance(ref, str) and ref not in allowed_refs and re.fullmatch(r"h\d+", ref) is not None
     def _relocate(row):
         if (not isinstance(row, dict) or not isinstance(row.get("quote"), str) or not row["quote"].strip()
-                or not isinstance(row.get("candidate_ref"), str)
-                or row["quote"] in (sources.get(row["candidate_ref"]) or {}).get("text", "")):
+                or not isinstance(row.get("candidate_ref"), str)):
             return row
-        hits = [ref for ref in allowed_refs if row["quote"] in (sources.get(ref) or {}).get("text", "")]
+        if _is_history(row["candidate_ref"]):
+            # A history-tagged finding whose quote is verbatim in exactly one draft
+            # body block is about the draft; relocate it instead of dropping it,
+            # even when the same words also occur in the history block.
+            hits = [ref for ref in allowed_refs
+                    if ref.startswith("c") and row["quote"] in (sources.get(ref) or {}).get("text", "")]
+        elif row["quote"] in (sources.get(row["candidate_ref"]) or {}).get("text", ""):
+            return row
+        else:
+            hits = [ref for ref in allowed_refs if row["quote"] in (sources.get(ref) or {}).get("text", "")]
         if len(hits) != 1:
             return row
         # Only body blocks (c…) are audited downstream; moving a finding onto a
@@ -125,9 +135,15 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
     # Findings about already-played history (h…) are outside this audit: the
     # draft under review is the only thing that can be fixed now. Drop them
     # rather than discard the whole report; findings on the draft still count.
-    findings = [row for row in findings if not (
-        isinstance(row, dict) and isinstance(row.get("candidate_ref"), str)
-        and row["candidate_ref"] not in allowed_refs and re.fullmatch(r"h\d+", row["candidate_ref"]))]
+    # A dropped red-line violation is not a clearance: remember it so the
+    # verdict below becomes uncertain instead of clear.
+    red_lines = {rule for rule in (player_rule, fixed_rule, departure_rule, route_rule) if rule is not None}
+    history_red_line_dropped = any(
+        isinstance(row, dict) and _is_history(row.get("candidate_ref")) and row.get("verdict") == "violation"
+        and (type(row.get("rule_index")) is not int or row["rule_index"] >= author_count
+             or row["rule_index"] in red_lines)
+        for row in findings)
+    findings = [row for row in findings if not (isinstance(row, dict) and _is_history(row.get("candidate_ref")))]
     # A player-authority finding filed against a suggested input (s…) is not a
     # body overreach; suggestions are only for the player to choose. Drop it.
     findings = [row for row in findings if not (
@@ -146,10 +162,26 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
         return isinstance(ref, str) and ref not in allowed_refs
     findings = [row for row in findings if not _unbindable_author_row(row)]
     payload = {**payload, "findings": findings}
-    if len(findings) < reported and payload["verdict"] == "violation" and not any(
-            isinstance(row, dict) and row.get("verdict") == "violation" for row in findings):
+    remaining_violation = any(isinstance(row, dict) and row.get("verdict") == "violation" for row in findings)
+    if history_red_line_dropped and not remaining_violation:
+        # A red-line violation was dropped as history: it is unresolved, never clear.
+        payload = {**payload, "verdict": "uncertain"}
+    elif len(findings) < reported and payload["verdict"] == "violation" and not remaining_violation:
         # Every violation was out of scope and dropped above: nothing confirmed remains.
         payload = {**payload, "verdict": "uncertain" if findings else "clear"}
+    # Blanking an unknown cause pointer or relocating a quote can make two rows
+    # identical; drop exact repeats instead of voiding the whole report. Rows
+    # that still share an identity but differ in verdict fail below.
+    unique, repeats = [], set()
+    for row in findings:
+        key = tuple(row.get(field) for field in sorted(fields)) if isinstance(row, dict) and set(row) == fields else None
+        if key is not None and all(isinstance(value, (str, int)) for value in key):
+            if key in repeats:
+                continue
+            repeats.add(key)
+        unique.append(row)
+    findings = unique
+    payload = {**payload, "findings": findings}
     seen = set()
     for row in findings:
         if (not isinstance(row, dict) or set(row) != fields

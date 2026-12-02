@@ -532,21 +532,8 @@
     <script src="/static/app/app-react-chat-window/resize-drag-and-api.js?v={{ react_chat_asset_version }}"></script>
     <!-- 小剧场本体与选择页共用同一份消息和请求协议。 -->
     <script src="/static/js/theater_transport.js?v={{ static_asset_version }}"></script>
-    <link rel="stylesheet" href="/static/gal/stage/vn-staging.css?v={{ static_asset_version }}">
-    <link rel="stylesheet" href="/static/gal/stage/vn-stage-fx.css?v={{ static_asset_version }}">
-    <!-- 小剧场 GAL v0.01：原小剧场的走位 / 表情 / 动作模块（驱动桌面上的她）+ 幕布 -->
-    <!-- Live2D parameter adapter: face / pose channels for non-Yui models (window.NekoParamAdapter) -->
-    <script src="/static/gal/stage/param-adapter.js?v={{ static_asset_version }}"></script>
-    <script src="/static/gal/stage/vn-director.js?v={{ static_asset_version }}"></script>
-    <script src="/static/gal/stage/vn-face.js?v={{ static_asset_version }}"></script>
-    <script src="/static/gal/stage/vn-expr-adapt.js?v={{ static_asset_version }}"></script>
-    <script src="/static/gal/stage/vn-motion.js?v={{ static_asset_version }}"></script>
-    <script src="/static/gal/stage/vn-staging.js?v={{ static_asset_version }}"></script>
-    <script src="/static/gal/stage/vn-stage-fx.js?v={{ static_asset_version }}"></script>
-    <script src="/static/gal/stage/vn-actions.js?v={{ static_asset_version }}"></script>
-    <script src="/static/gal/gal-stage.js?v={{ static_asset_version }}"></script>
-    <script src="/static/gal/gal-curtain.js?v={{ static_asset_version }}"></script>
-    <script src="/static/gal/gal-mirror.js?v={{ static_asset_version }}"></script>
+    <!-- GAL curtain: only this small loader runs up front; the staging stack loads when a show starts. -->
+    <script src="/static/gal/gal-loader.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-theater-runtime.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/js/theater_market.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-chat-export.js?v={{ static_asset_version }}"></script>

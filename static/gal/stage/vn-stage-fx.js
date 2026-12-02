@@ -1,22 +1,22 @@
 /*!
- * vn-stage-fx.js — 小剧场预设特效层（M4）
+ * vn-stage-fx.js — theater preset effects layer
  *
- * 读 /static/vn/presets.json（与 _demo_env/presets/catalog.json 同步），提供：
- *   filter     舞台滤镜（只作用于背景层 + Live2D 层，不影响对话框/UI）
- *   particles  粒子（canvas，位于模型之上、对话框之下）
- *   transition 转场（全屏遮罩，切场时用）
- *   screen_fx  屏幕效果（白闪/红闪/震动/心跳/聚焦模糊/电影黑边）
+ * Reads the preset catalog (static/gal/stage/presets.json) and provides:
+ *   filter     stage filters (background + Live2D layers only; dialog/UI untouched)
+ *   particles  particles (canvas above the model, below the dialog)
+ *   transition transitions (full-screen mask, used on scene changes)
+ *   screen_fx  screen effects (white/red flash, shake, heartbeat, focus blur, cinema bars)
  *
- * 剧本接入：播放器已有的 hook op（不改受保护文件）
+ * Script usage: through the player's existing hook op
  *   { op:'hook', name:'filter',     args:{ id:'memory', ms:600 } }
  *   { op:'hook', name:'particles',  args:{ id:'rain' } }
  *   { op:'hook', name:'transition', args:{ id:'fade_black' } }
- *   { op:'hook', name:'screenfx',   args:{ id:'flash_white' } }   // cinema 可带 on:true/false
+ *   { op:'hook', name:'screenfx',   args:{ id:'flash_white' } }   // cinema accepts on:true/false
  *
- * 对外：window.DemoVNStageFX = { ready, catalog, list(cat), filter, particles,
+ * API: window.DemoVNStageFX = { ready, catalog, list(cat), filter, particles,
  *        transition, screenfx, clear, state }
- * 收场（demovn:finish / demovn:stop）自动清除滤镜、粒子、黑边。
- * 不认识的 id 一律忽略并记录到 state().lastError，绝不抛错。
+ * On show end (demovn:finish / demovn:stop) filters, particles and cinema bars are cleared.
+ * Unknown ids are ignored and recorded in state().lastError; never throws.
  */
 (function () {
   'use strict';
@@ -28,7 +28,7 @@
   var readyResolve;
   var ready = new Promise(function (r) { readyResolve = r; });
 
-  // ---------------------------------------------------------------- 工具
+  // ---------------------------------------------------------------- Utilities
   function $(id) { return document.getElementById(id); }
   function el(tag, id, cls) {
     var e = document.createElement(tag);
@@ -44,15 +44,16 @@
     return p || null;
   }
 
-  // ---------------------------------------------------------------- 图层
-  // 滤镜目标：背景图层、着色器背景、Live2D 容器（都在对话框之下）
+  // ---------------------------------------------------------------- Layers
+  // Filter targets: background image, shader background, Live2D container (all below the dialog)
   function filterTargets() {
     return ['demovn-bg', 'demofx-bg-canvas', 'live2d-container']
       .map($).filter(Boolean);
   }
 
-  // M10：滤镜拆成「背景」和「人物」两份——之前整套 CSS 滤镜和色调层都压在立绘上，
-  // 夜晚把她染成灰紫、甜蜜把脸洗成粉白、梦境把脸糊掉。现在背景吃满效果，人物只做轻微同色调偏移。
+  // Filters are split into background and character parts: applying the full CSS filter and tint
+  // to the character turned her grey-purple at night, washed her face out in "sweet", and blurred it
+  // in "dream". Now the background gets the full effect and the character only a slight matching tint.
   function bgTargets() {
     return ['demovn-bg', 'demofx-bg-canvas'].map($).filter(Boolean);
   }
@@ -60,12 +61,12 @@
     return ['live2d-container'].map($).filter(Boolean);
   }
 
-  var bgTint = null;      // 背景专用色调 / 光晕（z0，在立绘之下）
-  var overlay = null;     // 暗角/扫描线/人物轻色调（滤镜的附加层，在立绘之上）
-  var pcanvas = null;     // 粒子画布
-  var mask = null;        // 转场遮罩
-  var flash = null;       // 闪屏层
-  var bars = null;        // 电影黑边
+  var bgTint = null;      // background-only tint / glow (z0, below the character)
+  var overlay = null;     // vignette / scanlines / light character tint (filter overlay, above the character)
+  var pcanvas = null;     // particle canvas
+  var mask = null;        // transition mask
+  var flash = null;       // flash layer
+  var bars = null;        // cinema bars
 
   function ensureLayers() {
     if (overlay) return;
@@ -82,7 +83,7 @@
     sizeCanvas();
   }
 
-  // ---------------------------------------------------------------- 滤镜
+  // ---------------------------------------------------------------- Filters
   function filter(id, ms) {
     ensureLayers();
     var p = preset('filter', id || 'none');
@@ -93,18 +94,18 @@
     var apply = function (t, v) {
       t.style.transition = 'filter ' + dur + 'ms ease';
       t.style.filter = v;
-      t.removeAttribute('data-vnfx-base');   // 镜头特效的临时滤镜以新底色为基准
+      t.removeAttribute('data-vnfx-base');   // temporary camera-fx filters rebase on the new base filter
     };
     bgTargets().forEach(function (t) { apply(t, css); });
     charTargets().forEach(function (t) { apply(t, ccss); });
-    // 背景色调 + 光晕：在立绘之下；光源放在窗边（左上），不再正对她的脸
+    // Background tint + glow, below the character; light source at the window (top left), not on her face
     var under = [];
     if (p.tint) under.push('linear-gradient(' + p.tint + ',' + p.tint + ')');
     if (p.glow) under.push('radial-gradient(ellipse at 22% 18%, rgba(255,255,255,' + (p.glow * 0.7) + ') 0%, rgba(255,255,255,0) 55%)');
     bgTint.style.transition = 'opacity ' + dur + 'ms ease';
     bgTint.style.backgroundImage = under.join(',');
     bgTint.style.opacity = under.length ? '1' : '0';
-    // 立绘之上只留：暗角（只压边缘）、扫描线、可选的人物轻色调
+    // Above the character only: vignette (edges only), scanlines, optional light character tint
     var layers = [];
     if (p.char_tint) layers.push('linear-gradient(' + p.char_tint + ',' + p.char_tint + ')');
     if (p.vignette) layers.push('radial-gradient(ellipse at 60% 45%, rgba(0,0,0,0) 50%, rgba(0,0,0,' + p.vignette + ') 100%)');
@@ -116,7 +117,7 @@
     return true;
   }
 
-  // ---------------------------------------------------------------- 粒子
+  // ---------------------------------------------------------------- Particles
   var parts = [];
   var pconf = null;
   var raf = 0;
@@ -182,7 +183,7 @@
     raf = requestAnimationFrame(tick);
   }
 
-  /** M29：layer = 'back' 时粒子画在背景和立绘之间（屋檐下看雨），默认画在镜头前 */
+  /** layer = 'back' draws particles between background and character (rain seen from under the eaves); default is in front of the camera */
   function particles(id, layer) {
     ensureLayers();
     pcanvas.style.zIndex = layer === 'back' ? '0' : '';
@@ -202,8 +203,8 @@
     return true;
   }
 
-  // ---------------------------------------------------------------- 转场
-  // 遮罩进入 → (mid 回调，用于换背景) → 遮罩退出。返回 Promise。
+  // ---------------------------------------------------------------- Transitions
+  // Mask in -> (mid callback, used to swap the background) -> mask out. Returns a Promise.
   function transition(id, mid) {
     ensureLayers();
     var p = preset('transition', id);
@@ -211,7 +212,7 @@
     var half = Math.max(80, Math.round((p.ms || 800) / 2));
     mask.className = 'vnfx-mask vnfx-t-' + p.id;
     mask.style.setProperty('--vnfx-ms', half + 'ms');
-    // 强制回流后加 in
+    // force a reflow before adding the in class
     void mask.offsetWidth;
     mask.classList.add('vnfx-in');
     return new Promise(function (resolve) {
@@ -227,7 +228,7 @@
     });
   }
 
-  // ---------------------------------------------------------------- 屏幕效果
+  // ---------------------------------------------------------------- Screen effects
   function restartAnim(node, cls, ms) {
     node.classList.remove(cls);
     void node.offsetWidth;
@@ -236,7 +237,7 @@
     setTimeout(function () { node.classList.remove(cls); }, ms + 50);
   }
 
-  // opts.on：仅对开关型效果（cinema）有效；省略时切换
+  // opts.on: only for toggle effects (cinema); toggles when omitted
   function screenfx(id, opts) {
     ensureLayers();
     var p = preset('screen_fx', id);
@@ -259,8 +260,8 @@
     return true;
   }
 
-  // ================================================================ M6 运镜 / 镜头特效 / 震动
-  // ---- 运镜：按 steps 依次调用 DemoVNMotion 公开方法 ----
+  // ================================================================ Camera moves / camera effects / shake
+  // ---- Camera moves: call DemoVNMotion public methods per step ----
   var moveTimers = [];
   function move(id) {
     var p = preset('camera_moves', id);
@@ -270,7 +271,7 @@
     (p.steps || []).forEach(function (st) {
       var run = function () {
         if (typeof M[st.fn] !== 'function') return;
-        try { M[st.fn].apply(M, JSON.parse(JSON.stringify(st.args || []))); } catch (e) { /* 忽略 */ }
+        try { M[st.fn].apply(M, JSON.parse(JSON.stringify(st.args || []))); } catch (e) { /* ignore */ }
       };
       if (st.at) moveTimers.push(setTimeout(run, st.at)); else run();
     });
@@ -278,7 +279,7 @@
     return true;
   }
 
-  // ---- 镜头特效：叠加层 ----
+  // ---- Camera effects: overlay layer ----
   var fxLayer = null, fxHold = Object.create(null);
   function ensureFxLayer() {
     ensureLayers();
@@ -358,7 +359,7 @@
     cur.camfx = p.id;
     return true;
   }
-  // M10：爱心 / 星星从她身边两侧冒出来（脸在 x≈62%、y≈30–45%），不再盖在脸上
+  // Hearts / stars burst out on both sides of her (face at x~62%, y~30-45%), not over her face
   function burst(ch, n, ms, color) {
     var fx = 62;
     for (var i = 0; i < n; i++) {
@@ -382,7 +383,7 @@
     releaseStageFilter(300);
   }
 
-  // ---- 震动：参数化（波形 / 幅度 / 频率 / 衰减 / 方向 / 旋转 / 缩放），作用于舞台层或整页 ----
+  // ---- Shake: parametric (waveform / amplitude / frequency / decay / direction / rotation / scale), on the stage layer or whole page ----
   var shakeRun = null;
   function wave(kind, t, freq) {
     var w = 2 * Math.PI * freq * t;
@@ -445,7 +446,7 @@
     (targets || [document.body].concat(stageTargets())).forEach(function (n) { n.style.transform = ''; n.style.willChange = ''; });
   }
 
-  // ---------------------------------------------------------------- 清理
+  // ---------------------------------------------------------------- Cleanup
   function clear() {
     if (!overlay) return;
     filter('none', 300);
@@ -459,7 +460,7 @@
     clearCamfx();
   }
 
-  // ---------------------------------------------------------------- 加载与接入
+  // ---------------------------------------------------------------- Loading and wiring
   function index(cat) {
     byId = {};
     Object.keys(cat.categories || {}).forEach(function (k) {
@@ -479,7 +480,7 @@
     vn.registerHook('camfx', function (a) { camfx(a && a.id); return []; });
     vn.registerHook('camfx_clear', function () { clearCamfx(); return []; });
     vn.registerHook('shake', function (a) { shake(a && a.id); return []; });
-    // M13 演出音效：{ id, delay?, gain? }——delay 用来把声音对到动画的关键帧上
+    // Performance sound effects: { id, delay?, gain? }; delay aligns the sound with an animation keyframe
     vn.registerHook('sfx', function (a) {
       if (!a || !a.id || !window.DemoVNAudio || !window.DemoVNAudio.play) return [];
       var go = function () { window.DemoVNAudio.play(a.id, { gain: a.gain }); };

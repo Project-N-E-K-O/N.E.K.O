@@ -1,17 +1,21 @@
 /*!
- * gal-stage.js — 小剧场 GAL v0.01：桌面上的她按原来小剧场的规则走位、表情、动作
+ * gal-stage.js — stages the desktop character during a GAL show.
  *
- * 直接复用原小剧场（「互动剧场」外置演出 vn-actor-stage.js）的那一套，同一批模块原样搬进来（static/gal/stage/）：
- *   DemoVNMotion（出场 / 退场 / 景别 / 表情）、DemoVNStaging（16 种出场方式）、DemoVNActions（动作库）、
- *   DemoVNDirector（情绪判断 / 场景环境）、DemoVNStageFX（天气粒子 / 滤镜 / 转场）、DemoVNExprAdapt（跨模型表情）。
- * 规则和原来一样：
- *   · 换场：她先退场 → 背景换 → 第一句话时按场景氛围挑一种出场方式进场；
- *   · 每句台词按情绪换表情；括号里的动作匹配动作库去演（全身 / 互动动作立绘做不到的，交给 CG）；
- *   · 结局：退场 + 转场。
- * 只改了一处：立绘不是演示页里的那个，就是主程序桌面上的她（window.live2dManager 的当前模型）。
- * 演完 / 结束：DemoVNMotion.end() 把舞台变换还原，她回到桌面原来的位置，鼠标跟随照旧。
+ * Reuses the staging modules ported from the standalone theater player (static/gal/stage/):
+ *   DemoVNMotion (enter / exit / shot size / expression), DemoVNStaging (16 entrance styles),
+ *   DemoVNActions (action library), DemoVNDirector (emotion inference / scene environment),
+ *   DemoVNStageFX (weather particles / filters / transitions), DemoVNExprAdapt (cross-model expressions).
+ * Rules:
+ *   - scene change: she exits, the backdrop changes, and on the first line she enters with an
+ *     entrance picked from the scene mood;
+ *   - each line sets an expression from its emotion; bracketed actions are matched against the
+ *     action library (whole-body / two-person actions a Live2D model cannot do are left to the CG);
+ *   - ending: exit + transition.
+ * The model is the main app's desktop character (window.live2dManager's current model).
+ * When the show ends, DemoVNMotion.end() restores the stage transform: she returns to her
+ * place on the desktop and mouse tracking resumes.
  *
- * 事件来自 gal-curtain.js（neko:gal-stage-*），只在有她的窗口里跑。
+ * Driven by gal-curtain.js ('neko:gal-stage' events); runs only in the window that shows her.
  */
 (function (global) {
   'use strict';
@@ -25,14 +29,23 @@
   function A() { return global.DemoVNActions; }
 
   var S = { active: false, visible: false, lastEmo: null, entrances: [], env: null, began: false, queue: Promise.resolve() };
-  // 立绘做不到的全身 / 互动动作：不硬演（插图会画）
-  var BODY_ONLY = /牵(住|起)?.{0,3}手|拥抱|抱住|抱紧|搂|靠在.{0,4}肩|依偎|背起|摔倒|扶住|跑(过来|过去|向)|蹲(下|在)|坐(下|在)|躺|踮(起)?脚|递(给|过来|到)|接过|撑(着)?伞|写(字|信|下)|捧着|推到|塞进|戴上|围上|擦(干|了擦)/;
+  // Whole-body / two-person actions the model cannot perform: skip them (the CG draws them).
+  // Traditional Chinese and Japanese forms only use spellings that cannot occur in Simplified
+  // Chinese; English matches whole words, any case.
+  var BODY_ONLY = new RegExp(/牵(住|起)?.{0,3}手|拥抱|抱住|抱紧|搂|靠在.{0,4}肩|依偎|背起|摔倒|扶住|跑(过来|过去|向)|蹲(下|在)|坐(下|在)|躺|踮(起)?脚|递(给|过来|到)|接过|撑(着)?伞|写(字|信|下)|捧着|推到|塞进|戴上|围上|擦(干|了擦)/.source +
+    '|牽(住|起)?.{0,3}手|擁抱|抱緊|摟|跑(過來|過去)|遞(給|過來|到)|接過|撐(著)?傘|寫(字|信|下)|捧著|圍上' +
+    '|手をつな|手を繋|手を握|抱きしめ|抱きつ|寄り添|もたれ|おんぶ|転ん|駆け寄|しゃがみ|座っ|座る|寝転|横にな|手渡|差し出|受け取|傘を差|傘をさ|手紙を書' +
+    '|(?<![a-z])(?:hold(?:s|ing)? (?:her |his |my |your |their )?hands?|held (?:her |his |my |your |their )?hands?|hug(?:s|ged|ging)?|embrac(?:e|es|ed|ing)|cuddl(?:e|es|ed|ing)' +
+    '|lean(?:s|ed|ing)? on .{0,16}shoulder|piggyback|(?:trips?|tripped|stumbles?|stumbled|falls? down|fell down)|kneel(?:s|ing)?|knelt|crouch(?:es|ed|ing)?' +
+    '|sits?(?: down)?|sat(?: down)?|sitting|lies? down|lay down|lying down|tiptoe(?:s|d)?|hands? (?:it |her |him |you |me )?over|passe[sd]? (?:it )?to' +
+    '|open(?:s|ed)? (?:an |the |her |his |my )?umbrella|writ(?:e|es|ing) (?:a )?letter|wrote (?:a )?letter)(?![a-z])', 'i');
 
   var SHOT = 'FS';
   function emotionOf(text) { return safe(function () { return D().inferEmotion(text); }, null) || 'neutral'; }
 
-  // 她在「请她离开」状态（主程序闲置久了会自动进入）：开演前先请她回来——走主程序自己的「回来」按钮，
-  // 和用户亲手点一样（会话状态、工具栏、锁都由主程序自己恢复）。否则整场只有背景，看不到她。
+  // If she was sent away (the main app does this after a long idle), call her back before the
+  // show through the app's own return button, exactly like a user click (the app restores session
+  // state, toolbar and lock itself). Otherwise the whole show would be backdrop without her.
   function summon() {
     var m = global.live2dManager;
     if (!m || !m._goodbyeClicked) return Promise.resolve(false);
@@ -55,8 +68,9 @@
     var gen = ++showGen;
     // end() during the wait bumps showGen: the late steps must not hide her again.
     function live() { return gen === showGen && S.began; }
-    // 开演前她先不在画面上：第一句话时按氛围挑一种方式出场。
-    // 先把她藏好、再放行台词——否则台词先到、她刚出场又被这里藏回去（以前她会整场看不见）
+    // She starts off screen and enters on the first line with an entrance that fits the mood.
+    // Hide her first, then let lines through: otherwise a line could make her enter and this
+    // step would hide her again for the rest of the show.
     beginP = summon().then(function () { return live() ? safe(function () { return M().begin(); }, false) : false; }).then(function (ok) {
       if (!live()) { safe(function () { M().end(); }); return false; }
       return Promise.resolve(safe(function () { return M().shot('W', { duration: 0 }); }, false)).then(function () {
@@ -73,12 +87,13 @@
       return ST().pickEntrance({ mood: S.env && S.env.mood, emotion: emo, side: 'right', prev: S.entrances });
     }, null);
     S.entrances = S.entrances.concat(est ? [est] : []).slice(-3);
-    // 桌面是整块屏幕：用全身景别（FS），中景（MS）在 2K 屏上已经是半身特写
+    // The desktop is the whole screen: use a full shot (FS); a medium shot (MS) is already a
+    // half-body close-up on a 2K display.
     if (est) safe(function () { ST().enter(est, { shot: SHOT }); });
     else safe(function () { M().enter({ from: 'right', shot: SHOT, duration: 900 }); });
   }
   function scene(sc) {
-    // 换场：她退场；环境（滤镜 / 天气粒子）按原来小剧场的 sceneEnv 判断
+    // Scene change: she exits; filter / weather particles come from DemoVNDirector.sceneEnv.
     var prev = S.env;
     var env = safe(function () { return D().sceneEnv({ id: 'gal', setting: sc.setting, time: sc.time, weather: sc.weather, mood: sc.mood }, prev); }, null);
     var same = !!(prev && env && prev.setting === env.setting);
@@ -103,7 +118,7 @@
     var hit = safe(function () { return (A().match(text) || [])[0]; }, null);
     if (hit && !/^(expr|stage)\./.test(hit.id)) safe(function () { A().play(hit.id, {}); });
   }
-  /** 一组台词：「（动作）话」拆开——先演动作，再说话 */
+  /** A line like "(action) words": play the bracketed actions first, then the words. */
   function line(type, text) {
     text = String(text || '');
     if (type === 'narration') return;
@@ -114,7 +129,7 @@
     if (said) dialogue(said);
   }
   function hideForCg(on) {
-    // 整幅插图时她退到幕后（不打断走位，只是看不见）
+    // Full-screen CG: she is hidden behind it (staging continues, she is just not visible).
     var c = document.getElementById('live2d-container');
     if (c) c.style.visibility = on ? 'hidden' : '';
   }
@@ -128,8 +143,9 @@
     safe(function () { M().end(); });
   }
 
-  // 守着画面：演出期间她的眼线如果被别的东西推出了屏幕（主程序重排模型、窗口变化等），拉回全身景别。
-  // 只在她该在画面上、没有整幅插图、没有动画在跑的时候检查。
+  // Watchdog: if something else (the app re-laying out the model, a window change) pushes her
+  // eye line off screen during the show, return to the full shot. Only checked while she should
+  // be visible and no full-screen CG is up.
   setInterval(function () {
     if (!S.began || !S.visible) return;
     var c = document.getElementById('live2d-container');
@@ -138,7 +154,7 @@
     if (!st) return;
     var eye = st.position.y / (global.innerHeight || 1);
     if (st.alpha < 0.05 || !st.visible) {
-      // 透明了（退场动画被打断、或者出场补间没跑完就被别的动作接管）：直接显出来
+      // Left transparent (an exit was interrupted, or an entrance tween was taken over): show her.
       S.fixes = (S.fixes || 0) + 1;
       try { st.visible = true; st.alpha = 1; } catch (e) { }
     }

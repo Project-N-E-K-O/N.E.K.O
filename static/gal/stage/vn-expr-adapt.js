@@ -1,25 +1,32 @@
 /*!
- * vn-expr-adapt.js — 小剧场表情的跨模型适配（M33）
+ * vn-expr-adapt.js — cross-model adaptation of theater expressions
  *
- * 照「为她而唱」舞台（music_synth/static/stage/stage-runtime.js 第 28 / 68 / 69 轮）的做法：
- *   ① 脸部基础参数（睁眼、笑眼、眉毛、嘴形、脸红、眼球）只说「通道」，经 NekoParamAdapter 落到当前模型上
- *      ——标准 ID 优先，缺了按分组 / 显示名认，认不出就跳过，绝不按编号猜（Param66 在别的模型上是别的东西）。
- *   ② 「大表情」（心心眼、脸红、哭、生气嘟嘴、星星眼……这些参数做不出来的）用模型自己的表情文件：
- *        a. 主程序的情绪映射（emotionMapping.expressions：happy / sad / angry / surprised）；
- *        b. 表情名带分类前缀（happy_xxx / sad_xxx…，VTS 和 N.E.K.O 常见写法）；
- *        c. 整张脸多条参数一起改的：按值打分（笑眼 / 嘴角上扬 / 脸红 → 开心，嘴角下垂 / 眼泪 → 难过…）；
- *        d. 少数几条参数的「按键」表情：按表情名 + 参数显示名的关键词（含日文）；
- *        e. 一个都没有：用标准参数合成一个通用大表情。
- *      道具、手势、开关类（挥手、比心、抱娃娃、帽子、水印…）一律不用。
- *   ③ 小剧场的 23 种情绪先归到 开心 / 难过 / 生气 / 惊讶 四类并给强度，再叠加到模型上。
- * Yui（yui-sister）有手工核对过的开关表，仍走 vn-motion 原来的路径；换成其他模型时才由这里接管。
+ * Follows the approach of the singing stage runtime:
+ *   1. Basic face parameters (eye open, eye smile, brows, mouth form, blush, eyeballs) are expressed as
+ *      channels and mapped onto the current model by NekoParamAdapter: standard IDs first, then groups /
+ *      display names; unresolved ones are skipped, never guessed by numbered ID (Param66 means different
+ *      things on different models).
+ *   2. "Big" expressions that parameters cannot produce (heart eyes, blush, crying, angry pout, star eyes...)
+ *      use the model's own expression files:
+ *        a. the host emotion mapping (emotionMapping.expressions: happy / sad / angry / surprised);
+ *        b. a category prefix in the expression name (happy_xxx / sad_xxx..., common in VTS and N.E.K.O);
+ *        c. whole-face expressions changing many parameters: scored by values (eye smile / mouth corners up /
+ *           blush -> happy, mouth corners down / tears -> sad...);
+ *        d. "hotkey" expressions touching only a few parameters: keywords in the expression name + parameter
+ *           display names (including Japanese);
+ *        e. none at all: synthesize a generic expression from standard parameters.
+ *      Props, gestures and toggles (waving, finger hearts, holding a doll, hats, watermarks...) are never used.
+ *   3. The theater's 23 emotions are first folded into happy / sad / angry / surprised with a strength,
+ *      then layered onto the model.
+ * Yui (yui-sister) has a hand-checked toggle table and keeps the original vn-motion path; this module
+ * takes over only for other models.
  *
- * 对外：window.DemoVNExprAdapt = { ready(), active(), info(), fxFor(emotion), write(cm, emotion, w), describe() }
+ * API: window.DemoVNExprAdapt = { ready(), active(), info(), fxFor(emotion), write(cm, emotion, w), describe() }
  */
 (function () {
   'use strict';
 
-  var FX_BLOCK = /^(ParamMouthOpenY|ParamMouthOpen|ParamA)$/;   // 张嘴归口型，不让表情文件抢
+  var FX_BLOCK = /^(ParamMouthOpenY|ParamMouthOpen|ParamA)$/;   // mouth opening belongs to lip sync; expression files must not take it
   var FX_CATS = ['happy', 'sad', 'angry', 'surprised'];
   var FX_KW = {
     happy: /心心眼|爱心眼|星星眼|笑|开心|喜|脸红|害羞|照れ|ハート|キラ|笑顔|happy|smile|joy|heart|blush|sparkl/i,
@@ -29,13 +36,13 @@
   };
   var FX_SKIP = /开关|挥手|比心|抱|手势|手$|^手|伞|帽|水印|游戏机|道具|发情|胸|耳朵|尾|衣|裙|动物|武器|舌|item|prop|hand|hat|switch|tongue/i;
   var FX_SYNTH = {
-    // M34：左右合并的写法（ParamEyeSmile / ParamBrowY / ParamBrowAngle，碧蓝航线这类）也算
+    // Merged left/right IDs (ParamEyeSmile / ParamBrowY / ParamBrowAngle, used by some models) count too
     happy: [['ParamEyeLSmile', .8], ['ParamEyeRSmile', .8], ['ParamEyeSmile', .8], ['ParamMouthForm', .8], ['ParamCheek', .8], ['ParamBrowLY', .3], ['ParamBrowRY', .3], ['ParamBrowY', .3]],
     sad: [['ParamMouthForm', -.7], ['ParamBrowLForm', -.7], ['ParamBrowRForm', -.7], ['ParamBrowForm', -.7], ['ParamBrowLAngle', .5], ['ParamBrowRAngle', .5], ['ParamBrowAngle', .5]],
     angry: [['ParamBrowLAngle', -.8], ['ParamBrowRAngle', -.8], ['ParamBrowAngle', -.8], ['ParamBrowLY', -.4], ['ParamBrowRY', -.4], ['ParamBrowY', -.4], ['ParamMouthForm', -.5]],
     surprised: [['ParamBrowLY', .8], ['ParamBrowRY', .8], ['ParamBrowY', .8], ['ParamEyeLOpen', .2], ['ParamEyeROpen', .2]]
   };
-  // 小剧场情绪 → 大表情类别 + 强度（只有情绪明显时才叠，平静 / 思考不叠）
+  // Theater emotion -> expression category + strength (only for pronounced emotions; calm / thinking add nothing)
   var EMO_FX = {
     happy: { happy: .7 }, laugh: { happy: 1 }, sparkle: { happy: 1 }, shy: { happy: .8 }, tender: { happy: .45 },
     smug: { happy: .5 }, embarrassed: { surprised: .5, happy: .3 },
@@ -44,7 +51,7 @@
     surprised: { surprised: 1 }, flustered: { surprised: .8 }, afraid: { surprised: .7, sad: .3 }, dizzy: { surprised: .8 },
     awkward: { surprised: .4 }, speechless: { angry: .3 }
   };
-  // 「害羞」优先挑带脸红的那张开心表情，「含泪」优先挑带眼泪的
+  // "shy" prefers a happy expression with blush, "tearful" one with tears
   var PREFER = { happy: /脸红|照れ|blush|笑|smile/i, tender: /脸红|照れ|blush|笑|smile/i, sad: /泪目|涙目|雾|哭|泪/i, pout: /嘟|ぷく|pout/i,
                  shy: /脸红|照れ|blush|cheek|害羞/i, embarrassed: /脸红|汗|照れ|blush|sweat/i, tearful: /泪|哭|涙|tear|cry/i,
                  sparkle: /星星|キラ|sparkl|heart|心心/i, laugh: /笑|smile/i, angry: /生气|怒|angry|皱眉/i,
@@ -57,7 +64,7 @@
   function core(m) { m = m || model(); return m && m.internalModel && m.internalModel.coreModel; }
   function settings(m) { return m && m.internalModel && m.internalModel.settings; }
   function modelUrl(m) { var st = settings(m); return st && st.url ? String(st.url) : ''; }
-  /** Yui（yui-sister）有手工核对过的开关表，vn-motion 自己处理；其他模型由这里适配 */
+  /** Yui (yui-sister) has a hand-checked toggle table handled by vn-motion; other models are adapted here */
   function isYui(m) { return /yui-sister/i.test(modelUrl(m || model())); }
 
   var fxDelta = function (p) { return p.b === 'Multiply' ? p.v - 1 : p.b === 'Overwrite' ? 1 : p.v; };
@@ -70,7 +77,7 @@
       .map(function (x) { return { id: x.Id, v: Number(x.Value) || 0, b: x.Blend || 'Add' }; });
   }
 
-  /** 读模型的全部表情文件，归类到 happy / sad / angry / surprised（步骤同舞台） */
+  /** Read all of the model's expression files and classify them into happy / sad / angry / surprised (same steps as the stage) */
   function build(m) {
     var st = settings(m);
     if (!st || !st.url) return Promise.resolve({ cats: {}, diag: { reason: 'no_settings' } });
@@ -104,17 +111,17 @@
         var nzNames = nz.map(function (p) { return names[p.id] || ''; }).join(' ');
         if (FX_SKIP.test(f.name + ' ' + f.file + ' ' + nzNames)) return;
         f.text = f.name + ' ' + f.file + ' ' + nzNames;
-        // a. 主程序情绪映射
+        // a. host emotion mapping
         for (var ci = 0; ci < FX_CATS.length; ci++) {
           var lst = map[FX_CATS[ci]];
           if (Array.isArray(lst) && lst.some(function (x) { return String(x) === f.file || String(x).split('/').pop() === f.file.split('/').pop(); })) {
             push(FX_CATS[ci], f, nz, 'map'); return;
           }
         }
-        // b. 名字带分类前缀
+        // b. category prefix in the name
         var pre = /^(happy|sad|angry|surprised)[_\-\s]/i.exec(f.name);
         if (pre) { push(pre[1].toLowerCase(), f, nz, 'prefix'); return; }
-        // c. 整张脸多参数：按值打分
+        // c. whole-face, many parameters: score by values
         if (nz.length >= 4) {
           var val = function (re) { var t = 0; nz.forEach(function (p) { if (re.test((names[p.id] || '') + ' ' + p.id)) t += fxDelta(p); }); return t; };
           var sc = {
@@ -126,14 +133,15 @@
           var best = FX_CATS.slice().sort(function (x, y) { return sc[y] - sc[x]; })[0];
           if (sc[best] > .4) { push(best, f, nz, 'score'); return; }
         }
-        // d. 关键词
+        // d. keywords
         for (var k = 0; k < FX_CATS.length; k++) if (FX_KW[FX_CATS[k]].test(f.text)) { push(FX_CATS[k], f, nz, 'keyword'); return; }
       });
-      // d2. 没有表情文件、但模型里有按名字就能认出来的「效果开关」参数（小侦探：脸红 / 哭哭 / 星星眼 / 心心眼 / 嘟嘴 / 皱眉 / 脸黑）
-      //     ——直接把这个参数当成一张单参数表情；开关类参数按它自己的最大值写
+      // d2. No expression file, but the model has effect-toggle parameters recognizable by name (blush / crying /
+      //     star eyes / heart eyes / pout / frown / dark face): treat each as a single-parameter expression,
+      //     written at the parameter's own maximum
       var c = core(m);
-      // M34：任何模型的效果参数都按「名字含义」认（中文 / 日文 / 英文 / 带编号后缀都行），
-      //       排除物理、摇晃、左右分量、开关组合这类不是「表情本身」的参数
+      // Effect parameters on any model are recognized by name meaning (Chinese / Japanese / English, numbered
+      // suffixes allowed), excluding physics, sway, left/right components and toggle combos that are not the expression itself
       var SW = [
         ['happy', /(心心眼|爱心眼|ハート目?|heart.?eyes?)/i, 'heart'], ['happy', /^(脸红|臉紅|照れ|赤面|blush|红晕|害羞)/i, 'blush'],
         ['happy', /(星星眼|キラキラ目?|star.?eye|sparkle)/i, 'star'],
@@ -143,8 +151,9 @@
         ['surprised', /^(汗|冷汗|慌张|焦り|眩晕|ぐるぐる|sweat|panic|dizzy|惊讶|驚き|shock)/i, 'sweat']
       ];
       var SW_SKIP = /物理|摇|揺|晃|飘|phys|sway|swing|puker|touch|drag|empty|limit|[_\s]?[xyz]\d*$|^[lr]$|[左右]\d|位置|角度|开关组|淡入|变色|颜色/i;
-      // M34：没有 cdi3 显示名的模型（碧蓝航线这类）：参数 ID 本身就是英文名（HeartEyes / Black / Tear…），
-      //       把 ID 拆成词当名字用（Param123 这种纯编号不算）；认出来的仍要经过下面的核心校验
+      // Models without cdi3 display names often use English parameter IDs (HeartEyes / Black / Tear...):
+      // split the ID into words and use that as the name (pure numbers like Param123 do not count);
+      // matches still go through the core checks below
       try {
         var rawM = c && (c._model || (c.getModel && c.getModel()));
         var allIds = rawM && rawM.parameters ? Array.prototype.slice.call(rawM.parameters.ids) : [];
@@ -152,7 +161,7 @@
           if (names[id] || /^Param\d*$/.test(id) || /^Param(Angle|Body|Eye|Brow|Mouth|Breath|Hair|Cheek)/.test(id)) return;
           names[id] = id.replace(/^Param/, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_\-]+/g, ' ').trim();
         });
-      } catch (e) { /* 忽略 */ }
+      } catch (e) { /* ignore */ }
       Object.keys(names).forEach(function (id) {
         var nm = String(names[id] || '').replace(/\s+/g, '');
         if (!nm || SW_SKIP.test(nm)) return;
@@ -161,13 +170,13 @@
           var idx = -1, hi = 1, def = 0;
           try { idx = c.getParameterIndex(id); hi = c.getParameterMaximumValue(idx); def = c.getParameterDefaultValue(idx); } catch (e) { return; }
           if (idx < 0 || hi === def) return;
-          // 已经被表情文件覆盖了这个类别就不再补；同一类可以有好几个开关（开心：脸红 + 心心眼 + 星星眼）
+          // Skip if an expression file already covers this category; one category may hold several toggles (happy: blush + heart eyes + star eyes)
           if (cats[sw[0]] && cats[sw[0]].some(function (x) { return x.via !== 'switch'; })) return;
           push(sw[0], { name: nm, file: 'param:' + id, text: nm }, [{ id: id, v: hi - def, b: 'Add' }], 'switch');
           cats[sw[0]][cats[sw[0]].length - 1].text = nm;
         });
       });
-      // e. 合成
+      // e. synthesize
       FX_CATS.forEach(function (cat) {
         if (cats[cat]) return;
         var ps = FX_SYNTH[cat].filter(function (p) { try { return c.getParameterIndex(p[0]) >= 0; } catch (e) { return false; } })
@@ -178,12 +187,14 @@
     });
   }
 
-  // ================================================================ M34 绑定：自动生成 → 渲染校验 → 存档 → 下次直接用
+  // ================================================================ Bindings: auto-generate -> verify by rendering -> save -> reuse
   /*
-   * 任意模型第一次出现：按上面的规则自动归类，然后真的渲染一下——中性脸截一张，每个候选表情叠满再截一张，
-   * 比对脸部区域的像素变化；几乎不变的候选（参数存在但不连任何图层、被物理盖掉、被别的开关压住）丢掉，
-   * 换下一个；一类都不剩就用标准参数合成。结果按模型地址存到服务端（gen_workspace/expr_bindings/），
-   * 下次同一个模型直接读，不再重新判断；用户手动改过的绑定（auto=false）永远优先。
+   * The first time a model appears: classify automatically with the rules above, then actually evaluate it:
+   * a neutral face versus each candidate applied at full strength. Candidates that change almost nothing
+   * (parameter exists but drives no layer, is overridden by physics, or is suppressed by another toggle) are
+   * dropped in favor of the next; if a category ends up empty it is synthesized from standard parameters.
+   * Results are stored server-side per model URL (expr_bindings/ under the gal theater data dir) and reused
+   * next time without re-classifying; bindings edited by the user (auto=false) always win.
    */
   var BIND_API = '/theater-gen/expr-binding/';
   function hashKey(u) {
@@ -194,7 +205,7 @@
   function bindKey(m) { return hashKey(decodeURIComponent(modelUrl(m)).replace(/^https?:\/\/[^/]+/, '')); }
   function modelName(m) { var u = decodeURIComponent(modelUrl(m)); return (u.split('/').pop() || '').replace(/\.model3\.json$/, ''); }
 
-  /** 绑定（存档格式）→ 运行时的表情项 */
+  /** Binding (stored format) -> runtime expression items */
   function fromBinding(bind, cats) {
     var out = {};
     Object.keys(bind || {}).forEach(function (cat) {
@@ -204,9 +215,9 @@
           if (!hit && ((b.file && x.file === b.file) || (b.id && x.file === 'param:' + b.id))) hit = x;
         });
         if (!hit && b.src === 'param' && b.id) {
-          // 手动绑的参数（自动规则没认出来的）：按这个参数自己的区间，从默认值推到离它最远的一端
+          // Manually bound parameter (not found by the auto rules): push from its default to the farthest end of its own range
           var v = 1;
-          try { var c0 = core(), ix = c0.getParameterIndex(b.id); if (ix >= 0) { var lo = c0.getParameterMinimumValue(ix), hi = c0.getParameterMaximumValue(ix), df = c0.getParameterDefaultValue(ix); v = (hi - df) >= (df - lo) ? hi - df : lo - df; } } catch (e) { /* 忽略 */ }
+          try { var c0 = core(), ix = c0.getParameterIndex(b.id); if (ix >= 0) { var lo = c0.getParameterMinimumValue(ix), hi = c0.getParameterMaximumValue(ix), df = c0.getParameterDefaultValue(ix); v = (hi - df) >= (df - lo) ? hi - df : lo - df; } } catch (e) { /* ignore */ }
           hit = { file: 'param:' + b.id, name: b.name, ps: [{ id: b.id, v: v, b: 'Add' }], via: 'bound', text: b.name };
         }
         if (hit) (out[cat] = out[cat] || []).push(Object.assign({}, hit, { kmul: b.k === undefined ? 1 : b.k }));
@@ -228,9 +239,11 @@
   }
 
   /**
-   * 校验：直接在 Cubism 核心上「算一帧」——每个候选叠满后跑一次 model.update()，比对全部图层的
-   * 顶点位置和不透明度相对中性脸变了多少（不依赖屏幕截图，模型在不在画面上、多大都能测）。
-   * 变化 ≈ 0 的候选 = 参数存在但不连任何图层 / 被别的开关压住，在画面上看不出来，丢掉。
+   * Verification: compute one frame directly on the Cubism core. Apply each candidate fully, run
+   * model.update(), and measure how much all drawables' vertex positions and opacities moved relative
+   * to the neutral face (no screenshots needed; works regardless of whether or how large the model is on
+   * screen). Candidates with ~0 change (parameter drives no layer / is suppressed by another toggle) are
+   * invisible on screen and get dropped.
    */
   function verify(m, cats) {
     var c = core(m);
@@ -246,7 +259,7 @@
       var vx = [];
       for (var d = 0; d < D.count; d++) {
         var vp = D.vertexPositions[d];
-        // 每个图层取 6 个顶点做指纹，够看出动没动
+        // Sample ~6 vertices per drawable as a fingerprint; enough to tell whether it moved
         var n = vp.length, st = Math.max(2, Math.floor(n / 12) * 2);
         for (var k = 0; k < n; k += st) vx.push(vp[k], vp[k + 1]);
       }
@@ -267,7 +280,7 @@
       for (var i = 0; i < a.op.length; i++) t += Math.abs(a.op[i] - b.op[i]);
       var vt = 0;
       for (var k = 0; k < a.vx.length; k++) vt += Math.abs(a.vx[k] - b.vx[k]);
-      // 不透明度变化（换眼睛 / 脸红 / 眼泪这类图层开关）+ 形变（眉毛、嘴角）
+      // Opacity change (layer toggles like swapped eyes / blush / tears) + deformation (brows, mouth corners)
       return t / Math.max(1, a.op.length) * 20 + vt / Math.max(1, a.vx.length) * 50;
     }
     var report = {};
@@ -286,7 +299,7 @@
       report = null;
     } finally {
       for (var r = 0; r < P.count; r++) P.values[r] = saved[r];
-      try { raw.update(); } catch (e2) { /* 忽略 */ }
+      try { raw.update(); } catch (e2) { /* ignore */ }
     }
     if (!report) return Promise.resolve(null);
     Object.keys(cats).forEach(function (cat) {
@@ -294,7 +307,7 @@
       keep.sort(function (a, b) { return b.score - a.score; });
       if (keep.length) cats[cat] = keep; else delete cats[cat];
     });
-    FX_CATS.forEach(function (cat) {   // 校验后整类空了 → 合成补上
+    FX_CATS.forEach(function (cat) {   // category empty after verification -> synthesize it
       if (cats[cat]) return;
       var ps = FX_SYNTH[cat].filter(function (p) { return idIndex[p[0]] !== undefined; }).map(function (p) { return { id: p[0], v: p[1], b: 'Add' }; });
       if (ps.length >= 2) cats[cat] = [{ file: 'synth:' + cat, name: '合成', ps: ps, via: 'synth', text: '' }];
@@ -312,25 +325,25 @@
       .then(function (b) { saved = b && b.ok ? b : null; return build(m); })
       .then(function (r) {
         if (model() !== m) return null;
-        // 已有绑定：直接用（手动改过的、或校验过的自动绑定）
+        // Existing binding: use it as-is (manually edited, or a verified auto binding)
         if (saved && saved.bind && Object.keys(saved.bind).length) {
           var cats = fromBinding(saved.bind, r.cats);
           if (Object.keys(cats).length) return { cats: cats, diag: Object.assign({}, r.diag, { bound: saved.auto === false ? 'manual' : 'saved', verify: saved.verify }) };
         }
-        // 第一次见到这个模型：自动归类 → 渲染校验 → 存档
+        // First time seeing this model: auto-classify -> verify -> save
         return verify(m, r.cats).then(function (rep) {
           r.diag.bound = 'auto';
           r.diag.verify = rep;
           fetch(BIND_API + key, { method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ model: decodeURIComponent(modelUrl(m)), name: modelName(m), bind: toBinding(r.cats), verify: rep || {}, auto: true }) })
-            .catch(function () { /* 服务没开时只在本次页面里用 */ });
+            .catch(function () { /* service not running: use for this page session only */ });
           return r;
         });
       })
       .then(function (r) {
         if (!r || model() !== m) return false;
       lib = { model: m, url: modelUrl(m), key: key, cats: r.cats, diag: r.diag, loading: null };
-      // 适配层用模型的显示名补全通道映射（cdi3 里中文 / 日文的「脸红」「眼泪」…）
+      // Let the adapter complete its channel map from the model's display names (Chinese / Japanese names in cdi3)
       try {
         var A = window.NekoParamAdapter, st = settings(m);
         if (A && A.attachInfo && st && st.json) {
@@ -343,15 +356,15 @@
             });
           }
         }
-      } catch (e) { /* 忽略 */ }
-      try { window.dispatchEvent(new CustomEvent('demovnexpr:ready', { detail: describe() })); } catch (e) { /* 忽略 */ }
+      } catch (e) { /* ignore */ }
+      try { window.dispatchEvent(new CustomEvent('demovnexpr:ready', { detail: describe() })); } catch (e) { /* ignore */ }
       return true;
     }).catch(function () { lib.loading = null; return false; });
     lib.loading = { m: m, p: p };
     return p;
   }
 
-  /** 手动改绑定：cat 类改成 items（[{src:'expr',file}|{src:'param',id}], k）；存成 auto=false，以后不被自动覆盖 */
+  /** Manually rebind category cat to items ([{src:'expr',file}|{src:'param',id}], k); saved as auto=false so auto never overwrites it */
   function setBinding(cat, items) {
     var m = model();
     if (!m || lib.model !== m) return Promise.resolve(false);
@@ -361,7 +374,7 @@
       body: JSON.stringify({ model: decodeURIComponent(modelUrl(m)), name: modelName(m), bind: b, auto: false }) })
       .then(function () { lib.model = null; return ensure(); });
   }
-  /** 重新自动绑定（丢掉手动改动，重新归类 + 校验） */
+  /** Re-run auto binding (discard manual edits, re-classify + verify) */
   function rebind() {
     var m = model();
     if (!m) return Promise.resolve(false);
@@ -371,7 +384,7 @@
         body: JSON.stringify({ model: decodeURIComponent(modelUrl(m)), name: modelName(m), bind: toBinding(r.cats), verify: rep || {}, auto: true, force: true }) });
     }); }).then(function () { lib.model = null; return ensure(); });
   }
-  /** 这个模型所有可选的表情（给手动绑定面板用） */
+  /** All candidate expressions for this model (for the manual binding panel) */
   function candidates() {
     var m = model();
     if (!m) return Promise.resolve([]);
@@ -382,7 +395,7 @@
     });
   }
 
-  /** 情绪 → [{ex, k}]：这个模型上要叠哪些表情文件、各多少强度 */
+  /** Emotion -> [{ex, k}]: which expressions to layer on this model and at what strength */
   function fxFor(emotion) {
     var want = EMO_FX[emotion];
     if (!want || lib.model !== model()) return [];
@@ -398,7 +411,7 @@
     return out;
   }
 
-  /** 每帧叠加：w 是表情层权重（0..1，表情切换时渐变）；Add 加 v·k，Multiply 按 1→v 插值，Overwrite 插值到 v */
+  /** Per-frame layering: w is the expression layer weight (0..1, faded on switch); Add adds v*k, Multiply lerps 1->v, Overwrite lerps to v */
   function write(cm, items, w) {
     if (!cm || !items || !items.length || !(w > 0.001)) return;
     items.forEach(function (it) {
@@ -409,7 +422,7 @@
           var cur = Number(cm.getParameterValueById(p.id)) || 0;
           var v = p.b === 'Multiply' ? cur * (1 + (p.v - 1) * k) : p.b === 'Overwrite' ? cur + (p.v - cur) * k : cur + p.v * k;
           cm.setParameterValueById(p.id, v);
-        } catch (e) { /* 忽略 */ }
+        } catch (e) { /* ignore */ }
       });
     });
   }
@@ -421,11 +434,11 @@
     out.key = lib.key;
     out.bound = lib.diag && lib.diag.bound;
     out.verify = lib.diag && lib.diag.verify;
-    try { var A = window.NekoParamAdapter; if (A && core()) out.channels = A.describe(core()); } catch (e) { /* 忽略 */ }
+    try { var A = window.NekoParamAdapter; if (A && core()) out.channels = A.describe(core()); } catch (e) { /* ignore */ }
     return out;
   }
 
-  // 模型换了就重新归类
+  // Re-classify whenever the model changes
   // Only while a GAL show runs: contacting the service would start the generation worker.
   function showRunning() {
     var c = window.nekoGalCurtain;

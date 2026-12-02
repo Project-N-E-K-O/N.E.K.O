@@ -3835,6 +3835,10 @@
         }
     },
   "theater": {
+    "galImageConsentTitle": "生成演出畫面",
+    "galImageConsent": "要為這場演出畫背景和插圖嗎？場景描述和台詞會傳送到「API 設定」裡填的圖像服務，可能按張收費。",
+    "galImageConsentYes": "生成",
+    "galImageConsentNo": "暫不",
     "safePauseAction": "（稍作停頓）",
     "safePause": "接下來，你想怎麼繼續？",
     "handoffPending": "交接還沒完成。先把{item}當面遞出，等對方接穩，還是先問清接收方式？",

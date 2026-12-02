@@ -3835,6 +3835,10 @@
         }
     },
   "theater": {
+    "galImageConsentTitle": "Generate show images",
+    "galImageConsent": "Draw backgrounds and illustrations for this show? Scene descriptions and lines will be sent to the image service set in API settings, which may charge per image.",
+    "galImageConsentYes": "Generate",
+    "galImageConsentNo": "Not now",
     "safePauseAction": "(pauses briefly)",
     "safePause": "How would you like to continue?",
     "handoffPending": "The handover is still unfinished. Would you like to offer {item} in person and wait for it to be received, or ask how to hand it over?",

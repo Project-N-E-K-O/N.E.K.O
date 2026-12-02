@@ -1,17 +1,19 @@
 # -*- coding: utf-8 -*-
-"""M34 expression binding: the first time any Live2D model goes on stage, auto-generate an "emotion -> expression" binding, save it, and reuse it afterwards.
+"""Per-model expression bindings for the stage (static/gal/stage/vn-expr-adapt.js).
 
-One file per model at gen_workspace/expr_bindings/<key>.json, key = hash of the model3.json URL:
-    {model, name, auto: true/false, updated,
-     verify: {emotion: visual change amount},  # auto-check: render and compare against the neutral face; bindings with too little change get replaced
-     bind:  {happy|sad|angry|surprised: [{src, id/file, name, k}] }}
-src: expr (the model's own expression file) / param (effect parameter recognized by display name, e.g. "blush", "crying") / synth (synthesized from standard parameters)
-auto=false means the user edited it manually in the panel; the automatic flow will not overwrite it.
+The first time a Live2D model goes on stage the page builds an "emotion -> expression"
+binding, verifies it by rendering, and stores it here; later shows reuse it.
 
-Endpoints:
+One file per model at DATA/expr_bindings/<key>.json, key = hash of the model3.json URL:
+    {model, name, auto, updated,
+     verify: {emotion: measured visual change},
+     bind:   {happy|sad|angry|surprised: [{src, id/file, name, k}]}}
+src: expr (the model's own expression file) / param (effect parameter found by name) /
+synth (built from standard parameters). auto=false marks a manual binding, which the
+automatic flow never overwrites.
+
   GET  /theater-gen/expr-binding/<key>
-  POST /theater-gen/expr-binding/<key>   {model, name, bind, verify?, auto?}
-  GET  /theater-gen/expr-binding         list
+  POST /theater-gen/expr-binding/<key>   {model, name, bind, verify?, auto?, force?}
 """
 from __future__ import annotations
 
@@ -20,8 +22,8 @@ import os
 import re
 import time
 
-import gal_paths  # M45
-DEMO_ENV = gal_paths.HOME
+import gal_paths
+
 BIND_DIR = os.path.join(gal_paths.DATA, 'expr_bindings')
 KEY_RE = re.compile(r'^mb-[a-z0-9]{6,16}$')
 CATS = ('happy', 'sad', 'angry', 'surprised')
@@ -82,7 +84,7 @@ class ExprBindingMixin(object):
         except Exception:
             pass
         auto = bool(p.get('auto', True))
-        # 用户手动改过的绑定，自动流程不覆盖
+        # A manual binding is never overwritten by the automatic flow.
         if auto and old and old.get('auto') is False and not p.get('force'):
             return 200, dict(old, ok=True, key=key, kept='manual')
         rec = {'model': str(p.get('model') or old.get('model') or '')[:400],
@@ -98,19 +100,3 @@ class ExprBindingMixin(object):
             json.dump(rec, f, ensure_ascii=False, indent=1)
         os.replace(tmp, _path(key))
         return 200, dict(rec, ok=True, key=key)
-
-    def expr_binding_list(self):
-        items = []
-        if os.path.isdir(BIND_DIR):
-            for fn in os.listdir(BIND_DIR):
-                if not fn.endswith('.json'):
-                    continue
-                try:
-                    with open(os.path.join(BIND_DIR, fn), 'r', encoding='utf-8') as f:
-                        d = json.load(f)
-                    items.append({'key': fn[:-5], 'name': d.get('name'), 'model': d.get('model'), 'auto': d.get('auto'),
-                                  'updated': d.get('updated'), 'cats': {c: len(d.get('bind', {}).get(c) or []) for c in CATS},
-                                  'verify': d.get('verify')})
-                except Exception:
-                    continue
-        return 200, {'ok': True, 'items': items}

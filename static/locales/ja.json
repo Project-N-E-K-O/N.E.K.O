@@ -3835,6 +3835,10 @@
         }
     },
   "theater": {
+    "galImageConsentTitle": "演出の画像を生成",
+    "galImageConsent": "この演出の背景とイラストを生成しますか？場面の説明とセリフが「API 設定」の画像サービスに送信され、1 枚ごとに料金がかかる場合があります。",
+    "galImageConsentYes": "生成する",
+    "galImageConsentNo": "今はしない",
     "safePauseAction": "（少し間を置く）",
     "safePause": "この先、どうしたい？",
     "handoffPending": "受け渡しはまだ終わっていない。{item}を直接差し出して受け取ってもらうのを待つ？ それとも、渡し方を先に聞く？",
