@@ -1,5 +1,7 @@
 import { ChatScreenVisibilityProvider, useChatScreenVisibility } from './ChatScreenVisibility';
 import { MinimizedChatMessageReport } from './MinimizedChatMessageReport';
+import { PowerDetailContext } from './PowerDetailContext';
+import { extractBlockPreviewParts, hasRichCompanionPreviewBlock } from './messagePreview';
 import {
   useState,
   useEffect,
@@ -513,6 +515,7 @@ type CompactMessagePreview = {
   isStreaming: boolean;
   isAssistant: boolean;
   isGuide: boolean;
+  isRichCompanion?: boolean;
 };
 
 type CompactCaptionState = {
@@ -525,6 +528,7 @@ type CompactCaptionState = {
   }>;
   text: string;
   isEnded?: boolean;
+  isTurnEnded?: boolean;
 };
 
 type DesktopCompactChoicePlacementLayout = {
@@ -703,23 +707,20 @@ function isSpeechPlaybackStateForCompactPreview(
 }
 
 function getMessageBlockPreviewText(message: ChatMessage): string {
+  if (typeof message.spokenStreamText === 'string') {
+    const spoken = message.spokenStreamText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
+    const companionParts = Array.isArray(message.blocks)
+      ? extractBlockPreviewParts(message.blocks, { skipText: true })
+          .map((part) => part.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim())
+          .filter(Boolean)
+      : [];
+    return normalizeCompactPreviewText([spoken, ...companionParts].filter(Boolean).join(' '));
+  }
   if (!Array.isArray(message.blocks)) {
     return '';
   }
 
-  const text = message.blocks.flatMap((block) => {
-    switch (block.type) {
-      case 'text':
-      case 'status':
-        return [block.text];
-      case 'link':
-        return [block.title || block.description || block.url];
-      case 'audio_message':
-        return [i18n('chat.audioHistoryMessage', 'Voice message')];
-      default:
-        return [];
-    }
-  }).join(' ');
+  const text = extractBlockPreviewParts(message.blocks, { includeStatusAndLink: true }).join(' ');
 
   return normalizeCompactPreviewText(text);
 }
@@ -728,7 +729,7 @@ function isGuideMessageId(id: unknown): boolean {
   return typeof id === 'string' && id.startsWith('yui-guide-');
 }
 
-function getCompactMessagePreview(messages: ChatMessage[]): CompactMessagePreview | null {
+export function getCompactMessagePreview(messages: ChatMessage[]): CompactMessagePreview | null {
   let latestStreamingAssistantIndex = -1;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
@@ -756,6 +757,7 @@ function getCompactMessagePreview(messages: ChatMessage[]): CompactMessagePrevie
       && Number.isFinite(latestStreamingMessage.createdAt)
       ? latestStreamingMessage.createdAt
       : null;
+    const turnMessages: ChatMessage[] = [];
     for (let index = latestStreamingAssistantIndex; index >= 0; index -= 1) {
       const message = messages[index];
       if (!message) continue;
@@ -793,13 +795,16 @@ function getCompactMessagePreview(messages: ChatMessage[]): CompactMessagePrevie
       if (!latestStreamingTurnId) {
         turnStartId = String(message.id || turnMessageId);
       }
+      turnMessages.unshift(message);
+    }
+    for (const message of turnMessages) {
       const text = getMessageBlockPreviewText(message);
       if (!text) continue;
-      turnTexts.unshift(text);
+      turnTexts.push(text);
       turnAuthor = message.author || turnAuthor;
     }
-    if (turnTexts.length > 0) {
-      const turnText = normalizeCompactPreviewText(turnTexts.join(' '));
+    const turnText = normalizeCompactPreviewText(turnTexts.join(' '));
+    if (turnText) {
       return {
         messageId: turnMessageId || 'assistant-streaming',
         turnStartId,
@@ -812,6 +817,31 @@ function getCompactMessagePreview(messages: ChatMessage[]): CompactMessagePrevie
         isGuide: latestStreamingIsGuide,
       };
     }
+  }
+
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const latest = messages[index];
+    if (!latest || isGuideMessageId(latest.id)) continue;
+    if (latest.blocks.length === 1 && latest.blocks[0]?.type === 'topic-hint') continue;
+    if ((latest.role === 'assistant' || latest.role === 'system') && hasRichCompanionPreviewBlock(latest)) {
+      const summaryText = getMessageBlockPreviewText(latest);
+      if (summaryText) {
+        const messageId = String(latest.id || 'companion-preview');
+        return {
+          messageId,
+          turnStartId: latest.turnId ? `assistant-turn:${latest.turnId}` : messageId,
+          turnId: latest.turnId,
+          author: latest.author || '',
+          text: summaryText,
+          fullText: summaryText,
+          isStreaming: false,
+          isAssistant: latest.role === 'assistant',
+          isGuide: false,
+          isRichCompanion: true,
+        };
+      }
+    }
+    break;
   }
 
   return null;
@@ -924,17 +954,19 @@ export default function ChatWindowRoot(props: ChatWindowProps) {
   // with the question, whichever of them draws it.
   useNekoPowerAskDrafts(props.messages || defaultMessages);
   return (
-    <ChatScreenVisibilityProvider messages={props.messages || defaultMessages}>
-      {props.chatSurfaceMode === 'full'
-        ? <FullChatSurface {...surfaceProps} />
-        : <CompactChatApp {...surfaceProps} />}
-      {/* Here too, whichever surface is drawn: the ball the chat folds into is the host's. */}
-      <NekoPowerAskWaitingReport messages={props.messages || defaultMessages}
-        onChange={props.onNekoPowerAskWaitingChange} />
-      <MinimizedChatMessageReport messages={props.messages || defaultMessages}
-        onChange={props.onMinimizedChatMessageChange} />
-      <NekoTooltipLayer />
-    </ChatScreenVisibilityProvider>
+    <PowerDetailContext.Provider value={props.onOpenPowerDetail}>
+      <ChatScreenVisibilityProvider messages={props.messages || defaultMessages}>
+        {props.chatSurfaceMode === 'full'
+          ? <FullChatSurface {...surfaceProps} />
+          : <CompactChatApp {...surfaceProps} />}
+        {/* Here too, whichever surface is drawn: the ball the chat folds into is the host's. */}
+        <NekoPowerAskWaitingReport messages={props.messages || defaultMessages}
+          onChange={props.onNekoPowerAskWaitingChange} />
+        <MinimizedChatMessageReport messages={props.messages || defaultMessages}
+          onChange={props.onMinimizedChatMessageChange} />
+        <NekoTooltipLayer />
+      </ChatScreenVisibilityProvider>
+    </PowerDetailContext.Provider>
   );
 }
 
@@ -1952,9 +1984,22 @@ function CompactChatApp({
     };
   }, [compactCaptionState, hiddenMessageIds]);
   // 小剧场演绎统一写入历史气泡，胶囊只保留玩家输入职责，不再承担旁白或对白预览。
+  const compactRichCompanionSameTurnAsCaption = !!compactMessagePreviewFromMessages?.turnId
+    && !!compactCaptionPreview?.turnId
+    && compactMessagePreviewFromMessages.turnId === compactCaptionPreview.turnId;
+  const compactPreferRichCompanionOverEndedCaption = !!compactMessagePreviewFromMessages?.isRichCompanion
+    && (
+      !compactCaptionPreview
+      || (
+        !compactCaptionPreview.isStreaming
+        && (!compactRichCompanionSameTurnAsCaption || !!compactCaptionState?.isTurnEnded)
+      )
+    );
   const compactMessagePreview = theaterActive
     ? null
-    : compactCaptionPreview || compactMessagePreviewFromMessages;
+    : compactPreferRichCompanionOverEndedCaption
+      ? compactMessagePreviewFromMessages
+      : (compactCaptionPreview || compactMessagePreviewFromMessages);
   const compactMatchedSpeechPlaybackState = isSpeechPlaybackStateForCompactPreview(
     speechPlaybackState,
     compactMessagePreview,
@@ -1968,9 +2013,12 @@ function CompactChatApp({
     && !compactAssistantStreamingGap.acceptStreaming
     && !!compactSpeechPreviewTurnIdRef.current
     && compactSpeechPreviewTurnIdRef.current === compactAssistantStreamingGap.turnId;
+  const compactRichCompanionBypassesEndedGap = !!compactMessagePreview?.isRichCompanion
+    && !!compactAssistantStreamingGap?.turnEnded;
   const compactSuppressAssistantFallback = !!compactAssistantStreamingGap
     && !compactPreviewMatchesStreamingGap
-    && !compactPreservedSpeechMatchesEndingGap;
+    && !compactPreservedSpeechMatchesEndingGap
+    && !compactRichCompanionBypassesEndedGap;
   const compactRestoreEmptyStateAfterTurnEnd = compactSuppressAssistantFallback
     && compactAssistantStreamingGap.turnEnded;
   const compactPreservedSpeechActive = !theaterActive
@@ -1984,6 +2032,7 @@ function CompactChatApp({
     && !!compactMessagePreview?.isAssistant
     && !!compactMessagePreview?.messageId
     && !compactMessagePreview.isGuide
+    && !compactMessagePreview.isRichCompanion
     && (
       compactMessagePreview.isStreaming
       || compactSpeechPreviewIdRef.current === compactMessagePreview.messageId
@@ -2026,7 +2075,7 @@ function CompactChatApp({
   }, [compactMatchedSpeechPlaybackState, compactPreviewIsStreaming, compactPreviewText.length]);
   const compactPreviewDisplayText = useMemo(() => {
     if (!compactPreviewIsStreaming) {
-      if (!isCompactSurface || compactMessagePreview?.isGuide) {
+      if (!isCompactSurface || compactMessagePreview?.isGuide || compactMessagePreview?.isRichCompanion) {
         return compactPreviewText;
       }
       // An empty prefix is the first frame of the reveal.
@@ -2039,6 +2088,7 @@ function CompactChatApp({
     return compactPreviewText.slice(0, visibleLength);
   }, [
     compactMessagePreview?.isGuide,
+    compactMessagePreview?.isRichCompanion,
     compactPreviewIsStreaming,
     compactSpeechVisibleLength,
     compactPreviewText,
@@ -2131,12 +2181,13 @@ function CompactChatApp({
         turnEnded: false,
       });
     };
-    const settleCompactCaption = (turnId: string) => {
+    const settleCompactCaption = (turnId: string, isTurnEnded: boolean) => {
       setCompactCaptionState(current => (
         current?.turnId === turnId
           ? {
             ...current,
             isEnded: true,
+            isTurnEnded: current.isTurnEnded || isTurnEnded,
           }
           : current
       ));
@@ -2144,7 +2195,7 @@ function CompactChatApp({
     const handleAssistantTurnEnding = (event: Event) => {
       const detail = (event as CustomEvent).detail as Record<string, unknown> | undefined;
       const turnId = detail?.turnId ? String(detail.turnId) : `assistant-gap-ended-${Date.now()}`;
-      settleCompactCaption(turnId);
+      settleCompactCaption(turnId, false);
       setCompactAssistantStreamingGap({
         turnId,
         acceptStreaming: false,
@@ -2154,7 +2205,7 @@ function CompactChatApp({
     const handleAssistantTurnEnd = (event: Event) => {
       const detail = (event as CustomEvent).detail as Record<string, unknown> | undefined;
       const turnId = detail?.turnId ? String(detail.turnId) : `assistant-gap-ended-${Date.now()}`;
-      settleCompactCaption(turnId);
+      settleCompactCaption(turnId, true);
       setCompactAssistantStreamingGap({
         turnId,
         acceptStreaming: false,
@@ -2268,6 +2319,7 @@ function CompactChatApp({
           segments: nextSegments,
           text: nextText,
           isEnded: false,
+          isTurnEnded: false,
         };
       });
     };
@@ -5011,7 +5063,7 @@ function CompactChatApp({
       return;
     }
 
-    if (compactMessagePreview?.isGuide) {
+    if (compactMessagePreview?.isGuide || compactMessagePreview?.isRichCompanion) {
       setCompactPreviewTextVisible(compactPreviewText);
       previousCompactPreviewTextRef.current = compactPreviewText;
       return;
@@ -5055,7 +5107,7 @@ function CompactChatApp({
         window.clearTimeout(timeoutId);
       }
     };
-  }, [compactMessagePreview?.isGuide, compactPreviewText, isCompactSurface]);
+  }, [compactMessagePreview?.isGuide, compactMessagePreview?.isRichCompanion, compactPreviewText, isCompactSurface]);
 
   useEffect(() => {
     if (!isCompactSurface) return;

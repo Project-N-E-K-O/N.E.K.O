@@ -867,11 +867,17 @@ class RenderingMixin:
         def _tag(kind: str, entry: dict) -> str:
             return annotator.tag(kind, entry) if annotator is not None else ""
 
-        master_name = name_mapping.get('human', '主人')
         ai_name = name
-        from config.prompts.prompts_memory import get_persona_section_header
+        from config.prompts.prompts_memory import (
+            get_neutral_human_label,
+            get_persona_section_header,
+        )
         from utils.language_utils import get_global_language_full
         render_lang = get_global_language_full()
+        master_name = (
+            str((name_mapping or {}).get('human') or '').strip()
+            or get_neutral_human_label(render_lang)
+        )
         _headers = {
             section: get_persona_section_header(
                 section,

@@ -1745,9 +1745,9 @@ class PinnedFactStore:
             _, _, _, _, name_mapping, _, _, _, _ = (
                 await self._config_manager.aget_character_data()
             )
-            return (name_mapping or {}).get("human") or "master"
+            return str((name_mapping or {}).get("human") or "").strip()
         except Exception:
-            return "master"
+            return ""
 
     async def _aresolve_with_model(
         self,
@@ -1854,12 +1854,16 @@ class PinnedFactStore:
                     lang, since=_format_moment(noted), text=text,
                 )
             lines.append(f"{index}. {line}")
+        from config.prompts.prompts_memory import get_neutral_human_label
+        from utils.prompt_fence import fence_safe
+
+        resolved_master = (master_name or "").strip() or get_neutral_human_label(lang)
         return _fill_template(get_pinned_fact_resolve_prompt(lang), {
             "LANLAN_NAME": name,
-            "MASTER_NAME": master_name,
+            "MASTER_NAME": resolved_master,
             "TODAY": _format_date(now),
-            "ZONE": zone,
-            "CANDIDATES": "\n".join(lines),
+            "ZONE": fence_safe(zone),
+            "CANDIDATES": fence_safe("\n".join(lines)),
         })
 
     # ── idle-time review ──────────────────────────────────────
@@ -1982,15 +1986,19 @@ class PinnedFactStore:
         newest ones are kept within PINNED_FACT_REVIEW_CONVERSATION_MAX_TOKENS;
         evidence is checked against exactly what the model was shown.
         """
+        from config.prompts.prompts_memory import get_neutral_human_label
+        from utils.prompt_fence import fence_safe
+
         lang = cls._prompt_language([entry["text"] for entry in active])
-        speakers = {"human": master_name, "ai": name}
+        resolved_master = (master_name or "").strip() or get_neutral_human_label(lang)
+        speakers = {"human": resolved_master, "ai": name}
         newest_first = []
         for message in reversed(conversation):
             at = _as_float(message.get("at")) if isinstance(message, dict) else None
             speaker = speakers.get(message.get("role")) if isinstance(message, dict) else None
             raw = message.get("text") if isinstance(message, dict) else None
             text = (
-                truncate_to_tokens(" ".join(raw.split()), PINNED_FACT_REVIEW_MESSAGE_MAX_TOKENS)
+                fence_safe(truncate_to_tokens(" ".join(raw.split()), PINNED_FACT_REVIEW_MESSAGE_MAX_TOKENS))
                 if isinstance(raw, str) else ""
             )
             if at is None or speaker is None or not text:
@@ -2002,9 +2010,9 @@ class PinnedFactStore:
         shown = list(reversed(newest_first[:len(kept)]))
         prompt = _fill_template(get_pinned_fact_review_prompt(lang), {
             "LANLAN_NAME": name,
-            "MASTER_NAME": master_name,
+            "MASTER_NAME": resolved_master,
             "TODAY": _format_date(now),
-            "ZONE": cls._zone_lines(active, lang),
+            "ZONE": fence_safe(cls._zone_lines(active, lang)),
             "CONVERSATION": "\n".join(line for _, _, line in shown),
         })
         return prompt, [{"at": at, "text": text} for at, text, _ in shown]

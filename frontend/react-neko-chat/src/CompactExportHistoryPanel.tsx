@@ -193,7 +193,7 @@ function getStableCompactHistoryHash(seed: string) {
 }
 
 function hasRichCompactHistoryContent(message: ChatMessage) {
-  return message.blocks.some(block => block.type === 'image' || block.type === 'buttons' || block.type === 'html_card');
+  return message.blocks.some(block => block.type === 'image' || block.type === 'buttons' || block.type === 'html_card' || block.type === 'task_outcome');
 }
 
 function getCompactHistoryBubbleTone(
@@ -706,6 +706,7 @@ export default function CompactExportHistoryPanel({
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLElement>, message: ChatMessage, selectable: boolean) {
     if (!selectable) return;
+    if (isSelectionIgnoredTarget(event.target, event.currentTarget)) return;
     if (!selectionControlsInteractive) return;
     if (event.key !== 'Enter' && event.key !== ' ') return;
     event.preventDefault();

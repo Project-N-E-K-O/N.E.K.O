@@ -598,14 +598,17 @@ class SurfacingMixin:
                 max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,  # runaway guard; generous so variable-length JSON isn't truncated
                 provider_type=api_config.get('provider_type'),
             )
+            from utils.prompt_fence import fence_safe
+
             verdicts: dict[str, str] = {}
+            safe_messages_text = fence_safe(messages_text)
             try:
                 for chunk_ids, chunk_lines in reflection_chunks:
                     sent_ids = set(chunk_ids)
-                    reflections_text = "\n".join(chunk_lines)
+                    reflections_text = fence_safe("\n".join(chunk_lines))
                     prompt = prompt_template.format(
                         reflections=reflections_text,
-                        messages=messages_text,
+                        messages=safe_messages_text,
                     )
                     resp = await llm.ainvoke(prompt)
                     raw = resp.content.strip()
@@ -799,7 +802,9 @@ class SurfacingMixin:
                     if not remaining_pairs:
                         break
                     chunk_allowed_ids = {rid for rid, _ in remaining_pairs}
-                    reflections_text = "\n".join(line for _, line in remaining_pairs)
+                    from utils.prompt_fence import fence_safe
+
+                    reflections_text = fence_safe("\n".join(line for _, line in remaining_pairs))
                     messages_text = "\n".join(msg_chunk)
                     prompt = get_reflection_feedback_prompt(
                         detect_prompt_language_with_ascii_fallback(
@@ -808,7 +813,7 @@ class SurfacingMixin:
                         )
                     ).format(
                         reflections=reflections_text,
-                        messages=messages_text,
+                        messages=fence_safe(messages_text),
                     )
                     resp, _ = await ainvoke_thinking(
                         api_config, prompt, timeout=90,

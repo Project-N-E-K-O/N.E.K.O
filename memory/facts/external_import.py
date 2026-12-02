@@ -778,10 +778,15 @@ class ExternalImportMixin:
 
         Returns raw LLM-extracted list, or None on terminal failure
         (caller swallows in aextract_facts_with_known_pool)."""
-        from config.prompts.prompts_memory import get_fact_extraction_ai_aware_prompt
+        from config.prompts.prompts_memory import (
+            get_fact_extraction_ai_aware_prompt,
+            get_neutral_human_label,
+        )
+        from utils.prompt_fence import fence_safe, render_prompt_template
         from utils.tokenize import count_tokens, truncate_to_tokens
 
         _, _, _, _, name_mapping, _, _, _, _ = await self._config_manager.aget_character_data()
+        name_mapping = dict(name_mapping or {})
         name_mapping['ai'] = lanlan_name
         prompt_lang = _detect_fact_extraction_prompt_language(
             self._messages_locale_text(
@@ -790,6 +795,8 @@ class ExternalImportMixin:
             ),
             ui_language=_facts_facade.get_global_language_full(),
         )
+        master_name = str(name_mapping.get('human') or '').strip() or get_neutral_human_label(prompt_lang)
+        name_mapping['human'] = master_name
         from memory.long_term_sync import retirement_source_prompt
         conversation_text, source_instruction = retirement_source_prompt(
             os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None, messages, "", name_mapping,
@@ -825,12 +832,14 @@ class ExternalImportMixin:
             known_used += line_cost
         known_block = "\n".join(known_lines) if known_lines else "(none)"
 
-        prompt = (
-            get_fact_extraction_ai_aware_prompt(prompt_lang)
-            .replace('{CONVERSATION}', conversation_text)
-            .replace('{KNOWN_POOL}', known_block)
-            .replace('{LANLAN_NAME}', lanlan_name)
-            .replace('{MASTER_NAME}', name_mapping.get('human', '主人'))
+        prompt = render_prompt_template(
+            get_fact_extraction_ai_aware_prompt(prompt_lang),
+            {
+                'CONVERSATION': fence_safe(conversation_text),
+                'KNOWN_POOL': fence_safe(known_block),
+                'LANLAN_NAME': lanlan_name,
+                'MASTER_NAME': master_name,
+            },
         )
 
         prompt += source_instruction

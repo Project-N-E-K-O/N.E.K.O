@@ -593,13 +593,17 @@ class ScopedLiteRefineEngine:
         from config.prompts.prompts_memory import get_scoped_memory_refine_prompt
         from utils.llm_client import create_chat_llm_async
 
+        from utils.prompt_fence import fence_safe, render_prompt_template
+
         prompt_locale = _detect_scoped_refine_prompt_language(
             "\n".join(str(entry.get("text") or "") for entry in cluster)
         )
-        prompt = (
-            get_scoped_memory_refine_prompt(prompt_locale)
-            .replace('{CLUSTER}', cluster_text)
-            .replace('{COUNT}', str(len(cluster)))
+        prompt = render_prompt_template(
+            get_scoped_memory_refine_prompt(prompt_locale),
+            {
+                'CLUSTER': fence_safe(cluster_text),
+                'COUNT': str(len(cluster)),
+            },
         )
 
         # Lite-pipeline cost contract: its purpose requires lower cost than the full engine.

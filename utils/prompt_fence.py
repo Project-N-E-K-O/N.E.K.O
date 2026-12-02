@@ -28,6 +28,7 @@ inside a fenced block:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import re
 import unicodedata
 
@@ -105,3 +106,20 @@ def neutralize_fence(value: str) -> str:
 def fence_safe(value: object) -> str:
     """Both helpers in the order a fenced block needs them."""
     return neutralize_fence(strip_chat_markup(str(value or "")))
+
+
+def render_prompt_template(
+    template: str,
+    values: Mapping[str, object],
+) -> str:
+    """Substitute ``{KEY}`` placeholders from ``values`` in a single pass.
+
+    Unlike chained ``str.replace`` calls, placeholder tokens inside already
+    substituted untrusted values are never expanded again. Unlike ``str.format``,
+    literal JSON braces in the template are left untouched.
+    """
+    if not values:
+        return template
+    normalized = {f"{{{key}}}": str(val) for key, val in values.items()}
+    pattern = re.compile("|".join(re.escape(token) for token in normalized))
+    return pattern.sub(lambda match: normalized[match.group(0)], template)
