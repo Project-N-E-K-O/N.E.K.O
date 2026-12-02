@@ -38,6 +38,7 @@ from utils.preferences import (
     update_model_preferences,
     validate_model_preferences,
 )
+from utils import chat_avatar_connections
 from utils.cloudsave_runtime import MaintenanceModeError
 
 
@@ -535,6 +536,11 @@ async def save_conversation_settings(request: Request):
             await _apply_noise_reduction_if_current(
                 data["noiseReductionEnabled"],
             )
+
+        try:
+            await chat_avatar_connections.notify_conversation_settings_write_result(result)
+        except Exception as exc:  # noqa: BLE001 - Settings are persisted; only log broadcast failure.
+            logger.warning("Failed to broadcast conversation settings change: %s", exc)
 
         return JSONResponse(
             headers=response_headers,

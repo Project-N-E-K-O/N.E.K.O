@@ -770,8 +770,44 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     
     # Set session_manager websocket immediately for proactive chat.
     # Even if cleanup() runs after this, start_session sets websocket again.
-    mgr = session_manager[lanlan_name]
-    mgr.websocket = websocket
+    # Serialize against character_runtime reload swaps (which hold rs.websocket_lock
+    # while replacing rs.session_manager) so a reconnecting socket cannot bind to an
+    # expiring manager and be discarded when the replacement manager is installed.
+    mgr = None
+    while True:
+        candidate = session_manager.get(lanlan_name)
+        if candidate is None:
+            async with _lock:
+                if session_id.get(lanlan_name) == this_session_id:
+                    session_id.pop(lanlan_name, None)
+            await websocket.close()
+            return
+        ws_lock = getattr(candidate, "websocket_lock", None)
+        if ws_lock is None:
+            if session_id.get(lanlan_name) == this_session_id:
+                if getattr(candidate, "_reload_pending", False):
+                    candidate._reload_pending = False
+                candidate.websocket = websocket
+            mgr = candidate
+            break
+        async with ws_lock:
+            current = session_manager.get(lanlan_name)
+            if current is None:
+                async with _lock:
+                    if session_id.get(lanlan_name) == this_session_id:
+                        session_id.pop(lanlan_name, None)
+                await websocket.close()
+                return
+            current_lock = getattr(current, "websocket_lock", None)
+            if current_lock is not None and current_lock is not ws_lock:
+                # Character slot was replaced with a fresh lock; release old lock and retry.
+                continue
+            if session_id.get(lanlan_name) == this_session_id:
+                if getattr(current, "_reload_pending", False):
+                    current._reload_pending = False
+                current.websocket = websocket
+            mgr = current
+            break
     logger.info(f"✅ 已设置 {lanlan_name} 的WebSocket连接")
     await _show_waiting_enable_card(websocket, lanlan_name)
 
@@ -988,6 +1024,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             return
         await voice_mgr.stream_data(message)
 
+    if getattr(mgr, "_reload_pending", False) and session_id.get(lanlan_name) == this_session_id:
+        mgr._reload_pending = False
     if mgr.pending_agent_callbacks:
         logger.info(f"[{lanlan_name}] websocket reconnect: {len(mgr.pending_agent_callbacks)} pending callbacks, scheduling delivery")
         _fire_task(mgr.trigger_agent_callbacks())

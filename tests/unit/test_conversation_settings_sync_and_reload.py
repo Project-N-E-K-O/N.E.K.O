@@ -1,0 +1,735 @@
+# -*- coding: utf-8 -*-
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Unit tests for multi-window conversation settings broadcast and reload_page WS race fix."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from main_routers import proactive_router
+from main_routers.config_router import preferences as preferences_router
+from main_routers.shared_state import init_shared_state
+from tests.unit.test_character_persona_router import _make_config_manager
+from tests.unit.test_preferences_concurrency import _Request, _use_preferences_file
+from utils import chat_avatar_connections, preferences
+from utils.cloudsave_runtime import bootstrap_local_cloudsave_environment
+
+
+class _RecordingWS:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.messages: list[dict] = []
+
+    async def send_text(self, payload: str) -> None:
+        if self.fail:
+            raise RuntimeError("closed socket")
+        self.messages.append(json.loads(payload))
+
+
+class _JsonRequest:
+    def __init__(self, payload, *, query_params=None, headers=None) -> None:
+        self._payload = payload
+        self.query_params = query_params or {}
+        self.headers = headers or {}
+
+    async def json(self):
+        return self._payload
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_notify_conversation_settings_changed_ui_language_revision_handling():
+    """Include ui_language_revision only when provided, and tolerate broken sibling sockets."""
+    healthy = _RecordingWS()
+    broken = _RecordingWS(fail=True)
+    chat_avatar_connections.register_chat_avatar_connection(healthy)
+    chat_avatar_connections.register_chat_avatar_connection(broken)
+    try:
+        await chat_avatar_connections.notify_conversation_settings_changed(
+            5,
+            ("subtitleEnabled",),
+        )
+        await chat_avatar_connections.notify_conversation_settings_changed(
+            5,
+            ["ui.language"],
+            ui_language="ja",
+            ui_language_revision=42,
+        )
+    finally:
+        chat_avatar_connections.unregister_chat_avatar_connection(healthy)
+        chat_avatar_connections.unregister_chat_avatar_connection(broken)
+
+    assert len(healthy.messages) == 2
+    first, second = healthy.messages
+    assert first == {
+        "type": "conversation_settings_changed",
+        "revision": 5,
+        "changed_keys": ["subtitleEnabled"],
+        "ui_language": None,
+    }
+    assert "ui_language_revision" not in first
+    assert second == {
+        "type": "conversation_settings_changed",
+        "revision": 5,
+        "changed_keys": ["ui.language"],
+        "ui_language": "ja",
+        "ui_language_revision": 42,
+    }
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_notify_write_result_gates_on_revision_and_changed_keys():
+    """Broadcast only when revision advances (or previous is None) and keys actually changed."""
+    ws = _RecordingWS()
+    chat_avatar_connections.register_chat_avatar_connection(ws)
+    try:
+        # Unchanged revision -> no broadcast.
+        same_rev = preferences.ConversationSettingsWriteResult(
+            success=True,
+            conflict=False,
+            previous=preferences.ConversationSettingsSnapshot(
+                settings={"subtitleEnabled": False},
+                revision=2,
+                asr_decision=None,
+            ),
+            snapshot=preferences.ConversationSettingsSnapshot(
+                settings={"subtitleEnabled": True},
+                revision=2,
+                asr_decision=None,
+            ),
+        )
+        assert await chat_avatar_connections.notify_conversation_settings_write_result(same_rev) == []
+
+        # Revision advanced but identical fields -> no broadcast.
+        metadata_only = preferences.ConversationSettingsWriteResult(
+            success=True,
+            conflict=False,
+            previous=preferences.ConversationSettingsSnapshot(
+                settings={"subtitleEnabled": True},
+                revision=2,
+                asr_decision=None,
+            ),
+            snapshot=preferences.ConversationSettingsSnapshot(
+                settings={"subtitleEnabled": True},
+                revision=3,
+                asr_decision=None,
+            ),
+        )
+        assert await chat_avatar_connections.notify_conversation_settings_write_result(metadata_only) == []
+
+        # previous is None with non-empty snapshot -> broadcasts all keys.
+        no_prev = preferences.ConversationSettingsWriteResult(
+            success=True,
+            conflict=False,
+            previous=None,
+            snapshot=preferences.ConversationSettingsSnapshot(
+                settings={"focusModeEnabled": True, "subtitleEnabled": False},
+                revision=1,
+                asr_decision=None,
+            ),
+        )
+        keys = await chat_avatar_connections.notify_conversation_settings_write_result(no_prev)
+        assert keys == ["focusModeEnabled", "subtitleEnabled"]
+
+        # Type change (int 1 vs bool True) is detected as a real change.
+        type_changed = preferences.ConversationSettingsWriteResult(
+            success=True,
+            conflict=False,
+            previous=preferences.ConversationSettingsSnapshot(
+                settings={"subtitleEnabled": 1},
+                revision=1,
+                asr_decision=None,
+            ),
+            snapshot=preferences.ConversationSettingsSnapshot(
+                settings={"subtitleEnabled": True},
+                revision=2,
+                asr_decision=None,
+            ),
+        )
+        assert await chat_avatar_connections.notify_conversation_settings_write_result(type_changed) == [
+            "subtitleEnabled"
+        ]
+    finally:
+        chat_avatar_connections.unregister_chat_avatar_connection(ws)
+
+    assert ws.messages == [
+        {
+            "type": "conversation_settings_changed",
+            "revision": 1,
+            "changed_keys": ["focusModeEnabled", "subtitleEnabled"],
+            "ui_language": None,
+        },
+        {
+            "type": "conversation_settings_changed",
+            "revision": 2,
+            "changed_keys": ["subtitleEnabled"],
+            "ui_language": None,
+        },
+    ]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_preferences_save_broadcasts_on_real_change_and_skips_noop_sync(monkeypatch, tmp_path):
+    """POST /conversation-settings broadcasts changed keys once and suppresses 60s no-op syncs."""
+    pref_path = _use_preferences_file(monkeypatch, tmp_path)
+    ws = _RecordingWS()
+    persisted_when_broadcast: list[dict] = []
+
+    async def _send_and_check_disk(payload: str) -> None:
+        raw = json.loads(pref_path.read_text(encoding="utf-8"))
+        persisted_when_broadcast.append(raw)
+        ws.messages.append(json.loads(payload))
+
+    ws.send_text = _send_and_check_disk  # type: ignore[method-assign]
+    chat_avatar_connections.register_chat_avatar_connection(ws)
+    try:
+        # 1. Real write creates entry and advances revision 0 -> 1.
+        r1 = await preferences_router.save_conversation_settings(
+            _Request({"subtitleEnabled": True, "focusModeEnabled": False})
+        )
+        assert r1.status_code == 200
+        assert len(ws.messages) == 1
+        assert ws.messages[0] == {
+            "type": "conversation_settings_changed",
+            "revision": 1,
+            "changed_keys": ["focusModeEnabled", "subtitleEnabled"],
+            "ui_language": None,
+        }
+        assert len(persisted_when_broadcast) == 1
+
+        # 2. Periodic 60s no-op sync with identical values must NOT broadcast.
+        r2 = await preferences_router.save_conversation_settings(
+            _Request({"subtitleEnabled": True, "focusModeEnabled": False})
+        )
+        assert r2.status_code == 200
+        assert json.loads(r2.body)["revision"] == 1
+        assert len(ws.messages) == 1
+
+        # 3. Updating one field inside a full snapshot broadcasts only that changed key.
+        r3 = await preferences_router.save_conversation_settings(
+            _Request({"subtitleEnabled": True, "focusModeEnabled": True})
+        )
+        assert r3.status_code == 200
+        assert len(ws.messages) == 2
+        assert ws.messages[1] == {
+            "type": "conversation_settings_changed",
+            "revision": 2,
+            "changed_keys": ["focusModeEnabled"],
+            "ui_language": None,
+        }
+
+        # 4. Stale If-Match (412 conflict) must NOT broadcast.
+        r4 = await preferences_router.save_conversation_settings(
+            _Request({"subtitleEnabled": False}, if_match='"conversation-settings-1"')
+        )
+        assert r4.status_code == 412
+        assert len(ws.messages) == 2
+    finally:
+        chat_avatar_connections.unregister_chat_avatar_connection(ws)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_preferences_save_metadata_reset_only_does_not_broadcast(monkeypatch, tmp_path):
+    """Clearing reset metadata without changing setting values must not trigger a broadcast."""
+    _use_preferences_file(
+        monkeypatch,
+        tmp_path,
+        [
+            {
+                "model_path": preferences.GLOBAL_CONVERSATION_KEY,
+                "subtitleEnabled": True,
+                "_conversation_settings_revision": 3,
+                preferences.CONVERSATION_SETTINGS_RESET_KEY: True,
+            }
+        ],
+    )
+    ws = _RecordingWS()
+    chat_avatar_connections.register_chat_avatar_connection(ws)
+    try:
+        res = await preferences_router.save_conversation_settings(
+            _Request({"subtitleEnabled": True}, full_snapshot=True)
+        )
+        assert res.status_code == 200
+        body = json.loads(res.body)
+        assert body["revision"] == 4
+        assert body["reset"] is False
+        assert ws.messages == []
+    finally:
+        chat_avatar_connections.unregister_chat_avatar_connection(ws)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_preferences_save_survives_broadcast_error(monkeypatch, tmp_path):
+    """A broadcast exception must never turn a persisted settings save into a 500."""
+    _use_preferences_file(monkeypatch, tmp_path)
+
+    async def _boom(_result):
+        raise RuntimeError("ws hub unavailable")
+
+    monkeypatch.setattr(chat_avatar_connections, "notify_conversation_settings_write_result", _boom)
+    res = await preferences_router.save_conversation_settings(_Request({"subtitleEnabled": True}))
+    assert res.status_code == 200
+    assert json.loads(res.body)["success"] is True
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_proactive_router_mode_and_settings_broadcast_only_on_actual_changes(monkeypatch, tmp_path):
+    """POST /api/proactive/mode and /settings broadcast on changes and stay silent on no-ops."""
+    _use_preferences_file(monkeypatch, tmp_path)
+    ws = _RecordingWS()
+    chat_avatar_connections.register_chat_avatar_connection(ws)
+    try:
+        # 1. Applying 'focus' mode persists preset and emits broadcast.
+        mode_res = await proactive_router.set_proactive_mode(_JsonRequest({"mode": "focus"}))
+        assert mode_res["success"] is True
+        assert mode_res["mode"] == "focus"
+        assert len(ws.messages) == 1
+        assert ws.messages[0]["type"] == "conversation_settings_changed"
+        assert ws.messages[0]["revision"] == 1
+        assert set(ws.messages[0]["changed_keys"]) == set(proactive_router.PROACTIVE_PRESETS["focus"].keys())
+
+        # 2. Re-applying 'focus' mode is a no-op -> must NOT broadcast.
+        mode_noop = await proactive_router.set_proactive_mode(_JsonRequest({"mode": "focus"}))
+        assert mode_noop["success"] is True
+        assert len(ws.messages) == 1
+
+        # 3. Partial settings update broadcasts only the valid changed key.
+        upd_res = await proactive_router.update_proactive_settings(
+            _JsonRequest(
+                {
+                    "proactiveChatInterval": 45,
+                    "proactiveChatEnabled": 1,  # invalid int for bool -> rejected
+                    "proactiveVisionEnabled": False,  # user-owned -> rejected_user_owned
+                }
+            )
+        )
+        assert upd_res["success"] is True
+        assert upd_res["applied"] == {"proactiveChatInterval": 45}
+        assert upd_res["rejected"] == ["proactiveChatEnabled"]
+        assert upd_res["rejected_user_owned"] == ["proactiveVisionEnabled"]
+        assert len(ws.messages) == 2
+        assert ws.messages[1] == {
+            "type": "conversation_settings_changed",
+            "revision": 2,
+            "changed_keys": ["proactiveChatInterval"],
+            "ui_language": None,
+        }
+
+        # 4. Re-sending identical value -> no-op, must NOT broadcast.
+        upd_noop = await proactive_router.update_proactive_settings(
+            _JsonRequest({"proactiveChatInterval": 45})
+        )
+        assert upd_noop["success"] is True
+        assert len(ws.messages) == 2
+    finally:
+        chat_avatar_connections.unregister_chat_avatar_connection(ws)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_persona_update_and_clear_mark_reload_pending_and_preserve_fast_reconnect():
+    """Persona selection drops the dying WS on reload, but preserves a newer already-reconnected WS."""
+    with TemporaryDirectory() as td:
+        config_manager = _make_config_manager(Path(td))
+        bootstrap_local_cloudsave_environment(config_manager)
+        current_name = config_manager.load_characters()["当前猫娘"]
+        dying_ws = object()
+        session_token = object()
+        mgr = SimpleNamespace(
+            is_active=True,
+            websocket=dying_ws,
+            websocket_lock=asyncio.Lock(),
+            session=session_token,
+            end_session=AsyncMock(),
+        )
+        role_state = {current_name: SimpleNamespace(session_manager=mgr)}
+        init_one = AsyncMock()
+
+        async def _noop(*_args, **_kwargs):
+            return None
+
+        with patch("utils.config_manager._config_manager", config_manager):
+            init_shared_state(
+                role_state=role_state,
+                steamworks=None,
+                templates=None,
+                config_manager=config_manager,
+                initialize_character_data=_noop,
+                switch_current_catgirl_fast=_noop,
+                init_one_catgirl=init_one,
+                remove_one_catgirl=_noop,
+            )
+            persona_mod = importlib.reload(importlib.import_module("main_routers.characters_router.persona"))
+            with (
+                patch.object(persona_mod, "send_reload_page_notice", AsyncMock(return_value=True)),
+                patch.object(persona_mod, "_clear_character_recent_history", AsyncMock()),
+            ):
+                res = await persona_mod.update_character_persona_selection(
+                    current_name,
+                    _JsonRequest({"preset_id": "frail_younger_sister", "source": "manual_reselect"}),
+                )
+            assert res["success"] is True
+            assert mgr._reload_pending is True
+            assert mgr.websocket is None
+            init_one.assert_awaited_once_with(current_name, is_new=False)
+
+            # Clear path behaves symmetrically.
+            mgr.websocket = object()
+            mgr._reload_pending = False
+            init_one.reset_mock()
+            with (
+                patch.object(persona_mod, "send_reload_page_notice", AsyncMock(return_value=True)),
+                patch.object(persona_mod, "_clear_character_recent_history", AsyncMock()),
+            ):
+                cleared = await persona_mod.clear_character_persona_selection(current_name)
+            assert cleared["success"] is True
+            assert mgr._reload_pending is True
+            assert mgr.websocket is None
+            init_one.assert_awaited_once_with(current_name, is_new=False)
+
+            # If a brand-new WebSocket already reconnected during end_session/init_one,
+            # persona refresh must NOT wipe the new socket or re-arm _reload_pending.
+            fast_old_ws = object()
+            fast_new_ws = object()
+            mgr.websocket = fast_old_ws
+            mgr._reload_pending = False
+
+            async def _end_with_fast_reconnect(**_kwargs):
+                mgr.websocket = fast_new_ws
+                mgr._reload_pending = False
+
+            mgr.end_session = AsyncMock(side_effect=_end_with_fast_reconnect)
+            init_one.reset_mock()
+            with (
+                patch.object(persona_mod, "send_reload_page_notice", AsyncMock(return_value=True)),
+                patch.object(persona_mod, "_clear_character_recent_history", AsyncMock()),
+            ):
+                fast_res = await persona_mod.update_character_persona_selection(
+                    current_name,
+                    _JsonRequest({"preset_id": "frail_younger_sister", "source": "manual_reselect"}),
+                )
+            assert fast_res["success"] is True
+            assert mgr.websocket is fast_new_ws
+            assert mgr._reload_pending is False
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_character_runtime_reload_pending_skips_inheriting_dying_ws(monkeypatch):
+    """_init_character_resources and init_one_catgirl drop dying WS when reload_pending is set."""
+    from app.main_server import character_runtime as cr
+    from app.main_server import voice_identity_runtime
+
+    dying_ws = object()
+    created: list[object] = []
+
+    class _FakeLLMSessionManager:
+        def __init__(self, sync_queue, name, prompt):
+            self.sync_queue = sync_queue
+            self.lanlan_name = name
+            self.lanlan_prompt = prompt
+            self.websocket = None
+            self.websocket_lock = None
+            self.pending_agent_callbacks: list[dict] = []
+            created.append(self)
+
+    rs = SimpleNamespace(
+        session_manager=SimpleNamespace(
+            websocket=dying_ws,
+            is_active=False,
+            is_starting=False,
+            user_language="zh",
+            _user_language_explicit=False,
+            _reload_pending=True,
+            shutdown=lambda: None,
+        ),
+        websocket_lock=asyncio.Lock(),
+        sync_message_queue=asyncio.Queue(),
+        sync_task=SimpleNamespace(done=lambda: False),
+    )
+    monkeypatch.setitem(cr.role_state, "LanReload", rs)
+    monkeypatch.setattr(cr, "lanlan_prompt", {"LanReload": "prompt-{LANLAN_NAME}-{MASTER_NAME}"})
+    monkeypatch.setattr(cr, "master_name", "User")
+    monkeypatch.setattr(cr.core, "LLMSessionManager", _FakeLLMSessionManager)
+    monkeypatch.setattr(voice_identity_runtime, "unregister_voice_identity_manager", AsyncMock())
+    monkeypatch.setattr(voice_identity_runtime, "register_voice_identity_manager", AsyncMock())
+    monkeypatch.setattr("main_routers.tool_router.replay_remote_tools", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cr, "_refresh_character_globals", AsyncMock())
+
+    # 1. Implicit via old_mgr._reload_pending = True.
+    await cr._init_character_resources("LanReload", is_new_character=False)
+    assert rs.session_manager is created[-1]
+    assert rs.session_manager.websocket is None
+    assert rs.session_manager._reload_pending is True
+
+    # 2. Explicit via init_one_catgirl(..., reload_pending=True).
+    rs.session_manager = SimpleNamespace(
+        websocket=dying_ws,
+        is_active=False,
+        is_starting=False,
+        user_language="zh",
+        _user_language_explicit=False,
+        shutdown=lambda: None,
+    )
+    await cr.init_one_catgirl("LanReload", is_new=False, reload_pending=True)
+    assert rs.session_manager.websocket is None
+    assert rs.session_manager._reload_pending is True
+
+    # 3. Control: ordinary re-init preserves live websocket.
+    rs.session_manager = SimpleNamespace(
+        websocket=dying_ws,
+        is_active=False,
+        is_starting=False,
+        user_language="zh",
+        _user_language_explicit=False,
+        shutdown=lambda: None,
+    )
+    await cr.init_one_catgirl("LanReload", is_new=False, reload_pending=False)
+    assert rs.session_manager.websocket is dying_ws
+    assert getattr(rs.session_manager, "_reload_pending", False) is False
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_websocket_reconnect_during_unregister_binds_replacement_manager_under_lock(monkeypatch):
+    """Reconnect arriving during unregister_voice_identity_manager binds new manager and flushes callbacks."""
+    from app.main_server import character_runtime as cr
+    from app.main_server import voice_identity_runtime
+    import main_routers.websocket_router as ws_router
+
+    unregister_started = asyncio.Event()
+    release_unregister = asyncio.Event()
+    dying_ws = object()
+    triggered: list[tuple[bool, object]] = []
+
+    class _FakeLLMSessionManager:
+        def __init__(self, sync_queue, name, prompt):
+            self.sync_queue = sync_queue
+            self.lanlan_name = name
+            self.lanlan_prompt = prompt
+            self.websocket = None
+            self.websocket_lock = None
+            self.is_active = False
+            self.is_starting = False
+            self.pending_agent_callbacks = [{"channel": "test", "summary": "ok"}]
+            self.cleanup = AsyncMock()
+
+        async def trigger_agent_callbacks(self) -> bool:
+            triggered.append((getattr(self, "_reload_pending", False), self.websocket))
+            return True
+
+    shared_lock = asyncio.Lock()
+    old_mgr = SimpleNamespace(
+        websocket=dying_ws,
+        websocket_lock=shared_lock,
+        is_active=False,
+        is_starting=False,
+        user_language="zh",
+        _user_language_explicit=False,
+        _reload_pending=True,
+        pending_agent_callbacks=[],
+        shutdown=lambda: None,
+        cleanup=AsyncMock(),
+    )
+    rs = SimpleNamespace(
+        session_manager=old_mgr,
+        websocket_lock=shared_lock,
+        sync_message_queue=asyncio.Queue(),
+        sync_task=SimpleNamespace(done=lambda: False),
+    )
+
+    class _LiveSessionMap:
+        def __contains__(self, key):
+            return key == "LanRace" and rs.session_manager is not None
+
+        def __getitem__(self, key):
+            if key == "LanRace" and rs.session_manager is not None:
+                return rs.session_manager
+            raise KeyError(key)
+
+        def get(self, key, default=None):
+            return rs.session_manager if key == "LanRace" else default
+
+        def keys(self):
+            return ["LanRace"] if rs.session_manager is not None else []
+
+        def __bool__(self):
+            return rs.session_manager is not None
+
+    async def _slow_unregister(_mgr):
+        unregister_started.set()
+        await release_unregister.wait()
+
+    class _FakeWebSocket:
+        client = ("127.0.0.1", 12345)
+
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def accept(self) -> None:
+            return None
+
+        async def receive(self) -> dict:
+            return {"type": "websocket.disconnect", "code": 1000}
+
+        async def close(self, **_kwargs) -> None:
+            self.closed = True
+
+    monkeypatch.setitem(cr.role_state, "LanRace", rs)
+    monkeypatch.setattr(cr, "lanlan_prompt", {"LanRace": "prompt-{LANLAN_NAME}-{MASTER_NAME}"})
+    monkeypatch.setattr(cr, "master_name", "User")
+    monkeypatch.setattr(cr.core, "LLMSessionManager", _FakeLLMSessionManager)
+    monkeypatch.setattr(voice_identity_runtime, "unregister_voice_identity_manager", _slow_unregister)
+    monkeypatch.setattr(voice_identity_runtime, "register_voice_identity_manager", AsyncMock())
+    monkeypatch.setattr("main_routers.tool_router.replay_remote_tools", lambda *_args, **_kwargs: None)
+
+    fake_ws = _FakeWebSocket()
+    session_ids: dict = {}
+    scheduled: list[asyncio.Task] = []
+
+    def _fire(coro):
+        task = asyncio.create_task(coro)
+        scheduled.append(task)
+        return task
+
+    monkeypatch.setattr(ws_router, "get_config_manager", lambda: SimpleNamespace())
+    monkeypatch.setattr(ws_router, "get_session_manager", lambda: _LiveSessionMap())
+    monkeypatch.setattr(ws_router, "get_session_id", lambda: session_ids)
+    monkeypatch.setattr(ws_router, "_show_waiting_enable_card", AsyncMock())
+    monkeypatch.setattr(ws_router, "register_chat_avatar_connection", lambda _ws: None)
+    monkeypatch.setattr(ws_router, "unregister_chat_avatar_connection", lambda _ws: None)
+    monkeypatch.setattr(ws_router, "_fire_task", _fire)
+
+    # Start _init_character_resources and pause inside unregister_voice_identity_manager (holding shared_lock).
+    init_task = asyncio.create_task(cr._init_character_resources("LanRace", is_new_character=False))
+    await asyncio.wait_for(unregister_started.wait(), timeout=2.0)
+
+    # Reconnect arrives while swap is in progress: must block on shared_lock rather than binding old_mgr.
+    ws_task = asyncio.create_task(ws_router.websocket_endpoint(fake_ws, "LanRace"))
+    await asyncio.sleep(0.02)
+    assert old_mgr.websocket is dying_ws
+
+    # Release unregister so _init_character_resources installs new_mgr and unlocks shared_lock.
+    release_unregister.set()
+    await asyncio.wait_for(init_task, timeout=2.0)
+    await asyncio.wait_for(ws_task, timeout=2.0)
+    if scheduled:
+        await asyncio.gather(*scheduled)
+
+    new_mgr = rs.session_manager
+    assert new_mgr is not old_mgr
+    assert old_mgr.websocket is dying_ws
+    assert new_mgr.websocket is fake_ws
+    assert new_mgr._reload_pending is False
+    assert triggered == [(False, fake_ws)]
+    new_mgr.cleanup.assert_awaited_once_with(expected_websocket=fake_ws)
+    old_mgr.cleanup.assert_not_awaited()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_websocket_reconnect_handles_lock_replacement_and_deletion(monkeypatch):
+    """Lock-retry loop handles fresh RoleState lock replacement without deadlock and cleans up on deletion."""
+    import main_routers.websocket_router as ws_router
+
+    class _FakeWebSocket:
+        client = ("127.0.0.1", 54321)
+
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def accept(self) -> None:
+            return None
+
+        async def receive(self) -> dict:
+            return {"type": "websocket.disconnect", "code": 1000}
+
+        async def close(self, **_kwargs) -> None:
+            self.closed = True
+
+    # Case 1: character slot replaced with a brand-new lock while waiting.
+    old_lock = asyncio.Lock()
+    new_lock = asyncio.Lock()
+    old_mgr = SimpleNamespace(
+        websocket=None,
+        websocket_lock=old_lock,
+        _reload_pending=True,
+        pending_agent_callbacks=[],
+        cleanup=AsyncMock(),
+    )
+    new_mgr = SimpleNamespace(
+        websocket=None,
+        websocket_lock=new_lock,
+        _reload_pending=True,
+        pending_agent_callbacks=[],
+        cleanup=AsyncMock(),
+    )
+    sessions: dict = {"LanSwap": old_mgr}
+    session_ids: dict = {}
+
+    monkeypatch.setattr(ws_router, "get_config_manager", lambda: SimpleNamespace())
+    monkeypatch.setattr(ws_router, "get_session_manager", lambda: sessions)
+    monkeypatch.setattr(ws_router, "get_session_id", lambda: session_ids)
+    monkeypatch.setattr(ws_router, "_show_waiting_enable_card", AsyncMock())
+    monkeypatch.setattr(ws_router, "register_chat_avatar_connection", lambda _ws: None)
+    monkeypatch.setattr(ws_router, "unregister_chat_avatar_connection", lambda _ws: None)
+
+    ws1 = _FakeWebSocket()
+    await old_lock.acquire()
+    t1 = asyncio.create_task(ws_router.websocket_endpoint(ws1, "LanSwap"))
+    await asyncio.sleep(0.02)
+    sessions["LanSwap"] = new_mgr
+    old_lock.release()
+    await asyncio.wait_for(t1, timeout=2.0)
+
+    assert old_mgr.websocket is None
+    assert new_mgr.websocket is ws1
+    assert new_mgr._reload_pending is False
+    new_mgr.cleanup.assert_awaited_once_with(expected_websocket=ws1)
+
+    # Case 2: character deleted while waiting on ws_lock -> closes ws and clears session_id.
+    del_lock = asyncio.Lock()
+    del_mgr = SimpleNamespace(
+        websocket=None,
+        websocket_lock=del_lock,
+        _reload_pending=True,
+        pending_agent_callbacks=[],
+        cleanup=AsyncMock(),
+    )
+    sessions["LanDel"] = del_mgr
+    ws2 = _FakeWebSocket()
+    await del_lock.acquire()
+    t2 = asyncio.create_task(ws_router.websocket_endpoint(ws2, "LanDel"))
+    await asyncio.sleep(0.02)
+    sessions.pop("LanDel")
+    del_lock.release()
+    await asyncio.wait_for(t2, timeout=2.0)
+
+    assert ws2.closed is True
+    assert "LanDel" not in session_ids

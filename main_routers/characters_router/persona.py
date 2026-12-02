@@ -24,6 +24,7 @@ from .crud import _clear_character_recent_history
 from .notify import send_reload_page_notice
 
 import asyncio
+from contextlib import nullcontext
 import copy
 from datetime import datetime, timezone
 from fastapi import Request
@@ -133,6 +134,44 @@ def _clear_stale_generated_persona_prompt(character_payload: dict) -> None:
 
 async def _rollback_character_persona_selection_change(config_manager, previous_characters: dict) -> None:
     await config_manager.asave_characters(previous_characters)
+
+
+async def _refresh_character_session_after_persona_change(name: str, characters: dict) -> None:
+    """Restart the active session and recreate the manager without inheriting a dying reload WS."""
+    session_manager = get_session_manager()
+    is_current_catgirl = (name == characters.get('当前猫娘', ''))
+    mgr = session_manager[name] if is_current_catgirl and name in session_manager else None
+    expected_session = getattr(mgr, "session", None) if mgr and mgr.is_active else None
+    old_websocket = getattr(mgr, "websocket", None) if mgr is not None else None
+    reload_sent = False
+    if expected_session is not None:
+        reload_sent = bool(await send_reload_page_notice(mgr, "人格设定已更新，页面即将刷新"))
+        if reload_sent:
+            # The frontend delays location.reload() by ~2.5s after receiving reload_page.
+            # Mark reload pending before re-initializing so the new manager does not inherit
+            # the dying WebSocket and flush proactive callbacks into the page about to reload.
+            ws_lock = getattr(mgr, "websocket_lock", None)
+            async with (ws_lock if ws_lock is not None else nullcontext()):
+                if getattr(mgr, "websocket", None) in (None, old_websocket):
+                    mgr._reload_pending = True
+        try:
+            await mgr.end_session(by_server=True, expected_session=expected_session)
+        except Exception as e:
+            logger.error(f"结束 session 时出错: {e}")
+
+    initialize_one_character = get_init_one_catgirl()
+    await initialize_one_character(name, is_new=False)
+    if reload_sent:
+        refreshed_mgr = session_manager.get(name)
+        if refreshed_mgr is not None:
+            ws_lock = getattr(refreshed_mgr, "websocket_lock", None)
+            async with (ws_lock if ws_lock is not None else nullcontext()):
+                current_ws = getattr(refreshed_mgr, "websocket", None)
+                if old_websocket is not None and current_ws is old_websocket:
+                    refreshed_mgr._reload_pending = True
+                    refreshed_mgr.websocket = None
+                elif refreshed_mgr is mgr and current_ws is None:
+                    refreshed_mgr._reload_pending = True
 
 
 @router.get('/persona-presets')
@@ -281,19 +320,7 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
     try:
         await config_manager.asave_characters(characters)
         await _clear_character_recent_history(config_manager, name)
-        session_manager = get_session_manager()
-        is_current_catgirl = (name == characters.get('当前猫娘', ''))
-        mgr = session_manager[name] if is_current_catgirl and name in session_manager else None
-        expected_session = getattr(mgr, "session", None) if mgr and mgr.is_active else None
-        if expected_session is not None:
-            await send_reload_page_notice(mgr, "人格设定已更新，页面即将刷新")
-            try:
-                await mgr.end_session(by_server=True, expected_session=expected_session)
-            except Exception as e:
-                logger.error(f"结束 session 时出错: {e}")
-
-        initialize_one_character = get_init_one_catgirl()
-        await initialize_one_character(name, is_new=False)
+        await _refresh_character_session_after_persona_change(name, characters)
         if source == "manual_reselect":
             await asyncio.to_thread(
                 clear_manual_personality_reselect,
@@ -336,20 +363,7 @@ async def _clear_character_persona_selection_serialized(name: str):
     try:
         await config_manager.asave_characters(characters)
         await _clear_character_recent_history(config_manager, name)
-
-        session_manager = get_session_manager()
-        is_current_catgirl = (name == characters.get('当前猫娘', ''))
-        mgr = session_manager[name] if is_current_catgirl and name in session_manager else None
-        expected_session = getattr(mgr, "session", None) if mgr and mgr.is_active else None
-        if expected_session is not None:
-            await send_reload_page_notice(mgr, "人格设定已更新，页面即将刷新")
-            try:
-                await mgr.end_session(by_server=True, expected_session=expected_session)
-            except Exception as e:
-                logger.error(f"结束 session 时出错: {e}")
-
-        initialize_one_character = get_init_one_catgirl()
-        await initialize_one_character(name, is_new=False)
+        await _refresh_character_session_after_persona_change(name, characters)
     except Exception:
         await _rollback_character_persona_selection_change(config_manager, previous_characters)
         raise
