@@ -60,6 +60,8 @@
     let _agentTaskReconcileTimer = null;
     let _agentTaskReconcileInFlight = false;
     const _agentTaskMissingCounts = new Map();
+    let _lastAppliedUiLanguageRevision = null;
+    let _lastAppliedUiLanguageFallbackRevision = null;
     const AGENT_TASK_TERMINAL_LINGER_MS = 25000;
 
     function isStickyTerminalAgentTask(task) {
@@ -3543,6 +3545,39 @@
                 // or model-preview IPC pipeline; invalidate even while a turn is gated.
                 if (response.type === 'chat_avatar_changed') {
                     window.appChatAvatarState?.onBackendChanged(response);
+                    return;
+                }
+                if (response.type === 'conversation_settings_changed') {
+                    window.appSettings?.refreshFromServer?.(response);
+                    if (typeof response.ui_language === 'string' && response.ui_language.trim()
+                            && typeof window.changeLanguage === 'function') {
+                        const incomingUiLangRev = Number.isInteger(response.ui_language_revision)
+                            ? response.ui_language_revision
+                            : null;
+                        let shouldApplyUiLang = false;
+                        if (incomingUiLangRev !== null) {
+                            shouldApplyUiLang = _lastAppliedUiLanguageRevision === null
+                                || incomingUiLangRev > _lastAppliedUiLanguageRevision;
+                            if (shouldApplyUiLang) {
+                                _lastAppliedUiLanguageRevision = incomingUiLangRev;
+                            }
+                        } else {
+                            const incomingRevision = Number.isInteger(response.revision)
+                                ? response.revision
+                                : null;
+                            shouldApplyUiLang = incomingRevision === null
+                                || _lastAppliedUiLanguageFallbackRevision === null
+                                || incomingRevision >= _lastAppliedUiLanguageFallbackRevision;
+                            if (shouldApplyUiLang && incomingRevision !== null) {
+                                _lastAppliedUiLanguageFallbackRevision = incomingRevision;
+                            }
+                        }
+                        if (shouldApplyUiLang) {
+                            Promise.resolve(window.changeLanguage(response.ui_language.trim())).catch((err) => {
+                                console.warn('[WS] Failed to apply broadcast ui_language:', err);
+                            });
+                        }
+                    }
                     return;
                 }
                 if (response.type === 'catgirl_switched') {

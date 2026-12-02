@@ -555,7 +555,7 @@ def test_i18n_script_syncs_ui_language_only_into_the_avatar_tool_editor_window()
     assert "event.key !== 'i18nextLng'" in script
     assert "classList.contains('avatar-tool-editor-page')" in script
     assert "if (serverUiLanguageOverride) return;" in script
-    assert "void i18next.changeLanguage(language)" in script
+    assert "enqueueLanguageChange(language)" in script
 
 
 @pytest.mark.unit
