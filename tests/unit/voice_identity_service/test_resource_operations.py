@@ -20,6 +20,7 @@ from config import voice_wake_word
 from main_logic.voice_identity_service import resource_manager
 from main_logic.voice_identity_service.enrollment import EnrollmentAudioError, enrollment_audio_diagnostics, validate_enrollment_pcm16
 from main_logic.voice_identity_service import wake_word_bundle as model_bundle
+from tests.support.worker_process import PinnedProcess, pinned_process
 
 
 @pytest.mark.asyncio
@@ -340,27 +341,41 @@ async def test_slow_spawn_with_large_pcm_keeps_loop_live_and_cancellation_retire
     original_start = multiprocessing.process.BaseProcess.start
     entered = threading.Event()
     launched = []
+    pin_failures = []
     def slow_start(process):
         entered.set()
         time.sleep(.5)
         original_start(process)
-        launched.append(process.pid)
+        # The parent still holds its own handle here, so the PID names this worker.
+        # A pin failure is kept for the test: raised here it would read as a failed start.
+        try:
+            launched.append(PinnedProcess(process.pid))
+        except Exception as exc:
+            pin_failures.append(exc)
     monkeypatch.setattr(multiprocessing.process.BaseProcess, "start", slow_start)
     monkeypatch.setattr(resource_manager, "_resource_worker", _hung_worker)
     before = {child.pid for child in multiprocessing.active_children()}
     task = asyncio.create_task(resource_manager._run_worker("audio", False, str(tmp_path / "started"), b"\0" * 288000))
-    loop = asyncio.get_running_loop()
-    started = loop.time()
-    await asyncio.sleep(.05)
-    assert loop.time() - started < .25
-    assert entered.is_set()
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert launched
-    import psutil
-    assert all(not psutil.pid_exists(pid) for pid in launched)
-    assert {child.pid for child in multiprocessing.active_children()} <= before
+    try:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        await asyncio.sleep(.05)
+        assert loop.time() - started < .25
+        assert entered.is_set()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not pin_failures
+        assert launched
+        assert all(worker.exited() for worker in launched)
+        assert {child.pid for child in multiprocessing.active_children()} <= before
+    finally:
+        # An early failure can land while the start thread still sleeps; retiring
+        # the task waits for that thread, so every pinned handle is in launched.
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        for worker in launched:
+            worker.close()
 
 
 def test_stage_cleanup_failure_keeps_owner_marker_and_can_retry(tmp_path, monkeypatch):
@@ -631,17 +646,22 @@ async def test_preference_cancellation_physically_retires_worker_without_writing
     monkeypatch.setattr(resource_manager, "save_preference_worker", _hung_worker)
     marker = tmp_path / "started"
     task = asyncio.create_task(resource_manager._run_worker("preference", False, str(marker), b"\1"))
-    for _ in range(200):
-        if marker.exists():
-            break
-        await asyncio.sleep(0.025)
-    assert marker.exists()
-    pid = int(marker.read_text())
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    import psutil
-    assert not psutil.pid_exists(pid)
+    try:
+        # write_text creates the file before it writes the PID.
+        for _ in range(200):
+            if marker.exists() and marker.read_text():
+                break
+            await asyncio.sleep(0.025)
+        assert marker.exists() and marker.read_text()
+        # The worker is hung, so the PID in the marker still names it here.
+        with pinned_process(int(marker.read_text())) as worker:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert worker.exited()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
     assert not (tmp_path / "preference.json").exists()
 
 

@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from nekopower.dsh.acp import AcpClosed, AcpConnection, AcpError
+from tests.support.worker_process import pinned_process
 
 pytestmark = pytest.mark.integration_serial
 
@@ -341,11 +342,30 @@ async def test_an_agent_that_does_not_leave_is_killed(agent) -> None:
     client = await agent("--linger")
     await client.connection.request("echo", {})
     pid = client.connection.pid
-    await client.connection.close(0.3)
-    import psutil
+    assert pid is not None
+    # The agent just answered, so the PID still names it here.
+    with pinned_process(pid) as agent_process:
+        await client.connection.close(0.3)
 
-    assert client.connection.returncode is not None and client.closed == 1
-    assert pid is not None and not psutil.pid_exists(pid)
+        assert client.connection.returncode is not None and client.closed == 1
+        assert agent_process.exited()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Popen.kill() fills in returncode by itself on Windows only")
+async def test_waiting_for_an_agent_waits_for_its_end_not_for_an_exit_code() -> None:
+    import subprocess
+
+    from nekopower.dsh import acp
+
+    process = await asyncio.to_thread(subprocess.Popen, [sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        # What Popen.kill() leaves when taskkill got there first: an exit code, while the process is still there.
+        process.returncode = 1
+        assert not await asyncio.to_thread(acp._wait, process, 0.3)
+    finally:
+        process.returncode = None
+        await asyncio.to_thread(acp.kill_tree, process)
+        assert await asyncio.to_thread(acp._wait, process, 5.0)
 
 
 async def test_a_start_that_is_cancelled_ends_the_process_it_started(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

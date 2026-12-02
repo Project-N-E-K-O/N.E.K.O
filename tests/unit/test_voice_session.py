@@ -704,7 +704,7 @@ async def test_connect_openai_manual_vad_sends_null_audio_input_turn_detection()
     assert session is not None, "session.update event not captured"
     audio_input = session.get("audio", {}).get("input", {})
     assert audio_input.get("turn_detection") is None
-    assert audio_input.get("transcription") == {"model": "gpt-4o-mini-transcribe"}
+    assert audio_input.get("transcription") == {"model": "gpt-transcribe"}
 
 
 @pytest.mark.unit
