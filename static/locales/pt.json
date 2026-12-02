@@ -884,6 +884,7 @@
         "reactWindowMinimizeShort": "Minimizar",
         "reactWindowCompact": "Alternar para o chat compacto",
         "reactWindowCompactShort": "Compacto",
+        "minimizedNewMessage": "Nova mensagem",
         "reactWindowRestore": "Restaurar janela de bate-papo",
         "reactWindowRestoreShort": "Restaurar",
         "nekoPowerAskWaitingBadge": "O NekoPower está aguardando sua resposta",

@@ -1424,34 +1424,28 @@
     //     球在光标下抖、cursor 在箭头/手之间闪；
     // (b) 给 root 设 inline opacity:0 做淡出，频繁点击时 setMinimized 因状态 desync 提前 return、
     //     跳过 opacity 复位 → root 卡在 0 = 输入框隐身。
-    // 这套机制竞态太重，已回退。现仅保留一个安全增强：给按下的毛绒球补「按下挤压」动画（CSS），
-    // 留一个短延时让挤压/擦除动画播完，再直接提交 minimized 最终态；不要复用 full surface 的整窗缩放。
+    // 按下毛绒球时播放挤压和擦除动画，擦除结束后直接提交 minimized 最终态。
     // 独立球出现时的「放大长出」靠球自身入场动画（neko-ball-appear），与此处解耦。
-    var COMPACT_MINIMIZE_PRESS_MS = 280; // = neko-compact-collapse-wipe 擦除时长：擦完再瞬时折叠
-    var compactMinimizePressTimer = 0;
+    var COMPACT_MINIMIZE_WIPE_FALLBACK_MS = 380; // Covers the 280ms wipe after its first rendered frame.
+    var compactMinimizeWipeCleanup = null;
     I.compactMinimizeCancelSeq = 0; // 折叠取消序号（见 clearCompactMinimizePressTimer），传给 React
     I.compactMinimizeBallTargetAnchor = null;
-    // 清掉挂起的「按下挤压→瞬时折叠」延时。窗口关闭/动画取消时必须调用，否则这个
-    // 跨 280ms 存活的回调会在窗口已关闭/重开后仍 setChatSurfaceMode('minimized')，
-    // 把更新后的状态覆盖成「幽灵最小化」（CodeRabbit Minor / Codex P2）。
+    // 关窗或切换形态时取消待完成的折叠，避免重新打开后被旧回调再次收起。
     I.clearCompactMinimizePressTimer = function clearCompactMinimizePressTimer() {
-        if (!compactMinimizePressTimer) return;
-        window.clearTimeout(compactMinimizePressTimer);
-        compactMinimizePressTimer = 0;
+        if (!compactMinimizeWipeCleanup) return;
+        compactMinimizeWipeCleanup();
         I.compactMinimizeBallTargetAnchor = null;
-        // 真清掉一个 pending 折叠延时 = 一次进行中的折叠被取消（如 280ms 内 closeWindow）。
+        // 仅在取消进行中的折叠时递增序号。
         // 递增序号；buildRenderProps 把它当 prop 传给 React，让组件在重开时立即复位
-        // compactCollapsing，而不必等 600ms 兜底——否则快速「关→重开」会让 compact 表面带着擦除
+        // compactCollapsing，而不必等兜底超时——否则快速「关→重开」会让 compact 表面带着擦除
         // mask 的不可见末态 + 历史区临时关闭重新出现（Codex P2）。
         I.compactMinimizeCancelSeq += 1;
         I.pendingChatSurfaceMode = null;
     }
     I.handleCompactMinimizeRequest = function handleCompactMinimizeRequest() {
-        if (I.isMinimizeTransitioning) return;
+        if (I.isMinimizeTransitioning || compactMinimizeWipeCleanup) return;
         I.rememberCompactMinimizeBallTargetAnchor();
-        // reduced-motion：折叠擦除/按压挤压动画已被 CSS（@media prefers-reduced-motion: reduce）
-        // 禁用，此时再延时 COMPACT_MINIMIZE_PRESS_MS(280ms) 才折叠，只会让窗口「点了没反应」一段，
-        // 无任何动画反馈。无障碍模式下直接立即折叠，保持即时响应（Codex P2）。
+        // 减少动态效果时没有擦除动画，立即折叠。
         var reduceMotion = false;
         try {
             reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -1470,22 +1464,31 @@
                 pressIcon.classList.add('neko-minimize-ball-pressing');
             }
         } catch (e) {}
-        // 防重入：擦除途中再次点最小化忽略。
-        if (compactMinimizePressTimer) return;
-        // #1 折叠方向性擦除（右→左收）由 App.tsx 的 compactCollapsing state 驱动 className 实现
-        //    （onClick 里已 setCompactCollapsing(true)）—— 不再在此用 classList 加类（会被 React 重渲染覆盖）。
-        // web 与 Electron 统一走这条 = 擦除时长的延时再瞬时折叠：web 若同步 setChatSurfaceMode
-        // ('minimized') 会在下一帧前就让 isCompactSurface=false、卸载 .compact-chat-surface-shell，
-        // 新加的 neko-compact-collapsing 擦除遮罩与蓝条淡出根本来不及渲染（Codex P2）。
-        compactMinimizePressTimer = window.setTimeout(function () {
-            compactMinimizePressTimer = 0;
-            // 守卫：擦除期间宿主可能把 surface mode 切走（关闭/重开经
-            // closeWindow→cancelActiveAnimation 清掉本 timer；或经公开 API setChatSurfaceMode
-            // ('full') / setViewProps 直写 state 绕过清理）。只有「仍处于 compact」才执行这次
-            // 延迟折叠，否则会用陈旧的 minimized 覆盖更新后的模式（Codex P2）。两端通用。
+        var surface = I.getRoot()?.querySelector('.compact-chat-surface-shell');
+        function finishWipe() {
+            compactMinimizeWipeCleanup();
             if (I.getCurrentChatSurfaceMode() !== 'compact') return;
             I.setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true, fromCompactMinimizeButton: true });
-        }, COMPACT_MINIMIZE_PRESS_MS);
+        }
+        function onWipeAnimation(event) {
+            if (event.target !== surface || event.animationName !== 'neko-compact-collapse-wipe') return;
+            if (event.type === 'animationend') {
+                finishWipe();
+                return;
+            }
+            // The compositor can start the wipe well after the click has been handled.
+            window.clearTimeout(fallbackTimer);
+            fallbackTimer = window.setTimeout(finishWipe, COMPACT_MINIMIZE_WIPE_FALLBACK_MS);
+        }
+        var fallbackTimer = window.setTimeout(finishWipe, COMPACT_MINIMIZE_WIPE_FALLBACK_MS);
+        compactMinimizeWipeCleanup = function () {
+            window.clearTimeout(fallbackTimer);
+            surface?.removeEventListener('animationstart', onWipeAnimation);
+            surface?.removeEventListener('animationend', onWipeAnimation);
+            compactMinimizeWipeCleanup = null;
+        };
+        surface?.addEventListener('animationstart', onWipeAnimation);
+        surface?.addEventListener('animationend', onWipeAnimation);
     }
 
     function handleMiniGameInviteChoice(option) {
@@ -1949,8 +1952,10 @@
         return hadVisibleState;
     }
 
-    function replaceMessages(messages, historyRestore, keepClearedScreen) {
+    function replaceMessages(messages, restoredMessageCount, keepClearedScreen) {
         cancelMessageReactions();
+        var historyRestore = restoredMessageCount !== null;
+        var restoredReplyKeys = historyRestore ? [] : undefined;
         // Compute fallback start past any explicit sortKey in incoming batch
         var maxIncomingSortKey = Array.isArray(messages)
             ? messages.reduce(function (max, message) {
@@ -1961,8 +1966,12 @@
             : -1;
         var nextSortKey = Math.max(I._sortKeySeq, maxIncomingSortKey + 1);
         var normalized = Array.isArray(messages)
-            ? messages.map(function (message) {
-                return I.normalizeMessage(message, nextSortKey++);
+            ? messages.map(function (message, index) {
+                var row = I.normalizeMessage(message, nextSortKey++);
+                if (historyRestore && index < restoredMessageCount && row?.role === 'assistant') {
+                    restoredReplyKeys.push(row.turnId ? 'turn:' + row.turnId : 'message:' + row.id);
+                }
+                return row;
             }).filter(Boolean)
             : [];
         I.state.messages = I.sortMessages(normalized);
@@ -1981,7 +1990,8 @@
             detail: {
                 conversationReset: I.state.messages.length === 0,
                 keepClearedScreen: keepClearedScreen === true,
-                historyRestore: historyRestore === true,
+                historyRestore: historyRestore,
+                restoredReplyKeys: restoredReplyKeys,
                 streamingTurnIds: historyRestore ? I.state.messages.filter(function (message) {
                     return message.role === 'assistant' && message.status === 'streaming' && message.turnId;
                 }).map(function (message) { return message.turnId; }) : undefined
@@ -1992,7 +2002,7 @@
     }
 
     I.setMessages = function setMessages(messages, options) {
-        return replaceMessages(messages, false, !!(options && options.keepClearedScreen));
+        return replaceMessages(messages, null, !!(options && options.keepClearedScreen));
     };
 
     function mergeChatHistoryReplyBlocks(savedBlocks, liveBlocks, pendingMusicCommand) {
@@ -2074,7 +2084,7 @@
             var liveReply = message.role === 'assistant' && message.status === 'streaming' && liveById.has(message.id);
             return message.createdAt > snapshot.updatedAt || (isHandoff && message.createdAt >= snapshot.handoffStartedAt)
                 || (liveReply && (isHandoff || snapshot.messages.length > 0));
-        })), true);
+        })), messages.length);
     };
 
     var WEB_ASK_HISTORY_KEY = 'neko:web_ask_history:v1';

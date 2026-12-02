@@ -884,6 +884,7 @@
         "reactWindowMinimizeShort": "最小化",
         "reactWindowCompact": "切换到紧凑聊天框",
         "reactWindowCompactShort": "紧凑",
+        "minimizedNewMessage": "新消息",
         "reactWindowRestore": "恢复聊天框",
         "reactWindowRestoreShort": "恢复",
         "nekoPowerAskWaitingBadge": "喵能力在等你回话",
