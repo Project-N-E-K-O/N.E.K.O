@@ -87,6 +87,8 @@ def test_portable_tar_preserves_backend_layout(
     monkeypatch.setattr(check_plugin_tools.sys, "platform", platform)
     def run(command, **kwargs):
         calls.append(command)
+        if command[:2] != ["codesign", "--display"]:
+            return subprocess.CompletedProcess(command, 0)
         return subprocess.CompletedProcess(command, 1, "", f"{command[-1]}: code object is not signed at all\n")
 
     monkeypatch.setattr(check_plugin_tools.subprocess, "run", run)

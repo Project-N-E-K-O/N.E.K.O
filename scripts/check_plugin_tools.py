@@ -206,6 +206,7 @@ def _outer_app_is_signed(app: Path) -> bool:
     result = subprocess.run(
         ["codesign", "--display", "--verbose=2", str(app)],
         capture_output=True, text=True, timeout=120,
+        env={**os.environ, "LC_ALL": "C"},
     )
     details = f"{result.stdout}\n{result.stderr}"
     if result.returncode != 0:
