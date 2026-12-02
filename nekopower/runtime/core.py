@@ -26,7 +26,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Protocol
 
 from nekopower.runtime import protocol
@@ -55,13 +55,21 @@ class AgentRuntime(Protocol):
         """Create a session, continuing its transcript if one exists."""
 
     async def prompt(
-        self, session_id: str, text: str, *, opening: bool = False, human: bool = True, serial: int | None = None
+        self,
+        session_id: str,
+        text: str,
+        *,
+        opening: bool = False,
+        human: bool = True,
+        serial: int | None = None,
+        images: Sequence[Any] | None = (),
     ) -> None:
         """Hand the session work; rejected while a run is in progress.
 
         ``opening`` marks the text that opens a commission, ``human``
-        says whether a person wrote the text, and ``serial`` is said again
-        where the text is refused; see ``protocol.PromptCommand``.
+        says whether a person wrote the text, ``serial`` is said again
+        where the text is refused, and ``images`` attaches optional bounded
+        inbound images; see ``protocol.PromptCommand``.
         """
 
     async def steer(self, session_id: str, text: str, *, human: bool = True, serial: int | None = None) -> None:
@@ -230,7 +238,12 @@ class RuntimeCore:
             await asyncio.shield(opening)
         if isinstance(command, protocol.PromptCommand):
             self.prompt(
-                command.session_id, command.text, opening=command.opening, human=command.human, serial=command.serial
+                command.session_id,
+                command.text,
+                opening=command.opening,
+                human=command.human,
+                serial=command.serial,
+                images=command.images,
             )
         elif isinstance(command, protocol.SteerCommand):
             self.steer(command.session_id, command.text, human=command.human, serial=command.serial)
@@ -431,9 +444,19 @@ class RuntimeCore:
             self._reject(session_id, command, str(exc), serial)
 
     def prompt(
-        self, session_id: str, text: str, *, opening: bool = False, human: bool = True, serial: int | None = None
+        self,
+        session_id: str,
+        text: str,
+        *,
+        opening: bool = False,
+        human: bool = True,
+        serial: int | None = None,
+        images: Sequence[Any] | None = (),
     ) -> None:
-        self._text_command(session_id, "prompt", text, serial, opening=opening, human=human)
+        options: dict[str, Any] = {"opening": opening, "human": human}
+        if images:
+            options["images"] = tuple(images)
+        self._text_command(session_id, "prompt", text, serial, **options)
 
     def steer(self, session_id: str, text: str, *, human: bool = True, serial: int | None = None) -> None:
         self._text_command(session_id, "steer", text, serial, human=human)
@@ -606,10 +629,24 @@ class InProcessRuntime:
         await self._core.handle(protocol.StartCommand(spec=spec))
 
     async def prompt(
-        self, session_id: str, text: str, *, opening: bool = False, human: bool = True, serial: int | None = None
+        self,
+        session_id: str,
+        text: str,
+        *,
+        opening: bool = False,
+        human: bool = True,
+        serial: int | None = None,
+        images: Sequence[Any] | None = (),
     ) -> None:
         await self._core.handle(
-            protocol.PromptCommand(session_id=session_id, text=text, opening=opening, human=human, serial=serial)
+            protocol.PromptCommand(
+                session_id=session_id,
+                text=text,
+                opening=opening,
+                human=human,
+                serial=serial,
+                images=tuple(images or ()),
+            )
         )
 
     async def steer(self, session_id: str, text: str, *, human: bool = True, serial: int | None = None) -> None:
