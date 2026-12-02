@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 
 from plugin.server.infrastructure import mutation_auth
 from plugin.server.domain.errors import ServerDomainError

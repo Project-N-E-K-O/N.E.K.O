@@ -1633,7 +1633,6 @@ async def test_pending_tool_whose_removal_failed_is_registered_again_on_enable(m
 @pytest.mark.asyncio
 async def test_confirm_never_moves_a_mapping_without_a_local_handler(monkeypatch):
     import httpx
-    import plugin.plugins.mcp_adapter as module
 
     plugin = MCPAdapterPlugin(_Ctx())
     cfg = {"srv": {"transport": "stdio", "command": "demo", "inject_to_chat": True}}
@@ -1646,7 +1645,10 @@ async def test_confirm_never_moves_a_mapping_without_a_local_handler(monkeypatch
         return httpx.Response(200, json={"tools_by_role": {"chat": [{"name": "mcp_srv_tool", "source": own}]}})
 
     original = httpx.AsyncClient
-    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(respond)))
+    monkeypatch.setattr(
+        "plugin.plugins.mcp_adapter.httpx.AsyncClient",
+        lambda **kwargs: original(transport=httpx.MockTransport(respond)),
+    )
 
     assert await plugin._confirm_pending_chat_tools_locked("srv") == 0
     assert "mcp_srv_tool" not in plugin._chat_tools
