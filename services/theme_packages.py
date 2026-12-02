@@ -5,6 +5,7 @@ import io
 import json
 import re
 import stat
+import struct
 import threading
 import warnings
 import zipfile
@@ -25,6 +26,8 @@ _MAX_JSON_BYTES = 128 * 1024
 _MAX_WORKSHOP_JSON_BYTES = 8 * 1024
 _MAX_ENTRIES = 300
 _MAX_IMAGE_PIXELS = 16_000_000
+_MAX_ANIMATED_IMAGE_FRAMES = 120
+_MAX_ANIMATED_IMAGE_PIXELS = 64_000_000
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _UI_DIR = "assets/neko/ui/"
@@ -373,16 +376,48 @@ def _read_archive(data: bytes) -> dict[str, bytes]:
     return result
 
 
+def _verify_png_frame_count(data: bytes, frames: int, default_image: bool) -> None:
+    # Pillow reads APNG's declared count. Check it against the frame controls
+    # without decoding any frames.
+    offset = 8  # PNG signature
+    frame_controls = 0
+    while offset + 12 <= len(data):
+        length, kind = struct.unpack_from(">I4s", data, offset)
+        if kind == b"IEND":
+            if frames != max(1, frame_controls + default_image):
+                raise ThemePackageError("invalid")
+            return
+        if kind == b"fcTL":
+            frame_controls += 1
+        offset += length + 12  # Length, chunk type and CRC
+    raise ThemePackageError("invalid")
+
+
 def _image(data: bytes, name: str) -> tuple[bytes, str]:
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             with Image.open(io.BytesIO(data)) as image:
                 expected = _IMAGE_FORMATS[Path(name).suffix.lower()]
-                if image.format != expected or image.width * image.height > _MAX_IMAGE_PIXELS:
+                canvas_pixels = image.width * image.height
+                if image.format != expected or canvas_pixels > _MAX_IMAGE_PIXELS:
                     raise ThemePackageError("invalid")
+                frames = getattr(image, "n_frames", 1)
+                if frames > 1 and (
+                    frames > _MAX_ANIMATED_IMAGE_FRAMES
+                    or canvas_pixels * frames > _MAX_ANIMATED_IMAGE_PIXELS
+                ):
+                    raise ThemePackageError("tooLarge")
+                default_image = bool(image.info.get("default_image", False))
                 image.verify()
-    except (OSError, SyntaxError, Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+                if expected == "PNG":
+                    _verify_png_frame_count(data, frames, default_image)
+    except ThemePackageError:
+        raise
+    except (
+        OSError, SyntaxError, ValueError, IndexError, struct.error,
+        Image.DecompressionBombError, Image.DecompressionBombWarning,
+    ) as exc:
         raise ThemePackageError("invalid") from exc
     return data, Image.MIME[expected]
 

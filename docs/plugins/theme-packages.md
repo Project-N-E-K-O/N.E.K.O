@@ -141,4 +141,6 @@ When set, `--nts-chat-opacity` controls the active palette's chat fills, includi
 
 The ZIP may be at most 8 MiB, contain at most 300 entries, and contain at most 24 MiB of uncompressed data. Each image may be at most 4 MiB and 16 million pixels. Supported images are PNG, JPEG, WebP, and GIF. Filenames use ASCII letters, digits, periods, underscores, and hyphens. JavaScript, stylesheets, external image URLs, and links inside ZIP files are rejected.
 
+Each animated GIF, APNG, or WebP background is limited to 120 frames and 64 million canvas pixels in total. The total is the canvas width × canvas height × frame count, including every frame.
+
 The host records the SHA-256 of the exact ZIP bytes. Exporters can download the ZIP from a [hosted static panel](/plugins/hosted-ui). The user applies the package from the **Theme packages** window.

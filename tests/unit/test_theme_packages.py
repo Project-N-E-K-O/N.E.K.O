@@ -2,7 +2,9 @@ import hashlib
 import io
 import json
 import stat
+import struct
 import zipfile
+import zlib
 
 import pytest
 from fastapi import FastAPI
@@ -11,6 +13,7 @@ from PIL import Image
 
 from main_routers import theme_packages_router
 from main_routers.system_router._shared import AUTOSTART_CSRF_TOKEN
+from services import theme_packages
 from services.theme_packages import FORMAT_VERSION, MAX_PACKAGE_BYTES, ThemePackageError, ThemePackageStore, parse_package
 
 
@@ -80,16 +83,81 @@ def test_resource_format_validates_layout_and_known_values(version, path, conten
         parse_package(pack(version=version, entries=[(path, content)]))
 
 
-def test_resource_pack_resolves_packaged_image():
+def test_resource_pack_resolves_packaged_image(monkeypatch):
+    monkeypatch.setattr(theme_packages, "_MAX_ANIMATED_IMAGE_PIXELS", 1)
     picture = io.BytesIO()
-    Image.new("RGB", (1, 1), "#552244").save(picture, format="PNG")
+    Image.new("RGB", (3, 2), "#552244").save(picture, format="PNG")
     theme = parse_package(pack(version=2, entries=[
         ("assets/neko/ui/chat.json", '{"dark":{"image":"images/wall.png","image_fit":"contain"}}'),
         ("images/wall.png", picture.getvalue()),
     ]))
     assert theme.light == {}
     assert theme.dark == {"--nts-chat-bg-image": "wall.png", "--nts-chat-bg-fit": "contain"}
+    assert theme.images["wall.png"] == (picture.getvalue(), "image/png")
     assert f'/api/theme-packages/image/{theme.info["sha256"]}/wall.png' in theme.stylesheet()
+
+
+@pytest.mark.parametrize(("image_format", "extension", "mime"), [
+    ("GIF", "gif", "image/gif"),
+    ("PNG", "png", "image/png"),
+    ("WEBP", "webp", "image/webp"),
+], ids=["gif", "apng", "webp"])
+def test_packaged_animation_preserves_bytes_and_enforces_both_limits(monkeypatch, image_format, extension, mime):
+    picture = io.BytesIO()
+    first = Image.new("RGB", (3, 2), "#552244")
+    second = Image.new("RGB", (3, 2), "#339966")
+    first.save(picture, format=image_format, save_all=True, append_images=[second], duration=100, loop=0)
+    filename = f"wall.{extension}"
+    image_bytes = picture.getvalue()
+    archive = pack(
+        light={"--nts-chat-bg-image": f'url("images/{filename}")'},
+        entries=[(f"images/{filename}", image_bytes)],
+    )
+    monkeypatch.setattr(theme_packages, "_MAX_ANIMATED_IMAGE_FRAMES", 2)
+    monkeypatch.setattr(theme_packages, "_MAX_ANIMATED_IMAGE_PIXELS", 12)
+    assert parse_package(archive).images[filename] == (image_bytes, mime)
+
+    with monkeypatch.context() as limits:
+        limits.setattr(theme_packages, "_MAX_ANIMATED_IMAGE_FRAMES", 1)
+        with pytest.raises(ThemePackageError, match="^tooLarge$"):
+            parse_package(archive)
+
+    monkeypatch.setattr(theme_packages, "_MAX_ANIMATED_IMAGE_PIXELS", 11)
+    with pytest.raises(ThemePackageError, match="^tooLarge$"):
+        parse_package(archive)
+
+
+@pytest.fixture
+def apng_with_poster():
+    picture = io.BytesIO()
+    poster = Image.new("RGB", (3, 2), "#552244")
+    frames = [Image.new("RGB", poster.size, color) for color in ("#339966", "#222266")]
+    poster.save(picture, format="PNG", save_all=True, default_image=True, append_images=frames, duration=100, loop=0)
+    return picture.getvalue()
+
+
+def test_packaged_apng_counts_separate_poster(monkeypatch, apng_with_poster):
+    archive = pack(entries=[("images/wall.png", apng_with_poster)])
+    monkeypatch.setattr(theme_packages, "_MAX_ANIMATED_IMAGE_FRAMES", 3)
+    monkeypatch.setattr(theme_packages, "_MAX_ANIMATED_IMAGE_PIXELS", 18)
+    assert parse_package(archive).images["wall.png"] == (apng_with_poster, "image/png")
+
+    monkeypatch.setattr(theme_packages, "_MAX_ANIMATED_IMAGE_FRAMES", 2)
+    with pytest.raises(ThemePackageError, match="^tooLarge$"):
+        parse_package(archive)
+
+
+def test_packaged_apng_rejects_inconsistent_declared_frame_count(apng_with_poster):
+    offset = apng_with_poster.index(b"acTL")
+    # Declare three animation frames where the file has two and a separate poster.
+    control = struct.pack(">4sII", b"acTL", 3, 0)
+    chunk = control + struct.pack(">I", zlib.crc32(control))
+    image_bytes = apng_with_poster[:offset] + chunk + apng_with_poster[offset + len(chunk):]
+    with Image.open(io.BytesIO(image_bytes)) as image:
+        assert image.n_frames == 4
+        image.verify()
+    with pytest.raises(ThemePackageError, match="^invalid$"):
+        parse_package(pack(entries=[("images/wall.png", image_bytes)]))
 
 
 def workshop_pack(theme, entries=()):
