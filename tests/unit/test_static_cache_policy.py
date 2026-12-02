@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import mimetypes
 import re
@@ -12,15 +13,64 @@ from app.main_server.web_app import AvatarToolStaticFiles, CustomStaticFiles, St
 
 async def _render_response(response, scope):
     messages = []
+    request_sent = False
+    never_disconnect = asyncio.Event()
 
     async def receive():
-        return {"type": "http.request", "body": b"", "more_body": False}
+        nonlocal request_sent
+        if not request_sent:
+            request_sent = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        # Starlette >= 1.10 polls receive() concurrently while streaming a
+        # FileResponse to watch for client disconnects. Block here like a live
+        # ASGI server so the streaming task is not starved.
+        await never_disconnect.wait()
+        return {"type": "http.disconnect"}
 
     async def send(message):
         messages.append(message)
 
     await response(scope, receive, send)
     return messages
+
+
+@pytest.mark.asyncio
+async def test_render_response_receive_blocks_for_disconnect_polling():
+    """Verify _render_response does not starve Starlette >= 1.10 disconnect listeners."""
+    polls = 0
+    streamed = False
+
+    async def response(scope, receive, send):
+        nonlocal polls, streamed
+
+        async def listen_for_disconnect():
+            nonlocal polls
+            while True:
+                polls += 1
+                if polls > 5:
+                    raise AssertionError("receive() must block after initial http.request")
+                message = await receive()
+                if message["type"] == "http.disconnect":
+                    return
+
+        async def stream_file():
+            nonlocal streamed
+            await asyncio.sleep(0)
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok", "more_body": False})
+            streamed = True
+
+        listener = asyncio.create_task(listen_for_disconnect())
+        try:
+            await stream_file()
+        finally:
+            listener.cancel()
+            await asyncio.gather(listener, return_exceptions=True)
+
+    messages = await _render_response(response, {"type": "http", "method": "GET"})
+    assert streamed is True
+    assert polls == 2
+    assert messages[-1]["body"] == b"ok"
 
 
 @pytest.mark.parametrize(

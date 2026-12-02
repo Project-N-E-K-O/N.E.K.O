@@ -324,7 +324,24 @@ def _on_tool_progress(event: ProgressEvent) -> None:
     })
 
 
-async def _build(resources: ToolResources, runtime: ToolRuntime, deadline: float) -> None:
+def _remaining_budget(deadline: float, budget: float | None = None) -> float:
+    """Return remaining seconds until deadline, clamped to the original budget.
+
+    IEEE 754 rounding can make ``(t + budget) - t`` exceed ``budget`` by 1 ULP
+    when ``time.monotonic()`` has not advanced between calls.
+    """
+    remaining = deadline - time.monotonic()
+    if budget is not None:
+        remaining = min(remaining, budget)
+    return remaining
+
+
+async def _build(
+    resources: ToolResources,
+    runtime: ToolRuntime,
+    deadline: float,
+    budget: float | None = None,
+) -> None:
     await asyncio.to_thread(verify_tool_resources, resources)
     assert runtime.uv is not None  # always set for a packaged runtime
     root = resources.environment_root
@@ -341,7 +358,7 @@ async def _build(resources: ToolResources, runtime: ToolRuntime, deadline: float
          "--python", str(resources.executable), str(resources.root / resources.wheel)],
     ]
     for command in commands:
-        timeout = deadline - time.monotonic()
+        timeout = _remaining_budget(deadline, budget)
         if timeout <= 0:
             raise ToolRuntimeError("timeout", "Plugin tool preparation exceeded its time budget")
         try:
@@ -364,7 +381,11 @@ async def _build(resources: ToolResources, runtime: ToolRuntime, deadline: float
 
 
 async def _prepare_environment(
-    resources: ToolResources, runtime: ToolRuntime, cancel: threading.Event, deadline: float,
+    resources: ToolResources,
+    runtime: ToolRuntime,
+    cancel: threading.Event,
+    deadline: float,
+    budget: float | None = None,
 ) -> None:
     """Build the virtualenv unless it is already there.
 
@@ -377,20 +398,21 @@ async def _prepare_environment(
     _check(cancel, deadline)
     resources.environment_root.parent.mkdir(parents=True, exist_ok=True)
     _set_progress({"phase": "creating_environment", "downloaded_bytes": None, "total_bytes": None})
-    await _build(resources, runtime, deadline)
+    await _build(resources, runtime, deadline, budget=budget)
 
 
 async def _preparation_runner(cancel: threading.Event) -> None:
     global _preparation_error
-    deadline = time.monotonic() + env_seconds("NEKO_PLUGIN_TOOL_ENVIRONMENT_BUDGET", 1800.0)
+    budget = env_seconds("NEKO_PLUGIN_TOOL_ENVIRONMENT_BUDGET", 1800.0)
+    deadline = time.monotonic() + budget
     error: tuple[str, str] | None = None
     try:
         resources = tool_resources()
         # On a thread of its own, not the default executor (see ensure_tool_runtime).
         runtime = await ensure_tool_runtime(
-            timeout=max(0.0, deadline - time.monotonic()), progress=_on_tool_progress,
+            timeout=max(0.0, _remaining_budget(deadline, budget)), progress=_on_tool_progress,
         )
-        await _prepare_environment(resources, runtime, cancel, deadline)
+        await _prepare_environment(resources, runtime, cancel, deadline, budget=budget)
     except asyncio.CancelledError:
         # Server shutdown: stop the worker thread too.
         cancel.set()
