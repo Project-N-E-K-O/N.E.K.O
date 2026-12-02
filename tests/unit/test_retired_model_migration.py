@@ -242,20 +242,46 @@ def test_startup_leaves_unreadable_subscriptions_untouched(config_manager):
 
 @pytest.mark.unit
 def test_startup_gives_up_at_once_when_subscriptions_lock_is_held(config_manager, monkeypatch):
-    from filelock import Timeout
-
-    from utils.subscriptions.store import SubscriptionStore
+    from filelock import FileLock, Timeout
 
     _write_subscriptions(config_manager, {'version': 1, 'plans': {
         'bailian_coding_plan': {'enabled': True, 'tiers': {'conversation': 'qwen3.5-plus'}},
     }})
     calls = []
 
-    def _locked(self, mutate):
+    def _locked(self, *args, **kwargs):
         calls.append(1)
-        raise Timeout(str(self.path) + '.lock')
+        raise Timeout(self.lock_file)
 
-    monkeypatch.setattr(SubscriptionStore, '_change', _locked)
+    monkeypatch.setattr(FileLock, 'acquire', _locked)
 
     assert config_manager.migrate_retired_model_ids() is False
     assert calls == [1]
+
+
+@pytest.mark.unit
+def test_startup_keeps_everything_else_in_subscriptions_file(config_manager):
+    """Only the matching tier value changes; unknown fields, tiers and spacing stay."""
+    document = {'version': 1, 'note': 'kept', 'plans': {
+        'bailian_coding_plan': {
+            'enabled': True, 'api_key': 'sk-sp-secret', 'region': 'cn', 'extra': {'a': 1},
+            'tiers': {'conversation': 'qwen3.5-plus', 'memory': ' glm-5 ', 'not_a_tier': 'qwen3.5-plus'},
+        },
+        'other_plan': {'enabled': False, 'tiers': {'conversation': ' x '}, 'unknown': [1, 2]},
+    }}
+    _write_subscriptions(config_manager, document)
+
+    assert config_manager.migrate_retired_model_ids() is True
+
+    saved = json.loads(_subscriptions_path(config_manager).read_text(encoding='utf-8'))
+    expected = json.loads(json.dumps(document))
+    expected['plans']['bailian_coding_plan']['tiers']['conversation'] = 'qwen3.7-plus'
+    assert saved == expected
+
+
+@pytest.mark.unit
+def test_subscription_rule_skips_unknown_tier_names():
+    document = {'plans': {'bailian_coding_plan': {'tiers': {'not_a_tier': 'qwen3.5-plus'}}}}
+
+    assert migrate_retired_subscription_models(document) == []
+    assert document['plans']['bailian_coding_plan']['tiers'] == {'not_a_tier': 'qwen3.5-plus'}

@@ -33,6 +33,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from utils.subscriptions.plans import TEXT_TIERS
+
 # Custom decision slot (``decisionModelId`` in core_config.json).
 # Bailian retires decision-model-preview on 2026-12-14; decision-model is the
 # released version (https://help.aliyun.com/zh/model-studio/decision-model-api).
@@ -78,7 +80,11 @@ def migrate_retired_decision_model(core_cfg: Any) -> list[Migration]:
 
 
 def migrate_retired_subscription_models(document: Any) -> list[Migration]:
-    """Rewrite retired ids in subscription tiers of a subscriptions.json document, in place."""
+    """Rewrite retired ids in subscription tiers of a subscriptions.json document, in place.
+
+    Works on the raw document: only a matching tier value is replaced, every
+    other key and value (unknown fields, whitespace in other tiers) is kept.
+    """
     if not isinstance(document, dict) or not isinstance(document.get('plans'), dict):
         return []
     migrations: list[Migration] = []
@@ -88,6 +94,10 @@ def migrate_retired_subscription_models(document: Any) -> list[Migration]:
         if not isinstance(tiers, dict):
             continue
         for tier, model in list(tiers.items()):
+            # Only the tiers the store knows: their names are fixed, so they are
+            # safe to log, and nothing else in the file is ours to change.
+            if tier not in TEXT_TIERS:
+                continue
             hit = _successor(model, table)
             if hit is None:
                 continue

@@ -453,18 +453,28 @@ class CoreConfigMixin:
         store = SubscriptionStore(self.local_state_dir / "subscriptions.json")
         if not store.path.exists():
             return False
-        # Cheap pre-check on a copy: the store writes on every change, so only
-        # take the lock and rewrite the file when something actually needs it.
+        # Cheap pre-check on the parsed copy: only take the lock and rewrite
+        # the file when something actually needs it.
         if not migrate_retired_subscription_models(store.read()):
             return False
         migrations: list = []
 
-        def _mutate(document: dict):
-            migrations[:] = migrate_retired_subscription_models(document)
+        def _rewrite_raw_document() -> None:
+            # Work on the raw JSON under the store's file lock, not through
+            # store._change: that path re-parses and normalizes the whole
+            # document (drops unknown fields and tiers, strips values), which
+            # would change saved values this migration has no business with.
+            with store.lock:
+                document = json.loads(store.path.read_text(encoding="utf-8"))
+                migrations[:] = migrate_retired_subscription_models(document)
+                if migrations:
+                    store._write(document)
 
         for attempt in range(_OPENCLAW_MIGRATION_ATTEMPTS):
             try:
-                store._change(_mutate)
+                _rewrite_raw_document()
+            except FileNotFoundError:
+                return False
             except FileLockTimeout:
                 # Another process holds the file lock (the lock wait is already
                 # 30 s): give up at once rather than stall startup across retries.
@@ -480,7 +490,7 @@ class CoreConfigMixin:
                 time.sleep(_OPENCLAW_MIGRATION_RETRY_DELAY_S * (attempt + 1))
                 continue
             except Exception as exc:
-                # Unreadable file: leave it for the settings page to surface.
+                # Unreadable or non-JSON file: leave it for the settings page to surface.
                 logger.warning("跳过订阅里已下线模型的迁移: %s", type(exc).__name__)
                 return False
             for slot, old, new in migrations:
