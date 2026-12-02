@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { PREVIEW_ORIGIN, contrastFailures, stubCorePluginManagerApis } from './plugin-manager-test-helpers'
+import { detail, item, overview, plugin } from '../utils/privacyPage.fixtures'
 
 type Options = {
   analysisStatus?: string
@@ -383,8 +384,15 @@ for (const darkPalette of ['neko', 'graphite'] as const) {
     await expect(dialog).toContainText('这个插件没有可用的权限声明。')
     await expect(page.locator('.el-overlay').last()).toHaveCSS('opacity', '1')
     await dialog.screenshot({ path: testInfo.outputPath('permission-dialog.png'), animations: 'disabled' })
-    const selectors = ['.perm-dialog__item-head strong', '[data-test="undeclared"]', '.perm-dialog__line']
-    expect(await contrastFailures(page, selectors.map((selector) => `${content} ${selector}`))).toEqual([])
+    const selectors = [SPAWN, FS_WRITE].flatMap((permission) => {
+      const row = `${content} [data-test="dialog-item-${permission}"]`
+      return [
+        `${row} .perm-dialog__item-head strong`,
+        `${row} [data-test="undeclared"]`,
+        `${row} .perm-dialog__line`,
+      ]
+    })
+    expect(await contrastFailures(page, selectors)).toEqual([])
   })
 
   test(`all declared risk tiers are readable in the ${darkPalette} dark palette`, async ({ page }) => {
@@ -411,6 +419,24 @@ for (const darkPalette of ['neko', 'graphite'] as const) {
       ]
     })
     expect(await contrastFailures(page, selectors)).toEqual([])
+  })
+
+  test(`permission pages show readable warning text in the ${darkPalette} dark palette`, async ({ page }) => {
+    await fixture(page, { darkPalette, permissions: WAITING, waiting: 'to_confirm' })
+    await page.route('**/plugin-permissions/privacy', (route) => route.fulfill({ json: overview() }))
+    await page.route('**/plugin-permissions/privacy/memory', (route) =>
+      route.fulfill({ json: detail({ plugins: [plugin({ items: [item({ unused_30d: true })] })] }) }),
+    )
+
+    await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo?tab=permissions`)
+    const summary = '[data-test="summary"]'
+    await expect(page.locator(summary)).toBeVisible()
+    expect.soft(await contrastFailures(page, [`${summary} strong`, `${summary} .perm-summary__count`])).toEqual([])
+
+    await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/_privacy`)
+    const suggestion = '[data-test="suggest-off"]'
+    await expect(page.locator(suggestion)).toBeVisible()
+    expect(await contrastFailures(page, [suggestion])).toEqual([])
   })
 }
 

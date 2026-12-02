@@ -647,7 +647,7 @@ onMounted(() => {
 }
 .privacy-suggest {
   background: var(--perm-medium-tag);
-  color: #a06a10;
+  color: var(--perm-suggest-color);
 }
 .perm-muted {
   color: var(--el-text-color-secondary);
