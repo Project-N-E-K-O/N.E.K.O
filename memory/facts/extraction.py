@@ -174,8 +174,9 @@ class ExtractionMixin:
         new fact). Returns the raw LLM-extracted list, or None on terminal failure.
 
         ``treat_malformed_as_failure``: a non-array payload (other than a
-        valid ``{"facts": [...]}`` wrapper, which is deterministically unwrapped
-        below) is a model-shape failure, not a confirmed empty extraction.
+        valid non-empty ``{"facts": [...]}`` wrapper with usable fact dicts,
+        which is deterministically unwrapped below) is a model-shape failure,
+        not a confirmed empty extraction.
         Path A (``aextract_facts_and_detect_signals``) and daily import pass
         ``True`` so a malformed result becomes a retryable failure rather than
         advancing cursors or checkpointing a sidecar as fact-less (Codex P2).
@@ -254,13 +255,11 @@ class ExtractionMixin:
             isinstance(extracted, dict)
             and set(extracted.keys()) == {"facts"}
             and isinstance(extracted["facts"], list)
+            and extracted["facts"]
             and all(isinstance(item, dict) for item in extracted["facts"])
-            and (
-                not extracted["facts"]
-                or any(
-                    isinstance(item.get("text"), str) and bool(item["text"].strip())
-                    for item in extracted["facts"]
-                )
+            and any(
+                isinstance(item.get("text"), str) and bool(item["text"].strip())
+                for item in extracted["facts"]
             )
         ):
             extracted = extracted["facts"]
