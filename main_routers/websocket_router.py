@@ -788,10 +788,35 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     
     # Set session_manager websocket immediately for proactive chat.
     # Even if cleanup() runs after this, start_session sets websocket again.
+    # Serialize against character_runtime reload swaps (which hold rs.websocket_lock
+    # while replacing rs.session_manager) so a reconnecting socket cannot bind to an
+    # expiring manager and be discarded when the replacement manager is installed.
     mgr = session_manager[lanlan_name]
-    if getattr(mgr, "_reload_pending", False):
-        mgr._reload_pending = False
-    mgr.websocket = websocket
+    ws_lock = getattr(mgr, "websocket_lock", None)
+    if ws_lock is not None:
+        async with ws_lock:
+            mgr = session_manager.get(lanlan_name)
+            if mgr is None:
+                await websocket.close()
+                return
+            current_lock = getattr(mgr, "websocket_lock", None)
+            if current_lock is not None and current_lock is not ws_lock:
+                async with current_lock:
+                    mgr = session_manager.get(lanlan_name)
+                    if mgr is None:
+                        await websocket.close()
+                        return
+                    if getattr(mgr, "_reload_pending", False):
+                        mgr._reload_pending = False
+                    mgr.websocket = websocket
+            else:
+                if getattr(mgr, "_reload_pending", False):
+                    mgr._reload_pending = False
+                mgr.websocket = websocket
+    else:
+        if getattr(mgr, "_reload_pending", False):
+            mgr._reload_pending = False
+        mgr.websocket = websocket
     logger.info(f"✅ 已设置 {lanlan_name} 的WebSocket连接")
     await _show_waiting_enable_card(websocket, lanlan_name)
 

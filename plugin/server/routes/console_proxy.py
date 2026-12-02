@@ -147,7 +147,8 @@ def _main_base() -> str:
     return f"http://127.0.0.1:{MAIN_SERVER_PORT}"
 
 
-_MAIN_LOCAL_CARD_PREFIXES = ("self-settings:", "nekopower-enable:")
+_SELF_SETTINGS_CARD_PREFIX = "self-settings:"
+_MAIN_LOCAL_CARD_PREFIXES = (_SELF_SETTINGS_CARD_PREFIX, "nekopower-enable:")
 
 
 def _safe_segment(segment: str) -> str:
@@ -203,8 +204,6 @@ async def list_self_settings_changes(request: Request) -> JSONResponse:
 @router.post("/self-settings/changes/{change_id}/rollback", dependencies=[Depends(require_plugin_mutation_access)])
 async def rollback_self_settings_change(request: Request, change_id: str) -> JSONResponse:
     """Roll back a self-settings change on main_server, preserving 409 drift JSON."""
-    if _remote():
-        raise HTTPException(501, {"code": "remote_backend"})
     encoded_id = _safe_segment(change_id)
     return await _forward_main(request, f"/api/self-settings/changes/{encoded_id}/rollback")
 
@@ -272,6 +271,9 @@ async def read_console_questions(request: Request) -> JSONResponse:
 @router.post("/commissions/{commission_id}/answer", dependencies=[Depends(require_plugin_mutation_access)])
 async def answer_console_commission(request: Request, commission_id: str) -> JSONResponse:
     """Route main_server local cards to main_server and task-agent commissions to agent_server."""
+    if commission_id.startswith(_SELF_SETTINGS_CARD_PREFIX):
+        encoded_id = _safe_segment(commission_id)
+        return await _forward_main(request, f"/api/agent/commissions/{encoded_id}/answer")
     if _remote():
         raise HTTPException(501, {"code": "remote_backend"})
     if commission_id.startswith(_MAIN_LOCAL_CARD_PREFIXES):

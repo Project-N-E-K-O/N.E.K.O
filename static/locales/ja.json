@@ -4939,7 +4939,7 @@
                     "mergeMessagesEnabled": "メッセージ結合",
                     "avatarReactionBubbleEnabled": "表情バブル",
                     "slopFilterEnabled": "自然な表現",
-                    "focusModeEnabled": "割り込み許可",
+                    "focusModeEnabled": "集中モード",
                     "focusCognitionEnabled": "集中モード",
                     "noiseReductionEnabled": "ノイズ低減",
                     "voiceInputResourceOptimizationEnabled": "スマートリソース最適化",

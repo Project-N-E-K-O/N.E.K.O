@@ -813,16 +813,125 @@ async def test_console_proxy_routes_self_settings_ledger_questions_and_answers(m
             assert r_ag.status_code == 200 and r_ag.json() == {"success": True, "via": "agent"}
             assert seen[-1].url.port == config.TOOL_SERVER_PORT
 
-            # 5. Remote backend blocks rollback and card answers with 501.
+            # 5. Remote backend still forwards self-settings answers & rollbacks to main_server,
+            # while blocking nekopower-enable and task-agent commission answers with 501.
             monkeypatch.setattr(console_proxy, "_remote", lambda: True)
-            assert (
-                await client.post("/console/self-settings/changes/chg-1/rollback", json={}, headers=write_headers)
-            ).status_code == 501
-            assert (
-                await client.post("/console/commissions/self-settings:Lan:q1/answer", json={}, headers=write_headers)
-            ).status_code == 501
+            rollback_response = httpx.Response(200, json={"success": True, "change": {"change_id": "chg-1"}})
+            r_remote_rb = await client.post(
+                "/console/self-settings/changes/chg-1/rollback",
+                json={"force": False},
+                headers=write_headers,
+            )
+            assert r_remote_rb.status_code == 200 and r_remote_rb.json()["success"] is True
+            assert seen[-1].url.port == config.MAIN_SERVER_PORT
+
+            r_remote_ss = await client.post(
+                "/console/commissions/self-settings:Lan:q1/answer",
+                json={"question_id": "q1", "choice": "once"},
+                headers=write_headers,
+            )
+            assert r_remote_ss.status_code == 200 and r_remote_ss.json() == {"success": True, "outcome": "accepted"}
+            assert seen[-1].url.port == config.MAIN_SERVER_PORT
+
+            r_remote_enable = await client.post(
+                "/console/commissions/nekopower-enable:Lan:q1/answer",
+                json={"question_id": "q1", "choice": "once"},
+                headers=write_headers,
+            )
+            assert r_remote_enable.status_code == 501
+            assert r_remote_enable.json()["detail"] == {"code": "remote_backend"}
+
+            r_remote_task = await client.post(
+                "/console/commissions/task-1/answer",
+                json={"question_id": "a1", "choice": "yes"},
+                headers=write_headers,
+            )
+            assert r_remote_task.status_code == 501
+            assert r_remote_task.json()["detail"] == {"code": "remote_backend"}
     finally:
         await upstream.aclose()
+
+
+def test_agent_router_remote_mode_allows_only_self_settings_answers_with_csrf_and_origin(monkeypatch):
+    """Under NEKO_ACTIVITY_TRACKER_REMOTE=1, only self-settings card answers bypass 501 while keeping CSRF/Origin."""
+    from fastapi.testclient import TestClient
+    from main_routers.system_router import _shared as system_shared
+
+    monkeypatch.setenv("NEKO_ACTIVITY_TRACKER_REMOTE", "1")
+    monkeypatch.delenv("ACTIVITY_TRACKER_REMOTE", raising=False)
+    monkeypatch.setattr(agent_router, "get_session_manager", lambda: {"Lan": SimpleNamespace()})
+
+    received: list[tuple[str, dict]] = []
+
+    async def _fake_answer_card(task_id: str, *, question_id: str = "", choice: str = "", text: str = "", session_manager=None):
+        del session_manager
+        received.append((task_id, {"question_id": question_id, "choice": choice, "text": text}))
+        return {"success": True, "status_code": 200, "outcome": "accepted"}
+
+    cards_mod = types.ModuleType("main_logic.self_settings.cards")
+    cards_mod.is_task_id = lambda tid: isinstance(tid, str) and tid.startswith("self-settings:")
+    cards_mod.waiting_rows = lambda: []
+    cards_mod.answer_card = _fake_answer_card
+    _install_fake_self_settings(monkeypatch, cards_mod=cards_mod)
+
+    app = FastAPI()
+    app.include_router(agent_router.router)
+    client = TestClient(app)
+
+    valid_headers = {
+        "Origin": "http://testserver",
+        "X-CSRF-Token": system_shared.AUTOSTART_CSRF_TOKEN,
+    }
+
+    # 1. Raw and percent-encoded self-settings card answers succeed with valid CSRF + same-origin.
+    r_raw = client.post(
+        "/api/agent/commissions/self-settings:Lan:q-42/answer",
+        json={"question_id": "q-42", "choice": "once"},
+        headers=valid_headers,
+    )
+    assert r_raw.status_code == 200 and r_raw.json() == {"success": True, "outcome": "accepted"}
+
+    r_enc = client.post(
+        "/api/agent/commissions/self-settings%3ALan%3Aq-42/answer",
+        json={"question_id": "q-42", "choice": "deny"},
+        headers=valid_headers,
+    )
+    assert r_enc.status_code == 200 and r_enc.json() == {"success": True, "outcome": "accepted"}
+    assert [tid for tid, _ in received] == ["self-settings:Lan:q-42", "self-settings:Lan:q-42"]
+
+    # 2. Missing CSRF or cross-origin on self-settings answer is still rejected with 403.
+    r_no_csrf = client.post(
+        "/api/agent/commissions/self-settings:Lan:q-42/answer",
+        json={"question_id": "q-42", "choice": "once"},
+        headers={"Origin": "http://testserver"},
+    )
+    assert r_no_csrf.status_code == 403
+    assert r_no_csrf.json().get("error_code") == "csrf_validation_failed"
+
+    r_cross_origin = client.post(
+        "/api/agent/commissions/self-settings:Lan:q-42/answer",
+        json={"question_id": "q-42", "choice": "once"},
+        headers={"Origin": "https://evil.example", "X-CSRF-Token": system_shared.AUTOSTART_CSRF_TOKEN},
+    )
+    assert r_cross_origin.status_code == 403
+    assert r_cross_origin.json().get("error_code") == "csrf_validation_failed"
+
+    # 3. nekopower-enable and task-agent commission answers stay blocked with 501 in remote mode.
+    r_enable = client.post(
+        "/api/agent/commissions/nekopower-enable:Lan:q-42/answer",
+        json={"question_id": "q-42", "choice": "once"},
+        headers=valid_headers,
+    )
+    assert r_enable.status_code == 501
+    assert "NEKO_ACTIVITY_TRACKER_REMOTE" in r_enable.json().get("error", "")
+
+    r_task = client.post(
+        "/api/agent/commissions/task-1/answer",
+        json={"question_id": "a1", "choice": "once"},
+        headers=valid_headers,
+    )
+    assert r_task.status_code == 501
+    assert "NEKO_ACTIVITY_TRACKER_REMOTE" in r_task.json().get("error", "")
 
 
 # ---------------------------------------------------------------------------
@@ -1341,6 +1450,16 @@ async def test_e2e_cross_server_real_sidecar_prefilter_promised_and_suppression(
         real_ledger_mod.set_default_ledger(None)
 
 
+async def _await_turn_end_checks(lanlan_name: str, *, timeout: float = 2.0) -> None:
+    """Deterministically await spawned turn-end check tasks for ``lanlan_name``."""
+    target_name = f"turn-end-check-{lanlan_name}"
+    for _ in range(3):
+        pending = [t for t in asyncio.all_tasks() if t.get_name() == target_name and not t.done()]
+        if not pending:
+            return
+        await asyncio.wait_for(asyncio.gather(*pending), timeout=timeout)
+
+
 @pytest.mark.asyncio
 async def test_cross_server_slow_sidecar_does_not_block_queue_or_memory_cache(monkeypatch):
     """A slow sidecar LLM call must run off the sync connector loop without stalling subsequent turns."""
@@ -1367,8 +1486,8 @@ async def test_cross_server_slow_sidecar_does_not_block_queue_or_memory_cache(mo
         memory_calls.append(list(messages))
         return True, "", {}
 
-    async def _turn_check(_lanlan_name, trigger, _messages, *, conversation_id=None, language=None):
-        del conversation_id, language
+    async def _turn_check(lanlan_name, trigger, messages, *, conversation_id=None, language=None):
+        del lanlan_name, messages, conversation_id, language
         taskbrain_calls.append(trigger)
         return True
 
@@ -1400,7 +1519,7 @@ async def test_cross_server_slow_sidecar_does_not_block_queue_or_memory_cache(mo
         assert len(memory_calls) >= 2
         assert not sidecar_release.is_set()
         sidecar_release.set()
-        await asyncio.sleep(0.05)
+        await _await_turn_end_checks("Lan")
         assert taskbrain_calls == []
     finally:
         sidecar_release.set()
@@ -1410,8 +1529,8 @@ async def test_cross_server_slow_sidecar_does_not_block_queue_or_memory_cache(mo
 
 
 @pytest.mark.asyncio
-async def test_e2e_cross_server_discards_stale_sidecar_after_newer_turn_or_tool_write(tmp_path, monkeypatch):
-    """End-to-end: a slow turn-1 sidecar in cross_server must NOT overwrite settings after turn 2 starts/writes."""
+async def test_e2e_cross_server_discards_stale_sidecar_on_new_transcript_only(tmp_path, monkeypatch):
+    """End-to-end: a newer user transcript alone invalidates a slow sidecar and lets unhandled turns reach TaskBrain."""
     from main_logic.self_settings import sidecar as real_sidecar
 
     mgr = SimpleNamespace(
@@ -1421,7 +1540,7 @@ async def test_e2e_cross_server_discards_stale_sidecar_after_newer_turn_or_tool_
         submit_proactive_callback=lambda _payload: None,
     )
     sessions = {"Lan": mgr}
-    _cm, ledger, real_service, real_cards, real_prefs, _router = _setup_real_self_settings_runtime(
+    _cm, ledger, _real_service, real_cards, real_prefs, _router = _setup_real_self_settings_runtime(
         tmp_path, monkeypatch, session_manager=sessions
     )
     real_prefs.save_global_conversation_settings_versioned({"subtitleEnabled": False}, audit_origin="baseline")
@@ -1445,8 +1564,8 @@ async def test_e2e_cross_server_discards_stale_sidecar_after_newer_turn_or_tool_
     async def _memory(*_args, **_kwargs):
         return True, "", {}
 
-    async def _turn_check(_lanlan_name, trigger, _messages, *, conversation_id=None, language=None):
-        del conversation_id, language
+    async def _turn_check(lanlan_name, trigger, messages, *, conversation_id=None, language=None):
+        del lanlan_name, messages, conversation_id, language
         taskbrain_calls.append(trigger)
         return True
 
@@ -1471,30 +1590,22 @@ async def test_e2e_cross_server_discards_stale_sidecar_after_newer_turn_or_tool_
         queue.put_nowait({"type": "system", "data": "turn end"})
         await asyncio.wait_for(eval_started.wait(), timeout=2.0)
 
-        # Turn 2 begins and runs an explicit tool call keeping subtitleEnabled=False.
-        queue.put_nowait({"type": "user", "data": {"data": "算了关掉字幕吧", "input_type": "transcript"}})
-        _, acted = await real_service.execute_tool_call(
-            lanlan_name="Lan",
-            lang="zh",
-            arguments={"action": "set", "key": "subtitleEnabled", "value": False},
-            raw_user_text="算了关掉字幕吧",
-            websocket=mgr.websocket,
-            session_manager=sessions,
-        )
-        assert acted is True
-        queue.put_nowait({"type": "json", "data": {"type": "gemini_response", "text": "好已经关掉了", "isNewMessage": True}})
+        # Only a new user transcript arrives (NO setting write).
+        queue.put_nowait({"type": "user", "data": {"data": "算了先聊别的", "input_type": "transcript"}})
+        queue.put_nowait({"type": "json", "data": {"type": "gemini_response", "text": "好呀", "isNewMessage": True}})
         queue.put_nowait({"type": "system", "data": "turn end", "acted_through_tools": True})
         await _drain_queue(queue)
 
-        # Release Turn 1's slow sidecar: it MUST be discarded as stale!
+        # Release Turn 1's slow sidecar: it MUST discard the setting write and return False.
         eval_release.set()
-        await asyncio.sleep(0.05)
+        await _await_turn_end_checks("Lan")
 
         snap = await real_prefs.aload_global_conversation_settings_snapshot()
         assert snap.settings["subtitleEnabled"] is False
         changes = await ledger.list_changes(limit=10)
         assert all(c["via"] != "sidecar" for c in changes)
-        assert taskbrain_calls == []
+        # Stale sidecar did NOT handle turn 1, so turn check is not suppressed.
+        assert taskbrain_calls == ["turn_end"]
     finally:
         eval_release.set()
         task.cancel()
@@ -1504,5 +1615,202 @@ async def test_e2e_cross_server_discards_stale_sidecar_after_newer_turn_or_tool_
         from main_logic.self_settings import ledger as real_ledger_mod
 
         real_ledger_mod.set_default_ledger(None)
+
+
+@pytest.mark.asyncio
+async def test_e2e_cross_server_discards_stale_sidecar_on_setting_write_only(tmp_path, monkeypatch):
+    """End-to-end: a newer setting write alone (without new transcript) invalidates a slow sidecar."""
+    from main_logic.self_settings import sidecar as real_sidecar
+
+    mgr = SimpleNamespace(
+        lanlan_name="Lan",
+        agent_flags={"agent_enabled": False},
+        websocket=SimpleNamespace(send_json=AsyncMock()),
+        submit_proactive_callback=lambda _payload: None,
+    )
+    sessions = {"Lan": mgr}
+    _cm, ledger, real_service, real_cards, real_prefs, _router = _setup_real_self_settings_runtime(
+        tmp_path, monkeypatch, session_manager=sessions
+    )
+    real_prefs.save_global_conversation_settings_versioned(
+        {"subtitleEnabled": False, "focusModeEnabled": False},
+        audit_origin="baseline",
+    )
+
+    eval_started = asyncio.Event()
+    eval_release = asyncio.Event()
+    taskbrain_calls: list[str] = []
+
+    async def _slow_eval(*, user_text: str, reply_text: str, config_manager=None):
+        del user_text, reply_text, config_manager
+        eval_started.set()
+        await eval_release.wait()
+        return {
+            "verdict": "promised",
+            "action": "set",
+            "key": "subtitleEnabled",
+            "value": True,
+            "request": "打开字幕",
+        }
+
+    async def _memory(*_args, **_kwargs):
+        return True, "", {}
+
+    async def _turn_check(lanlan_name, trigger, messages, *, conversation_id=None, language=None):
+        del lanlan_name, messages, conversation_id, language
+        taskbrain_calls.append(trigger)
+        return True
+
+    monkeypatch.setattr(real_sidecar, "_evaluate_turn_with_recognition_llm", _slow_eval)
+    monkeypatch.setattr(cross_server, "_post_memory_server", _memory)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", _turn_check)
+
+    queue: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(
+        cross_server.run_sync_connector(
+            queue,
+            "Lan",
+            config={"monitor": False, "bullet": False},
+            user_language_provider=lambda: "zh",
+            session_manager_provider=lambda: sessions,
+        )
+    )
+    try:
+        # Turn 1 ends without tool call -> triggers slow sidecar intending to set subtitleEnabled=True.
+        queue.put_nowait({"type": "user", "data": {"data": "帮我把字幕打开", "input_type": "transcript"}})
+        queue.put_nowait({"type": "json", "data": {"type": "gemini_response", "text": "好的马上打开", "isNewMessage": True}})
+        queue.put_nowait({"type": "system", "data": "turn end"})
+        await asyncio.wait_for(eval_started.wait(), timeout=2.0)
+
+        # Only a setting write occurs (NO new user transcript on queue).
+        _, acted = await real_service.execute_tool_call(
+            lanlan_name="Lan",
+            lang="zh",
+            arguments={"action": "set", "key": "focusModeEnabled", "value": True},
+            raw_user_text="开启专注模式",
+            websocket=mgr.websocket,
+            session_manager=sessions,
+        )
+        assert acted is True
+
+        # Release Turn 1's slow sidecar: it MUST discard its write without touching subtitleEnabled.
+        eval_release.set()
+        await _await_turn_end_checks("Lan")
+
+        snap = await real_prefs.aload_global_conversation_settings_snapshot()
+        assert snap.settings["subtitleEnabled"] is False
+        assert snap.settings["focusModeEnabled"] is True
+        changes = await ledger.list_changes(limit=10)
+        assert all(c["via"] != "sidecar" for c in changes)
+        assert taskbrain_calls == ["turn_end"]
+    finally:
+        eval_release.set()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        real_cards.reset_for_tests()
+        from main_logic.self_settings import ledger as real_ledger_mod
+
+        real_ledger_mod.set_default_ledger(None)
+
+
+@pytest.mark.asyncio
+async def test_cross_server_stale_before_start_returns_false_for_taskbrain():
+    """When a turn is already stale before sidecar starts, _maybe_run_self_settings_sidecar must return False."""
+    messages = [
+        {"role": "user", "content": "Translate subtitles into French"},
+        {"role": "assistant", "content": "Sure, translating now"},
+    ]
+    handled = await cross_server._maybe_run_self_settings_sidecar(
+        "Lan",
+        messages,
+        language="en",
+        is_stale=lambda: True,
+    )
+    assert handled is False
+
+
+@pytest.mark.asyncio
+async def test_websocket_router_reconnect_waits_for_reload_swap_under_websocket_lock(monkeypatch):
+    """A WebSocket reconnect during a reload swap must bind to the new manager under websocket_lock."""
+    import main_routers.websocket_router as ws_router
+
+    shared_lock = asyncio.Lock()
+    old_mgr = SimpleNamespace(
+        _reload_pending=True,
+        websocket=None,
+        websocket_lock=shared_lock,
+        pending_agent_callbacks=[],
+        cleanup=AsyncMock(),
+    )
+    new_mgr = SimpleNamespace(
+        _reload_pending=True,
+        websocket=None,
+        websocket_lock=shared_lock,
+        pending_agent_callbacks=[],
+        cleanup=AsyncMock(),
+    )
+    sessions: dict[str, Any] = {"Lan": old_mgr}
+
+    class _FakeWebSocket:
+        client = ("127.0.0.1", 12345)
+
+        def __init__(self):
+            self.closed = False
+
+        async def accept(self):
+            return None
+
+        async def receive_text(self):
+            raise ws_router.WebSocketDisconnect(code=1000)
+
+        async def receive(self):
+            raise ws_router.WebSocketDisconnect(code=1000)
+
+        async def close(self, **_kwargs):
+            self.closed = True
+
+    fake_ws = _FakeWebSocket()
+    observed: dict[str, Any] = {}
+
+    async def _spy_show_card(ws, name):
+        observed["ws"] = ws
+        observed["name"] = name
+        observed["old_ws"] = old_mgr.websocket
+        observed["new_ws"] = new_mgr.websocket
+        observed["new_reload_pending"] = new_mgr._reload_pending
+
+    session_ids: dict[str, Any] = {}
+    monkeypatch.setattr(ws_router, "get_config_manager", lambda: SimpleNamespace())
+    monkeypatch.setattr(ws_router, "get_session_manager", lambda: sessions)
+    monkeypatch.setattr(ws_router, "get_session_id", lambda: session_ids)
+    monkeypatch.setattr(ws_router, "_show_waiting_enable_card", _spy_show_card)
+
+    # Hold shared_lock to simulate character_runtime swapping old_mgr -> new_mgr mid-reconnect.
+    await shared_lock.acquire()
+    connect_task = asyncio.create_task(ws_router.websocket_endpoint(fake_ws, "Lan"))
+    # Give websocket_endpoint a chance to reach `async with ws_lock`.
+    await asyncio.sleep(0.02)
+    assert old_mgr.websocket is None
+    assert new_mgr.websocket is None
+
+    # Complete the swap and release the lock.
+    sessions["Lan"] = new_mgr
+    shared_lock.release()
+    await asyncio.wait_for(connect_task, timeout=2.0)
+
+    # Reconnecting socket must have bound to new_mgr and cleared its _reload_pending flag, not old_mgr.
+    assert observed == {
+        "ws": fake_ws,
+        "name": "Lan",
+        "old_ws": None,
+        "new_ws": fake_ws,
+        "new_reload_pending": False,
+    }
+    assert old_mgr.websocket is None
+    assert new_mgr.websocket is fake_ws
+    assert new_mgr._reload_pending is False
+    new_mgr.cleanup.assert_awaited_once_with(expected_websocket=fake_ws)
+
 
 

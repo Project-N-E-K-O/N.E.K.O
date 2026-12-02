@@ -27,11 +27,20 @@
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" data-testid="settings-error" />
     <p v-if="note" class="muted status-note" role="status" data-testid="settings-note">{{ note }}</p>
 
-    <section v-if="pendingQuestions.length" class="pending-asks" data-testid="settings-pending-asks">
+    <section v-if="pendingQuestions.length || questionsError" class="pending-asks" data-testid="settings-pending-asks">
       <div class="pending-head">
         <h3>{{ t('power.settings.pending.title', { count: pendingQuestions.length }) }}</h3>
         <p class="muted">{{ t('power.settings.pending.hint') }}</p>
       </div>
+      <el-alert
+        v-if="questionsError"
+        :title="questionsError"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="block"
+        data-testid="settings-pending-load-error"
+      />
       <div
         v-for="item in pendingQuestions"
         :key="`${item.task_id}:${item.question?.id ?? ''}`"
@@ -275,6 +284,7 @@ const loaded = ref(false)
 const loading = ref(false)
 const busy = ref('')
 const error = ref('')
+const questionsError = ref('')
 const note = ref('')
 const confirmOpen = ref(false)
 const confirmTarget = ref<SettingChange | null>(null)
@@ -378,6 +388,9 @@ async function load() {
       pendingQuestions.value = rows.filter(
         row => Boolean(row && isSelfSettingsTaskId(row.task_id) && row.question),
       )
+      questionsError.value = ''
+    } else {
+      questionsError.value = describeError(questionsOutcome.reason)
     }
     if (changesOutcome.status === 'fulfilled') {
       changes.value = Array.isArray(changesOutcome.value?.changes) ? changesOutcome.value.changes : []

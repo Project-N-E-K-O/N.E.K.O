@@ -110,9 +110,24 @@ _CHARACTER_CURRENT_KEY = "\u5f53\u524d\u732b\u5a18"
 _PROFILE_NAME_KEY = "\u6863\u6848\u540d"
 
 _conflict_checker = ConflictChecker()
+_GLOBAL_CONVERSATION_SETTINGS_LOCK = asyncio.Lock()
 _fallback_ui_language_lock: asyncio.Lock | None = None
 _turn_generations: dict[str, int] = {}
 _settings_write_generation: int = 0
+
+
+async def _record_ledger_change_shielded(
+    active_ledger: SelfSettingsLedger,
+    **kwargs: Any,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Persist a ledger record shielded from cancellation, surfacing revert races cleanly."""
+    try:
+        change = await asyncio.shield(active_ledger.record_change(**kwargs))
+    except RuntimeError as exc:
+        if str(exc) == "revert_target_not_applied":
+            return None, "already_reverted"
+        raise
+    return change, None
 
 # Late-binding L3 host hooks installed by main_routers/self_settings_router.py.
 _HOST_HOOKS: dict[str, Any] = {}
@@ -651,20 +666,54 @@ async def _apply_setting_mutation(
             )
             fields_payload = {spec.key: resolved_target}
 
-        write_result = await asyncio.to_thread(
-            save_global_conversation_settings_versioned,
-            fields_payload,
-            expected_revision=cas_revision,
-            audit_origin="system",
-        )
-        if write_result.conflict:
-            return {"success": False, "drifted": True}
-        if not write_result.success:
-            return {"success": False, "error": "save_failed"}
+        async with _GLOBAL_CONVERSATION_SETTINGS_LOCK:
+            write_result = await asyncio.to_thread(
+                save_global_conversation_settings_versioned,
+                fields_payload,
+                expected_revision=cas_revision,
+                audit_origin="system",
+            )
+            if write_result.conflict:
+                return {"success": False, "drifted": True}
+            if not write_result.success:
+                return {"success": False, "error": "save_failed"}
 
-        prev_settings = dict(write_result.previous.settings) if write_result.previous is not None else {}
-        next_settings = dict(write_result.snapshot.settings)
+            prev_settings = dict(write_result.previous.settings) if write_result.previous is not None else {}
+            next_settings = dict(write_result.snapshot.settings)
 
+            if spec.storage == "proactive_mode":
+                prev_mode = infer_proactive_mode(prev_settings)
+                prev_preset_keys = set(PROACTIVE_PRESETS.get(prev_mode, ()))
+                if prev_mode != "custom" and set(fields_payload) == prev_preset_keys:
+                    old_val: Any = prev_mode
+                else:
+                    old_val = {
+                        k: effective_conversation_value(prev_settings, k)
+                        for k in fields_payload
+                    }
+                new_val: Any = target_value if isinstance(target_value, str) else dict(fields_payload)
+            else:
+                old_val = effective_conversation_value(prev_settings, spec.key)
+                new_val = effective_conversation_value(next_settings, spec.key)
+
+            change, ledger_err = await _record_ledger_change_shielded(
+                active_ledger,
+                lanlan_name=lanlan_name,
+                setting_key=spec.key,
+                target_scope="global",
+                risk=spec.risk.value,
+                via=via,
+                old_value=old_val,
+                new_value=new_val,
+                restarts_session=spec.restarts_session,
+                clears_recent_history=spec.clears_recent_history,
+                reverts_change_id=rollback_change_id,
+            )
+            if ledger_err:
+                return {"success": False, "error": ledger_err}
+
+        # Run post-commit runtime hooks and WS broadcast AFTER releasing the lock so
+        # slow side effects never block subsequent mutations or invert ledger order.
         # Mirror config_router/preferences.py:530-537 for noiseReductionEnabled.
         if (
             isinstance(fields_payload.get("noiseReductionEnabled"), bool)
@@ -681,35 +730,6 @@ async def _apply_setting_mutation(
             write_result.snapshot.revision,
             list(fields_payload.keys()),
         )
-
-        if spec.storage == "proactive_mode":
-            prev_mode = infer_proactive_mode(prev_settings)
-            prev_preset_keys = set(PROACTIVE_PRESETS.get(prev_mode, ()))
-            if prev_mode != "custom" and set(fields_payload) == prev_preset_keys:
-                old_val: Any = prev_mode
-            else:
-                old_val = {
-                    k: effective_conversation_value(prev_settings, k)
-                    for k in fields_payload
-                }
-            new_val: Any = target_value if isinstance(target_value, str) else dict(fields_payload)
-        else:
-            old_val = effective_conversation_value(prev_settings, spec.key)
-            new_val = effective_conversation_value(next_settings, spec.key)
-
-        change = await active_ledger.record_change(
-            lanlan_name=lanlan_name,
-            setting_key=spec.key,
-            target_scope="global",
-            risk=spec.risk.value,
-            via=via,
-            old_value=old_val,
-            new_value=new_val,
-            restarts_session=spec.restarts_session,
-            clears_recent_history=spec.clears_recent_history,
-        )
-        if rollback_change_id:
-            await active_ledger.mark_reverted(rollback_change_id, change["change_id"])
 
         return {
             "success": True,
@@ -732,7 +752,8 @@ async def _apply_setting_mutation(
             return {"success": False, "drifted": True}
         new_bool = bool(target_value)
         await asyncio.to_thread(set_local_save_enabled, new_bool)
-        change = await active_ledger.record_change(
+        change, ledger_err = await _record_ledger_change_shielded(
+            active_ledger,
             lanlan_name=lanlan_name,
             setting_key=spec.key,
             target_scope="global",
@@ -740,9 +761,10 @@ async def _apply_setting_mutation(
             via=via,
             old_value=current_enabled,
             new_value=new_bool,
+            reverts_change_id=rollback_change_id,
         )
-        if rollback_change_id:
-            await active_ledger.mark_reverted(rollback_change_id, change["change_id"])
+        if ledger_err:
+            return {"success": False, "error": ledger_err}
         return {
             "success": True,
             "change": change,
@@ -829,21 +851,24 @@ async def _apply_setting_mutation(
                     if not saved:
                         return {"success": False, "error": "ui_language_save_failed"}
 
+            change, ledger_err = await _record_ledger_change_shielded(
+                active_ledger,
+                lanlan_name=lanlan_name,
+                setting_key=spec.key,
+                target_scope="global",
+                risk=spec.risk.value,
+                via=via,
+                old_value=prev_override,
+                new_value=target_value,
+                restarts_session=True,
+                clears_recent_history=True,
+                reverts_change_id=rollback_change_id,
+            )
+            if ledger_err:
+                return {"success": False, "error": ledger_err}
+
         snap = await aload_global_conversation_settings_snapshot()
         await _notify_settings_changed(snap.revision, ["ui.language"], ui_language=effective_after)
-        change = await active_ledger.record_change(
-            lanlan_name=lanlan_name,
-            setting_key=spec.key,
-            target_scope="global",
-            risk=spec.risk.value,
-            via=via,
-            old_value=prev_override,
-            new_value=target_value,
-            restarts_session=True,
-            clears_recent_history=True,
-        )
-        if rollback_change_id:
-            await active_ledger.mark_reverted(rollback_change_id, change["change_id"])
         new_display = target_value if target_value is not None else _format_value_display(spec, None, lang)
         return {
             "success": True,
@@ -880,7 +905,8 @@ async def _apply_setting_mutation(
             if callable(setter):
                 setter(effective_target)
 
-        change = await active_ledger.record_change(
+        change, ledger_err = await _record_ledger_change_shielded(
+            active_ledger,
             lanlan_name=lanlan_name,
             setting_key=spec.key,
             target_scope=f"character:{lanlan_name}",
@@ -890,9 +916,10 @@ async def _apply_setting_mutation(
             new_value=effective_target,
             restarts_session=True,
             clears_recent_history=True,
+            reverts_change_id=rollback_change_id,
         )
-        if rollback_change_id:
-            await active_ledger.mark_reverted(rollback_change_id, change["change_id"])
+        if ledger_err:
+            return {"success": False, "error": ledger_err}
         return {
             "success": True,
             "change": change,
@@ -961,7 +988,8 @@ async def _apply_setting_mutation(
                 if callable(init_one):
                     await init_one(lanlan_name, is_new=False)
 
-        change = await active_ledger.record_change(
+        change, ledger_err = await _record_ledger_change_shielded(
+            active_ledger,
             lanlan_name=lanlan_name,
             setting_key=spec.key,
             target_scope=f"character:{lanlan_name}",
@@ -971,9 +999,10 @@ async def _apply_setting_mutation(
             new_value=voice_str,
             restarts_session=True,
             clears_recent_history=False,
+            reverts_change_id=rollback_change_id,
         )
-        if rollback_change_id:
-            await active_ledger.mark_reverted(rollback_change_id, change["change_id"])
+        if ledger_err:
+            return {"success": False, "error": ledger_err}
         return {
             "success": True,
             "change": change,
@@ -1012,7 +1041,8 @@ async def _apply_setting_mutation(
             if callable(reloader):
                 await reloader()
 
-        change = await active_ledger.record_change(
+        change, ledger_err = await _record_ledger_change_shielded(
+            active_ledger,
             lanlan_name=lanlan_name,
             setting_key=spec.key,
             target_scope="user",
@@ -1020,9 +1050,10 @@ async def _apply_setting_mutation(
             via=via,
             old_value=old_subset,
             new_value=new_subset,
+            reverts_change_id=rollback_change_id,
         )
-        if rollback_change_id:
-            await active_ledger.mark_reverted(rollback_change_id, change["change_id"])
+        if ledger_err:
+            return {"success": False, "error": ledger_err}
         summary_parts = [f"{k}: {old_subset[k] or '-'} -> {new_subset[k] or '-'}" for k in new_subset]
         return {
             "success": True,
@@ -1059,7 +1090,8 @@ async def _apply_setting_mutation(
             if callable(reloader):
                 await reloader()
 
-        change = await active_ledger.record_change(
+        change, ledger_err = await _record_ledger_change_shielded(
+            active_ledger,
             lanlan_name=lanlan_name,
             setting_key=spec.key,
             target_scope="user",
@@ -1067,9 +1099,10 @@ async def _apply_setting_mutation(
             via=via,
             old_value=old_name,
             new_value=new_name,
+            reverts_change_id=rollback_change_id,
         )
-        if rollback_change_id:
-            await active_ledger.mark_reverted(rollback_change_id, change["change_id"])
+        if ledger_err:
+            return {"success": False, "error": ledger_err}
         return {
             "success": True,
             "change": change,
@@ -1124,12 +1157,6 @@ async def _apply_setting_mutation(
 
             try:
                 await cm.asave_characters(characters)
-                clear_hook = _HOST_HOOKS.get("clear_character_recent_history")
-                if callable(clear_hook):
-                    await clear_hook(cm, lanlan_name)
-                else:
-                    recent_path = Path(cm.memory_dir) / lanlan_name / "recent.json"
-                    await asyncio.to_thread(write_recent_payload, recent_path, [])
 
                 is_current = lanlan_name == characters.get(_CHARACTER_CURRENT_KEY, "")
                 mgr = sm.get(lanlan_name) if is_current else None
@@ -1173,6 +1200,15 @@ async def _apply_setting_mutation(
                         ):
                             new_mgr._reload_pending = True
                             new_mgr.websocket = None
+
+                # Clear recent history only after init_one succeeds so a failed
+                # runtime reinitialization rolls back characters without data loss.
+                clear_hook = _HOST_HOOKS.get("clear_character_recent_history")
+                if callable(clear_hook):
+                    await clear_hook(cm, lanlan_name)
+                else:
+                    recent_path = Path(cm.memory_dir) / lanlan_name / "recent.json"
+                    await asyncio.to_thread(write_recent_payload, recent_path, [])
             except Exception as exc:
                 logger.warning("[%s] self_settings persona_preset apply failed: %s", lanlan_name, exc)
                 try:
@@ -1181,7 +1217,8 @@ async def _apply_setting_mutation(
                     logger.error("[%s] self_settings persona_preset rollback save failed: %s", lanlan_name, rb_exc)
                 return {"success": False, "error": "persona_preset_apply_failed"}
 
-        change = await active_ledger.record_change(
+        change, ledger_err = await _record_ledger_change_shielded(
+            active_ledger,
             lanlan_name=lanlan_name,
             setting_key=spec.key,
             target_scope=f"character:{lanlan_name}",
@@ -1191,9 +1228,10 @@ async def _apply_setting_mutation(
             new_value=target_value,
             restarts_session=True,
             clears_recent_history=True,
+            reverts_change_id=rollback_change_id,
         )
-        if rollback_change_id:
-            await active_ledger.mark_reverted(rollback_change_id, change["change_id"])
+        if ledger_err:
+            return {"success": False, "error": ledger_err}
         return {
             "success": True,
             "change": change,
@@ -1391,7 +1429,7 @@ def _extract_comparable_current_value(
     if spec.key == "proactive.mode" and isinstance(expected_value, dict):
         raw_conv = state.get("raw_settings") or {}
         return {k: effective_conversation_value(raw_conv, k) for k in expected_value}
-    if spec.key == "ui.language" and expected_value is None:
+    if spec.key == "ui.language":
         return state.get("raw_override")
     return current_value
 
@@ -1443,18 +1481,21 @@ async def rollback_change(
         rollback_change_id=change_id,
     )
     if apply_res.get("drifted"):
+        fresh_state = await _read_current_setting_state(spec, lanlan_name, session_manager=session_manager)
+        fresh_current = _extract_comparable_current_value(spec, fresh_state, expected_value)
         return {
             "success": False,
             "status_code": 409,
             "code": "setting_drifted",
-            "current_value": drift_current,
+            "current_value": fresh_current,
             "expected_value": expected_value,
         }
     if not apply_res.get("success"):
+        err_code = str(apply_res.get("error") or "rollback_failed")
         return {
             "success": False,
-            "status_code": 500,
-            "code": str(apply_res.get("error") or "rollback_failed"),
+            "status_code": 409 if err_code == "already_reverted" else 500,
+            "code": err_code,
         }
 
     reverted_record = await active_ledger.get_change(change_id)

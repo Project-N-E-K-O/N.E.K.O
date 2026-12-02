@@ -497,3 +497,207 @@ test('app-nekopower-ask sync preserves non-local task-agent cards when /api/agen
   assert.equal(Boolean(resLocal.unsure), false);
 });
 
+test('app-settings refreshFromServer uses bounded timeout so hung GET never stalls subsequent POSTs', async () => {
+  const store = new Map([
+    ['project_neko_settings', JSON.stringify({ subtitleEnabled: false, focusModeEnabled: false })],
+    ['neko_noise_reduction', '0'],
+  ]);
+  let getCount = 0;
+  let postCount = 0;
+  let abortedCount = 0;
+  const scheduledCallbacks = [];
+
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {} },
+    CustomEvent: class { constructor(type) { this.type = type; } },
+    AbortController: class {
+      constructor() { this.signal = { aborted: false }; }
+      abort() { this.signal.aborted = true; abortedCount += 1; }
+    },
+    setInterval() { return 0; },
+    clearInterval() {},
+    setTimeout(fn, ms) {
+      if (ms >= 5000) {
+        // Trigger request timeout immediately on next tick so test runs fast without sleeping.
+        const id = scheduledCallbacks.length + 1;
+        scheduledCallbacks.push(fn);
+        setImmediate(() => {
+          if (scheduledCallbacks[id - 1]) fn();
+        });
+        return id;
+      }
+      const t = setTimeout(fn, ms);
+      if (t && typeof t.unref === 'function') t.unref();
+      return t;
+    },
+    clearTimeout(id) {
+      if (typeof id === 'number' && id > 0 && id <= scheduledCallbacks.length) {
+        scheduledCallbacks[id - 1] = null;
+      } else {
+        clearTimeout(id);
+      }
+    },
+    localStorage: {
+      getItem(k) { return store.has(k) ? store.get(k) : null; },
+      setItem(k, v) { store.set(k, String(v)); },
+      removeItem(k) { store.delete(k); },
+    },
+    document: { getElementById() { return null; } },
+    fetch(_url, opts) {
+      if (opts && opts.method === 'POST') {
+        postCount += 1;
+        return Promise.resolve(makeResponse(true, 200, '"conversation-settings-3"', {
+          success: true,
+          revision: 3,
+          settings: { subtitleEnabled: false, focusModeEnabled: true },
+        }));
+      }
+      getCount += 1;
+      if (getCount === 1) {
+        return Promise.resolve(makeResponse(true, 200, '"conversation-settings-1"', {
+          success: true,
+          revision: 1,
+          settings: { subtitleEnabled: false, focusModeEnabled: false },
+          decisions: {},
+        }));
+      }
+      // Second GET (from refreshFromServer) hangs indefinitely unless bounded by timeout.
+      return new Promise(() => {});
+    },
+  };
+  sandbox.window = {
+    AbortController: sandbox.AbortController,
+    appState: { subtitleEnabled: false, focusModeEnabled: false, settingsHydrated: false },
+    appConst: {},
+    appUtils: { mapRenderQualityToFollowPerf() { return 'medium'; } },
+    scheduleProactiveChat() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  const refreshed = await sandbox.window.appSettings.refreshFromServer({ revision: 2 });
+  assert.equal(refreshed, false);
+  assert.equal(abortedCount, 1);
+
+  // Subsequent POST chained onto _syncChainTail must still execute promptly!
+  sandbox.window.appState.focusModeEnabled = true;
+  await sandbox.window.appSettings.syncSettingsToServer({ userInitiated: true });
+  assert.equal(postCount, 1);
+});
+
+test('app-settings refreshFromServer preserves pre-GET cross-window edits newer than last ETag', async () => {
+  const storageListeners = [];
+  const store = new Map([
+    ['project_neko_settings', JSON.stringify({ subtitleEnabled: false, focusModeEnabled: false })],
+    ['neko_noise_reduction', '0'],
+  ]);
+  let getCount = 0;
+
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {} },
+    CustomEvent: class { constructor(type) { this.type = type; } },
+    setInterval() { return 0; },
+    clearInterval() {},
+    setTimeout(fn, ms) {
+      const t = setTimeout(fn, ms);
+      if (t && typeof t.unref === 'function') t.unref();
+      return t;
+    },
+    clearTimeout,
+    localStorage: {
+      getItem(k) { return store.has(k) ? store.get(k) : null; },
+      setItem(k, v) { store.set(k, String(v)); },
+      removeItem(k) { store.delete(k); },
+    },
+    document: { getElementById() { return null; } },
+    fetch(_url, opts) {
+      if (opts && opts.method === 'POST') {
+        return Promise.resolve(makeResponse(true, 200, '"conversation-settings-3"', {
+          success: true,
+          revision: 3,
+          settings: { subtitleEnabled: true, focusModeEnabled: true },
+        }));
+      }
+      getCount += 1;
+      if (getCount === 1) {
+        return Promise.resolve(makeResponse(true, 200, '"conversation-settings-1"', {
+          success: true,
+          revision: 1,
+          settings: { subtitleEnabled: false, focusModeEnabled: false },
+          decisions: {},
+        }));
+      }
+      // Server snapshot at rev 2 updated subtitleEnabled=true, while focusModeEnabled is still false on server.
+      return Promise.resolve(makeResponse(true, 200, '"conversation-settings-2"', {
+        success: true,
+        revision: 2,
+        settings: { subtitleEnabled: true, focusModeEnabled: false },
+        decisions: {},
+      }));
+    },
+  };
+  sandbox.window = {
+    appState: { subtitleEnabled: false, focusModeEnabled: false, settingsHydrated: false },
+    appConst: {},
+    appUtils: { mapRenderQualityToFollowPerf() { return 'medium'; } },
+    scheduleProactiveChat() {},
+    addEventListener(type, fn) {
+      if (type === 'storage') storageListeners.push(fn);
+    },
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  // Sibling window edits focusModeEnabled=true via localStorage BEFORE refreshFromServer starts.
+  const crossWindowPayload = JSON.stringify({
+    subtitleEnabled: false,
+    focusModeEnabled: true,
+    _sharedWriteMeta: { writerId: 'sibling-window', writeId: 'w-1', explicitSharedKeys: ['focusModeEnabled'] },
+  });
+  store.set('project_neko_settings', crossWindowPayload);
+  for (const fn of storageListeners) {
+    fn({ key: 'project_neko_settings', newValue: crossWindowPayload });
+  }
+  assert.equal(sandbox.window.appState.focusModeEnabled, true);
+
+  // refreshFromServer must adopt subtitleEnabled=true while preserving focusModeEnabled=true from sibling window!
+  const ok = await sandbox.window.appSettings.refreshFromServer({ revision: 2 });
+  assert.equal(ok, true);
+  assert.equal(sandbox.window.appState.subtitleEnabled, true);
+  assert.equal(sandbox.window.appState.focusModeEnabled, true);
+});
+
+test('app-websocket guards ui_language changes with monotonic revision and all 8 locales fix focusModeEnabled label', () => {
+  const wsSource = fs.readFileSync(APP_WEBSOCKET_PATH, 'utf8');
+  assert.match(wsSource, /let _lastAppliedUiLanguageRevision = null;/);
+  const settingsIdx = wsSource.indexOf("if (response.type === 'conversation_settings_changed')");
+  const block = wsSource.slice(settingsIdx, wsSource.indexOf('return;', settingsIdx) + 7);
+  assert.match(block, /incomingRevision >= _lastAppliedUiLanguageRevision/);
+  assert.match(block, /_lastAppliedUiLanguageRevision = incomingRevision/);
+
+  const expectedLabels = {
+    'zh-CN.json': '专注模式',
+    'zh-TW.json': '專注模式',
+    'en.json': 'Focus mode',
+    'ja.json': '集中モード',
+    'ko.json': '집중 모드',
+    'ru.json': 'Режим фокуса',
+    'es.json': 'Modo enfoque',
+    'pt.json': 'Modo foco',
+  };
+  for (const [filename, expected] of Object.entries(expectedLabels)) {
+    const loc = JSON.parse(fs.readFileSync(path.join(ROOT, 'static', 'locales', filename), 'utf8'));
+    assert.equal(loc.agent.ask.settings.settingKeys.focusModeEnabled, expected, filename);
+  }
+});
+
+

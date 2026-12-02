@@ -60,6 +60,7 @@
     let _agentTaskReconcileTimer = null;
     let _agentTaskReconcileInFlight = false;
     const _agentTaskMissingCounts = new Map();
+    let _lastAppliedUiLanguageRevision = null;
 
     function scheduleAgentTaskReconciliation() {
         if (_agentTaskReconcileTimer || !window._agentTaskMap) return;
@@ -3461,9 +3462,20 @@
                     window.appSettings?.refreshFromServer?.(response);
                     if (typeof response.ui_language === 'string' && response.ui_language.trim()
                             && typeof window.changeLanguage === 'function') {
-                        Promise.resolve(window.changeLanguage(response.ui_language.trim())).catch((err) => {
-                            console.warn('[WS] Failed to apply broadcast ui_language:', err);
-                        });
+                        const incomingRevision = Number.isInteger(response.revision)
+                            ? response.revision
+                            : null;
+                        const shouldApplyUiLang = incomingRevision === null
+                            || _lastAppliedUiLanguageRevision === null
+                            || incomingRevision >= _lastAppliedUiLanguageRevision;
+                        if (shouldApplyUiLang) {
+                            if (incomingRevision !== null) {
+                                _lastAppliedUiLanguageRevision = incomingRevision;
+                            }
+                            Promise.resolve(window.changeLanguage(response.ui_language.trim())).catch((err) => {
+                                console.warn('[WS] Failed to apply broadcast ui_language:', err);
+                            });
+                        }
                     }
                     return;
                 }

@@ -4939,7 +4939,7 @@
                     "mergeMessagesEnabled": "合并消息",
                     "avatarReactionBubbleEnabled": "表情气泡",
                     "slopFilterEnabled": "自然表达",
-                    "focusModeEnabled": "允许打断",
+                    "focusModeEnabled": "专注模式",
                     "focusCognitionEnabled": "凝神模式",
                     "noiseReductionEnabled": "降噪",
                     "voiceInputResourceOptimizationEnabled": "智能资源优化",

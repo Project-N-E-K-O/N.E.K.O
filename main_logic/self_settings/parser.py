@@ -63,13 +63,30 @@ class ParsedIntent:
 
 
 _ENABLE_RE = re.compile(
-    r"(打开|开启|启用|开一下|打開|開啟|啟用|\bturn\s+on\b|\benable\b|\bopen\b|オンにして|켜\s*줘|включи|activa|ativa)",
+    r"(打开|开启|启用|开一下|打開|開啟|啟用|\bturn\s+on\b|\benable\b|\bopen\b|オンにして|켜\s*줘|включи|\bactiva\b|\bativa\b)",
     re.IGNORECASE,
 )
 _DISABLE_RE = re.compile(
-    r"(关闭|关掉|关一下|停用|禁用|别再|不要再|關閉|關掉|別再|\bturn\s+off\b|\bdisable\b|\bshut\s+off\b|オフにして|꺼\s*줘|выключи|desactiva|desativa)",
+    r"(关闭|关掉|关一下|停用|禁用|别再|不要再|關閉|關掉|別再|\bturn\s+off\b|\bdisable\b|\bshut\s+off\b|オフにして|꺼\s*줘|выключи|\bdesactiva\b|\bdesativa\b)",
     re.IGNORECASE,
 )
+_ENABLE_NEGATION_PREFIX_RE = re.compile(
+    r"(?:(?:不|不要|别|別|勿|不用|不必|没必要|沒必要)(?:把[^，,。.;!?]{1,8}|帮我|幫我)?|"
+    r"\bdon'?t\b|\bdo\s+not\b|\bnever\b|\bnot\s+to\b|\bno\b|\bnão\b|\bне\b)\s*$",
+    re.IGNORECASE,
+)
+_ENABLE_NEGATION_SUFFIX_RE = re.compile(r"^\s*(?:ないで|しないで|하지\s*마)")
+
+
+def _has_affirmative_enable(text: str) -> bool:
+    """Return True when ``text`` contains at least one un-negated enable verb."""
+    for match in _ENABLE_RE.finditer(text):
+        prefix = text[max(0, match.start() - 20) : match.start()]
+        suffix = text[match.end() : match.end() + 12]
+        if _ENABLE_NEGATION_PREFIX_RE.search(prefix) or _ENABLE_NEGATION_SUFFIX_RE.search(suffix):
+            continue
+        return True
+    return False
 _UNDO_RE = re.compile(
     r"(改回去|撤销|撤回|恢复刚才|还原刚才|撤銷|還原|\bundo\b|\brevert\b|\broll\s*back\b|元に戻|되돌려|отмени|deshacer|desfazer)",
     re.IGNORECASE,
@@ -88,6 +105,30 @@ _RENAME_QUERY_RE = re.compile(r"(叫我|喊我|称呼我|稱呼我|\bcall\s+me\b
 _RENAME_PATTERNS = (
     re.compile(r"(?:以后|以後|今后|今後)?\s*(?:请|請)?(?:叫我|喊我|称呼我为?|稱呼我為?)\s*[「『\"'“‘]?([^\s，。！？,!?\"'」』”’]{1,24})[」』\"'”’]?"),
     re.compile(r"\bcall\s+me\s+[\"']?([A-Za-z0-9_\- ]{1,24})[\"']?(?:[.!?,]|$)", re.IGNORECASE),
+)
+
+# Interval settings must be matched before boolean patterns so phrases like
+# "视觉搭话间隔" are never misclassified as proactiveVisionChatEnabled.
+_INTERVAL_SETTING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "proactiveVisionInterval",
+        re.compile(
+            r"(视觉(?:主动)?搭话间隔|視覺(?:主動)?搭話間隔|屏幕(?:主动)?搭话间隔|螢幕(?:主動)?搭話間隔|"
+            r"visual?\s+(?:proactive\s+)?(?:chat\s+)?interval|vision\s+(?:proactive\s+)?interval)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "proactiveChatInterval",
+        re.compile(
+            r"(主动搭话间隔|主動搭話間隔|搭话间隔|搭話間隔|proactive\s+chat\s+interval)",
+            re.IGNORECASE,
+        ),
+    ),
+)
+_INTERVAL_VALUE_RE = re.compile(
+    r"(?<!\d)(\d+)\s*(?:(?:s|sec|secs|second|seconds)\b|秒|(?![A-Za-z分小時小时]))",
+    re.IGNORECASE,
 )
 
 # Deterministic keyword-to-setting rules (ordered most specific first).
@@ -131,8 +172,6 @@ _PROACTIVE_CONTEXT_RE = re.compile(r"(主动搭话|主動搭話|\bproactive\b)",
 
 # Non-boolean writable setting patterns used to resolve targeted undo requests (e.g. "把音色改回去").
 _NON_BOOL_SETTING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("proactiveChatInterval", re.compile(r"(主动搭话间隔|主動搭話間隔|搭话间隔|搭話間隔|proactive\s+chat\s+interval)", re.IGNORECASE)),
-    ("proactiveVisionInterval", re.compile(r"(视觉(?:主动)?搭话间隔|視覺(?:主動)?搭話間隔|屏幕搭话间隔|螢幕搭話間隔|vision\s+interval)", re.IGNORECASE)),
     ("independentAsrProviderPreference", re.compile(r"(语音识别(?:提供方|引擎|服务)|語音辨識(?:提供方|引擎|服務)|asr\s*provider|faster[\s_-]*whisper)", re.IGNORECASE)),
     ("character.voice_id", re.compile(r"(音色|声音|聲音|配音|\bvoice\b|목소리|голос|\bvoz\b)", re.IGNORECASE)),
     ("ui.language", re.compile(r"(界面语言|介面語言|显示语言|顯示語言|\bui\s+language\b|\binterface\s+language\b)", re.IGNORECASE)),
@@ -221,6 +260,9 @@ def _infer_target_setting_key_from_text(text: str) -> str | None:
     direct = resolve_setting_spec(cleaned)
     if direct is not None and direct.is_writable:
         return direct.key
+    for setting_key, pattern in _INTERVAL_SETTING_PATTERNS:
+        if pattern.search(cleaned):
+            return setting_key
     has_proactive_context = bool(_PROACTIVE_CONTEXT_RE.search(cleaned))
     for setting_key, pattern in _BOOL_SETTING_PATTERNS:
         if setting_key == "focusModeEnabled" and has_proactive_context:
@@ -285,21 +327,48 @@ def parse_deterministic(
         return _resolve_undo_intent(request=request, key=key, target_text=target_text)
 
     # Structured key provided directly by the model: zero extra LLM calls.
-    if key and key.strip():
-        spec = resolve_setting_spec(key)
-        if spec is not None:
-            if norm_action == "get":
-                return ParsedIntent(action="get", key=spec.key, raw_request=request)
-            if not spec.is_writable:
-                return ParsedIntent(action="set", key=spec.key, value=value, raw_request=request)
-            if value is not None and value != "":
-                return ParsedIntent(action="set", key=spec.key, value=value, raw_request=request)
-            if spec.key == "character.persona_preset" and value is None and re.search(
-                r"(默认|預設|清除|恢复|恢復|\bdefault\b|\bclear\b|\breset\b)",
-                target_text,
-                re.IGNORECASE,
-            ):
-                return ParsedIntent(action="set", key=spec.key, value=None, raw_request=request)
+    explicit_spec = resolve_setting_spec(key) if (key and key.strip()) else None
+    if explicit_spec is not None:
+        if norm_action == "get":
+            return ParsedIntent(action="get", key=explicit_spec.key, raw_request=request)
+        if not explicit_spec.is_writable:
+            return ParsedIntent(action="set", key=explicit_spec.key, value=value, raw_request=request)
+        if value is not None and value != "":
+            return ParsedIntent(action="set", key=explicit_spec.key, value=value, raw_request=request)
+        if explicit_spec.key == "character.persona_preset" and value is None and re.search(
+            r"(默认|預設|清除|恢复|恢復|\bdefault\b|\bclear\b|\breset\b)",
+            target_text,
+            re.IGNORECASE,
+        ):
+            return ParsedIntent(action="set", key=explicit_spec.key, value=None, raw_request=request)
+        # Caller named a concrete writable setting without supplying value:
+        # restrict deterministic NL extraction strictly to that key so sibling
+        # clauses (e.g. "保持字幕不变，把降噪关闭") can never hijack another key.
+        if not target_text:
+            return None
+        if norm_action != "get" and _UNDO_RE.search(target_text) and not _WH_QUESTION_RE.search(target_text):
+            return ParsedIntent(action="undo", key=explicit_spec.key, raw_request=request)
+        if explicit_spec.value_type == "bool":
+            wants_enable = _has_affirmative_enable(target_text)
+            wants_disable = bool(_DISABLE_RE.search(target_text))
+            if wants_enable and not wants_disable:
+                return ParsedIntent(action="set", key=explicit_spec.key, value=True, raw_request=request)
+            if wants_disable and not wants_enable:
+                return ParsedIntent(action="set", key=explicit_spec.key, value=False, raw_request=request)
+        elif explicit_spec.key in ("proactiveChatInterval", "proactiveVisionInterval"):
+            num_match = _INTERVAL_VALUE_RE.search(target_text)
+            if num_match:
+                return ParsedIntent(
+                    action="set",
+                    key=explicit_spec.key,
+                    value=num_match.group(1),
+                    raw_request=request,
+                )
+        elif explicit_spec.key == "proactive.mode":
+            inferred_mode = _infer_proactive_mode_from_text(target_text)
+            if inferred_mode is not None:
+                return ParsedIntent(action="set", key="proactive.mode", value=inferred_mode, raw_request=request)
+        return None
 
     if not target_text:
         return None
@@ -333,9 +402,25 @@ def parse_deterministic(
                         raw_request=request,
                     )
 
+    # Check interval settings before boolean settings so phrases like
+    # "视觉搭话间隔" never fall through to proactiveVisionChatEnabled.
+    for setting_key, pattern in _INTERVAL_SETTING_PATTERNS:
+        if pattern.search(target_text):
+            if norm_action == "get":
+                return ParsedIntent(action="get", key=setting_key, raw_request=request)
+            num_match = _INTERVAL_VALUE_RE.search(target_text)
+            if num_match:
+                return ParsedIntent(
+                    action="set",
+                    key=setting_key,
+                    value=num_match.group(1),
+                    raw_request=request,
+                )
+            return None
+
     # Check specific boolean settings before proactive.mode so sub-item toggles
     # ("关掉看屏幕主动搭话", "关闭新闻主动搭话") are never hijacked into proactive.mode="off".
-    wants_enable = bool(_ENABLE_RE.search(target_text))
+    wants_enable = _has_affirmative_enable(target_text)
     wants_disable = bool(_DISABLE_RE.search(target_text))
     has_proactive_context = bool(_PROACTIVE_CONTEXT_RE.search(target_text))
     for setting_key, pattern in _BOOL_SETTING_PATTERNS:
@@ -440,18 +525,28 @@ async def extract_intent_with_llm(
     if not isinstance(parsed, dict):
         return None
 
-    out_action = str(parsed.get("action") or action or "set").strip().lower()
+    caller_action = (action or "").strip().lower()
+    out_action = str(parsed.get("action") or caller_action or "set").strip().lower()
     if out_action not in _VALID_ACTIONS:
-        out_action = "set"
+        out_action = "get" if caller_action == "get" else "set"
     raw_key = parsed.get("key")
     spec = resolve_setting_spec(raw_key if isinstance(raw_key, str) else None)
     out_value = parsed.get("value")
+    if caller_action == "get":
+        out_action = "get"
+        out_value = None
+    explicit_spec = resolve_setting_spec(key) if (key and key.strip()) else None
+    if explicit_spec is not None and explicit_spec.is_writable:
+        if spec is not None and spec.key != explicit_spec.key:
+            return None
+        if spec is None and out_action in ("get", "set"):
+            spec = explicit_spec
     try:
         conf = float(parsed.get("confidence", 0.8))
     except (TypeError, ValueError):
         conf = 0.5
 
-    if spec is None and out_action not in ("list", "undo"):
+    if spec is None and out_action != "list":
         return None
 
     return ParsedIntent(

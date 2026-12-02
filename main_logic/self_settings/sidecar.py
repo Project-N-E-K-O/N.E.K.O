@@ -46,9 +46,7 @@ from main_logic.self_settings.parser import parse_deterministic, strip_json_fenc
 from main_logic.self_settings.registry import resolve_setting_spec
 from main_logic.self_settings import service
 from main_logic.self_settings.service import (
-    bump_turn_generation,
     capture_sidecar_token,
-    current_turn_generation,
     is_sidecar_token_stale,
 )
 from utils.logger_config import get_module_logger
@@ -86,6 +84,7 @@ _SETTING_TOPIC_RE = re.compile(
     r"音色|声音|聲音|语言|語言|人设|人設|人格|口癖|称呼|稱呼|降噪|搭话|搭話|串门|串門|"
     r"预设|預設|设置|設定|开关|開關|密钥|金鑰|权限|權限|安静点|安靜點|少打扰|少打擾|"
     r"\bvoice\b|\blanguage\b|\bpersona\b|\bpreset\b|\bsetting[s]?\b|\bproactive\b|"
+    r"\b(?:app|ui)\s+interface\b|\binterface\s+language\b|"
     r"\bquiet\b|\bprofile\b|\bapi\s*key\b|\bpermissions?\b|\bvisits?\b|\basr\b|"
     r"音声|言語|設定|プリセット|呼び名|話しかけ|음성|언어|설정|프리셋|호칭|자막|"
     r"голос|язык|настройк|профил|voz|idioma|ajuste|perfil|configura[cç]"
@@ -250,10 +249,17 @@ async def check_turn_sidecar(
         return False
 
     norm_lang = normalize_self_settings_lang(lang)
-    evaluation = await _evaluate_turn_with_recognition_llm(
-        user_text=user_text,
-        reply_text=reply_text,
-    )
+    try:
+        evaluation = await asyncio.wait_for(
+            _evaluate_turn_with_recognition_llm(
+                user_text=user_text,
+                reply_text=reply_text,
+            ),
+            timeout=12.0,
+        )
+    except asyncio.TimeoutError:
+        logger.debug("[%s] self_settings sidecar evaluation timed out", lanlan_name)
+        return False
     if _stale():
         logger.debug("[%s] self_settings sidecar discarded stale evaluation result", lanlan_name)
         return False
@@ -337,7 +343,7 @@ async def check_turn_sidecar(
             label = setting_human_label(spec.key, norm_lang)
             msg = loc_self_settings(SIDECAR_REMIND_FALSE_REFUSAL, norm_lang).format(label=label)
             return _submit_sidecar_callback(lanlan_name, msg, lang=norm_lang, session_manager=session_manager)
-        return True
+        return False
 
     # verdict == "false_done": assistant claimed completion without executing a write.
     if _stale():

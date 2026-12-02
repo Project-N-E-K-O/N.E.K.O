@@ -204,7 +204,12 @@ def create_card(
         if existing.lanlan_name == (lanlan_name or "") and existing.setting_key == setting_key:
             if _is_expired(existing, current_time):
                 continue
-            if value_matches(existing.target_value, target_value):
+            if (
+                value_matches(existing.target_value, target_value)
+                and existing.cas_revision == cas_revision
+                and existing.cas_hash == cas_hash
+                and existing.rollback_change_id == rollback_change_id
+            ):
                 return WAITING, existing
             removed = _cards.pop(existing_task_id, None)
             if removed is not None:

@@ -391,7 +391,7 @@ defineExpose({ clear: () => { reply.value = ''; picked.value = {} } })
 .diff-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 12.5px; line-height: 1.5; }
 .diff-field { font-weight: 600; color: var(--el-text-color-regular); }
 .diff-values { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px; overflow-wrap: anywhere; }
-.diff-before { color: var(--el-text-color-secondary); text-decoration: line-through; background: var(--el-fill-color-lighter); padding: 1px 6px; border-radius: 4px; }
+.diff-before { color: var(--el-text-color-secondary); text-decoration: line-through; background: var(--el-fill-color-lighter); padding: 1px 6px; border-radius: 4px; white-space: pre-wrap; }
 .diff-arrow { color: var(--el-text-color-secondary); }
-.diff-after { color: var(--el-color-primary); font-weight: 500; background: var(--el-color-primary-light-9); padding: 1px 6px; border-radius: 4px; }
+.diff-after { color: var(--el-color-primary); font-weight: 500; background: var(--el-color-primary-light-9); padding: 1px 6px; border-radius: 4px; white-space: pre-wrap; }
 </style>

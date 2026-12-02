@@ -56,12 +56,19 @@ class _AgentMutationRoute(APIRoute):
 
         async def guarded(request: Request):
             if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-                blocked = _remote_backend_block()
-                if blocked is not None:
-                    return blocked
+                commission_id = request.path_params.get("commission_id")
+                is_self_settings_answer = (
+                    self.path.endswith("/commissions/{commission_id}/answer")
+                    and isinstance(commission_id, str)
+                    and _is_self_settings_task_id(commission_id)
+                )
+                if not is_self_settings_answer:
+                    blocked = _remote_backend_block()
+                    if blocked is not None:
+                        return blocked
 
                 path = request.url.path
-                requires_json = any(
+                requires_json = is_self_settings_answer or any(
                     path.endswith(suffix)
                     for suffix in (
                         "/flags",

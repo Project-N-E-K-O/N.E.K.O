@@ -4939,7 +4939,7 @@
                     "mergeMessagesEnabled": "Объединение сообщений",
                     "avatarReactionBubbleEnabled": "Пузырек эмоций",
                     "slopFilterEnabled": "Естественная речь",
-                    "focusModeEnabled": "Разрешить прерывание",
+                    "focusModeEnabled": "Режим фокуса",
                     "focusCognitionEnabled": "Режим сосредоточения",
                     "noiseReductionEnabled": "Шумоподавление",
                     "voiceInputResourceOptimizationEnabled": "Оптимизация голосовых ресурсов",

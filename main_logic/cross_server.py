@@ -112,9 +112,10 @@ async def _maybe_run_self_settings_sidecar(
 ) -> bool:
     """Run the 0-token self-settings prefilter and conditional sidecar check.
 
-    Returns True when the sidecar handled (or superseded as stale) the turn so
-    the caller skips the duplicate TaskBrain turn check; returns False on
-    prefilter miss, verdict ``none``, missing module, or any error.
+    Returns True only when the sidecar actually handled the turn (applied/rolled
+    back a setting, issued a confirmation card, or delivered a callback) so the
+    caller skips duplicate TaskBrain turn checks; returns False on prefilter
+    miss, stale turn, verdict ``none``, missing module, or any error.
     """
     try:
         turn = _turn_to_check(messages)
@@ -131,7 +132,7 @@ async def _maybe_run_self_settings_sidecar(
             return False
         if callable(is_stale) and is_stale():
             logger.debug("[%s] self_settings sidecar skipped stale turn before start", lanlan_name)
-            return True
+            return False
         call_kwargs: dict = {
             "lanlan_name": lanlan_name,
             "lang": language or "",
@@ -146,10 +147,6 @@ async def _maybe_run_self_settings_sidecar(
         except (TypeError, ValueError):
             logger.debug("[%s] could not inspect sidecar signature", lanlan_name)
         handled = await self_settings_sidecar.check_turn_sidecar(**call_kwargs)
-        if not handled and callable(is_stale) and is_stale():
-            # Prefilter matched self-settings and the turn became stale while running;
-            # suppress stale TaskBrain follow-up for the superseded turn as well.
-            return True
         return bool(handled)
     except Exception as exc:
         logger.debug("[%s] self_settings sidecar check failed: %s", lanlan_name, exc)
@@ -1193,18 +1190,13 @@ async def run_sync_connector(
         try:
             sidecar_handled = False
             try:
-                sidecar_handled = await asyncio.wait_for(
-                    _maybe_run_self_settings_sidecar(
-                        lanlan_name=lanlan_name,
-                        messages=recent_messages,
-                        language=analyze_lang,
-                        session_manager=session_manager_ref,
-                        is_stale=is_stale,
-                    ),
-                    timeout=12.0,
+                sidecar_handled = await _maybe_run_self_settings_sidecar(
+                    lanlan_name=lanlan_name,
+                    messages=recent_messages,
+                    language=analyze_lang,
+                    session_manager=session_manager_ref,
+                    is_stale=is_stale,
                 )
-            except asyncio.TimeoutError:
-                logger.debug(f"[{lanlan_name}] self_settings sidecar timed out; falling through to turn check")
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

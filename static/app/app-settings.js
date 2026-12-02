@@ -1467,15 +1467,31 @@
      * 从服务器加载对话设置（异步）
      * 成功时返回设置对象，失败时返回 null
      */
-    async function loadSettingsFromServer() {
+    async function loadSettingsFromServer(options) {
+        const bounded = !!(options && options.bounded);
         try {
-            const response = await fetch('/api/config/conversation-settings', {
-                method: 'GET',
-                headers: { 'Content-Type': 'application/json' }
-            });
-            if (!response.ok) return null;
-            const data = await response.json();
-            if (!data.success) return null;
+            let response;
+            let data;
+            if (bounded) {
+                const res = await _fetchConversationSettingsJsonWithTimeout(
+                    '/api/config/conversation-settings',
+                    {
+                        method: 'GET',
+                        headers: { 'Content-Type': 'application/json' }
+                    }
+                );
+                response = res.response;
+                data = res.data;
+                if (!response.ok) return null;
+            } else {
+                response = await fetch('/api/config/conversation-settings', {
+                    method: 'GET',
+                    headers: { 'Content-Type': 'application/json' }
+                });
+                if (!response.ok) return null;
+                data = await response.json();
+            }
+            if (!data || !data.success) return null;
             const hasSettings = data.settings && Object.keys(data.settings).length > 0;
             const telemetryBranch = (typeof data.telemetryBranch === 'string' && data.telemetryBranch) || null;
             const etag = _responseEtag(response);
@@ -1864,7 +1880,8 @@
                     return false;
                 }
                 const mutationVersionAtGetStart = _crossWindowMutationVersion;
-                const data = await loadSettingsFromServer();
+                const etagKeyMutationVersionsBeforeGet = _etagKeyMutationVersionsSnapshot();
+                const data = await loadSettingsFromServer({ bounded: true });
                 if (!data) return false;
                 const dataRevision = Number.isInteger(data.revision) ? data.revision : null;
                 if (dataRevision !== null
@@ -1883,6 +1900,9 @@
                     _conversationSettingsRevision = dataRevision;
                 }
                 const preservedKeys = new Set(_pendingSettingsKeys);
+                _crossWindowSettingsNewerThanEtag(etagKeyMutationVersionsBeforeGet).forEach((key) => {
+                    preservedKeys.add(key);
+                });
                 for (const key of Object.keys(_crossWindowKeyMutationVersions)) {
                     if ((_crossWindowKeyMutationVersions[key] || 0) > mutationVersionAtGetStart) {
                         preservedKeys.add(key);

@@ -22,6 +22,7 @@ import copy
 import json
 from pathlib import Path
 import time
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -1199,15 +1200,16 @@ async def test_conversational_undo_and_rest_router_rollback_and_drift(isolated_e
     assert prefs.settings["subtitleEnabled"] is False
     assert "subtitleEnabled" not in undo_text
 
-    # Apply another change to test REST router list + 409 drift + force rollback.
+    # Apply a 3-value setting change to test REST router list + 409 drift + force rollback.
+    prefs.settings["proactiveChatInterval"] = 15
     await execute_tool_call(
         lanlan_name="Lanlan",
         lang="zh",
-        arguments={"action": "set", "key": "focusModeEnabled", "value": "true"},
-        raw_user_text="开启专注模式",
+        arguments={"action": "set", "key": "proactiveChatInterval", "value": "30"},
+        raw_user_text="把主动搭话间隔改成30秒",
         session_manager=isolated_env["sm"],
     )
-    assert prefs.settings["focusModeEnabled"] is True
+    assert prefs.settings["proactiveChatInterval"] == 30
 
     app = FastAPI()
     app.include_router(self_settings_router.router)
@@ -1223,26 +1225,29 @@ async def test_conversational_undo_and_rest_router_rollback_and_drift(isolated_e
     body = resp_list.json()
     assert body["success"] is True
     assert len(body["changes"]) >= 3
-    focus_change = body["changes"][0]
-    assert focus_change["setting_key"] == "focusModeEnabled"
-    assert focus_change["status"] == "applied"
+    interval_change = body["changes"][0]
+    assert interval_change["setting_key"] == "proactiveChatInterval"
+    assert interval_change["old_value"] == 15
+    assert interval_change["new_value"] == 30
+    assert interval_change["status"] == "applied"
 
-    # Simulate external drift before rollback -> 409 setting_drifted.
-    prefs.settings["focusModeEnabled"] = False
+    # Simulate external drift to a 3rd value (45) before rollback -> 409 setting_drifted and stays 45.
+    prefs.settings["proactiveChatInterval"] = 45
     resp_drift = client.post(
-        f"/api/self-settings/changes/{focus_change['change_id']}/rollback",
+        f"/api/self-settings/changes/{interval_change['change_id']}/rollback",
         json={"force": False},
     )
     assert resp_drift.status_code == 409
     drift_body = resp_drift.json()
     assert drift_body["success"] is False
     assert drift_body["code"] == "setting_drifted"
-    assert drift_body["current_value"] is False
-    assert drift_body["expected_value"] is True
+    assert drift_body["current_value"] == 45
+    assert drift_body["expected_value"] == 30
+    assert prefs.settings["proactiveChatInterval"] == 45
 
-    # Force rollback -> 200 and marks original reverted.
+    # Force rollback -> 200, restores original value (15), and marks original record reverted.
     resp_force = client.post(
-        f"/api/self-settings/changes/{focus_change['change_id']}/rollback",
+        f"/api/self-settings/changes/{interval_change['change_id']}/rollback",
         json={"force": True},
     )
     assert resp_force.status_code == 200
@@ -1250,6 +1255,7 @@ async def test_conversational_undo_and_rest_router_rollback_and_drift(isolated_e
     assert rb_body["success"] is True
     assert rb_body["change"]["via"] == "rollback"
     assert rb_body["reverted_change"]["status"] == "reverted"
+    assert prefs.settings["proactiveChatInterval"] == 15
 
     # Cross-origin browser request must be rejected with 403.
     resp_xorigin = client.get(
@@ -2196,5 +2202,444 @@ async def test_sidecar_discards_stale_write_after_newer_tool_write(isolated_env,
     assert prefs.settings["subtitleEnabled"] is False
     changes = await ledger.list_changes(limit=10)
     assert all(c["via"] != "sidecar" for c in changes)
+
+
+# ---------------------------------------------------------------------------
+# CodeRabbit review regression tests (Major + Minor batch)
+# ---------------------------------------------------------------------------
+
+
+def test_registry_int_large_digit_string_returns_out_of_range():
+    """Oversized integer strings (>4300 digits) must return int_out_of_range without raising ValueError."""
+    spec = resolve_setting_spec("proactiveChatInterval")
+    assert spec is not None
+    ok, val, err = validate_and_coerce_value(spec, "9" * 4301)
+    assert ok is False
+    assert val is None
+    assert err == "int_out_of_range"
+    ok_zero, val_zero, err_zero = validate_and_coerce_value(spec, "0" * 5000)
+    assert ok_zero is False
+    assert val_zero is None
+    assert err_zero == "int_out_of_range"
+    ok_padded, val_padded, err_padded = validate_and_coerce_value(spec, "000000000000030s")
+    assert ok_padded is True
+    assert val_padded == 30
+    assert err_padded == ""
+
+
+def test_parser_word_boundaries_negation_interval_precedence_and_explicit_key():
+    """Verify ES/PT word boundaries, negated enables, interval precedence, and explicit key scoping."""
+    # Spanish / Portuguese enable vs disable word boundaries.
+    p_es_on = parser.parse_deterministic(action="set", request="Activa los subtítulos", key=None, value=None)
+    assert p_es_on is not None and p_es_on.key == "subtitleEnabled" and p_es_on.value is True
+    p_es_off = parser.parse_deterministic(action="set", request="Desactiva los subtítulos", key=None, value=None)
+    assert p_es_off is not None and p_es_off.key == "subtitleEnabled" and p_es_off.value is False
+    p_pt_on = parser.parse_deterministic(action="set", request="Ativa as legendas", key=None, value=None)
+    assert p_pt_on is not None and p_pt_on.key == "subtitleEnabled" and p_pt_on.value is True
+    p_pt_off = parser.parse_deterministic(action="set", request="Desativa as legendas", key=None, value=None)
+    assert p_pt_off is not None and p_pt_off.key == "subtitleEnabled" and p_pt_off.value is False
+
+    # Negated enable phrases must never resolve to subtitleEnabled=True.
+    for negated in ("不要打开字幕", "别打开字幕", "don't turn on subtitles", "do not enable subtitles"):
+        res = parser.parse_deterministic(action="set", request=negated, key=None, value=None)
+        assert res is None or res.value is not True, f"Negated phrase wrongly enabled: {negated!r} -> {res}"
+    p_pos = parser.parse_deterministic(action="set", request="打开字幕", key=None, value=None)
+    assert p_pos is not None and p_pos.key == "subtitleEnabled" and p_pos.value is True
+
+    # Interval patterns match BEFORE boolean patterns for undo, get, and set.
+    p_undo_interval = parser.parse_deterministic(action="undo", request="撤销视觉搭话间隔", key=None, value=None)
+    assert p_undo_interval is not None and p_undo_interval.action == "undo" and p_undo_interval.key == "proactiveVisionInterval"
+    p_get_interval = parser.parse_deterministic(action="get", request="视觉搭话间隔", key=None, value=None)
+    assert p_get_interval is not None and p_get_interval.action == "get" and p_get_interval.key == "proactiveVisionInterval"
+    p_set_interval = parser.parse_deterministic(action="set", request="把视觉搭话间隔设为30秒", key=None, value=None)
+    assert p_set_interval is not None and p_set_interval.key == "proactiveVisionInterval" and p_set_interval.value == "30"
+    # Phrase mentioning vision interval without number must NOT fall through to boolean toggle.
+    p_no_num = parser.parse_deterministic(action="set", request="打开视觉搭话间隔", key=None, value=None)
+    assert p_no_num is None
+    # Vision proactive chat toggle without interval still hits proactiveVisionChatEnabled.
+    p_vision_off = parser.parse_deterministic(action="set", request="关掉视觉搭话", key=None, value=None)
+    assert p_vision_off is not None and p_vision_off.key == "proactiveVisionChatEnabled" and p_vision_off.value is False
+
+    # Structured writable key without value must NEVER hijack another setting key mentioned in text.
+    p_scoped = parser.parse_deterministic(
+        action="set",
+        request="保持字幕不变，把降噪关闭",
+        key="noiseReductionEnabled",
+        value=None,
+    )
+    assert p_scoped is not None
+    assert p_scoped.key == "noiseReductionEnabled"
+    assert p_scoped.value is False
+
+
+@pytest.mark.asyncio
+async def test_parser_llm_guards_get_action_explicit_key_and_unrecognized_undo(monkeypatch):
+    """LLM fallback must preserve caller action='get', enforce explicit writable keys, and reject undo(key=None)."""
+    import utils.llm_client as llm_client_mod
+
+    llm_outputs: list[str] = []
+
+    class _FakeLLM:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def ainvoke(self, _messages):
+            return SimpleNamespace(content=llm_outputs.pop(0))
+
+    async def _fake_create_llm(*_args, **_kwargs):
+        return _FakeLLM()
+
+    class _FakeCM:
+        async def aget_model_api_config(self, _tier):
+            return {"model": "fake-mini", "api_key": "k", "base_url": "http://example.invalid"}
+
+    monkeypatch.setattr(llm_client_mod, "create_chat_llm_async", _fake_create_llm)
+    cm = _FakeCM()
+
+    # 1. Caller action='get' must stay 'get' with value=None even if model tries to emit 'set'.
+    llm_outputs.append('{"action": "set", "key": "subtitleEnabled", "value": true, "confidence": 0.95}')
+    res_get = await parser.extract_intent_with_llm(
+        action="get",
+        request="字幕开了吗",
+        key=None,
+        value=None,
+        config_manager=cm,
+    )
+    assert res_get is not None
+    assert res_get.action == "get"
+    assert res_get.key == "subtitleEnabled"
+    assert res_get.value is None
+
+    # 2. Unrecognized target for undo must return None (never undo(key=None)).
+    llm_outputs.append('{"action": "undo", "key": "nonexistent_setting", "value": null, "confidence": 0.9}')
+    res_undo = await parser.extract_intent_with_llm(
+        action="undo",
+        request="undo the mystery tweak",
+        key=None,
+        value=None,
+        config_manager=cm,
+    )
+    assert res_undo is None
+
+    # 3. Caller passed valid writable key: reject mismatched key returned by LLM.
+    llm_outputs.append('{"action": "set", "key": "subtitleEnabled", "value": false, "confidence": 0.9}')
+    res_mismatch = await parser.extract_intent_with_llm(
+        action="set",
+        request="保持字幕不变，把降噪关闭",
+        key="noiseReductionEnabled",
+        value=None,
+        config_manager=cm,
+    )
+    assert res_mismatch is None
+
+
+@pytest.mark.asyncio
+async def test_ledger_atomic_record_change_with_reverts_change_id(tmp_path):
+    """Recording a rollback with reverts_change_id must atomically insert and mark reverted, rejecting duplicates."""
+    db_path = tmp_path / "atomic_ledger.db"
+    led = SelfSettingsLedger(db_path=db_path)
+
+    orig = await led.record_change(
+        lanlan_name="Lanlan",
+        setting_key="subtitleEnabled",
+        target_scope="global",
+        risk="low",
+        via="tool",
+        old_value=False,
+        new_value=True,
+    )
+    rb = await led.record_change(
+        lanlan_name="Lanlan",
+        setting_key="subtitleEnabled",
+        target_scope="global",
+        risk="low",
+        via="rollback",
+        old_value=True,
+        new_value=False,
+        reverts_change_id=orig["change_id"],
+    )
+    refreshed_orig = await led.get_change(orig["change_id"])
+    assert refreshed_orig is not None
+    assert refreshed_orig["status"] == "reverted"
+    assert refreshed_orig["reverted_by_change_id"] == rb["change_id"]
+
+    # Second rollback referencing the already-reverted target must fail and insert NO orphan row.
+    with pytest.raises(RuntimeError, match="revert_target_not_applied"):
+        await led.record_change(
+            lanlan_name="Lanlan",
+            setting_key="subtitleEnabled",
+            target_scope="global",
+            risk="low",
+            via="rollback",
+            old_value=True,
+            new_value=False,
+            reverts_change_id=orig["change_id"],
+        )
+    all_rows = await led.list_changes(limit=20)
+    assert len(all_rows) == 2
+
+
+@pytest.mark.asyncio
+async def test_persona_preset_init_one_failure_preserves_recent_history(isolated_env):
+    """If init_one raises during persona_preset apply, characters roll back and recent.json is never cleared."""
+    cm = isolated_env["cm"]
+    sm = isolated_env["sm"]
+    clear_calls: list[str] = []
+
+    async def _failing_init_one(_name, **_kwargs):
+        raise RuntimeError("init_one boom")
+
+    async def _spy_clear(_cm, name):
+        clear_calls.append(name)
+
+    configure_host(
+        get_config_manager=lambda: cm,
+        get_session_manager=lambda: sm,
+        get_init_one_catgirl=lambda: _failing_init_one,
+        clear_character_recent_history=_spy_clear,
+    )
+    from utils.persona_presets import list_persona_presets
+
+    valid_preset_id = list_persona_presets()[0]["preset_id"]
+    spec = resolve_setting_spec("character.persona_preset")
+    assert spec is not None
+    res = await service._apply_setting_mutation(
+        spec,
+        valid_preset_id,
+        lanlan_name="Lanlan",
+        lang="zh",
+        via="tool",
+        session_manager=sm,
+    )
+    assert res["success"] is False
+    assert res["error"] == "persona_preset_apply_failed"
+    assert clear_calls == []
+    # Characters must have been restored without persona_override.
+    saved_chars = await cm.aload_characters()
+    assert "_reserved" not in saved_chars["猫娘"]["Lanlan"] or "persona_override" not in saved_chars["猫娘"]["Lanlan"].get("_reserved", {})
+
+
+@pytest.mark.asyncio
+async def test_conversation_and_ui_language_record_ledger_before_slow_broadcast(isolated_env, monkeypatch):
+    """Ledger entries must be committed inside the lock before slow WS broadcast runs."""
+    ledger = isolated_env["ledger"]
+    sm = isolated_env["sm"]
+    broadcast_order: list[tuple[str, int]] = []
+
+    async def _spy_notify(revision: int, changed_keys: list[str], *, ui_language: str | None = None):
+        del revision, ui_language
+        rows = await ledger.list_changes(limit=20)
+        broadcast_order.append((changed_keys[0], len(rows)))
+
+    monkeypatch.setattr(service, "_notify_settings_changed", _spy_notify)
+
+    spec_sub = resolve_setting_spec("subtitleEnabled")
+    assert spec_sub is not None
+    res_sub = await service._apply_setting_mutation(
+        spec_sub,
+        True,
+        lanlan_name="Lanlan",
+        lang="zh",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_sub["success"] is True
+    assert broadcast_order[-1] == ("subtitleEnabled", 1)
+
+    spec_ui = resolve_setting_spec("ui.language")
+    assert spec_ui is not None
+    res_ui = await service._apply_setting_mutation(
+        spec_ui,
+        "ja",
+        lanlan_name="Lanlan",
+        lang="zh",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_ui["success"] is True
+    assert broadcast_order[-1] == ("ui.language", 2)
+
+
+@pytest.mark.asyncio
+async def test_rollback_conflict_rereads_fresh_value_and_ui_language_compares_raw_override(isolated_env, monkeypatch):
+    """CAS conflict in rollback_change must return fresh current_value, and ui.language must compare raw_override."""
+    prefs = isolated_env["prefs"]
+    ledger = isolated_env["ledger"]
+    sm = isolated_env["sm"]
+
+    # 1. ui.language _extract_comparable_current_value always returns raw_override (even when expected_value != None).
+    ui_spec = resolve_setting_spec("ui.language")
+    assert ui_spec is not None
+    assert service._extract_comparable_current_value(
+        ui_spec,
+        {"value": "ja", "raw_override": None},
+        "ja",
+    ) is None
+
+    # 2. Simulate concurrent CAS drift between initial read and write inside rollback_change.
+    prefs.settings["proactiveChatInterval"] = 15
+    rec = await ledger.record_change(
+        lanlan_name="Lanlan",
+        setting_key="proactiveChatInterval",
+        target_scope="global",
+        risk="low",
+        via="tool",
+        old_value=15,
+        new_value=30,
+    )
+    prefs.settings["proactiveChatInterval"] = 30
+
+    orig_apply = service._apply_setting_mutation
+
+    async def _drifting_apply(*args, **kwargs):
+        del args, kwargs
+        prefs.settings["proactiveChatInterval"] = 77
+        return {"success": False, "drifted": True}
+
+    monkeypatch.setattr(service, "_apply_setting_mutation", _drifting_apply)
+    rb = await service.rollback_change(rec["change_id"], force=False, session_manager=sm, ledger=ledger)
+    monkeypatch.setattr(service, "_apply_setting_mutation", orig_apply)
+    assert rb["success"] is False
+    assert rb["status_code"] == 409
+    assert rb["code"] == "setting_drifted"
+    assert rb["current_value"] == 77
+    assert rb["expected_value"] == 30
+
+
+def test_cards_create_card_supersedes_on_cas_or_rollback_change_id_mismatch():
+    """Pending card reuse requires matching target_value, cas_revision, cas_hash, and rollback_change_id."""
+    cards.reset_for_tests()
+    try:
+        outcome1, c1 = cards.create_card(
+            lanlan_name="Lanlan",
+            lang="zh",
+            setting_key="autoMemoryRecallEnabled",
+            risk="medium",
+            via="tool",
+            target_name="",
+            target_value=False,
+            old_value=True,
+            restarts_session=False,
+            clears_recent_history=False,
+            conflict_warnings=[],
+            diffs=[{"field": "autoMemoryRecallEnabled", "before": "on", "after": "off"}],
+            short_summary="s1",
+            cas_revision=1,
+            cas_hash=None,
+            rollback_change_id=None,
+        )
+        assert outcome1 == cards.ASKED
+
+        # Identical baseline -> WAITING reuse.
+        outcome2, c2 = cards.create_card(
+            lanlan_name="Lanlan",
+            lang="zh",
+            setting_key="autoMemoryRecallEnabled",
+            risk="medium",
+            via="tool",
+            target_name="",
+            target_value=False,
+            old_value=True,
+            restarts_session=False,
+            clears_recent_history=False,
+            conflict_warnings=[],
+            diffs=[{"field": "autoMemoryRecallEnabled", "before": "on", "after": "off"}],
+            short_summary="s1",
+            cas_revision=1,
+            cas_hash=None,
+            rollback_change_id=None,
+        )
+        assert outcome2 == cards.WAITING
+        assert c2.question_id == c1.question_id
+
+        # Changed cas_revision -> supersede and issue fresh card.
+        outcome3, c3 = cards.create_card(
+            lanlan_name="Lanlan",
+            lang="zh",
+            setting_key="autoMemoryRecallEnabled",
+            risk="medium",
+            via="tool",
+            target_name="",
+            target_value=False,
+            old_value=True,
+            restarts_session=False,
+            clears_recent_history=False,
+            conflict_warnings=[],
+            diffs=[{"field": "autoMemoryRecallEnabled", "before": "on", "after": "off"}],
+            short_summary="s2",
+            cas_revision=2,
+            cas_hash=None,
+            rollback_change_id=None,
+        )
+        assert outcome3 == cards.ASKED
+        assert c3.question_id != c1.question_id
+        assert c1.question_id in c3.superseded_question_ids
+
+        # Changed rollback_change_id -> supersede and issue fresh card.
+        outcome4, c4 = cards.create_card(
+            lanlan_name="Lanlan",
+            lang="zh",
+            setting_key="autoMemoryRecallEnabled",
+            risk="medium",
+            via="rollback",
+            target_name="",
+            target_value=False,
+            old_value=True,
+            restarts_session=False,
+            clears_recent_history=False,
+            conflict_warnings=[],
+            diffs=[{"field": "autoMemoryRecallEnabled", "before": "on", "after": "off"}],
+            short_summary="s3",
+            cas_revision=2,
+            cas_hash=None,
+            rollback_change_id="sc-1234",
+        )
+        assert outcome4 == cards.ASKED
+        assert c4.question_id != c3.question_id
+        assert c3.question_id in c4.superseded_question_ids
+    finally:
+        cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_sidecar_false_refusal_non_writable_and_interface_language_prefilter(isolated_env, monkeypatch):
+    """Sidecar must not mark non-writable false_refusal handled, must drop unused imports, and match app interface."""
+    assert not hasattr(sidecar, "bump_turn_generation")
+    assert not hasattr(sidecar, "current_turn_generation")
+
+    assert sidecar.looks_like_self_settings_turn("Switch the app interface to Spanish", "Sure") is True
+    assert sidecar.looks_like_self_settings_turn("Change the TypeScript interface to add a field", "Done") is False
+
+    async def _eval_non_writable(*, user_text: str, reply_text: str, config_manager=None):
+        del user_text, reply_text, config_manager
+        return {"verdict": "false_refusal", "action": "set", "key": "api_keys", "value": None}
+
+    monkeypatch.setattr(sidecar, "_evaluate_turn_with_recognition_llm", _eval_non_writable)
+    handled = await check_turn_sidecar(
+        lanlan_name="Lanlan",
+        lang="en",
+        user_text="Change my API key setting",
+        reply_text="I cannot change that",
+        session_manager=isolated_env["sm"],
+    )
+    assert handled is False
+
+
+def test_visit_ui_location_label_points_to_visits_section():
+    """UI_LOCATION_LABELS['visit'] must point to the Visits section broadly rather than only Allow Visits."""
+    from config.prompts.prompts_self_settings import UI_LOCATION_LABELS
+
+    visit_labels = UI_LOCATION_LABELS["visit"]
+    assert set(visit_labels.keys()) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+    assert "允许串门" not in visit_labels["zh"]
+    assert "Allow Visits" not in visit_labels["en"]
+    assert "Visits" in visit_labels["en"]
+    assert "串门" in visit_labels["zh"]
+
 
 

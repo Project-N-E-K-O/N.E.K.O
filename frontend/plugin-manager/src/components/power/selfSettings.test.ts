@@ -574,6 +574,30 @@ describe('SettingChangesTab.vue history, disruptive warning, and 409 drift flow'
     expect(container.querySelector('[data-testid="settings-pending-asks"]')).toBeNull()
     expect(container.querySelector('[data-change-id="chg-low-1"]')).toBeTruthy()
   })
+
+  it('surfaces an independent pending-questions error alert without hiding loaded history when listConsoleQuestions fails', async () => {
+    selfSettingsApi.listSettingChanges
+      .mockResolvedValueOnce({ success: true, changes: [sampleLowChange] })
+      .mockResolvedValueOnce({ success: true, changes: [sampleLowChange] })
+    selfSettingsApi.listConsoleQuestions
+      .mockRejectedValueOnce({ response: { status: 502 } })
+      .mockResolvedValueOnce({ questions: [] })
+
+    const { container } = await mount(SettingChangesTab)
+
+    // History table remains visible and global error is NOT shown.
+    expect(container.querySelector('[data-testid="settings-error"]')).toBeNull()
+    expect(container.querySelector('[data-change-id="chg-low-1"]')).toBeTruthy()
+    // Pending section renders an explicit warning alert instead of failing silently.
+    const pendingError = container.querySelector('[data-testid="settings-pending-load-error"]')
+    expect(pendingError).toBeTruthy()
+    expect(pendingError?.textContent).toContain(powerEn.settings.errors.service_unavailable)
+
+    // Clicking refresh clears the pending error once listConsoleQuestions recovers.
+    await click(container.querySelector('[data-testid="settings-refresh"]'))
+    expect(container.querySelector('[data-testid="settings-pending-load-error"]')).toBeNull()
+    expect(container.querySelector('[data-testid="settings-pending-asks"]')).toBeNull()
+  })
 })
 
 describe('FamiliarRuntime.vue settings tab wiring', () => {

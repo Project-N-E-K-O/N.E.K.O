@@ -985,7 +985,13 @@ def validate_and_coerce_value(spec: SettingSpec, raw_value: Any) -> tuple[bool, 
             text = raw_value.strip()
             match = re.fullmatch(r"(\d+)\s*(?:s|sec|secs|second|seconds|秒)?", text, re.IGNORECASE)
             if match:
-                parsed = int(match.group(1))
+                digits = match.group(1).lstrip("0") or "0"
+                if len(digits) > 12:
+                    return False, None, "int_out_of_range"
+                try:
+                    parsed = int(digits)
+                except ValueError:
+                    return False, None, "int_out_of_range"
         if parsed is None:
             return False, None, "invalid_int"
         if spec.int_range is not None:

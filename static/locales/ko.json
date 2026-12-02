@@ -4939,7 +4939,7 @@
                     "mergeMessagesEnabled": "메시지 병합",
                     "avatarReactionBubbleEnabled": "표정 말풍선",
                     "slopFilterEnabled": "자연스러운 표현",
-                    "focusModeEnabled": "인터럽트 허용",
+                    "focusModeEnabled": "집중 모드",
                     "focusCognitionEnabled": "집중 모드",
                     "noiseReductionEnabled": "노이즈 제거",
                     "voiceInputResourceOptimizationEnabled": "스마트 리소스 최적화",

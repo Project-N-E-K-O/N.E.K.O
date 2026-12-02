@@ -131,36 +131,55 @@ class SelfSettingsLedger:
         clears_recent_history: bool,
         status: str,
         change_id: str | None,
+        reverts_change_id: str | None = None,
     ) -> dict[str, Any]:
         cid = change_id or f"sc-{uuid.uuid4().hex[:12]}"
         created_at = _utc_now_iso()
         old_json = json.dumps(old_value, ensure_ascii=False, sort_keys=True)
         new_json = json.dumps(new_value, ensure_ascii=False, sort_keys=True)
         with closing(self._connect_sync()) as conn:
-            conn.execute(
-                """
-                INSERT INTO setting_changes (
-                    change_id, lanlan_name, setting_key, target_scope, risk, via,
-                    old_value_json, new_value_json, restarts_session, clears_recent_history,
-                    status, reverted_by_change_id, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
-                """,
-                (
-                    cid,
-                    lanlan_name or "",
-                    setting_key,
-                    target_scope,
-                    risk,
-                    via,
-                    old_json,
-                    new_json,
-                    1 if restarts_session else 0,
-                    1 if clears_recent_history else 0,
-                    status,
-                    created_at,
-                ),
-            )
-            conn.commit()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO setting_changes (
+                        change_id, lanlan_name, setting_key, target_scope, risk, via,
+                        old_value_json, new_value_json, restarts_session, clears_recent_history,
+                        status, reverted_by_change_id, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+                    """,
+                    (
+                        cid,
+                        lanlan_name or "",
+                        setting_key,
+                        target_scope,
+                        risk,
+                        via,
+                        old_json,
+                        new_json,
+                        1 if restarts_session else 0,
+                        1 if clears_recent_history else 0,
+                        status,
+                        created_at,
+                    ),
+                )
+                if reverts_change_id:
+                    cursor = conn.execute(
+                        """
+                        UPDATE setting_changes
+                        SET status = 'reverted', reverted_by_change_id = ?
+                        WHERE change_id = ? AND status = 'applied'
+                        """,
+                        (cid, reverts_change_id),
+                    )
+                    if cursor.rowcount == 0:
+                        conn.rollback()
+                        raise RuntimeError("revert_target_not_applied")
+                conn.commit()
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
             row = conn.execute(
                 "SELECT * FROM setting_changes WHERE change_id = ?",
                 (cid,),
@@ -182,8 +201,9 @@ class SelfSettingsLedger:
         clears_recent_history: bool = False,
         status: str = "applied",
         change_id: str | None = None,
+        reverts_change_id: str | None = None,
     ) -> dict[str, Any]:
-        """Insert a setting change record off the event loop."""
+        """Insert a setting change record (and optionally mark a target reverted) atomically off the event loop."""
         return await asyncio.to_thread(
             self._record_change_sync,
             lanlan_name=lanlan_name,
@@ -197,6 +217,7 @@ class SelfSettingsLedger:
             clears_recent_history=clears_recent_history,
             status=status,
             change_id=change_id,
+            reverts_change_id=reverts_change_id,
         )
 
     def _get_change_sync(self, change_id: str) -> dict[str, Any] | None:
