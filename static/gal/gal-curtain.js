@@ -130,6 +130,8 @@
   try { inputChan = new BroadcastChannel('neko-gal-curtain'); } catch (e) { inputChan = null; }
   document.addEventListener('click', function (e) {
     if (!S.active || !HOST || !document.body.classList.contains('neko-gal-waiting')) return;
+    // Theater in this same page (web): its own listener handles the click; one entry only.
+    if (global.nekoTheaterRuntime && global.nekoTheaterRuntime.isActive && global.nekoTheaterRuntime.isActive()) return;
     var t = e.target;
     if (t && t.closest && t.closest('#react-chat-window-root') && !t.closest('input, textarea, button, a, [role="button"]')) sendInput({ kind: 'advance' });
   }, true);
@@ -377,7 +379,8 @@
       .then(function (b) { S.sources = b && b.ok ? b : null; return S.sources; }).catch(function () { return null; })
       .then(function (src) {
         // The service starts on first use and the first answer can fail; try once more.
-        if (src || retry) return src;
+        if (src) return src;
+        if (retry) { sourcesP = null; return null; }   // do not pin a failure for the rest of the page
         return new Promise(function (res) { setTimeout(res, 3000); }).then(function () { return loadSources(true); });
       });
     return sourcesP;
@@ -489,6 +492,7 @@
       var m = pick(lib.bgm, desc, false);
       if (m) setBgm(m.url);
       var want = [];
+      if (!S.active || S.sceneKey !== desc) return;   // show ended / switched off meanwhile
       if (!b && canGenImage()) want.push('bg');
       if (!m && canGenMusic()) want.push('bgm');
       if (!want.length) return;
@@ -533,7 +537,7 @@
     S.cgCount += 1;
     var kind = item ? 'item' : (act ? 'event' : 'memory');
     var before = S.lines.slice(-3, -1).map(function (x) { return x.text; });
-    var body = { scene: S.sceneKey.replace(/地点：|时间：|天气：|氛围：/g, '').replace(/；/g, '，'), before: before, line: text,
+    var body = { heroine: S.heroine || '', scene: S.sceneKey.replace(/地点：|时间：|天气：|氛围：/g, '').replace(/；/g, '，'), before: before, line: text,
                  cg: { kind: kind, show: text.slice(0, 110), because: (before[before.length - 1] || '这一刻').slice(0, 110) } };
     var mine = S.cg = { kind: kind, pending: true };
     S.cgLeft = kind === 'item' ? 2 : 3;
@@ -606,15 +610,21 @@
     if (S.active || !enabled()) return;
     ensure();
     S.active = true; S.cgCount = 0; S.cgShown = {}; S.lines = []; S.sceneKey = ''; S.bg = ''; S.bgm = ''; S.chapter = ''; S.quiet = CG_QUIET_LINES - 2;
+    clearBackdrops();
     root.classList.add('on');
     document.body.classList.add('neko-gal-curtain-on');
     stageEv('begin');
+    sourcesP = null;   // every show reads the current settings / service state
     loadSources();
     log('start', S.storyId);
+  }
+  function clearBackdrops() {
+    [bgA, bgB].forEach(function (b) { if (b) { b.classList.remove('show'); b.style.backgroundImage = ''; } });
   }
   function stop(reason) {
     if (!S.active) return;
     S.active = false;
+    clearBackdrops();
     // The in-window furball box (gal-mirror.js) and its click area go away with the show.
     try { if (global.nekoGalMirror) global.nekoGalMirror.hide(); } catch (e) { }
     showChoices([]);
@@ -686,12 +696,15 @@
     try {
       if (d.kind === 'snapshot') {
         S.storyId = d.storyId || S.storyId;
+        if (d.catgirlName) S.heroine = String(d.catgirlName);
         S.scene = d.scene || S.scene;
         start();
+        if (!S.active) return;   // curtain switched off: no backdrop work, no generation requests
         if (d.scene && d.scene.summary) applyScene(d.scene.summary, d.scene.chapter);
         if (d.scene && d.scene.terminal) hideCg();
       } else if (d.kind === 'performance') {
         start();
+        if (!S.active) return;
         // 换场：这一段的场景旁白（没有就用节点梗概）决定背景
         var narr = (d.groups || []).filter(function (g) { return g.type === 'narration'; }).map(function (g) { return g.text; }).join('。');
         // 有幕名时按幕换景，背景用这一幕的梗概（比单段旁白完整）；没有幕名才看旁白
@@ -719,6 +732,8 @@
     // Narration is hidden only while the curtain really shows a picture; with no
     // background / illustration (no library, generation off, service down) the
     // dialog box keeps narration and actions exactly as before.
+    // Confirm in this visible window, open the selector in the click, then end the show.
+    requestEnd: function () { requestEnd(); },
     hidesNarration: function () { return S.active && !!S.showing; },
     enabled: enabled,
     setEnabled: function (on) { try { localStorage.setItem(KEY_ON, on ? 'on' : 'off'); } catch (e) { } if (!on) stop('disabled'); return enabled(); },

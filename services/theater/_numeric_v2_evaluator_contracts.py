@@ -516,7 +516,8 @@ async def _verify_contract_boundaries(
                 fixed_rule=required.index(_ev._FIXED_ORIGINAL_CAUSE_RULE) if fixed_originals_present else None,
                 sources={row["id"]: row for row in source_catalog()},
                 fixed_refs=[f"c{i}" for i, block in enumerate(candidates) if block.get("program_fixed_original")],
-                departure_rule=route_rule_index if check_departure_scope else None)
+                departure_rule=route_rule_index if check_departure_scope else None,
+                route_rule=route_rule_index if has_route_rule else None)
             # Warn from the rows expand_report kept: dropped side rows (history,
             # suggestions, unbindable author rows) may be malformed or off-draft.
             kept = expanded.pop("_kept_findings", [])

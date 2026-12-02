@@ -920,6 +920,7 @@
     }
     function skipPlayback() {
         if (!state.active || state.phase !== 'performing' || !committedSnapshot) return false;
+        galAdvancePending = false; galTypeFast = false;
         var speechIds = currentSpeechAllowlist();
         state.queueToken += 1;
         publishSpeechAllowlist();
@@ -967,7 +968,8 @@
         return new Promise(function (resolve) {
             var timer = 0;
             function done() {
-                window.clearInterval(timer); galAdvanceWaiter = null;
+                window.clearInterval(timer);
+                if (galAdvanceWaiter === done) galAdvanceWaiter = null;   // a newer wait may already be registered
                 emitStage('waiting', { on: false });
                 resolve(token === state.queueToken);
             }
@@ -995,6 +997,8 @@
     }, true);
     async function playPerformance(performance, revision, options) {
         var token = ++state.queueToken;
+        // A click during the previous performance's last line must not skip this one's first wait.
+        galAdvancePending = false; galTypeFast = false;
         publishSpeechAllowlist();
         var groups = performanceHistoryGroups(performance, options && options.displayPhase || 'ordinary');
         emitStage('performance', {

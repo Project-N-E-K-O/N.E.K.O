@@ -82,7 +82,8 @@ class SourcesMixin(object):
             return {'available': True, 'model': cfg.get('model'), 'host': urlparse(cfg.get('base') or '').hostname or ''}
         except Exception as e:  # noqa: BLE001
             r = str(e)
-            why = {'image_not_configured': '主程序「API 设置」里还没填图像接口',
+            why = {'image_custom_api_disabled': '主程序「API 设置」里关掉了自定义 API',
+                   'image_not_configured': '主程序「API 设置」里还没填图像接口',
                    'image_config_incomplete': '主程序的图像接口没填完整（地址 / 模型 / 密钥）'}.get(r)
             if not why and r.startswith('image_provider_unsupported'):
                 why = '主程序选的图像服务这里还不支持（请在 API 设置里选「OpenAI」或「自定义（OpenAI 兼容）」）'

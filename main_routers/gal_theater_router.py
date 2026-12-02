@@ -152,8 +152,8 @@ def _port_open(port):
 
 
 def _stop_service():
-    global _proc
-    p, _proc = _proc, None
+    global _proc, _gen_port
+    p, _proc, _gen_port = _proc, None, 0
     if p is not None and p.poll() is None:
         try:
             p.terminate()
@@ -161,6 +161,7 @@ def _stop_service():
         except Exception:  # noqa: BLE001
             try:
                 p.kill()
+                p.wait(5)   # reap it, so no orphan keeps running
             except Exception:  # noqa: BLE001
                 pass
 
@@ -169,8 +170,11 @@ def ensure_service():
     """Start the generation service if this process has not started it yet."""
     global _proc, _gen_port
     with _proc_lock:
-        if _proc is not None and _proc.poll() is None and _gen_port:
+        if _proc is not None and _proc.poll() is None and _gen_port and _port_open(_gen_port):
             return True
+        # Anything else left from an earlier attempt (still starting, or port not listening)
+        # is stopped before a new child is started: at most one service per main process.
+        _stop_service()
         if not _is_packaged() and not (_SERVICE_DIR / 'gen_service.py').is_file():
             logger.warning('gal theater: services/gal_theater/gen_service.py missing')
             return False
@@ -224,6 +228,8 @@ def ensure_service():
             if _gen_port and _port_open(_gen_port):
                 return True
             time.sleep(0.25)
+        logger.warning('gal theater: gen service not ready in time; stopping it')
+        _stop_service()
         return False
 
 

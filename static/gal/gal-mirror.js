@@ -27,7 +27,11 @@
   function bind(h) {
     if (h.setOnTheaterSubmit) h.setOnTheaterSubmit(function (text) { send({ t: 'submit', text: String(text || '') }); });
     if (h.setOnTheaterSuggestedInputSelect) h.setOnTheaterSuggestedInputSelect(function (text) { send({ t: 'choice', text: String(text || '') }); });
-    if (h.setOnTheaterEnd) h.setOnTheaterEnd(function () { send({ t: 'end' }); });
+    // "End performance" in the box: confirm here (the chat window is hidden), same path as the ✕.
+    if (h.setOnTheaterEnd) h.setOnTheaterEnd(function () {
+      var c = global.nekoGalCurtain;
+      if (c && typeof c.requestEnd === 'function') c.requestEnd(); else send({ t: 'end' });
+    });
   }
   function show(props) {
     var h = host(), o = overlay();
@@ -38,7 +42,7 @@
       document.body.classList.add('neko-gal-mirror-on');
       o.style.display = '';            // the shell hides it in the pet window at startup
       bind(h);
-      try { if (h.setChatSurfaceMode) h.setChatSurfaceMode('compact'); } catch (e) { }
+      try { h.setViewProps(props); } catch (e) { }   // theater projection first: compact is then not saved as a preference
       try { h.openWindow(); } catch (e) { }
     }
     lastProps = props;

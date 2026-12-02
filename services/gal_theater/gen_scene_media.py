@@ -32,7 +32,22 @@ import uuid
 
 import gen_image_quality as IQ   # M22：统一画风 / 质检 / 角色参考
 
-import gal_paths  # M45
+import gal_paths
+
+
+def _as_bool(value, default=False):
+    """Same reading of a config flag as the main app (utils/config_manager/_shared.py)."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ('true', '1', 'yes', 'on'):
+            return True
+        if lowered in ('false', '0', 'no', 'off', ''):
+            return False
+    return default  # M45
 DEMO_ENV = gal_paths.HOME
 GEN_DIR = gal_paths.GEN_IMG
 GEN_URL = '/static/vn/assets/gen/'
@@ -348,6 +363,10 @@ class SceneMediaMixin(object):
         # 48911 /api/config/core_api 只返回打码后的密钥（__NEKO_SECRET_MASKED__），不能直接用；
         # 真实配置在主程序当前存储根的 config/core_config.json（存储根从 /api/storage/location/status 读）
         raw = self._read_core_config()
+        # Same gate as the main app (core_config.py: resolve_image_config(enabled=ENABLE_CUSTOM_API)):
+        # with "custom API" switched off the stored image keys must not be used.
+        if not _as_bool(raw.get('enableCustomApi', False)):
+            raise RuntimeError('image_custom_api_disabled')
         provider = raw.get('imageModelProvider') or ''
         if provider in ('', 'disabled'):
             raise RuntimeError('image_not_configured')
@@ -568,9 +587,15 @@ CG_STYLE = {
 CG_SYSTEM = (
     '你是视觉小说的插图指导。给你：场景、插图前的两句台词、出图那一句台词、编剧写的画面和出图理由。'
     '把它变成一条英文生图提示词，要求：画面内容必须就是这一句台词正在发生的事，不要加剧情里没有的动作或物品；'
-    '女主外观固定为：%s；玩家（男主）不露正脸，只出现手、背影或肩膀；'
+    '%s玩家（男主）不露正脸，只出现手、背影或肩膀；'
     '写清楚人物在做什么、位置关系、手里的东西、地点、时间、天气光线。不要文字、不要水印。'
-    '只输出 JSON：{"prompt":"English prompt","check":"中文一句话：这张图对应哪句台词的哪件事"}' % HEROINE_LOOK)
+    '只输出 JSON：{"prompt":"English prompt","check":"中文一句话：这张图对应哪句台词的哪件事"}')
+
+
+def _cg_system(look):
+    # The heroine is the character on stage: use her card's look when there is one,
+    # otherwise describe nothing fixed (never a stand-in demo heroine).
+    return CG_SYSTEM % (('女主外观：%s；' % look) if look else '')
 
 
 def _img_ext(img):
@@ -585,6 +610,7 @@ class SceneCGMixin(object):
     def cg_start(self, payload):
         payload = payload or {}
         cg = payload.get('cg') or {}
+        heroine = str(payload.get('heroine') or '').strip()[:40]
         kind = cg.get('kind')
         show = str(cg.get('show') or '').strip()
         because = str(cg.get('because') or '').strip()
@@ -612,6 +638,7 @@ class SceneCGMixin(object):
                    'result': {'key': key, 'kind': kind, 'show': show, 'because': because, 'line': line}}
             st['jobs'][mid] = job
         job['custom'] = custom
+        job['heroine'] = heroine
         threading.Thread(target=self._cg_run, args=(job, scene, before, line, kind, show, because),
                          daemon=True).start()
         return 202, {'ok': True, 'cached': False, 'media_id': mid, 'key': key}
@@ -625,7 +652,8 @@ class SceneCGMixin(object):
             else:
                 # M22：文本模型限流 / 空正文 / 坏 JSON 时不再整张失败——按画面描述在本地拼提示词
                 try:
-                    data = self._cg_prompt(scene, before, line, kind, show, because)
+                    data = self._cg_prompt(scene, before, line, kind, show, because,
+                                           look=self._heroine_card(job.get('heroine'))[1])
                     if not str((data or {}).get('prompt') or '').strip():
                         raise ValueError('empty')
                 except Exception as e:  # noqa: BLE001
@@ -710,13 +738,24 @@ class SceneCGMixin(object):
                     out[v.get('emotion')] = u
         return out
 
-    def _cg_prompt(self, scene, before, line, kind, show, because):
+    def _heroine_card(self, name):
+        """(card id, look) of the character card named like the heroine on stage, or (None, '')."""
+        import gen_cast
+        if not name or not os.path.isdir(gen_cast.CAST_DIR):
+            return None, ''
+        for cid in os.listdir(gen_cast.CAST_DIR):
+            card = gen_cast.read_card(cid) or {}
+            if name in [card.get('name')] + list(card.get('aliases') or []):
+                return cid, str(card.get('look') or '')
+        return None, ''
+
+    def _cg_prompt(self, scene, before, line, kind, show, because, look=''):
         if self._model_config is None and not getattr(self, '_profile_captured', False):
             self.capture_user_profile()
         user = ('场景：%s\n插图前两句：%s\n出图这一句：%s\n类型：%s\n画面：%s\n出图理由：%s'
                 % (scene or '（无）', ' / '.join(before) or '（无）', line, kind, show, because))
         reply = self._call_real_model(
-            [{'role': 'system', 'content': CG_SYSTEM}, {'role': 'user', 'content': user}],
+            [{'role': 'system', 'content': _cg_system(look)}, {'role': 'user', 'content': user}],
             operation='cg_prompt', max_tokens=4000,   # 推理模型会先花掉大半预算
             response_format={'type': 'json_object'}, thinking={'type': 'disabled'})
         from gen_story import repair_json
@@ -732,7 +771,10 @@ class SceneCGMixin(object):
         if not ref:
             shows_her = any(w in who_text for w in ('她', 'girl', 'her ', 'hand', 'face', '手', '脸', '耳'))
             if kind != 'item' or shows_her:
-                ref, ref_name = IQ.cast_ref('yui'), 'Yui'
+                # Fall back to the character on stage only: never to another character's sheet.
+                cid, _ = self._heroine_card(job.get('heroine'))
+                if cid:
+                    ref, ref_name = IQ.cast_ref(cid), job.get('heroine')
         job['result']['ref_name'] = ref_name if ref else None
         prompt, mk = IQ.build_cg_prompt(body, kind, job.get('scene') or '', bool(ref))
         job['result']['body'] = body

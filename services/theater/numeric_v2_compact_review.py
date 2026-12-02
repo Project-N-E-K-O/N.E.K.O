@@ -65,7 +65,7 @@ def messages_for_audit(data):
 
 
 def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sources, fixed_refs,
-                  departure_rule=None):
+                  departure_rule=None, route_rule=None):
     """Expand an explicit whole-draft verdict, never turn missing fields into clearance."""
     # SYSTEM names every auxiliary field; providers without structured output
     # often fill them even when this contract did not declare them. Only those
@@ -87,9 +87,12 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
     # id (p0, p1...) it saw in the data as the cause. Only the cause pointer is
     # unusable; the finding itself still counts, so treat it as "no prior".
     # The fixed-original-cause rule is about that pointer, so it stays strict.
+    # These rules are about the cause pointer itself (fixed original cause; the
+    # departure rule needs d0): an unknown pointer there still fails the report.
+    strict_prior_rules = {rule for rule in (fixed_rule, route_rule, departure_rule) if rule is not None}
     prior_enum = item_schema["prior_ref"]["enum"]
     findings = [{**row, "prior_ref": ""} if isinstance(row, dict) and isinstance(row.get("prior_ref"), str)
-                and row["prior_ref"] not in prior_enum and row.get("rule_index") != fixed_rule else row
+                and row["prior_ref"] not in prior_enum and row.get("rule_index") not in strict_prior_rules else row
                 for row in payload["findings"]]
     payload = {**payload, "findings": findings}
     # The quote is verbatim but tagged with the wrong block: when it occurs in
