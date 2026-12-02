@@ -118,7 +118,6 @@ def test_dialogue_identity_is_english_compact_and_passes_hygiene() -> None:
     tokens = count_tokens(DIALOGUE_AGENT_IDENTITY)
     task_tokens = count_tokens(texts.TASK_AGENT_IDENTITY)
     assert tokens <= 600, f"DIALOGUE_AGENT_IDENTITY too large: {tokens} tokens"
-    assert tokens <= 800
     assert tokens < task_tokens // 4
     # Pure English before the dynamic boundary.
     assert not _CJK_RE.search(DIALOGUE_AGENT_IDENTITY)

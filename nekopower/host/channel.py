@@ -30,6 +30,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -200,7 +201,7 @@ def _clamp_float(value: Any, *, default: float, low: float, high: float) -> floa
         parsed = float(value)
     except (TypeError, ValueError):
         return default
-    if parsed != parsed:  # NaN
+    if not math.isfinite(parsed):
         return default
     return max(low, min(parsed, high))
 

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import json
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -704,7 +703,8 @@ def test_validate_inbound_images_enforces_bounds() -> None:
 async def test_proactive_turn_route_prechecks_and_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     from fastapi import HTTPException
     import app.agent_server as agent_facade
-    from app.agent_server import api_runtime, nekopower_mount
+    import app.agent_server.api_runtime as api_runtime
+    import app.agent_server.nekopower_mount as nekopower_mount
 
     ready_called = False
 
@@ -786,7 +786,8 @@ async def test_end_to_end_messenger_real_runtime_gateway_and_proactive_payload(
 ) -> None:
     """Drive the full stack: proactive payload -> HTTP route -> ChannelService -> real InProcessRuntime & MCP gateway."""
     import app.agent_server as agent_facade
-    from app.agent_server import api_runtime, nekopower_mount
+    import app.agent_server.api_runtime as api_runtime
+    import app.agent_server.nekopower_mount as nekopower_mount
     from main_logic.proactive_chat.messenger import build_messenger_turn_payload
     from nekopower.runtime.prompt import DIALOGUE_AGENT_IDENTITY
     from nekopower.runtime.session import TRANSCRIPT_FILE

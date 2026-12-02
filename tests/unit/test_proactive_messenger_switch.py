@@ -582,7 +582,7 @@ async def test_messenger_output_over_token_limit_is_rejected_without_delivery(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(generation, "count_tokens", lambda text: len(text))
+    monkeypatch.setattr(generation, "count_tokens", len)
 
     async def _long_reply(_url: str, **_kwargs):
         return _FakeResponse(
