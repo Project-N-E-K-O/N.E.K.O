@@ -24,7 +24,17 @@
       </div>
     </div>
 
-    <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" data-testid="settings-error" />
+    <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" show-icon class="block" data-testid="settings-error" />
+    <el-alert
+      v-if="rollbackError"
+      :title="rollbackError"
+      type="error"
+      closable
+      show-icon
+      class="block"
+      data-testid="settings-rollback-error"
+      @close="rollbackError = ''"
+    />
     <p v-if="note" class="muted status-note" role="status" data-testid="settings-note">{{ note }}</p>
 
     <section v-if="pendingQuestions.length || questionsError" class="pending-asks" data-testid="settings-pending-asks">
@@ -283,7 +293,8 @@ const statusFilter = ref('')
 const loaded = ref(false)
 const loading = ref(false)
 const busy = ref('')
-const error = ref('')
+const loadError = ref('')
+const rollbackError = ref('')
 const questionsError = ref('')
 const note = ref('')
 const confirmOpen = ref(false)
@@ -400,9 +411,9 @@ async function load() {
     }
     if (changesOutcome.status === 'fulfilled') {
       changes.value = Array.isArray(changesOutcome.value?.changes) ? changesOutcome.value.changes : []
-      error.value = ''
+      loadError.value = ''
     } else {
-      error.value = describeError(changesOutcome.reason)
+      loadError.value = describeError(changesOutcome.reason)
     }
   } finally {
     if (gen === loadGeneration) {
@@ -413,7 +424,7 @@ async function load() {
 }
 
 function onClickRestore(item: SettingChange) {
-  error.value = ''
+  rollbackError.value = ''
   note.value = ''
   if (item.restarts_session || item.clears_recent_history) {
     confirmTarget.value = item
@@ -442,7 +453,7 @@ async function confirmForceRollback() {
 
 async function executeRollback(item: SettingChange, force: boolean) {
   busy.value = item.change_id
-  error.value = ''
+  rollbackError.value = ''
   note.value = ''
   try {
     await rollbackSettingChange(item.change_id, { force })
@@ -468,7 +479,7 @@ async function executeRollback(item: SettingChange, force: boolean) {
       confirmOpen.value = false
       confirmTarget.value = null
       closeDriftDialog()
-      error.value = describeError(failure)
+      rollbackError.value = describeError(failure)
     }
   } finally {
     busy.value = ''

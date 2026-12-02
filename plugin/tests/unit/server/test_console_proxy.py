@@ -556,3 +556,51 @@ async def test_self_settings_changes_rollback_questions_and_remote_exemptions(ap
             assert len(seen) == seen_before
     finally:
         await upstream.aclose()
+
+
+async def test_read_console_questions_fetches_concurrently_with_short_agent_timeout(
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """read_console_questions runs agent and main fetches via asyncio.gather with a 5s agent timeout."""
+    import asyncio
+    import config
+
+    main_started = asyncio.Event()
+    agent_timeouts: list[Any] = []
+    simulate_timeout = False
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.port == config.TOOL_SERVER_PORT and request.url.path == "/console/questions":
+            agent_timeouts.append(request.extensions.get("timeout"))
+            if simulate_timeout:
+                raise httpx.ReadTimeout("agent timed out")
+            # Would deadlock if _read_agent() ran sequentially before _read_main().
+            await asyncio.wait_for(main_started.wait(), timeout=2.0)
+            return httpx.Response(200, json={"questions": [{"task_id": "task-1", "question": {"id": "a1"}}]})
+        if request.url.port == config.MAIN_SERVER_PORT and request.url.path == "/api/agent/questions":
+            main_started.set()
+            return httpx.Response(
+                200,
+                json={"questions": [{"task_id": "self-settings:Lan:q1", "question": {"id": "q1"}}]},
+            )
+        return httpx.Response(404, json={"detail": "unhandled"})
+
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    monkeypatch.setattr(console_proxy, "_http", lambda: upstream)
+    monkeypatch.setattr(console_proxy, "_remote", lambda: False)
+
+    try:
+        async with _client(app) as client:
+            r = await client.get("/console/questions", headers=_page_reads())
+            assert r.status_code == 200
+            assert [row["task_id"] for row in r.json()["questions"]] == ["task-1", "self-settings:Lan:q1"]
+            assert agent_timeouts[-1] == {"connect": 1.0, "read": 5.0, "write": 5.0, "pool": 5.0}
+
+            simulate_timeout = True
+            r_to = await client.get("/console/questions", headers=_page_reads())
+            assert r_to.status_code == 200
+            assert r_to.json()["agent_unreadable"] is True
+            assert [row["task_id"] for row in r_to.json()["questions"]] == ["self-settings:Lan:q1"]
+    finally:
+        await upstream.aclose()

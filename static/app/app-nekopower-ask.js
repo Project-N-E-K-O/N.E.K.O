@@ -103,11 +103,28 @@
         return tr('agent.ask.settings.settingKeys.' + field, field);
     }
 
+    var DEFAULT_CONFLICT_LOCATIONS = {
+        privacy_mode_blocks_vision: 'privacy',
+        custom_prompt_conflicts_with_preset: 'character_editor',
+        voice_incompatible_or_starting: 'api_settings'
+    };
+    var MISSING_LOCATION_SENTINEL = '__NEKO_MISSING_LOCATION__';
+
     function settingConflictText(warning) {
-        var vars = warning.uiLocationId
-            ? { location: tr('agent.ask.settings.uiLocations.' + warning.uiLocationId, warning.uiLocationId) }
-            : undefined;
-        return tr('agent.ask.settings.conflicts.' + warning.code, warning.message || warning.code, vars);
+        var locId = warning.uiLocationId || DEFAULT_CONFLICT_LOCATIONS[warning.code] || '';
+        var location = locId ? tr('agent.ask.settings.uiLocations.' + locId, locId) : '';
+        if (location) {
+            return tr('agent.ask.settings.conflicts.' + warning.code, warning.message || warning.code, { location: location });
+        }
+        var rendered = tr(
+            'agent.ask.settings.conflicts.' + warning.code,
+            warning.message || warning.code,
+            { location: MISSING_LOCATION_SENTINEL }
+        );
+        if (rendered.indexOf(MISSING_LOCATION_SENTINEL) !== -1) {
+            return warning.message || warning.code;
+        }
+        return rendered;
     }
 
     function settingChangeOf(asked, detail) {
@@ -241,7 +258,7 @@
             || asked.category === 'self_setting'
             || asked.category === 'self_persona';
         var isSelfPersona = Boolean(settingChange && settingChange.isPersona) || asked.category === 'self_persona';
-        var rawOptions = Array.isArray(asked.options)
+        var rawOptions = Array.isArray(asked.options) && asked.options.length > 0
             ? asked.options
             : (Array.isArray(asked.choices) ? asked.choices : []);
         var options = rawOptions.filter(function (option) {
@@ -271,7 +288,9 @@
             ? settingFieldLabel(settingChange.settingKey)
             : '';
         var line = shape === 'permission'
-            ? (said.line || questionText || settingFallbackLine || whole || text(detail.title) || text(detail.tool) || text(asked.category))
+            ? (isSelfSetting
+                ? (said.line || questionText || settingFallbackLine || whole || text(detail.title) || text(detail.tool) || text(asked.category))
+                : (said.line || whole || text(detail.title) || text(detail.tool) || text(asked.category) || questionText))
             : [questionText, text(asked.details)].filter(Boolean).join(' ');
         if (!line && questions.length) line = questions.map(function (item) { return item.text; }).filter(Boolean).join(' ');
         return {
@@ -312,7 +331,18 @@
         var asked = question && typeof question === 'object' ? question : {};
         var s = shown || view(asked);
         if (s.planApproval || Boolean(s.planText)) return 'heavy';
-        if (s.isSelfSetting && s.shape === 'permission') return 'light';
+        if (s.isSelfSetting && s.shape === 'permission') {
+            if (
+                s.isSelfPersona
+                || !s.settingChange
+                || s.settingChange.conflictWarnings.length > 0
+                || s.settingChange.restartsSession
+                || s.settingChange.clearsRecentHistory
+            ) {
+                return 'heavy';
+            }
+            return 'light';
+        }
         if (s.shape === 'words') return 'words';
         if (s.shape === 'permission') {
             var wholeBlocked = Boolean(s.wholeBlocked) || Boolean(s.requireWholeBeforeApprove && !s.whole) || Boolean(s.lineCut && !s.whole);
@@ -453,14 +483,26 @@
                 resolve(null);
             }, READ_MS);
         });
+        var fetchOpts = gate ? { cache: 'no-store', signal: gate.signal } : { cache: 'no-store' };
         var read = (async function () {
             try {
-                var response = await fetch('/api/agent/questions', gate ? { cache: 'no-store', signal: gate.signal } : { cache: 'no-store' });
-                if (!response.ok) return null;
-                var result = await response.json();
+                var response = await fetch('/api/agent/questions', fetchOpts);
+                if (response.ok) {
+                    var result = await response.json();
+                    return {
+                        rows: Array.isArray(result && result.questions) ? result.questions : [],
+                        agentUnreadable: Boolean(result && result.agent_unreadable)
+                    };
+                }
+                // Main endpoint preserves non-2xx (e.g. 502) when NekoPower is ON and agent_server
+                // is down; fall back to local_only=1 so main_server self-settings cards still render
+                // while agentUnreadable prevents wiping existing task cards.
+                var localResponse = await fetch('/api/agent/questions?local_only=1', fetchOpts);
+                if (!localResponse.ok) return null;
+                var localResult = await localResponse.json();
                 return {
-                    rows: Array.isArray(result && result.questions) ? result.questions : [],
-                    agentUnreadable: Boolean(result && result.agent_unreadable)
+                    rows: Array.isArray(localResult && localResult.questions) ? localResult.questions : [],
+                    agentUnreadable: true
                 };
             } catch (_) {
                 return null;
@@ -617,7 +659,12 @@
         var settling = Boolean(options.settle);
         var settingChange = shown.settingChange;
         var personaDiffMissing = Boolean(shown.isSelfPersona && (!settingChange || settingChange.diffs.length === 0));
-        var settingDiffOpen = Boolean(settingChange && (settingChange.isPersona || !settingChange.hasLongDiff));
+        var hasApproveButton = tier === 'light'
+            && shown.shape === 'permission'
+            && shown.options.some(function (option) { return option !== 'deny'; });
+        var settingDiffOpen = Boolean(
+            settingChange && (hasApproveButton || settingChange.isPersona || !settingChange.hasLongDiff)
+        );
         var buttons = [];
         var input = null;
 
@@ -905,14 +952,24 @@
 
             var heavyHintText = (shown.planApproval || shown.planText)
                 ? word('heavyPlanHint')
-                : shown.shape === 'permission'
-                    ? word('heavyPermissionHint')
-                    : word('heavyQuestionsHint');
+                : (shown.isSelfSetting && shown.settingChange && shown.settingChange.conflictWarnings.length > 0)
+                    ? settingConflictText(shown.settingChange.conflictWarnings[0])
+                    : (shown.isSelfSetting && shown.settingChange && shown.settingChange.clearsRecentHistory)
+                        ? tr('agent.ask.settings.clearsRecentHistory', 'This change will clear recent conversation history (undoing will not restore cleared messages).')
+                        : (shown.isSelfSetting && shown.settingChange && shown.settingChange.restartsSession)
+                            ? tr('agent.ask.settings.restartsSession', 'This change will end the current voice/chat session.')
+                            : shown.shape === 'permission'
+                                ? word('heavyPermissionHint')
+                                : word('heavyQuestionsHint');
             var heavyHint = el('div', {
                 fontSize: '11px', color: 'var(--neko-popup-text-sub, #666)',
                 overflow: 'hidden', display: '-webkit-box', webkitBoxOrient: 'vertical', webkitLineClamp: '1', overflowWrap: 'anywhere'
             }, heavyHintText);
             heavyHint.className = 'task-ask-heavy-hint';
+            if (heavyHintText) heavyHint.title = heavyHintText;
+            if (shown.isSelfSetting && shown.settingChange && shown.settingChange.conflictWarnings.length > 0) {
+                heavyHint.dataset.settingWarning = shown.settingChange.conflictWarnings[0].code;
+            }
             box.appendChild(heavyHint);
 
             var heavyRow = el('div', ROW);

@@ -670,12 +670,14 @@ describe('the question above the composer of the compact chat', () => {
       shown.unmount();
     }
 
-    // Long non-persona diff collapses by default and can be expanded.
+    // Long non-persona diff stays expanded by default whenever an approve choice is offered,
+    // and can still be collapsed/re-expanded manually; deny-only long diffs collapse by default.
     const longSettingAsk = {
       kind: 'permission',
       id: 'q-setting-long',
       category: 'self_setting',
-      options: ['once', 'deny'],
+      options: [],
+      choices: ['once', 'deny'],
       line: 'Update voice setting?',
       detail: {
         setting_change: {
@@ -691,10 +693,18 @@ describe('the question above the composer of the compact chat', () => {
     };
     const longShown = show(ask(longSettingAsk, {}, 'self-settings:Lan:q-setting-long'), 'card');
     expect(longShown.at('.nekopower-ask-line').textContent).toBe('Update voice setting?');
+    expect([...longShown.container.querySelectorAll('[data-choice]')].map(n => n.getAttribute('data-choice')))
+      .toEqual(['once', 'deny']);
+    expect(longShown.at('[data-ask-setting-diffs]')).toBeTruthy();
+    fireEvent.click(longShown.at('[data-ask-setting-diff="toggle"]'));
     expect(longShown.at('[data-ask-setting-diffs]')).toBeNull();
     fireEvent.click(longShown.at('[data-ask-setting-diff="toggle"]'));
     expect(longShown.at('[data-ask-setting-diffs]')).toBeTruthy();
     longShown.unmount();
+
+    const denyOnlyLong = show(ask({ ...longSettingAsk, id: 'q-setting-deny-only', options: ['deny'], choices: undefined }, {}, 'self-settings:Lan:q-setting-deny-only'), 'card');
+    expect(denyOnlyLong.at('[data-ask-setting-diffs]')).toBeNull();
+    denyOnlyLong.unmount();
 
     // Missing diffs on self_persona disables approval while keeping deny clickable.
     const emptyPersona = show(ask({
@@ -711,6 +721,66 @@ describe('the question above the composer of the compact chat', () => {
     expect((emptyPersona.at('[data-choice="deny"]') as HTMLButtonElement).disabled).toBe(false);
     expect(emptyPersona.at('[data-setting-warning="diff_missing"]')).toBeTruthy();
     emptyPersona.unmount();
+  });
+
+  it('fills default conflict locations, falls back to backend message when location is missing, and scopes questionText precedence to self-settings', () => {
+    const words: Record<string, string> = {
+      'agent.ask.settings.uiLocations.privacy': 'Privacy Mode',
+      'agent.ask.settings.conflicts.privacy_mode_blocks_vision': 'Turn off Privacy Mode in {{location}}.',
+      'agent.ask.settings.conflicts.custom_loc_only': 'Edit manually in {{location}}.',
+    };
+    vi.stubGlobal('t', (key: string, arg?: unknown) => {
+      const params = arg && typeof arg === 'object' ? (arg as Record<string, unknown>) : null;
+      const fallback = typeof arg === 'string' ? arg : (typeof params?.defaultValue === 'string' ? params.defaultValue : key);
+      const tpl = Object.prototype.hasOwnProperty.call(words, key) ? words[key] : fallback;
+      return String(tpl).replace(/\{\{(\w+)\}\}/g, (_, name: string) =>
+        params && Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : '');
+    });
+
+    const locAsk = {
+      kind: 'permission',
+      id: 'q-loc-fallback',
+      category: 'self_setting',
+      options: ['once', 'deny'],
+      question: 'Enable vision?',
+      detail: {
+        setting_change: {
+          setting_key: 'proactive.vision_enabled',
+          risk: 'medium',
+          conflict_warnings: [
+            { code: 'privacy_mode_blocks_vision' },
+            { code: 'custom_loc_only', message: 'Voice session is currently starting; try again soon.' },
+          ],
+          diffs: [{ field: 'proactive.vision_enabled', before: false, after: true }],
+        },
+      },
+    };
+    const shown = show(ask(locAsk, {}, 'self-settings:Lan:q-loc-fallback'), 'card');
+    expect(shown.at('[data-setting-warning="privacy_mode_blocks_vision"]').textContent)
+      .toBe('Turn off Privacy Mode in Privacy Mode.');
+    expect(shown.at('[data-setting-warning="custom_loc_only"]').textContent)
+      .toBe('Voice session is currently starting; try again soon.');
+    shown.unmount();
+
+    // Non-self-setting permission card keeps command/whole precedence over questionText.
+    const cmdView = askView({
+      kind: 'permission',
+      id: 'q-cmd-prec',
+      options: ['once', 'deny'],
+      question: 'Friendly prompt text',
+      detail: { command: 'rm -rf ./tmp' },
+    });
+    expect(cmdView.line).toBe('rm -rf ./tmp');
+
+    // Empty options array falls back to choices on regular permission asks too.
+    const choiceFallback = askView({
+      kind: 'permission',
+      id: 'q-empty-opts',
+      options: [],
+      choices: ['once', 'deny'],
+      detail: { command: 'echo ok' },
+    });
+    expect(choiceFallback.options).toEqual(['once', 'deny']);
   });
 
   it('never renders familiar CommissionDetail deep links for self-settings:* or domain=self_settings cards', () => {

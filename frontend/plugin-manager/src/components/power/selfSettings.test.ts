@@ -601,6 +601,41 @@ describe('SettingChangesTab.vue history, disruptive warning, and 409 drift flow'
     expect(container.querySelector('[data-testid="settings-pending-load-error"]')).toBeNull()
     expect(container.querySelector('[data-testid="settings-pending-asks"]')).toBeNull()
   })
+
+  it('keeps rollbackError visible when a concurrent load() resolves after a rollback failure', async () => {
+    let resolveSlowLoad!: (val: { success: boolean; changes: SettingChange[] }) => void
+    const slowLoadPromise = new Promise<{ success: boolean; changes: SettingChange[] }>((resolve) => {
+      resolveSlowLoad = resolve
+    })
+    selfSettingsApi.listSettingChanges
+      .mockResolvedValueOnce({ success: true, changes: [sampleLowChange] })
+      .mockReturnValueOnce(slowLoadPromise)
+    selfSettingsApi.listConsoleQuestions.mockResolvedValue({ questions: [] })
+    selfSettingsApi.rollbackSettingChange.mockRejectedValueOnce({
+      response: { status: 400, data: { code: 'already_reverted' } },
+    })
+
+    const { container } = await mount(SettingChangesTab)
+    // Start a slow refresh load().
+    await click(container.querySelector('[data-testid="settings-refresh"]'))
+    // While load() is still in flight, click Restore and have rollback fail.
+    await click(container.querySelector('[data-setting-restore="chg-low-1"]'))
+    const rbErr = container.querySelector('[data-testid="settings-rollback-error"]')
+    expect(rbErr).toBeTruthy()
+    expect(rbErr?.textContent).toContain(powerEn.settings.errors.already_reverted)
+
+    // Now finish the earlier load() — rollbackError must NOT be wiped!
+    resolveSlowLoad({ success: true, changes: [sampleLowChange] })
+    await flush()
+    expect(container.querySelector('[data-testid="settings-error"]')).toBeNull()
+    expect(container.querySelector('[data-testid="settings-rollback-error"]')?.textContent)
+      .toContain(powerEn.settings.errors.already_reverted)
+
+    // Closing the rollback alert dismisses it cleanly.
+    const closeBtn = container.querySelector('[data-testid="settings-rollback-error"] .el-alert__close-btn')
+    await click(closeBtn)
+    expect(container.querySelector('[data-testid="settings-rollback-error"]')).toBeNull()
+  })
 })
 
 describe('FamiliarRuntime.vue settings tab wiring', () => {

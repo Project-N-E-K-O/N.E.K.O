@@ -95,11 +95,28 @@ function settingFieldLabel(field: string): string {
   return i18n(`agent.ask.settings.settingKeys.${field}`, field);
 }
 
+const DEFAULT_CONFLICT_LOCATIONS: Record<string, string> = {
+  privacy_mode_blocks_vision: 'privacy',
+  custom_prompt_conflicts_with_preset: 'character_editor',
+  voice_incompatible_or_starting: 'api_settings',
+};
+const MISSING_LOCATION_SENTINEL = '__NEKO_MISSING_LOCATION__';
+
 function settingConflictText(warning: SettingConflictWarning): string {
-  const vars = warning.uiLocationId
-    ? { location: i18n(`agent.ask.settings.uiLocations.${warning.uiLocationId}`, warning.uiLocationId) }
-    : undefined;
-  return i18n(`agent.ask.settings.conflicts.${warning.code}`, warning.message || warning.code, vars);
+  const locId = warning.uiLocationId || DEFAULT_CONFLICT_LOCATIONS[warning.code] || '';
+  const location = locId ? i18n(`agent.ask.settings.uiLocations.${locId}`, locId) : '';
+  if (location) {
+    return i18n(`agent.ask.settings.conflicts.${warning.code}`, warning.message || warning.code, { location });
+  }
+  const rendered = i18n(
+    `agent.ask.settings.conflicts.${warning.code}`,
+    warning.message || warning.code,
+    { location: MISSING_LOCATION_SENTINEL },
+  );
+  if (rendered.includes(MISSING_LOCATION_SENTINEL)) {
+    return warning.message || warning.code;
+  }
+  return rendered;
 }
 
 function settingChangeOf(
@@ -261,7 +278,7 @@ export function askView(question: Record<string, unknown>) {
     || question.category === 'self_setting'
     || question.category === 'self_persona';
   const isSelfPersona = Boolean(settingChange?.isPersona) || question.category === 'self_persona';
-  const rawOptions = Array.isArray(question.options)
+  const rawOptions = Array.isArray(question.options) && question.options.length > 0
     ? question.options
     : (Array.isArray(question.choices) ? question.choices : []);
   const options = rawOptions.filter((option): option is string => {
@@ -310,7 +327,9 @@ export function askView(question: Record<string, unknown>) {
   const questionText = questionKey ? i18n(questionKey, text(question.question), questionParams) : text(question.question);
   const settingFallbackLine = settingChange?.settingKey ? settingFieldLabel(settingChange.settingKey) : '';
   const line = shape === 'permission'
-    ? said.line || questionText || settingFallbackLine || whole || text(detail.title) || text(detail.tool) || text(question.category)
+    ? (isSelfSetting
+      ? said.line || questionText || settingFallbackLine || whole || text(detail.title) || text(detail.tool) || text(question.category)
+      : said.line || whole || text(detail.title) || text(detail.tool) || text(question.category) || questionText)
     : [questionText, text(question.details)].filter(Boolean).join(' ');
   return {
     shape,
@@ -385,8 +404,9 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
   // Keep plan text visible by default on pending approvals so a misleading summary cannot hide edits.
   const [planOpen, setPlanOpen] = useState(open);
   useEffect(() => { setPlanOpen(open); }, [draftKey, open]);
+  const hasApproveOption = view.shape === 'permission' && view.options.some(option => option !== 'deny');
   const defaultSettingDiffOpen = Boolean(
-    open && view.settingChange && (view.settingChange.isPersona || !view.settingChange.hasLongDiff),
+    open && view.settingChange && (hasApproveOption || view.settingChange.isPersona || !view.settingChange.hasLongDiff),
   );
   const [settingDiffOpen, setSettingDiffOpen] = useState(defaultSettingDiffOpen);
   useEffect(() => { setSettingDiffOpen(defaultSettingDiffOpen); }, [draftKey, defaultSettingDiffOpen]);
