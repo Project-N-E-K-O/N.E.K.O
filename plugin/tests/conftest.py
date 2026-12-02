@@ -45,6 +45,17 @@ from tests.xdist_crash_guard import (  # noqa: E402
 
 import asyncio.events as _events
 import os
+
+# Load anyio's asyncio backend now, before any test can patch asyncio. It binds
+# `from asyncio import sleep` once per process, so a test that patches the
+# global asyncio.sleep while the backend loads for the first time would leave
+# anyio.sleep_forever() returning at once and break later TestClient WebSockets.
+# The module is private to anyio; if a release moves it, skip the preload
+# rather than fail collection of every test.
+try:
+    import anyio._backends._asyncio  # noqa: F401
+except ImportError:
+    pass
 from collections.abc import AsyncIterator
 from pathlib import Path
 
