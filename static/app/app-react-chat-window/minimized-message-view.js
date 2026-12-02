@@ -1,18 +1,145 @@
 (function () {
     'use strict';
 
-    function createView({ onGesture }) {
+    function createView({ onGesture, onAction }) {
         const frame = document.createElement('section');
         frame.className = 'message-bubble-assistant neko-minimized-message-frame';
         frame.inert = true;
         frame.innerHTML = `
             <button class="icon-button neko-minimized-message-close" type="button"></button>
+            <div class="neko-minimized-tasks" hidden></div>
             <div class="neko-minimized-message-copy" tabindex="0"><div class="message-block-text"></div></div>`;
+        const tasksWrap = frame.querySelector('.neko-minimized-tasks');
         const copy = frame.querySelector('.neko-minimized-message-copy');
         const textBlock = copy.firstElementChild;
         const close = frame.querySelector('.neko-minimized-message-close');
         let messageKey;
+        let lastTasksSignature = '';
         let visibilityAnimation;
+
+        const STATUS_FALLBACKS = {
+            waiting_user: ['agent.taskHud.statusWaitingUser', '等你回话'],
+            running: ['agent.taskHud.statusRunning', '运行中'],
+            queued: ['agent.taskHud.statusQueued', '队列中'],
+            completed: ['agent.taskHud.statusCompleted', '已完成'],
+            failed: ['agent.taskHud.statusFailed', '失败'],
+            blocked: ['agent.taskHud.statusBlocked', '卡住了'],
+            cancelled: ['agent.taskHud.statusCancelled', '已取消'],
+        };
+
+        function resolveStatusLabel(status, labels) {
+            if (labels && labels.statusLabels && typeof labels.statusLabels[status] === 'string' && labels.statusLabels[status].trim()) {
+                return labels.statusLabels[status].trim();
+            }
+            const entry = STATUS_FALLBACKS[status];
+            if (entry) {
+                if (typeof window.t === 'function') {
+                    try {
+                        const translated = window.t(entry[0]);
+                        if (typeof translated === 'string' && translated && translated !== entry[0]) return translated;
+                    } catch (_) { /* ignore */ }
+                }
+                return entry[1];
+            }
+            return status;
+        }
+
+        function emitAction(payload) {
+            if (typeof onAction === 'function') {
+                onAction(payload);
+            }
+        }
+
+        function renderTasks(tasks, labels) {
+            const list = Array.isArray(tasks) ? tasks.slice(0, 3) : [];
+            const canAct = typeof onAction === 'function';
+            const signature = JSON.stringify({ list, labels, canAct });
+            if (signature === lastTasksSignature) return;
+            lastTasksSignature = signature;
+            tasksWrap.textContent = '';
+            if (!list.length) {
+                tasksWrap.hidden = true;
+                frame.removeAttribute('data-has-tasks');
+                return;
+            }
+            tasksWrap.hidden = false;
+            frame.setAttribute('data-has-tasks', 'true');
+            if (labels.tasksLabel) {
+                const heading = document.createElement('div');
+                heading.className = 'neko-minimized-tasks-heading';
+                heading.textContent = labels.tasksLabel;
+                tasksWrap.appendChild(heading);
+            }
+            list.forEach(item => {
+                if (!item || typeof item !== 'object') return;
+                const row = document.createElement('div');
+                row.className = 'neko-minimized-task-item';
+                const status = typeof item.status === 'string' ? item.status : 'running';
+                const statusLabel = resolveStatusLabel(status, labels);
+                row.dataset.status = status;
+
+                const dot = document.createElement('span');
+                dot.className = 'neko-minimized-task-dot';
+                dot.dataset.status = status;
+                dot.setAttribute('aria-hidden', 'true');
+                row.appendChild(dot);
+
+                const body = document.createElement('div');
+                body.className = 'neko-minimized-task-body';
+                const statusSr = document.createElement('span');
+                statusSr.className = 'neko-minimized-task-status-sr';
+                statusSr.textContent = statusLabel;
+                body.appendChild(statusSr);
+                const headline = document.createElement('div');
+                headline.className = 'neko-minimized-task-headline';
+                const fam = typeof item.familiar_title === 'string' ? item.familiar_title.trim() : '';
+                const title = typeof item.title === 'string' ? item.title.trim() : '';
+                const line = typeof item.line === 'string' ? item.line.trim() : '';
+                const primaryText = [fam ? '[' + fam + ']' : '', title && title !== fam ? title : '', line].filter(Boolean).join(' · ');
+                const displayHeadline = primaryText || fam || title || item.id || '';
+                headline.textContent = displayHeadline;
+                headline.title = displayHeadline;
+                row.setAttribute('aria-label', [statusLabel, displayHeadline].filter(Boolean).join(' · '));
+                body.appendChild(headline);
+                row.appendChild(body);
+
+                if (canAct) {
+                    const actions = document.createElement('div');
+                    actions.className = 'neko-minimized-task-actions';
+                    if (status === 'waiting_user') {
+                        const replyBtn = document.createElement('button');
+                        replyBtn.type = 'button';
+                        replyBtn.className = 'neko-minimized-task-btn neko-minimized-task-btn-primary';
+                        replyBtn.dataset.previewAction = 'focus_chat';
+                        replyBtn.textContent = labels.replyLabel || '回复';
+                        replyBtn.addEventListener('click', event => {
+                            event.stopPropagation();
+                            emitAction({ kind: 'focus_chat', taskId: item.id ? String(item.id) : '' });
+                        });
+                        actions.appendChild(replyBtn);
+                    }
+                    const detailRef = item.detail_ref && typeof item.detail_ref === 'object' && item.detail_ref.page
+                        ? item.detail_ref
+                        : null;
+                    if (detailRef) {
+                        const detailBtn = document.createElement('button');
+                        detailBtn.type = 'button';
+                        detailBtn.className = 'neko-minimized-task-btn';
+                        detailBtn.dataset.previewAction = 'open_power_detail';
+                        detailBtn.textContent = (labels.detailLabel || '详文') + ' ↗';
+                        detailBtn.addEventListener('click', event => {
+                            event.stopPropagation();
+                            emitAction({ kind: 'open_power_detail', detailRef });
+                        });
+                        actions.appendChild(detailBtn);
+                    }
+                    if (actions.childNodes.length) {
+                        row.appendChild(actions);
+                    }
+                }
+                tasksWrap.appendChild(row);
+            });
+        }
 
         function isOpen() {
             return frame.hasAttribute('data-preview-open');
@@ -58,22 +185,36 @@
                 const style = getComputedStyle(frame);
                 const edgeHeight = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
                     + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
-                return Math.min(parseFloat(style.maxHeight), Math.ceil(edgeHeight + textBlock.offsetHeight));
+                const tasksHeight = tasksWrap.hidden ? 0 : tasksWrap.offsetHeight;
+                const copyHeight = copy.hidden ? 0 : textBlock.offsetHeight;
+                return Math.min(parseFloat(style.maxHeight), Math.ceil(edgeHeight + tasksHeight + copyHeight));
             },
             observeLayout(onLayout) {
                 const observer = new ResizeObserver(onLayout);
+                observer.observe(tasksWrap);
                 observer.observe(textBlock);
             },
             escape() {
                 if (isOpen()) onGesture('dismiss');
             },
             update(next) {
-                const scrollTop = messageKey === next.key ? copy.scrollTop : 0;
-                messageKey = next.key;
-                if (textBlock.textContent !== next.text) textBlock.textContent = next.text;
+                const safeNext = next && typeof next === 'object' ? next : {};
+                renderTasks(safeNext.tasks_preview, {
+                    replyLabel: safeNext.replyLabel || '',
+                    detailLabel: safeNext.detailLabel || '',
+                    tasksLabel: safeNext.tasksLabel || '',
+                    statusLabels: safeNext.statusLabels && typeof safeNext.statusLabels === 'object' ? safeNext.statusLabels : null,
+                });
+                const nextText = typeof safeNext.text === 'string' ? safeNext.text : '';
+                const hasText = nextText.length > 0;
+                copy.hidden = !hasText;
+                frame.toggleAttribute('data-has-text', hasText);
+                const scrollTop = messageKey === safeNext.key ? copy.scrollTop : 0;
+                messageKey = safeNext.key;
+                if (textBlock.textContent !== nextText) textBlock.textContent = nextText;
                 copy.scrollTop = scrollTop;
-                frame.setAttribute('aria-label', next.chatLabel);
-                close.setAttribute('aria-label', next.closeLabel);
+                frame.setAttribute('aria-label', safeNext.chatLabel || '');
+                close.setAttribute('aria-label', safeNext.closeLabel || '');
             },
         };
     }
@@ -92,7 +233,11 @@
             lastHeight = height;
             desktop.gesture('layout', { height });
         }
-        const view = createView({ onGesture: gesture => desktop.gesture(gesture) });
+        const canDispatchActions = typeof desktop.action === 'function';
+        const view = createView({
+            onGesture: gesture => desktop.gesture(gesture),
+            onAction: canDispatchActions ? payload => desktop.action(payload) : null,
+        });
         document.body.appendChild(view.frame);
         view.observeLayout(reportLayout);
         desktop.onMessage(message => {

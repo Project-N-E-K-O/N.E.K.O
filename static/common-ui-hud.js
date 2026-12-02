@@ -237,6 +237,121 @@ function getPluginDashboardRedirectUrl() {
 }
 
 var PLUGIN_DASHBOARD_WINDOW_NAME = 'neko_plugin_dashboard';
+var POWER_DASHBOARD_HANDSHAKE_TIMEOUT_MS = 8000;
+var _powerDashboardReadyOrigin = '';
+var _powerDashboardReadyWindow = null;
+var _pendingPowerDetailRef = null;
+var _pendingPowerDetailWindow = null;
+var _pendingPowerDetailAt = 0;
+
+var ALLOWED_POWER_PAGES = {
+    'model-api': true,
+    knowledge: true,
+    commission: true,
+    familiar: true
+};
+var ALLOWED_POWER_TABS = {
+    overview: true,
+    trace: true,
+    diff: true,
+    plan: true,
+    artifacts: true,
+    familiars: true,
+    activity: true,
+    rules: true,
+    notes: true,
+    reviews: true,
+    preferences: true
+};
+
+function normalizePowerDetailRef(ref) {
+    if (!ref || typeof ref !== 'object') return null;
+    const page = typeof ref.page === 'string' ? ref.page.trim() : '';
+    if (!page || !ALLOWED_POWER_PAGES[page]) return null;
+    const normalized = { page };
+    if (typeof ref.commission === 'string' && ref.commission.trim()) {
+        normalized.commission = ref.commission.trim();
+    }
+    if (typeof ref.familiar === 'string' && ref.familiar.trim()) {
+        normalized.familiar = ref.familiar.trim();
+    }
+    if (typeof ref.project === 'string' && ref.project.trim()) {
+        normalized.project = ref.project.trim();
+    }
+    if (typeof ref.tab === 'string' && ALLOWED_POWER_TABS[ref.tab.trim()]) {
+        normalized.tab = ref.tab.trim();
+    }
+    return normalized;
+}
+
+function buildPluginDashboardUrl(ref) {
+    const target = new URL(PLUGIN_DASHBOARD_REDIRECT_URL, document.baseURI || window.location.href);
+    if (window.location && window.location.origin) {
+        target.searchParams.set('yui_opener_origin', window.location.origin);
+    }
+    const normalized = normalizePowerDetailRef(ref);
+    if (normalized) {
+        target.searchParams.set('page', normalized.page);
+        if (normalized.commission) target.searchParams.set('commission', normalized.commission);
+        if (normalized.familiar) target.searchParams.set('familiar', normalized.familiar);
+        if (normalized.project) target.searchParams.set('project', normalized.project);
+        if (normalized.tab) target.searchParams.set('tab', normalized.tab);
+    }
+    return target.toString();
+}
+
+function invalidatePowerDashboardHandshake(targetWindow) {
+    if (!targetWindow || _powerDashboardReadyWindow === targetWindow) {
+        _powerDashboardReadyOrigin = '';
+        _powerDashboardReadyWindow = null;
+    }
+    if (!targetWindow || _pendingPowerDetailWindow === targetWindow) {
+        _pendingPowerDetailRef = null;
+        _pendingPowerDetailWindow = null;
+        _pendingPowerDetailAt = 0;
+    }
+}
+
+function resolvePowerDashboardOrigin(existingWindow) {
+    // Only navigate via postMessage after the matching window has completed its
+    // neko:power_dashboard_ready handshake, so messages are never dropped while loading.
+    if (_powerDashboardReadyOrigin && _powerDashboardReadyWindow === existingWindow) {
+        return _powerDashboardReadyOrigin;
+    }
+    return '';
+}
+
+window.addEventListener('message', function (event) {
+    try {
+        if (!event || !event.data) return;
+        const msgType = event.data.type;
+        if (msgType === 'neko:power_dashboard_unloading') {
+            if (_powerDashboardReadyWindow
+                && event.source === _powerDashboardReadyWindow
+                && event.origin === _powerDashboardReadyOrigin) {
+                invalidatePowerDashboardHandshake(event.source);
+            }
+            return;
+        }
+        if (msgType !== 'neko:power_dashboard_ready') return;
+        const opened = window._openedWindows && window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME];
+        if (!opened || opened.closed || event.source !== opened) return;
+        if (typeof event.origin === 'string' && event.origin && event.origin !== 'null') {
+            _powerDashboardReadyOrigin = event.origin;
+            _powerDashboardReadyWindow = opened;
+            if (_pendingPowerDetailRef && _pendingPowerDetailWindow === opened
+                && typeof opened.postMessage === 'function') {
+                const pendingRef = _pendingPowerDetailRef;
+                _pendingPowerDetailRef = null;
+                _pendingPowerDetailWindow = null;
+                _pendingPowerDetailAt = 0;
+                try {
+                    opened.postMessage({ type: 'neko:navigate_power', ref: pendingRef }, event.origin);
+                } catch (_) { /* ignore */ }
+            }
+        }
+    } catch (_) { /* ignore */ }
+});
 
 function buildPluginDashboardWindowFeatures() {
     const width = Math.min(1280, Math.round(screen.width * 0.8));
@@ -247,11 +362,86 @@ function buildPluginDashboardWindowFeatures() {
 }
 
 // 锤子按钮：打开喵能力界面（插件服务的 /ui/，和小面板里「管理面板」是同一个窗口）。
-// 窗口已经开着时只把它叫到前面：不重新载入、不改大小，用户可能正在里面看别的页。
-window.AgentHUD.openPowerWindow = function () {
-    const targetUrl = new URL(getPluginDashboardRedirectUrl(), document.baseURI || window.location.href).toString();
+// 无参时窗口已经开着只把它叫到前面（navigateOnReuse: false）：不重新载入、不改大小；
+// 传入结构化深链 ref 时，若当前开窗者持有未关闭句柄且已知控制台 origin，走跨源 postMessage 无刷新切路由并聚焦，
+// 否则拼接 /api/agent/user_plugin/dashboard?... 直接打开。
+window.AgentHUD.openPowerWindow = function (ref) {
+    const normalizedRef = normalizePowerDetailRef(ref);
     const features = buildPluginDashboardWindowFeatures();
     const existingWindow = window._openedWindows && window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME];
+
+    if (normalizedRef) {
+        if (existingWindow && !existingWindow.closed) {
+            if (_pendingPowerDetailWindow === existingWindow && _powerDashboardReadyWindow !== existingWindow) {
+                const pendingAgeMs = Date.now() - _pendingPowerDetailAt;
+                if (_pendingPowerDetailAt > 0 && pendingAgeMs >= 0 && pendingAgeMs < POWER_DASHBOARD_HANDSHAKE_TIMEOUT_MS) {
+                    // Dashboard window is still booting and has not yet sent neko:power_dashboard_ready.
+                    // Update the pending target so the handshake listener delivers the latest ref once mounted.
+                    _pendingPowerDetailRef = normalizedRef;
+                    if (typeof window.requestOpenedWindowRestore === 'function') {
+                        window.requestOpenedWindowRestore(existingWindow);
+                    }
+                    try {
+                        existingWindow.focus();
+                    } catch (_) {}
+                    return existingWindow;
+                }
+                // Handshake timed out (e.g. error page or non-loopback origin): clear stale pending state
+                // and fall through to URL navigation below to self-heal.
+                _pendingPowerDetailRef = null;
+                _pendingPowerDetailWindow = null;
+                _pendingPowerDetailAt = 0;
+            }
+            const dashboardOrigin = resolvePowerDashboardOrigin(existingWindow);
+            if (dashboardOrigin && typeof existingWindow.postMessage === 'function') {
+                try {
+                    _pendingPowerDetailRef = null;
+                    _pendingPowerDetailWindow = null;
+                    _pendingPowerDetailAt = 0;
+                    existingWindow.postMessage({ type: 'neko:navigate_power', ref: normalizedRef }, dashboardOrigin);
+                    if (typeof window.requestOpenedWindowRestore === 'function') {
+                        window.requestOpenedWindowRestore(existingWindow);
+                    }
+                    existingWindow.focus();
+                    return existingWindow;
+                } catch (_) { /* Fall back to URL navigation below. */ }
+            }
+        }
+        const deepUrl = buildPluginDashboardUrl(normalizedRef);
+        invalidatePowerDashboardHandshake();
+        let deepOpened = null;
+        if (typeof window.openOrFocusWindow === 'function') {
+            deepOpened = window.openOrFocusWindow(deepUrl, PLUGIN_DASHBOARD_WINDOW_NAME, features, {
+                navigateOnReuse: true,
+                preserveGeometryOnReuse: true
+            });
+        } else if (existingWindow && !existingWindow.closed) {
+            try {
+                existingWindow.location.href = deepUrl;
+                deepOpened = existingWindow;
+            } catch (_) {
+                deepOpened = window.open(deepUrl, PLUGIN_DASHBOARD_WINDOW_NAME, features);
+            }
+        } else {
+            deepOpened = window.open(deepUrl, PLUGIN_DASHBOARD_WINDOW_NAME, features);
+        }
+        if (deepOpened) {
+            if (!window._openedWindows) window._openedWindows = {};
+            _pendingPowerDetailRef = normalizedRef;
+            _pendingPowerDetailWindow = deepOpened;
+            _pendingPowerDetailAt = Date.now();
+            window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME] = deepOpened;
+            try {
+                deepOpened.focus();
+            } catch (_) {}
+        }
+        return deepOpened;
+    }
+
+    _pendingPowerDetailRef = null;
+    _pendingPowerDetailWindow = null;
+    _pendingPowerDetailAt = 0;
+    const targetUrl = new URL(getPluginDashboardRedirectUrl(), document.baseURI || window.location.href).toString();
     let openedWindow = null;
     if (typeof window.openOrFocusWindow === 'function') {
         openedWindow = window.openOrFocusWindow(targetUrl, PLUGIN_DASHBOARD_WINDOW_NAME, features, {
@@ -267,6 +457,9 @@ window.AgentHUD.openPowerWindow = function () {
         if (!window._openedWindows) {
             window._openedWindows = {};
         }
+        if (window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME] !== openedWindow) {
+            invalidatePowerDashboardHandshake();
+        }
         window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME] = openedWindow;
         try {
             openedWindow.focus();
@@ -274,6 +467,15 @@ window.AgentHUD.openPowerWindow = function () {
     }
     return openedWindow;
 };
+
+window.addEventListener('neko:open-power-detail', function (event) {
+    try {
+        const ref = event && event.detail ? event.detail : null;
+        if (ref && window.AgentHUD && typeof window.AgentHUD.openPowerWindow === 'function') {
+            window.AgentHUD.openPowerWindow(ref);
+        }
+    } catch (_) { /* ignore */ }
+});
 
 function appendCacheBuster(url) {
     var separator = typeof url === 'string' && url.indexOf('?') >= 0 ? '&' : '?';
@@ -337,6 +539,82 @@ window.AgentHUD._shortenDesc = function (desc) {
     return s.slice(0, 50) || desc.slice(0, 50);
 };
 
+window.AgentHUD.TERMINAL_LINGER_MS = 25000;
+
+window.AgentHUD.isStickyTerminalTask = function (task) {
+    if (!task || typeof task !== 'object') return false;
+    const status = task.status;
+    if (status === 'failed' || status === 'blocked') return true;
+    if (status === 'completed') {
+        if (task.familiar && task.familiar.leveled) return true;
+        if (task.has_artifacts === true) return true;
+    }
+    return false;
+};
+
+window.AgentHUD._resolveCommissionRef = function (task) {
+    if (!task || typeof task !== 'object') return null;
+    const direct = normalizePowerDetailRef(task.commission_ref);
+    if (direct) return direct;
+    const rawType = task.type || task.source || '';
+    const hasFamiliarContext = rawType === 'task_agent'
+        || Boolean(task.familiar && typeof task.familiar === 'object')
+        || task.has_plan === true
+        || task.has_artifacts === true;
+    if (!hasFamiliarContext || !task.id) return null;
+    const ref = {
+        page: 'commission',
+        commission: String(task.id),
+        tab: (task.has_plan === true || (task.question && task.question.plan_approval === true)) ? 'plan' : 'overview'
+    };
+    if (task.familiar && typeof task.familiar.session_id === 'string' && task.familiar.session_id.trim()) {
+        ref.familiar = task.familiar.session_id.trim();
+    }
+    return ref;
+};
+
+window.AgentHUD._notifyTaskSnapshotChanged = function (tasks) {
+    try {
+        if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('neko:agent-tasks-updated', {
+                detail: { tasks: Array.isArray(tasks) ? tasks : [] }
+            }));
+        }
+    } catch (_) { /* ignore */ }
+};
+
+window.AgentHUD.dismissTerminalTask = function (taskId) {
+    if (!taskId) return false;
+    const id = String(taskId);
+    if (window._agentTaskRemoveTimers && window._agentTaskRemoveTimers.has(id)) {
+        clearTimeout(window._agentTaskRemoveTimers.get(id));
+        window._agentTaskRemoveTimers.delete(id);
+    }
+    if (window._agentTaskMap && typeof window._agentTaskMap.delete === 'function') {
+        window._agentTaskMap.delete(id);
+    }
+    if (this._taskFirstSeen) delete this._taskFirstSeen[id];
+    if (this._taskStatusById) delete this._taskStatusById[id];
+    if (this._taskTerminalAt) delete this._taskTerminalAt[id];
+    const remaining = window._agentTaskMap && typeof window._agentTaskMap.values === 'function'
+        ? Array.from(window._agentTaskMap.values())
+        : [];
+    this.updateAgentTaskHUD({
+        success: true,
+        tasks: remaining,
+        total_count: remaining.length,
+        running_count: remaining.filter(t => t.status === 'running' || t.status === 'waiting_user').length,
+        queued_count: remaining.filter(t => t.status === 'queued').length,
+        completed_count: remaining.filter(t => t.status === 'completed').length,
+        failed_count: remaining.filter(t => t.status === 'failed').length,
+        timestamp: new Date().toISOString()
+    });
+    if (typeof window.checkAndToggleTaskHUD === 'function') {
+        window.checkAndToggleTaskHUD();
+    }
+    return true;
+};
+
 window.AgentHUD._getTaskRawDesc = function (task) {
     const params = task && task.params ? task.params : {};
     return params.description || params.instruction || '';
@@ -347,10 +625,27 @@ window.AgentHUD._getTaskRawDesc = function (task) {
 window.AgentHUD._syncTaskDescriptionRow = function (card, task, isRunning) {
     if (!card) return;
     const rawDesc = this._getTaskRawDesc(task);
-    const descText = rawDesc ? window.AgentHUD._shortenDesc(rawDesc) : '';
+    const shortDesc = rawDesc ? window.AgentHUD._shortenDesc(rawDesc) : '';
+    const doingText = typeof task.doing === 'string' ? task.doing.trim() : '';
+    const outcomeText = typeof task.outcome_brief === 'string' ? task.outcome_brief.trim() : '';
+    const isTerminal = task.status === 'completed' || task.status === 'failed' || task.status === 'blocked' || task.status === 'cancelled';
+
+    let displayMode = 'desc';
+    let displayText = shortDesc;
+    let tooltipText = rawDesc;
+    if (isRunning && doingText) {
+        displayMode = 'doing';
+        displayText = doingText;
+        tooltipText = rawDesc && rawDesc !== doingText ? `${rawDesc}\n${doingText}` : doingText;
+    } else if (isTerminal && outcomeText) {
+        displayMode = 'outcome';
+        displayText = outcomeText;
+        tooltipText = rawDesc && rawDesc !== outcomeText ? `${rawDesc}\n${outcomeText}` : outcomeText;
+    }
+
     let descRow = card.querySelector('.task-card-desc');
 
-    if (!descText) {
+    if (!displayText) {
         if (descRow) {
             if (window.NekoTooltip && typeof window.NekoTooltip.destroyFor === 'function') {
                 window.NekoTooltip.destroyFor(descRow);
@@ -367,29 +662,49 @@ window.AgentHUD._syncTaskDescriptionRow = function (card, task, isRunning) {
         Object.assign(descRow.style, {
             color: 'var(--neko-popup-text-sub, #888)',
             fontSize: '11px',
-            lineHeight: '1.3',
+            lineHeight: '1.35',
             marginTop: '3px',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap'
         });
         const progressRow = card.querySelector('.task-progress-row');
+        const askRow = card.querySelector('.task-ask');
         if (progressRow) {
             card.insertBefore(descRow, progressRow);
+        } else if (askRow) {
+            card.insertBefore(descRow, askRow);
         } else {
             card.appendChild(descRow);
         }
     }
 
-    if (descRow.dataset.rawDesc !== rawDesc) {
-        descRow.textContent = descText;
-        descRow.dataset.rawDesc = rawDesc;
+    if (displayMode === 'outcome') {
+        descRow.style.whiteSpace = 'normal';
+        descRow.style.display = '-webkit-box';
+        descRow.style.webkitBoxOrient = 'vertical';
+        descRow.style.webkitLineClamp = '2';
+        descRow.style.color = 'var(--neko-popup-text, #444)';
+    } else {
+        descRow.style.display = 'block';
+        descRow.style.whiteSpace = 'nowrap';
+        descRow.style.webkitLineClamp = '';
+        descRow.style.color = displayMode === 'doing'
+            ? 'var(--neko-popup-text, #444)'
+            : 'var(--neko-popup-text-sub, #888)';
+    }
+    descRow.dataset.displayMode = displayMode;
+
+    const cacheKey = `${displayMode}:${displayText}:${tooltipText}`;
+    if (descRow.dataset.rawDesc !== cacheKey) {
+        descRow.textContent = displayText;
+        descRow.dataset.rawDesc = cacheKey;
         // Bind only the description text, not the whole card, so cancel and drag
         // targets keep their existing pointer behavior.
         if (window.NekoTooltip && typeof window.NekoTooltip.attach === 'function') {
-            window.NekoTooltip.attach(descRow, { text: rawDesc });
+            window.NekoTooltip.attach(descRow, { text: tooltipText || displayText });
         } else {
-            descRow.title = rawDesc;
+            descRow.title = tooltipText || displayText;
         }
     }
 
@@ -750,6 +1065,10 @@ window.AgentHUD._createAgentPopupContent = function (popup) {
                     ? appendCacheBuster(absoluteUrl)
                     : absoluteUrl;
                 const existingWindow = window._openedWindows && window._openedWindows[actionConfig.windowName];
+                const isDashboardWindow = actionConfig.windowName === PLUGIN_DASHBOARD_WINDOW_NAME;
+                if (isDashboardWindow && actionConfig.forceReloadOnReuse) {
+                    invalidatePowerDashboardHandshake();
+                }
                 let openedWindow = null;
                 if (actionConfig.forceReloadOnReuse && existingWindow && !existingWindow.closed) {
                     try {
@@ -772,6 +1091,9 @@ window.AgentHUD._createAgentPopupContent = function (popup) {
                 if (openedWindow) {
                     if (!window._openedWindows) {
                         window._openedWindows = {};
+                    }
+                    if (isDashboardWindow && window._openedWindows[actionConfig.windowName] !== openedWindow) {
+                        invalidatePowerDashboardHandshake();
                     }
                     window._openedWindows[actionConfig.windowName] = openedWindow;
                     try {
@@ -1255,6 +1577,9 @@ window.addEventListener('neko:niri-pet-physical-crop-state-applied', () => {
 window.AgentHUD.updateAgentTaskHUD = function (tasksData) {
     // Cache latest snapshot so deferred re-render won't use stale closure data.
     this._latestTasksData = tasksData;
+    // Always publish snapshot to ball badge aggregator even when page-in HUD is
+    // suppressed (goodbye/cat form, power-save crop, or native Chat mirror).
+    this._notifyTaskSnapshotChanged(tasksData && Array.isArray(tasksData.tasks) ? tasksData.tasks : []);
     if (suppressAgentHudInChatMirror()) return;
     if (isAgentHudSuppressedByGoodbye()) {
         if (this._updateRafId) {
@@ -1293,16 +1618,18 @@ window.AgentHUD._markTasksCancelledLocally = function (taskIds, status) {
     map.forEach((t, id) => {
         if (!t || (ids && !ids.has(id))) return;
         if (t.status !== 'running' && t.status !== 'queued' && t.status !== 'waiting_user') return;
-        map.set(id, Object.assign({}, t, { status: terminalStatus, terminal_at: now }));
+        const updatedTask = Object.assign({}, t, { status: terminalStatus, terminal_at: now });
+        map.set(id, updatedTask);
         changed = true;
-        // Schedule the same 10s map removal as the websocket event path —
-        // otherwise the entry outlives the HUD's 30s terminal cache and a
-        // later full-map refresh would re-show it as a "new" terminal task.
-        // If the backend's own cancelled event arrives later, app-websocket
+        // Schedule the same 25s map removal as the websocket event path —
+        // sticky terminal tasks (failed/blocked/leveled/artifacts) stay until dismissed.
+        // If the backend's own terminal event arrives later, app-websocket
         // clears this timer and installs its own (idempotent handoff).
         if (window._agentTaskRemoveTimers.has(id)) {
             clearTimeout(window._agentTaskRemoveTimers.get(id));
+            window._agentTaskRemoveTimers.delete(id);
         }
+        if (this.isStickyTerminalTask(updatedTask)) return;
         window._agentTaskRemoveTimers.set(id, setTimeout(() => {
             window._agentTaskRemoveTimers.delete(id);
             const current = window._agentTaskMap && window._agentTaskMap.get(id);
@@ -1319,7 +1646,7 @@ window.AgentHUD._markTasksCancelledLocally = function (taskIds, status) {
                 failed_count: remaining.filter(t2 => t2.status === 'failed').length,
                 timestamp: new Date().toISOString()
             });
-        }, 10000));
+        }, 25000));
     });
     if (!changed) return;
     const tasks = Array.from(map.values());
@@ -1366,12 +1693,12 @@ window.AgentHUD._doUpdateAgentTaskHUD = function () {
     if (runningCount) runningCount.textContent = tasksData.running_count || 0;
     if (queuedCount) queuedCount.textContent = tasksData.queued_count || 0;
 
-    // Show running/queued tasks + recently completed/failed tasks (linger 10s)
+    // Show running/queued tasks + recently completed/cancelled tasks (linger 25s) + sticky terminal tasks
     if (!this._taskFirstSeen) this._taskFirstSeen = {};
     if (!this._taskStatusById) this._taskStatusById = {};
     if (!this._taskTerminalAt) this._taskTerminalAt = {};
     const now = Date.now();
-    const MIN_DISPLAY_MS = 10000; // completed/failed tasks linger for 10 seconds
+    const MIN_DISPLAY_MS = 25000; // non-sticky terminal tasks linger for 25 seconds
 
     // Track first-seen and terminal-at timestamps
     (tasksData.tasks || []).forEach(t => {
@@ -1389,18 +1716,19 @@ window.AgentHUD._doUpdateAgentTaskHUD = function () {
         }
     });
 
-    // Show running/queued tasks + terminal tasks still within linger window.
-    // waiting_user (waiting for the user's reply) is still under way.
+    // Show running/queued/waiting_user tasks + sticky terminal tasks (failed/blocked/leveled/artifacts)
+    // + non-sticky terminal tasks still within the 25s linger window.
     const activeTasks = (tasksData.tasks || []).filter(t => {
         if (t.status === 'running' || t.status === 'queued' || t.status === 'waiting_user') return true;
+        if (this.isStickyTerminalTask(t)) return true;
         const termAt = this._taskTerminalAt[t.id];
         if (termAt && (now - termAt) < MIN_DISPLAY_MS) return true;
         return false;
     });
 
-    // Schedule a deferred re-render to clean up lingering cards after they expire
+    // Schedule a deferred re-render to clean up non-sticky lingering cards after they expire
     const lingeringTasks = activeTasks.filter(t =>
-        t.status !== 'running' && t.status !== 'queued' && t.status !== 'waiting_user'
+        t.status !== 'running' && t.status !== 'queued' && t.status !== 'waiting_user' && !this.isStickyTerminalTask(t)
     );
     if (lingeringTasks.length > 0) {
         // Reset timer so newly arrived terminal tasks get a full linger window
@@ -1432,11 +1760,13 @@ window.AgentHUD._doUpdateAgentTaskHUD = function () {
         }
     }
 
-    // Clean up old cache entries (older than 30s since terminal or first seen)
+    // Clean up old cache entries (older than 60s since terminal or first seen, skipping currently active/sticky tasks)
+    const activeCacheIds = new Set(activeTasks.map(t => t.id));
     for (const tid in this._taskFirstSeen) {
+        if (activeCacheIds.has(tid)) continue;
         const terminalAt = this._taskTerminalAt[tid];
         const cleanupBase = terminalAt || this._taskFirstSeen[tid];
-        if (!cleanupBase || now - cleanupBase <= 30000) continue;
+        if (!cleanupBase || now - cleanupBase <= 60000) continue;
         delete this._taskFirstSeen[tid];
         delete this._taskStatusById[tid];
         delete this._taskTerminalAt[tid];
@@ -1536,9 +1866,12 @@ window.AgentHUD._syncTaskAsk = function (card, task) {
     if (!this._askedByTask) this._askedByTask = {};
     const last = this._askedByTask[task.id];
     this._askedByTask[task.id] = questionId;
+    const detailRef = this._resolveCommissionRef(task);
     card.appendChild(asks.render({
         taskId: task.id,
         question: question,
+        detailRef: detailRef,
+        hideDetail: !detailRef,
         // 插件直接办的事没有使魔能收「补一句」。
         noNote: task.type === 'user_plugin',
         settle: Boolean(shown) || (last !== undefined && last !== questionId),
@@ -1709,9 +2042,16 @@ window.AgentHUD._fillSubAskRow = function (row, task, item, open, switched, last
     askedUnder[item.id] = questionId;
     if (!box) {
         if (!open) return;
+        // 子使魔深链必须绑定子委托 item.id（优先读 item.commission_ref，绝不绑外层 task.id）。
+        const subDetailRef = normalizePowerDetailRef(item.commission_ref) || {
+            page: 'commission',
+            commission: String(item.id),
+            tab: (question && (question.plan_approval === true || Boolean(question.plan_text))) ? 'plan' : 'overview'
+        };
         row.appendChild(window.NekoPowerAsk.render({
             taskId: item.id,
             question: question,
+            detailRef: subDetailRef,
             settle: switched || (lastAsked !== undefined && lastAsked !== questionId),
             // 没送到的那句写在外层任务的卡片上：这一行在它接着干的那一刻就撤掉了。
             onNoteLost: (said) => this._noteLost(task.id, said)
@@ -1810,6 +2150,39 @@ window.AgentHUD._syncTaskFamiliar = function (headerLeft, task) {
         : 'var(--neko-hud-subtle-bg, rgba(0, 0, 0, 0.06))';
 };
 
+window.AgentHUD._syncTaskActions = function (card, task, isTerminal) {
+    if (!card) return;
+    const detailRef = this._resolveCommissionRef(task);
+    card._detailRef = detailRef;
+    const detailBtn = card.querySelector('.task-card-detail');
+    if (detailBtn) {
+        const showDetail = Boolean(detailRef);
+        detailBtn.style.display = showDetail ? 'inline-flex' : 'none';
+        const shortLabel = (window.t && window.t('agent.taskHud.openDetailShort') !== 'agent.taskHud.openDetailShort')
+            ? window.t('agent.taskHud.openDetailShort')
+            : '详文';
+        const textWithArrow = shortLabel + ' ↗';
+        if (detailBtn.textContent !== textWithArrow) detailBtn.textContent = textWithArrow;
+        detailBtn.title = shortLabel;
+        detailBtn.setAttribute('aria-label', shortLabel);
+    }
+    const cardCancelBtn = card.querySelector('.task-card-cancel');
+    if (cardCancelBtn) {
+        const cancelDisplay = isTerminal ? 'none' : 'flex';
+        if (cardCancelBtn.style.display !== cancelDisplay) cardCancelBtn.style.display = cancelDisplay;
+    }
+    const dismissBtn = card.querySelector('.task-card-dismiss');
+    if (dismissBtn) {
+        const dismissDisplay = isTerminal ? 'flex' : 'none';
+        if (dismissBtn.style.display !== dismissDisplay) dismissBtn.style.display = dismissDisplay;
+        const dismissLabel = (window.t && window.t('agent.taskHud.dismissTask') !== 'agent.taskHud.dismissTask')
+            ? window.t('agent.taskHud.dismissTask')
+            : '关闭卡片';
+        dismissBtn.title = dismissLabel;
+        dismissBtn.setAttribute('aria-label', dismissLabel);
+    }
+};
+
 window.AgentHUD._updateTaskCard = function (card, task) {
     const isRunning = task.status === 'running';
     // waiting_user：等用户回话，仍在办；blocked：卡住了，已结束。
@@ -1862,7 +2235,7 @@ window.AgentHUD._updateTaskCard = function (card, task) {
         card.dataset.cardState = stateKey;
         card.style.background = cardBg;
         card.style.border = `1px solid ${cardBorder}`;
-        card.style.opacity = isTerminal ? '0.6' : '1';
+        card.style.opacity = isTerminal ? (this.isStickyTerminalTask(task) ? '0.96' : '0.85') : '1';
     }
 
     // Update status badge text & color (keyed by same state)
@@ -1882,12 +2255,7 @@ window.AgentHUD._updateTaskCard = function (card, task) {
         if (headerDiv.style.marginBottom !== expectedMB) headerDiv.style.marginBottom = expectedMB;
     }
 
-    // Hide per-card cancel button for terminal tasks
-    const cardCancelBtn = card.querySelector('.task-card-cancel');
-    if (cardCancelBtn) {
-        const cancelDisplay = isTerminal ? 'none' : 'flex';
-        if (cardCancelBtn.style.display !== cancelDisplay) cardCancelBtn.style.display = cancelDisplay;
-    }
+    this._syncTaskActions(card, task, isTerminal);
 
     this._syncTaskDescriptionRow(card, task, isRunning);
     this._syncTaskAsk(card, task);
@@ -2025,7 +2393,7 @@ window.AgentHUD._createTaskCard = function (task) {
         padding: '10px 12px',
         border: `1px solid ${cardBorder}`,
         transition: 'all 0.2s ease',
-        opacity: isTerminal ? '0.6' : '1'
+        opacity: isTerminal ? (this.isStickyTerminalTask(task) ? '0.96' : '0.85') : '1'
     });
 
     // === 第一行：图标 + 名称 + 状态徽章 + 取消按钮 ===
@@ -2113,6 +2481,43 @@ window.AgentHUD._createTaskCard = function (task) {
     headerLeft.appendChild(statusBadge);
     this._syncTaskFamiliar(headerLeft, task);
 
+    const actionsWrap = document.createElement('div');
+    actionsWrap.className = 'task-card-actions';
+    Object.assign(actionsWrap.style, {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '4px',
+        flexShrink: '0',
+        marginLeft: '6px'
+    });
+
+    const detailBtn = document.createElement('button');
+    detailBtn.type = 'button';
+    detailBtn.className = 'task-card-detail';
+    Object.assign(detailBtn.style, {
+        display: 'none',
+        alignItems: 'center',
+        justifyContent: 'center',
+        height: '18px',
+        padding: '0 6px',
+        borderRadius: '4px',
+        border: '1px solid var(--neko-popup-accent-border, rgba(42, 123, 196, 0.28))',
+        background: 'var(--neko-popup-bg, rgba(255, 255, 255, 0.72))',
+        color: 'var(--neko-popup-accent, #2a7bc4)',
+        font: 'inherit',
+        fontSize: '10px',
+        lineHeight: '1',
+        cursor: 'pointer',
+        whiteSpace: 'nowrap',
+        transition: 'all 0.15s ease'
+    });
+    detailBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (card._detailRef) {
+            window.AgentHUD.openPowerWindow(card._detailRef);
+        }
+    });
+
     const taskCancelBtn = document.createElement('div');
     taskCancelBtn.className = 'task-card-cancel';
     taskCancelBtn.innerHTML = '✕';
@@ -2128,8 +2533,7 @@ window.AgentHUD._createTaskCard = function (task) {
         color: 'var(--neko-popup-text-sub, #999)',
         cursor: 'pointer',
         transition: 'all 0.15s ease',
-        flexShrink: '0',
-        marginLeft: '6px'
+        flexShrink: '0'
     });
     taskCancelBtn.title = window.t ? window.t('agent.taskHud.cancelTask') : '终止任务';
     taskCancelBtn.addEventListener('click', async (e) => {
@@ -2179,10 +2583,41 @@ window.AgentHUD._createTaskCard = function (task) {
         }
     });
 
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'task-card-dismiss';
+    dismissBtn.textContent = '×';
+    Object.assign(dismissBtn.style, {
+        width: '18px',
+        height: '18px',
+        padding: '0',
+        border: 'none',
+        borderRadius: '4px',
+        background: 'var(--neko-hud-subtle-bg, rgba(0, 0, 0, 0.06))',
+        display: isTerminal ? 'flex' : 'none',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontSize: '12px',
+        lineHeight: '1',
+        color: 'var(--neko-popup-text-sub, #888)',
+        cursor: 'pointer',
+        transition: 'all 0.15s ease',
+        flexShrink: '0'
+    });
+    dismissBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        window.AgentHUD.dismissTerminalTask(task.id);
+    });
+
+    actionsWrap.appendChild(detailBtn);
+    actionsWrap.appendChild(taskCancelBtn);
+    actionsWrap.appendChild(dismissBtn);
+
     header.appendChild(headerLeft);
-    header.appendChild(taskCancelBtn);
+    header.appendChild(actionsWrap);
     card.appendChild(header);
 
+    this._syncTaskActions(card, task, isTerminal);
     this._syncTaskDescriptionRow(card, task, isRunning);
     this._syncTaskAsk(card, task);
 
