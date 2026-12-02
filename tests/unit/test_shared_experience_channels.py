@@ -1027,6 +1027,28 @@ def test_the_fact_prompt_shows_the_mark_and_still_reads_the_line(lang, screen, p
     assert third == "[SOURCE 3] human (小明) | 好的"
 
 
+def test_the_mark_survives_when_long_lines_are_cut_to_the_budget():
+    from app.memory_server import rows
+    from memory.long_term_sync import retirement_source_prompt
+    from utils.llm_client import convert_to_messages
+
+    def row(index):
+        data = {"content": f"第{index}句：" + "这部片子的主角真的很帅 " * 60, "metadata": {"line_context": "live_vision"}}
+        return ("2026-12-02 20:00:00.000000", "s1", json.dumps({"type": "human", "data": data}))
+
+    messages = convert_to_messages(rows._extract_role_tagged_messages_from_rows([row(i) for i in range(1, 7)]))
+    whole, _ = retirement_source_prompt(None, messages, "", {"human": "小明", "ai": "悠怡"}, lang="zh",
+                                        per_message_max_tokens=0, total_max_tokens=0)
+    # Both caps bite: each body is cut first, then the six lines share a total they do not fit in.
+    cut, _ = retirement_source_prompt(None, messages, "", {"human": "小明", "ai": "悠怡"}, lang="zh",
+                                      per_message_max_tokens=60, total_max_tokens=240)
+    lines = cut.split("\n")
+    assert len(cut) < len(whole) // 4
+    assert len(lines) == 6
+    for index, line in enumerate(lines, 1):
+        assert line.startswith(f"[SOURCE {index}] human (小明) 〔看屏幕时〕 | 第{index}")
+
+
 def test_the_streaming_layer_forgets_a_share_that_stopped(monkeypatch):
     from main_logic.core import streaming
     from tests.fake_clock import patch_module_clock
