@@ -548,16 +548,25 @@
             console.log('[HUD] Starting polling. Master:', isMasterOn);
             window.startAgentTaskPolling();
         } else {
-            const LINGER_MS = 10000;
+            const LINGER_MS = 25000;
             const now = Date.now();
+            const isSticky = (t) => {
+                if (window.AgentHUD && typeof window.AgentHUD.isStickyTerminalTask === 'function') {
+                    return window.AgentHUD.isStickyTerminalTask(t);
+                }
+                if (!t || typeof t !== 'object') return false;
+                if (t.status === 'failed' || t.status === 'blocked') return true;
+                return t.status === 'completed' && (Boolean(t.familiar && t.familiar.leveled) || t.has_artifacts === true);
+            };
             const hasActiveTasks = window._agentTaskMap && window._agentTaskMap.size > 0 &&
                 Array.from(window._agentTaskMap.values()).some(t => {
                     if (t.status === 'running' || t.status === 'queued' || t.status === 'waiting_user') return true;
+                    if (isSticky(t)) return true;
                     const isTerminal = t.status === 'completed' || t.status === 'failed' || t.status === 'cancelled' || t.status === 'blocked';
                     return isTerminal && t.terminal_at && (now - t.terminal_at < LINGER_MS);
                 });
             if (hasActiveTasks) {
-                // 开关已关但还有活跃任务，保持 HUD 可见
+                // 开关已关但还有活跃/常驻任务，保持 HUD 可见
             } else {
                 window.stopAgentTaskPolling();
             }

@@ -1,5 +1,7 @@
 import { ChatScreenVisibilityProvider, useChatScreenVisibility } from './ChatScreenVisibility';
 import { MinimizedChatMessageReport } from './MinimizedChatMessageReport';
+import { PowerDetailContext } from './PowerDetailContext';
+import { extractBlockPreviewParts, hasRichCompanionPreviewBlock } from './messagePreview';
 import {
   useState,
   useEffect,
@@ -703,23 +705,16 @@ function isSpeechPlaybackStateForCompactPreview(
 }
 
 function getMessageBlockPreviewText(message: ChatMessage): string {
+  if (typeof message.spokenStreamText === 'string' && message.spokenStreamText.trim()) {
+    return normalizeCompactPreviewText(
+      message.spokenStreamText.replace(/\[play_music:[^\]]*(\]|$)/g, ''),
+    );
+  }
   if (!Array.isArray(message.blocks)) {
     return '';
   }
 
-  const text = message.blocks.flatMap((block) => {
-    switch (block.type) {
-      case 'text':
-      case 'status':
-        return [block.text];
-      case 'link':
-        return [block.title || block.description || block.url];
-      case 'audio_message':
-        return [i18n('chat.audioHistoryMessage', 'Voice message')];
-      default:
-        return [];
-    }
-  }).join(' ');
+  const text = extractBlockPreviewParts(message.blocks, { includeStatusAndLink: true }).join(' ');
 
   return normalizeCompactPreviewText(text);
 }
@@ -756,6 +751,7 @@ function getCompactMessagePreview(messages: ChatMessage[]): CompactMessagePrevie
       && Number.isFinite(latestStreamingMessage.createdAt)
       ? latestStreamingMessage.createdAt
       : null;
+    let spokenOverride = '';
     for (let index = latestStreamingAssistantIndex; index >= 0; index -= 1) {
       const message = messages[index];
       if (!message) continue;
@@ -793,13 +789,18 @@ function getCompactMessagePreview(messages: ChatMessage[]): CompactMessagePrevie
       if (!latestStreamingTurnId) {
         turnStartId = String(message.id || turnMessageId);
       }
+      if (!spokenOverride && typeof message.spokenStreamText === 'string' && message.spokenStreamText.trim()) {
+        spokenOverride = normalizeCompactPreviewText(
+          message.spokenStreamText.replace(/\[play_music:[^\]]*(\]|$)/g, ''),
+        );
+      }
       const text = getMessageBlockPreviewText(message);
       if (!text) continue;
       turnTexts.unshift(text);
       turnAuthor = message.author || turnAuthor;
     }
-    if (turnTexts.length > 0) {
-      const turnText = normalizeCompactPreviewText(turnTexts.join(' '));
+    const turnText = spokenOverride || normalizeCompactPreviewText(turnTexts.join(' '));
+    if (turnText) {
       return {
         messageId: turnMessageId || 'assistant-streaming',
         turnStartId,
@@ -812,6 +813,30 @@ function getCompactMessagePreview(messages: ChatMessage[]): CompactMessagePrevie
         isGuide: latestStreamingIsGuide,
       };
     }
+  }
+
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const latest = messages[index];
+    if (!latest || isGuideMessageId(latest.id)) continue;
+    if (latest.blocks.length === 1 && latest.blocks[0]?.type === 'topic-hint') continue;
+    if ((latest.role === 'assistant' || latest.role === 'system') && hasRichCompanionPreviewBlock(latest)) {
+      const summaryText = getMessageBlockPreviewText(latest);
+      if (summaryText) {
+        const messageId = String(latest.id || 'companion-preview');
+        return {
+          messageId,
+          turnStartId: latest.turnId ? `assistant-turn:${latest.turnId}` : messageId,
+          turnId: latest.turnId,
+          author: latest.author || '',
+          text: summaryText,
+          fullText: summaryText,
+          isStreaming: false,
+          isAssistant: latest.role === 'assistant',
+          isGuide: false,
+        };
+      }
+    }
+    break;
   }
 
   return null;
@@ -924,17 +949,19 @@ export default function ChatWindowRoot(props: ChatWindowProps) {
   // with the question, whichever of them draws it.
   useNekoPowerAskDrafts(props.messages || defaultMessages);
   return (
-    <ChatScreenVisibilityProvider messages={props.messages || defaultMessages}>
-      {props.chatSurfaceMode === 'full'
-        ? <FullChatSurface {...surfaceProps} />
-        : <CompactChatApp {...surfaceProps} />}
-      {/* Here too, whichever surface is drawn: the ball the chat folds into is the host's. */}
-      <NekoPowerAskWaitingReport messages={props.messages || defaultMessages}
-        onChange={props.onNekoPowerAskWaitingChange} />
-      <MinimizedChatMessageReport messages={props.messages || defaultMessages}
-        onChange={props.onMinimizedChatMessageChange} />
-      <NekoTooltipLayer />
-    </ChatScreenVisibilityProvider>
+    <PowerDetailContext.Provider value={props.onOpenPowerDetail}>
+      <ChatScreenVisibilityProvider messages={props.messages || defaultMessages}>
+        {props.chatSurfaceMode === 'full'
+          ? <FullChatSurface {...surfaceProps} />
+          : <CompactChatApp {...surfaceProps} />}
+        {/* Here too, whichever surface is drawn: the ball the chat folds into is the host's. */}
+        <NekoPowerAskWaitingReport messages={props.messages || defaultMessages}
+          onChange={props.onNekoPowerAskWaitingChange} />
+        <MinimizedChatMessageReport messages={props.messages || defaultMessages}
+          onChange={props.onMinimizedChatMessageChange} />
+        <NekoTooltipLayer />
+      </ChatScreenVisibilityProvider>
+    </PowerDetailContext.Provider>
   );
 }
 

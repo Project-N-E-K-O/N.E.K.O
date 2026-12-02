@@ -1,8 +1,25 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useChatScreenVisibility } from './ChatScreenVisibility';
+import { extractBlockPreviewParts, hasRichCompanionPreviewBlock } from './messagePreview';
 import type { ChatMessage } from './message-schema';
 
 type PreviewMessage = { key: string; text: string };
+
+function getMessagePreviewText(message: ChatMessage): string {
+  const spoken = typeof message.spokenStreamText === 'string'
+    ? message.spokenStreamText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim()
+    : '';
+  if (spoken) {
+    const companionParts = extractBlockPreviewParts(message.blocks, { skipText: true })
+      .map((part) => part.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim())
+      .filter(Boolean);
+    return [spoken, ...companionParts].join('\n').trim();
+  }
+  return extractBlockPreviewParts(message.blocks)
+    .join('\n')
+    .replace(/\[play_music:[^\]]*(\]|$)/g, '')
+    .trim();
+}
 
 function getLatestReply(messages: ChatMessage[], isMessageHidden: (message: ChatMessage) => boolean): PreviewMessage | null {
   let key = '';
@@ -12,12 +29,18 @@ function getLatestReply(messages: ChatMessage[], isMessageHidden: (message: Chat
     const message = messages[index];
     if (message.role === 'assistant' && message.id.startsWith('yui-guide-')) continue;
     if (key && (message.role === 'user' || (message.role === 'assistant' && message.turnId !== turnId))) break;
-    if (message.role !== 'assistant' || isMessageHidden(message)) continue;
-    const text = message.blocks
-      .flatMap(block => block.type === 'text' ? [block.text] : [])
-      .join('\n')
-      .replace(/\[play_music:[^\]]*(\]|$)/g, '')
-      .trim();
+    if (isMessageHidden(message)) continue;
+    if (message.role === 'system') {
+      if (!key && hasRichCompanionPreviewBlock(message)) {
+        const systemText = getMessagePreviewText(message);
+        if (systemText) {
+          return { key: `message:${message.id}`, text: systemText };
+        }
+      }
+      continue;
+    }
+    if (message.role !== 'assistant') continue;
+    const text = getMessagePreviewText(message);
     if (!text) continue;
     if (!key) {
       turnId = message.turnId ?? '';

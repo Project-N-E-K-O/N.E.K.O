@@ -4,6 +4,7 @@ import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 
+import { i18n } from './i18n';
 import { openExternalUrl } from './openExternal';
 
 function ExternalAnchor(props: React.ComponentPropsWithoutRef<'a'>) {
@@ -40,6 +41,31 @@ function looksLikeRichText(text: string) {
   );
 }
 
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to execCommand fallback.
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = typeof document.execCommand === 'function' && document.execCommand('copy');
+    textarea.remove();
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+}
+
 function CodeBlock({ inline, className, children }: {
   inline?: boolean;
   className?: string;
@@ -47,14 +73,48 @@ function CodeBlock({ inline, className, children }: {
 }) {
   const language = className?.replace(/^language-/, '') || '';
   const content = String(children ?? '').replace(/\n$/, '');
+  const [copied, setCopied] = useState(false);
+  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (resetTimerRef.current !== null) {
+      clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = null;
+    }
+  }, []);
 
   if (inline) {
     return <code className="message-markdown-inline-code">{content}</code>;
   }
 
+  const handleCopy = async () => {
+    const ok = await copyTextToClipboard(content);
+    if (!ok) return;
+    setCopied(true);
+    if (resetTimerRef.current !== null) {
+      clearTimeout(resetTimerRef.current);
+    }
+    resetTimerRef.current = setTimeout(() => {
+      resetTimerRef.current = null;
+      setCopied(false);
+    }, 1800);
+  };
+
   return (
     <div className="message-code-block">
-      {language ? <div className="message-code-language">{language}</div> : null}
+      <div className="message-code-header">
+        {language ? <span className="message-code-language">{language}</span> : <span className="message-code-language-spacer" />}
+        <button
+          type="button"
+          className={`message-code-copy-button${copied ? ' is-copied' : ''}`}
+          data-code-copy="true"
+          data-compact-history-ignore-selection="true"
+          data-compact-no-drag="true"
+          onClick={() => void handleCopy()}
+        >
+          {copied ? i18n('chat.codeCopied', 'Copied') : i18n('chat.copyCode', 'Copy')}
+        </button>
+      </div>
       <pre className="message-markdown-pre">
         <code className={className}>{content}</code>
       </pre>

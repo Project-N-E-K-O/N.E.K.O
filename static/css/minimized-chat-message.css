@@ -104,6 +104,116 @@
     padding-block: calc(var(--message-close-space) + 3px) 3px;
 }
 
+.neko-minimized-message-frame[data-has-tasks="true"] .neko-minimized-message-copy .message-block-text {
+    padding-block: 6px 3px;
+}
+
+.neko-minimized-tasks {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 2px var(--message-close-space) 6px 2px;
+    border-bottom: 1px solid var(--message-bubble-border);
+    flex-shrink: 0;
+}
+
+.neko-minimized-message-frame:not([data-has-text="true"]) .neko-minimized-tasks {
+    border-bottom: none;
+    padding-bottom: 2px;
+}
+
+.neko-minimized-tasks[hidden],
+.neko-minimized-message-copy[hidden] {
+    display: none;
+}
+
+.neko-minimized-tasks-heading {
+    font-size: 0.72rem;
+    font-weight: 600;
+    line-height: 1.3;
+    opacity: 0.68;
+}
+
+.neko-minimized-task-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: 0.78rem;
+    line-height: 1.35;
+}
+
+.neko-minimized-task-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: #2A7BC4;
+}
+
+.neko-minimized-task-dot[data-status="waiting_user"] {
+    background: #E8962A;
+}
+
+.neko-minimized-task-dot[data-status="failed"],
+.neko-minimized-task-dot[data-status="blocked"] {
+    background: #DC3545;
+}
+
+.neko-minimized-task-dot[data-status="running"],
+.neko-minimized-task-dot[data-status="queued"] {
+    background: #2A7BC4;
+}
+
+.neko-minimized-task-dot[data-status="completed"] {
+    background: #1FA866;
+}
+
+.neko-minimized-task-body {
+    flex: 1;
+    min-width: 0;
+}
+
+.neko-minimized-task-headline {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.neko-minimized-task-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.neko-minimized-task-btn {
+    font: inherit;
+    font-size: 0.72rem;
+    line-height: 1.3;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--message-bubble-border);
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.neko-minimized-task-btn:hover {
+    background: var(--message-close-tint);
+}
+
+.neko-minimized-task-btn-primary {
+    border-color: #2A7BC4;
+    color: #2A7BC4;
+}
+
+[data-theme="dark"] .neko-minimized-task-btn-primary {
+    border-color: #66b5ff;
+    color: #66b5ff;
+}
+
 .neko-minimized-message-frame .neko-minimized-message-close {
     position: absolute;
     top: 6px;

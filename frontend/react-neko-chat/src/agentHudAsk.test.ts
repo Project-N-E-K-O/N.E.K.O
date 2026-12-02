@@ -18,6 +18,9 @@ const permission = (id = 'q1', command = 'npm test') => ({
   kind: 'permission', id, category: 'run_command', options: ['always', 'session', 'once', 'deny'],
   detail: { command }, line: `run the command ${command}`, line_cut: false,
 });
+const wordsAsk = (id = 'q5', question = 'Which file do I keep?') => ({
+  kind: 'report', id, question,
+});
 const task = (id, over = {}) => ({
   id, status: 'running', type: 'task_agent', start_time: '2026-11-26T00:00:00Z', lanlan_name: 'Lan',
   params: { description: `task ${id}` }, question: null, ...over,
@@ -48,17 +51,23 @@ describe('the task HUD and what a task asks', () => {
   it('draws the question of a task that waits for the user in its card, and of no other', () => {
     show([task('c1', { status: 'waiting_user', question: permission() }), task('c2')]);
     expect(card('c1').querySelector('.task-ask-line')?.textContent).toBe('run the command npm test');
+    expect(card('c1').querySelector('.task-ask')?.dataset.tier).toBe('light');
     expect(card('c1').querySelector('[data-choice="once"]')).toBeTruthy();
+    expect(card('c1').querySelector('.task-ask-input')).toBeNull();
     expect(card('c2').querySelector('.task-ask')).toBeNull();
-    // A plugin that does the work itself takes no sentence added to an approval.
-    show([task('c1', { status: 'waiting_user', question: permission() }), task('c3', { type: 'user_plugin', status: 'waiting_user', question: permission('q7') })]);
+    // Free-text (words) exception keeps a 1-line input; light approvals stay input-free.
+    show([
+      task('c1', { status: 'waiting_user', question: wordsAsk('q5') }),
+      task('c3', { type: 'user_plugin', status: 'waiting_user', question: permission('q7') }),
+    ]);
+    expect(card('c1').querySelector('.task-ask')?.dataset.tier).toBe('words');
     expect(card('c1').querySelector('.task-ask-input')).toBeTruthy();
     expect(card('c3').querySelector('[data-choice="once"]')).toBeTruthy();
     expect(card('c3').querySelector('.task-ask-input')).toBeNull();
   });
 
   it('leaves the line being typed into alone while the tasks are updated', () => {
-    const waiting = task('c1', { status: 'waiting_user', question: permission() });
+    const waiting = task('c1', { status: 'waiting_user', question: wordsAsk('q1') });
     show([waiting, task('c2')]);
     const input = card('c1').querySelector('.task-ask-input');
     const moved = vi.fn();
@@ -76,7 +85,7 @@ describe('the task HUD and what a task asks', () => {
   });
 
   it('leaves it alone as well when another task comes or goes', async () => {
-    const waiting = task('c2', { status: 'waiting_user', question: permission() });
+    const waiting = task('c2', { status: 'waiting_user', question: wordsAsk('q2') });
     show([task('c1'), waiting]);
     const input = card('c2').querySelector('.task-ask-input');
     const asking = card('c2');
@@ -172,8 +181,6 @@ describe('the task HUD and what a task asks', () => {
     try {
       const waiting = task('c1', { status: 'waiting_user', question: permission() });
       show([waiting]);
-      const input = card('c1').querySelector('.task-ask-input');
-      input.value = 'use pnpm';
       card('c1').querySelector('[data-choice="deny"]').click();
       // The task goes on at once, and its question is taken off the card before the answer is back.
       show([task('c1', { status: 'running', question: null })]);
@@ -195,10 +202,9 @@ describe('the task HUD and what a task asks', () => {
         back = () => resolve({ ok: true, status: 200, json: async () => ({ success: true, note_taken: false }) });
       })));
       show([task('c2', { status: 'waiting_user', question: permission('q1') })]);
-      card('c2').querySelector('.task-ask-input').value = 'use pnpm';
       card('c2').querySelector('[data-choice="deny"]').click();
       await vi.advanceTimersByTimeAsync(0);
-      show([task('c2', { status: 'waiting_user', question: permission('q2', 'git push') })]);
+      show([task('c2', { status: 'waiting_user', question: wordsAsk('q2', 'Which branch?') })]);
       const next = card('c2').querySelector('.task-ask-input');
       next.value = 'half a sen';
       back();
@@ -330,10 +336,9 @@ describe('what the task agents a task agent started ask', () => {
     }));
     try {
       show([asking('c1', [below('c2', permission('q2'))])]);
-      opened('c1', 'c2').querySelector('.task-ask-input').value = 'use pnpm';
       opened('c1', 'c2').querySelector('[data-choice="once"]').click();
       await new Promise(resolve => setTimeout(resolve, 0));
-      expect(sent).toEqual([['/api/agent/commissions/c2/answer', { question_id: 'q2', choice: 'once', note: 'use pnpm' }]]);
+      expect(sent).toEqual([['/api/agent/commissions/c2/answer', { question_id: 'q2', choice: 'once' }]]);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -344,7 +349,6 @@ describe('what the task agents a task agent started ask', () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ success: true, note_taken: false }) })));
     try {
       show([asking('c1', [below('c2', permission('q2'))])]);
-      opened('c1', 'c2').querySelector('.task-ask-input').value = 'use pnpm';
       opened('c1', 'c2').querySelector('[data-choice="deny"]').click();
       // It goes on at once, and what it asked is taken away before the answer is back.
       show([asking('c1', [])]);
@@ -356,7 +360,7 @@ describe('what the task agents a task agent started ask', () => {
   });
 
   it('opens the one that asked first and folds the others into a line each, opened by a press', () => {
-    show([asking('c1', [below('c2', permission('q2')), below('c3', permission('q3', 'git push')), below('c4', permission('q4'))])]);
+    show([asking('c1', [below('c2', wordsAsk('q2')), below('c3', permission('q3', 'git push')), below('c4', permission('q4'))])]);
     expect(subs('c1')).toEqual(['c2', 'c3', 'c4']);
     expect(opened('c1', 'c2')).toBeTruthy();
     // The others are a line each, nothing drawn in them until they are opened.
@@ -374,7 +378,7 @@ describe('what the task agents a task agent started ask', () => {
     // Opened by a press on its line, not put in the place of another under the pointer: not held back.
     expect(opened('c1', 'c3').querySelector('[data-choice="once"]').disabled).toBe(false);
     // Told again as it stands: the one opened stays open.
-    show([asking('c1', [below('c2', permission('q2')), below('c3', permission('q3', 'git push')), below('c4', permission('q4'))], { progress: 0.3 })]);
+    show([asking('c1', [below('c2', wordsAsk('q2')), below('c3', permission('q3', 'git push')), below('c4', permission('q4'))], { progress: 0.3 })]);
     expect(opened('c1', 'c3')).toBeTruthy();
     expect(document.querySelectorAll('.task-sub-ask .task-ask:not([style*="display: none"])').length).toBe(1);
     // Folded, not drawn anew: what was typed is still there.
@@ -489,7 +493,7 @@ describe('what the task agents a task agent started ask', () => {
   });
 
   it('leaves the line being typed into alone while the tasks are updated', async () => {
-    const two = [below('c2', permission('q2')), below('c3', permission('q3'))];
+    const two = [below('c2', wordsAsk('q2')), below('c3', permission('q3'))];
     show([asking('c1', two), task('c5')]);
     const input = opened('c1', 'c2').querySelector('.task-ask-input');
     const taken = [];

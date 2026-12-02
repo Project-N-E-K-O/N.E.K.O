@@ -32,11 +32,46 @@
             && !I.isYuiGuideDragLocked();
     }
 
+    function getTasksPreview() {
+        return typeof I.getBallTasksPreview === 'function' ? I.getBallTasksPreview() : [];
+    }
+
+    function hasPreviewContent() {
+        return Boolean(message) || getTasksPreview().length > 0;
+    }
+
     function getPreviewLabels() {
         return {
             chatLabel: I.getI18nText('chat.title', 'Chat'),
             closeLabel: I.getI18nText('common.close', 'Close'),
+            replyLabel: I.getI18nText('chat.minimizedTaskReply', '回复'),
+            detailLabel: I.getI18nText('agent.taskHud.openDetailShort', '详文'),
+            tasksLabel: I.getI18nText('chat.minimizedTasksHeading', '使魔动态'),
         };
+    }
+
+    function buildWebPreviewPayload() {
+        const base = message ? { ...message } : { key: '', text: '' };
+        return {
+            ...base,
+            ...getPreviewLabels(),
+            tasks_preview: getTasksPreview(),
+        };
+    }
+
+    function handlePreviewAction(action) {
+        if (!action || typeof action !== 'object') return;
+        hovering = false;
+        closePreview();
+        if (typeof I.markBallBadgeSeen === 'function') I.markBallBadgeSeen();
+        if (action.kind === 'focus_chat') {
+            if (typeof I.openWindow === 'function') I.openWindow();
+            else if (typeof I.toggleMinimized === 'function' && I.minimized) I.toggleMinimized();
+        } else if (action.kind === 'open_power_detail' && action.detailRef) {
+            if (window.AgentHUD && typeof window.AgentHUD.openPowerWindow === 'function') {
+                window.AgentHUD.openPowerWindow(action.detailRef);
+            }
+        }
     }
 
     function sendGesture(gesture) {
@@ -46,6 +81,7 @@
 
     function closePreview() {
         window.clearTimeout(dismissTimer);
+        const wasOpen = Boolean(view?.isOpen() || desktopRequested);
         if (view?.isOpen()) {
             void view.setOpen(false).then(finished => {
                 if (!finished || view.isOpen()) return;
@@ -56,6 +92,9 @@
             desktopRequested = false;
             desktopPinned = false;
             sendGesture('dismiss');
+        }
+        if (wasOpen && typeof I.markBallBadgeSeen === 'function') {
+            I.markBallBadgeSeen();
         }
     }
 
@@ -110,7 +149,7 @@
     }
 
     function showPreview(gesture) {
-        if (!canPreview() || !message) return false;
+        if (!canPreview() || !hasPreviewContent()) return false;
         if (I.isElectronChatWindow()) {
             if (!desktopRequested || gesture === 'pin') desktopPinned = gesture === 'pin';
             desktopRequested = true;
@@ -128,6 +167,7 @@
                     else if (action === 'hover') window.clearTimeout(dismissTimer);
                     else if (action === 'leave' && view.isOpen() && panel.dataset.pinned !== 'true' && !hovering) scheduleClose();
                 },
+                onAction: handlePreviewAction,
             });
             panel = view.frame;
             panel.setAttribute('data-neko-capture-mask', 'history');
@@ -138,11 +178,11 @@
         if (!view.isOpen() || gesture === 'pin') {
             panel.dataset.pinned = String(gesture === 'pin');
         }
-        view.update({ ...message, ...getPreviewLabels() });
+        view.update(buildWebPreviewPayload());
         panel.hidden = false;
         placePreview();
         void view.setOpen(true);
-        markRead(message.key);
+        if (message?.key) markRead(message.key);
         return true;
     }
 
@@ -181,7 +221,7 @@
         closePreview();
         clearTouch();
         suppressTouchEnd = false;
-        if (event.pointerType !== 'touch' || !event.isPrimary || !handle?.contains(event.target) || !canPreview() || !message) return;
+        if (event.pointerType !== 'touch' || !event.isPrimary || !handle?.contains(event.target) || !canPreview() || !hasPreviewContent()) return;
         touch = { id: event.pointerId, x: event.clientX, y: event.clientY };
         touch.timer = window.setTimeout(() => {
             clearTouch();
@@ -246,9 +286,11 @@
         } else {
             bindBall(I.getHeader());
         }
+        const tasksPreview = getTasksPreview();
+        const hasContent = Boolean(message) || tasksPreview.length > 0;
         const unread = minimized && !!message && !readKeys.has(message.key);
         shell.toggleAttribute('data-minimized-message-unread', unread);
-        shell.toggleAttribute('data-minimized-message-available', minimized && !!message);
+        shell.toggleAttribute('data-minimized-message-available', minimized && hasContent);
         if (handle) {
             if (minimized) {
                 handle.removeAttribute('aria-hidden');
@@ -263,18 +305,26 @@
             }
         }
         if (!I.isElectronChatWindow()) {
-            if (view?.isOpen() && message) view.update({ ...message, ...getPreviewLabels() });
+            if (view?.isOpen()) {
+                if (hasContent) {
+                    view.update(buildWebPreviewPayload());
+                    placePreview();
+                } else {
+                    closePreview();
+                }
+            }
             return;
         }
-        const next = minimized && message ? {
-            ...message,
+        const next = minimized && hasContent ? {
+            ...(message || { key: '', text: '' }),
             ...getPreviewLabels(),
+            tasks_preview: tasksPreview,
             unread,
             newMessageLabel: I.getI18nText('chat.minimizedNewMessage', 'New message'),
             dark: document.documentElement.dataset.theme === 'dark',
         } : null;
         if (!next && !published) return;
-        if (next && published && Object.keys(next).every(key => next[key] === published[key])) return;
+        if (next && published && JSON.stringify(next) === JSON.stringify(published)) return;
         published = next;
         I.dispatchHostEvent('minimized-message-preview-change', { message: next });
     };
@@ -287,11 +337,11 @@
             restoredReplyKeys.delete(message.key);
         }
         I.syncMinimizedChatMessage();
-        if (!message) {
+        if (!hasPreviewContent()) {
             if (desktopRequested || view?.isOpen()) closePreview();
         } else if (view?.isOpen()) {
             placePreview();
-            markRead(message.key);
+            if (message?.key) markRead(message.key);
         } else if (hovering && !desktopRequested) {
             showPreview('hover');
         }

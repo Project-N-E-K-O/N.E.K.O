@@ -70,7 +70,13 @@
         unsure: ['agent.ask.unsure', '还不确定送到没有，过一会儿再看。'],
         goneUnsure: ['agent.ask.goneUnsure', '这个问题已经结束了；这次的回答有没有算上，不确定。'],
         wideBlocked: ['agent.ask.wideBlocked', '这里看不到完整内容，「始终允许」这类选项请到喵能力界面里选'],
-        cwd: ['agent.ask.cwd', '在目录']
+        cwd: ['agent.ask.cwd', '在目录'],
+        expandChatApproval: ['agent.ask.expandChatApproval', '展开聊天窗审批'],
+        openDetailShort: ['agent.ask.openDetailShort', '详文'],
+        heavyPlanHint: ['agent.ask.heavyPlanHint', '方案较长，请到聊天窗或使魔详文审批'],
+        heavyPermissionHint: ['agent.ask.heavyPermissionHint', '需查看完整内容后再决定'],
+        heavyQuestionsHint: ['agent.ask.heavyQuestionsHint', '包含多项选择，请在聊天窗中完成'],
+        heavyQuestionsSummary: ['agent.ask.heavyQuestionsSummary', '{{count}} 个问题待确认']
     };
     function word(name, vars) { return tr(WORDS[name][0], WORDS[name][1], vars); }
 
@@ -157,6 +163,9 @@
             needsWhole: shape === 'permission'
                 && (requireWholeBeforeApprove || cut || (Boolean(whole) && (whole.length > GLANCE_CHARS || whole.indexOf('\n') !== -1))),
             requireWholeBeforeApprove: requireWholeBeforeApprove,
+            category: text(asked.category),
+            lineCut: cut,
+            wholeBlocked: shape === 'permission' && (Boolean(requireWholeBeforeApprove && !whole) || Boolean(cut && !whole)),
             planApproval: asked.plan_approval === true,
             planText: text(asked.plan_text),
             planPath: text(asked.plan_path),
@@ -165,6 +174,32 @@
             questions: questions,
             quick: questions.length === 1 && !questions[0].multi
         };
+    }
+
+    /**
+     * Classify how a question should render inside the narrow HUD (decision 4C + 3B):
+     *   - 'light': quick one-click approval (simple permission, confirmation, single-select single question, non-plan) — zero input box;
+     *   - 'words': free-text-only ask (report(waiting) / optionless question) — 1-line input + Send + Detail, no Deny button;
+     *   - 'heavy': plan approval, permission requiring full inspection or plugin_dependencies, multi-question or multi-select — 2-line summary + Focus Chat + Detail + optional Deny.
+     */
+    function classifyHudTier(question, shown) {
+        var asked = question && typeof question === 'object' ? question : {};
+        var s = shown || view(asked);
+        if (s.planApproval || Boolean(s.planText)) return 'heavy';
+        if (s.shape === 'words') return 'words';
+        if (s.shape === 'permission') {
+            var wholeBlocked = Boolean(s.wholeBlocked) || Boolean(s.requireWholeBeforeApprove && !s.whole) || Boolean(s.lineCut && !s.whole);
+            if (s.needsWhole || s.requireWholeBeforeApprove || wholeBlocked || asked.category === 'plugin_dependencies') {
+                return 'heavy';
+            }
+            return 'light';
+        }
+        if (s.shape === 'confirmation') return 'light';
+        if (s.shape === 'questions') {
+            if (s.quick && !s.planApproval && !s.planText) return 'light';
+            return 'heavy';
+        }
+        return 'words';
     }
 
     /** What an answer reads as once it is given: the button that was pressed, the words. */
@@ -312,19 +347,90 @@
     var PLAIN = { borderColor: 'var(--neko-popup-border-color, rgba(0, 0, 0, 0.18))', color: 'var(--neko-popup-text-sub, #666)' };
     var ROW = { display: 'flex', flexWrap: 'wrap', gap: '4px' };
 
+    function buildDetailRef(options, shown) {
+        if (options && options.detailRef && typeof options.detailRef === 'object' && options.detailRef.page) {
+            return options.detailRef;
+        }
+        var taskId = text(options && options.taskId != null ? String(options.taskId) : '');
+        if (!taskId) return null;
+        return {
+            page: 'commission',
+            commission: taskId,
+            tab: (shown && (shown.planApproval || shown.planText)) ? 'plan' : 'overview'
+        };
+    }
+
+    function openDetailFromAsk(options, shown) {
+        var ref = buildDetailRef(options, shown);
+        if (!ref) return false;
+        if (window.AgentHUD && typeof window.AgentHUD.openPowerWindow === 'function') {
+            window.AgentHUD.openPowerWindow(ref);
+            return true;
+        }
+        return false;
+    }
+
+    function focusChatForApproval(options, shown) {
+        if (window.nekoPet && typeof window.nekoPet.focusChatWindow === 'function') {
+            window.nekoPet.focusChatWindow({
+                reason: 'heavy_ask',
+                taskId: options && options.taskId != null ? String(options.taskId) : '',
+                questionId: shown ? shown.id : ''
+            });
+            return true;
+        }
+        if (window.reactChatWindowHost && typeof window.reactChatWindowHost.openWindow === 'function') {
+            window.reactChatWindowHost.openWindow();
+            return true;
+        }
+        return false;
+    }
+
+    function extractConciseQuestionText(shown) {
+        if (shown.planApproval || shown.planText) {
+            var trimmedPlan = shown.planText ? shown.planText.trim() : '';
+            var firstQuestion = shown.questions && shown.questions[0] ? shown.questions[0] : null;
+            var candidate = shown.planSummary || '';
+            if (!candidate && firstQuestion && firstQuestion.text) {
+                var qText = firstQuestion.text;
+                if (trimmedPlan && qText.indexOf(trimmedPlan) !== -1) {
+                    qText = qText.replace(trimmedPlan, '').trim();
+                }
+                candidate = qText || firstQuestion.header || '';
+            }
+            if (!candidate && shown.line) {
+                var cleanLine = trimmedPlan ? shown.line.replace(trimmedPlan, '').trim() : shown.line;
+                candidate = cleanLine;
+            }
+            return candidate || shown.planPath || word('title');
+        }
+        if (shown.shape === 'questions') {
+            var first = shown.questions[0];
+            if (shown.questions.length > 1) {
+                var countText = word('heavyQuestionsSummary', { count: shown.questions.length });
+                return first && first.text ? (countText + ' · ' + first.text) : countText;
+            }
+            return (first && first.text) || shown.line || word('title');
+        }
+        return shown.line || word('title');
+    }
+
     /**
-     * Draw a question with the ways to answer it. `options`: `taskId`, `question`,
-     * `noNote` (nothing can take a sentence added to a choice: a plugin does the work),
-     * `settle` (it took the place of another question a moment ago: its buttons wait).
-     * The box has `settle()`, for one drawn earlier and kept out of sight that is put in the
-     * place of another later: its buttons wait the same, and nothing is sent meanwhile.
+     * Draw a question inside a narrow HUD card using 4C + 3B three-tier static layering:
+     *   - 'light': 1-line prompt + 1 row of quick buttons (zero input box);
+     *   - 'words': 1-2 line prompt + 1-line input + [Send] + [Details] (no [Deny]);
+     *   - 'heavy': 2-line summary + [Open chat to review] + [Details] + optional [Deny] (no 140px pre / no multi-form).
+     * `options`: `taskId`, `question`, `noNote`, `settle`, `detailRef`, `onNoteLost`.
+     * The returned node always exposes `box.settle()`.
      */
     function render(options) {
         var shown = view(options.question);
+        var tier = classifyHudTier(options.question, shown);
         var box = el('div', { display: 'flex', flexDirection: 'column', gap: '5px', marginTop: '6px', fontSize: '12px', lineHeight: '1.45' });
         box.className = 'task-ask';
         box.dataset.questionId = shown.id;
         box.dataset.shape = shown.shape;
+        box.dataset.tier = tier;
         // Pressing in it neither drags the HUD nor does what a press on the card does.
         ['mousedown', 'touchstart', 'pointerdown', 'click'].forEach(function (name) {
             box.addEventListener(name, function (event) { event.stopPropagation(); });
@@ -335,48 +441,34 @@
         // Whether an answer was taken is not known yet: nothing more is sent until it is.
         var unknown = false;
         var settling = Boolean(options.settle);
-        // Shown whole from the start where "once" alone allows all of it: the Python packages a
-        // familiar's plugin locks, asked about each time (one approval installs every one of them).
-        var packages = Boolean(options.question && options.question.category === 'plugin_dependencies');
-        var wholeOpen = Boolean((shown.requireWholeBeforeApprove || packages) && shown.whole);
-        // Keep full plan text visible by default before approval; missing or collapsed plan disables approval buttons.
-        var isPlanApproval = Boolean(shown.planApproval || shown.planText);
-        var planOpen = true;
-        var picked = {};
         var buttons = [];
-        var wide = [];
-
-        function planBlockedNow() {
-            return Boolean(isPlanApproval && (!shown.planText || !planOpen));
-        }
+        var input = null;
 
         function refresh() {
-            var planBlocked = planBlockedNow();
-            var wholeBlocked = Boolean(shown.requireWholeBeforeApprove && !shown.whole)
-                || Boolean(shown.needsWhole && !wholeOpen);
-            buttons.forEach(function (button) {
-                button.disabled = busy || done || settling || unknown || (planBlocked && button._planGated !== false);
-                button.style.opacity = button.disabled ? '0.55' : '1';
-                button.style.cursor = button.disabled ? 'default' : 'pointer';
+            buttons.forEach(function (btn) {
+                if (btn._navOnly) {
+                    btn.disabled = false;
+                    btn.style.opacity = '1';
+                    btn.style.cursor = 'pointer';
+                    return;
+                }
+                btn.disabled = busy || done || settling || unknown;
+                btn.style.opacity = btn.disabled ? '0.55' : '1';
+                btn.style.cursor = btn.disabled ? 'default' : 'pointer';
             });
-            wide.forEach(function (button) { button.style.display = wholeBlocked ? 'none' : ''; });
-            if (hint) {
-                hint.style.display = wholeBlocked && wide.length ? '' : 'none';
-                // Cut, and nothing here to show it whole by: the wider approvals are given elsewhere.
-                hint.textContent = word(shown.whole ? 'wideHint' : 'wideBlocked');
-            }
-            if (input) input.disabled = busy || done || unknown || planBlocked;
+            if (input) input.disabled = busy || done || unknown;
         }
-        function button(label, style, press) {
+        function button(label, style, press, navOnly) {
             var node = el('button', Object.assign({}, BUTTON, style || {}), label);
             node.type = 'button';
             node.title = label;
+            node._navOnly = Boolean(navOnly);
             node.addEventListener('click', function () { if (!node.disabled) press(); });
             buttons.push(node);
             return node;
         }
-        async function give(given, allowWhenPlanBlocked) {
-            if (busy || done || settling || unknown || (planBlockedNow() && !allowWhenPlanBlocked)) return;
+        async function give(given) {
+            if (busy || done || settling || unknown) return;
             busy = true;
             status.textContent = '';
             refresh();
@@ -413,137 +505,64 @@
             refresh();
         }
 
-        // What it asks: its questions each with what they offer, or one line.
-        var input = null;
-        var hint = null;
-        if (shown.shape === 'questions') {
-            var trimmedPlan = shown.planText ? shown.planText.trim() : '';
-            shown.questions.forEach(function (item, index) {
-                var qText = item.text;
-                if (trimmedPlan) {
-                    if (shown.planSummary && item.text === shown.planSummary + '\n\n' + trimmedPlan) {
-                        qText = shown.planSummary;
-                    } else if (item.text.trim() === trimmedPlan) {
-                        qText = item.header || shown.planPath || word('title');
-                    }
-                }
-                box.appendChild(el('div', { overflowWrap: 'anywhere' }, shown.questions.length > 1 ? (index + 1) + '. ' + qText : qText));
-                if (!item.options.length) return;
-                var row = el('div', ROW);
-                item.options.forEach(function (option, optionIndex) {
-                    var isRevise = isPlanReviseOption(option, optionIndex, item.options.length);
-                    var node = button(option.label, null, function () {
-                        if (shown.quick) {
-                            var selected = {};
-                            selected[item.id] = [option.label];
-                            give({ selected: selected, text: planBlockedNow() ? '' : (input ? input.value : '') }, isRevise);
-                            return;
-                        }
-                        var had = picked[item.id] || [];
-                        picked[item.id] = had.indexOf(option.label) !== -1
-                            ? had.filter(function (each) { return each !== option.label; })
-                            : item.multi ? had.concat([option.label]) : [option.label];
-                        Array.prototype.forEach.call(row.children, function (each) {
-                            var on = (picked[item.id] || []).indexOf(each.dataset.option) !== -1;
-                            each.setAttribute('aria-pressed', on ? 'true' : 'false');
-                            each.style.background = on ? 'var(--neko-popup-accent-bg, rgba(42, 123, 196, 0.16))' : BUTTON.background;
-                            each.style.fontWeight = on ? '600' : '';
-                        });
-                    });
-                    node._planGated = !isRevise;
-                    node.dataset.option = option.label;
-                    if (option.description) node.title = option.label + ' — ' + option.description;
-                    row.appendChild(node);
-                });
-                box.appendChild(row);
-            });
-        } else {
-            // What an approval is asked for is drawn whole where nothing here opens all of it: a
-            // narrow HUD cuts three lines of it short sooner than its length says, and either the
-            // wider approvals are offered at once, or (cut by the host, with nothing to open) this
-            // is all there is to go by. Anything else is kept to three lines.
-            var all = shown.shape === 'permission' && !(shown.needsWhole && shown.whole);
-            var line = el('div', all ? { overflowWrap: 'anywhere' } : {
-                overflow: 'hidden', display: '-webkit-box', webkitBoxOrient: 'vertical', webkitLineClamp: '3', overflowWrap: 'anywhere'
-            }, shown.line);
-            line.className = 'task-ask-line';
-            box.appendChild(line);
+        var detailRef = options.hideDetail ? null : buildDetailRef(options, shown);
+
+        if (tier === 'light') {
+            // Tier 1 (Light approval): 1-line prompt + 1 row of quick buttons, zero input box.
+            var lightPromptText = shown.shape === 'questions'
+                ? ((shown.questions[0] && shown.questions[0].text) || shown.line)
+                : shown.line;
+            var lightLine = el('div', {
+                overflow: 'hidden', display: '-webkit-box', webkitBoxOrient: 'vertical', webkitLineClamp: '1', overflowWrap: 'anywhere'
+            }, lightPromptText);
+            lightLine.className = 'task-ask-line';
+            if (lightPromptText) lightLine.title = lightPromptText;
+            box.appendChild(lightLine);
             if (shown.cwd) {
-                // Never cut short: it is part of what is approved.
-                var where = el('div', { fontSize: '11px', opacity: '0.85', overflowWrap: 'anywhere' }, word('cwd') + ' ' + shown.cwd);
+                var where = el('div', { fontSize: '11px', opacity: '0.85', overflowWrap: 'anywhere', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }, word('cwd') + ' ' + shown.cwd);
                 where.className = 'task-ask-cwd';
+                where.title = shown.cwd;
                 box.appendChild(where);
             }
-        }
-
-        if (shown.planPath) {
-            var planPathEl = el('div', { fontSize: '11px', opacity: '0.85', overflowWrap: 'anywhere' }, shown.planPath);
-            planPathEl.className = 'task-ask-plan-path';
-            box.appendChild(planPathEl);
-        }
-        if (shown.planText) {
-            var planPre = el('pre', {
-                display: 'block', margin: '0', padding: '6px 8px', maxHeight: '140px', overflow: 'auto', whiteSpace: 'pre-wrap',
-                wordBreak: 'break-word', font: '11px/1.5 Consolas, Menlo, monospace', borderRadius: '6px',
-                background: 'var(--neko-hud-subtle-bg, rgba(0, 0, 0, 0.06))', userSelect: 'text'
-            }, shown.planText);
-            planPre.className = 'task-ask-whole task-ask-plan';
-            var planToggle = el('button', Object.assign({}, BUTTON, PLAIN), word('hideWhole'));
-            planToggle.type = 'button';
-            planToggle.dataset.askPlan = 'toggle';
-            planToggle.addEventListener('click', function () {
-                planOpen = !planOpen;
-                planPre.style.display = planOpen ? 'block' : 'none';
-                planToggle.textContent = word(planOpen ? 'hideWhole' : 'showWhole');
-                refresh();
-            });
-            box.appendChild(planPre);
-            box.appendChild(el('div', ROW)).appendChild(planToggle);
-        }
-
-        if (shown.shape === 'permission') {
-            if (shown.needsWhole && shown.whole) {
-                var whole = el('pre', {
-                    display: wholeOpen ? 'block' : 'none', margin: '0', padding: '6px 8px', maxHeight: '140px', overflow: 'auto', whiteSpace: 'pre-wrap',
-                    wordBreak: 'break-all', font: '11px/1.5 Consolas, Menlo, monospace', borderRadius: '6px',
-                    background: 'var(--neko-hud-subtle-bg, rgba(0, 0, 0, 0.06))', userSelect: 'text'
-                }, shown.whole);
-                whole.className = 'task-ask-whole';
-                var toggle = button(word(wholeOpen ? 'hideWhole' : 'showWhole'), PLAIN, function () {
-                    wholeOpen = !wholeOpen;
-                    whole.style.display = wholeOpen ? 'block' : 'none';
-                    toggle.textContent = word(wholeOpen ? 'hideWhole' : 'showWhole');
-                    refresh();
+            var quickRow = el('div', ROW);
+            if (shown.shape === 'permission') {
+                shown.options.forEach(function (option) {
+                    var node = button(word(option), option === 'deny' ? DENY : null, function () {
+                        give({ choice: option });
+                    });
+                    node.dataset.choice = option;
+                    quickRow.appendChild(node);
                 });
-                toggle.dataset.askWhole = 'toggle';
-                box.appendChild(whole);
-                box.appendChild(el('div', ROW)).appendChild(toggle);
+            } else if (shown.shape === 'confirmation') {
+                [['yes', null], ['no', DENY]].forEach(function (pair) {
+                    var node = button(word(pair[0]), pair[1], function () { give({ choice: pair[0] }); });
+                    node.dataset.confirm = pair[0];
+                    quickRow.appendChild(node);
+                });
+            } else if (shown.shape === 'questions' && shown.questions[0]) {
+                var singleQ = shown.questions[0];
+                singleQ.options.forEach(function (option) {
+                    var node = button(option.label, null, function () {
+                        var selected = {};
+                        selected[singleQ.id] = [option.label];
+                        give({ selected: selected });
+                    });
+                    node.dataset.option = option.label;
+                    if (option.description) node.title = option.label + ' — ' + option.description;
+                    quickRow.appendChild(node);
+                });
             }
-            var choices = el('div', ROW);
-            shown.options.forEach(function (option) {
-                var node = button(word(option), option === 'deny' ? DENY : null, function () {
-                    give({ choice: option, note: input ? input.value : '' });
-                });
-                node.dataset.choice = option;
-                if (WIDE_CHOICES.indexOf(option) !== -1 || (shown.requireWholeBeforeApprove && option !== 'deny')) wide.push(node);
-                choices.appendChild(node);
-            });
-            box.appendChild(choices);
-            hint = el('div', { fontSize: '10px', color: 'var(--neko-popup-text-sub, #888)' }, word('wideHint'));
-            box.appendChild(hint);
-        } else if (shown.shape === 'confirmation') {
-            var yesNo = el('div', ROW);
-            [['yes', null], ['no', DENY]].forEach(function (pair) {
-                var node = button(word(pair[0]), pair[1], function () { give({ choice: pair[0], text: input ? input.value : '' }); });
-                node.dataset.confirm = pair[0];
-                yesNo.appendChild(node);
-            });
-            box.appendChild(yesNo);
-        }
+            box.appendChild(quickRow);
+        } else if (tier === 'words') {
+            // Tier 2 (Free-text exception): 1-2 line prompt + 1-line input + [Send] + [Details], never [Deny].
+            var wordsLine = el('div', {
+                overflow: 'hidden', display: '-webkit-box', webkitBoxOrient: 'vertical', webkitLineClamp: '2', overflowWrap: 'anywhere'
+            }, shown.line);
+            wordsLine.className = 'task-ask-line';
+            if (shown.line) wordsLine.title = shown.line;
+            box.appendChild(wordsLine);
 
-        // A line for words: the answer itself, or a sentence that goes with the button.
-        if (!(shown.shape === 'permission' && options.noNote)) {
-            var say = el('div', { display: 'flex', gap: '4px' });
+            var say = el('div', { display: 'flex', gap: '4px', alignItems: 'center' });
             input = el('input', {
                 flex: '1', minWidth: '0', font: 'inherit', fontSize: '11px', padding: '2px 6px', borderRadius: '6px',
                 border: '1px solid var(--neko-popup-border-color, rgba(0, 0, 0, 0.18))', color: 'inherit',
@@ -551,29 +570,76 @@
             });
             input.type = 'text';
             input.className = 'task-ask-input';
-            input.placeholder = word(shown.shape === 'permission' ? 'note' : shown.shape === 'words' ? 'reply' : 'add');
+            input.placeholder = word('reply');
             input.setAttribute('aria-label', input.placeholder);
             say.appendChild(input);
-            if (shown.shape !== 'permission') {
-                // Words alone answer anything but a request for approval, which reads them as a refusal.
-                var sendWords = function () {
-                    var somePicked = Object.keys(picked).some(function (key) { return picked[key].length; });
-                    if (!text(input.value) && !somePicked) return;
-                    give(somePicked ? { selected: picked, text: input.value } : { text: input.value });
-                };
-                var send = button(word('send'), null, sendWords);
-                send.dataset.askSend = 'true';
-                say.appendChild(send);
-                input.addEventListener('keydown', function (event) {
-                    // Not while a word is being composed: that Enter picks the word.
-                    // (229: what some browsers say of that key once the word is picked.)
-                    if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); sendWords(); }
-                    event.stopPropagation();
-                });
-            } else {
-                input.addEventListener('keydown', function (event) { event.stopPropagation(); });
+
+            var sendWords = function () {
+                if (!text(input.value)) return;
+                give({ text: input.value });
+            };
+            var send = button(word('send'), null, sendWords);
+            send.dataset.askSend = 'true';
+            say.appendChild(send);
+            if (detailRef) {
+                var wordsDetailBtn = button(word('openDetailShort') + ' ↗', PLAIN, function () {
+                    openDetailFromAsk(options, shown);
+                }, true);
+                wordsDetailBtn.dataset.askAction = 'open-detail';
+                say.appendChild(wordsDetailBtn);
             }
+            input.addEventListener('keydown', function (event) {
+                // Not while a word is being composed: that Enter picks the word.
+                if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); sendWords(); }
+                event.stopPropagation();
+            });
             box.appendChild(say);
+        } else {
+            // Tier 3 (Heavy approval): 2-line concise prompt + [Open chat to review] + [Details] + optional [Deny].
+            var heavyText = extractConciseQuestionText(shown);
+            var heavyLine = el('div', {
+                overflow: 'hidden', display: '-webkit-box', webkitBoxOrient: 'vertical', webkitLineClamp: '1', overflowWrap: 'anywhere',
+                fontWeight: '500'
+            }, heavyText);
+            heavyLine.className = 'task-ask-line';
+            if (heavyText) heavyLine.title = heavyText;
+            box.appendChild(heavyLine);
+
+            var heavyHintText = (shown.planApproval || shown.planText)
+                ? word('heavyPlanHint')
+                : shown.shape === 'permission'
+                    ? word('heavyPermissionHint')
+                    : word('heavyQuestionsHint');
+            var heavyHint = el('div', {
+                fontSize: '11px', color: 'var(--neko-popup-text-sub, #666)',
+                overflow: 'hidden', display: '-webkit-box', webkitBoxOrient: 'vertical', webkitLineClamp: '1', overflowWrap: 'anywhere'
+            }, heavyHintText);
+            heavyHint.className = 'task-ask-heavy-hint';
+            box.appendChild(heavyHint);
+
+            var heavyRow = el('div', ROW);
+            var focusChatBtn = button(word('expandChatApproval'), null, function () {
+                focusChatForApproval(options, shown);
+            }, true);
+            focusChatBtn.dataset.askAction = 'focus-chat';
+            heavyRow.appendChild(focusChatBtn);
+
+            if (detailRef) {
+                var heavyDetailBtn = button(word('openDetailShort') + ' ↗', PLAIN, function () {
+                    openDetailFromAsk(options, shown);
+                }, true);
+                heavyDetailBtn.dataset.askAction = 'open-detail';
+                heavyRow.appendChild(heavyDetailBtn);
+            }
+
+            if (shown.shape === 'permission' && shown.options.indexOf('deny') !== -1) {
+                var denyBtn = button(word('deny'), DENY, function () {
+                    give({ choice: 'deny' });
+                });
+                denyBtn.dataset.choice = 'deny';
+                heavyRow.appendChild(denyBtn);
+            }
+            box.appendChild(heavyRow);
         }
 
         var status = el('div', { fontSize: '11px' });
@@ -1061,7 +1127,8 @@
     }
 
     window.NekoPowerAsk = {
-        view: view, answer: answer, waiting: waiting, render: render, receive: receive, sync: sync, rehydrate: rehydrateFromChat, shownAnswer: shownAnswer,
+        view: view, classifyHudTier: classifyHudTier, buildDetailRef: buildDetailRef, focusChatForApproval: focusChatForApproval,
+        answer: answer, waiting: waiting, render: render, receive: receive, sync: sync, rehydrate: rehydrateFromChat, shownAnswer: shownAnswer,
         word: word, SETTLE_MS: SETTLE_MS, RECHECK_MS: RECHECK_MS, RECHECKS: RECHECKS, RECHECK_SLOW_MS: RECHECK_SLOW_MS, READ_MS: READ_MS
     };
 })();
