@@ -422,10 +422,13 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                 // and a pinned desktop IPC boot must also retain its validated
                 // snapshot asset across a same-name positive commit.
                 if (explicitPreview && (outcome.applied || (outcome.queued && (!modelBoot || originalPinnedModelAttempt != null)))) {
+                    const priorCommittedAttempt = window.appCharacter?.committedPageModelAttempt?.() ?? null;
                     const ownsPreview = await waitForQueuedPageHandoff(name, switchRevision, modelBoot, true);
                     if (!ownsPreview || !pageSwitchIntentApplied(name, switchRevision)) {
+                        const newerOtherOwner = window.appCharacter?.hasOtherCommittedPageModel?.(name)
+                            && (window.appCharacter?.committedPageModelAttempt?.() ?? null) !== priorCommittedAttempt;
                         if (modelBoot && window.__nekoPageModelConfigPending === modelBoot
-                            && outcome.queued && !window.appCharacter?.hasOtherCommittedPageModel?.(name)) {
+                            && outcome.queued && !newerOtherOwner) {
                             modelBoot.retryHandoff = outcome.queued;
                             modelBoot.retryable = true;
                         } else {
