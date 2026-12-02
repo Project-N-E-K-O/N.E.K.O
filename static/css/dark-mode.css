@@ -3045,6 +3045,11 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   color: var(--neko-appearance-text);
 }
 
+:root[data-neko-appearance~="text"][data-neko-appearance~="assistant_bubble"] .message-bubble-assistant .message-block-markdown :is(h1, h2, h3, h4, h5, h6, blockquote),
+:root[data-neko-appearance~="text"][data-neko-appearance~="user_bubble"] .message-bubble-user .message-block-markdown :is(h1, h2, h3, h4, h5, h6, blockquote) {
+  color: var(--neko-appearance-text);
+}
+
 :root[data-neko-appearance~="surface"][data-neko-appearance~="text"] .compact-chat-surface-frame :is(.compact-chat-capsule-text, .composer-input) {
   color: var(--neko-appearance-text);
   text-shadow: none;

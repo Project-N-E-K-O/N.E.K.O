@@ -117,6 +117,47 @@ def test_chat_theme_preserves_native_avatar_popup_colors(page: Page, theme: str,
     assert chat_background_alphas == [0, 0]
 
 
+@pytest.mark.parametrize(("theme", "bubble", "background", "foreground"), [
+    ("dark", "assistant", "#ffffff", "rgb(0, 0, 0)"),
+    ("light", "user", "#191919", "rgb(255, 255, 255)"),
+])
+def test_themed_markdown_headings_and_quotes_follow_bubble_foreground(
+    page: Page, theme: str, bubble: str, background: str, foreground: str,
+):
+    page.set_content(f"""
+        <div class="message-bubble-{bubble}">
+            <div class="message-block-markdown">
+                <h2>Heading</h2>
+                <blockquote><p>Quoted text</p></blockquote>
+                <div class="message-code-block"><pre class="message-markdown-pre"><code>example</code></pre></div>
+            </div>
+        </div>
+    """)
+    page.add_style_tag(path=PROJECT_ROOT / "frontend/react-neko-chat/src/styles.css")
+    page.add_style_tag(path=PROJECT_ROOT / "static/css/dark-mode.css")
+    page.evaluate("theme => { document.documentElement.dataset.theme = theme }", theme)
+    heading = page.locator("h2")
+    quote = page.locator("blockquote")
+    code = page.locator("code")
+    native_heading = heading.evaluate("node => getComputedStyle(node).color")
+    native_quote = quote.evaluate("node => getComputedStyle(node).color")
+    native_code = code.evaluate("node => getComputedStyle(node).color")
+
+    page.evaluate("""([bubble, background, foreground]) => {
+        const root = document.documentElement;
+        root.dataset.nekoAppearance = 'text';
+        root.style.setProperty('--neko-appearance-text', foreground);
+        root.style.setProperty('--neko-appearance-' + bubble + '_bubble', background);
+    }""", [bubble, background, foreground])
+    expect(heading).to_have_css("color", native_heading)
+    expect(quote).to_have_css("color", native_quote)
+
+    page.evaluate("bubble => { document.documentElement.dataset.nekoAppearance = 'text ' + bubble + '_bubble' }", bubble)
+    expect(heading).to_have_css("color", foreground)
+    expect(quote).to_have_css("color", foreground)
+    expect(code).to_have_css("color", native_code)
+
+
 @pytest.mark.parametrize(("theme", "surface", "foreground"), [
     ("dark", "#ffffff", "rgb(0, 0, 0)"),
     ("light", "#191919", "rgb(255, 255, 255)"),
