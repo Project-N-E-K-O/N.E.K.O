@@ -112,7 +112,7 @@ HTTP 调用；main_server 的 dispatch 也走同一套 IPC trigger 管线（与
 `POST /api/tools/register`、`/unregister`、`/clear`、`/release-host`
 只接受插件服务发来的请求：插件服务在 `X-Neko-Tool-Registration-Token`
 请求头里带上本次启动的凭据。其他调用方收到 HTTP `403`。插件用 `@llm_tool` 或 `self.register_llm_tool(...)`
-注册工具。`GET /api/tools` 不需要凭据。
+注册工具。`GET /api/tools` 不需要工具注册凭据。
 :::
 
 ::: warning 不供插件代码使用

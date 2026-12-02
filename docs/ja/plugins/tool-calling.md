@@ -128,8 +128,8 @@ main_server からの dispatch も同じ IPC trigger 配管（`@plugin_entry`
 はプラグインサーバーからのリクエストだけを受け付けます。プラグインサーバーは
 起動ごとの認証情報を `X-Neko-Tool-Registration-Token` ヘッダーで送ります。
 それ以外の呼び出し元には HTTP `403` が返ります。プラグインは `@llm_tool` または
-`self.register_llm_tool(...)` でツールを登録します。`GET /api/tools` は
-認証情報なしで呼び出せます。
+`self.register_llm_tool(...)` でツールを登録します。`GET /api/tools` には
+ツール登録の認証情報は不要です。
 :::
 
 ::: warning プラグインのコード向けではない

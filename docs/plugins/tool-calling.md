@@ -134,7 +134,7 @@ same IPC trigger machinery used by regular `@plugin_entry`s.
 accept only requests from the plugin server, which sends its per-launch
 credential in the `X-Neko-Tool-Registration-Token` header. Other callers
 receive HTTP `403`. Plugins register tools with `@llm_tool` or
-`self.register_llm_tool(...)`. `GET /api/tools` needs no credential.
+`self.register_llm_tool(...)`. `GET /api/tools` needs no tool registration credential.
 :::
 
 ::: warning Not for plugin code
