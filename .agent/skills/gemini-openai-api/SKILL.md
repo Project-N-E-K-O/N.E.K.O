@@ -27,13 +27,13 @@ https://generativelanguage.googleapis.com/v1beta/openai/
 | 用途                          | 推荐模型                   |
 |-------------------------------|---------------------------|
 | Agent                       | `gemini-3.8-flash`        |
-| Emotion Analysis              | `gemini-2.5-flash`        |
+| Emotion Analysis              | `gemini-2.5-flash-lite`   |
 
 ## 控制 Thinking
 
 Gemini 2.5+ 模型需要通过 `extra_body` 控制 thinking 行为。
 
-### 禁用 Thinking（用于 gemini-2.5-flash）
+### 禁用 Thinking（用于 gemini-2.5-flash-lite）
 
 ```python
 extra_body = {
@@ -101,7 +101,7 @@ if result_text.startswith("```"):
   "description": "Google AI 辅助模型，国内无法使用",
   "openrouter_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
   "memory_model": "gemini-3.1-flash-lite",
-  "recognition_model": "gemini-2.5-flash",
+  "recognition_model": "gemini-2.5-flash-lite",
   "vision_model": "gemini-3.8-flash"
 }
 ```
