@@ -272,6 +272,41 @@ def test_get_plugins_directory_falls_back_to_ensure_when_probe_raises(
     assert ensure_calls == [True]
 
 
+def test_get_plugins_directory_treats_root_normalization_failure_as_miss(
+    _isolated_config_manager_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If comparing the selected root raises, fall back to a throwaway manager instead of failing."""
+    tmp_path, _appdata_dir, _selected_root = _isolated_config_manager_env
+    singleton = get_config_manager(migrate=False)
+    singleton_plugins = Path(singleton.plugins_dir)
+
+    import utils.storage_policy as storage_policy
+
+    def raising_paths_equal(left, right):
+        raise RuntimeError("Symlink loop from 'loop'")
+
+    monkeypatch.setattr(storage_policy, "paths_equal", raising_paths_equal)
+    fallback_plugins = tmp_path / "fallback_plugins"
+
+    class FallbackManager:
+        def __init__(self, app_name=None) -> None:
+            self.app_name = app_name
+            self.plugins_dir = fallback_plugins
+
+        def ensure_plugins_directory(self) -> bool:
+            fallback_plugins.mkdir(parents=True, exist_ok=True)
+            return True
+
+    monkeypatch.setattr(config_manager_module, "ConfigManager", FallbackManager)
+
+    assert get_plugins_directory() == fallback_plugins
+    assert get_plugins_directory() == fallback_plugins
+    # The singleton is left untouched.
+    assert config_manager_module._config_manager is singleton
+    assert Path(singleton.plugins_dir) == singleton_plugins
+
+
 def test_app_data_directory_log_is_deduplicated_per_path(
     _isolated_config_manager_env,
     monkeypatch: pytest.MonkeyPatch,

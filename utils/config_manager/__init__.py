@@ -354,7 +354,12 @@ def _manager_matches_selected_root_env(manager) -> bool:
         return True
     from utils.storage_policy import paths_equal
 
-    return paths_equal(env_selected_root, app_docs_dir)
+    try:
+        return paths_equal(env_selected_root, app_docs_dir)
+    except (OSError, RuntimeError, ValueError):
+        # Normalization can fail (e.g. RuntimeError on a symlink loop on 3.11). Treat it
+        # as a cache miss so ConfigManager.__init__'s own fallback resolution applies.
+        return False
 
 
 def get_plugins_directory(app_name=None):
