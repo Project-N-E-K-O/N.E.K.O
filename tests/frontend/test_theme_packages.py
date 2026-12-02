@@ -369,27 +369,9 @@ def test_theme_settings_sync_active_state_without_discarding_pending_changes(
         peer.close()
 
 
-@pytest.mark.parametrize(("format_version", "fail_list_at"), [
-    (1, None), (1, "initial"), (1, "after_install"), (2, None), ("workshop", None),
-])
-def test_host_settings_preview_install_apply_and_reset(
-    page: Page, theme_settings_app, format_version, fail_list_at,
-):
+@pytest.fixture
+def theme_settings_chat_app(theme_settings_app):
     app, _ = theme_settings_app
-    fail_read = fail_list_at == "initial"
-    installs = 0
-
-    @app.middleware("http")
-    async def maybe_fail_list(request: Request, call_next):
-        nonlocal fail_read, installs
-        if fail_read and request.method == "GET" and request.url.path == "/api/theme-packages":
-            fail_read = False
-            return JSONResponse({"error": "failed"}, status_code=503)
-        response = await call_next(request)
-        if request.method == "POST" and request.url.path == "/api/theme-packages/install":
-            installs += 1
-            fail_read = fail_list_at == "after_install" and response.status_code == 200
-        return response
 
     @app.get("/chat-styles.css")
     def chat_styles():
@@ -434,6 +416,63 @@ def test_host_settings_preview_install_apply_and_reset(
             </div>
             <div class="compact-export-history-scroll">Compact history</div>
         """, media_type="text/html")
+
+    return theme_settings_app
+
+
+@pytest.mark.parametrize("composer_bg", ["#222", None], ids=["themed-composer", "native-full-composer"])
+def test_workshop_import_pairs_input_foreground_with_its_surface(page: Page, theme_settings_chat_app, composer_bg):
+    app, store = theme_settings_chat_app
+    light = {"surface": "#112233", "text": "#fff"}
+    if composer_bg is not None:
+        light["chrome"] = {"surfaces": {"composer": {"bg": composer_bg}}}
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("theme.json", json.dumps({
+            "schema_version": 1, "name": "Workshop input contrast", "light": light, "dark": {},
+        }))
+    package = data.getvalue()
+    digest = hashlib.sha256(package).hexdigest()
+    store.install(package, digest)
+    store.set_active_package(digest)
+
+    with _serve_app(app) as origin:
+        page.goto(origin + "/theme-chat-preview")
+        expect(page.get_by_placeholder("Compact")).to_have_css("color", "rgb(255, 255, 255)")
+        if composer_bg is None:
+            expect(page.get_by_placeholder("Full")).to_have_css("color", "rgb(31, 35, 41)")
+            expect(page.locator(".composer-input-shell")).to_have_css("background-color", "rgba(255, 255, 255, 0.91)")
+            compact_fill = "color(srgb 0.0666667 0.133333 0.2)"
+        else:
+            expect(page.get_by_placeholder("Full")).to_have_css("color", "rgb(255, 255, 255)")
+            compact_fill = "color(srgb 0.133333 0.133333 0.133333)"
+            expect(page.locator(".composer-input-shell")).to_have_css("background-color", compact_fill)
+        assert page.locator(".compact-chat-surface-frame").evaluate(
+            "el => getComputedStyle(el, '::before').backgroundColor"
+        ) == compact_fill
+
+
+@pytest.mark.parametrize(("format_version", "fail_list_at"), [
+    (1, None), (1, "initial"), (1, "after_install"), (2, None), ("workshop", None),
+])
+def test_host_settings_preview_install_apply_and_reset(
+    page: Page, theme_settings_chat_app, format_version, fail_list_at,
+):
+    app, _ = theme_settings_chat_app
+    fail_read = fail_list_at == "initial"
+    installs = 0
+
+    @app.middleware("http")
+    async def maybe_fail_list(request: Request, call_next):
+        nonlocal fail_read, installs
+        if fail_read and request.method == "GET" and request.url.path == "/api/theme-packages":
+            fail_read = False
+            return JSONResponse({"error": "failed"}, status_code=503)
+        response = await call_next(request)
+        if request.method == "POST" and request.url.path == "/api/theme-packages/install":
+            installs += 1
+            fail_read = fail_list_at == "after_install" and response.status_code == 200
+        return response
 
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -480,7 +519,7 @@ def test_host_settings_preview_install_apply_and_reset(
                 "schema_version": 1, "name": "Local test",
                 "dark": {"surface": "#ddd", "text": "#112233"},
                 "light": {
-                    "surface": "#112233", "gradients": {"surface": gradient, "panel": gradient},
+                    "surface": "#112233", "text": "#fff", "gradients": {"surface": gradient, "panel": gradient},
                     "chrome": {
                         "surfaces": {
                             "composer": {"bg": "#336699", "text": "#112233"},
@@ -697,6 +736,9 @@ def test_host_settings_preview_install_apply_and_reset(
             expect(chat.locator(".composer-input-shell")).to_have_css("background-color", "color(srgb 0.2 0.4 0.6)")
             expect(chat.get_by_placeholder("Full")).to_have_css("color", "rgb(17, 34, 51)")
             expect(chat.get_by_placeholder("Compact")).to_have_css("color", "rgb(17, 34, 51)")
+            assert chat.locator(".compact-chat-surface-frame").evaluate(
+                "el => getComputedStyle(el, '::before').backgroundColor"
+            ) == "color(srgb 0.2 0.4 0.6)"
             expect(chat.locator(".window-topbar")).to_have_css("background-color", "color(srgb 0.133333 0.266667 0.4)")
             for selector, radius in [(".chat-window", "20px"), (".message-list", "24px"), (".composer-input-shell", "12px")]:
                 expect(chat.locator(selector)).to_have_css("border-top-left-radius", radius)

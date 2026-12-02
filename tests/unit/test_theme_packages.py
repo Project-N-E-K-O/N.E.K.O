@@ -216,21 +216,25 @@ def test_workshop_import_rejects_invalid_line_height(line_height):
         parse_package(workshop_pack({"light": {"chrome": {"font": {"line_height": line_height}}}}))
 
 
-@pytest.mark.parametrize(("composer", "input_colors"), [
-    ({}, {"--chat-theme-workshop-compact-input-text": "#fff"}),
-    ({"bg": "#eee"}, {"--nts-input-bg": "#eee"}),
-    ({"text": "#ddf"}, {"--nts-input-text": "#ddf"}),
+@pytest.mark.parametrize(("surface", "composer", "input_colors"), [
+    ("#123", {}, {"--chat-theme-workshop-compact-input-text": "#fff"}),
+    (None, {}, {}),
+    ("#123", {"bg": "#234"}, {"--nts-input-bg": "#234", "--nts-input-text": "#fff"}),
+    (None, {"bg": "#234"}, {"--nts-input-bg": "#234", "--nts-input-text": "#fff"}),
+    ("#123", {"text": "#ddf"}, {"--nts-input-text": "#ddf"}),
+    ("#123", {"bg": "#234", "text": "#ddf"}, {"--nts-input-bg": "#234", "--nts-input-text": "#ddf"}),
 ])
-def test_workshop_import_scopes_general_text_to_matching_compact_surface(composer, input_colors):
+def test_workshop_import_pairs_composer_text_with_themed_background(surface, composer, input_colors):
     theme = parse_package(workshop_pack({
         "light": {
-            "surface": "#123", "text": "#fff",
+            "surface": surface, "text": "#fff",
             "chrome": {"bubble_text": {"assistant": "#abc"}, "surfaces": {"composer": composer}},
         },
         "dark": {"text": "#111"},
     }))
     assert theme.light == {
-        "--nts-chat-bg": "#123", "--nts-ai-bubble-text": "#abc", "--nts-user-bubble-text": "#fff",
+        **({"--nts-chat-bg": surface} if surface is not None else {}),
+        "--nts-ai-bubble-text": "#abc", "--nts-user-bubble-text": "#fff",
         **input_colors,
     }
     assert theme.dark == {"--nts-ai-bubble-text": "#111", "--nts-user-bubble-text": "#111"}

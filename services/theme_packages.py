@@ -747,9 +747,12 @@ def _workshop_palette(raw: object, ignored: set[str]) -> dict:
         palette.update({key: _workshop_gradient(value) for key, value in gradients.items()})
     if "chrome" in palette:
         palette.update(_workshop_chrome(palette.pop("chrome"), ignored))
-    # The compact composer can use the general surface behind the field.
-    if color is not None and "--nts-chat-bg" in palette and not {"--nts-input-bg", "--nts-input-text"} & palette.keys():
-        palette[_WORKSHOP_COMPACT_INPUT_TEXT] = color
+    if color is not None and "--nts-input-text" not in palette:
+        if "--nts-input-bg" in palette:
+            palette["--nts-input-text"] = color
+        elif "--nts-chat-bg" in palette:
+            # Only the compact composer uses the general surface behind the field.
+            palette[_WORKSHOP_COMPACT_INPUT_TEXT] = color
     return palette
 
 
