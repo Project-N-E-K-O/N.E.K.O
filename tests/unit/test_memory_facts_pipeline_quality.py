@@ -683,11 +683,15 @@ async def test_aarchive_stale_weak_facts_archives_aged_weak_clues_after_30_days(
 
 @pytest.mark.asyncio
 async def test_weak_fact_archive_does_not_starve_save_facts_absorbed_archival(tmp_path):
-    """Archiving weak clues must not reset _archive_absorbed's 24h cooldown via facts_archive.json mtime."""
+    """Weak-clue archival flushing facts_archive.json must also flush aged absorbed facts (never starving _archive_absorbed)."""
     fs, _cm = _make_fs(tmp_path)
     now = datetime.now()
-    aged_weak = _fact_row(
-        "w_old", "三十五天前的弱线索", importance=3, absorbed=False,
+    aged_weak_1 = _fact_row(
+        "w_old_1", "三十五天前的弱线索一", importance=3, absorbed=False,
+        signal_processed=True, created_at=(now - timedelta(days=35)).isoformat(),
+    )
+    aged_weak_2 = _fact_row(
+        "w_old_2", "三十五天前的弱线索二", importance=3, absorbed=False,
         signal_processed=True, created_at=(now - timedelta(days=35)).isoformat(),
     )
     aged_absorbed = _fact_row(
@@ -696,26 +700,23 @@ async def test_weak_fact_archive_does_not_starve_save_facts_absorbed_archival(tm
     )
     live_strong = _fact_row("live_s", "活跃事实", importance=7)
 
-    # First run weak-clue archival (writes facts_archive.json with fresh mtime).
-    fs._facts["小天"] = [aged_weak, live_strong]
+    # First sweep archives aged_weak_1 and creates facts_archive.json with fresh mtime.
+    fs._facts["小天"] = [aged_weak_1, live_strong]
     await fs.asave_facts("小天")
-    # Simulate that absorbed archival has not run within the last 24h.
-    marker = Path(fs._facts_archive_path("小天") + ".last_attempt")
-    if marker.exists():
-        marker.unlink()
-
     assert await fs.aarchive_stale_weak_facts("小天") == 1
 
-    # Now add an aged absorbed fact and save: _archive_absorbed MUST still run.
-    fs._facts["小天"].append(aged_absorbed)
+    # Even while facts_archive.json mtime is < 24h (so save_facts skips _archive_absorbed),
+    # a subsequent weak-clue sweep that refreshes facts_archive.json also flushes aged absorbed facts.
+    fs._facts["小天"].extend([aged_weak_2, aged_absorbed])
     await fs.asave_facts("小天")
+    assert await fs.aarchive_stale_weak_facts("小天") == 1
 
     active_ids = {r["id"] for r in await fs.aload_facts("小天")}
     assert active_ids == {"live_s"}
     archived_ids = {
         r["id"] for r in json.loads(Path(fs._facts_archive_path("小天")).read_text(encoding="utf-8"))
     }
-    assert archived_ids == {"w_old", "abs_old"}
+    assert archived_ids == {"w_old_1", "w_old_2", "abs_old"}
 
 
 @pytest.mark.asyncio

@@ -909,13 +909,30 @@ class ForgetArchiveMixin:
                             return False
                         return created < cutoff
 
-                    return self._archive_matching_facts_locked(
+                    moved = self._archive_matching_facts_locked(
                         name,
                         _is_aged_weak,
                         log_label="超龄弱线索",
                         transform=lambda row: {**row, 'weak_archived_at': now_iso},
                         archived_out=archived_rows,
                     )
+                    if moved > 0:
+                        # Writing facts_archive.json resets save_facts' 24h mtime
+                        # cooldown; flush aged absorbed facts in the same sweep so
+                        # recurring weak-clue archival can never starve _archive_absorbed.
+                        try:
+                            self._migrate_cold_rows_locked(name)
+                            self._archive_absorbed(name)
+                        except MaintenanceModeError as exc:
+                            _facts_facade.logger.debug(
+                                f"[FactStore] {name}: 维护态跳过顺带归档已吸收事实: {exc}"
+                            )
+                        except Exception:
+                            _facts_facade.logger.warning(
+                                f"[FactStore] {name}: 弱线索归档顺带归档已吸收事实失败",
+                                exc_info=True,
+                            )
+                    return moved
 
             moved = await _facts_facade.asyncio.to_thread(_run)
 

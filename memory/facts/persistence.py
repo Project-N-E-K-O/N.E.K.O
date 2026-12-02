@@ -477,12 +477,14 @@ class PersistenceMixin:
                 # divergent data. Evicting forces a fresh disk read.
                 self._facts.pop(name, None)
                 raise
-            # Throttle absorbed-fact archival by its dedicated marker file (not facts_archive.json mtime),
-            # so independent writers to facts_archive.json (such as aarchive_stale_weak_facts or manual
-            # archival) cannot reset the 24h cooldown and starve _archive_absorbed indefinitely.
+            # Throttle archive by file modification time: attempt only after _ARCHIVE_COOLDOWN_HOURS since last archive.
             try:
                 archive_path = self._facts_archive_path(name)
-                # Record last absorbed-archive attempt time in marker file (even if archive file does not yet exist).
+                if os.path.exists(archive_path):
+                    mtime = datetime.fromtimestamp(os.path.getmtime(archive_path))
+                    if (datetime.now() - mtime).total_seconds() < _ARCHIVE_COOLDOWN_HOURS * 3600:
+                        return
+                # Record last archive attempt time in marker file (even if archive file does not yet exist).
                 marker_path = archive_path + '.last_attempt'
                 if os.path.exists(marker_path):
                     mtime = datetime.fromtimestamp(os.path.getmtime(marker_path))
