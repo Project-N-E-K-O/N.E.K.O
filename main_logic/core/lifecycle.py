@@ -1388,10 +1388,28 @@ class LifecycleMixin:
 
         logger.info(f"[语音会话诊断] 开始 start_session: input_mode={input_mode}, new={new}")
         logger.info(f"启动新session: input_mode={input_mode}, new={new}")
+        if new:
+            # Invalidate prior-conversation task_outcome state BEFORE binding
+            # ``self.websocket`` so the websocket setter cannot flush stale
+            # buffered cards from the cleared chat during the config/prepare
+            # awaits below. Non-blocking; later ``_start_session_reset_state_for_new``
+            # stays idempotent and emits no duplicate withdraws.
+            schedule_withdraw = getattr(
+                self, "schedule_withdraw_task_outcomes_after_reset", None
+            )
+            if callable(schedule_withdraw):
+                schedule_withdraw()
+            else:
+                invalidate = getattr(
+                    self, "invalidate_staged_task_outcomes_for_reset", None
+                )
+                if callable(invalidate):
+                    invalidate()
         self.websocket = websocket
-        schedule_flush = getattr(self, "_schedule_flush_pending_task_outcomes", None)
-        if callable(schedule_flush):
-            schedule_flush()
+        if not new:
+            schedule_flush = getattr(self, "_schedule_flush_pending_task_outcomes", None)
+            if callable(schedule_flush):
+                schedule_flush()
         self.input_mode = input_mode
         self._reset_voice_echo_suppression_cache()
 

@@ -2229,3 +2229,101 @@ async def test_passive_failed_commit_flushes_immediately_when_ws_switches_mid_se
     await mgr2.flush_bg()
     assert send_attempts == 1
     assert len(getattr(mgr2, "_pending_task_outcome_commits", {})) == 1
+
+
+@pytest.mark.asyncio
+async def test_start_session_prepare_runtime_new_true_drops_old_pending_cards_while_new_false_flushes() -> None:
+    """start_session(new=True) invalidates stale pending cards before binding WS so prepare awaits never leak them; new=False still flushes."""
+
+    class _PrepareHarness(_OutcomeManager):
+        def __init__(self, ws: Any = None) -> None:
+            super().__init__(ws)
+            self._prepare_stop = RuntimeError("stop after send_session_preparing")
+
+        async def _cleanup_pending_session_resources(self) -> None:
+            return None
+
+        def _current_start_request(self) -> Any:
+            return None
+
+        def _check_start_operation(self) -> None:
+            return None
+
+        async def _reset_preparation_state(self, *, clear_main_cache: bool = False) -> None:
+            return None
+
+        def _reset_voice_echo_suppression_cache(self) -> None:
+            return None
+
+        async def _maybe_kick_activity_loop_for_context_prompt(self) -> None:
+            return None
+
+        async def send_session_preparing(self, _input_mode: str) -> None:
+            # Yield the event loop so any task scheduled by ``self.websocket = ws`` runs here!
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            raise self._prepare_stop
+
+    # 1. new=True: buffered old-conversation card + old staged card -> NO stale standalone flush during prepare awaits!
+    mgr_new = _PrepareHarness(ws=None)
+    mgr_new._remember_pending_task_outcome_commit(
+        "del-stale-pending", _sample_outcome_block("comm-stale-pending"), generation=0
+    )
+    cb_staged = {
+        "_callback_delivery_id": "del-stale-staged",
+        "_task_outcome_block": _sample_outcome_block("comm-stale-staged"),
+        "_task_outcome_staged": True,
+        "origin": "task_result",
+        "channel": "task_agent",
+        "status": "completed",
+        "summary": "Old staged card",
+    }
+    mgr_new._track_task_outcome_callback(cb_staged)
+    ws_new = _ConnectedWS()
+    with pytest.raises(RuntimeError, match="stop after send_session_preparing"):
+        await LifecycleMixin._start_session_prepare_runtime(
+            mgr_new, ws_new, "text", True, time.time()
+        )
+    await mgr_new.flush_bg()
+    assert not any(
+        f.get("delivery_id") == "del-stale-pending"
+        for f in ws_new.sent
+    )
+    assert getattr(mgr_new, "_pending_task_outcome_commits", {}) == {}
+    withdraws = [
+        f
+        for f in ws_new.sent
+        if f.get("delivery_id") == "del-stale-staged" and f.get("mode") == "withdraw"
+    ]
+    assert len(withdraws) == 1
+    # Calling _start_session_reset_state_for_new afterwards is idempotent (no duplicate withdraw).
+    mgr_new.input_cache_lock = asyncio.Lock()
+    mgr_new.pending_input_data = []
+    mgr_new._clear_pending_context_appends = lambda **_kw: None
+    await LifecycleMixin._start_session_reset_state_for_new(mgr_new)
+    await mgr_new.flush_bg()
+    withdraws_after = [
+        f
+        for f in ws_new.sent
+        if f.get("delivery_id") == "del-stale-staged" and f.get("mode") == "withdraw"
+    ]
+    assert len(withdraws_after) == 1
+
+    # 2. new=False (normal reconnect / resume): buffered card STILL flushes cleanly!
+    mgr_resume = _PrepareHarness(ws=None)
+    mgr_resume._remember_pending_task_outcome_commit(
+        "del-resume-pending", _sample_outcome_block("comm-resume-pending"), generation=0
+    )
+    ws_resume = _ConnectedWS()
+    with pytest.raises(RuntimeError, match="stop after send_session_preparing"):
+        await LifecycleMixin._start_session_prepare_runtime(
+            mgr_resume, ws_resume, "text", False, time.time()
+        )
+    await mgr_resume.flush_bg()
+    resume_commits = [
+        f
+        for f in ws_resume.sent
+        if f.get("delivery_id") == "del-resume-pending" and f.get("mode") == "standalone"
+    ]
+    assert len(resume_commits) == 1
+    assert getattr(mgr_resume, "_pending_task_outcome_commits", {}) == {}
