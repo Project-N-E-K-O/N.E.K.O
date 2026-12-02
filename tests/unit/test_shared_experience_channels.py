@@ -454,6 +454,13 @@ async def test_the_upsert_route(tmp_path, monkeypatch):
     [card] = store.load_cards(NAME)
     assert card["id"] == created["id"] and "+" not in card["event_end_at"]      # stored as naive local time
 
+    # Main numbers its writes; one that arrives after a later one is refused.
+    later = body.model_copy(update={"status": "completed", "progress": "", "writer": "main-1", "sequence": 8})
+    assert (await routes.upsert_experience(_request(), NAME, later))["result"] == "updated"
+    earlier = body.model_copy(update={"progress": "watched to 20:00 of 45:00", "writer": "main-1", "sequence": 7})
+    assert (await routes.upsert_experience(_request(), NAME, earlier))["result"] == "stale"
+    assert store.load_cards(NAME)[0]["status"] == "completed"
+
     for header in ("origin", "referer", "sec-fetch-site"):                       # a page in a browser is refused
         with pytest.raises(HTTPException) as caught:
             await routes.upsert_experience(_request({header: "http://localhost"}), NAME,
@@ -553,6 +560,22 @@ async def test_a_finished_game_is_kept_as_a_card(monkeypatch):
     assert url.endswith(f"/internal/memory/{NAME}/experiences/upsert")
     assert card["key"] == "game:soccer:game-1" and card["kind"] == "game" and card["source"] == "game_archive"
     assert card["summary"] == "两人踢了一场很胶着的比赛。" and "soccer" in card["title"]
+    # The card is dated by the round, so one written on a later retry keeps the round's day.
+    from datetime import datetime
+
+    assert abs((datetime.fromisoformat(card["event_end_at"]) - datetime.now()).total_seconds()) < 120
+
+
+def test_archive_times_become_the_times_the_card_route_takes():
+    from datetime import datetime
+
+    from main_routers.game_router.archive import _archive_time_iso
+
+    assert _archive_time_iso(1796000000) == datetime.fromtimestamp(1796000000).isoformat(timespec="seconds")
+    assert _archive_time_iso(1796000000.75) == datetime.fromtimestamp(1796000000.75).isoformat(timespec="seconds")
+    assert _archive_time_iso("2026-12-01T20:00:00") == "2026-12-01T20:00:00"
+    for nothing in (None, "", "yesterday", True, [], float("inf")):
+        assert _archive_time_iso(nothing) is None
 
 
 @pytest.mark.asyncio
@@ -771,7 +794,7 @@ async def test_a_write_left_behind_by_a_stopped_loop_does_not_block_the_next_one
     """A task of a loop that is gone never finishes; it must not make every later event a no-op."""
     from main_routers import watch_together_router as router
 
-    stranded = SimpleNamespace(done=lambda: False, get_loop=lambda: object())     # some other loop's task
+    stranded = SimpleNamespace(done=lambda: False, get_loop=object)     # a task of some other loop
     monkeypatch.setitem(router._watch_card_tasks, "watch-9", stranded)
     monkeypatch.setattr(router, "_watch_card_tail", [stranded])
     written = []
@@ -899,6 +922,31 @@ def test_watch_together_has_no_delete_route():
 
     routes = {(route.path, method) for route in router.router.routes for method in route.methods}
     assert not any("delete" in path.lower() or method == "DELETE" for path, method in routes)
+
+
+@pytest.mark.asyncio
+async def test_main_numbers_its_writes_in_the_order_they_were_asked_for(monkeypatch):
+    from utils import internal_http_client, shared_experience_client
+
+    bodies: list = []
+
+    class Client:
+        async def post(self, url, **kwargs):
+            bodies.append(kwargs["json"])
+            return _Response({"ok": True, "result": "updated", "id": "exp_1"})
+
+    monkeypatch.setattr(internal_http_client, "get_internal_http_client", Client)
+    for progress in ("first", "second", "third"):
+        await shared_experience_client.upsert_shared_experience(
+            NAME, key="watch:j", kind="video", source="watch_together", title="x", progress=progress)
+    assert [body["progress"] for body in bodies] == ["first", "second", "third"]
+    assert len({body["writer"] for body in bodies}) == 1
+    first, second, third = (body["sequence"] for body in bodies)
+    assert first < second < third
+    # The request model takes exactly what the client sends.
+    from app.memory_server.experience_routes import ExperienceUpsertRequest
+
+    assert ExperienceUpsertRequest(**bodies[0]).writer == bodies[0]["writer"]
 
 
 @pytest.mark.asyncio

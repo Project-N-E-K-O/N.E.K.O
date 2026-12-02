@@ -143,6 +143,38 @@ def _is_memo_message(message) -> bool:
     return message.content.lstrip().startswith(_MEMO_PREFIXES)
 
 
+# The line that sets a memo's older content apart: a divider on a line of its own.
+_MEMO_DIVIDER_RE = re.compile(r"\n[ \t]*---[ \t]*(?:\n|$)")
+
+
+def _memo_for_refeed(content: str) -> str:
+    """The previous memo as the next compression reads it.
+
+    The memo is the previous summary, up to RECENT_SUMMARY_MAX_TOKENS + 100
+    long. Cut like an ordinary message it lost its middle paragraphs every
+    time it was fed back in; within RECENT_MEMO_INPUT_MAX_TOKENS it goes in
+    whole. A memo past that (a history review may write one) keeps its start
+    and, in two sevenths of the budget, its end: the older content sits
+    there, and a request of the user's kept in it must still reach the
+    model. With a divider, the older content is cut on its own and the
+    divider stays in front of it, so what follows is still read as older.
+    """
+    from utils.tokenize import count_tokens, truncate_head_tail_tokens, truncate_to_tokens
+
+    cap = RECENT_MEMO_INPUT_MAX_TOKENS
+    if not isinstance(content, str) or count_tokens(content) <= cap:
+        return content
+    older_budget = cap * 2 // 7
+    divider = _MEMO_DIVIDER_RE.search(content)
+    if divider is None:
+        return truncate_head_tail_tokens(content, cap - older_budget, older_budget)
+    older = truncate_head_tail_tokens(
+        content[divider.end():].strip(), older_budget // 2, older_budget - older_budget // 2,
+    )
+    newer = truncate_to_tokens(content[:divider.start()].rstrip(), cap - min(count_tokens(older), older_budget) - 8)
+    return f"{newer}\n\n---\n\n{older}"
+
+
 def _with_memo_prefix(original, revised):
     """``revised`` as the memo it replaces: with the memo prefix ``original`` had, if it lost it.
 
@@ -2107,15 +2139,7 @@ class CompressedRecentHistoryManager:
 
         content = getattr(msg, 'content', '')
         if _is_memo_message(msg):
-            # The memo is the previous summary, up to RECENT_SUMMARY_MAX_TOKENS + 100
-            # long. Cut like an ordinary message it lost its middle paragraphs
-            # every time it was fed back in. Within the cap it goes in whole.
-            # A memo past it (a history review may write one) keeps its end as
-            # well as its start: the older content after the divider sits at
-            # the end, and a request of the user's kept there must still reach
-            # the model.
-            tail = RECENT_MEMO_INPUT_MAX_TOKENS * 2 // 7
-            return truncate_head_tail_tokens(content, RECENT_MEMO_INPUT_MAX_TOKENS - tail, tail)
+            return _memo_for_refeed(content)
         half_cap = self._summary_message_half_cap()
         if isinstance(content, str):
             return truncate_head_tail_tokens(content, half_cap, half_cap)
@@ -2956,7 +2980,9 @@ class CompressedRecentHistoryManager:
                 slot: message_metadata(current[slot]).get(recent_file.RECENT_IDEMPOTENCY_META_KEY)
                 for slot in review_slots if has_keyed_visit_diary([current[slot]])
             }
+            range_holds_a_diary = bool(diary_keys)
             retained = []
+            retained_sources = []
             for replacement, source_index in zip(corrected_messages, sources, strict=True):
                 if source_index is not None:
                     # Concurrent compression can already have removed part of this snapshot.
@@ -2976,15 +3002,18 @@ class CompressedRecentHistoryManager:
                             replacement, {**message_metadata(replacement), **sync_metadata},
                         )
                 retained.append(replacement)
-            if diary_keys and any(source is None for source in sources):
-                # A diary of this range was matched by no rewritten message,
-                # and some rewritten message has no known source: it may be
-                # the diary, now without its key. Not written.
-                logger.info(f"[RecentReview] {lanlan_name}: 审阅结果里认不出串门日记对应哪条，放弃本次审阅")
-                return ('white', None, 'visit diary not traceable through review')
+                retained_sources.append(source_index)
             take_count = min(capacity, len(retained))
             if take_count == 0:
                 return ('white', None, 'review sources no longer present')
+            if range_holds_a_diary and any(source is None for source in retained_sources[-take_count:]):
+                # Judged on what would actually be written, after the cut to
+                # capacity. A message of unknown source in a range that held a
+                # diary may be the diary, or a copy of it, without its key
+                # (the keyed one may even be among those the cut dropped).
+                # There is no telling, so nothing of this review is written.
+                logger.info(f"[RecentReview] {lanlan_name}: 审阅结果里有来源不明的消息，范围内又有串门日记，放弃本次审阅")
+                return ('white', None, 'visit diary not traceable through review')
 
             # Keep the existing splice layout, but carry each retained message's own provenance.
             review_slot_set = set(review_slots)

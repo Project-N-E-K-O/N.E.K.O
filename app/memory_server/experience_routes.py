@@ -71,6 +71,9 @@ class ExperienceUpsertRequest(BaseModel):
     outcome: str = Field(default="", max_length=EXPERIENCE_CHANNEL_TEXT_MAX_CHARS)
     event_start_at: str | None = Field(default=None, max_length=64)
     event_end_at: str | None = Field(default=None, max_length=64)
+    # Who is writing and the how-manieth write of theirs this is (both or neither).
+    writer: str | None = Field(default=None, min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_.:-]+$")
+    sequence: int | None = Field(default=None, ge=1)
 
 
 def _store():
@@ -111,6 +114,7 @@ async def upsert_experience(request: Request, lanlan_name: str, req: ExperienceU
             status=req.status, progress=req.progress, summary=req.summary, outcome=req.outcome,
             event_start_at=_iso_or_none(req.event_start_at),
             event_end_at=_iso_or_none(req.event_end_at),
+            order=(req.writer, req.sequence) if req.writer and req.sequence else None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

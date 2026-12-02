@@ -322,40 +322,56 @@ def _clean_field(value: Any, name: str) -> str:
 _SENTENCE_RE = re.compile(r"[^。！？!?.\n]+[。！？!?.\n]*")
 
 
-def _not_yet_said(base: str, addition: str) -> str:
-    """The sentences of ``addition`` that ``base`` does not already hold, in their own words.
+def _fold_in(base: str, addition: str) -> str | None:
+    """``base`` with the sentences of ``addition`` folded in, or None when that changes nothing.
 
     A later summary often repeats a reaction word for word; appending it
-    again would fill the field with one sentence. Sentences are compared
-    whole and for equality only (case, width and punctuation aside):
-    "liked the ending" and "disliked the ending" share most of their
-    characters, and a change of mind must not be dropped as a repeat.
+    again would fill the field with one sentence. So the field holds a
+    sentence once, and a sentence that comes in again moves to the end: said
+    again after something else, it is the latest word ("liked it", "did not
+    like it", "liked it" must end on "liked it"). Sentences that come in
+    again in the order the field already ends with leave it as it is.
+    Sentences are compared whole and for equality only (case, width and
+    punctuation aside): "liked the ending" and "disliked the ending" share
+    most of their characters, and a change of mind must not be taken for a
+    repeat.
     """
-    said = {normalize_title(sentence) for sentence in _SENTENCE_RE.findall(base)}
-    fresh = []
+    kept = [sentence.strip() for sentence in _SENTENCE_RE.findall(base) if normalize_title(sentence)]
+    folded = [normalize_title(sentence) for sentence in kept]
+    before = list(folded)
     for sentence in _SENTENCE_RE.findall(addition):
-        folded = normalize_title(sentence)
-        if folded and folded not in said:
-            said.add(folded)
-            fresh.append(sentence)
-    return "".join(fresh).strip()
+        key = normalize_title(sentence)
+        if not key:
+            continue
+        if key in folded:
+            index = folded.index(key)
+            del kept[index], folded[index]
+        kept.append(sentence.strip())
+        folded.append(key)
+    if folded == before:
+        return None
+    wide = _is_wide("".join(kept))
+    return ("" if wide else " ").join(
+        _as_sentence(sentence, wide) if position < len(kept) - 1 else sentence
+        for position, sentence in enumerate(kept)
+    )
 
 
 def _append_field(existing: Any, addition: str, name: str) -> str:
-    """``existing`` followed by ``addition``, keeping the start and the newest part."""
+    """``existing`` with ``addition`` folded in, keeping the start and the newest part within the cap."""
     from utils.tokenize import count_tokens, truncate_head_tail_tokens, truncate_to_tokens
 
     base = existing.strip() if isinstance(existing, str) else ""
-    addition = _not_yet_said(base, addition) if addition else ""
     if not addition:
         return base
+    cap = _FIELD_CAPS[name]
     if not base:
         # The addition may come from a field with a larger cap (a summary
         # moved into the notes).
-        return _whole_characters(truncate_to_tokens(addition, _FIELD_CAPS[name])).strip()
-    wide = _is_wide(base + addition)
-    joined = _as_sentence(base, wide) + ("" if wide else " ") + addition
-    cap = _FIELD_CAPS[name]
+        return _whole_characters(truncate_to_tokens(addition, cap)).strip()
+    joined = _fold_in(base, addition)
+    if joined is None:
+        return base
     if count_tokens(joined) <= cap:
         return joined
     return _whole_characters(truncate_head_tail_tokens(joined, cap // 3, cap - cap // 3, separator="…"))
@@ -591,7 +607,7 @@ class ExperienceStore:
         # this process has moved cards for, and those whose move has not yet
         # been followed by a successful rewrite of the active file.
         self._cold_moved: set[str] = set()
-        self._cold_unconfirmed: set[str] = set()
+        self._cold_unconfirmed: dict[str, set[str]] = {}
 
     # ── paths and locks ───────────────────────────────────────────
 
@@ -829,8 +845,7 @@ class ExperienceStore:
             # that is gone means the character was deleted meanwhile, and the
             # write must not bring it back.
             self._write(name, state, create_dir=False)
-            if moved:
-                self._cold_unconfirmed.discard(name)
+            self._confirm_moved(name, moved)
         return result
 
     # ── writes from the structured channels ───────────────────────
@@ -840,16 +855,25 @@ class ExperienceStore:
         status: str = "completed", progress: str = "", summary: str = "", outcome: str = "",
         event_start_at: str | None = None, event_end_at: str | None = None,
         forget_keys: Iterable[str] = (), replace_window: bool = False,
-        now: datetime | None = None,
+        order: tuple[str, int] | None = None, now: datetime | None = None,
     ) -> tuple[str, str]:
         """Write the card of one structured channel event; the same ``key`` updates the same card.
 
         Returns ``(outcome, card id)`` with outcome ``"created"``,
-        ``"updated"``, ``"unchanged"`` (nothing differs, nothing written) or
-        ``"fenced"`` (one of ``forget_keys`` was forgotten moments ago).
+        ``"updated"``, ``"unchanged"`` (nothing differs, nothing written),
+        ``"fenced"`` (one of ``forget_keys`` was forgotten moments ago) or
+        ``"stale"`` (the card already holds a later write of the same writer).
         What a conversation added to the card (its notes and the user's
         reaction) is kept; the channel owns the rest. A card the compression
         made for the same title is taken over instead of duplicated.
+
+        ``order`` is ``(writer, sequence)``: the caller's own numbering of
+        its writes. A write whose number is lower than the one the card
+        holds from the same writer changes nothing. The caller sends its
+        writes one after another, but one that timed out there may still be
+        waiting here and would otherwise land on top of the one sent after
+        it. Numbers of different writers (the caller restarted) are not
+        compared.
 
         The event window normally grows to cover every write of the key.
         ``replace_window`` sets it to this write's times instead, for a write
@@ -879,10 +903,20 @@ class ExperienceStore:
                 return "fenced", ""
             cards = state["experiences"]
             card = next((item for item in cards if item.get("upsert_key") == key), None)
+            if card is not None and order is not None:
+                held = card.get("write_order")
+                if (isinstance(held, list) and len(held) == 2 and held[0] == order[0]
+                        and isinstance(held[1], int) and held[1] > order[1]):
+                    return "stale", str(card.get("id") or "")
             created = False
             if card is None:
-                card = _find_title_match(cards, fields["title"], kind, now)
-                if card is not None and not card.get("upsert_key"):
+                # Only among the cards no channel owns: a card of another key
+                # with the same title (an earlier viewing) must neither be
+                # taken over nor hide the conversation's card behind it.
+                card = _find_title_match(
+                    [item for item in cards if not item.get("upsert_key")], fields["title"], kind, now,
+                )
+                if card is not None:
                     # The conversation got there first: its summary becomes
                     # the notes of the card this channel now owns.
                     card["notes"] = _append_field(card.get("notes"), str(card.get("summary") or ""), "notes")
@@ -892,6 +926,7 @@ class ExperienceStore:
                     cards.append(card)
                     created = True
             before = _comparable(card)
+            order_before = card.get("write_order")
             card.update(fields)
             card.update(kind=kind, source=source, upsert_key=key, status=status)
             start = event_start_at or event_end_at or stamp
@@ -904,17 +939,22 @@ class ExperienceStore:
                 card["event_start_at"] = _earlier(card.get("event_start_at"), start)
                 card["event_end_at"] = _later(card.get("event_end_at"), end)
             card["event_time_approximate"] = False
+            if order is not None:
+                card["write_order"] = [str(order[0]), int(order[1])]
             merged_keys = sorted({*forget_keys, *(item for item in card.get("forget_keys") or () if isinstance(item, str))})
             if merged_keys:
                 card["forget_keys"] = merged_keys
             _refresh_text(card)
             if not created and _comparable(card) == before:
+                if card.get("write_order") != order_before:
+                    # Nothing to show for it, but it was the later write: one
+                    # still on its way from before it must find that out.
+                    self._write(name, state)
                 return "unchanged", str(card.get("id") or "")
             card["updated_at"] = stamp
             moved = self._move_overflow_to_cold(name, state, now, keep=[card])
             self._write(name, state)
-            if moved:
-                self._cold_unconfirmed.discard(name)
+            self._confirm_moved(name, moved)
             return ("created" if created else "updated"), str(card["id"])
 
     async def aupsert_keyed(self, name: str, key: str, **fields: Any) -> tuple[str, str]:
@@ -981,8 +1021,14 @@ class ExperienceStore:
 
     # ── cold storage ──────────────────────────────────────────────
 
-    def _move_overflow_to_cold(self, name: str, state: dict, now: datetime, *, keep: Iterable[dict] = ()) -> bool:
-        """Move the least recently updated cards past the cap into today's cold shard; whether any moved.
+    def _confirm_moved(self, name: str, moved: set[str]) -> None:
+        """The active file was rewritten without these cards: their move is complete."""
+        pending = self._cold_unconfirmed.get(name)
+        if pending and moved:
+            pending.difference_update(moved)
+
+    def _move_overflow_to_cold(self, name: str, state: dict, now: datetime, *, keep: Iterable[dict] = ()) -> set[str]:
+        """Move the least recently updated cards past the cap into today's cold shard; the ids that moved.
 
         Which cards go: finished ones and ongoing ones nobody has touched
         for ``EXPERIENCE_ONGOING_STALE_DAYS`` first, oldest update first;
@@ -994,16 +1040,19 @@ class ExperienceStore:
 
         Cold is written before the caller rewrites the active file, so a
         crash in between leaves a card in both places rather than in
-        neither. A move after one whose rewrite was not confirmed (a failed
-        write, or the first move of this process) first drops the cold rows
-        of the same ids, so a retry does not leave two cold copies. Only the
-        caller's own rewrite confirms a move: a write that happens to land in
-        between (a vector being stamped) still holds the moved cards.
+        neither. Such a card may be moved again later, so a move first drops
+        the cold rows it would double: those of the cards whose earlier move
+        was never confirmed, and, on the first move of this process, those
+        of every card still in the active file (a cold row of a card that is
+        still active is what a crash left behind). A move is confirmed card
+        by card, and only by the caller's own rewrite: another card's move,
+        or a write that happens to land in between (a vector being stamped),
+        says nothing about a card that is still in the file.
         """
         cards = state["experiences"]
         overflow = len(cards) - EXPERIENCE_MAX_ACTIVE
         if overflow <= 0:
-            return False
+            return set()
         kept_now = {id(card) for card in keep}
         stale_before = now - timedelta(days=EXPERIENCE_ONGOING_STALE_DAYS)
 
@@ -1016,7 +1065,7 @@ class ExperienceStore:
 
         leaving = sorted((card for card in cards if id(card) not in kept_now), key=age_key)[:overflow]
         if not leaving:
-            return False
+            return set()
         leaving_ids = {id(card) for card in leaving}
         stamp = now.isoformat()
         rows = [
@@ -1028,14 +1077,19 @@ class ExperienceStore:
             self._config_manager, operation="save",
             target=f"memory/{name}/{EXPERIENCE_COLD_DIRNAME}",
         )
-        if name not in self._cold_moved or name in self._cold_unconfirmed:
-            self._drop_cold_copies(name, {str(row.get("id")) for row in rows if row.get("id")})
+        moving = {str(row["id"]) for row in rows if row.get("id")}
+        pending = self._cold_unconfirmed.setdefault(name, set())
+        if name not in self._cold_moved:
+            doubled = {str(card["id"]) for card in cards if card.get("id")}
+        else:
+            doubled = moving & pending
+        self._drop_cold_copies(name, doubled)
         self._cold_moved.add(name)
-        self._cold_unconfirmed.add(name)
+        pending.update(moving)
         append_to_shard_sync(self.cold_dir(name), rows, now=now)
         state["experiences"] = [card for card in cards if id(card) not in leaving_ids]
         logger.info("[Experiences] %s: %d card(s) moved to cold storage", name, len(rows))
-        return True
+        return moving
 
     def _drop_cold_copies(self, name: str, card_ids: set[str]) -> None:
         """Remove cold rows with these card ids, left by a move whose active rewrite never landed.
@@ -1153,7 +1207,7 @@ def _new_id(now: datetime) -> str:
 
 def _comparable(card: dict) -> dict:
     """The card without the fields a no-op write would still change."""
-    return {key: value for key, value in card.items() if key not in (*_VECTOR_FIELDS, "updated_at")}
+    return {key: value for key, value in card.items() if key not in (*_VECTOR_FIELDS, "updated_at", "write_order")}
 
 
 def _refresh_text(card: dict) -> None:
@@ -1235,9 +1289,13 @@ def _merge_summary_op(card: dict, op: dict, now: datetime, event_window: tuple[s
             card["kind"] = op["kind"]
     card["user_reaction"] = _append_field(card.get("user_reaction"), op["user_reaction"], "user_reaction")
     _refresh_text(card)
-    # Before the comparison: a span that says nothing new can still date the
-    # card (real message times replacing a compression moment).
-    _merge_event_window(card, start, end, bool(approximate))
+    if not card.get("upsert_key"):
+        # Before the comparison: a span that says nothing new can still date
+        # the card (real message times replacing a compression moment). Not
+        # for a card a channel owns: when the episode was played or the video
+        # watched is the channel's to say, and talking about it days later
+        # must not make that day part of when it happened.
+        _merge_event_window(card, start, end, bool(approximate))
     if _comparable(card) == before:
         return False
     card["updated_at"] = now.isoformat()

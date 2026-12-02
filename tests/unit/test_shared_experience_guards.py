@@ -318,10 +318,11 @@ LENGTH_NUMBER = {
 }
 
 
+# The words that take verbatim content out of the length, not merely "keep it when trimming".
 VERBATIM_KEPT = {
-    "zh": "原样写入的话保留", "zh-TW": "原樣寫入的話保留", "en": "record verbatim",
-    "ja": "そのまま書くよう求めた発言は残す", "ko": "그대로 적으라고 한 말은 남긴다",
-    "ru": "записывается дословно", "es": "anotar literalmente", "pt": "anotar literalmente",
+    "zh": "不计入这个长度", "zh-TW": "不計入這個長度", "en": "does not count towards this length",
+    "ja": "この長さに数えず", "ko": "이 길이에 넣지 않고", "ru": "в этот объём не входит",
+    "es": "no cuenta para esta extensión", "pt": "não conta para esta extensão",
 }
 
 

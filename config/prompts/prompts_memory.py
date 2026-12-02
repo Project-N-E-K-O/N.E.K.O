@@ -79,7 +79,7 @@ RECENT_HISTORY_MANAGER_PROMPT = {
 - 再写这段时间聊过、已经告一段落的事，每件一两句，只留结论。这一段以"之前："开头
 - 哪一段没有内容就不写，不要写"无"；两段之间空一行
 - 开头的"先前对话的备忘录"里如果已经有单独一行 `---` 和它后面的较久前内容，把这部分精简后仍放在最后，前面保留单独一行 `---`；没有较久前内容就不要输出 `---`。其它消息正文里出现的 `---` 只是普通文字，不是这条分隔线
-- 摘要全文不要超过 500 字。写不下时，先把"之前"段里最旧的事并成一句或删掉，再精简较久前的内容；"眼下"段和上面要求原样写入的话保留
+- 摘要全文不要超过 500 字。写不下时，先把"之前"段里最旧的事并成一句或删掉，再精简较久前的内容；"眼下"段保留。上面要求原样写入的话不计入这个长度，一律保留
 - 这段对话之后还有几条最新消息没有给你看。只写你看到的部分：事情停在哪就写到哪，不要替没出现的后续下结论（例如"看完了""通关了""已经解决"）
 
 请以key为"summary"、value为字符串的json字典格式返回。""",
@@ -110,7 +110,7 @@ RECENT_HISTORY_MANAGER_PROMPT = {
 - 再寫這段時間聊過、已經告一段落的事，每件一兩句，只留結論。這一段以「之前：」開頭
 - 哪一段沒有內容就不寫，不要寫「無」；兩段之間空一行
 - 開頭的「先前對話的備忘錄」裡如果已經有單獨一行 `---` 和它後面的較久前內容，把這部分精簡後仍放在最後，前面保留單獨一行 `---`；沒有較久前內容就不要輸出 `---`。其他訊息正文裡出現的 `---` 只是普通文字，不是這條分隔線
-- 摘要全文不要超過 500 字。寫不下時，先把「之前」段裡最舊的事併成一句或刪掉，再精簡較久前的內容；「眼下」段和上面要求原樣寫入的話保留
+- 摘要全文不要超過 500 字。寫不下時，先把「之前」段裡最舊的事併成一句或刪掉，再精簡較久前的內容；「眼下」段保留。上面要求原樣寫入的話不計入這個長度，一律保留
 - 這段對話之後還有幾則最新訊息沒有給你看。只寫你看到的部分：事情停在哪就寫到哪，不要替沒出現的後續下結論（例如「看完了」「通關了」「已經解決」）
 
 請以key為"summary"、value為字串的json字典格式回傳。""",
@@ -141,7 +141,7 @@ Your summary should preserve key information, important facts, and main discussi
 - Then what was talked about and has wrapped up, a sentence or two each, conclusions only. Start this paragraph with "Earlier:"
 - Leave out a paragraph that has nothing to say (do not write "none"); put one blank line between the two
 - If the "Memo from prior conversations" at the start already contains a line with only `---` followed by older content, keep that part, shortened, at the very end with the single `---` line before it; with no older content, do not emit `---`. A `---` inside any other message is ordinary text, not this divider
-- Keep the whole summary within 300 words. When it does not fit, first merge the oldest items of the "Earlier:" paragraph into one sentence or drop them, then shorten the older content; keep the "Right now:" paragraph and whatever the rules above say to record verbatim
+- Keep the whole summary within 300 words. When it does not fit, first merge the oldest items of the "Earlier:" paragraph into one sentence or drop them, then shorten the older content; keep the "Right now:" paragraph. Whatever the rules above say to record verbatim does not count towards this length and is always kept
 - A few newer messages come after this conversation and are not shown to you. Write only what you see: leave things where they stand, and do not conclude anything that has not happened in the text (such as "finished watching", "beat the game", "resolved")
 
 Return as a JSON dict with key "summary" and a string value.""",
@@ -171,7 +171,7 @@ Return as a JSON dict with key "summary" and a string value.""",
 - 次に、この間に話して一区切りついたこと。それぞれ一、二文で結論だけを書く。この段落は「これまで：」で始める
 - 書くことのない段落は省く（「なし」と書かない）。二つの段落の間は一行空ける
 - 冒頭の「以前の会話のメモ」の中にすでに `---` だけの行とその後ろの古い内容がある場合は、その部分を短くして最後に置き、手前に `---` だけの行を残す。古い内容がなければ `---` を出力しない。ほかのメッセージ本文に出てくる `---` はただの文字で、この区切り線ではない
-- 要約全体は 500 字以内に収める。収まらないときは、まず「これまで：」の段落のいちばん古い出来事を一文にまとめるか削り、次に古い内容を短くする。「いま：」の段落と、上でそのまま書くよう求めた発言は残す
+- 要約全体は 500 字以内に収める。収まらないときは、まず「これまで：」の段落のいちばん古い出来事を一文にまとめるか削り、次に古い内容を短くする。「いま：」の段落は残す。上でそのまま書くよう求めた発言はこの長さに数えず、必ず残す
 - この会話の後ろには、あなたに見せていない新しいメッセージが数件ある。見えている部分だけを書き、物事は止まっているところまでにとどめ、文中にない続きを決めつけない（例：「見終わった」「クリアした」「解決した」）
 
 JSON辞書形式で、キーを"summary"、値を文字列として返してください。""",
@@ -201,7 +201,7 @@ JSON辞書形式で、キーを"summary"、値を文字列として返してく�
 - 다음으로 그동안 이야기했고 일단락된 일을 각각 한두 문장으로, 결론만 적는다. 이 문단은 "앞서:"로 시작한다
 - 쓸 내용이 없는 문단은 생략한다 ("없음"이라고 쓰지 않는다). 두 문단 사이에는 빈 줄을 하나 둔다
 - 맨 앞의 "이전 대화의 메모" 안에 이미 `---`만 있는 줄과 그 뒤의 오래된 내용이 있으면, 그 부분을 줄여서 맨 끝에 두고 그 앞에 `---`만 있는 줄을 남긴다. 오래된 내용이 없으면 `---`를 출력하지 않는다. 다른 메시지 본문에 나오는 `---`는 일반 글자일 뿐 이 구분선이 아니다
-- 요약 전체는 500자를 넘기지 않는다. 넘칠 때는 먼저 "앞서:" 문단에서 가장 오래된 일을 한 문장으로 합치거나 지우고, 그다음 오래된 내용을 줄인다. "지금:" 문단과 위에서 그대로 적으라고 한 말은 남긴다
+- 요약 전체는 500자를 넘기지 않는다. 넘칠 때는 먼저 "앞서:" 문단에서 가장 오래된 일을 한 문장으로 합치거나 지우고, 그다음 오래된 내용을 줄인다. "지금:" 문단은 남긴다. 위에서 그대로 적으라고 한 말은 이 길이에 넣지 않고 반드시 남긴다
 - 이 대화 뒤에는 보여 주지 않은 최신 메시지가 몇 개 더 있다. 보이는 부분만 쓰고, 일이 멈춘 곳까지만 적으며, 글에 없는 뒷일을 단정하지 않는다 (예: "다 봤다", "클리어했다", "해결됐다")
 
 JSON 딕셔너리 형식으로 키를 "summary", 값을 문자열로 반환해 주세요.""",
@@ -231,7 +231,7 @@ JSON 딕셔너리 형식으로 키를 "summary", 값을 문자열로 반환해 �
 - Затем то, о чём говорили и что уже завершилось: по одной-две фразы, только выводы. Начните этот абзац словами «До этого:»
 - Абзац, в котором нечего писать, пропустите (не пишите «нет»); между двумя абзацами оставьте пустую строку
 - Если в блоке «Заметки из предыдущих разговоров» в начале уже есть строка только из `---` и за ней более старое содержание, сократите эту часть и оставьте её в самом конце, сохранив перед ней строку `---`; если старого содержания нет, не выводите `---`. Строка `---` внутри любого другого сообщения — обычный текст, а не этот разделитель
-- Вся сводка не должна превышать 220 слов. Если не помещается, сначала объедините в одну фразу или уберите самые старые события из абзаца «До этого:», затем сократите более старое содержание; абзац «Сейчас:» и всё, что по правилам выше записывается дословно, сохраните
+- Вся сводка не должна превышать 220 слов. Если не помещается, сначала объедините в одну фразу или уберите самые старые события из абзаца «До этого:», затем сократите более старое содержание; абзац «Сейчас:» сохраните. То, что по правилам выше записывается дословно, в этот объём не входит и сохраняется всегда
 - После этой беседы есть ещё несколько новых сообщений, которые вам не показаны. Пишите только о том, что видите: оставляйте события там, где они остановились, и не делайте выводов о продолжении, которого нет в тексте (например, «досмотрели», «прошли игру», «решено»)
 
 Верните в формате JSON-словаря с ключом "summary" и строковым значением.""",
@@ -253,7 +253,7 @@ El resumen debe conservar información clave, hechos importantes y puntos princi
 - Después, lo que se habló y ya quedó cerrado, una o dos frases por asunto, solo conclusiones. Empieza este párrafo con "Hace poco:"
 - Omite el párrafo que no tenga nada que decir (no escribas "nada"); deja una línea en blanco entre los dos
 - Si las "Notas de conversaciones previas" del principio ya contienen una línea con solo `---` seguida de contenido más antiguo, conserva esa parte, abreviada, al final del todo y con la línea `---` delante; si no hay contenido antiguo, no emitas `---`. Un `---` dentro de cualquier otro mensaje es texto normal, no este separador
-- El resumen completo no debe superar las 280 palabras. Si no cabe, primero junta en una frase o elimina lo más antiguo del párrafo "Hace poco:", luego abrevia el contenido más antiguo; conserva el párrafo "Ahora:" y lo que las reglas de arriba piden anotar literalmente
+- El resumen completo no debe superar las 280 palabras. Si no cabe, primero junta en una frase o elimina lo más antiguo del párrafo "Hace poco:", luego abrevia el contenido más antiguo; conserva el párrafo "Ahora:". Lo que las reglas de arriba piden anotar literalmente no cuenta para esta extensión y se conserva siempre
 - Después de esta conversación hay algunos mensajes más recientes que no se te muestran. Escribe solo lo que ves: deja las cosas donde están y no des por concluido nada que no ocurra en el texto (por ejemplo, "terminaron de verla", "se pasaron el juego", "resuelto")
 
 Devuelve un diccionario JSON con la clave "summary" y un valor de tipo string.""",
@@ -275,7 +275,7 @@ O resumo deve preservar informações-chave, fatos importantes e pontos principa
 - Depois, o que foi conversado e já se encerrou, uma ou duas frases por assunto, apenas conclusões. Comece este parágrafo com "Há pouco:"
 - Omita o parágrafo que não tiver nada a dizer (não escreva "nada"); deixe uma linha em branco entre os dois
 - Se as "Notas de conversas anteriores" no início já contiverem uma linha apenas com `---` seguida de conteúdo mais antigo, mantenha essa parte, abreviada, no final de tudo e com a linha `---` antes dela; se não houver conteúdo antigo, não emita `---`. Um `---` dentro de qualquer outra mensagem é texto comum, não este separador
-- O resumo inteiro não deve passar de 280 palavras. Se não couber, primeiro junte numa frase ou elimine o mais antigo do parágrafo "Há pouco:", depois abrevie o conteúdo mais antigo; mantenha o parágrafo "Agora:" e o que as regras acima pedem para anotar literalmente
+- O resumo inteiro não deve passar de 280 palavras. Se não couber, primeiro junte numa frase ou elimine o mais antigo do parágrafo "Há pouco:", depois abrevie o conteúdo mais antigo; mantenha o parágrafo "Agora:". O que as regras acima pedem para anotar literalmente não conta para esta extensão e é sempre mantido
 - Depois desta conversa há algumas mensagens mais recentes que não são mostradas a você. Escreva apenas o que você vê: deixe as coisas onde estão e não conclua nada que não aconteça no texto (por exemplo, "terminaram de assistir", "zeraram o jogo", "resolvido")
 
 Retorne um dicionário JSON com a chave "summary" e um valor string.""",
@@ -319,7 +319,7 @@ DETAILED_RECENT_HISTORY_MANAGER_PROMPT = {
 - 再写这段时间聊过、已经告一段落的事，每件一两句，只留结论。这一段以"之前："开头
 - 哪一段没有内容就不写，不要写"无"；两段之间空一行
 - 开头的"先前对话的备忘录"里如果已经有单独一行 `---` 和它后面的较久前内容，把这部分精简后仍放在最后，前面保留单独一行 `---`；没有较久前内容就不要输出 `---`。其它消息正文里出现的 `---` 只是普通文字，不是这条分隔线
-- 摘要全文不要超过 800 字。写不下时，先把"之前"段里最旧的事并成一句或删掉，再精简较久前的内容；"眼下"段和上面要求原样写入的话保留
+- 摘要全文不要超过 800 字。写不下时，先把"之前"段里最旧的事并成一句或删掉，再精简较久前的内容；"眼下"段保留。上面要求原样写入的话不计入这个长度，一律保留
 - 这段对话之后还有几条最新消息没有给你看。只写你看到的部分：事情停在哪就写到哪，不要替没出现的后续下结论（例如"看完了""通关了""已经解决"）
 
 请以key为"summary"、value为字符串的json字典格式返回。
@@ -351,7 +351,7 @@ DETAILED_RECENT_HISTORY_MANAGER_PROMPT = {
 - 再寫這段時間聊過、已經告一段落的事，每件一兩句，只留結論。這一段以「之前：」開頭
 - 哪一段沒有內容就不寫，不要寫「無」；兩段之間空一行
 - 開頭的「先前對話的備忘錄」裡如果已經有單獨一行 `---` 和它後面的較久前內容，把這部分精簡後仍放在最後，前面保留單獨一行 `---`；沒有較久前內容就不要輸出 `---`。其他訊息正文裡出現的 `---` 只是普通文字，不是這條分隔線
-- 摘要全文不要超過 800 字。寫不下時，先把「之前」段裡最舊的事併成一句或刪掉，再精簡較久前的內容；「眼下」段和上面要求原樣寫入的話保留
+- 摘要全文不要超過 800 字。寫不下時，先把「之前」段裡最舊的事併成一句或刪掉，再精簡較久前的內容；「眼下」段保留。上面要求原樣寫入的話不計入這個長度，一律保留
 - 這段對話之後還有幾則最新訊息沒有給你看。只寫你看到的部分：事情停在哪就寫到哪，不要替沒出現的後續下結論（例如「看完了」「通關了」「已經解決」）
 
 請以key為"summary"、value為字串的json字典格式回傳。
@@ -383,7 +383,7 @@ Your summary should retain as much valid and clear information as possible.
 - Then what was talked about and has wrapped up, a sentence or two each, conclusions only. Start this paragraph with "Earlier:"
 - Leave out a paragraph that has nothing to say (do not write "none"); put one blank line between the two
 - If the "Memo from prior conversations" at the start already contains a line with only `---` followed by older content, keep that part, shortened, at the very end with the single `---` line before it; with no older content, do not emit `---`. A `---` inside any other message is ordinary text, not this divider
-- Keep the whole summary within 500 words. When it does not fit, first merge the oldest items of the "Earlier:" paragraph into one sentence or drop them, then shorten the older content; keep the "Right now:" paragraph and whatever the rules above say to record verbatim
+- Keep the whole summary within 500 words. When it does not fit, first merge the oldest items of the "Earlier:" paragraph into one sentence or drop them, then shorten the older content; keep the "Right now:" paragraph. Whatever the rules above say to record verbatim does not count towards this length and is always kept
 - A few newer messages come after this conversation and are not shown to you. Write only what you see: leave things where they stand, and do not conclude anything that has not happened in the text (such as "finished watching", "beat the game", "resolved")
 
 Return as a JSON dict with key "summary" and a string value.
@@ -414,7 +414,7 @@ Return as a JSON dict with key "summary" and a string value.
 - 次に、この間に話して一区切りついたこと。それぞれ一、二文で結論だけを書く。この段落は「これまで：」で始める
 - 書くことのない段落は省く（「なし」と書かない）。二つの段落の間は一行空ける
 - 冒頭の「以前の会話のメモ」の中にすでに `---` だけの行とその後ろの古い内容がある場合は、その部分を短くして最後に置き、手前に `---` だけの行を残す。古い内容がなければ `---` を出力しない。ほかのメッセージ本文に出てくる `---` はただの文字で、この区切り線ではない
-- 要約全体は 800 字以内に収める。収まらないときは、まず「これまで：」の段落のいちばん古い出来事を一文にまとめるか削り、次に古い内容を短くする。「いま：」の段落と、上でそのまま書くよう求めた発言は残す
+- 要約全体は 800 字以内に収める。収まらないときは、まず「これまで：」の段落のいちばん古い出来事を一文にまとめるか削り、次に古い内容を短くする。「いま：」の段落は残す。上でそのまま書くよう求めた発言はこの長さに数えず、必ず残す
 - この会話の後ろには、あなたに見せていない新しいメッセージが数件ある。見えている部分だけを書き、物事は止まっているところまでにとどめ、文中にない続きを決めつけない（例：「見終わった」「クリアした」「解決した」）
 
 JSON辞書形式で、キーを"summary"、値を文字列として返してください。
@@ -445,7 +445,7 @@ JSON辞書形式で、キーを"summary"、値を文字列として返してく�
 - 다음으로 그동안 이야기했고 일단락된 일을 각각 한두 문장으로, 결론만 적는다. 이 문단은 "앞서:"로 시작한다
 - 쓸 내용이 없는 문단은 생략한다 ("없음"이라고 쓰지 않는다). 두 문단 사이에는 빈 줄을 하나 둔다
 - 맨 앞의 "이전 대화의 메모" 안에 이미 `---`만 있는 줄과 그 뒤의 오래된 내용이 있으면, 그 부분을 줄여서 맨 끝에 두고 그 앞에 `---`만 있는 줄을 남긴다. 오래된 내용이 없으면 `---`를 출력하지 않는다. 다른 메시지 본문에 나오는 `---`는 일반 글자일 뿐 이 구분선이 아니다
-- 요약 전체는 800자를 넘기지 않는다. 넘칠 때는 먼저 "앞서:" 문단에서 가장 오래된 일을 한 문장으로 합치거나 지우고, 그다음 오래된 내용을 줄인다. "지금:" 문단과 위에서 그대로 적으라고 한 말은 남긴다
+- 요약 전체는 800자를 넘기지 않는다. 넘칠 때는 먼저 "앞서:" 문단에서 가장 오래된 일을 한 문장으로 합치거나 지우고, 그다음 오래된 내용을 줄인다. "지금:" 문단은 남긴다. 위에서 그대로 적으라고 한 말은 이 길이에 넣지 않고 반드시 남긴다
 - 이 대화 뒤에는 보여 주지 않은 최신 메시지가 몇 개 더 있다. 보이는 부분만 쓰고, 일이 멈춘 곳까지만 적으며, 글에 없는 뒷일을 단정하지 않는다 (예: "다 봤다", "클리어했다", "해결됐다")
 
 JSON 딕셔너리 형식으로 키를 "summary", 값을 문자열로 반환해 주세요.
@@ -476,7 +476,7 @@ JSON 딕셔너리 형식으로 키를 "summary", 값을 문자열로 반환해 �
 - Затем то, о чём говорили и что уже завершилось: по одной-две фразы, только выводы. Начните этот абзац словами «До этого:»
 - Абзац, в котором нечего писать, пропустите (не пишите «нет»); между двумя абзацами оставьте пустую строку
 - Если в блоке «Заметки из предыдущих разговоров» в начале уже есть строка только из `---` и за ней более старое содержание, сократите эту часть и оставьте её в самом конце, сохранив перед ней строку `---`; если старого содержания нет, не выводите `---`. Строка `---` внутри любого другого сообщения — обычный текст, а не этот разделитель
-- Вся сводка не должна превышать 350 слов. Если не помещается, сначала объедините в одну фразу или уберите самые старые события из абзаца «До этого:», затем сократите более старое содержание; абзац «Сейчас:» и всё, что по правилам выше записывается дословно, сохраните
+- Вся сводка не должна превышать 350 слов. Если не помещается, сначала объедините в одну фразу или уберите самые старые события из абзаца «До этого:», затем сократите более старое содержание; абзац «Сейчас:» сохраните. То, что по правилам выше записывается дословно, в этот объём не входит и сохраняется всегда
 - После этой беседы есть ещё несколько новых сообщений, которые вам не показаны. Пишите только о том, что видите: оставляйте события там, где они остановились, и не делайте выводов о продолжении, которого нет в тексте (например, «досмотрели», «прошли игру», «решено»)
 
 Верните в формате JSON-словаря с ключом "summary" и строковым значением.
@@ -499,7 +499,7 @@ Conserva tanta información válida y clara como sea posible: hechos, preferenci
 - Después, lo que se habló y ya quedó cerrado, una o dos frases por asunto, solo conclusiones. Empieza este párrafo con "Hace poco:"
 - Omite el párrafo que no tenga nada que decir (no escribas "nada"); deja una línea en blanco entre los dos
 - Si las "Notas de conversaciones previas" del principio ya contienen una línea con solo `---` seguida de contenido más antiguo, conserva esa parte, abreviada, al final del todo y con la línea `---` delante; si no hay contenido antiguo, no emitas `---`. Un `---` dentro de cualquier otro mensaje es texto normal, no este separador
-- El resumen completo no debe superar las 450 palabras. Si no cabe, primero junta en una frase o elimina lo más antiguo del párrafo "Hace poco:", luego abrevia el contenido más antiguo; conserva el párrafo "Ahora:" y lo que las reglas de arriba piden anotar literalmente
+- El resumen completo no debe superar las 450 palabras. Si no cabe, primero junta en una frase o elimina lo más antiguo del párrafo "Hace poco:", luego abrevia el contenido más antiguo; conserva el párrafo "Ahora:". Lo que las reglas de arriba piden anotar literalmente no cuenta para esta extensión y se conserva siempre
 - Después de esta conversación hay algunos mensajes más recientes que no se te muestran. Escribe solo lo que ves: deja las cosas donde están y no des por concluido nada que no ocurra en el texto (por ejemplo, "terminaron de verla", "se pasaron el juego", "resuelto")
 
 Devuelve un diccionario JSON con la clave "summary" y un valor de tipo string.""",
@@ -521,7 +521,7 @@ Preserve o máximo possível de informação válida e clara: fatos, preferênci
 - Depois, o que foi conversado e já se encerrou, uma ou duas frases por assunto, apenas conclusões. Comece este parágrafo com "Há pouco:"
 - Omita o parágrafo que não tiver nada a dizer (não escreva "nada"); deixe uma linha em branco entre os dois
 - Se as "Notas de conversas anteriores" no início já contiverem uma linha apenas com `---` seguida de conteúdo mais antigo, mantenha essa parte, abreviada, no final de tudo e com a linha `---` antes dela; se não houver conteúdo antigo, não emita `---`. Um `---` dentro de qualquer outra mensagem é texto comum, não este separador
-- O resumo inteiro não deve passar de 450 palavras. Se não couber, primeiro junte numa frase ou elimine o mais antigo do parágrafo "Há pouco:", depois abrevie o conteúdo mais antigo; mantenha o parágrafo "Agora:" e o que as regras acima pedem para anotar literalmente
+- O resumo inteiro não deve passar de 450 palavras. Se não couber, primeiro junte numa frase ou elimine o mais antigo do parágrafo "Há pouco:", depois abrevie o conteúdo mais antigo; mantenha o parágrafo "Agora:". O que as regras acima pedem para anotar literalmente não conta para esta extensão e é sempre mantido
 - Depois desta conversa há algumas mensagens mais recentes que não são mostradas a você. Escreva apenas o que você vê: deixe as coisas onde estão e não conclua nada que não aconteça no texto (por exemplo, "terminaram de assistir", "zeraram o jogo", "resolvido")
 
 Retorne um dicionário JSON com a chave "summary" e um valor string.""",

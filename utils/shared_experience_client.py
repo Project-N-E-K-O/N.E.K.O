@@ -24,6 +24,9 @@ and a card that could not be written is reported, not retried here.
 
 from __future__ import annotations
 
+import itertools
+import os
+import time
 from typing import Any
 from urllib.parse import quote
 
@@ -32,6 +35,13 @@ from utils.logger_config import get_module_logger
 logger = get_module_logger(__name__, "Main")
 
 _TIMEOUT_SECONDS = 6.0
+
+# Every write carries who asked and the how-manieth request of theirs it is.
+# memory_server refuses a write older than the one a card already holds from
+# the same writer: a request that timed out here may still be waiting over
+# there, and must not land on top of the one sent after it.
+_WRITER = f"main-{os.getpid()}-{int(time.time())}"
+_sequence = itertools.count(1)
 
 
 def _url(lanlan_name: str, action: str) -> str:
@@ -67,5 +77,8 @@ async def upsert_shared_experience(lanlan_name: str, **card: Any) -> dict | None
     """
     if not str(lanlan_name or "").strip():
         return None
-    return await _post(lanlan_name, "upsert", {key: value for key, value in card.items() if value is not None})
+    body = {key: value for key, value in card.items() if value is not None}
+    # Numbered here, before anything is awaited: in the order the writes were asked for.
+    body.update(writer=_WRITER, sequence=next(_sequence))
+    return await _post(lanlan_name, "upsert", body)
 

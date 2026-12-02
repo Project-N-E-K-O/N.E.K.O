@@ -250,12 +250,24 @@ def test_a_repeated_reaction_is_not_appended_again(store):
         assert _react(store, card["id"], repeated, f"again-{index}") == "博士玩动作游戏久了会手腕酸"
     # Something new about the same game is still added.
     assert _react(store, card["id"], "博士觉得风妖的配乐很好听", "new") == "博士玩动作游戏久了会手腕酸。博士觉得风妖的配乐很好听"
-    # Both sentences once more, in one answer: nothing new in it.
-    assert _react(store, card["id"], "博士觉得风妖的配乐很好听。博士玩动作游戏久了会手腕酸", "both") == \
+    # Both sentences once more, in the same order: nothing changes.
+    assert _react(store, card["id"], "博士玩动作游戏久了会手腕酸。博士觉得风妖的配乐很好听", "both") == \
         "博士玩动作游戏久了会手腕酸。博士觉得风妖的配乐很好听"
-    # An answer that repeats one sentence and adds another: only the new one is added.
+    # An answer that ends on a sentence from further back and adds another: each is still there once,
+    # the one said again now after the one it was said after.
     assert _react(store, card["id"], "博士玩动作游戏久了会手腕酸。博士想把手柄换成摇杆", "mixed") == \
-        "博士玩动作游戏久了会手腕酸。博士觉得风妖的配乐很好听。博士想把手柄换成摇杆"
+        "博士觉得风妖的配乐很好听。博士玩动作游戏久了会手腕酸。博士想把手柄换成摇杆"
+
+
+def test_a_view_the_user_returns_to_is_the_last_word(store):
+    """Liked it, then did not, then liked it again: recall must not end on "did not"."""
+    store.apply_compression(NAME, [_op(title="Dune", user_reaction="博士喜欢这个结局")],
+                            fingerprint="a", event_window=WINDOW, now=NOW)
+    [card] = _cards(store)
+    assert _react(store, card["id"], "博士不喜欢这个结局", "b") == "博士喜欢这个结局。博士不喜欢这个结局"
+    assert _react(store, card["id"], "博士喜欢这个结局", "c") == "博士不喜欢这个结局。博士喜欢这个结局"
+    # Saying it once more right away is a repeat.
+    assert _react(store, card["id"], "博士喜欢这个结局。", "d") == "博士不喜欢这个结局。博士喜欢这个结局"
 
 
 @pytest.mark.parametrize("first,second", [
@@ -502,6 +514,29 @@ def test_the_same_key_updates_the_same_card(store):
     assert card["upsert_key"] == "watch:job-1" and card["status"] == "completed" and card["progress"] == ""
 
 
+def test_a_write_asked_for_earlier_does_not_land_on_top_of_a_later_one(store):
+    """The caller sends its writes in order; one that timed out there can still arrive here last."""
+    finished = dict(status="completed", progress="", outcome="It played to the end")
+    assert _watch(store, order=("main-1", 1))[0] == "created"
+    assert _watch(store, order=("main-1", 3), **finished)[0] == "updated"
+    outcome, card_id = _watch(store, order=("main-1", 2), progress="watched to 20:00 of 45:00")
+    assert outcome == "stale" and card_id == _cards(store)[0]["id"]
+    [card] = _cards(store)
+    assert card["status"] == "completed" and card["outcome"] == "It played to the end"
+    # The numbering of another writer (the caller restarted) is its own.
+    assert _watch(store, order=("main-2", 1), progress="watched again to 05:00 of 45:00", status="ongoing")[0] == "updated"
+    # A write without a number is taken as it comes.
+    assert _watch(store, **finished)[0] == "updated"
+
+
+def test_a_later_write_that_changes_nothing_is_still_the_later_one(store):
+    _watch(store, order=("main-1", 1))
+    assert _watch(store, order=("main-1", 5))[0] == "unchanged"
+    assert _cards(store)[0]["write_order"] == ["main-1", 5]
+    assert _watch(store, order=("main-1", 3), progress="older")[0] == "stale"
+    assert _cards(store)[0]["progress"] == "watched to 12:30 of 45:00"
+
+
 def test_an_unchanged_write_does_not_touch_the_file(store):
     _watch(store)
     before = os.stat(store.path(NAME)).st_mtime_ns
@@ -537,6 +572,39 @@ def test_a_channel_takes_over_the_card_a_conversation_made_first(store):
     [card] = _cards(store)
     assert card["upsert_key"] == "watch:job-1" and card["summary"] == "Watched together"
     assert card["notes"] == "Talked about wanting to watch it"
+
+
+def test_a_new_key_takes_over_the_conversation_card_not_another_keys_card(store):
+    """An earlier viewing has a card of the same title; the conversation's card must not be missed behind it."""
+    long_ago = NOW - timedelta(days=60)
+    store.upsert_keyed(NAME, "watch:a", kind="video", source="watch_together", title="Dune", status="completed",
+                       now=long_ago)
+    store.apply_compression(NAME, [_op(title="Dune", summary="They talked about the ending.")],
+                            fingerprint="a", event_window=WINDOW, now=NOW)
+    assert len(_cards(store)) == 2                           # the old viewing is past the window: a card of its own
+    store.upsert_keyed(NAME, "watch:a", kind="video", source="watch_together", title="Dune", status="completed",
+                       progress="rewatched", now=NOW + timedelta(minutes=1))
+    outcome, _ = store.upsert_keyed(NAME, "watch:b", kind="video", source="watch_together", title="Dune",
+                                    status="ongoing", now=NOW + timedelta(minutes=2))
+    assert outcome == "updated"
+    by_key = {card["upsert_key"]: card for card in _cards(store)}
+    assert sorted(by_key) == ["watch:a", "watch:b"]
+    assert by_key["watch:b"]["notes"] == "They talked about the ending."
+    assert by_key["watch:a"]["notes"] == "" and by_key["watch:a"]["progress"] == "rewatched"
+
+
+def test_talking_about_it_later_does_not_move_when_a_channel_card_happened(store):
+    """When the episode was played is the channel's to say; the chat adds notes, not days."""
+    played = "2026-12-01T20:00:00"
+    _outcome, card_id = store.upsert_keyed(NAME, "theater:s:1", kind="theater", source="theater", title="A",
+                                           summary="the episode", event_start_at=played, event_end_at=played, now=NOW)
+    [op] = parse_experience_ops([{"action": "update", "id": card_id, "summary": "They talked it over.",
+                                  "user_reaction": "Master liked the ending."}])
+    later = ("2026-12-04T21:00:00", "2026-12-04T21:30:00", False)
+    assert store.apply_compression(NAME, [op], fingerprint="a", event_window=later, now=NOW)["updated"] == 1
+    [card] = _cards(store)
+    assert card["notes"] == "They talked it over." and card["user_reaction"] == "Master liked the ending."
+    assert (card["event_start_at"], card["event_end_at"]) == (played, played)
 
 
 def test_a_summary_moved_into_the_notes_is_cut_to_the_notes_cap(store, monkeypatch):
@@ -717,12 +785,41 @@ def test_a_write_in_between_does_not_confirm_a_move_that_never_landed(store, mon
     later = dict(kind="video", source="watch_together", title="B", status="completed", now=NOW + timedelta(hours=1))
     with pytest.raises(OSError):
         store.upsert_keyed(NAME, "watch:b", **later)
-    assert NAME in store._cold_unconfirmed
+    [stuck] = store._cold_unconfirmed[NAME]
     store._write(NAME, store._load_for_write(NAME))            # any other write of the same file
-    assert NAME in store._cold_unconfirmed
+    assert store._cold_unconfirmed[NAME] == {stuck}
     assert store.upsert_keyed(NAME, "watch:b", **later)[0] == "created"
     assert [row["upsert_key"] for row in _cold_rows(store)] == ["watch:a"]
-    assert NAME not in store._cold_unconfirmed
+    assert store._cold_unconfirmed[NAME] == set()
+
+
+def test_another_card_moving_out_does_not_confirm_the_one_that_is_stuck(store, monkeypatch):
+    """A is in cold and still active; B then moves out and its write lands. A's move is still open."""
+    monkeypatch.setattr(experiences, "EXPERIENCE_MAX_ACTIVE", 2)
+    done = dict(kind="video", source="watch_together", status="completed")
+    store.upsert_keyed(NAME, "watch:a", title="A", now=NOW, **done)
+    store.upsert_keyed(NAME, "watch:b", title="B", now=NOW + timedelta(minutes=1), **done)
+    real_write = experiences.atomic_write_json
+    active = os.path.normpath(store.path(NAME))
+
+    def fail_active_once(target, *args, **kwargs):
+        if os.path.normpath(str(target)) == active:
+            monkeypatch.setattr(experiences, "atomic_write_json", real_write)
+            raise OSError("disk hiccup")
+        return real_write(target, *args, **kwargs)
+
+    monkeypatch.setattr(experiences, "atomic_write_json", fail_active_once)
+    with pytest.raises(OSError):
+        store.upsert_keyed(NAME, "watch:c", title="C", now=NOW + timedelta(minutes=2), **done)   # A to cold, rewrite lost
+    store.upsert_keyed(NAME, "watch:a", title="A", progress="again", now=NOW + timedelta(minutes=3), **done)
+    store.upsert_keyed(NAME, "watch:c", title="C", now=NOW + timedelta(minutes=4), **done)       # B moves out, lands
+    assert sorted(card["upsert_key"] for card in _cards(store)) == ["watch:a", "watch:c"]
+    assert len(store._cold_unconfirmed[NAME]) == 1                                                # A's, still
+    store.upsert_keyed(NAME, "watch:d", title="D", now=NOW + timedelta(minutes=5), **done)       # now A moves again
+    cold = sorted(row["upsert_key"] for row in _cold_rows(store))
+    assert cold == ["watch:a", "watch:b"]
+    [row] = [row for row in _cold_rows(store) if row["upsert_key"] == "watch:a"]
+    assert row["progress"] == "again"                                                             # the latest version
 
 
 def test_a_move_after_a_restart_does_not_duplicate_what_a_crash_left_in_cold(store, monkeypatch, tmp_path):

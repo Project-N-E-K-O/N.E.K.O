@@ -827,6 +827,26 @@ async def _submit_game_archive_to_memory(archive: dict) -> dict:
     return result
 
 
+def _archive_time_iso(value: Any) -> str | None:
+    """An archive time (epoch seconds, or an ISO string) as the ISO string the card route takes."""
+    from datetime import datetime
+
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(value)).isoformat(timespec="seconds")
+        except (OverflowError, OSError, ValueError):
+            return None
+    if isinstance(value, str) and value.strip():
+        try:
+            datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return value.strip()
+    return None
+
+
 async def _record_game_shared_experience(archive: dict) -> None:
     """Keep the finished round as a shared-experience card (no model call).
 
@@ -869,6 +889,10 @@ async def _record_game_shared_experience(archive: dict) -> None:
             status="completed",
             summary=summary,
             outcome=get_experience_wording(EXPERIENCE_GAME_SCORE, language).format(score=score_text) if score_text else "",
+            # When the round was played, not when the card happens to be
+            # written: a card written on a later retry keeps the round's day.
+            event_start_at=_archive_time_iso(archive.get("created_at")),
+            event_end_at=_archive_time_iso(archive.get("ended_at")),
         )
         # None is "not confirmed"; submitting the same archive again retries it.
         archive["memory_experience_recorded"] = written is not None

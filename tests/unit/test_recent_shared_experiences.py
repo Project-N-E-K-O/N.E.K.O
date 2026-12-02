@@ -482,11 +482,12 @@ def test_a_review_that_drops_the_prefix_still_saves_a_memo(tmp_path):
 DIARY_KEY = "visit-debrief:" + "v" * 22
 
 
-def _review_with_a_diary(tmp_path, diary_entry, *, another_reply=None):
+def _review_with_a_diary(tmp_path, diary_entry, *, another_reply=None, extra=()):
     """Run review_history over a history holding one visit diary.
 
     ``diary_entry`` is what the model returns for the diary, ``another_reply``
-    what it returns for the reply after it (both override the faithful entry).
+    what it returns for the reply after it (both override the faithful
+    entry); ``extra`` are entries it adds at the end.
     """
     from tests.unit.test_review_history_memo_preservation import _FakeLLM, _make_manager, _read_disk
 
@@ -503,6 +504,7 @@ def _review_with_a_diary(tmp_path, diary_entry, *, another_reply=None):
         elif index == 4 and another_reply:
             entry = {**entry, **another_reply}
         corrected.append({key: value for key, value in entry.items() if value is not None})
+    corrected.extend(extra)
     manager, name, _master = _make_manager(tmp_path, snapshot, _FakeLLM(corrected))
     status, _fingerprint = asyncio.run(manager.review_history(name, snapshot=list(snapshot)))
     return status, _read_disk(manager.log_file_path[name])
@@ -536,17 +538,54 @@ def test_a_review_that_cannot_say_which_message_is_the_diary_is_not_written(tmp_
     assert saved[4].content == "ai 2"
 
 
+def test_a_copy_of_the_diary_added_without_a_source_is_not_written(tmp_path):
+    """Every original is accounted for, and the model adds one more reply of its own: a diary without its key.
+
+    The cut to capacity keeps the last messages, so the keyed diary may be
+    among those it drops while the copy stays.
+    """
+    status, saved = _review_with_a_diary(
+        tmp_path, {}, extra=[{"role": "Xiaoba", "content": "[20261202 Wed 21:00] We visited a friend and talked about films."}],
+    )
+    assert status != "patched"
+    assert [message.metadata.get("idempotency_key") for message in saved].count(DIARY_KEY) == 1
+    assert len(saved) == 7 and saved[2].metadata.get("idempotency_key") == DIARY_KEY
+
+
 def test_a_memo_past_the_cap_keeps_its_end_as_well_as_its_start(tmp_path):
     """The older content after the divider sits at the end; a request kept there must still reach the model."""
     manager, _llm, _store, _ = _make(tmp_path, [{"summary": "s"}])
     short = "Memo from prior conversations: Right now: watching.\n\n---\n\nMaster asked: never mention overtime."
     assert manager._render_message_content(SystemMessage(content=short)) == short
+    # Within the cap nothing is touched, not even how the divider is spaced.
+    tight = "Memo from prior conversations: Right now: watching.\n---\nMaster asked: never mention overtime.\n"
+    assert manager._render_message_content(SystemMessage(content=tight)) == tight
     long_memo = ("Memo from prior conversations: OPENING " + "word " * 3000
                  + "\n\n---\n\nMaster asked: never mention overtime. CLOSING")
     rendered = manager._render_message_content(SystemMessage(content=long_memo))
     assert rendered.startswith("Memo from prior conversations: OPENING")
     assert "---" in rendered and rendered.rstrip().endswith("never mention overtime. CLOSING")
     assert len(rendered) < len(long_memo) / 2
+
+
+def test_a_memo_past_the_cap_keeps_the_divider_in_front_of_its_older_content(tmp_path):
+    """The divider may sit in the part a plain start-and-end cut drops; what follows would read as current."""
+    from utils.tokenize import count_tokens
+
+    manager, _llm, _store, _ = _make(tmp_path, [{"summary": "s"}])
+    memo = ("Memo from prior conversations: OPENING " + "new " * 1300 + "\n\n---\n\n"
+            + "OLDSTART " + "old " * 700 + "Master asked: never mention overtime. CLOSING")
+    rendered = manager._render_message_content(SystemMessage(content=memo))
+    assert rendered.startswith("Memo from prior conversations: OPENING")
+    newer, divider, older = rendered.partition("\n\n---\n\n")
+    assert divider and "---" not in newer and "\n---" not in older
+    assert older.startswith("OLDSTART") and older.rstrip().endswith("never mention overtime. CLOSING")
+    assert count_tokens(rendered) <= recent_module.RECENT_MEMO_INPUT_MAX_TOKENS + 16
+    # Without a divider there is nothing to keep apart: start and end, as before.
+    plain = "Memo from prior conversations: OPENING " + "word " * 3000 + "CLOSING"
+    cut = manager._render_message_content(SystemMessage(content=plain))
+    assert cut.startswith("Memo from prior conversations: OPENING") and cut.rstrip().endswith("CLOSING")
+    assert "\n---\n" not in cut
 
 
 def test_a_memo_without_its_prefix_would_be_cut_like_any_message(tmp_path):
