@@ -2802,6 +2802,99 @@ def test_a_gap_is_saved_before_the_rotation_goes_on(env, monkeypatch):
     assert index.last_use_since() == first._created
 
 
+@pytest.mark.parametrize("summary_fails", ["read", "write"])
+def test_a_gap_outlives_a_summary_that_cannot_be_read_or_written(env, monkeypatch, summary_fails):
+    """An audit backup cannot be read and, in the same run, the summary
+    cannot be read (so it is never written over) or its write fails. The
+    rotation deletes the unread backup and the host stops before any other
+    save. After the restart (summary readable again) "unused" stays unknown."""
+    import builtins
+    import logging
+
+    import utils.file_utils as file_utils
+
+    now = datetime.now(timezone.utc)
+    _summary_with_an_old_use(env, now)
+    directory = env.tmp_path / "audit"
+    summary = _summary_path(env.tmp_path)
+    backup = directory / "call_audit.jsonl.1"
+    backup.write_text(json.dumps(_system_use("weather", CONNECT, ts=(now - timedelta(days=3)).isoformat())) + "\n",
+                      encoding="utf-8")
+    base = directory / "call_audit.jsonl"
+    base.write_text("x" * 200 + "\n", encoding="utf-8")
+    locked = {str(backup)} | ({str(summary)} if summary_fails == "read" else set())
+    real_open, real_write = builtins.open, file_utils.atomic_write_json
+
+    def flaky_open(name, *args, **kwargs):
+        if str(name) in locked:
+            raise PermissionError("locked")
+        return real_open(name, *args, **kwargs)
+
+    def flaky_write(path, *args, **kwargs):
+        if str(path) == str(summary):
+            raise OSError("disk busy")
+        return real_write(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", flaky_open)
+    if summary_fails == "write":
+        monkeypatch.setattr(file_utils, "atomic_write_json", flaky_write)
+    first = _rebuilt(env)
+    call_audit.add_rollover_observer(first.ensure_seeded)
+    handler = call_audit._AuditFileHandler(str(base), maxBytes=100, backupCount=1, encoding="utf-8", delay=True)
+    try:
+        handler.emit(logging.LogRecord("x", logging.INFO, "", 0, "{}", None, None))
+    finally:
+        handler.close()
+        call_audit.remove_rollover_observer(first.ensure_seeded)
+        monkeypatch.setattr(builtins, "open", real_open)
+        monkeypatch.setattr(file_utils, "atomic_write_json", real_write)
+    assert "weather" not in backup.read_text(encoding="utf-8")  # the unread backup is gone
+    assert summary.exists()  # the old summary is still there, without the gap
+    # No other save: the host stopped here. Restart.
+    index = _rebuilt(env)
+    rows = {row["permission"]: row for row in permission_panel.plugin_panel("weather", index=index)["rows"]}
+    assert rows[CONNECT]["unused_30d"] is None
+    assert index.last_use_since() == first._created
+
+
+def test_the_gap_file_is_read_with_the_summary(tmp_path):
+    from plugin.server.application.plugins.permission_usage import GAP_FILE
+
+    (tmp_path / "audit").mkdir()
+    (tmp_path / "audit" / GAP_FILE).write_text(json.dumps({"gap_at": _ts(timedelta(days=2))}), encoding="utf-8")
+    _summary_path(tmp_path).write_text(json.dumps({
+        "schema_version": 1, "covered_since": _ts(timedelta(days=90)), "gap_at": _ts(timedelta(days=31)),
+        "plugins": {},
+    }), encoding="utf-8")
+    index = _index(tmp_path)
+    assert index.last_use_since() == NOW - timedelta(days=2)
+    assert index.save_summary() is True  # the summary takes it over
+    assert json.loads(_summary_path(tmp_path).read_text(encoding="utf-8"))["gap_at"] == _ts(timedelta(days=2))
+
+
+@pytest.mark.parametrize("content", ["not json", "[]", '{"gap_at": "soon"}', "{}"])
+def test_a_gap_file_that_is_not_one_is_ignored(tmp_path, content):
+    from plugin.server.application.plugins.permission_usage import GAP_FILE
+
+    (tmp_path / "audit").mkdir()
+    (tmp_path / "audit" / GAP_FILE).write_text(content, encoding="utf-8")
+    _summary_path(tmp_path).write_text(json.dumps({
+        "schema_version": 1, "covered_since": _ts(timedelta(days=90)), "gap_at": None, "plugins": {},
+    }), encoding="utf-8")
+    index = _index(tmp_path)
+    assert index.last_use_since() == NOW - timedelta(days=90)
+
+
+def test_a_gap_file_time_after_now_is_taken_as_now(tmp_path):
+    from plugin.server.application.plugins.permission_usage import GAP_FILE
+
+    (tmp_path / "audit").mkdir()
+    (tmp_path / "audit" / GAP_FILE).write_text(json.dumps({"gap_at": _ts(-timedelta(days=10))}), encoding="utf-8")
+    index = _index(tmp_path)
+    index.observe({"ts": _ts(timedelta(days=90)), "kind": "usage_coverage_start"})
+    assert index.last_use_since() == NOW
+
+
 # ---------------------------------------------------------------------------
 # Declared reasons in the display language
 # ---------------------------------------------------------------------------
