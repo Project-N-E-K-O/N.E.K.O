@@ -83,12 +83,21 @@ _SPOKEN_FENCE_MAX_LINES = 4
 _SPOKEN_FENCE_MAX_CHARS = 240
 
 
+def _sanitize_utf8(text: str) -> str:
+    """Replace lone UTF-16 surrogates (e.g. from ``surrogateescape``) with U+FFFD."""
+    try:
+        text.encode("utf-8")
+        return text
+    except UnicodeEncodeError:
+        return "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in text)
+
+
 def truncate_utf8_bytes(text: str, max_bytes: int) -> tuple[str, bool]:
     """Truncate ``text`` to at most ``max_bytes`` UTF-8 bytes without splitting code points.
 
     Returns ``(truncated_text, was_truncated)``.
     """
-    value = str(text or "")
+    value = _sanitize_utf8(str(text or ""))
     limit = max(0, int(max_bytes))
     encoded = value.encode("utf-8")
     if len(encoded) <= limit:
@@ -480,7 +489,7 @@ def validate_diff_relpath(rel_path: str) -> str | None:
 
     Returns a POSIX-normalized relative path (``/`` separators) or None when invalid.
     """
-    raw = str(rel_path or "").strip()
+    raw = _sanitize_utf8(str(rel_path or "")).strip()
     if not raw or len(raw) > 1024:
         return None
     if any(ord(ch) < 32 for ch in raw):

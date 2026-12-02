@@ -4505,7 +4505,7 @@ class WorktreeManager:
         query_paths = [path for path in paths if path and "\n" not in path and "\r" not in path]
         if not query_paths:
             return {}
-        payload = "".join(f"{ref}:{path}\n" for path in query_paths).encode("utf-8")
+        payload = "".join(f"{ref}:{path}\n" for path in query_paths).encode("utf-8", errors="surrogateescape")
         listed = await self._git(
             root,
             "cat-file",

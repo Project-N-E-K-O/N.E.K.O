@@ -1887,3 +1887,259 @@ async def test_commit_task_outcome_aborts_send_if_generation_bumps_during_pendin
     assert sent_ok is True
     ordered_ids = [f.get("delivery_id") for f in ws_ok.sent if f.get("type") == "task_outcome_commit"]
     assert ordered_ids == ["del-order-a", "del-order-b"]
+
+
+@pytest.mark.asyncio
+async def test_non_direct_task_outcomes_drop_stale_card_if_chat_clears_during_media_or_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Silent, passive, and empty-text card paths drop stale cards when chat clears mid-validation or mid-commit."""
+    # 1. Silent delivery where chat clears during media validation -> no WS send and no pending buffer.
+    ws_silent = _ConnectedWS()
+    mgr_silent = _OutcomeManager(ws_silent)
+    monkeypatch.setattr(
+        character_runtime,
+        "_get_session_manager",
+        lambda name: mgr_silent if name == "Neko" else None,
+    )
+
+    async def _media_clears_chat(_event: dict[str, Any]):
+        mgr_silent.invalidate_staged_task_outcomes_for_reset()
+        return [], [], []
+
+    monkeypatch.setattr(character_runtime, "_collect_validated_task_agent_media", _media_clears_chat)
+    base_event: dict[str, Any] = {
+        "event_type": "task_result",
+        "lanlan_name": "Neko",
+        "task_id": "comm-silent-stale",
+        "channel": CHANNEL_TASK_AGENT,
+        "status": "completed",
+        "success": True,
+        "title": "Silent report",
+        "source_kind": "task_agent",
+        "source_name": "Silent report",
+        "text": "Silent summary.",
+        "summary": "Silent summary.",
+        "detail": "Silent summary.",
+        "has_diff": True,
+        "landed_files_count": 1,
+        "delivery_mode": "silent",
+        "commission_ref": {"page": "commission", "commission": "comm-silent-stale", "tab": "diff"},
+    }
+    await character_runtime._handle_agent_event(base_event)
+    assert not any(
+        f.get("type") in ("task_outcome_stage", "task_outcome_commit")
+        for f in ws_silent.sent
+    )
+    assert getattr(mgr_silent, "_pending_task_outcome_commits", {}) == {}
+
+    # 2. Passive delivery where chat clears during failing standalone commit -> not buffered under new gen.
+    async def _media_noop(_event: dict[str, Any]):
+        return [], [], []
+
+    monkeypatch.setattr(character_runtime, "_collect_validated_task_agent_media", _media_noop)
+    ws_passive = _ConnectedWS()
+    mgr_passive = _OutcomeManager(ws_passive)
+
+    async def _passive_commit_resets_and_fails(delivery_id: str, **kwargs: Any) -> bool:
+        mgr_passive.invalidate_staged_task_outcomes_for_reset()
+        return False
+
+    mgr_passive.commit_task_outcome = _passive_commit_resets_and_fails  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        character_runtime,
+        "_get_session_manager",
+        lambda name: mgr_passive if name == "Neko" else None,
+    )
+    passive_event = {**base_event, "task_id": "comm-passive-stale", "delivery_mode": "passive"}
+    await character_runtime._handle_agent_event(passive_event)
+    assert getattr(mgr_passive, "_pending_task_outcome_commits", {}) == {}
+    assert len(mgr_passive.pending_agent_callbacks) == 1
+    assert "_task_outcome_block" not in mgr_passive.pending_agent_callbacks[0]
+
+    # 3. Empty-text proactive event where chat clears during stage -> withdrawn immediately, no standalone commit/buffer.
+    ws_empty = _ConnectedWS()
+    mgr_empty = _OutcomeManager(ws_empty)
+    orig_stage = mgr_empty.stage_task_outcome
+
+    async def _stage_then_reset(delivery_id: str, block: dict[str, Any]) -> bool:
+        ok = await orig_stage(delivery_id, block)
+        mgr_empty.invalidate_staged_task_outcomes_for_reset()
+        return ok
+
+    mgr_empty.stage_task_outcome = _stage_then_reset  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        character_runtime,
+        "_get_session_manager",
+        lambda name: mgr_empty if name == "Neko" else None,
+    )
+    empty_event = {
+        **base_event,
+        "task_id": "comm-empty-stale",
+        "delivery_mode": "proactive",
+        "text": "",
+        "summary": "",
+        "detail": "",
+    }
+    await character_runtime._handle_agent_event(empty_event)
+    assert not any(
+        f.get("type") == "task_outcome_commit" and f.get("mode") == "standalone"
+        for f in ws_empty.sent
+    )
+    assert any(
+        f.get("type") == "task_outcome_commit" and f.get("mode") == "withdraw"
+        for f in ws_empty.sent
+    )
+    assert getattr(mgr_empty, "_pending_task_outcome_commits", {}) == {}
+
+
+@pytest.mark.asyncio
+async def test_failed_or_cancelled_commit_flushes_immediately_only_if_ws_switched_to_new_capable_socket() -> None:
+    """When WS switches to a new capable socket while an old send fails/cancels, flush triggers immediately; same socket never loops."""
+    # 1. Failure path: WS switches ws_old -> ws_new mid-send_json while pending was still empty.
+    fail_entered = asyncio.Event()
+    fail_release = asyncio.Event()
+
+    class _DelayedFailWS(_ConnectedWS):
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            fail_entered.set()
+            await fail_release.wait()
+            raise RuntimeError("old socket broken")
+
+    ws_old = _DelayedFailWS()
+    mgr = _OutcomeManager(ws_old)
+    cb_fail = {
+        "_callback_delivery_id": "del-switch-fail",
+        "_task_outcome_block": _sample_outcome_block("comm-switch-fail"),
+        "_task_outcome_staged": True,
+        "_task_outcome_generation": 0,
+        "origin": "task_result",
+        "channel": "task_agent",
+    }
+    task_fail = asyncio.create_task(
+        mgr._acommit_callback_task_outcome(cb_fail, mode="standalone", expected_generation=0)
+    )
+    await asyncio.wait_for(fail_entered.wait(), timeout=1.0)
+    ws_new = _ConnectedWS()
+    mgr.websocket = ws_new
+    fail_release.set()
+    assert await task_fail is False
+    await mgr.flush_bg()
+    commits_fail = [f for f in ws_new.sent if f.get("delivery_id") == "del-switch-fail"]
+    assert len(commits_fail) == 1
+    assert commits_fail[0]["mode"] == "standalone"
+    assert cb_fail["_task_outcome_committed"] is True
+
+    # 2. CancelledError path: WS switches ws_old2 -> ws_new2 before cancellation.
+    cancel_entered = asyncio.Event()
+    hold_forever = asyncio.Event()
+
+    class _BlockingCancelWS(_ConnectedWS):
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            cancel_entered.set()
+            await hold_forever.wait()
+
+    ws_old2 = _BlockingCancelWS()
+    mgr2 = _OutcomeManager(ws_old2)
+    cb_cancel = {
+        "_callback_delivery_id": "del-switch-cancel",
+        "_task_outcome_block": _sample_outcome_block("comm-switch-cancel"),
+        "_task_outcome_staged": True,
+        "_task_outcome_generation": 0,
+        "origin": "task_result",
+        "channel": "task_agent",
+    }
+    task_cancel = asyncio.create_task(
+        mgr2._acommit_callback_task_outcome(cb_cancel, mode="standalone", expected_generation=0)
+    )
+    await asyncio.wait_for(cancel_entered.wait(), timeout=1.0)
+    ws_new2 = _ConnectedWS()
+    mgr2.websocket = ws_new2
+    task_cancel.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task_cancel
+    await mgr2.flush_bg()
+    commits_cancel = [f for f in ws_new2.sent if f.get("delivery_id") == "del-switch-cancel"]
+    assert len(commits_cancel) == 1
+    assert commits_cancel[0]["mode"] == "standalone"
+    assert cb_cancel["_task_outcome_committed"] is True
+
+    # 3. Same failing socket remains attached -> must NOT schedule a retry loop.
+    send_attempts = 0
+
+    class _CountingFailWS(_ConnectedWS):
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            nonlocal send_attempts
+            send_attempts += 1
+            raise RuntimeError("still failing")
+
+    ws_same = _CountingFailWS()
+    mgr3 = _OutcomeManager(ws_same)
+    cb_same = {
+        "_callback_delivery_id": "del-same-fail",
+        "_task_outcome_block": _sample_outcome_block("comm-same-fail"),
+        "_task_outcome_staged": True,
+        "_task_outcome_generation": 0,
+        "origin": "task_result",
+        "channel": "task_agent",
+    }
+    assert await mgr3._acommit_callback_task_outcome(cb_same, mode="standalone", expected_generation=0) is False
+    await mgr3.flush_bg()
+    assert send_attempts == 1
+    assert "del-same-fail" in getattr(mgr3, "_pending_task_outcome_commits", {})
+
+
+@pytest.mark.asyncio
+async def test_voice_inject_skips_stale_attach_and_keeps_callbacks_queued_on_reset_during_inject(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If chat resets while voice inject awaits, skip stale attach and preserve queued callbacks for the new session."""
+    ws = _ConnectedWS()
+    mgr = _OutcomeManager(ws)
+    mgr.current_speech_id = "stale-voice-turn"
+    monkeypatch.setattr("main_logic.core.proactive._VOICE_PROACTIVE_ACK_GRACE_S", 0.02)
+
+    class _ResettingVoiceRealtime(OmniRealtimeClient):
+        @classmethod
+        def create(cls) -> "_ResettingVoiceRealtime":
+            obj = cls.__new__(cls)
+            obj._user_recent_activity_time = 0.0
+            obj._user_recent_activity_window = 0.0
+            obj._proactive_inject_awaiting_outcome = False
+            obj._inject_rejection_handlers = {}
+            obj.on_sid_rotate = None
+            return obj
+
+        def is_active_response(self) -> bool:
+            return False
+
+        async def inject_text_and_request_response(self, instruction: str, **_kw: Any) -> None:
+            # Chat clears mid-inject: bumps generation 0 -> 1 and re-stamps queued callbacks.
+            mgr.invalidate_staged_task_outcomes_for_reset()
+
+    mgr.session = _ResettingVoiceRealtime.create()
+    cb = {
+        "_callback_delivery_id": "del-voice-reset-inject",
+        "_task_outcome_block": _sample_outcome_block("comm-voice-reset-inject"),
+        "_task_outcome_staged": True,
+        "origin": "task_result",
+        "channel": "task_agent",
+        "status": "completed",
+        "summary": "Delivered across reset",
+    }
+    mgr.enqueue_agent_callback(cb)
+
+    assert await mgr.trigger_agent_callbacks() is False
+    # Callback remains queued in pending_agent_callbacks at gen=1, uncommitted, for the new session.
+    assert cb in mgr.pending_agent_callbacks
+    assert cb["_task_outcome_generation"] == 1
+    assert not cb.get("_task_outcome_committed")
+
+    # Wait past the ack grace window -> zero attach/standalone frames sent for the stale turn.
+    await asyncio.sleep(0.05)
+    await mgr.flush_bg()
+    assert not any(
+        f.get("delivery_id") == "del-voice-reset-inject"
+        and f.get("mode") in ("attach", "standalone")
+        for f in ws.sent
+    )

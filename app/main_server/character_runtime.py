@@ -874,6 +874,82 @@ def _build_task_outcome_block(
     return block
 
 
+def _task_outcome_generation_matches(mgr: Any, expected_generation: int | None) -> bool:
+    """Return True when ``mgr`` has no generation counter or still matches ``expected_generation``."""
+    if expected_generation is None:
+        return True
+    get_gen_fn = getattr(mgr, "_get_task_outcome_generation", None)
+    if not callable(get_gen_fn):
+        return True
+    return int(get_gen_fn()) == expected_generation
+
+
+async def _commit_task_outcome_checked(
+    mgr: Any,
+    delivery_id: str,
+    *,
+    mode: str,
+    turn_id: str | None = None,
+    block: dict[str, Any] | None = None,
+    expected_generation: int | None = None,
+) -> bool:
+    """Invoke ``mgr.commit_task_outcome`` while enforcing ``expected_generation`` when supported."""
+    if not _task_outcome_generation_matches(mgr, expected_generation):
+        return False
+    commit_fn = getattr(mgr, "commit_task_outcome", None)
+    if not callable(commit_fn):
+        return False
+    commit_kwargs: dict[str, Any] = {"mode": mode}
+    if turn_id is not None:
+        commit_kwargs["turn_id"] = turn_id
+    if block is not None:
+        commit_kwargs["block"] = block
+    if expected_generation is not None:
+        try:
+            sig = inspect.signature(commit_fn)
+            accepts_expected_gen = (
+                "expected_generation" in sig.parameters
+                or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD
+                    for p in sig.parameters.values()
+                )
+            )
+        except (TypeError, ValueError):
+            accepts_expected_gen = False
+        if accepts_expected_gen:
+            commit_kwargs["expected_generation"] = expected_generation
+    return bool(await commit_fn(delivery_id, **commit_kwargs))
+
+
+def _remember_pending_task_outcome_checked(
+    mgr: Any,
+    delivery_id: str,
+    block: dict[str, Any],
+    *,
+    cb: dict[str, Any] | None = None,
+    expected_generation: int | None = None,
+    failed_ws: Any = None,
+    check_ws_switch: bool = False,
+) -> bool:
+    """Buffer an undelivered card only while ``expected_generation`` is still current."""
+    if not _task_outcome_generation_matches(mgr, expected_generation):
+        return False
+    remember_fn = getattr(mgr, "_remember_pending_task_outcome_commit", None)
+    if not callable(remember_fn):
+        return False
+    kwargs: dict[str, Any] = {}
+    if cb is not None:
+        kwargs["cb"] = cb
+    if expected_generation is not None:
+        kwargs["generation"] = expected_generation
+    remember_fn(delivery_id, block, **kwargs)
+    if check_ws_switch:
+        switch_flush = getattr(mgr, "_maybe_schedule_flush_after_ws_switch", None)
+        if callable(switch_flush):
+            switch_flush(failed_ws)
+    return True
+
+
 async def _stage_task_outcome_for_event(
     event: dict,
     mgr: Any,
@@ -881,6 +957,7 @@ async def _stage_task_outcome_for_event(
     cb_status: str,
     delivery_mode: str,
     delivery_id: str,
+    expected_generation: int | None = None,
 ) -> tuple[dict[str, Any] | None, bool, bool, bool]:
     """Validate media and stage (or immediately commit standalone) a ``task_outcome`` block.
 
@@ -888,7 +965,14 @@ async def _stage_task_outcome_for_event(
     ``outcome_ready`` is True only when the frontend WebSocket send succeeded,
     preserving the honesty invariant for ``output_hint``.
     """
+    if expected_generation is None:
+        get_gen_fn = getattr(mgr, "_get_task_outcome_generation", None)
+        if callable(get_gen_fn):
+            expected_generation = int(get_gen_fn())
+
     image_blocks, validated_artifacts, validated_digests = await _collect_validated_task_agent_media(event)
+    if not _task_outcome_generation_matches(mgr, expected_generation):
+        return None, False, False, False
     outcome_block = _build_task_outcome_block(event, validated_artifacts, cb_status=cb_status)
 
     from main_logic.core.callback_render import ws_supports_capability
@@ -904,13 +988,14 @@ async def _stage_task_outcome_for_event(
             commit_fn = getattr(mgr, "commit_task_outcome", None)
             if not callable(commit_fn):
                 return outcome_block, False, False, bool(validated_artifacts)
+            failed_ws = getattr(mgr, "websocket", None)
             try:
-                sent = bool(
-                    await commit_fn(
-                        delivery_id,
-                        mode="standalone",
-                        block=outcome_block,
-                    )
+                sent = await _commit_task_outcome_checked(
+                    mgr,
+                    delivery_id,
+                    mode="standalone",
+                    block=outcome_block,
+                    expected_generation=expected_generation,
                 )
             except Exception as exc:
                 logger.warning(
@@ -918,12 +1003,19 @@ async def _stage_task_outcome_for_event(
                     exc,
                 )
                 sent = False
+            if not _task_outcome_generation_matches(mgr, expected_generation):
+                return None, False, False, False
             if not sent and delivery_mode == "silent":
                 # Silent deliveries enqueue no LLM callback to carry retries;
                 # buffer the failed standalone card for reconnect flush.
-                remember_fn = getattr(mgr, "_remember_pending_task_outcome_commit", None)
-                if callable(remember_fn):
-                    remember_fn(delivery_id, outcome_block)
+                _remember_pending_task_outcome_checked(
+                    mgr,
+                    delivery_id,
+                    outcome_block,
+                    expected_generation=expected_generation,
+                    failed_ws=failed_ws,
+                    check_ws_switch=True,
+                )
             return outcome_block, sent, sent, bool(validated_artifacts)
         try:
             sent = bool(await mgr.stage_task_outcome(delivery_id, outcome_block))
@@ -933,6 +1025,16 @@ async def _stage_task_outcome_for_event(
                 exc,
             )
             sent = False
+        if not _task_outcome_generation_matches(mgr, expected_generation):
+            if sent and hasattr(mgr, "commit_task_outcome"):
+                try:
+                    await mgr.commit_task_outcome(delivery_id, mode="withdraw")
+                except Exception as exc:
+                    logger.debug(
+                        "[EventBus] stale staged card withdraw after reset failed: %s",
+                        exc,
+                    )
+            return None, False, False, False
         return outcome_block, sent, False, bool(validated_artifacts)
 
     # Compatibility path for legacy frontends (no ``caps=task_outcome``) or
@@ -1955,6 +2057,7 @@ async def _handle_agent_event(event: dict):
                     cb_status=cb_status,
                     delivery_mode=delivery_mode,
                     delivery_id=outcome_delivery_id,
+                    expected_generation=outcome_gen,
                 )
 
             if text or deferred_callback_images:
@@ -2006,61 +2109,32 @@ async def _handle_agent_event(event: dict):
                             and not outcome_already_committed
                             and hasattr(mgr, "commit_task_outcome")
                         ):
-                            gen_unchanged = (
-                                outcome_gen is None
-                                or not callable(get_gen_fn)
-                                or int(get_gen_fn()) == outcome_gen
-                            )
-                            if gen_unchanged:
+                            if _task_outcome_generation_matches(mgr, outcome_gen):
                                 sent_direct_outcome = False
-                                commit_kwargs: dict[str, Any] = {
-                                    "mode": "attach" if direct_reply_sid else "standalone",
-                                    "turn_id": direct_reply_sid,
-                                    "block": outcome_block,
-                                }
-                                if outcome_gen is not None:
-                                    try:
-                                        sig = inspect.signature(mgr.commit_task_outcome)
-                                        accepts_expected_gen = (
-                                            "expected_generation" in sig.parameters
-                                            or any(
-                                                p.kind == inspect.Parameter.VAR_KEYWORD
-                                                for p in sig.parameters.values()
-                                            )
-                                        )
-                                    except (TypeError, ValueError):
-                                        accepts_expected_gen = False
-                                    if accepts_expected_gen:
-                                        commit_kwargs["expected_generation"] = outcome_gen
+                                failed_ws = getattr(mgr, "websocket", None)
                                 try:
-                                    sent_direct_outcome = bool(
-                                        await mgr.commit_task_outcome(
-                                            outcome_delivery_id,
-                                            **commit_kwargs,
-                                        )
+                                    sent_direct_outcome = await _commit_task_outcome_checked(
+                                        mgr,
+                                        outcome_delivery_id,
+                                        mode="attach" if direct_reply_sid else "standalone",
+                                        turn_id=direct_reply_sid,
+                                        block=outcome_block,
+                                        expected_generation=outcome_gen,
                                     )
                                 except Exception as e:
                                     logger.warning(
                                         "[EventBus] direct task_result task_outcome commit failed: %s",
                                         e,
                                     )
-                                if not sent_direct_outcome and (
-                                    outcome_gen is None
-                                    or not callable(get_gen_fn)
-                                    or int(get_gen_fn()) == outcome_gen
-                                ):
-                                    remember_fn = getattr(
-                                        mgr, "_remember_pending_task_outcome_commit", None
+                                if not sent_direct_outcome:
+                                    _remember_pending_task_outcome_checked(
+                                        mgr,
+                                        outcome_delivery_id,
+                                        outcome_block,
+                                        expected_generation=outcome_gen,
+                                        failed_ws=failed_ws,
+                                        check_ws_switch=True,
                                     )
-                                    if callable(remember_fn):
-                                        if outcome_gen is not None:
-                                            remember_fn(
-                                                outcome_delivery_id,
-                                                outcome_block,
-                                                generation=outcome_gen,
-                                            )
-                                        else:
-                                            remember_fn(outcome_delivery_id, outcome_block)
                         # detail_text is a user-facing response; do not write it to logger.
                         logger.info(
                             "[EventBus] direct task_result reply delivered (detail_len=%d)",
@@ -2143,9 +2217,13 @@ async def _handle_agent_event(event: dict):
                     )
                     callback["_task_outcome_committed"] = bool(outcome_already_committed)
                     if delivery_mode == "passive" and not outcome_already_committed:
-                        remember_fn = getattr(mgr, "_remember_pending_task_outcome_commit", None)
-                        if callable(remember_fn):
-                            remember_fn(outcome_delivery_id, outcome_block, cb=callback)
+                        _remember_pending_task_outcome_checked(
+                            mgr,
+                            outcome_delivery_id,
+                            outcome_block,
+                            cb=callback,
+                            expected_generation=outcome_gen,
+                        )
                 if outcome_ready:
                     from nekopower.host.media_artifacts import MEDIA_ARTIFACTS_OUTPUT_HINT
 
@@ -2306,24 +2384,31 @@ async def _handle_agent_event(event: dict):
                 # Empty-text task_result (e.g. error/diff/media-only) skips the
                 # LLM callback branch above; flush any staged companion card as
                 # standalone immediately so it never lingers uncommitted.
-                sent_empty = False
-                try:
-                    sent_empty = bool(
-                        await mgr.commit_task_outcome(
+                if _task_outcome_generation_matches(mgr, outcome_gen):
+                    sent_empty = False
+                    failed_ws = getattr(mgr, "websocket", None)
+                    try:
+                        sent_empty = await _commit_task_outcome_checked(
+                            mgr,
                             outcome_delivery_id,
                             mode="standalone",
                             block=outcome_block,
+                            expected_generation=outcome_gen,
                         )
-                    )
-                except Exception as e:
-                    logger.warning(
-                        "[EventBus] empty-text task_result standalone commit failed: %s",
-                        e,
-                    )
-                if not sent_empty:
-                    remember_fn = getattr(mgr, "_remember_pending_task_outcome_commit", None)
-                    if callable(remember_fn):
-                        remember_fn(outcome_delivery_id, outcome_block)
+                    except Exception as e:
+                        logger.warning(
+                            "[EventBus] empty-text task_result standalone commit failed: %s",
+                            e,
+                        )
+                    if not sent_empty:
+                        _remember_pending_task_outcome_checked(
+                            mgr,
+                            outcome_delivery_id,
+                            outcome_block,
+                            expected_generation=outcome_gen,
+                            failed_ws=failed_ws,
+                            check_ws_switch=True,
+                        )
         elif event_type == "agent_notification":
             ws = getattr(mgr, "websocket", None)
             if _is_websocket_connected(ws):

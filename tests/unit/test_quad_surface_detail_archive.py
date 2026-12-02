@@ -776,6 +776,112 @@ async def test_copy_worktree_capture_diff_entries_marks_non_binary_patches_trunc
     assert snap["patches"]["assets/icon.png"]["truncated"] is False
 
 
+async def test_capture_diff_entries_handles_deleted_surrogateescape_path_alongside_normal_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import shutil
+
+    from nekopower.host.worktrees import MergeResult, Worktree
+
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    empty_cfg = tmp_path / "empty-gitconfig"
+    empty_cfg.write_text("[core]\n\tfscache = true\n\tautocrlf = false\n", encoding="utf-8")
+    tpl_dir = tmp_path / "git-template"
+    tpl_dir.mkdir()
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty_cfg))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_ATTR_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_TEMPLATE_DIR", str(tpl_dir))
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    monkeypatch.setenv("GIT_OPTIONAL_LOCKS", "0")
+
+    repo = tmp_path / "repo_surr"
+    repo.mkdir()
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+
+    def _git_bytes(*args: str, stdin_bytes: bytes | None = None) -> bytes:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=str(repo),
+            env=git_env,
+            input=stdin_bytes,
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        return proc.stdout
+
+    _git_bytes("init")
+    bad_blob = _git_bytes("hash-object", "-w", "--stdin", stdin_bytes=b"old bad content\n").decode("ascii").strip()
+    old_norm_blob = _git_bytes("hash-object", "-w", "--stdin", stdin_bytes=b"x = 1\n").decode("ascii").strip()
+    new_norm_blob = _git_bytes("hash-object", "-w", "--stdin", stdin_bytes=b"x = 1\ny = 2\n").decode("ascii").strip()
+
+    # Build a tree containing a raw non-UTF-8 path alongside a normal UTF-8 file, then delete the non-UTF-8 path.
+    base_tree_input = (
+        f"100644 blob {bad_blob}\t".encode("ascii")
+        + b"bad-\xff.txt\x00"
+        + f"100644 blob {old_norm_blob}\tnormal.py\x00".encode("ascii")
+    )
+    base_tree = _git_bytes("mktree", "-z", stdin_bytes=base_tree_input).decode("ascii").strip()
+    base_commit = _git_bytes("commit-tree", base_tree, "-m", "base").decode("ascii").strip()
+
+    merged_tree_input = f"100644 blob {new_norm_blob}\tnormal.py\x00".encode("ascii")
+    merged_tree = _git_bytes("mktree", "-z", stdin_bytes=merged_tree_input).decode("ascii").strip()
+
+    mgr = WorktreeManager()
+    files = await mgr._changes(repo, base_tree, merged_tree)
+    raw_bad_path = b"bad-\xff.txt".decode("utf-8", "surrogateescape")
+    assert {item.path for item in files} == {raw_bad_path, "normal.py"}
+
+    wt = Worktree(
+        id="wt-surr-1",
+        repo_root=repo,
+        path=tmp_path / "wt_surr",
+        subpath="",
+        start=base_commit,
+        kind="git",
+    )
+    merged = MergeResult(
+        status="landed",
+        current=base_commit,
+        merged_tree=merged_tree,
+        files=files,
+    )
+
+    entries = await mgr.capture_diff_entries(wt, merged)
+    by_path = {item["path"]: item for item in entries}
+    assert raw_bad_path in by_path
+    assert by_path[raw_bad_path]["status"] == "D"
+    assert by_path[raw_bad_path]["size_bytes"] == len(b"old bad content\n")
+    assert "normal.py" in by_path
+    assert by_path["normal.py"]["status"] == "M"
+    assert by_path["normal.py"]["size_bytes"] == len(b"x = 1\ny = 2\n")
+    assert "+y = 2" in by_path["normal.py"]["patch"]
+
+    # Snapshot serialization must also tolerate surrogateescape paths without raising UnicodeEncodeError.
+    session_dir = tmp_path / "sess_surr"
+    session_dir.mkdir()
+    saved = write_diff_snapshot_sync(session_dir, "c_surr", entries)
+    assert saved is not None
+    loaded = read_diff_snapshot_sync(session_dir, saved[0])
+    assert loaded is not None
+    loaded_by_path = {item["path"]: item for item in loaded["files"]}
+    assert "normal.py" in loaded_by_path
+    assert "+y = 2" in loaded["patches"]["normal.py"]["patch"]
+    sanitized_bad = "bad-\ufffd.txt"
+    assert sanitized_bad in loaded_by_path
+    assert loaded_by_path[sanitized_bad]["status"] == "D"
+    assert loaded_by_path[sanitized_bad]["size_bytes"] == len(b"old bad content\n")
+
+
 def test_extract_doing_step_strips_duplicate_commission_title_prefix() -> None:
     class _Comm:
         title = "Fix login validation"

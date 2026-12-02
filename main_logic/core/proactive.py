@@ -238,6 +238,17 @@ class ProactiveMixin:
             oldest_key = next(iter(pending))
             pending.pop(oldest_key, None)
 
+    def _maybe_schedule_flush_after_ws_switch(self, failed_ws: Any) -> bool:
+        """Schedule a single-flight flush only when ``self.websocket`` switched to a new capable socket."""
+        cur_ws = getattr(self, "websocket", None)
+        if (
+            cur_ws is not None
+            and cur_ws is not failed_ws
+            and ws_supports_capability(cur_ws, "task_outcome")
+        ):
+            return ProactiveMixin._schedule_flush_pending_task_outcomes(self)
+        return False
+
     async def flush_pending_task_outcome_commits(self, *, exclude_delivery_id: str | None = None) -> int:
         """Retry standalone ``task_outcome`` commits buffered while WebSocket was offline."""
         if getattr(self, "_flushing_pending_task_outcomes", False):
@@ -489,6 +500,8 @@ class ProactiveMixin:
         effective_mode = mode
         if effective_mode == "auto":
             effective_mode = "withdraw" if cb.get("_task_outcome_superseded") else "standalone"
+        failed_ws = getattr(self, "websocket", None)
+        buffered_for_retry = False
         try:
             if effective_mode == "withdraw":
                 if not cb.get("_task_outcome_staged"):
@@ -504,6 +517,7 @@ class ProactiveMixin:
             if effective_mode == "attach":
                 clean_turn_id = str(turn_id or "").strip()
                 if not clean_turn_id:
+                    failed_ws = getattr(self, "websocket", None)
                     sent = await self.commit_task_outcome(
                         delivery_id,
                         mode="standalone",
@@ -513,6 +527,7 @@ class ProactiveMixin:
                 else:
                     staged_now = False
                     if not cb.get("_task_outcome_staged"):
+                        failed_ws = getattr(self, "websocket", None)
                         staged_now = await self.stage_task_outcome(delivery_id, block)
                         if staged_now:
                             cb["_task_outcome_staged"] = True
@@ -544,6 +559,7 @@ class ProactiveMixin:
                             cb["_task_outcome_committed"] = True
                             self._untrack_task_outcome_delivery(delivery_id)
                         return False
+                    failed_ws = getattr(self, "websocket", None)
                     sent = await self.commit_task_outcome(
                         delivery_id,
                         mode="attach",
@@ -552,6 +568,7 @@ class ProactiveMixin:
                         expected_generation=current_gen,
                     )
             else:
+                failed_ws = getattr(self, "websocket", None)
                 sent = await self.commit_task_outcome(
                     delivery_id,
                     mode="standalone",
@@ -578,6 +595,7 @@ class ProactiveMixin:
                         cb=cb,
                         generation=current_gen,
                     )
+                    buffered_for_retry = True
             return sent
         except asyncio.CancelledError:
             # Preserve an uncommitted card for reconnect flush if cancellation
@@ -606,9 +624,12 @@ class ProactiveMixin:
                     cb=cb,
                     generation=current_gen,
                 )
+                buffered_for_retry = True
             raise
         finally:
             cb["_task_outcome_committing"] = False
+            if buffered_for_retry:
+                ProactiveMixin._maybe_schedule_flush_after_ws_switch(self, failed_ws)
 
     async def _acommit_callbacks_task_outcomes(
         self,
@@ -2562,6 +2583,7 @@ class ProactiveMixin:
                     )
                     raise
                 voice_turn_id = getattr(self, "current_speech_id", None)
+                inject_gen = self._get_task_outcome_generation()
                 try:
                     inject_kwargs = {
                         "on_rejected": _on_voice_inject_rejected,
@@ -2588,7 +2610,9 @@ class ProactiveMixin:
                         if id(cb) not in voice_ids
                     ]
                     await self._acommit_callbacks_task_outcomes(
-                        voice_snapshot, mode="standalone"
+                        voice_snapshot,
+                        mode="standalone",
+                        expected_generation=inject_gen,
                     )
                     logger.info(
                         "[%s] trigger_agent_callbacks: voice provider does not support manual inject; falling back to hot-swap (n=%d)",
@@ -2639,6 +2663,21 @@ class ProactiveMixin:
                     )
                     return False
 
+                if self._get_task_outcome_generation() != inject_gen:
+                    # Conversation cleared/reset while inject_text_and_request_response
+                    # was suspended: never schedule a delayed attach to the stale
+                    # pre-reset ``voice_turn_id``; leave reset-preserved callbacks
+                    # queued so the brand-new session delivers them cleanly.
+                    logger.info(
+                        "[%s] trigger_agent_callbacks: conversation reset during voice inject "
+                        "(gen %s -> %s); skipping stale attach for %d cb(s)",
+                        self.lanlan_name,
+                        inject_gen,
+                        self._get_task_outcome_generation(),
+                        len(voice_snapshot),
+                    )
+                    return False
+
                 # Inject succeeded. Drop the cbs we delivered from BOTH queues:
                 # ``pending_agent_callbacks`` (text-mode drain + proactive
                 # trigger) AND the matching ``pending_extra_replies`` entries
@@ -2674,7 +2713,7 @@ class ProactiveMixin:
                     "[%s] trigger_agent_callbacks: voice proactive inject sent (n=%d)",
                     self.lanlan_name, len(voice_snapshot),
                 )
-                _voice_outcome_gen = self._get_task_outcome_generation()
+                _voice_outcome_gen = inject_gen
                 for cb in voice_snapshot:
                     self._track_task_outcome_callback(cb)
 
