@@ -213,7 +213,13 @@ class ChatOpenAI:
         # avoiding custom endpoints' Cloudflare "Manage AI bots" blocking.
         from utils.http_client import ensure_user_agent
         client_kw["default_headers"] = ensure_user_agent(default_headers)
-        from openai import AsyncOpenAI, DefaultAsyncHttpxClient, DefaultHttpxClient, OpenAI
+        from openai import AsyncOpenAI, DefaultAsyncHttpxClient, DefaultHttpxClient, Omit, OpenAI
+
+        has_default_auth = any(
+            str(k).lower() == "authorization" and not isinstance(v, Omit)
+            for k, v in client_kw["default_headers"].items()
+        )
+        self._omit_authorization = _api_key == "" and not has_default_auth
 
         ssl_context = _get_default_ssl_context()
         http_kw: dict[str, Any] = {"verify": ssl_context}
@@ -349,6 +355,26 @@ class ChatOpenAI:
             self._resolved_token_limit_field = field
         return field
 
+    def _apply_keyless_extra_headers(self, extra_headers: Any) -> Any:
+        """Add request-level Authorization omission for explicit empty api_key.
+
+        openai >= 2.54 validates in ``_validate_headers()`` that every request
+        either carries an ``Authorization`` header or explicitly omits it in
+        per-request ``custom_headers`` (``extra_headers``).
+        """
+        if not getattr(self, "_omit_authorization", False):
+            return extra_headers
+        if isinstance(extra_headers, dict) or hasattr(extra_headers, "items"):
+            if any(str(k).lower() == "authorization" for k in extra_headers):
+                return extra_headers
+            merged = dict(extra_headers)
+        else:
+            merged = {}
+        from openai import Omit
+
+        merged["Authorization"] = Omit()
+        return merged
+
     def _params(self, messages: Any, *, stream: bool = False, **overrides: Any) -> dict:
         """Build the request body. ``overrides`` lets per-call invokers
         substitute ``max_completion_tokens`` / ``max_tokens`` / ``extra_body``
@@ -417,6 +443,8 @@ class ChatOpenAI:
         # Anything else the caller passed (e.g. logit_bias) goes
         # straight through to the SDK call.
         p.update(overrides)
+        if getattr(self, "_omit_authorization", False):
+            p["extra_headers"] = self._apply_keyless_extra_headers(p.get("extra_headers"))
 
         # Resolve {MASTER_NAME}/{LANLAN_NAME} placeholders that arrived
         # from plugin-supplied prompt fragments (cue text / nudge prompt /
@@ -723,7 +751,9 @@ class ChatOpenAI:
         """
         self._ensure_not_closed()
         models: list[dict[str, str]] = []
-        async for item in self._aclient.models.list():
+        extra_headers = self._apply_keyless_extra_headers(None)
+        list_kwargs = {"extra_headers": extra_headers} if extra_headers else {}
+        async for item in self._aclient.models.list(**list_kwargs):
             extra = getattr(item, "model_extra", None) or {}
             models.append({
                 "id": str(getattr(item, "id", "") or ""),

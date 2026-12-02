@@ -80,12 +80,30 @@ def _resp_with_finish_reason(reason: str):
 @pytest.mark.asyncio
 async def test_chat_openai_preserves_an_explicit_empty_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     import httpx
+    from openai import Omit
 
     monkeypatch.setenv("OPENAI_API_KEY", "sk-env-should-not-leak")
-    seen_auth_headers: list[str | None] = []
+    seen_requests: list[tuple[str, str | None, str | None]] = []
+
+    def _v254_validate_headers(headers, custom_headers) -> None:
+        has_auth = any(str(k).lower() == "authorization" for k in headers)
+        omits_auth = any(
+            str(k).lower() == "authorization" and isinstance(v, Omit)
+            for k, v in custom_headers.items()
+        )
+        if has_auth or omits_auth:
+            return
+        raise TypeError("Could not resolve authentication method")
 
     def _handler(request: httpx.Request) -> httpx.Response:
-        seen_auth_headers.append(request.headers.get("authorization"))
+        seen_requests.append(
+            (request.url.path, request.headers.get("authorization"), request.headers.get("x-custom"))
+        )
+        if request.url.path.endswith("/models"):
+            return httpx.Response(
+                200,
+                json={"object": "list", "data": [{"id": "local-model", "object": "model"}]},
+            )
         return httpx.Response(
             200,
             json={
@@ -117,21 +135,96 @@ async def test_chat_openai_preserves_an_explicit_empty_api_key(monkeypatch: pyte
         assert callable(client._aclient._api_key_provider)
         assert callable(client._client._api_key_provider)
 
-        async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as async_http:
-            aclient = client._aclient.with_options(http_client=async_http)
-            await aclient.chat.completions.create(
-                model="local-model",
-                messages=[{"role": "user", "content": "hi"}],
-            )
-        with httpx.Client(transport=httpx.MockTransport(_handler)) as sync_http:
-            sclient = client._client.with_options(http_client=sync_http)
-            sclient.chat.completions.create(
-                model="local-model",
-                messages=[{"role": "user", "content": "hi"}],
-            )
-        assert seen_auth_headers == [None, None]
+        orig_aclient = client._aclient
+        orig_client = client._client
+        try:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as async_http:
+                client._aclient = orig_aclient.with_options(http_client=async_http)
+                client._aclient._validate_headers = _v254_validate_headers
+                caller_headers = {"X-Custom": "1"}
+                res_async = await client.ainvoke(
+                    [{"role": "user", "content": "hi"}],
+                    extra_headers=caller_headers,
+                )
+                assert res_async.content == "ok"
+                assert caller_headers == {"X-Custom": "1"}
+                res_override = await client.ainvoke(
+                    [{"role": "user", "content": "hi"}],
+                    extra_headers={"Authorization": "Bearer call-override"},
+                )
+                assert res_override.content == "ok"
+                models = await client.alist_models(limit=5)
+                assert [m["id"] for m in models] == ["local-model"]
+
+            with httpx.Client(transport=httpx.MockTransport(_handler)) as sync_http:
+                client._client = orig_client.with_options(http_client=sync_http)
+                client._client._validate_headers = _v254_validate_headers
+                res_sync = client.invoke([{"role": "user", "content": "hi"}])
+                assert res_sync.content == "ok"
+        finally:
+            client._aclient = orig_aclient
+            client._client = orig_client
+
+        assert seen_requests == [
+            ("/v1/chat/completions", None, "1"),
+            ("/v1/chat/completions", "Bearer call-override", None),
+            ("/v1/models", None, None),
+            ("/v1/chat/completions", None, None),
+        ]
     finally:
         await client.aclose()
+
+    custom_auth_client = llm_client_module.ChatOpenAI(
+        model="local-model",
+        base_url="http://127.0.0.1:11434/v1",
+        api_key="",
+        default_headers={"Authorization": "Custom local-token"},
+        use_shared_http_pool=False,
+    )
+    try:
+        seen_custom: list[str | None] = []
+
+        def _custom_handler(request: httpx.Request) -> httpx.Response:
+            seen_custom.append(request.headers.get("authorization"))
+            return httpx.Response(
+                200,
+                json={
+                    "id": "chatcmpl-custom",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": "local-model",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "ok"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                },
+            )
+
+        orig_custom_aclient = custom_auth_client._aclient
+        try:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(_custom_handler)) as async_http:
+                custom_auth_client._aclient = orig_custom_aclient.with_options(http_client=async_http)
+                custom_auth_client._aclient._validate_headers = _v254_validate_headers
+                assert (await custom_auth_client.ainvoke([{"role": "user", "content": "hi"}])).content == "ok"
+        finally:
+            custom_auth_client._aclient = orig_custom_aclient
+        assert seen_custom == ["Custom local-token"]
+    finally:
+        await custom_auth_client.aclose()
+
+    keyed_client = llm_client_module.ChatOpenAI(
+        model="local-model",
+        base_url="http://127.0.0.1:11434/v1",
+        api_key="sk-real",
+        use_shared_http_pool=False,
+    )
+    try:
+        assert "extra_headers" not in keyed_client._params([{"role": "user", "content": "hi"}])
+    finally:
+        await keyed_client.aclose()
 
 
 class TestAinvokeDefensiveRead:
