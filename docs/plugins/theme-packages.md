@@ -1,12 +1,32 @@
 # Theme packages
 
-A theme package is a ZIP file for the host's **Theme packages** settings. The user selects the file, reviews its metadata and light and dark colors, installs the package, and chooses whether to apply it. Only one package is active at a time. The **Default theme** option restores the host's own values.
+A theme package is a ZIP archive that customizes the N.E.K.O. chat interface.
+
+[日本語](/ja/plugins/theme-packages) · [Русский](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/README_ru.md#пакеты-тем)
+
+## Open and apply a theme package
+
+1. In the local N.E.K.O. window, open the pet's **Settings** menu and select **Theme packages**. The menu opens a separate theme package window.
+2. Under **Import a theme package**, select **Choose file**. Review the package information and any light and dark color previews, then select **Install**.
+3. Under **Installed themes**, select the installed theme and click **Apply**. Installing a package adds it to the list. Applying it changes the chat interface.
+
+Only one theme package can be active at a time. To restore the built-in appearance, select **Default theme** and click **Apply**.
+
+## Supported import formats
+
+The file picker accepts `.zip` and `.neko-theme` ZIP archives up to **8 MiB**. N.E.K.O. identifies the format from the files inside the archive.
+
+| Format | Required contents |
+| --- | --- |
+| [N.E.K.O. v2 resource pack](#version-2-resource-packs) | A root `manifest.json` with `"format_version": 2`. Add component files under `assets/neko/ui/` for the overrides you want. Omit `theme.json`. |
+| [N.E.K.O. v1 ZIP](#version-1-zip) | A root `manifest.json` with `"format_version": 1` and a root `theme.json` with `vars` and `dark_vars` objects. |
+| [Workshop `.neko-theme` export](#importing-workshop-exports) | A root `theme.json` with `"schema_version": 1`, a name, and `light` and `dark` palette objects. Place referenced images at the ZIP root. This format has no `manifest.json`. |
+
+Convert older Workshop share ZIPs that contain `schema`, `vars` and `dark_vars` without a manifest before importing them. Changing the file extension leaves the archive in its original format.
 
 ## Importing Workshop exports
 
-The same file picker accepts Workshop's `.neko-theme` format. These ZIP files contain a root `theme.json` with `schema_version: 1`, a name, and light and dark palettes. Referenced background images are stored at the root. The host validates the images and uses the same installation and activation flow as its own ZIP packs.
-
-The import maps palette colors, opacity, blur, background images, all four gradient slots, chat and control radii, shadow, composer, send and top bar colors, bubble outlines and text, and typography. The compatibility notice covers settings without a host equivalent, including material profiles, independent bubble opacity and the remaining chrome properties. Older Workshop share ZIP files that use a root `schema`, `vars` and `dark_vars` without a manifest must be converted to a supported package format before import.
+N.E.K.O. validates the archive and referenced images, then uses the same installation and application steps as for its own ZIP packs. The import maps palette colors, opacity, blur, background images, all four gradient slots, chat and control radii, shadow, composer, send and top bar colors, bubble outlines and text, and typography. The preview reports settings it will skip, including Workshop material profiles, independent bubble opacity, and unsupported chrome properties.
 
 ## Version 2 resource packs
 
@@ -121,4 +141,4 @@ When set, `--nts-chat-opacity` controls the active palette's chat fills, includi
 
 The ZIP may be at most 8 MiB, contain at most 300 entries, and contain at most 24 MiB of uncompressed data. Each image may be at most 4 MiB and 16 million pixels. Supported images are PNG, JPEG, WebP, and GIF. Filenames use ASCII letters, digits, periods, underscores, and hyphens. JavaScript, stylesheets, external image URLs, and links inside ZIP files are rejected.
 
-The host records the SHA-256 of the exact ZIP bytes. Exporters can download the ZIP from a [hosted static panel](./hosted-ui.md). Applying a package is a user action in host settings.
+The host records the SHA-256 of the exact ZIP bytes. Exporters can download the ZIP from a [hosted static panel](/plugins/hosted-ui). The user applies the package from the **Theme packages** window.
