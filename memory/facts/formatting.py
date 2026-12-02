@@ -72,6 +72,109 @@ class FormattingMixin:
         return "\n".join(lines)
 
     @classmethod
+    def _format_budgeted_conversation(
+        cls,
+        messages: list,
+        name_mapping: dict,
+        *,
+        numbered: bool = False,
+        per_message_max_tokens: int | None = None,
+        total_max_tokens: int | None = None,
+    ) -> str:
+        """Serialize messages with per-message and total token caps.
+
+        When ``numbered=True``, emits ``[SOURCE {index}] {type} ({role}) | {body}``
+        preserving every message's original 1-based index. When a batch exceeds
+        ``total_max_tokens``, distributes remaining content tokens across all
+        messages via water-filling fair share (mirroring ``_cap_speaker_message_bodies``)
+        instead of dropping earlier messages, so extraction progress checkpoints
+        and volatile ``/scoped_history`` callers never mark unseen messages as
+        extracted. Pass ``per_message_max_tokens=0`` and ``total_max_tokens=0``
+        to bypass capping (used by ``aimport_external_daily``, which manages its
+        own lossless chunking and split-in-half retries). Short conversations
+        are returned byte-for-byte identical to the uncapped renderer.
+        """
+        from utils.tokenize import count_tokens, truncate_head_tail_tokens
+
+        per_msg = (
+            _facts_facade.FACT_EXTRACTION_PER_MESSAGE_MAX_TOKENS
+            if per_message_max_tokens is None
+            else per_message_max_tokens
+        )
+        total_budget = (
+            _facts_facade.FACT_EXTRACTION_CONVERSATION_MAX_TOKENS
+            if total_max_tokens is None
+            else total_max_tokens
+        )
+
+        def _cap_body(body: str, limit: int) -> str:
+            if limit <= 0 or not body:
+                return body
+            # Bound pathological megabyte runs before tokenizing while preserving single-line format.
+            char_guard = max(limit * 16, 4096)
+            if len(body) > char_guard:
+                half_chars = char_guard // 2
+                body = f"{body[:half_chars]} ... {body[-half_chars:]}"
+            if count_tokens(body) <= limit:
+                return body
+            head = limit // 2
+            return truncate_head_tail_tokens(body, head, limit - head)
+
+        rendered: list[tuple[str, str, str, str]] = []
+        for index, msg in enumerate(messages, 1):
+            msg_type = getattr(msg, 'type', '')
+            role = name_mapping.get(msg_type, msg_type)
+            content = getattr(msg, 'content', '')
+            if not numbered and not isinstance(content, (str, list)):
+                continue
+            prefix = (
+                f"[SOURCE {index}] {msg_type} ({role}) | "
+                if numbered
+                else f"{role} | "
+            )
+            raw_body = cls._flatten_message_content(content)
+            body = _cap_body(raw_body, per_msg)
+            rendered.append((f"{prefix}{body}", prefix, body, raw_body))
+
+        if not rendered:
+            return ""
+        if total_budget <= 0:
+            return "\n".join(line for line, _, _, _ in rendered)
+
+        line_costs = [count_tokens(line) for line, _, _, _ in rendered]
+        if sum(line_costs) + max(0, len(line_costs) - 1) <= total_budget:
+            return "\n".join(line for line, _, _, _ in rendered)
+
+        # Fair-share water-filling over body budgets so every message remains
+        # visible in the prompt (short messages pay their actual token cost and
+        # donate unused budget to longer messages; zero messages are dropped).
+        prefix_costs = [count_tokens(prefix) for _, prefix, _, _ in rendered]
+        body_costs = [count_tokens(body) for _, _, body, _ in rendered]
+        overhead = sum(prefix_costs) + max(0, len(rendered) - 1)
+        remaining_budget = max(len(rendered), total_budget - overhead)
+        allocations = [0] * len(rendered)
+        active = list(range(len(rendered)))
+        while active:
+            fair_share = remaining_budget // len(active)
+            satisfied = [idx for idx in active if body_costs[idx] <= fair_share]
+            if satisfied:
+                for idx in satisfied:
+                    allocations[idx] = body_costs[idx]
+                    remaining_budget -= body_costs[idx]
+                satisfied_set = set(satisfied)
+                active = [idx for idx in active if idx not in satisfied_set]
+                continue
+            bonus_count = remaining_budget % len(active)
+            for pos, idx in enumerate(active):
+                allocations[idx] = max(1, fair_share + (pos < bonus_count))
+            break
+
+        return "\n".join(
+            f"{prefix}{body if alloc >= body_cost else _cap_body(raw_body, alloc)}"
+            for (_, prefix, body, raw_body), body_cost, alloc in zip(rendered, body_costs, allocations)
+        )
+
+    @classmethod
     def _messages_locale_text(
         cls,
         messages: list,

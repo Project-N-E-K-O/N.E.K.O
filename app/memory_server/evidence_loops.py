@@ -1272,6 +1272,15 @@ async def _periodic_archive_sweep_loop():
                 # -- Scoped subjects (time-driven, group-memory series 5/7). --
                 await _amaybe_sweep_subject_archive(name, now)
 
+                # -- Aged unabsorbed weak clues (importance < 5, >30 days old). --
+                if runtime.fact_store is not None:
+                    try:
+                        await runtime.fact_store.aarchive_stale_weak_facts(name)
+                    except Exception as e:
+                        logger.debug(
+                            f"[ArchiveSweep] {name}: 超龄弱线索归档失败: {e}"
+                        )
+
                 # ── Star Map 周级主题缓存刷新（7 天 + corpus_hash 门控，零成本跳过） ──
                 await _amaybe_refresh_star_map_labels(name, now)
             except Exception as e:

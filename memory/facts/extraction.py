@@ -166,6 +166,8 @@ class ExtractionMixin:
         failure_info: dict | None = None,
         before_attempt: Callable[[], Awaitable[None]] | None = None,
         label_own_words: bool = False,
+        per_message_max_tokens: int | None = None,
+        conversation_max_tokens: int | None = None,
     ) -> list[dict] | None:
         """Stage-1: pure extraction. Prompt carries no existing observations
         to avoid self-cycling (the LLM quoting an existing reflection back as a
@@ -196,10 +198,15 @@ class ExtractionMixin:
         name_mapping['ai'] = lanlan_name
         if speaker_label:
             name_mapping['human'] = speaker_label
-        conversation_text = self._format_conversation(messages, name_mapping)
         from memory.long_term_sync import retirement_source_prompt
         conversation_text, source_instruction = retirement_source_prompt(
-            os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None, messages, conversation_text, name_mapping)
+            os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None,
+            messages,
+            "",
+            name_mapping,
+            per_message_max_tokens=per_message_max_tokens,
+            total_max_tokens=conversation_max_tokens,
+        )
         prompt_lang = _detect_fact_extraction_prompt_language(
             self._messages_locale_text(
                 messages,
