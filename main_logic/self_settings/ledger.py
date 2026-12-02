@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS setting_changes (
     clears_recent_history INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'applied',
     reverted_by_change_id TEXT,
+    metadata_json TEXT,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_setting_changes_created_at
@@ -63,6 +64,8 @@ def _utc_now_iso() -> str:
 
 
 def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    raw_meta = row["metadata_json"] if "metadata_json" in row.keys() else None
+    metadata = json.loads(raw_meta) if raw_meta else None
     return {
         "change_id": row["change_id"],
         "lanlan_name": row["lanlan_name"],
@@ -76,6 +79,7 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         "clears_recent_history": bool(row["clears_recent_history"]),
         "status": row["status"],
         "reverted_by_change_id": row["reverted_by_change_id"],
+        "metadata": metadata,
         "created_at": row["created_at"],
     }
 
@@ -113,6 +117,9 @@ class SelfSettingsLedger:
             with self._init_lock:
                 if key not in self._initialized_paths:
                     conn.executescript(_SCHEMA_SQL)
+                    cols = {r["name"] for r in conn.execute("PRAGMA table_info(setting_changes)").fetchall()}
+                    if "metadata_json" not in cols:
+                        conn.execute("ALTER TABLE setting_changes ADD COLUMN metadata_json TEXT")
                     conn.commit()
                     self._initialized_paths.add(key)
         return conn
@@ -132,11 +139,17 @@ class SelfSettingsLedger:
         status: str,
         change_id: str | None,
         reverts_change_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         cid = change_id or f"sc-{uuid.uuid4().hex[:12]}"
         created_at = _utc_now_iso()
         old_json = json.dumps(old_value, ensure_ascii=False, sort_keys=True)
         new_json = json.dumps(new_value, ensure_ascii=False, sort_keys=True)
+        meta_json = (
+            json.dumps(metadata, ensure_ascii=False, sort_keys=True)
+            if metadata is not None
+            else None
+        )
         with closing(self._connect_sync()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -145,8 +158,8 @@ class SelfSettingsLedger:
                     INSERT INTO setting_changes (
                         change_id, lanlan_name, setting_key, target_scope, risk, via,
                         old_value_json, new_value_json, restarts_session, clears_recent_history,
-                        status, reverted_by_change_id, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+                        status, reverted_by_change_id, metadata_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
                     """,
                     (
                         cid,
@@ -160,6 +173,7 @@ class SelfSettingsLedger:
                         1 if restarts_session else 0,
                         1 if clears_recent_history else 0,
                         status,
+                        meta_json,
                         created_at,
                     ),
                 )
@@ -202,6 +216,7 @@ class SelfSettingsLedger:
         status: str = "applied",
         change_id: str | None = None,
         reverts_change_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Insert a setting change record (and optionally mark a target reverted) atomically off the event loop."""
         return await asyncio.to_thread(
@@ -218,6 +233,7 @@ class SelfSettingsLedger:
             status=status,
             change_id=change_id,
             reverts_change_id=reverts_change_id,
+            metadata=metadata,
         )
 
     def _get_change_sync(self, change_id: str) -> dict[str, Any] | None:

@@ -772,6 +772,33 @@ def _waiting_self_settings_rows() -> list[dict]:
         return []
 
 
+def _is_any_agent_enabled() -> bool:
+    """Return True if any live session manager has NekoPower (agent_enabled) enabled.
+
+    Fails closed (returns True) when session state is empty or unreadable so
+    ``/api/agent/questions`` preserves HTTP 502 on agent_server failure instead
+    of returning a partial snapshot that could dismiss pending task questions.
+    """
+    try:
+        sm = get_session_manager() or {}
+    except Exception:
+        return True
+    if not isinstance(sm, dict) or not sm:
+        return True
+    for mgr in sm.values():
+        flags = getattr(mgr, "agent_flags", None)
+        if isinstance(flags, dict) and bool(flags.get("agent_enabled")):
+            return True
+        checker = getattr(mgr, "_is_agent_enabled", None)
+        if callable(checker):
+            try:
+                if bool(checker()):
+                    return True
+            except Exception:
+                return True
+    return False
+
+
 @router.get('/questions')
 async def proxy_questions(local_only: bool = False):
     """Return what NekoPower commissions ask the user right now, for the chat window to show.
@@ -788,6 +815,7 @@ async def proxy_questions(local_only: bool = False):
     if local_only:
         return {"questions": local_rows}
 
+    agent_active = _is_any_agent_enabled()
     from config import AUTOSTART_CSRF_TOKEN
 
     try:
@@ -798,12 +826,12 @@ async def proxy_questions(local_only: bool = False):
             timeout=httpx.Timeout(5.0, connect=1.0),
         )
         if not r.is_success:
-            if local_rows:
+            if local_rows and not agent_active:
                 return {"questions": local_rows, "agent_unreadable": True}
             return JSONResponse({"questions": [], "error": f"tool_server responded {r.status_code}"}, status_code=502)
         return {"questions": (r.json().get("questions") or []) + local_rows}
     except Exception as e:
-        if local_rows:
+        if local_rows and not agent_active:
             return {"questions": local_rows, "agent_unreadable": True}
         return JSONResponse({"questions": [], "error": f"proxy error: {e}"}, status_code=502)
 

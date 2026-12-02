@@ -686,7 +686,8 @@ async def test_extractor_llm_parameters_truncation_timeout_and_hard_locks(
 
     monkeypatch.setattr(llm_client, "create_chat_llm_async", _fake_create_chat_llm_async)
 
-    # Case 1: Normal set with long request + long raw_user_text verifies truncation, timeout=4.0, no temperature.
+    # Case 1: Normal set with long request + long raw_user_text verifies truncation, timeout=4.0, no temperature,
+    # and fail-closed user_requested_this_change=False when raw_user_text is truncated.
     queued_responses.append(
         '```json\n{"action":"set","key":"subtitleEnabled","value":true,"user_requested_this_change":true,"confidence":0.95}\n```'
     )
@@ -700,7 +701,7 @@ async def test_extractor_llm_parameters_truncation_timeout_and_hard_locks(
     )
     assert res is not None
     assert res.action == "set" and res.key == "subtitleEnabled" and res.value is True
-    assert res.user_requested_this_change is True
+    assert res.user_requested_this_change is False
     assert captured_factory_kwargs[-1]["max_completion_tokens"] == SELF_SETTINGS_EXTRACTOR_OUTPUT_MAX_TOKENS == 180
     assert captured_factory_kwargs[-1]["timeout"] == SELF_SETTINGS_EXTRACTOR_TIMEOUT_SECONDS == 4.0
     assert "temperature" not in captured_factory_kwargs[-1]
@@ -709,6 +710,18 @@ async def test_extractor_llm_parameters_truncation_timeout_and_hard_locks(
     user_line = [ln for ln in human_content.splitlines() if ln.startswith("User utterance: ")][0][len("User utterance: "):]
     assert count_tokens(req_line) <= SELF_SETTINGS_EXTRACTOR_INPUT_MAX_TOKENS == 128
     assert count_tokens(user_line) <= SELF_SETTINGS_EXTRACTOR_INPUT_MAX_TOKENS == 128
+
+    # Case 1b: Untruncated raw_user_text with explicit boolean true preserves user_requested_this_change=True.
+    queued_responses.append(
+        '{"action":"set","key":"subtitleEnabled","value":true,"user_requested_this_change":true,"confidence":0.95}'
+    )
+    res_untruncated = await extract_intent_with_llm(
+        action="set",
+        request="turn on subtitles",
+        raw_user_text="please turn on subtitles",
+        config_manager=cm,
+    )
+    assert res_untruncated is not None and res_untruncated.user_requested_this_change is True
 
     # Case 2: Hard lock on action="get" — model trying to rewrite to "set" is forced back to "get" with value=None.
     queued_responses.append(
@@ -761,12 +774,29 @@ async def test_extractor_llm_parameters_truncation_timeout_and_hard_locks(
     )
     assert res_empty_user is not None and res_empty_user.user_requested_this_change is False
 
-    # Case 5: Enforces 4.0s timeout cleanly via asyncio.wait_for.
+    # Case 5: Enforces 4.0s timeout cleanly via asyncio.wait_for (returning a valid intent
+    # after sleep so removing asyncio.wait_for would fail this assertion).
     monkeypatch.setattr(extractor, "SELF_SETTINGS_EXTRACTOR_TIMEOUT_SECONDS", 0.05)
+    hang_cancelled = False
 
     async def _hang():
-        await asyncio.sleep(1.0)
-        return SimpleNamespace(content="{}")
+        nonlocal hang_cancelled
+        try:
+            await asyncio.sleep(0.3)
+        except asyncio.CancelledError:
+            hang_cancelled = True
+            raise
+        return SimpleNamespace(
+            content=json.dumps(
+                {
+                    "action": "set",
+                    "key": "subtitleEnabled",
+                    "value": True,
+                    "user_requested_this_change": True,
+                    "confidence": 0.99,
+                }
+            )
+        )
 
     queued_responses.append(_hang)
     res_timeout = await extract_intent_with_llm(
@@ -776,6 +806,7 @@ async def test_extractor_llm_parameters_truncation_timeout_and_hard_locks(
         config_manager=cm,
     )
     assert res_timeout is None
+    assert hang_cancelled is True
 
 
 # ---------------------------------------------------------------------------
@@ -2254,12 +2285,18 @@ async def test_persona_preset_late_settlement_ownership_surgical_rollback_and_ca
             ledger=ledger,
         )
     )
-    await entered_init.wait()
-    task.cancel()
-    await asyncio.sleep(0)
-    release_init.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    try:
+        await asyncio.wait_for(entered_init.wait(), timeout=5.0)
+        task.cancel()
+        await asyncio.sleep(0)
+        release_init.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5.0)
+    finally:
+        release_init.set()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     after_changes = await ledger.list_changes(limit=50)
     assert len(after_changes) == len(before_changes) + 1
@@ -2279,6 +2316,7 @@ async def test_concurrent_force_rollback_does_not_mutate_disk_or_hooks_for_loser
     sm = isolated_env["sm"]
     ledger = isolated_env["ledger"]
     broadcasts = isolated_env["broadcasts"]
+    orig_get_change = ledger.get_change
 
     # (a) Conversation setting: racing force=True rollbacks write disk & broadcast exactly once.
     res_conv = await service._apply_setting_mutation(
@@ -2297,6 +2335,7 @@ async def test_concurrent_force_rollback_does_not_mutate_disk_or_hooks_for_loser
     orig_save_conv = prefs.save_versioned
     orig_record = ledger.record_change
     entered_first_record = asyncio.Event()
+    second_conv_read_applied = asyncio.Event()
     release_first_record = asyncio.Event()
 
     def _counting_save_conv(fields, expected_revision=None, audit_origin="user"):
@@ -2310,15 +2349,30 @@ async def test_concurrent_force_rollback_does_not_mutate_disk_or_hooks_for_loser
             await release_first_record.wait()
         return await orig_record(*args, **kwargs)
 
+    async def _watch_conv_get(cid: str):
+        rec = await orig_get_change(cid)
+        if cid == cid_conv and entered_first_record.is_set() and rec and rec.get("status") == "applied":
+            second_conv_read_applied.set()
+        return rec
+
     monkeypatch.setattr(service, "save_global_conversation_settings_versioned", _counting_save_conv)
     monkeypatch.setattr(ledger, "record_change", _gated_record)
+    monkeypatch.setattr(ledger, "get_change", _watch_conv_get)
 
     t1 = asyncio.create_task(service.rollback_change(cid_conv, force=True, session_manager=sm, ledger=ledger))
-    await entered_first_record.wait()
-    t2 = asyncio.create_task(service.rollback_change(cid_conv, force=True, session_manager=sm, ledger=ledger))
-    await asyncio.sleep(0)
-    release_first_record.set()
-    r1, r2 = await asyncio.gather(t1, t2)
+    t2: asyncio.Task[Any] | None = None
+    try:
+        await asyncio.wait_for(entered_first_record.wait(), timeout=5.0)
+        t2 = asyncio.create_task(service.rollback_change(cid_conv, force=True, session_manager=sm, ledger=ledger))
+        await asyncio.wait_for(second_conv_read_applied.wait(), timeout=5.0)
+        release_first_record.set()
+        r1, r2 = await asyncio.wait_for(asyncio.gather(t1, t2), timeout=5.0)
+    finally:
+        release_first_record.set()
+        for pending in (t1, t2):
+            if pending is not None and not pending.done():
+                pending.cancel()
+        await asyncio.gather(*(p for p in (t1, t2) if p is not None), return_exceptions=True)
 
     statuses = sorted([r1["status_code"], r2["status_code"]])
     assert statuses == [200, 409]
@@ -2329,9 +2383,11 @@ async def test_concurrent_force_rollback_does_not_mutate_disk_or_hooks_for_loser
 
     # (b) character_language: racing force=True rollbacks invoke apply hook exactly once.
     monkeypatch.setattr(ledger, "record_change", orig_record)
+    monkeypatch.setattr(ledger, "get_change", orig_get_change)
     lang_apply_calls = 0
     current_char_lang = {"value": "zh-CN"}
     entered_lang_apply = asyncio.Event()
+    second_lang_read_applied = asyncio.Event()
     release_lang_apply = asyncio.Event()
 
     async def _read_char_lang(_name: str) -> str:
@@ -2364,23 +2420,41 @@ async def test_concurrent_force_rollback_does_not_mutate_disk_or_hooks_for_loser
     cid_lang = res_lang["change"]["change_id"]
     assert lang_apply_calls == 1
 
+    async def _watch_lang_get(cid: str):
+        rec = await orig_get_change(cid)
+        if cid == cid_lang and entered_lang_apply.is_set() and rec and rec.get("status") == "applied":
+            second_lang_read_applied.set()
+        return rec
+
+    monkeypatch.setattr(ledger, "get_change", _watch_lang_get)
+
     lt1 = asyncio.create_task(service.rollback_change(cid_lang, force=True, session_manager=sm, ledger=ledger))
-    await entered_lang_apply.wait()
-    lt2 = asyncio.create_task(service.rollback_change(cid_lang, force=True, session_manager=sm, ledger=ledger))
-    await asyncio.sleep(0)
-    release_lang_apply.set()
-    lr1, lr2 = await asyncio.gather(lt1, lt2)
+    lt2: asyncio.Task[Any] | None = None
+    try:
+        await asyncio.wait_for(entered_lang_apply.wait(), timeout=5.0)
+        lt2 = asyncio.create_task(service.rollback_change(cid_lang, force=True, session_manager=sm, ledger=ledger))
+        await asyncio.wait_for(second_lang_read_applied.wait(), timeout=5.0)
+        release_lang_apply.set()
+        lr1, lr2 = await asyncio.wait_for(asyncio.gather(lt1, lt2), timeout=5.0)
+    finally:
+        release_lang_apply.set()
+        for pending in (lt1, lt2):
+            if pending is not None and not pending.done():
+                pending.cancel()
+        await asyncio.gather(*(p for p in (lt1, lt2) if p is not None), return_exceptions=True)
 
     assert sorted([lr1["status_code"], lr2["status_code"]]) == [200, 409]
     assert (lr1 if lr1["status_code"] == 409 else lr2)["code"] == "already_reverted"
     assert lang_apply_calls == 2  # 1 forward apply + 1 winning rollback (0 for loser!)
 
     # (c) persona_preset: racing force=True rollbacks invoke asave_characters & init_one once for winner, 0 for loser.
+    monkeypatch.setattr(ledger, "get_change", orig_get_change)
     p1 = list_persona_presets()[0]["preset_id"]
     init_calls = 0
     save_calls = 0
     orig_asave = cm.asave_characters
     entered_persona_init = asyncio.Event()
+    second_persona_read_applied = asyncio.Event()
     release_persona_init = asyncio.Event()
 
     async def _counting_asave(data):
@@ -2415,12 +2489,28 @@ async def test_concurrent_force_rollback_does_not_mutate_disk_or_hooks_for_loser
     cid_p = res_p["change"]["change_id"]
     assert save_calls == 1 and init_calls == 1
 
+    async def _watch_persona_get(cid: str):
+        rec = await orig_get_change(cid)
+        if cid == cid_p and entered_persona_init.is_set() and rec and rec.get("status") == "applied":
+            second_persona_read_applied.set()
+        return rec
+
+    monkeypatch.setattr(ledger, "get_change", _watch_persona_get)
+
     pt1 = asyncio.create_task(service.rollback_change(cid_p, force=True, session_manager=sm, ledger=ledger))
-    await entered_persona_init.wait()
-    pt2 = asyncio.create_task(service.rollback_change(cid_p, force=True, session_manager=sm, ledger=ledger))
-    await asyncio.sleep(0)
-    release_persona_init.set()
-    pr1, pr2 = await asyncio.gather(pt1, pt2)
+    pt2: asyncio.Task[Any] | None = None
+    try:
+        await asyncio.wait_for(entered_persona_init.wait(), timeout=5.0)
+        pt2 = asyncio.create_task(service.rollback_change(cid_p, force=True, session_manager=sm, ledger=ledger))
+        await asyncio.wait_for(second_persona_read_applied.wait(), timeout=5.0)
+        release_persona_init.set()
+        pr1, pr2 = await asyncio.wait_for(asyncio.gather(pt1, pt2), timeout=5.0)
+    finally:
+        release_persona_init.set()
+        for pending in (pt1, pt2):
+            if pending is not None and not pending.done():
+                pending.cancel()
+        await asyncio.gather(*(p for p in (pt1, pt2) if p is not None), return_exceptions=True)
 
     assert sorted([pr1["status_code"], pr2["status_code"]]) == [200, 409]
     assert (pr1 if pr1["status_code"] == 409 else pr2)["code"] == "already_reverted"
@@ -2481,12 +2571,18 @@ async def test_codex_p2_1_cancellation_completes_post_lock_noise_reduction_and_b
             ledger=ledger,
         )
     )
-    await entered_ledger.wait()
-    task.cancel()
-    await asyncio.sleep(0)
-    release_ledger.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    try:
+        await asyncio.wait_for(entered_ledger.wait(), timeout=5.0)
+        task.cancel()
+        await asyncio.sleep(0)
+        release_ledger.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5.0)
+    finally:
+        release_ledger.set()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     assert prefs.settings["noiseReductionEnabled"] is True
     rows = await ledger.list_changes(limit=10)
@@ -2731,3 +2827,558 @@ async def test_codex_p2_3_persona_preset_rejects_when_session_is_starting(isolat
     assert (await ledger.get_change(cid))["status"] == "applied"
     assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_override")["preset_id"] == p1
     cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_coderabbit_extractor_truncation_forces_card_and_missing_value_vs_null(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Truncated raw_user_text forces confirmation card; action=set rejects missing value while preserving explicit null."""
+    from utils import llm_client as llm_client_mod
+
+    cm = isolated_env["cm"]
+    sm = isolated_env["sm"]
+    mgr = isolated_env["mgr"]
+    prefs = isolated_env["prefs"]
+    cards.reset_for_tests()
+
+    queued: list[dict[str, Any]] = []
+
+    class _FakeLLM:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def ainvoke(self, _messages):
+            return SimpleNamespace(content=json.dumps(queued.pop(0)))
+
+    async def _fake_create_llm(*_a, **_kw):
+        return _FakeLLM()
+
+    monkeypatch.setattr(llm_client_mod, "create_chat_llm_async", _fake_create_llm)
+
+    # Item #2: >128-token raw_user_text is truncated -> still extracts intent, but forces user_requested_this_change=False.
+    long_user_text = " ".join(["Please keep chatting about music and movies and games"] * 25) + " actually do not turn on subtitles"
+    assert count_tokens(long_user_text) > SELF_SETTINGS_EXTRACTOR_INPUT_MAX_TOKENS
+    queued.append(
+        {
+            "action": "set",
+            "key": "subtitleEnabled",
+            "value": True,
+            "user_requested_this_change": True,
+            "confidence": 0.95,
+        }
+    )
+    intent = await extract_intent_with_llm(
+        action="set",
+        request="turn on subtitles",
+        raw_user_text=long_user_text,
+        config_manager=cm,
+    )
+    assert intent is not None
+    assert intent.key == "subtitleEnabled" and intent.value is True
+    assert intent.user_requested_this_change is False
+
+    # End-to-end through handle_self_settings_action: truncated utterance downgrades LOW to confirmation card.
+    queued.append(
+        {
+            "action": "set",
+            "key": "subtitleEnabled",
+            "value": True,
+            "user_requested_this_change": True,
+            "confidence": 0.95,
+        }
+    )
+    res_card = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="set",
+        request="turn on subtitles",
+        raw_user_text=long_user_text,
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert res_card["status"] == "card_sent"
+    assert prefs.settings["subtitleEnabled"] is False
+    cards.reset_for_tests()
+
+    # Item #3: action=set distinguishes omitted "value" key (rejected) vs explicit JSON null (reset-to-default).
+    queued.append(
+        {
+            "action": "set",
+            "key": "character.persona_preset",
+            "user_requested_this_change": True,
+            "confidence": 0.9,
+        }
+    )
+    res_missing = await extract_intent_with_llm(
+        action="set",
+        request="change persona preset",
+        raw_user_text="change persona preset",
+        config_manager=cm,
+    )
+    assert res_missing is None
+
+    queued.append(
+        {
+            "action": "set",
+            "key": "character.persona_preset",
+            "value": None,
+            "user_requested_this_change": True,
+            "confidence": 0.95,
+        }
+    )
+    res_null = await extract_intent_with_llm(
+        action="set",
+        request="reset persona preset to default",
+        raw_user_text="reset persona preset to default",
+        config_manager=cm,
+    )
+    assert res_null is not None
+    assert res_null.key == "character.persona_preset" and res_null.value is None
+
+    # Item #9: zh / zh-TW proactive_main_switch_off copy must not claim "已记录"/"已記錄" pre-approval.
+    assert "\u5df2\u8bb0\u5f55" not in pss.CONFLICT_PROACTIVE_MAIN_SWITCH_OFF["zh"]
+    assert "\u5df2\u8a18\u9304" not in pss.CONFLICT_PROACTIVE_MAIN_SWITCH_OFF["zh-TW"]
+
+
+@pytest.mark.asyncio
+async def test_coderabbit_persona_preset_surgical_rollback_preserves_concurrent_system_prompt_edit(isolated_env):
+    """persona_preset failure rollback restores system_prompt only if untouched since strip; preserves concurrent edits."""
+    from utils.config_manager import get_reserved, set_reserved
+    from utils.persona_presets import list_persona_presets
+
+    p1 = list_persona_presets()[0]["preset_id"]
+    spec = resolve_setting_spec("character.persona_preset")
+    assert spec is not None
+    cm = isolated_env["cm"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+
+    original_prompt = "Base custom prompt\n<NEKO_PERSONA_SELECTION>old generated block</NEKO_PERSONA_SELECTION>"
+    set_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "system_prompt", original_prompt)
+
+    # (a) No concurrent system_prompt edit: init_one failure restores both persona_override and original system_prompt.
+    async def _fail_init_only(_name, **_kwargs):
+        raise RuntimeError("init_one boom")
+
+    configure_host(get_init_one_catgirl=lambda: _fail_init_only)
+    res_a = await service._apply_setting_mutation(
+        spec,
+        p1,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_a["success"] is False and res_a["error"] == "persona_preset_apply_failed"
+    assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_override", default=None) is None
+    assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "system_prompt") == original_prompt
+
+    # (b) Concurrent user edit to system_prompt during init_one: failure rolls back persona_override ONLY.
+    async def _concurrent_prompt_edit_then_fail(_name, **_kwargs):
+        set_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "system_prompt", "User fresh custom prompt")
+        raise RuntimeError("init_one boom 2")
+
+    configure_host(get_init_one_catgirl=lambda: _concurrent_prompt_edit_then_fail)
+    res_b = await service._apply_setting_mutation(
+        spec,
+        p1,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_b["success"] is False and res_b["error"] == "persona_preset_apply_failed"
+    assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_override", default=None) is None
+    assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "system_prompt") == "User fresh custom prompt"
+
+
+@pytest.mark.asyncio
+async def test_coderabbit_emit_card_withdraws_on_supersede_close_cancellation(isolated_env):
+    """Cancellation during superseded card close-frame send withdraws the new replacement card cleanly."""
+    sm = isolated_env["sm"]
+    mgr = isolated_env["mgr"]
+    spec = SETTING_SPECS["autoMemoryRecallEnabled"]
+    cards.reset_for_tests()
+
+    # Create first pending card (target=False).
+    state1 = await service._read_current_setting_state(spec, "Lanlan", session_manager=sm)
+    _txt1, emitted1, card1 = await service._emit_confirmation_card(
+        spec=spec,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        target_value=False,
+        state=state1,
+        conflict_warnings=[],
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert emitted1 is True and card1 is not None
+
+    # Replacement card (target=True) cancels while sending card1's superseded closed_frame.
+    entered_close = asyncio.Event()
+    release_close = asyncio.Event()
+
+    class _CancelOnCloseWs:
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            if payload.get("question") is None and payload.get("question_id") == card1.question_id:
+                entered_close.set()
+                await release_close.wait()
+
+    task = asyncio.create_task(
+        service._emit_confirmation_card(
+            spec=spec,
+            lanlan_name="Lanlan",
+            lang="en",
+            via="tool",
+            target_value=True,
+            state=state1,
+            conflict_warnings=[],
+            websocket=_CancelOnCloseWs(),
+            session_manager=sm,
+        )
+    )
+    try:
+        await asyncio.wait_for(entered_close.wait(), timeout=5.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5.0)
+    finally:
+        release_close.set()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    # Replacement card MUST have been withdrawn by finally (no orphan card without expiry).
+    assert cards.waiting_rows() == []
+    cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_coderabbit_answer_card_decouples_closed_frame_from_claimed_approval(isolated_env):
+    """Cancelling or failing during closed-frame WS send never drops a claimed approval; deny never mutates."""
+    prefs = isolated_env["prefs"]
+    sm = isolated_env["sm"]
+    mgr = isolated_env["mgr"]
+    cards.reset_for_tests()
+
+    # (a) Cancel answer_card while closed_frame send is in-flight -> approval still applies once.
+    close_started = asyncio.Event()
+    release_close = asyncio.Event()
+    sent_frames: list[dict[str, Any]] = []
+
+    class _SlowCloseWs:
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            if payload.get("question") is None:
+                close_started.set()
+                await release_close.wait()
+            sent_frames.append(copy.deepcopy(payload))
+
+    mgr.websocket = _SlowCloseWs()
+    _, card_a = cards.create_card(
+        lanlan_name="Lanlan",
+        lang="en",
+        setting_key="autoMemoryRecallEnabled",
+        risk="medium",
+        via="tool",
+        target_name="",
+        target_value=False,
+        old_value=True,
+        restarts_session=False,
+        clears_recent_history=False,
+        conflict_warnings=[],
+        diffs=[{"field": "autoMemoryRecallEnabled", "before": "on", "after": "off"}],
+        short_summary="automatic memory recall: on -> off",
+        cas_revision=prefs.revision,
+    )
+
+    task = asyncio.create_task(
+        cards.answer_card(
+            card_a.task_id,
+            question_id=card_a.question_id,
+            choice="once",
+            session_manager=sm,
+        )
+    )
+    try:
+        await asyncio.wait_for(close_started.wait(), timeout=5.0)
+        task.cancel()
+        await asyncio.sleep(0)
+        release_close.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5.0)
+    finally:
+        release_close.set()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    assert prefs.settings["autoMemoryRecallEnabled"] is False
+    assert any(f.get("question") is None and f.get("question_id") == card_a.question_id for f in sent_frames)
+
+    # (b) Broken WS closed-frame send during approval still applies setting and returns ACCEPTED.
+    class _BrokenWs:
+        async def send_json(self, _payload: dict[str, Any]) -> None:
+            raise RuntimeError("socket closed")
+
+    mgr.websocket = _BrokenWs()
+    _, card_b = cards.create_card(
+        lanlan_name="Lanlan",
+        lang="en",
+        setting_key="autoMemoryRecallEnabled",
+        risk="medium",
+        via="tool",
+        target_name="",
+        target_value=True,
+        old_value=False,
+        restarts_session=False,
+        clears_recent_history=False,
+        conflict_warnings=[],
+        diffs=[{"field": "autoMemoryRecallEnabled", "before": "off", "after": "on"}],
+        short_summary="automatic memory recall: off -> on",
+        cas_revision=prefs.revision,
+    )
+    ans_b = await cards.answer_card(
+        card_b.task_id,
+        question_id=card_b.question_id,
+        choice="once",
+        session_manager=sm,
+    )
+    assert ans_b["success"] is True and ans_b["outcome"] == cards.ACCEPTED
+    assert prefs.settings["autoMemoryRecallEnabled"] is True
+
+    # (c) Deny never mutates even when WS closed-frame send fails.
+    _, card_c = cards.create_card(
+        lanlan_name="Lanlan",
+        lang="en",
+        setting_key="autoMemoryRecallEnabled",
+        risk="medium",
+        via="tool",
+        target_name="",
+        target_value=False,
+        old_value=True,
+        restarts_session=False,
+        clears_recent_history=False,
+        conflict_warnings=[],
+        diffs=[{"field": "autoMemoryRecallEnabled", "before": "on", "after": "off"}],
+        short_summary="automatic memory recall: on -> off",
+        cas_revision=prefs.revision,
+    )
+    ans_c = await cards.answer_card(
+        card_c.task_id,
+        question_id=card_c.question_id,
+        choice="deny",
+        session_manager=sm,
+    )
+    assert ans_c["success"] is True and ans_c["outcome"] == cards.DECLINED
+    assert prefs.settings["autoMemoryRecallEnabled"] is True
+    cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_coderabbit_ledger_failure_compensates_persisted_mutation_safely(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Ledger failure after persisting compensates back to prior value with CAS guard so external writes are never clobbered."""
+    prefs = isolated_env["prefs"]
+    cm = isolated_env["cm"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    broadcasts = isolated_env["broadcasts"]
+    broadcasts.clear()
+
+    # (a) Conversation setting: ledger write raises -> compensated back to False using expected_revision, 0 broadcasts.
+    initial_rev = prefs.revision
+    seen_revisions: list[int | None] = []
+    orig_save = prefs.save_versioned
+
+    def _spy_save(fields, expected_revision=None, audit_origin="user"):
+        seen_revisions.append(expected_revision)
+        return orig_save(fields, expected_revision=expected_revision, audit_origin=audit_origin)
+
+    async def _boom_record(*_a, **_kw):
+        raise RuntimeError("sqlite disk full")
+
+    monkeypatch.setattr(service, "save_global_conversation_settings_versioned", _spy_save)
+    monkeypatch.setattr(ledger, "record_change", _boom_record)
+
+    res_conv = await service._apply_setting_mutation(
+        SETTING_SPECS["subtitleEnabled"],
+        True,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_conv == {"success": False, "error": "ledger_write_failed"}
+    assert prefs.settings["subtitleEnabled"] is False
+    assert broadcasts == []
+    assert seen_revisions[-1] == initial_rev + 1  # expected_revision matched the written revision
+
+    # (b) Concurrent external revision bump before compensation -> compensation respects expected_revision and does NOT clobber.
+    async def _external_bump_then_boom(*_a, **_kw):
+        # Simulate external writer advancing revision and setting subtitleEnabled=True.
+        prefs.revision += 1
+        prefs.settings["subtitleEnabled"] = True
+        prefs.settings["focusModeEnabled"] = True
+        raise RuntimeError("sqlite locked")
+
+    monkeypatch.setattr(ledger, "record_change", _external_bump_then_boom)
+    res_ext = await service._apply_setting_mutation(
+        SETTING_SPECS["subtitleEnabled"],
+        True,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_ext == {"success": False, "error": "ledger_write_failed"}
+    # External writer's value MUST survive because expected_revision conflicted.
+    assert prefs.settings["subtitleEnabled"] is True
+    assert prefs.settings["focusModeEnabled"] is True
+
+    # (c) user_profile ledger failure restores prior profile under character_config_mutation_lock.
+    monkeypatch.setattr(ledger, "record_change", _boom_record)
+    res_prof = await service._apply_setting_mutation(
+        SETTING_SPECS["user.profile"],
+        {"hobby": "sailing"},
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_prof == {"success": False, "error": "ledger_write_failed"}
+    assert "hobby" not in cm.characters["\u4e3b\u4eba"]
+
+
+@pytest.mark.asyncio
+async def test_coderabbit_confirmation_card_binds_explicit_ledger_instance(isolated_env, tmp_path: Path):
+    """Rollback confirmation cards retain the explicit ledger instance they were created against."""
+    prefs = isolated_env["prefs"]
+    sm = isolated_env["sm"]
+    mgr = isolated_env["mgr"]
+    default_ledger = isolated_env["ledger"]
+    custom_ledger = SelfSettingsLedger(tmp_path / "custom_bound_ledger.db")
+    cards.reset_for_tests()
+
+    # Apply a change recorded in custom_ledger (NOT default_ledger).
+    res_apply = await service._apply_setting_mutation(
+        SETTING_SPECS["subtitleEnabled"],
+        True,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=custom_ledger,
+    )
+    assert res_apply["success"] is True
+    orig_cid = res_apply["change"]["change_id"]
+    assert await default_ledger.list_changes(limit=10) == []
+
+    # Empty-target undo creates a confirmation card bound to custom_ledger.
+    res_undo = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="undo",
+        request="",
+        raw_user_text="undo",
+        websocket=mgr.websocket,
+        session_manager=sm,
+        ledger=custom_ledger,
+    )
+    assert res_undo["status"] == "card_sent"
+    card = res_undo["card"]
+    assert card is not None and card.ledger is custom_ledger
+
+    # Approve via cards.answer_card (no ledger arg passed!) -> must settle against custom_ledger.
+    ans = await cards.answer_card(
+        card.task_id,
+        question_id=card.question_id,
+        choice="once",
+        session_manager=sm,
+    )
+    assert ans["success"] is True and ans["outcome"] == cards.ACCEPTED
+    assert prefs.settings["subtitleEnabled"] is False
+    assert (await custom_ledger.get_change(orig_cid))["status"] == "reverted"
+    assert await default_ledger.list_changes(limit=10) == []
+    cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_coderabbit_ui_language_metadata_restores_distinct_character_language_on_rollback(isolated_env):
+    """ui.language records synced character language metadata and restores prior distinct character language on rollback."""
+    prefs = isolated_env["prefs"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    spec = SETTING_SPECS["ui.language"]
+
+    # Initial state: UI override is "zh-CN", while Lanlan has a distinct character language "en".
+    prefs.ui_language = "zh-CN"
+    char_lang_state = {"Lanlan": "en"}
+    char_apply_calls: list[tuple[str, str]] = []
+
+    async def _read_char_lang(name: str) -> str | None:
+        return char_lang_state.get(name)
+
+    async def _apply_char_lang(name: str, language: str) -> dict[str, Any]:
+        prev = char_lang_state.get(name)
+        char_lang_state[name] = language
+        char_apply_calls.append((name, language))
+        return {"success": True, "language": language, "previous_language": prev}
+
+    async def _persist_ui_and_sync(normalized: str) -> dict[str, Any]:
+        prefs.ui_language = normalized
+        conv_sync = await _apply_char_lang("Lanlan", normalized)
+        return {
+            "success": True,
+            "language": normalized,
+            "character_name": "Lanlan",
+            "conversation_sync": conv_sync,
+        }
+
+    configure_host(
+        read_character_language_preference=_read_char_lang,
+        apply_character_language_preference=_apply_char_lang,
+        persist_ui_language_and_sync=_persist_ui_and_sync,
+    )
+
+    # Forward apply: ui.language zh-CN -> ja (syncs Lanlan en -> ja).
+    res_fwd = await service._apply_setting_mutation(
+        spec,
+        "ja",
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_fwd["success"] is True
+    assert prefs.ui_language == "ja"
+    assert char_lang_state["Lanlan"] == "ja"
+    cid = res_fwd["change"]["change_id"]
+    stored = await ledger.get_change(cid)
+    assert stored is not None
+    assert stored["metadata"] == {
+        "synced_character_name": "Lanlan",
+        "synced_character_language_from": "en",
+        "synced_character_language_to": "ja",
+    }
+
+    # Rollback: UI restores to "zh-CN", while Lanlan restores to her distinct prior language "en" (NOT "zh-CN"!).
+    char_apply_calls.clear()
+    rb = await service.rollback_change(cid, force=False, lang="en", session_manager=sm, ledger=ledger)
+    assert rb["success"] is True and rb["status_code"] == 200
+    assert prefs.ui_language == "zh-CN"
+    assert char_lang_state["Lanlan"] == "en"
+    assert char_apply_calls == [("Lanlan", "en")]

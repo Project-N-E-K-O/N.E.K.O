@@ -167,7 +167,9 @@ async def extract_intent_with_llm(
         return None
 
     bounded_request = truncate_to_tokens(clean_req, SELF_SETTINGS_EXTRACTOR_INPUT_MAX_TOKENS)
-    bounded_user = truncate_to_tokens((raw_user_text or "").strip(), SELF_SETTINGS_EXTRACTOR_INPUT_MAX_TOKENS)
+    normalized_raw_user_text = (raw_user_text or "").strip()
+    bounded_user = truncate_to_tokens(normalized_raw_user_text, SELF_SETTINGS_EXTRACTOR_INPUT_MAX_TOKENS)
+    user_text_truncated = bool(normalized_raw_user_text) and (bounded_user != normalized_raw_user_text)
     bounded_voices = truncate_to_tokens((voices_hint or "").strip(), SELF_SETTINGS_EXTRACTOR_HINTS_MAX_TOKENS)
     bounded_presets = truncate_to_tokens((presets_hint or "").strip(), SELF_SETTINGS_EXTRACTOR_HINTS_MAX_TOKENS)
 
@@ -212,7 +214,8 @@ async def extract_intent_with_llm(
 
     raw_key = parsed.get("key")
     spec = resolve_setting_spec(raw_key if isinstance(raw_key, str) else None)
-    out_value = parsed.get("value")
+    has_value_key = "value" in parsed
+    out_value = parsed.get("value") if has_value_key else None
 
     try:
         conf = float(parsed.get("confidence", 0.8))
@@ -238,7 +241,9 @@ async def extract_intent_with_llm(
         if spec is None:
             return None
         user_requested = (
-            bool(bounded_user) and (parsed.get("user_requested_this_change") is True)
+            bool(bounded_user)
+            and not user_text_truncated
+            and (parsed.get("user_requested_this_change") is True)
         )
         return ExtractedIntent(
             action="undo",
@@ -250,14 +255,20 @@ async def extract_intent_with_llm(
             used_llm=True,
         )
 
-    # Hard code lock 3: action="set" requires a resolved key (writable, guided, or denied).
+    # Hard code lock 3: action="set" requires a resolved key (writable, guided, or denied),
+    # and writable keys must include an explicit "value" key (explicit JSON null still means
+    # reset-to-default, while an omitted "value" key is rejected rather than silently resetting).
     if spec is None:
         return None
+    if spec.is_writable and not has_value_key:
+        return None
 
-    # Strict boolean check: auto-apply requires non-empty current-turn user utterance
-    # AND explicit JSON boolean true from the extractor.
+    # Strict boolean check: auto-apply requires a non-empty, untruncated current-turn user
+    # utterance AND explicit JSON boolean true from the extractor.
     user_requested = (
-        bool(bounded_user) and (parsed.get("user_requested_this_change") is True)
+        bool(bounded_user)
+        and not user_text_truncated
+        and (parsed.get("user_requested_this_change") is True)
     )
     return ExtractedIntent(
         action="set",

@@ -198,6 +198,27 @@ async def test_tool_calling_registers_2param_self_settings_tracks_acted_and_pass
     assert captured_calls[-1]["raw_user_text"] == ""
     assert mgr._turn_acted_through_tools is True
 
+    # Unowned call (reply_owner=None) and empty-speech_id owner must also pass raw_user_text="".
+    await mgr._on_tool_call(
+        ToolCall(
+            call_id="c3",
+            name="self_settings",
+            arguments={"action": "set", "request": "turn on subtitles"},
+            reply_owner=None,
+        )
+    )
+    assert captured_calls[-1]["raw_user_text"] == ""
+
+    await mgr._on_tool_call(
+        ToolCall(
+            call_id="c4",
+            name="self_settings",
+            arguments={"action": "set", "request": "turn on subtitles"},
+            reply_owner=SimpleNamespace(speech_id=""),
+        )
+    )
+    assert captured_calls[-1]["raw_user_text"] == ""
+
 
 @pytest.mark.asyncio
 async def test_agent_router_merges_questions_and_routes_self_settings_answers(monkeypatch: pytest.MonkeyPatch):
@@ -229,7 +250,8 @@ async def test_agent_router_merges_questions_and_routes_self_settings_answers(mo
     local_q = await agent_router.proxy_questions(local_only=True)
     assert any(row["task_id"] == card.task_id for row in local_q["questions"])
 
-    # When tool_server fails while local self_settings cards wait, still returns them with agent_unreadable=True.
+    # When NekoPower is OFF and tool_server fails while local self_settings cards wait,
+    # returns HTTP 200 with local cards and agent_unreadable=True.
     class _BrokenClient:
         async def get(self, *_a, **_kw):
             raise RuntimeError("tool server down")
@@ -238,6 +260,27 @@ async def test_agent_router_merges_questions_and_routes_self_settings_answers(mo
     fallback_q = await agent_router.proxy_questions()
     assert fallback_q["agent_unreadable"] is True
     assert any(row["task_id"] == card.task_id for row in fallback_q["questions"])
+
+    # When NekoPower is ON and tool_server fails (unreachable or 503), MUST preserve HTTP 502
+    # so existing frontends never treat a partial local-only list as an authoritative snapshot.
+    mgr_on = _make_session_mixin(agent_enabled=True, lang="en")
+    monkeypatch.setattr(agent_router, "get_session_manager", lambda: {"Lan": mgr_on})
+    resp_err_on = await agent_router.proxy_questions()
+    assert getattr(resp_err_on, "status_code", None) == 502
+
+    class _Status503Client:
+        async def get(self, *_a, **_kw):
+            return SimpleNamespace(is_success=False, status_code=503)
+
+    monkeypatch.setattr(agent_router, "_get_http_client", lambda: _Status503Client())
+    resp_503_on = await agent_router.proxy_questions()
+    assert getattr(resp_503_on, "status_code", None) == 502
+
+    # local_only=True still returns waiting local cards even while NekoPower is ON.
+    local_q_on = await agent_router.proxy_questions(local_only=True)
+    assert any(row["task_id"] == card.task_id for row in local_q_on["questions"])
+
+    monkeypatch.setattr(agent_router, "get_session_manager", lambda: {"Lan": mgr})
 
     # Answer via proxy_commission_answer (deny) resolves card in-process and delivers callback.
     ans = await agent_router.proxy_commission_answer(

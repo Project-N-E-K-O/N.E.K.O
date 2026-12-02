@@ -581,8 +581,8 @@ CONFLICT_PRIVACY_BLOCKS_VISION = {
 }
 
 CONFLICT_PROACTIVE_MAIN_SWITCH_OFF = {
-    "zh": "提醒：主动搭话总开关目前是关着的，这项改动已记录但暂不会触发（没有擅自帮你打开总开关）。",
-    "zh-TW": "提醒：主動搭話總開關目前是關著的，這項改動已記錄但暫不會觸發（沒有擅自幫你打開總開關）。",
+    "zh": "提醒：主动搭话总开关目前是关着的，这项设置暂不会触发（没有擅自帮你打开总开关）。",
+    "zh-TW": "提醒：主動搭話總開關目前是關著的，這項設定暫不會觸發（沒有擅自幫你打開總開關）。",
     "en": "Note: the proactive chat main switch is currently off, so this item will not trigger yet (the main switch was left off).",
     "ja": "補足：積極的な話しかけ総スイッチがオフのため、まだ動作しません（総スイッチは勝手にオンにしていません）。",
     "ko": "참고: 먼저 말 걸기 전체 스위치가 꺼져 있어 이 항목은 아직 동작하지 않습니다(전체 스위치는 임의로 켜지 않았습니다).",

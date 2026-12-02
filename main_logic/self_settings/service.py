@@ -174,13 +174,17 @@ async def _record_ledger_change_shielded(
     active_ledger: SelfSettingsLedger,
     **kwargs: Any,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Persist a ledger record shielded from cancellation, surfacing revert races cleanly."""
+    """Persist a ledger record shielded from cancellation, surfacing revert races and write errors cleanly."""
     try:
         change = await _run_cancellation_shielded(active_ledger.record_change(**kwargs))
     except RuntimeError as exc:
         if str(exc) == "revert_target_not_applied":
             return None, "already_reverted"
-        raise
+        logger.error("self_settings ledger write failed: %s", exc)
+        return None, "ledger_write_failed"
+    except Exception as exc:
+        logger.error("self_settings ledger write failed: %s", exc)
+        return None, "ledger_write_failed"
     return change, None
 
 
@@ -759,6 +763,22 @@ async def _apply_setting_mutation(
                     reverts_change_id=rollback_change_id,
                 )
                 if ledger_err:
+                    restore_payload = {
+                        k: effective_conversation_value(prev_settings, k)
+                        for k in fields_payload
+                    }
+                    try:
+                        await asyncio.to_thread(
+                            save_global_conversation_settings_versioned,
+                            restore_payload,
+                            expected_revision=write_result.snapshot.revision,
+                            audit_origin="system",
+                        )
+                    except Exception as comp_exc:
+                        logger.error(
+                            "self_settings conversation ledger-failure compensation failed: %s",
+                            comp_exc,
+                        )
                     return {"success": False, "error": ledger_err}
 
             # Post-commit runtime hooks and WS broadcast run strictly AFTER releasing
@@ -821,6 +841,14 @@ async def _apply_setting_mutation(
                     reverts_change_id=rollback_change_id,
                 )
                 if ledger_err:
+                    try:
+                        if await asyncio.to_thread(is_local_save_enabled) == new_bool:
+                            await asyncio.to_thread(set_local_save_enabled, current_enabled)
+                    except Exception as comp_exc:
+                        logger.error(
+                            "self_settings screenshot ledger-failure compensation failed: %s",
+                            comp_exc,
+                        )
                     return {"success": False, "error": ledger_err}
                 return {
                     "success": True,
@@ -838,67 +866,145 @@ async def _apply_setting_mutation(
 
         async def _commit_ui_language_unit() -> dict[str, Any]:
             async with lock:
-                rb_err = await _check_rollback_target_still_applied(active_ledger, rollback_change_id)
-                if rb_err:
-                    return {"success": False, "error": rb_err}
+                rollback_record: dict[str, Any] | None = None
+                if rollback_change_id:
+                    rollback_record = await active_ledger.get_change(rollback_change_id)
+                    if rollback_record is None or rollback_record.get("status") != "applied":
+                        return {"success": False, "error": "already_reverted"}
                 prev_override = await aload_ui_language_override()
                 if cas_hash is not None and _json_hash(prev_override) != cas_hash:
                     return {"success": False, "drifted": True}
                 old_display = prev_override or get_global_language_full()
-                if target_value is None:
-                    # Roll back to unset override (follow system language).
-                    saved = await asave_ui_language_override(None)
+                effective_after = target_value if target_value is not None else get_global_language_full()
+
+                rb_meta = rollback_record.get("metadata") if isinstance(rollback_record, dict) else None
+                rb_char_name = (
+                    str(rb_meta.get("synced_character_name") or "").strip()
+                    if isinstance(rb_meta, dict)
+                    else ""
+                )
+                rb_char_from_raw = (
+                    rb_meta.get("synced_character_language_from")
+                    if isinstance(rb_meta, dict)
+                    else None
+                )
+                rb_char_from = (
+                    normalize_language_code(rb_char_from_raw, format="full")
+                    if isinstance(rb_char_from_raw, str) and is_supported_language_code(rb_char_from_raw)
+                    else None
+                )
+                use_distinct_rb_char_restore = bool(
+                    rollback_change_id
+                    and rb_char_name
+                    and rb_char_from
+                    and rb_char_from != effective_after
+                )
+
+                synced_char_name: str | None = None
+                synced_char_from: str | None = None
+                synced_char_to: str | None = None
+                apply_hook = _HOST_HOOKS.get("apply_character_language_preference")
+                read_char_hook = _HOST_HOOKS.get("read_character_language_preference")
+
+                async def _sync_character_with_compensation(
+                    char_name: str,
+                    char_target_lang: str,
+                ) -> tuple[bool, dict[str, Any] | None, str]:
+                    try:
+                        sync_res = await apply_hook(char_name, char_target_lang)
+                    except Exception as exc:
+                        logger.warning(
+                            "[%s] self_settings ui_language character sync failed: %s",
+                            char_name,
+                            exc,
+                        )
+                        sync_res = {"success": False, "error": str(exc)}
+                    sync_ok = isinstance(sync_res, dict) and (
+                        sync_res.get("success") is True
+                        or (
+                            sync_res.get("partial_success") is True
+                            and sync_res.get("language") == char_target_lang
+                        )
+                    )
+                    if not sync_ok:
+                        try:
+                            restored = await asave_ui_language_override(prev_override)
+                        except Exception as restore_exc:
+                            restored = False
+                            logger.error(
+                                "[%s] self_settings ui_language compensation raised: %s",
+                                char_name,
+                                restore_exc,
+                            )
+                        if not restored:
+                            logger.error(
+                                "[%s] self_settings ui_language failed to restore override %r",
+                                char_name,
+                                prev_override,
+                            )
+                        err_msg = (
+                            str(sync_res.get("error") or "ui_language_sync_failed")
+                            if isinstance(sync_res, dict)
+                            else "ui_language_sync_failed"
+                        )
+                        return False, sync_res if isinstance(sync_res, dict) else None, err_msg
+                    return True, sync_res, ""
+
+                if target_value is None or use_distinct_rb_char_restore:
+                    saved = await asave_ui_language_override(target_value)
                     if not saved:
                         return {"success": False, "error": "ui_language_save_failed"}
-                    effective_after = get_global_language_full()
-                    apply_hook = _HOST_HOOKS.get("apply_character_language_preference")
                     if callable(apply_hook):
                         characters = await cm.aload_characters()
-                        current_name = str(characters.get(_CHARACTER_CURRENT_KEY) or "").strip()
-                        if current_name and current_name in (characters.get(_CHARACTER_CATGIRL_KEY) or {}):
-                            try:
-                                res = await apply_hook(current_name, effective_after)
-                            except Exception as exc:
-                                logger.warning(
-                                    "[%s] self_settings ui_language rollback character sync failed: %s",
-                                    current_name,
-                                    exc,
-                                )
-                                res = {"success": False, "error": str(exc)}
-                            sync_ok = isinstance(res, dict) and (
-                                res.get("success") is True
-                                or (
-                                    res.get("partial_success") is True
-                                    and res.get("language") == effective_after
-                                )
-                            )
-                            if not sync_ok:
-                                # Compensate: restore previous UI override when durable character sync failed.
+                        catgirls = characters.get(_CHARACTER_CATGIRL_KEY) or {}
+                        target_char = (
+                            rb_char_name
+                            if use_distinct_rb_char_restore
+                            else str(characters.get(_CHARACTER_CURRENT_KEY) or "").strip()
+                        )
+                        target_char_lang = rb_char_from if use_distinct_rb_char_restore else effective_after
+                        if target_char and target_char in catgirls and target_char_lang:
+                            prev_char_lang: str | None = None
+                            if callable(read_char_hook):
                                 try:
-                                    restored = await asave_ui_language_override(prev_override)
-                                except Exception as restore_exc:
-                                    restored = False
-                                    logger.error(
-                                        "[%s] self_settings ui_language rollback compensation raised: %s",
-                                        current_name,
-                                        restore_exc,
+                                    prev_char_lang = await read_char_hook(target_char)
+                                except Exception as read_exc:
+                                    logger.debug(
+                                        "[%s] self_settings ui_language pre-sync read failed: %s",
+                                        target_char,
+                                        type(read_exc).__name__,
                                     )
-                                if not restored:
-                                    logger.error(
-                                        "[%s] self_settings ui_language rollback failed to restore override %r",
-                                        current_name,
-                                        prev_override,
-                                    )
-                                err_msg = (
-                                    str(res.get("error") or "ui_language_sync_failed")
-                                    if isinstance(res, dict)
-                                    else "ui_language_sync_failed"
-                                )
+                                    prev_char_lang = None
+                            ok, sync_res, err_msg = await _sync_character_with_compensation(
+                                target_char,
+                                target_char_lang,
+                            )
+                            if not ok:
                                 return {"success": False, "error": err_msg}
+                            synced_char_name = target_char
+                            synced_char_from = (
+                                sync_res.get("previous_language")
+                                if isinstance(sync_res, dict) and "previous_language" in sync_res
+                                else prev_char_lang
+                            )
+                            synced_char_to = target_char_lang
                 else:
-                    effective_after = target_value
                     persist_hook = _HOST_HOOKS.get("persist_ui_language_and_sync")
                     if callable(persist_hook):
+                        characters = await cm.aload_characters()
+                        catgirls = characters.get(_CHARACTER_CATGIRL_KEY) or {}
+                        current_name = str(characters.get(_CHARACTER_CURRENT_KEY) or "").strip()
+                        char_lang_before: str | None = None
+                        if current_name and current_name in catgirls and callable(read_char_hook):
+                            try:
+                                char_lang_before = await read_char_hook(current_name)
+                            except Exception as read_exc:
+                                logger.debug(
+                                    "[%s] self_settings ui_language pre-persist read failed: %s",
+                                    current_name,
+                                    type(read_exc).__name__,
+                                )
+                                char_lang_before = None
                         res = await persist_hook(target_value)
                         status_code = getattr(res, "status_code", 200)
                         if isinstance(res, dict):
@@ -909,10 +1015,36 @@ async def _apply_setting_mutation(
                             err_msg = f"ui_language_sync_status_{status_code}"
                         if not ok:
                             return {"success": False, "error": err_msg}
+                        conv_sync = res.get("conversation_sync") if isinstance(res, dict) else None
+                        reported_char = (
+                            str(res.get("character_name") or "").strip()
+                            if isinstance(res, dict)
+                            else ""
+                        )
+                        resolved_char = reported_char or (current_name if current_name in catgirls else "")
+                        if resolved_char:
+                            synced_char_name = resolved_char
+                            if isinstance(conv_sync, dict) and "previous_language" in conv_sync:
+                                synced_char_from = conv_sync.get("previous_language")
+                            else:
+                                synced_char_from = char_lang_before
+                            synced_char_to = (
+                                str(conv_sync.get("language"))
+                                if isinstance(conv_sync, dict) and conv_sync.get("language")
+                                else target_value
+                            )
                     else:
                         saved = await asave_ui_language_override(target_value)
                         if not saved:
                             return {"success": False, "error": "ui_language_save_failed"}
+
+                ledger_metadata: dict[str, Any] | None = None
+                if synced_char_name:
+                    ledger_metadata = {
+                        "synced_character_name": synced_char_name,
+                        "synced_character_language_from": synced_char_from,
+                        "synced_character_language_to": synced_char_to,
+                    }
 
                 change, ledger_err = await _record_ledger_change_shielded(
                     active_ledger,
@@ -926,8 +1058,24 @@ async def _apply_setting_mutation(
                     restarts_session=True,
                     clears_recent_history=True,
                     reverts_change_id=rollback_change_id,
+                    metadata=ledger_metadata,
                 )
                 if ledger_err:
+                    try:
+                        if await aload_ui_language_override() == target_value:
+                            await asave_ui_language_override(prev_override)
+                        if (
+                            synced_char_name
+                            and synced_char_from
+                            and callable(apply_hook)
+                            and is_supported_language_code(synced_char_from)
+                        ):
+                            await apply_hook(synced_char_name, synced_char_from)
+                    except Exception as comp_exc:
+                        logger.error(
+                            "self_settings ui_language ledger-failure compensation failed: %s",
+                            comp_exc,
+                        )
                     return {"success": False, "error": ledger_err}
                 global _UI_LANGUAGE_BROADCAST_REVISION
                 _UI_LANGUAGE_BROADCAST_REVISION += 1
@@ -1034,6 +1182,33 @@ async def _apply_setting_mutation(
                     reverts_change_id=rollback_change_id,
                 )
                 if ledger_err:
+                    try:
+                        if callable(apply_hook):
+                            if old_lang and is_supported_language_code(old_lang):
+                                comp_kwargs: dict[str, Any] = {}
+                                try:
+                                    comp_sig = inspect.signature(apply_hook)
+                                    if (
+                                        "expected_language" in comp_sig.parameters
+                                        or any(
+                                            p.kind == inspect.Parameter.VAR_KEYWORD
+                                            for p in comp_sig.parameters.values()
+                                        )
+                                    ):
+                                        comp_kwargs["expected_language"] = effective_target
+                                except (TypeError, ValueError):
+                                    logger.debug("self_settings char_lang compensation signature inspect skipped")
+                                await apply_hook(lanlan_name, old_lang, **comp_kwargs)
+                        else:
+                            mgr = sm.get(lanlan_name)
+                            setter = getattr(mgr, "set_user_language", None) if mgr is not None else None
+                            if callable(setter) and old_lang:
+                                setter(old_lang)
+                    except Exception as comp_exc:
+                        logger.error(
+                            "self_settings character_language ledger-failure compensation failed: %s",
+                            comp_exc,
+                        )
                     return {"success": False, "error": ledger_err}
                 return {
                     "success": True,
@@ -1059,9 +1234,13 @@ async def _apply_setting_mutation(
                 catgirls = characters.get(_CHARACTER_CATGIRL_KEY) or {}
                 if lanlan_name not in catgirls or not isinstance(catgirls[lanlan_name], dict):
                     return {"success": False, "error": "character_not_found"}
-                old_voice = read_legacy_voice_id(
-                    get_reserved(catgirls[lanlan_name], "voice_id", default="", legacy_keys=("voice_id",))
+                prev_voice_raw = get_reserved(
+                    catgirls[lanlan_name],
+                    "voice_id",
+                    default=_MISSING,
+                    legacy_keys=("voice_id",),
                 )
+                old_voice = read_legacy_voice_id("" if prev_voice_raw is _MISSING else prev_voice_raw)
                 if cas_hash is not None and _json_hash(old_voice) != cas_hash:
                     return {"success": False, "drifted": True}
 
@@ -1101,6 +1280,14 @@ async def _apply_setting_mutation(
                     reverts_change_id=rollback_change_id,
                 )
                 if ledger_err:
+                    try:
+                        if prev_voice_raw is _MISSING:
+                            delete_reserved(catgirls[lanlan_name], "voice_id")
+                        else:
+                            set_reserved(catgirls[lanlan_name], "voice_id", copy.deepcopy(prev_voice_raw))
+                        await cm.asave_characters(characters)
+                    except Exception as comp_exc:
+                        logger.error("self_settings voice ledger-failure compensation failed: %s", comp_exc)
                     return {"success": False, "error": ledger_err}
 
             refresh_hook = _HOST_HOOKS.get("refresh_character_voice")
@@ -1177,6 +1364,11 @@ async def _apply_setting_mutation(
                     reverts_change_id=rollback_change_id,
                 )
                 if ledger_err:
+                    try:
+                        characters[_CHARACTER_USER_KEY] = copy.deepcopy(prev_dict)
+                        await cm.asave_characters(characters)
+                    except Exception as comp_exc:
+                        logger.error("self_settings user_profile ledger-failure compensation failed: %s", comp_exc)
                     return {"success": False, "error": ledger_err}
 
             reload_hook = _HOST_HOOKS.get("get_initialize_character_data")
@@ -1214,6 +1406,7 @@ async def _apply_setting_mutation(
                 old_name = str(profile.get(_PROFILE_NAME_KEY) or "").strip()
                 if cas_hash is not None and _json_hash(old_name) != cas_hash:
                     return {"success": False, "drifted": True}
+                prev_profile_snapshot = copy.deepcopy(profile)
                 profile[_PROFILE_NAME_KEY] = new_name
                 rename_event_hook = _HOST_HOOKS.get("append_profile_rename_event")
                 if callable(rename_event_hook):
@@ -1234,6 +1427,11 @@ async def _apply_setting_mutation(
                     reverts_change_id=rollback_change_id,
                 )
                 if ledger_err:
+                    try:
+                        characters[_CHARACTER_USER_KEY] = prev_profile_snapshot
+                        await cm.asave_characters(characters)
+                    except Exception as comp_exc:
+                        logger.error("self_settings user_rename ledger-failure compensation failed: %s", comp_exc)
                     return {"success": False, "error": ledger_err}
 
             reload_hook = _HOST_HOOKS.get("get_initialize_character_data")
@@ -1291,6 +1489,7 @@ async def _apply_setting_mutation(
                         else copy.deepcopy(prev_system_prompt_raw)
                     )
                     system_prompt_modified = False
+                    expected_system_prompt_after: Any = _MISSING
 
                     if target_value is None:
                         delete_reserved(char_payload, "persona_override")
@@ -1314,6 +1513,11 @@ async def _apply_setting_mutation(
                             set_reserved(char_payload, "system_prompt", cleaned_prompt)
                         else:
                             delete_reserved(char_payload, "system_prompt")
+                        expected_system_prompt_after = get_reserved(
+                            char_payload,
+                            "system_prompt",
+                            default=_MISSING,
+                        )
 
                     expected_override_hash = _json_hash(
                         get_reserved(char_payload, "persona_override", default=None)
@@ -1427,14 +1631,20 @@ async def _apply_setting_mutation(
                                     copy.deepcopy(prev_override_snapshot),
                                 )
                             if system_prompt_modified:
-                                if prev_system_prompt_snapshot is _MISSING:
-                                    delete_reserved(latest_char, "system_prompt")
-                                else:
-                                    set_reserved(
-                                        latest_char,
-                                        "system_prompt",
-                                        copy.deepcopy(prev_system_prompt_snapshot),
-                                    )
+                                current_sys_prompt = get_reserved(
+                                    latest_char,
+                                    "system_prompt",
+                                    default=_MISSING,
+                                )
+                                if current_sys_prompt == expected_system_prompt_after:
+                                    if prev_system_prompt_snapshot is _MISSING:
+                                        delete_reserved(latest_char, "system_prompt")
+                                    else:
+                                        set_reserved(
+                                            latest_char,
+                                            "system_prompt",
+                                            copy.deepcopy(prev_system_prompt_snapshot),
+                                        )
                             await cm.asave_characters(latest_chars)
                             _PERSONA_PRESET_OWNERSHIP_SEQ[lanlan_name] = (
                                 _PERSONA_PRESET_OWNERSHIP_SEQ.get(lanlan_name, 0) + 1
@@ -1608,6 +1818,7 @@ async def _apply_setting_mutation(
                     reverts_change_id=rollback_change_id,
                 )
                 if ledger_err:
+                    await _rollback_persona_override_surgically()
                     return {"success": False, "error": ledger_err}
                 return {
                     "success": True,
@@ -1688,6 +1899,7 @@ async def apply_approved_card(
     spec = resolve_setting_spec(card.setting_key)
     if spec is None or not spec.is_writable:
         return {"success": False, "error": "unsupported_setting"}
+    bound_ledger = ledger if ledger is not None else card.ledger
     res = await _apply_setting_mutation(
         spec,
         card.target_value,
@@ -1697,7 +1909,7 @@ async def apply_approved_card(
         cas_revision=card.cas_revision,
         cas_hash=card.cas_hash,
         session_manager=session_manager,
-        ledger=ledger,
+        ledger=bound_ledger,
         rollback_change_id=card.rollback_change_id,
     )
     if res.get("success"):
@@ -1718,6 +1930,7 @@ async def _emit_confirmation_card(
     websocket: Any = None,
     session_manager: dict | None = None,
     rollback_change_id: str | None = None,
+    ledger: SelfSettingsLedger | None = None,
 ) -> tuple[str, bool, cards.PendingSettingCard | None]:
     """Create, push over WebSocket, and arm expiry for a confirmation card."""
     old_value = state.get("value")
@@ -1764,22 +1977,24 @@ async def _emit_confirmation_card(
         cas_revision=state.get("cas_revision"),
         cas_hash=state.get("cas_hash"),
         rollback_change_id=rollback_change_id,
+        ledger=ledger,
     )
     if outcome == cards.WAITING:
         return loc_self_settings(RESULT_CARD_WAITING, lang).format(label=label), True, card
 
-    for old_qid in card.superseded_question_ids:
-        try:
-            await ws.send_json(cards.closed_frame(lanlan_name, old_qid))
-        except Exception as exc:
-            logger.debug("[%s] self_settings supersede close send failed: %s", lanlan_name, type(exc).__name__)
-
     sent = False
     try:
-        await ws.send_json(cards.card_frame(card))
-        sent = True
-    except Exception as exc:
-        logger.warning("[%s] self_settings card send failed: %s", lanlan_name, type(exc).__name__)
+        for old_qid in card.superseded_question_ids:
+            try:
+                await ws.send_json(cards.closed_frame(lanlan_name, old_qid))
+            except Exception as exc:
+                logger.debug("[%s] self_settings supersede close send failed: %s", lanlan_name, type(exc).__name__)
+
+        try:
+            await ws.send_json(cards.card_frame(card))
+            sent = True
+        except Exception as exc:
+            logger.warning("[%s] self_settings card send failed: %s", lanlan_name, type(exc).__name__)
     finally:
         if not sent:
             cards.withdraw(lanlan_name, card.question_id)
@@ -2106,6 +2321,7 @@ async def handle_self_settings_action(
             websocket=websocket,
             session_manager=session_manager,
             rollback_change_id=latest["change_id"],
+            ledger=ledger,
         )
         if emitted:
             bump_settings_write_generation()
@@ -2286,6 +2502,7 @@ async def handle_self_settings_action(
         conflict_notes=conflict_report.summary_notes(),
         websocket=websocket,
         session_manager=session_manager,
+        ledger=ledger,
     )
     if emitted:
         bump_settings_write_generation()

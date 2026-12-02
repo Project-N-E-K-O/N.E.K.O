@@ -90,6 +90,7 @@ class PendingSettingCard:
     cas_revision: int | None = None
     cas_hash: str | None = None
     rollback_change_id: str | None = None
+    ledger: Any = field(default=None, repr=False)
     created_at: float = field(default_factory=time.time)
     expires_at: float = 0.0
     expiry_task: asyncio.Task[None] | None = field(default=None, repr=False)
@@ -195,6 +196,7 @@ def create_card(
     cas_revision: int | None = None,
     cas_hash: str | None = None,
     rollback_change_id: str | None = None,
+    ledger: Any = None,
     now: float | None = None,
 ) -> tuple[str, PendingSettingCard]:
     """Create and store a pending confirmation card, superseding any different pending target for the same key."""
@@ -214,6 +216,7 @@ def create_card(
                 and existing.cas_revision == cas_revision
                 and existing.cas_hash == cas_hash
                 and existing.rollback_change_id == rollback_change_id
+                and existing.ledger is ledger
             ):
                 return WAITING, existing
             removed = _cards.pop(existing_task_id, None)
@@ -254,6 +257,7 @@ def create_card(
         cas_revision=cas_revision,
         cas_hash=cas_hash,
         rollback_change_id=rollback_change_id,
+        ledger=ledger,
         created_at=current_time,
         expires_at=current_time + CARD_SECONDS,
         question=question,
@@ -480,6 +484,157 @@ def schedule_expiry(
     return task
 
 
+def _consume_bg_task_exception(task: asyncio.Task[Any]) -> None:
+    if task.cancelled():
+        return
+    try:
+        exc = task.exception()
+        if exc is not None:
+            logger.debug("self_settings background closed-frame send failed: %s", type(exc).__name__)
+    except Exception as exc:
+        logger.debug("self_settings background closed-frame inspect failed: %s", type(exc).__name__)
+
+
+async def _run_shielded_card_settlement(coro: Any) -> Any:
+    """Shield claimed approval settlement so caller cancellation never drops an approved mutation."""
+    task = asyncio.ensure_future(coro)
+    cancelled = False
+    while True:
+        try:
+            result = await asyncio.shield(task)
+            break
+        except asyncio.CancelledError:
+            cancelled = True
+            if task.done():
+                break
+    if cancelled:
+        if task.done() and not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                logger.warning("self_settings shielded card settlement failed during cancellation: %s", exc)
+        raise asyncio.CancelledError
+    return result
+
+
+async def _settle_accepted_card(
+    claimed: PendingSettingCard,
+    *,
+    label: str,
+    note_text: str,
+    session_manager: dict | None,
+    close_task: asyncio.Task[Any],
+) -> dict[str, Any]:
+    """Apply a claimed approved card and deliver its callback, independent of closed-frame send."""
+    from main_logic.self_settings import service as _service
+
+    async def _finish_close_frame_best_effort() -> None:
+        if close_task.done():
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(close_task), timeout=0.5)
+        except asyncio.TimeoutError:
+            close_task.cancel()
+        except Exception as exc:
+            logger.debug("self_settings closed-frame await failed: %s", type(exc).__name__)
+
+    try:
+        apply_res = await _service.apply_approved_card(
+            claimed,
+            session_manager=session_manager,
+            ledger=claimed.ledger,
+        )
+    except Exception as exc:
+        logger.warning(
+            "[%s] self_settings apply_approved_card raised %s: %s",
+            claimed.lanlan_name,
+            type(exc).__name__,
+            exc,
+        )
+        reason = type(exc).__name__
+        msg = loc_self_settings(CARD_REPORT_FAILED, claimed.lang).format(
+            label=label,
+            reason=reason,
+        )
+        _deliver_callback(
+            claimed.lanlan_name,
+            msg,
+            lang=claimed.lang,
+            task_id=claimed.task_id,
+            session_manager=session_manager,
+            note=note_text,
+        )
+        await _finish_close_frame_best_effort()
+        return {
+            "success": True,
+            "status_code": 200,
+            "outcome": FAILED,
+            "error": reason,
+        }
+    if apply_res.get("drifted"):
+        msg = loc_self_settings(CONFLICT_DRIFT, claimed.lang)
+        _deliver_callback(
+            claimed.lanlan_name,
+            msg,
+            lang=claimed.lang,
+            task_id=claimed.task_id,
+            session_manager=session_manager,
+        )
+        await _finish_close_frame_best_effort()
+        return {
+            "success": False,
+            "status_code": 409,
+            "outcome": DRIFTED,
+            "detail": {"code": "setting_drifted"},
+        }
+
+    if not apply_res.get("success"):
+        reason = str(apply_res.get("error_summary") or apply_res.get("error") or "failed")
+        msg = loc_self_settings(CARD_REPORT_FAILED, claimed.lang).format(
+            label=label,
+            reason=reason,
+        )
+        _deliver_callback(
+            claimed.lanlan_name,
+            msg,
+            lang=claimed.lang,
+            task_id=claimed.task_id,
+            session_manager=session_manager,
+            note=note_text,
+        )
+        await _finish_close_frame_best_effort()
+        return {
+            "success": True,
+            "status_code": 200,
+            "outcome": FAILED,
+            "error": reason,
+        }
+
+    summary = str(apply_res.get("summary") or claimed.short_summary)
+    notes = str(apply_res.get("notes") or "").strip()
+    msg = loc_self_settings(CARD_REPORT_ACCEPTED, claimed.lang).format(
+        label=label,
+        summary=summary,
+        notes=notes,
+    ).strip()
+    # Re-resolve manager AFTER apply: persona_preset replaces session_manager[lanlan_name]
+    # with a fresh manager holding reload_pending=True.
+    _deliver_callback(
+        claimed.lanlan_name,
+        msg,
+        lang=claimed.lang,
+        task_id=claimed.task_id,
+        session_manager=session_manager,
+        note=note_text,
+    )
+    await _finish_close_frame_best_effort()
+    return {
+        "success": True,
+        "status_code": 200,
+        "outcome": ACCEPTED,
+        "change": apply_res.get("change"),
+    }
+
+
 async def answer_card(
     task_id: str,
     *,
@@ -538,11 +693,10 @@ async def answer_card(
 
     mgr_before = _resolve_manager(claimed.lanlan_name, session_manager)
     ws_before = getattr(mgr_before, "websocket", None) if mgr_before is not None else None
-    await _send_ws_frame(ws_before, closed_frame(claimed.lanlan_name, claimed.question_id))
-
     label = setting_human_label(claimed.setting_key, claimed.lang)
 
     if outcome == DECLINED:
+        await _send_ws_frame(ws_before, closed_frame(claimed.lanlan_name, claimed.question_id))
         msg = loc_self_settings(CARD_REPORT_DECLINED, claimed.lang).format(label=label)
         _deliver_callback(
             claimed.lanlan_name,
@@ -555,6 +709,7 @@ async def answer_card(
         return {"success": True, "status_code": 200, "outcome": DECLINED}
 
     if outcome == WORDS:
+        await _send_ws_frame(ws_before, closed_frame(claimed.lanlan_name, claimed.question_id))
         msg = loc_self_settings(CARD_REPORT_WORDS, claimed.lang).format(
             label=label,
             text=note_text,
@@ -568,97 +723,21 @@ async def answer_card(
         )
         return {"success": True, "status_code": 200, "outcome": WORDS}
 
-    # Approved ("once" / "yes"): verify CAS and execute the mutation.
-    from main_logic.self_settings import service as _service
-
-    try:
-        apply_res = await _service.apply_approved_card(claimed, session_manager=session_manager)
-    except Exception as exc:
-        logger.warning(
-            "[%s] self_settings apply_approved_card raised %s: %s",
-            claimed.lanlan_name,
-            type(exc).__name__,
-            exc,
-        )
-        reason = type(exc).__name__
-        msg = loc_self_settings(CARD_REPORT_FAILED, claimed.lang).format(
-            label=label,
-            reason=reason,
-        )
-        _deliver_callback(
-            claimed.lanlan_name,
-            msg,
-            lang=claimed.lang,
-            task_id=claimed.task_id,
-            session_manager=session_manager,
-            note=note_text,
-        )
-        return {
-            "success": True,
-            "status_code": 200,
-            "outcome": FAILED,
-            "error": reason,
-        }
-    if apply_res.get("drifted"):
-        msg = loc_self_settings(CONFLICT_DRIFT, claimed.lang)
-        _deliver_callback(
-            claimed.lanlan_name,
-            msg,
-            lang=claimed.lang,
-            task_id=claimed.task_id,
-            session_manager=session_manager,
-        )
-        return {
-            "success": False,
-            "status_code": 409,
-            "outcome": DRIFTED,
-            "detail": {"code": "setting_drifted"},
-        }
-
-    if not apply_res.get("success"):
-        reason = str(apply_res.get("error_summary") or apply_res.get("error") or "failed")
-        msg = loc_self_settings(CARD_REPORT_FAILED, claimed.lang).format(
-            label=label,
-            reason=reason,
-        )
-        _deliver_callback(
-            claimed.lanlan_name,
-            msg,
-            lang=claimed.lang,
-            task_id=claimed.task_id,
-            session_manager=session_manager,
-            note=note_text,
-        )
-        return {
-            "success": True,
-            "status_code": 200,
-            "outcome": FAILED,
-            "error": reason,
-        }
-
-    summary = str(apply_res.get("summary") or claimed.short_summary)
-    notes = str(apply_res.get("notes") or "").strip()
-    msg = loc_self_settings(CARD_REPORT_ACCEPTED, claimed.lang).format(
-        label=label,
-        summary=summary,
-        notes=notes,
-    ).strip()
-    # Re-resolve manager AFTER apply: persona_preset replaces session_manager[lanlan_name]
-    # with a fresh manager holding reload_pending=True.
-    _deliver_callback(
-        claimed.lanlan_name,
-        msg,
-        lang=claimed.lang,
-        task_id=claimed.task_id,
-        session_manager=session_manager,
-        note=note_text,
+    # Approved ("once" / "yes"): decouple best-effort closed-frame send from claimed
+    # approval settlement so cancelling or failing during WS send never drops approval.
+    close_task = asyncio.create_task(
+        _send_ws_frame(ws_before, closed_frame(claimed.lanlan_name, claimed.question_id))
     )
-    return {
-        "success": True,
-        "status_code": 200,
-        "outcome": ACCEPTED,
-        "change": apply_res.get("change"),
-    }
+    close_task.add_done_callback(_consume_bg_task_exception)
+    return await _run_shielded_card_settlement(
+        _settle_accepted_card(
+            claimed,
+            label=label,
+            note_text=note_text,
+            session_manager=session_manager,
+            close_task=close_task,
+        )
+    )
 
 
 def reset_for_tests() -> None:

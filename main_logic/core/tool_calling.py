@@ -425,8 +425,12 @@ class ToolCallingMixin:
         args_dict = arguments if isinstance(arguments, dict) else {}
         owner = _reply_observation_owner.get()
         current_turn = str(getattr(self, "current_speech_id", "") or "")
-        dispatch_turn = getattr(owner, "speech_id", None) or current_turn
-        user_text = getattr(self, "_latest_user_utterance", "") if dispatch_turn == current_turn else ""
+        owner_speech_id = str(getattr(owner, "speech_id", "") or "") if owner is not None else ""
+        user_text = (
+            getattr(self, "_latest_user_utterance", "")
+            if owner is not None and owner_speech_id and owner_speech_id == current_turn
+            else ""
+        )
 
         raw_result = await self_settings_service.execute_tool_call(
             lanlan_name=self.lanlan_name,
