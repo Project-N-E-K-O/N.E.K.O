@@ -210,7 +210,12 @@ async def watch(request: Request):
         safe = {"type": event["type"], "cue": str(event.get("cue", ""))[:80]}
         await asyncio.to_thread(_library_call, "record_watch", identifier, position, safe)
         _count_watch_event(state, identifier, safe["type"])
-        if safe["type"] in _EXPERIENCE_EVENTS:
+        # Asked again, with nothing awaited between this and the scheduling:
+        # another video may have started while the record was being saved.
+        # The switch already asked for this viewing's last write; one more now
+        # could land after a write of the viewing that replaced it and, when
+        # both are the same video, put the older progress back on their card.
+        if safe["type"] in _EXPERIENCE_EVENTS and state.get("watch_together_id") == identifier:
             _schedule_watch_experience(identifier, data)
         return {"ok": True}
     except (KeyError, ValueError, TypeError):

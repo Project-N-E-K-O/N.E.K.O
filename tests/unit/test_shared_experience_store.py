@@ -873,6 +873,39 @@ def test_an_erase_that_cannot_read_a_cold_shard_fails_without_erasing(store, mon
     assert [card["upsert_key"] for card in _cards(store)] == ["watch:b"]
 
 
+def test_a_write_that_takes_a_later_one_back_erases_the_cold_copy_of_its_key(store, monkeypatch):
+    """The card went cold holding the episode that was then declined; going back to the earlier one must not leave it."""
+    monkeypatch.setattr(experiences, "EXPERIENCE_MAX_ACTIVE", 1)
+    theater = dict(kind="theater", source="theater", title="Rain")
+    other = dict(kind="video", source="watch_together", title="B")
+    store.upsert_keyed(NAME, "theater:s:1", summary="the declined ending", now=NOW, **theater)
+    store.upsert_keyed(NAME, "watch:b", now=NOW + timedelta(hours=1), **other)
+    assert [row["upsert_key"] for row in _cold_rows(store)] == ["theater:s:1"]
+
+    # An ordinary write of the key writes a new active card and leaves cold storage alone.
+    store.upsert_keyed(NAME, "theater:s:1", summary="the declined ending", now=NOW + timedelta(hours=2), **theater)
+    assert sorted(row["upsert_key"] for row in _cold_rows(store)) == ["theater:s:1", "watch:b"]
+
+    store.upsert_keyed(NAME, "theater:s:1", summary="the earlier episode", replace_window=True,
+                       now=NOW + timedelta(hours=3), **theater)
+    assert [row["upsert_key"] for row in _cold_rows(store)] == ["watch:b"]
+    [card] = _cards(store)
+    assert card["upsert_key"] == "theater:s:1" and card["summary"] == "the earlier episode"
+
+
+def test_a_write_that_takes_a_later_one_back_fails_when_cold_storage_cannot_be_searched(store, monkeypatch):
+    monkeypatch.setattr(experiences, "EXPERIENCE_MAX_ACTIVE", 1)
+    theater = dict(kind="theater", source="theater", title="Rain")
+    store.upsert_keyed(NAME, "theater:s:1", summary="the declined ending", now=NOW, **theater)
+    store.upsert_keyed(NAME, "watch:b", kind="video", source="watch_together", title="B", now=NOW + timedelta(hours=1))
+    [shard] = Path(store.cold_dir(NAME)).glob("*.json")
+    shard.write_text("{not json", encoding="utf-8")
+    with pytest.raises(ExperienceStoreUnreadable):
+        store.upsert_keyed(NAME, "theater:s:1", summary="the earlier episode", replace_window=True,
+                           now=NOW + timedelta(hours=2), **theater)
+    assert [card["upsert_key"] for card in _cards(store)] == ["watch:b"]
+
+
 # ── the file ───────────────────────────────────────────────────────────
 
 

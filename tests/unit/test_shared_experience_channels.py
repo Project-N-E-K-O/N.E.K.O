@@ -195,10 +195,14 @@ async def test_a_decline_that_cannot_put_the_card_back_fails(theater):
 
 
 @pytest.mark.asyncio
-async def test_a_first_archive_whose_card_cannot_be_written_still_keeps_the_capsule(theater):
+async def test_a_first_archive_whose_card_cannot_be_written_still_keeps_the_capsule(theater, tmp_path):
     server = theater.server
     theater.store.aupsert_keyed = AsyncMock(side_effect=OSError("disk full"))
     assert (await server.cache_conversation(_theater_request(server, _capsule(), "r1"), NAME))["status"] == "cached"
+    # Read back from the file, not from what the request left in memory.
+    on_disk = json.dumps(json.loads((tmp_path / NAME / "recent.json").read_text(encoding="utf-8")), ensure_ascii=False)
+    assert "session_rain" in on_disk and "两人保住了共同的住处。" in on_disk
+    assert theater.store.load_cards(NAME) == []
 
 
 @pytest.mark.asyncio
@@ -456,7 +460,12 @@ async def test_the_upsert_route(tmp_path, monkeypatch):
     assert created["ok"] is True and created["result"] == "created"
     assert (await routes.upsert_experience(_request(), NAME, body))["result"] == "unchanged"
     [card] = store.load_cards(NAME)
-    assert card["id"] == created["id"] and "+" not in card["event_end_at"]      # stored as naive local time
+    # Stored as naive local time: the moment the request named, without its offset.
+    from datetime import datetime
+
+    stored = datetime.fromisoformat(card["event_end_at"])
+    assert card["id"] == created["id"] and stored.tzinfo is None
+    assert stored == datetime.fromisoformat("2026-12-02T12:00:00+00:00").astimezone().replace(tzinfo=None)
 
     # Main numbers its writes; one that arrives after a later one is refused.
     later = body.model_copy(update={"status": "completed", "progress": "", "writer": "main-1", "sequence": 8})
@@ -528,7 +537,7 @@ def _game_client(calls, *, cache_ok=True):
     return Client
 
 
-async def _submit_game(monkeypatch, payload, *, cache_ok=True, highlights=None):
+async def _submit_game(monkeypatch, payload, *, cache_ok=True, highlights=None, archive_fields=None):
     from main_routers.game_router import archive
     from utils import internal_http_client
     from utils.language_utils import language_context
@@ -552,22 +561,22 @@ async def _submit_game(monkeypatch, payload, *, cache_ok=True, highlights=None):
     with language_context("zh-CN"):
         game_archive = archive._build_game_archive({"lanlan_name": NAME, "session_id": "game-1",
                                                     "game_type": "soccer", **payload})
+        game_archive.update(archive_fields or {})
         result = await archive._submit_game_archive_to_memory(game_archive)
     return result, calls
 
 
 @pytest.mark.asyncio
 async def test_a_finished_game_is_kept_as_a_card(monkeypatch):
-    result, calls = await _submit_game(monkeypatch, {"soccer_game_memory_archive_enabled": True})
+    played = {"created_at": "2026-11-20T20:00:00", "ended_at": "2026-11-20T20:25:00"}
+    result, calls = await _submit_game(monkeypatch, {"soccer_game_memory_archive_enabled": True}, archive_fields=played)
     assert result["ok"] is True
     [(url, card)] = [call for call in calls if "/experiences/upsert" in call[0]]
     assert url.endswith(f"/internal/memory/{NAME}/experiences/upsert")
     assert card["key"] == "game:soccer:game-1" and card["kind"] == "game" and card["source"] == "game_archive"
     assert card["summary"] == "两人踢了一场很胶着的比赛。" and "soccer" in card["title"]
-    # The card is dated by the round, so one written on a later retry keeps the round's day.
-    from datetime import datetime
-
-    assert abs((datetime.fromisoformat(card["event_end_at"]) - datetime.now()).total_seconds()) < 120
+    # The card is dated by the round, days ago here, not by the moment its archive is submitted.
+    assert (card["event_start_at"], card["event_end_at"]) == ("2026-11-20T20:00:00", "2026-11-20T20:25:00")
 
 
 def test_archive_times_become_the_times_the_card_route_takes():
@@ -777,15 +786,18 @@ async def test_the_watch_request_does_not_wait_for_the_card(monkeypatch):
 
     monkeypatch.setattr(router, "_record_watch_experience", slow_write)
     router._schedule_watch_experience("watch-1", {"event": 1})          # returns at once
-    await started.wait()
-    assert passes == [("watch-1", {"event": 1})] and "watch-1" in router._watch_card_tasks
-    # Two more events of the same viewing while that write runs: one more pass, not two more
-    # requests, and it goes out with the fields of the latest one.
-    router._schedule_watch_experience("watch-1", {"event": 2})
-    router._schedule_watch_experience("watch-1", {"event": 3})
-    task = router._watch_card_tasks["watch-1"]
-    release.set()
-    await task
+    try:
+        # A scheduler that never starts the write fails this test instead of hanging it.
+        await asyncio.wait_for(started.wait(), timeout=5)
+        assert passes == [("watch-1", {"event": 1})] and "watch-1" in router._watch_card_tasks
+        # Two more events of the same viewing while that write runs: one more pass, not two more
+        # requests, and it goes out with the fields of the latest one.
+        router._schedule_watch_experience("watch-1", {"event": 2})
+        router._schedule_watch_experience("watch-1", {"event": 3})
+        task = router._watch_card_tasks["watch-1"]
+    finally:
+        release.set()                                                    # whatever failed, no write is left waiting
+    await asyncio.wait_for(task, timeout=5)
     assert passes == [("watch-1", {"event": 1}), ("watch-1", {"event": 3})]
     assert "watch-1" not in router._watch_card_tasks and "watch-1" not in router._watch_card_dirty
 
@@ -890,6 +902,30 @@ async def test_an_event_of_the_viewing_answers_before_its_card_is_written(monkey
     release.set()
     await task
     assert written == ["watch-1"]
+
+
+@pytest.mark.asyncio
+async def test_an_event_of_a_viewing_that_was_replaced_meanwhile_asks_for_no_write(monkeypatch):
+    """Another video started while the record was being saved; the switch already asked for this viewing's last write."""
+    from main_routers import watch_together_router as router
+
+    state = {"watch_together_id": "watch-a"}
+    scheduled: list = []
+    monkeypatch.setattr(router, "_active_scene_state", lambda data: state)
+    monkeypatch.setattr(router, "_count_watch_event", lambda *args: None)
+    monkeypatch.setattr(router, "_schedule_watch_experience", lambda identifier, data: scheduled.append(identifier))
+
+    def record_watch(name, *args):
+        state["watch_together_id"] = "watch-b"     # the next video started while this one was being saved
+
+    monkeypatch.setattr(router, "_library_call", record_watch)
+
+    async def body(_request):
+        return {"id": "watch-a", "position": 12.0, "event": {"type": "pause"}}
+
+    monkeypatch.setattr(router, "_same_origin_object", body)
+    assert await router.watch(SimpleNamespace()) == {"ok": True}
+    assert scheduled == []
 
 
 @pytest.mark.asyncio

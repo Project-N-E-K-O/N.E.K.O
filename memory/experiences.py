@@ -899,7 +899,9 @@ class ExperienceStore:
         The event window normally grows to cover every write of the key.
         ``replace_window`` sets it to this write's times instead, for a write
         that takes a later one back (a theater card going back to an earlier
-        capsule must not stay findable under the retracted date).
+        capsule must not stay findable under the retracted date). Cold copies
+        of the key are erased by such a write, and it fails when they cannot
+        be: the card may have gone cold holding what is being taken back.
         """
         if _KEY_RE.fullmatch(str(key or "")) is None:
             raise ValueError("experience_key_invalid")
@@ -922,6 +924,8 @@ class ExperienceStore:
             fenced_since = time.time() - EXPERIENCE_FORGET_FENCE_SECONDS
             if any(state["forget_fences"].get(item, 0.0) > fenced_since for item in forget_keys):
                 return "fenced", ""
+            if replace_window:
+                self._remove_cold(name, lambda row: row.get("upsert_key") == key)
             cards = state["experiences"]
             card = next((item for item in cards if item.get("upsert_key") == key), None)
             if card is not None and order is not None:
