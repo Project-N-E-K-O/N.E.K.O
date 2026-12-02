@@ -47,14 +47,16 @@ logger = get_module_logger(__name__, "Memory")
 # recall: prefer sending unrelated pairs to arbitration (at most one per new fact; stop if rejected)
 # over excluding pairs that should merge; the fact_dedup LLM makes the actual decision.
 FACT_NEAR_DUP_ARBITRATE_OVERLAP = 0.25
-# Guarded asymmetric containment (|A & B| / min(|A|, |B|)) complements symmetrical
-# Dice for short-inside-long correction facts ("lives in Shanghai" vs "moved to
+# Guarded asymmetric containment (|A & B| / min(|A|, |B|)) acts strictly as an
+# admission fallback when symmetrical Dice drops below FACT_NEAR_DUP_ARBITRATE_OVERLAP
+# for short-inside-long correction facts ("lives in Shanghai" vs "moved to
 # Hangzhou (previously lived in Shanghai)"). Requires both a minimum shared token
-# count and a minimum shorter-side token count plus a stricter 0.40 floor so two
-# generic bigrams cannot pair unrelated long sentences.
+# count and at least 4 shorter-side tokens (filtering 3-char CJK 2/3-gram stubs)
+# plus a 0.40 floor, and scores admitted pairs at FACT_NEAR_DUP_ARBITRATE_OVERLAP
+# so containment never inflates text_overlap to 1.0 or outranks genuine Dice hits.
 FACT_NEAR_DUP_CONTAINMENT_THRESHOLD = 0.40
 FACT_NEAR_DUP_CONTAINMENT_MIN_INTERSECTION = 2
-FACT_NEAR_DUP_CONTAINMENT_MIN_SHORTER = 3
+FACT_NEAR_DUP_CONTAINMENT_MIN_SHORTER = 4
 # Maximum distinct same-entity FTS5 candidates nominated per newly written fact.
 # Expanding from 1 to 2 prevents a topically close unrelated fact from masking
 # the actual older statement a correction replaces.
@@ -499,36 +501,45 @@ def token_overlap(left: list[str], right: list[str]) -> float:
     return 2 * len(left_set & right_set) / (len(left_set) + len(right_set))
 
 
-def near_dup_similarity(left: list[str], right: list[str]) -> float:
-    """FTS5 near-duplicate nomination score: ``max(dice, guarded_containment)``.
+def _near_dup_components(left: list[str], right: list[str]) -> tuple[float, float, float]:
+    """Return ``(score, dice, containment)`` for FTS near-duplicate nomination.
 
-    Symmetrical Dice drops below ``FACT_NEAR_DUP_ARBITRATE_OVERLAP`` when a
-    newer correction appends replacement wording around a short legacy fact.
-    Guarded asymmetric containment ``|A & B| / min(|A|, |B|)`` catches those
-    short-inside-long pairs while requiring at least
-    ``FACT_NEAR_DUP_CONTAINMENT_MIN_INTERSECTION`` shared tokens, at least
-    ``FACT_NEAR_DUP_CONTAINMENT_MIN_SHORTER`` tokens on the shorter side, and
-    containment >= ``FACT_NEAR_DUP_CONTAINMENT_THRESHOLD``.
+    ``score`` equals Dice whenever ``dice >= FACT_NEAR_DUP_ARBITRATE_OVERLAP``,
+    preserving true lexical similarity for ranking and arbitration prompts.
+    Only when Dice falls below the threshold does guarded asymmetric containment
+    (requiring at least ``FACT_NEAR_DUP_CONTAINMENT_MIN_INTERSECTION`` shared
+    tokens, ``FACT_NEAR_DUP_CONTAINMENT_MIN_SHORTER`` tokens on the shorter side,
+    and ``containment >= FACT_NEAR_DUP_CONTAINMENT_THRESHOLD``) admit the pair
+    at ``FACT_NEAR_DUP_ARBITRATE_OVERLAP`` so a short phrase never receives a
+    misleading 1.0 score or outranks genuine paraphrases.
+    """
+    left_set, right_set = set(left), set(right)
+    if not left_set or not right_set:
+        return 0.0, 0.0, 0.0
+    inter = len(left_set & right_set)
+    if inter == 0:
+        return 0.0, 0.0, 0.0
+    dice = 2 * inter / (len(left_set) + len(right_set))
+    shorter = min(len(left_set), len(right_set))
+    containment = inter / shorter
+    if dice >= FACT_NEAR_DUP_ARBITRATE_OVERLAP:
+        return dice, dice, containment
+    if (
+        inter >= FACT_NEAR_DUP_CONTAINMENT_MIN_INTERSECTION
+        and shorter >= FACT_NEAR_DUP_CONTAINMENT_MIN_SHORTER
+        and containment >= FACT_NEAR_DUP_CONTAINMENT_THRESHOLD
+    ):
+        return FACT_NEAR_DUP_ARBITRATE_OVERLAP, dice, containment
+    return dice, dice, containment
+
+
+def near_dup_similarity(left: list[str], right: list[str]) -> float:
+    """FTS5 near-duplicate nomination score using Dice with guarded containment admission.
 
     Nomination only: hits still go to LLM arbitration (``FactDedupResolver``)
     and never cause irreversible auto-discard.
     """
-    left_set, right_set = set(left), set(right)
-    if not left_set or not right_set:
-        return 0.0
-    inter = len(left_set & right_set)
-    if inter == 0:
-        return 0.0
-    dice = 2 * inter / (len(left_set) + len(right_set))
-    shorter = min(len(left_set), len(right_set))
-    if (
-        inter >= FACT_NEAR_DUP_CONTAINMENT_MIN_INTERSECTION
-        and shorter >= FACT_NEAR_DUP_CONTAINMENT_MIN_SHORTER
-    ):
-        containment = inter / shorter
-        if containment >= FACT_NEAR_DUP_CONTAINMENT_THRESHOLD and containment > dice:
-            return containment
-    return dice
+    return _near_dup_components(left, right)[0]
 
 
 # Bootstraps the per-instance engine-lock guard for instances built through
@@ -2112,7 +2123,9 @@ class TimeIndexedMemory:
         """Find textually near-duplicate facts. Returns [(fact_id, overlap), ...].
 
         ``overlap`` is the ``near_dup_similarity`` score in 0.0..1.0
-        (``max(dice, guarded_containment)``), sorted descending — the *higher*,
+        (true Dice when >= ``FACT_NEAR_DUP_ARBITRATE_OVERLAP``, or the admission
+        floor ``FACT_NEAR_DUP_ARBITRATE_OVERLAP`` for guarded containment hits),
+        sorted descending by ``(score, dice, containment)`` — the *higher*,
         the more alike. (The predecessor ``search_facts`` returned raw bm25(),
         which runs the other way and has no fixed scale; the rename is there so
         no caller can keep the old comparison and silently invert its meaning.)
@@ -2156,12 +2169,12 @@ class TimeIndexedMemory:
                     ),
                     {"query": fts_query, "limit": limit}
                 )
-                scored = [
-                    (row[0], near_dup_similarity(query_tokens, str(row[1] or '').split()))
+                scored_detail = [
+                    (row[0], *_near_dup_components(query_tokens, str(row[1] or '').split()))
                     for row in result.fetchall()
                 ]
-            scored.sort(key=lambda item: item[1], reverse=True)
-            return scored
+            scored_detail.sort(key=lambda item: (item[1], item[2], item[3]), reverse=True)
+            return [(fid, score) for fid, score, _, _ in scored_detail]
         except Exception as e:
             logger.debug(f"[TimeIndexedMemory] FTS5 搜索失败（可能是查询为空或语法）: {e}")
             return []

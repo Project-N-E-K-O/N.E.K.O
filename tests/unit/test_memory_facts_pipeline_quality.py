@@ -129,12 +129,43 @@ def test_near_dup_similarity_catches_short_inside_long_correction():
     old_scarf = fts_tokens("围巾是薄荷色")
     new_scarf = fts_tokens("围巾其实是珊瑚色（更正了之前说的薄荷色说法）")
     assert token_overlap(old_scarf, new_scarf) < FACT_NEAR_DUP_ARBITRATE_OVERLAP
-    assert near_dup_similarity(old_scarf, new_scarf) >= FACT_NEAR_DUP_ARBITRATE_OVERLAP
+    assert near_dup_similarity(old_scarf, new_scarf) == FACT_NEAR_DUP_ARBITRATE_OVERLAP
 
     old_city = fts_tokens("住在上海")
     new_city = fts_tokens("最近因为新工作已经搬到杭州长期定居了（以前住在上海，现在彻底离开了）")
     assert token_overlap(old_city, new_city) < FACT_NEAR_DUP_ARBITRATE_OVERLAP
-    assert near_dup_similarity(old_city, new_city) >= FACT_NEAR_DUP_ARBITRATE_OVERLAP
+    assert near_dup_similarity(old_city, new_city) == FACT_NEAR_DUP_ARBITRATE_OVERLAP
+
+
+def test_near_dup_short_phrase_never_inflates_to_1_or_outranks_genuine_paraphrase(tmp_path):
+    """Short 3-char phrases must keep true Dice ranking and never tie at 1.0 against unrelated long rows."""
+    short = fts_tokens("喜欢猫")
+    paraphrase = fts_tokens("很喜欢猫咪")
+    unrelated_a = fts_tokens("不喜欢猫粮的味道")
+    unrelated_b = fts_tokens("邻居家喜欢猫的小孩")
+    very_long_unrelated = fts_tokens("昨天在街角书店遇到一个邻居家喜欢猫的小孩正在认真画水彩画并且聊了很久")
+
+    s_para = near_dup_similarity(short, paraphrase)
+    s_a = near_dup_similarity(short, unrelated_a)
+    s_b = near_dup_similarity(short, unrelated_b)
+    assert s_para == pytest.approx(token_overlap(short, paraphrase))
+    assert s_a == pytest.approx(token_overlap(short, unrelated_a))
+    assert s_b == pytest.approx(token_overlap(short, unrelated_b))
+    assert s_para > s_a > s_b
+    assert s_a < 1.0 and s_b < 1.0
+    # 3-char stub has only 3 tokens (< MIN_SHORTER=4), so containment admission does not fire.
+    assert near_dup_similarity(short, very_long_unrelated) < FACT_NEAR_DUP_ARBITRATE_OVERLAP
+
+    cm = _make_cm(tmp_path)
+    with patch("memory.timeindex.get_config_manager", return_value=cm):
+        index = TimeIndexedMemory(recent_history_manager=MagicMock())
+        index.index_fact("小天", "f_unrel_a", "不喜欢猫粮的味道")
+        index.index_fact("小天", "f_unrel_b", "邻居家喜欢猫的小孩")
+        index.index_fact("小天", "f_para", "很喜欢猫咪")
+
+        ranked = index.search_similar_facts("小天", "喜欢猫")
+        assert ranked[0][0] == "f_para"
+        assert ranked[0][1] > ranked[1][1]
 
 
 def test_near_dup_similarity_guards_block_trivial_or_low_containment_noise():
@@ -254,6 +285,23 @@ async def test_multi_entry_near_dup_pending_partial_ack_and_retry(tmp_path):
     assert "_near_dup_pending" not in reloaded_after
     pending = await resolver.aload_pending("小天")
     assert {(p["candidate_id"], p["existing_id"]) for p in pending} == {("c1", "e2")}
+
+
+@pytest.mark.asyncio
+async def test_aretry_pending_near_dups_clears_malformed_marker(tmp_path):
+    """Malformed _near_dup_pending values without any valid existing_id must be cleaned up, not stuck forever."""
+    fs, _cm = _make_fs(tmp_path)
+    row_dict = _fact_row("bad_dict", "坏标记一")
+    row_dict["_near_dup_pending"] = {"text_overlap": 0.5}
+    row_list = _fact_row("bad_list", "坏标记二")
+    row_list["_near_dup_pending"] = [{"no_id": True}]
+    fs._facts["小天"] = [row_dict, row_list]
+    await fs.asave_facts("小天")
+
+    assert await fs.aretry_pending_near_dups("小天") is True
+    fs._facts.pop("小天", None)
+    reloaded = await fs.aload_facts("小天")
+    assert all("_near_dup_pending" not in r for r in reloaded)
 
 
 # ── F-07: private-chat source trust guard and monotonic upgrade ──────
@@ -537,6 +585,108 @@ async def test_aarchive_stale_weak_facts_archives_aged_weak_clues_after_30_days(
     archive_path = fs._facts_archive_path("小天")
     archived = json.loads(Path(archive_path).read_text(encoding="utf-8"))
     assert [r["id"] for r in archived] == ["w_old"]
+    assert archived[0].get("weak_archived_at")
+
+
+@pytest.mark.asyncio
+async def test_weak_fact_archive_does_not_starve_save_facts_absorbed_archival(tmp_path):
+    """Archiving weak clues must not reset _archive_absorbed's 24h cooldown via facts_archive.json mtime."""
+    fs, _cm = _make_fs(tmp_path)
+    now = datetime.now()
+    aged_weak = _fact_row(
+        "w_old", "三十五天前的弱线索", importance=3, absorbed=False,
+        signal_processed=True, created_at=(now - timedelta(days=35)).isoformat(),
+    )
+    aged_absorbed = _fact_row(
+        "abs_old", "十天前已吸收事实", importance=7, absorbed=True,
+        signal_processed=True, created_at=(now - timedelta(days=10)).isoformat(),
+    )
+    live_strong = _fact_row("live_s", "活跃事实", importance=7)
+
+    # First run weak-clue archival (writes facts_archive.json with fresh mtime).
+    fs._facts["小天"] = [aged_weak, live_strong]
+    await fs.asave_facts("小天")
+    # Simulate that absorbed archival has not run within the last 24h.
+    marker = Path(fs._facts_archive_path("小天") + ".last_attempt")
+    if marker.exists():
+        marker.unlink()
+
+    assert await fs.aarchive_stale_weak_facts("小天") == 1
+
+    # Now add an aged absorbed fact and save: _archive_absorbed MUST still run.
+    fs._facts["小天"].append(aged_absorbed)
+    await fs.asave_facts("小天")
+
+    active_ids = {r["id"] for r in await fs.aload_facts("小天")}
+    assert active_ids == {"live_s"}
+    archived_ids = {
+        r["id"] for r in json.loads(Path(fs._facts_archive_path("小天")).read_text(encoding="utf-8"))
+    }
+    assert archived_ids == {"w_old", "abs_old"}
+
+
+@pytest.mark.asyncio
+async def test_restating_archived_weak_fact_persists_as_fresh_active_fact(tmp_path):
+    """Restating a previously archived weak clue must create a new active fact, even if FTS still has the old id."""
+    cm = _make_cm(tmp_path)
+    with patch("memory.timeindex.get_config_manager", return_value=cm):
+        time_idx = TimeIndexedMemory(recent_history_manager=MagicMock())
+    fs, _ = _make_fs(tmp_path, time_indexed=time_idx)
+
+    now = datetime.now()
+    aged_weak = _fact_row(
+        "w_jazz", "喜欢爵士乐", importance=3, absorbed=False,
+        signal_processed=True, created_at=(now - timedelta(days=35)).isoformat(),
+    )
+    fs._facts["小天"] = [aged_weak]
+    await fs.asave_facts("小天")
+    time_idx.index_fact("小天", "w_jazz", "喜欢爵士乐")
+    # Mark backfill complete so _ensure_fts_backfilled stays a no-op during persist.
+    with patch.object(time_idx, "fts_index_needs_backfill", return_value=False):
+        assert await fs.aarchive_stale_weak_facts("小天") == 1
+        # FTS row should have been cleaned up on archival.
+        assert time_idx.search_similar_facts("小天", "喜欢爵士乐") == []
+
+        # Re-insert the archived ID into FTS to also verify defense-in-depth via weak_archived_at
+        # (e.g. after a cold backfill or cloud-sync import).
+        time_idx.index_fact("小天", "w_jazz", "喜欢爵士乐")
+        created = await fs._apersist_new_facts(
+            "小天",
+            [{"text": "喜欢爵士乐", "importance": 5, "entity": "master"}],
+        )
+    assert len(created) == 1
+    assert created[0]["text"] == "喜欢爵士乐"
+    assert created[0]["id"] != "w_jazz"
+
+
+@pytest.mark.asyncio
+async def test_aarchive_stale_weak_facts_skips_scoped_and_in_flight_referenced_weak_clues(tmp_path):
+    """Weak-clue sweep must only archive unreferenced legacy-private rows (never scoped or in-flight dedup targets)."""
+    fs, _cm = _make_fs(tmp_path)
+    resolver = FactDedupResolver(fs)
+    fs.attach_dedup_resolver(resolver)
+
+    old_ts = (datetime.now() - timedelta(days=35)).isoformat()
+    w_scoped = _fact_row("w_scoped", "群聊弱线索", importance=3, signal_processed=True, created_at=old_ts)
+    w_scoped.update({"subject_kind": "participant", "subject_id": "qq:1001", "scope": "group:g1"})
+
+    w_ref = _fact_row("w_ref", "被pending指向的弱线索", importance=3, signal_processed=True, created_at=old_ts)
+    holder = _fact_row("holder", "刚写的新印证", importance=6)
+    holder["_near_dup_pending"] = {"existing_id": "w_ref", "text_overlap": 0.5}
+
+    w_queued = _fact_row("w_queued", "在仲裁队列里的弱线索", importance=3, signal_processed=True, created_at=old_ts)
+    w_eligible = _fact_row("w_ok", "可归档的私聊旧弱线索", importance=3, signal_processed=True, created_at=old_ts)
+
+    fs._facts["小天"] = [w_scoped, w_ref, holder, w_queued, w_eligible]
+    await fs.asave_facts("小天")
+    await resolver.aenqueue_candidates("小天", [{
+        "candidate_id": "holder", "existing_id": "w_queued", "entity": "master", "cosine": 0.9,
+    }])
+
+    moved = await fs.aarchive_stale_weak_facts("小天")
+    assert moved == 1
+    active_ids = {r["id"] for r in await fs.aload_facts("小天")}
+    assert active_ids == {"w_scoped", "w_ref", "holder", "w_queued"}
 
 
 # ── F-01: conversation & known-pool input token budgets ──────────────
@@ -677,6 +827,29 @@ async def test_path_b_known_pool_respects_token_budget(tmp_path):
     assert count_tokens(prompt[start:end]) <= 130
 
 
+@pytest.mark.asyncio
+async def test_path_b_known_pool_preserves_importance_suffix_when_first_entry_truncated(tmp_path):
+    """When the very first known_pool item exceeds the budget, truncate only text and keep (importance: N)."""
+    fs, _cm = _make_fs(tmp_path)
+    captured: list[str] = []
+
+    async def _fake_llm(prompt, *_a, **_kw):
+        captured.append(prompt)
+        return []
+
+    oversized = [{"text": "超长已知事实：" + ("详细内容描述 " * 80), "importance": 9}]
+    with (
+        patch("memory.facts.FACT_EXTRACTION_KNOWN_POOL_MAX_TOKENS", 40),
+        patch.object(fs, "_allm_call_with_retries", new=AsyncMock(side_effect=_fake_llm)),
+    ):
+        await fs._allm_extract_facts_with_known_pool(
+            "小天", [_FakeMsg("你好"), _FakeMsg("你好呀", "ai")], oversized,
+        )
+
+    assert len(captured) == 1
+    assert "(importance: 9)" in captured[0]
+
+
 # ── F-08: complete rollback of exact-hash upgrade mutations ──────────
 
 
@@ -727,6 +900,10 @@ async def test_persist_batch_reads_archive_at_most_once_across_multiple_facts(tm
     archive_path.write_text(
         json.dumps([_fact_row("archived_fid", "归档旧事实", absorbed=True)], ensure_ascii=False),
         encoding="utf-8",
+    )
+    # Isolate the persist-loop archive read from save_facts' independent 24h archive cooldown.
+    Path(str(archive_path) + ".last_attempt").write_text(
+        datetime.now().isoformat(), encoding="utf-8",
     )
 
     with patch.object(fs, "_cold_identities", wraps=fs._cold_identities) as cold_spy:

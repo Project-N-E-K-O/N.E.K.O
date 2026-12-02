@@ -857,6 +857,7 @@ class WritePipelineMixin:
                                 hit is None
                                 or hit.get('subject_archived_at')
                                 or hit.get('arbitration_archived_at')
+                                or hit.get('weak_archived_at')
                                 or not entry_matches_subject(hit, memory_subject)
                             ):
                                 continue
@@ -1313,13 +1314,19 @@ class WritePipelineMixin:
     async def aretry_pending_near_dups(self, name) -> bool:
         """Recover durable fact-to-queue handoffs before resolving or publishing them."""
         from memory.fact_dedup import _fact_dedup_domain
+        from utils.asyncio_retirement import await_retirement
 
         async with self._get_persist_alock(name):
             rows = await self.aload_facts(name)
             pairs, stale = [], set()
+            malformed: list[tuple[dict, object]] = []
             for row in rows:
+                if not isinstance(row, dict):
+                    continue
                 pending_entries = iter_near_dup_pending(row)
                 if not pending_entries:
+                    if '_near_dup_pending' in row:
+                        malformed.append((row, row.pop('_near_dup_pending')))
                     continue
                 row_domain = _fact_dedup_domain(row)
                 for pending in pending_entries:
@@ -1333,6 +1340,15 @@ class WritePipelineMixin:
                         stale.add((row.get('id'), pending.get('existing_id'), row_domain))
                     else:
                         pairs.append((row, target, pending.get('text_overlap', 0.0)))
+            if malformed:
+                async def _persist_malformed_cleanup():
+                    try:
+                        await self.asave_facts(name)
+                    except Exception:
+                        for row, prev_pending in malformed:
+                            row['_near_dup_pending'] = prev_pending
+                        raise
+                await await_retirement(_persist_malformed_cleanup())
         if stale:
             await self._aack_near_dup_pairs(name, stale)
         return await self._aenqueue_near_dup_pairs(name, pairs, durable=True) if pairs else True

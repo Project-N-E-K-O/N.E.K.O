@@ -783,12 +783,9 @@ class ExternalImportMixin:
 
         _, _, _, _, name_mapping, _, _, _, _ = await self._config_manager.aget_character_data()
         name_mapping['ai'] = lanlan_name
-        conversation_text = self._format_budgeted_conversation(
-            messages, name_mapping, numbered=False,
-        )
         from memory.long_term_sync import retirement_source_prompt
         conversation_text, source_instruction = retirement_source_prompt(
-            os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None, messages, conversation_text, name_mapping)
+            os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None, messages, "", name_mapping)
         prompt_lang = _detect_fact_extraction_prompt_language(
             self._messages_locale_text(
                 messages,
@@ -808,12 +805,19 @@ class ExternalImportMixin:
             if not text:
                 continue
             imp = f.get('importance', 5)
-            line = f"- {text} (importance: {imp})"
+            prefix = "- "
+            suffix = f" (importance: {imp})"
+            line = f"{prefix}{text}{suffix}"
             line_cost = count_tokens(line) + (1 if known_lines else 0)
             if known_lines and known_used + line_cost > known_budget:
                 break
             if not known_lines and line_cost > known_budget:
-                line = truncate_to_tokens(line, known_budget)
+                wrapper_cost = count_tokens(prefix) + count_tokens(suffix)
+                if known_budget > wrapper_cost:
+                    body = truncate_to_tokens(text, known_budget - wrapper_cost)
+                    line = f"{prefix}{body}{suffix}"
+                else:
+                    line = truncate_to_tokens(line, known_budget)
                 known_lines.append(line)
                 break
             known_lines.append(line)
