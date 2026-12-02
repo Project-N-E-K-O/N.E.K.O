@@ -58,7 +58,7 @@ helper **不**做的事：`main_server` 重启后或首启竞态后的自动重�
 插件 reload 或重新注册工具才能恢复，安全的做法见本页末尾的
 「main_server 重启会发生什么」一节。
 
-下文讲底层 HTTP 协议本身，以及什么时候你需要直接走它。
+下文讲插件服务替你使用的底层 HTTP 协议。
 
 ## 架构
 
@@ -151,7 +151,7 @@ HTTPS 连接——仅当同时启用 `NEKO_BEHIND_PROXY`、外层网关终止 TL
     },
     "required": ["city"]
   },
-  "callback_url": "http://127.0.0.1:<plugin_port>/tool_invoke",
+  "callback_url": "http://127.0.0.1:<plugin_server_port>/api/llm-tools/callback/<plugin_id>/<tool_name>",
   "role": null,
   "source": "my_plugin",
   "timeout_seconds": 30
@@ -243,90 +243,6 @@ main_server 在 LLM 触发工具调用时会向 `callback_url` 发 `POST`：
 `callback_url` 可以是回环地址上的任意 path。使用 `@llm_tool` 时，这个路由由
 插件服务器提供（`/api/llm-tools/callback/{plugin_id}/{tool_name}`）。
 
-## 完整生命周期 pattern（原始 HTTP，外部集成）
-
-::: warning 仅限插件服务
-本例中的注册和注销调用必须带插件服务的凭据才能成功（见[注册接口](#注册接口)）；
-插件服务以外的进程会收到 HTTP `403`。要给模型提供工具，请做成插件并使用 `@llm_tool`。
-:::
-
-这个 pattern 适用于运行在插件进程之外的集成。重试循环是这个示例自己实现的：`@llm_tool`
-为插件提供注册、回调路由和清理，但只注册一次，不会重试。
-
-```python
-import asyncio
-import logging
-import os
-import httpx
-
-# 须本机回环直连且不得携带 X-Forwarded-*/X-Real-IP/Forwarded 头；启用 NEKO_REQUIRE_HTTPS 时
-# 请改用 HTTPS 入口（明文 http:// 仅在启用 NEKO_BEHIND_PROXY、外层终止 TLS、私有上游不对外暴露且 Host 匹配 https:// NEKO_INSTANCE_PUBLIC_ORIGIN 时被接受）
-MAIN_SERVER = "http://127.0.0.1:48911"
-MY_PORT = 9876
-TOOL_NAME = "get_weather"
-# 仅当启用 NEKO_BEHIND_PROXY 或 NEKO_ACTIVITY_TRACKER_REMOTE 时需要
-INSTANCE_KEY = os.environ.get("NEKO_INSTANCE_ACCESS_KEY", "")
-
-async def register_with_retry():
-    """启动时调用：等 main_server 起来后注册工具，遇到凭据拒绝则记日志并停止。"""
-    payload = {
-        "name": TOOL_NAME,
-        "description": "查询指定城市的天气",
-        "parameters": {
-            "type": "object",
-            "properties": {"city": {"type": "string"}},
-            "required": ["city"],
-        },
-        "callback_url": f"http://127.0.0.1:{MY_PORT}/tool_invoke",
-        "role": None,
-        "source": "my_plugin",
-        "timeout_seconds": 30,
-    }
-    headers = {"Authorization": f"Bearer {INSTANCE_KEY}"} if INSTANCE_KEY else {}
-    async with httpx.AsyncClient(trust_env=False) as client:
-        while True:
-            try:
-                r = await client.post(f"{MAIN_SERVER}/api/tools/register",
-                                       json=payload, headers=headers, timeout=5)
-                if r.status_code in (401, 403):
-                    logging.error("Tool registration rejected with HTTP %s: %s", r.status_code, r.text)
-                    return
-                if r.is_success and r.json().get("ok"):
-                    return
-            except (httpx.ConnectError, httpx.TimeoutException):
-                pass  # main_server 还没起，等等再来
-            await asyncio.sleep(2)
-
-async def unregister_on_shutdown() -> bool:
-    """退出前调用：撤销工具，避免 LLM 撞到死掉的 callback_url。"""
-    headers = {"Authorization": f"Bearer {INSTANCE_KEY}"} if INSTANCE_KEY else {}
-    try:
-        async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
-            r = await client.post(f"{MAIN_SERVER}/api/tools/unregister",
-                                  json={"name": TOOL_NAME, "role": None},
-                                  headers=headers)
-            if r.status_code in (401, 403):
-                logging.error("Tool unregistration rejected with HTTP %s: %s", r.status_code, r.text)
-                return False
-            if not r.is_success:
-                logging.error("Tool unregistration failed with HTTP %s: %s", r.status_code, r.text)
-                return False
-            data = r.json()
-            failed_roles = data.get("failed_roles") or []
-            if failed_roles:
-                logging.error("Tool unregistration failed for roles: %s", failed_roles)
-                return False
-            return True
-    except Exception:
-        return False  # main_server 也死了就算了
-```
-
-不要把它接到 `NekoPluginBase` 插件里。生命周期方法只有加了 `@lifecycle(id=...)`
-才会运行（普通的 `on_start` / `on_shutdown` 方法永远不会被调用）；`startup` 在独立的
-`asyncio.run` 里运行，在里面用 `asyncio.create_task` 创建的任务会在 `startup` 返回时
-被取消；插件进程也不能调用 `main_server` 或自己起 HTTP server（见「注册接口」开头的
-警告）。插件里用 `@llm_tool` 就能完成注册、回调路由和清理。
-
 ## main_server 重启会发生什么
 
 ⚠️ **重要**：`tool_registry` 是 `LLMSessionManager` 的内存属性，**main_server
@@ -347,14 +263,11 @@ async def unregister_on_shutdown() -> bool:
 加载任何角色，或 `role` 指定的角色不可用），这次注册不会被记录，之后也不会自动
 出现：等角色可用后再恢复。
 
-运行在插件进程之外的原始 HTTP 集成需要自己应对：
-
-- **集成比 main_server 长寿**（更常见）：外部进程需要监听 main_server
-  心跳/连接断开事件，重连后**重新调 register**。最简单的做法是在这个外部
-  进程里起一个后台任务，定期 `GET /api/tools?role=...` 检查自己的工具是否
-  还在，不在就重新 register
-- **集成跟 main_server 同生死**：只要外部进程启动时调了
-  `register_with_retry`，并且会随 main_server 一起重启，自然会重新注册
+main_server 和插件服务必须持有同一份工具注册凭据。`uv run python launcher.py`、
+合并模式和 Docker 都会一起启动这两个服务，main_server 只会和插件服务一起重启。
+如果分开用命令启动，请用一对新的凭据文件把两个服务都重启（见 CONTRIBUTING）：
+单独重启的 main_server 拿到的是另一份凭据，仍在运行的插件服务发来的注册会收到
+HTTP `403`，直到插件服务也重启；重载插件不能解决这个问题。
 
 ## 切换猫娘
 

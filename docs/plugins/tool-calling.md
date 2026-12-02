@@ -71,8 +71,8 @@ model until the plugin reloads or the tool is registered again. How to
 do that safely is in the "What Happens When main_server Restarts" section near
 the end of this page.
 
-The rest of this document explains the underlying HTTP contract and
-when you might need to reach for it directly.
+The rest of this document explains the underlying HTTP contract that the
+plugin server uses on your behalf.
 
 ## Architecture
 
@@ -180,7 +180,7 @@ loopback without forwarding headers).
     },
     "required": ["city"]
   },
-  "callback_url": "http://127.0.0.1:<plugin_port>/tool_invoke",
+  "callback_url": "http://127.0.0.1:<plugin_server_port>/api/llm-tools/callback/<plugin_id>/<tool_name>",
   "role": null,
   "source": "my_plugin",
   "timeout_seconds": 30
@@ -285,99 +285,6 @@ The `callback_url` may be any path on a loopback address. With
 `@llm_tool` the plugin server provides this route for you
 (`/api/llm-tools/callback/{plugin_id}/{tool_name}`).
 
-## Full Lifecycle Pattern (raw HTTP, external integrations)
-
-::: warning Plugin server only
-The register and unregister calls in this pattern succeed only with the
-plugin server's credential (see [Registration Endpoints](#registration-endpoints));
-a process outside the plugin server receives HTTP `403`. To give the model
-a tool, ship it as a plugin and use `@llm_tool`.
-:::
-
-This pattern is for an integration that runs outside a plugin process.
-The retry loop is part of this example: `@llm_tool` gives plugins
-registration, callback routing, and cleanup, but registers only once and
-does not retry.
-
-```python
-import asyncio
-import logging
-import os
-import httpx
-
-# Direct loopback without X-Forwarded-*/X-Real-IP/Forwarded headers; when NEKO_REQUIRE_HTTPS
-# is enabled, connect over HTTPS (plain http:// is accepted only under NEKO_BEHIND_PROXY
-# with outer TLS, a private unexposed upstream, and Host matching https:// NEKO_INSTANCE_PUBLIC_ORIGIN)
-MAIN_SERVER = "http://127.0.0.1:48911"
-MY_PORT = 9876
-TOOL_NAME = "get_weather"
-# Required only when NEKO_BEHIND_PROXY or NEKO_ACTIVITY_TRACKER_REMOTE is enabled
-INSTANCE_KEY = os.environ.get("NEKO_INSTANCE_ACCESS_KEY", "")
-
-async def register_with_retry():
-    """Call on plugin startup: register the tool once main_server is up,
-    retrying until accepted or rejected for missing/invalid credentials."""
-    payload = {
-        "name": TOOL_NAME,
-        "description": "Look up the weather in a given city",
-        "parameters": {
-            "type": "object",
-            "properties": {"city": {"type": "string"}},
-            "required": ["city"],
-        },
-        "callback_url": f"http://127.0.0.1:{MY_PORT}/tool_invoke",
-        "role": None,
-        "source": "my_plugin",
-        "timeout_seconds": 30,
-    }
-    headers = {"Authorization": f"Bearer {INSTANCE_KEY}"} if INSTANCE_KEY else {}
-    async with httpx.AsyncClient(trust_env=False) as client:
-        while True:
-            try:
-                r = await client.post(f"{MAIN_SERVER}/api/tools/register",
-                                       json=payload, headers=headers, timeout=5)
-                if r.status_code in (401, 403):
-                    logging.error("Tool registration rejected with HTTP %s: %s", r.status_code, r.text)
-                    return
-                if r.is_success and r.json().get("ok"):
-                    return
-            except (httpx.ConnectError, httpx.TimeoutException):
-                pass  # main_server isn't up yet, try again later
-            await asyncio.sleep(2)
-
-async def unregister_on_shutdown() -> bool:
-    """Call before exit: unregister so the LLM doesn't hit a dead callback_url."""
-    headers = {"Authorization": f"Bearer {INSTANCE_KEY}"} if INSTANCE_KEY else {}
-    try:
-        async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
-            r = await client.post(f"{MAIN_SERVER}/api/tools/unregister",
-                                  json={"name": TOOL_NAME, "role": None},
-                                  headers=headers)
-            if r.status_code in (401, 403):
-                logging.error("Tool unregistration rejected with HTTP %s: %s", r.status_code, r.text)
-                return False
-            if not r.is_success:
-                logging.error("Tool unregistration failed with HTTP %s: %s", r.status_code, r.text)
-                return False
-            data = r.json()
-            failed_roles = data.get("failed_roles") or []
-            if failed_roles:
-                logging.error("Tool unregistration failed for roles: %s", failed_roles)
-                return False
-            return True
-    except Exception:
-        return False  # main_server is down too — nothing we can do
-```
-
-Do not wire this into a `NekoPluginBase` plugin. Lifecycle methods run
-only when decorated with `@lifecycle(id=...)` (a plain `on_start` /
-`on_shutdown` method is never called); `startup` runs in its own
-`asyncio.run`, so a task created there with `asyncio.create_task` is
-cancelled as soon as `startup` returns; and a plugin process must not
-call `main_server` or host its own HTTP server (see the warning under
-Registration Endpoints). In a plugin, `@llm_tool` covers registration,
-callback routing, and cleanup.
-
 ## What Happens When main_server Restarts
 
 ⚠️ **Important**: `tool_registry` is an in-memory attribute on
@@ -405,18 +312,14 @@ later. If none matches yet (no character loaded, or the `role` character
 is not available), nothing is recorded and the tool does not appear later
 by itself: recover once the character is available.
 
-A raw HTTP integration running outside the plugin process must handle
-this itself:
-
-- **Integration outlives main_server** (more common): the external
-  process needs to detect the heartbeat / connection drop and
-  **re-register** when main_server comes back up. The simplest approach
-  is a background task in that process that periodically
-  `GET /api/tools?role=...` to verify the tool is still there, and
-  re-registers if not.
-- **Integration lifetime tied to main_server**: if the external process
-  runs `register_with_retry` when it starts and is restarted together
-  with main_server, registration happens naturally.
+main_server and the plugin server must hold the same tool registration
+credential. `uv run python launcher.py`, merged mode and Docker start the
+two together, so main_server restarts only together with the plugin
+server. If you run them as separate commands, restart both of them with a
+new pair of credential files (see CONTRIBUTING): a main_server restarted on
+its own holds a different credential, and the running plugin server's
+registrations receive HTTP `403` until it is restarted too. Reloading
+plugins does not change that.
 
 ## Switching Nekos
 
