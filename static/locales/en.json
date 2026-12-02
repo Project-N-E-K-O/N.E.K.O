@@ -5031,7 +5031,8 @@
                 "scout": "Scout cat",
                 "inspector": "Inspector cat",
                 "planner": "Planner cat",
-                "general": "Working cat"
+                "general": "Working cat",
+                "messenger": "Messenger cat"
             }
         },
         "hudNotice": {

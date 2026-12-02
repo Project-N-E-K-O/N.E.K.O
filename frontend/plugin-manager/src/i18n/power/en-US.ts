@@ -189,7 +189,7 @@ const messages = {
     bossHint: 'A boss cat only hands out work and does none of it: whatever new comes to this project that no familiar there is already on, it passes on to another familiar.',
     presets: {
       boss: 'Boss cat', worker: 'Helper cat', scout: 'Scout cat', inspector: 'Inspector cat', planner: 'Planner cat',
-      general: 'Working cat', shadow: 'Copy',
+      general: 'Working cat', messenger: 'Messenger cat', shadow: 'Copy',
     },
   },
   runtime: {
@@ -971,6 +971,7 @@ const messages = {
       scout: 'Looks things up: a cheap model does well.',
       inspector: 'Checks the work: a strong model, best from another provider than the one that did it.',
       planner: 'Plans: a strong model does well.',
+      messenger: 'Handles dialogue and proactive check-ins: a responsive, natural-sounding model works best.',
     },
     noteNewOnly: 'A change holds for familiars made from then on. One that exists keeps its model to the end: changed midway it would lose what the provider cached of its conversation.',
     noteBuiltinOnly: 'A familiar sent to anything but the familiar model runs in the built-in runtime; in dsh familiars use the familiar model.',

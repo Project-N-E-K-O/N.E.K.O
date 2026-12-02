@@ -200,6 +200,8 @@ _CALL_TOOL_DEFINITION = {
 # Puts a question to the user on behalf of a commission and returns the
 # answer as ``{"text": ..., "choice": ...}``.
 AskUser = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
+# Custom read-only host tool handler exposed to a scoped gateway grant (e.g., dialogue sessions).
+CustomToolHandler = Callable[[dict[str, Any]], Awaitable[str]]
 
 
 class CapabilityEnabler(Protocol):
@@ -452,6 +454,11 @@ class Grant:
     # Calls ruled on before they were made, by capability and arguments
     # (``_call_key``); each is taken by the call it was ruled on for.
     cleared: dict[tuple[str, str], _Cleared] = field(default_factory=dict)
+    # Scoped custom read-only host tools (e.g., for dialogue messenger sessions).
+    # When ``custom_tools_only`` is True, ONLY these tools are listed and callable;
+    # capability_search, capability_call, plugins, and device tools are completely hidden.
+    custom_tools: dict[str, tuple[dict[str, Any], CustomToolHandler]] = field(default_factory=dict)
+    custom_tools_only: bool = False
 
     @contextlib.contextmanager
     def using_device(self, name: str) -> Iterator[None]:
@@ -819,6 +826,26 @@ class CapabilityGateway:
         self._by_commission[commission_id] = grant
         return grant.token
 
+    def issue_custom(
+        self,
+        owner_id: str,
+        *,
+        custom_tools: dict[str, tuple[dict[str, Any], CustomToolHandler]],
+    ) -> str:
+        """Issue a scoped read-only token exposing ONLY ``custom_tools`` (no device/plugin/capability tools)."""
+        self.revoke(owner_id)
+        grant = Grant(
+            commission_id=owner_id,
+            token=secrets.token_urlsafe(32),
+            supports_images=False,
+            reads_only=True,
+            custom_tools=dict(custom_tools),
+            custom_tools_only=True,
+        )
+        self._grants[grant.token] = grant
+        self._by_commission[owner_id] = grant
+        return grant.token
+
     def images_refused(self, commission_id: str) -> None:
         """The model of a commission's task agent turned out not to take pictures.
 
@@ -1084,6 +1111,8 @@ class CapabilityGateway:
         idle_device_cycle: bool = False,
     ) -> list[dict[str, Any]]:
         """Offer discovery and call to every session, plus devices selected for this commission."""
+        if grant.custom_tools_only:
+            return [dict(defn) for defn, _handler in grant.custom_tools.values()]
         from config.nekopower_settings import GATEWAY_COMMISSION_TOOL_META_KEY, GATEWAY_DEVICE_INTENT_META_KEY
         from config.prompts.prompts_nekopower_builtin import BUILTIN_GROUP_GUIDANCE
 
@@ -1290,6 +1319,19 @@ class CapabilityGateway:
         """
         grant.calls += 1
         _note_compactions(grant, compactions)
+        if grant.custom_tools_only:
+            entry = grant.custom_tools.get(name)
+            if entry is None:
+                return _text(f"tool {name!r} is not available in this dialogue session", error=True)
+            _defn, handler = entry
+            try:
+                result_text = await handler(arguments if isinstance(arguments, dict) else {})
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - report tool errors cleanly to the dialogue model
+                logger.debug("dialogue custom tool %s failed (exc_type=%s)", name, type(exc).__name__)
+                return _text(f"{name} failed: {type(exc).__name__}", error=True)
+            return _text(str(result_text or ""))
         if name == SEARCH_TOOL:
             group = arguments.get("group")
             if isinstance(group, str) and group.strip():

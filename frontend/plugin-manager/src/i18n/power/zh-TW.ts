@@ -182,7 +182,7 @@ const messages: PowerMessages = {
     bossHint: '貓老大只派活、自己不幹活：這個專案裡新來的、對不上現成使魔的事，由它分給別的使魔去辦。',
     presets: {
       boss: '貓老大', worker: '貓小弟', scout: '偵察貓', inspector: '監工貓', planner: '軍師貓',
-      general: '打工貓', shadow: '副本',
+      general: '打工貓', messenger: '信使貓', shadow: '副本',
     },
   },
   runtime: {
@@ -964,6 +964,7 @@ const messages: PowerMessages = {
       scout: '負責查東西：適合配便宜的模型。',
       inspector: '負責驗收：適合配強的模型，最好和做事的不是同一家。',
       planner: '負責出方案：適合配強的模型。',
+      messenger: '負責對話與主動搭話：適合配回應快、口吻自然的模型。',
     },
     noteNewOnly: '改了只影響之後新開的使魔。已有的使魔用到底：中途換模型，供應商快取的對話就白費了。',
     noteBuiltinOnly: '配了別的模型的使魔只在內建執行環境裡執行；dsh 上的使魔照舊用使魔模型。',

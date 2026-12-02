@@ -5031,7 +5031,8 @@
                 "scout": "偵察貓",
                 "inspector": "監工貓",
                 "planner": "軍師貓",
-                "general": "打工貓"
+                "general": "打工貓",
+                "messenger": "信使貓"
             }
         },
         "hudNotice": {

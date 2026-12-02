@@ -5031,7 +5031,8 @@
                 "scout": "Gato batedor",
                 "inspector": "Gato capataz",
                 "planner": "Gato estrategista",
-                "general": "Gato trabalhador"
+                "general": "Gato trabalhador",
+                "messenger": "Gato mensageiro"
             }
         },
         "hudNotice": {
