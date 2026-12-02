@@ -358,11 +358,17 @@ def _manager_matches_selected_root_env(manager) -> bool:
 
 
 def get_plugins_directory(app_name=None):
-    """Get the user plugin root directory, defaulting to ``plugins`` under the app documents directory."""
+    """Get the user plugin root directory, defaulting to ``plugins`` under the app documents directory.
+
+    For the default app this creates the process-wide singleton (without migrations)
+    if none exists yet, so module-level callers such as ``plugin.settings`` now
+    initialize it at import time instead of building a throwaway instance.
+    """
     # Reuse the singleton only when it belongs to the requested app and still matches the
     # selected storage root; otherwise build a throwaway manager and leave the singleton
     # alone. Check and acquisition share one lock (RLock, so get_config_manager can re-enter).
     requested_app_name = app_name if app_name is not None else APP_NAME
+    manager = None
     with _config_manager_lock:
         current = _config_manager
         if current is None:
@@ -374,8 +380,10 @@ def get_plugins_directory(app_name=None):
             )
         if use_singleton:
             manager = get_config_manager(app_name, migrate=False)
-        else:
-            manager = ConfigManager(app_name)
+    if manager is None:
+        # The throwaway instance never touches global state, so build it (directory
+        # probes, write test) outside the lock instead of stalling other getters.
+        manager = ConfigManager(app_name)
     plugins_dir = manager.plugins_dir
     if not Path(plugins_dir).is_dir():
         manager.ensure_plugins_directory()

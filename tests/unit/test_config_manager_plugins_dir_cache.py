@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -154,11 +155,30 @@ def test_get_plugins_directory_acquires_singleton_under_lock(
     Otherwise another thread could install a singleton for a different app between
     the check and get_config_manager(), and the default app would get its plugins dir.
     """
+    class RecordingLock:
+        """Re-entrant lock wrapper that tracks how deeply the lock is entered."""
+
+        def __init__(self) -> None:
+            self._lock = threading.RLock()
+            self.depth = 0
+
+        def __enter__(self):
+            self._lock.__enter__()
+            self.depth += 1
+            return self
+
+        def __exit__(self, *exc_info):
+            self.depth -= 1
+            return self._lock.__exit__(*exc_info)
+
+    recording_lock = RecordingLock()
+    monkeypatch.setattr(config_manager_module, "_config_manager_lock", recording_lock)
+
     original_get_config_manager = config_manager_module.get_config_manager
     lock_held: list[bool] = []
 
     def spying_get_config_manager(*args, **kwargs):
-        lock_held.append(config_manager_module._config_manager_lock._is_owned())
+        lock_held.append(recording_lock.depth > 0)
         return original_get_config_manager(*args, **kwargs)
 
     monkeypatch.setattr(config_manager_module, "get_config_manager", spying_get_config_manager)
