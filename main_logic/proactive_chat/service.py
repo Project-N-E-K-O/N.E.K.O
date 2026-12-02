@@ -110,7 +110,10 @@ from main_logic.proactive_chat.generation import (
     _run_phase2_generation,
     _run_unified_phase1,
 )
-from main_logic.proactive_chat.messenger import should_use_messenger_proactive
+from main_logic.proactive_chat.messenger import (
+    query_messenger_image_support,
+    should_use_messenger_proactive,
+)
 from main_logic.proactive_chat.mini_game_invite import (
     _advance_mini_game_invite_entry,
     _build_mini_game_invite_options_payload,
@@ -2387,8 +2390,20 @@ async def handle_proactive_chat(
             mgr,
             is_restricted_screen_only=is_restricted_screen_only,
         )
+        messenger_can_see_images = False
+        if vision_content and messenger_candidate and not model_config.has_vision_model:
+            messenger_can_see_images = await query_messenger_image_support(
+                lanlan_name=lanlan_name,
+                log=logger,
+            )
+            if _round_preempted():
+                return await _end_proactive(
+                    ProactiveChatResult(
+                        body=_proactive_preempted_json("phase1_post_messenger_capabilities"),
+                    )
+                )
         screenshot_b64_for_phase2 = ""
-        if vision_content and (model_config.has_vision_model or messenger_candidate):
+        if vision_content and (model_config.has_vision_model or messenger_can_see_images):
             fresh = await mgr.request_fresh_screenshot(
                 timeout=3.0,
                 allow_backend_fallback=command.screenshot_allow_desktop_fallback,

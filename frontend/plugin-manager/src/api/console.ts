@@ -425,12 +425,26 @@ export interface BoardProject {
   members: BoardCard[]
 }
 
+export interface BoardChannel {
+  id: string
+  lanlan_name: string
+  channel_kind: string
+  session_key: string
+  session_id: string
+  runtime_set: string
+  memory_policy: Record<string, unknown>
+  created_at: number
+  updated_at: number
+  card: BoardCard
+}
+
 export interface Board {
   revision: string
   /** True when nothing changed since the revision that was sent along: nothing else is in the answer then. */
   unchanged?: boolean
   projects?: BoardProject[]
   loose?: BoardCard[]
+  channels?: BoardChannel[]
 }
 
 export const getBoard = (knownRevision?: string) =>

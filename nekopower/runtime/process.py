@@ -618,17 +618,30 @@ class SubprocessRuntime:
         serial: int | None = None,
         images: Sequence[Any] | None = (),
     ) -> None:
-        self._send_or_reject(
-            session_id,
-            protocol.PromptCommand(
+        from pydantic import ValidationError
+
+        try:
+            cmd = protocol.PromptCommand(
                 session_id=session_id,
                 text=text,
                 opening=opening,
                 human=human,
                 serial=serial,
                 images=tuple(images or ()),
-            ),
-        )
+            )
+        except ValidationError as exc:
+            self._deliver(
+                protocol.dump(
+                    protocol.ErrorEvent(
+                        session_id=session_id,
+                        command="prompt",
+                        message=str(exc),
+                        serial=serial,
+                    )
+                )
+            )
+            return
+        self._send_or_reject(session_id, cmd)
 
     async def steer(self, session_id: str, text: str, *, human: bool = True, serial: int | None = None) -> None:
         self._send_or_reject(

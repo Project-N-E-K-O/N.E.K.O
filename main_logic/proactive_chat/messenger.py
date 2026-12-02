@@ -47,6 +47,8 @@ from utils.tokenize import truncate_head_tail_tokens, truncate_to_tokens
 logger = get_module_logger(__name__, "Main")
 
 _PROACTIVE_TURN_PATH = "/nekopower/dialogue/proactive_turn"
+_DIALOGUE_CAPABILITIES_PATH = "/nekopower/dialogue/capabilities"
+_DIALOGUE_CAPABILITIES_TIMEOUT_SECONDS = 2.0
 _ALLOWED_IMAGE_MIME_TYPES = frozenset(
     {"image/png", "image/jpeg", "image/webp", "image/gif"}
 )
@@ -298,6 +300,11 @@ def build_messenger_turn_payload(
         strip_screen=not vision_allowed,
         window_source_active=window_source_active,
     )
+    context_tier = (
+        "private"
+        if effective_privacy
+        else ("screen" if vision_allowed else "activity")
+    )
     return {
         "lanlan_name": lanlan_name,
         "prompt_text": prompt_text,
@@ -308,9 +315,57 @@ def build_messenger_turn_payload(
         "images": images,
         "timeout_seconds": float(PROACTIVE_MESSENGER_TURN_TIMEOUT_SECONDS),
         "memory_scope": "main",
+        "context_tier": context_tier,
         "max_output_tokens": int(PROACTIVE_MESSENGER_MAX_OUTPUT_TOKENS),
         "max_requests": int(PROACTIVE_MESSENGER_MAX_REQUESTS),
     }
+
+
+async def query_messenger_image_support(
+    *,
+    lanlan_name: str,
+    session_key: str = "main",
+    channel_kind: str = "main",
+    log: logging.Logger | None = None,
+) -> bool:
+    """Query read-only Messenger capabilities and return whether its model accepts images.
+
+    Fails closed (returns False) on any unavailability, error, or timeout so
+    proactive chat never captures a desktop screenshot or injects a screen
+    prompt section for a text-only Messenger model.
+    """
+    active_logger = log or logger
+    url = f"http://127.0.0.1:{TOOL_SERVER_PORT}{_DIALOGUE_CAPABILITIES_PATH}"
+    params = {
+        "lanlan_name": str(lanlan_name or "").strip(),
+        "session_key": str(session_key or "main").strip() or "main",
+        "channel_kind": str(channel_kind or "main").strip() or "main",
+    }
+    try:
+        client = get_internal_http_client()
+        resp = await asyncio.wait_for(
+            client.get(url, params=params, timeout=_DIALOGUE_CAPABILITIES_TIMEOUT_SECONDS),
+            _DIALOGUE_CAPABILITIES_TIMEOUT_SECONDS,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        active_logger.debug(
+            "[%s] proactive messenger capabilities lookup failed (%s); assuming text-only",
+            lanlan_name,
+            type(exc).__name__,
+        )
+        return False
+
+    if resp.status_code != 200:
+        return False
+    try:
+        data = resp.json()
+    except Exception:
+        return False
+    if not isinstance(data, dict):
+        return False
+    return bool(data.get("ready") and data.get("supports_images"))
 
 
 async def request_messenger_proactive_turn(

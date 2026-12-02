@@ -1051,6 +1051,58 @@ def _dialogue_fallback(reason: str, *, session_id: Optional[str] = None) -> Dict
     }
 
 
+@app.get("/nekopower/dialogue/capabilities")
+async def nekopower_dialogue_capabilities(
+    lanlan_name: str = "",
+    session_key: str = "main",
+    channel_kind: str = "main",
+):
+    """Return read-only readiness and image-input capability for the Messenger task agent.
+
+    Never constructs ``NekoPowerHost`` lazily. Used by proactive chat before
+    capturing a desktop screenshot or injecting a screen prompt section when no
+    separate vision model is configured.
+    """
+    from app import agent_server as _agent_server_facade
+    from nekopower.host.channel import probe_cold_dialogue_capabilities
+
+    from .nekopower_mount import _check_task_agent_quota
+
+    if not nekopower_on():
+        return {"ready": False, "supports_images": False, "reason": "nekopower_disabled"}
+
+    gate = _agent_server_facade._check_agent_api_gate()
+    if not isinstance(gate, dict) or not gate.get("ready"):
+        return {"ready": False, "supports_images": False, "reason": "agent_api_not_ready"}
+
+    if gate.get("is_free_version"):
+        try:
+            quota_ok = await _check_task_agent_quota("dialogue:proactive")
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fail closed when quota cannot be checked
+            quota_ok = False
+        if not quota_ok:
+            return {"ready": False, "supports_images": False, "reason": "quota_exhausted"}
+
+    clean_name = str(lanlan_name or "").strip()
+    clean_key = str(session_key or "main").strip() or "main"
+    clean_channel = str(channel_kind or "main").strip() or "main"
+    host = peek_host()
+    try:
+        if host is not None:
+            return await host.dialogue_capabilities(
+                lanlan_name=clean_name,
+                channel_kind=clean_channel,
+                session_key=clean_key,
+            )
+        return await probe_cold_dialogue_capabilities()
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - fail closed on capability lookup error
+        return {"ready": False, "supports_images": False, "reason": "runtime_error"}
+
+
 @app.post("/nekopower/dialogue/proactive_turn")
 async def nekopower_dialogue_proactive_turn(payload: Dict[str, Any]):
     """Run one bounded silent dialogue turn on the 1:1 Messenger task agent for proactive chat.
@@ -1095,6 +1147,8 @@ async def nekopower_dialogue_proactive_turn(payload: Dict[str, Any]):
     system_context = body.get("system_context")
     images = body.get("images")
     memory_scope = body.get("memory_scope")
+    subjects = body.get("subjects")
+    context_tier = body.get("context_tier")
     timeout_seconds = body.get("timeout_seconds", np_settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS)
     max_output_tokens = body.get("max_output_tokens", np_settings.DIALOGUE_TURN_DEFAULT_OUTPUT_TOKENS)
     max_requests = body.get("max_requests", np_settings.DIALOGUE_TURN_MAX_REQUESTS)
@@ -1111,6 +1165,8 @@ async def nekopower_dialogue_proactive_turn(payload: Dict[str, Any]):
             images=images if isinstance(images, list) else (),
             timeout_seconds=timeout_seconds,
             memory_scope=memory_scope if isinstance(memory_scope, str) and memory_scope.strip() else "main",
+            subjects=subjects if isinstance(subjects, list) else (),
+            context_tier=context_tier.strip() if isinstance(context_tier, str) and context_tier.strip() else "screen",
             language=lang,
             max_output_tokens=max_output_tokens,
             max_requests=max_requests,

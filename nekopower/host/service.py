@@ -561,6 +561,12 @@ class NekoPowerHost:
         self._first_use()
         return await self.channels.run_dialogue_turn(**kwargs)
 
+    async def dialogue_capabilities(self, **kwargs: Any) -> dict[str, Any]:
+        """Return read-only readiness and image-input capability for a channel's Messenger task agent."""
+        if self._shut_down:
+            return {"ready": False, "supports_images": False, "reason": "host_shutting_down"}
+        return await self.channels.capabilities(**kwargs)
+
     # -- what the commission board uses -----------------------------------
 
     async def abort(self, commission_id: str, *, reason: str = "stopped") -> Commission | None:

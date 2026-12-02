@@ -2300,6 +2300,7 @@ class Ledger:
         memory_policy_json: str = "{}",
         title: str = "",
         duty: str = "",
+        rotate: bool = False,
     ) -> tuple[ChannelBinding, Session, bool]:
         if not lanlan_name or not lanlan_name.strip():
             raise ValueError("lanlan_name is required")
@@ -2313,7 +2314,7 @@ class Ledger:
             bound_session = _session(
                 conn.execute("SELECT * FROM sessions WHERE id = ?", (existing.session_id,)).fetchone()
             )
-            if bound_session is not None and bound_session.kind == SESSION_KIND_DIALOGUE:
+            if bound_session is not None and bound_session.kind == SESSION_KIND_DIALOGUE and not rotate:
                 if (
                     existing.runtime_set != runtime_set
                     or existing.memory_policy_json != memory_policy_json
@@ -2327,19 +2328,23 @@ class Ledger:
                     assert updated is not None
                     existing = updated
                 return existing, bound_session, False
-            # Orphaned binding whose session row was removed: recreate cleanly under the same UNIQUE key.
+            # Orphaned binding or policy-tightened rotation: create a clean dialogue session under the same UNIQUE key.
             session_values: dict[str, Any] = {
-                "name": name or f"messenger-{channel_kind}-{session_key}",
+                "name": (bound_session.name if bound_session is not None and rotate else None)
+                or name
+                or f"messenger-{channel_kind}-{session_key}",
                 "lanlan_name": lanlan_name,
                 "kind": SESSION_KIND_DIALOGUE,
                 "preset": PRESET_OF_KIND[SESSION_KIND_DIALOGUE],
                 "runtime": runtime_set or "builtin",
                 "workdir": workdir,
                 "session_dir": session_dir,
-                "title": title,
-                "duty": duty,
+                "title": (bound_session.title if bound_session is not None and rotate and bound_session.title else title),
+                "duty": (bound_session.duty if bound_session is not None and rotate and bound_session.duty else duty),
             }
-            if session_id:
+            if bound_session is not None and rotate and bound_session.model_set:
+                session_values["model_set"] = bound_session.model_set
+            if session_id and not rotate:
                 session_values["id"] = session_id
             recreated = self._insert_session(conn, session_values)
             conn.execute(
@@ -2357,6 +2362,10 @@ class Ledger:
             if found is not None:
                 if found.kind != SESSION_KIND_DIALOGUE:
                     raise ValueError(f"session {session_id!r} has kind {found.kind!r}, expected {SESSION_KIND_DIALOGUE!r}")
+                if found.lanlan_name != lanlan_name:
+                    raise ValueError(
+                        f"session {session_id!r} belongs to {found.lanlan_name!r}, expected {lanlan_name!r}"
+                    )
                 target_session = found
         if target_session is None:
             session_values = {
@@ -2413,6 +2422,7 @@ class Ledger:
         memory_policy_json: str = "{}",
         title: str = "",
         duty: str = "",
+        rotate: bool = False,
     ) -> tuple[ChannelBinding, Session, bool]:
         """Atomically look up or create the 1:1 dialogue session bound to a channel."""
         return await self.run(
@@ -2429,6 +2439,7 @@ class Ledger:
                 memory_policy_json=memory_policy_json,
                 title=title,
                 duty=duty,
+                rotate=rotate,
             )
         )
 
@@ -2446,6 +2457,7 @@ class Ledger:
         memory_policy_json: str = "{}",
         title: str = "",
         duty: str = "",
+        rotate: bool = False,
     ) -> tuple[ChannelBinding, Session, bool]:
         """Synchronously look up or create the 1:1 dialogue session bound to a channel."""
         return self.run_sync(
@@ -2462,6 +2474,7 @@ class Ledger:
                 memory_policy_json=memory_policy_json,
                 title=title,
                 duty=duty,
+                rotate=rotate,
             )
         )
 

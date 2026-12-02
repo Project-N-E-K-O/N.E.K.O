@@ -1387,4 +1387,39 @@ describe('several familiars at work in one project', () => {
     await flush()
     expect(document.querySelector('[data-team]')).toBeNull()
   })
+
+  it('renders bound dialogue channel cards from board.channels in their own territory', async () => {
+    const messenger = card({
+      id: 'dlg-1',
+      name: 'messenger-main-main',
+      kind: 'dialogue',
+      preset: 'messenger',
+      avatar: 'messenger',
+      leader: false,
+      state: 'idle',
+      commission: null,
+    })
+    api.getBoard.mockResolvedValue({
+      revision: 'r-chan',
+      projects: [],
+      loose: [],
+      channels: [
+        {
+          id: 'cb-1',
+          lanlan_name: 'Xiao8',
+          channel_kind: 'main',
+          session_key: 'main',
+          session_id: 'dlg-1',
+          runtime_set: 'builtin',
+          memory_policy: { scope: 'main' },
+          created_at: 1,
+          updated_at: 1,
+          card: messenger,
+        },
+      ],
+    })
+    await mount(FamiliarColony)
+    expect(cat('dlg-1')).toBeTruthy()
+    expect(document.body.textContent).toContain(words.home.presets.messenger)
+  })
 })

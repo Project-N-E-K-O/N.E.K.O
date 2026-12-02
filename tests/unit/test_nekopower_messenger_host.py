@@ -42,7 +42,11 @@ from nekopower.host.ledger import (
     SHELVED_KINDS,
     Ledger,
 )
-from nekopower.host.memory_bridge import MemoryAccessPolicy, format_memory_results
+from nekopower.host.memory_bridge import (
+    MemoryAccessPolicy,
+    MemorySubjectSpec,
+    format_memory_results,
+)
 from nekopower.host.service import NekoPowerHost
 from nekopower.host.templates import (
     AVATARS,
@@ -439,7 +443,9 @@ def test_nekopower_host_never_references_memory_server_port() -> None:
 
 @pytest.mark.asyncio
 async def test_http_memory_bridge_endpoints_and_fail_closed_scoping() -> None:
-    from app.agent_server.nekopower_mount import HttpMemoryBridge
+    import app.agent_server.nekopower_mount as nekopower_mount
+    from app.memory_server.routes import QueryMemoryRequest
+    from app.memory_server.scoped_trust_helpers import ScopedContextRequest
 
     client = _FakeAsyncHttpClient(
         {
@@ -452,7 +458,7 @@ async def test_http_memory_bridge_endpoints_and_fail_closed_scoping() -> None:
             ("GET", "/followup_topics/Xiao8"): _FakeResponse(200, {"topics": [{"id": "t1"}], "commitment": None}),
         }
     )
-    bridge = HttpMemoryBridge(base_url="http://127.0.0.1:48912", client_provider=lambda: client)
+    bridge = nekopower_mount.HttpMemoryBridge(base_url="http://127.0.0.1:48912", client_provider=lambda: client)
 
     main_policy = MemoryAccessPolicy(scope="main", max_tokens=200)
     persona = await bridge.get_persona("Xiao8", policy=main_policy)
@@ -460,20 +466,33 @@ async def test_http_memory_bridge_endpoints_and_fail_closed_scoping() -> None:
     assert client.calls[-1][1].endswith("/internal/memory/Xiao8/persona")
     assert "/get_persona/" not in client.calls[-1][1]
 
-    # Scoped policy injects subjects host-side; empty scoped subjects fail closed with 0 HTTP calls.
+    # Scoped policy injects structured subjects host-side; empty or plain-string subjects fail closed with 0 HTTP calls.
     before_calls = len(client.calls)
     empty_scoped = await bridge.query_memory(
         "Xiao8", "music", policy=MemoryAccessPolicy(scope="scoped", subjects=())
     )
     assert empty_scoped["results"] == []
+    raw_string_scoped = await bridge.query_memory(
+        "Xiao8", "music", policy=MemoryAccessPolicy(scope="scoped", subjects=("qq:group:1",))  # type: ignore[arg-type]
+    )
+    assert raw_string_scoped["results"] == []
     assert len(client.calls) == before_calls
 
-    scoped_policy = MemoryAccessPolicy(scope="scoped", subjects=("qq:group:1", "qq:user:2"))
+    subj_group = MemorySubjectSpec(subject_kind="group_chat", subject_id="qq:group:1", scope="group")
+    subj_user = MemorySubjectSpec(subject_kind="participant", subject_id="qq:user:2")
+    scoped_policy = MemoryAccessPolicy(scope="scoped", subjects=(subj_group, subj_user))
     res = await bridge.query_memory("Xiao8", "music", time_spec="yesterday", budget_ms=600, policy=scoped_policy)
     assert res["results"] == [{"content": "Likes jazz"}]
     method, url, body = client.calls[-1]
     assert method == "POST" and url.endswith("/query_memory/Xiao8")
-    assert body is not None and body["subjects"] == ["qq:group:1", "qq:user:2"]
+    assert body is not None
+    parsed_query_req = QueryMemoryRequest.model_validate(body)
+    assert [
+        (item.subject_kind, item.subject_id, item.scope) for item in (parsed_query_req.subjects or [])
+    ] == [
+        ("group_chat", "qq:group:1", "group"),
+        ("participant", "qq:user:2", None),
+    ]
     assert body["time"] == "yesterday" and body["budget_ms"] == 600
 
     # Scoped policy cannot call private persona / turn_context / followup_topics.
@@ -481,25 +500,29 @@ async def test_http_memory_bridge_endpoints_and_fail_closed_scoping() -> None:
     assert (await bridge.get_turn_context("Xiao8", "hi", policy=scoped_policy))["result"] == "unavailable"
     assert (await bridge.get_followup_topics("Xiao8", policy=scoped_policy))["topics"] == []
 
-    # Main policy reaches turn_context & followup_topics; scoped_context requires scope=="scoped" and subjects.
+    # Main policy reaches turn_context & followup_topics; scoped_context requires scope=="scoped" and valid subjects.
     tc = await bridge.get_turn_context("Xiao8", "hello", policy=main_policy)
     assert tc["context"] == "recent fact"
     sc = await bridge.get_scoped_context("Xiao8", policy=scoped_policy)
     assert sc == "scoped persona text"
+    _, sc_url, sc_body = client.calls[-1]
+    assert sc_url.endswith("/internal/memory/Xiao8/scoped_context")
+    parsed_scoped_req = ScopedContextRequest.model_validate(sc_body)
+    assert len(parsed_scoped_req.subjects) == 2
     ft = await bridge.get_followup_topics("Xiao8", policy=main_policy)
     assert ft["topics"] == [{"id": "t1"}]
 
-    # scope="none" and scope="main" with non-empty subjects must fail closed with zero HTTP calls.
+    # scope="none" and scope="main" with structured subjects must fail closed with zero HTTP calls.
     calls_before = len(client.calls)
     assert (
         await bridge.get_scoped_context(
-            "Xiao8", policy=MemoryAccessPolicy(scope="none", subjects=("user:123",))
+            "Xiao8", policy=MemoryAccessPolicy(scope="none", subjects=(subj_user,))
         )
         == ""
     )
     assert (
         await bridge.get_scoped_context(
-            "Xiao8", policy=MemoryAccessPolicy(scope="main", subjects=("user:123",))
+            "Xiao8", policy=MemoryAccessPolicy(scope="main", subjects=(subj_user,))
         )
         == ""
     )
@@ -560,7 +583,7 @@ async def test_silent_dialogue_turn_reuses_session_calls_scoped_tools_and_skips_
         memory_bridge=bridge,
     )
     try:
-        # Seed a failed task and a succeeded task to verify recent_tasks filtering.
+        # Seed done, failed, and queued tasks to verify recent_tasks excludes both failed and queued tasks.
         ok_comm, _ = await host.ledger.create(
             lanlan_name="Xiao8", title="Check weather", dispatch_text="check weather", source="dispatch"
         )
@@ -571,10 +594,14 @@ async def test_silent_dialogue_turn_reuses_session_calls_scoped_tools_and_skips_
         )
         await host.ledger.transition(bad_comm.id, "working")
         await host.ledger.transition(bad_comm.id, "failed", status_reason="crash")
+        await host.ledger.create(
+            lanlan_name="Xiao8", title="Still queued job", dispatch_text="queued", source="dispatch"
+        )
         hud_events.clear()
 
-        # Run silent dialogue turn with an inbound PNG image.
+        # Run silent dialogue turn with an inbound PNG image and structured scoped subject.
         png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nfake").decode("ascii")
+        scoped_subject = MemorySubjectSpec(subject_kind="participant", subject_id="main:user")
         res1 = await host.run_dialogue_turn(
             lanlan_name="Xiao8",
             session_key="main",
@@ -582,7 +609,7 @@ async def test_silent_dialogue_turn_reuses_session_calls_scoped_tools_and_skips_
             system_context="Persona: Xiao8, warm and concise.",
             images=[{"data": png_b64, "mime_type": "image/png"}],
             memory_scope="scoped",
-            subjects=("main:user",),
+            subjects=(scoped_subject,),
             max_output_tokens=9999,  # must clamp to 600
             max_requests=99,  # must clamp to 3
         )
@@ -602,17 +629,29 @@ async def test_silent_dialogue_turn_reuses_session_calls_scoped_tools_and_skips_
         assert "bash" in spec.disabled_tools
         assert "ask_user_question" in spec.disabled_tools
         assert "capability_call" in spec.disabled_tools
-        assert bridge.calls and bridge.calls[0]["policy"].subjects == ("main:user",)
+        assert bridge.calls and bridge.calls[0]["policy"].subjects == (scoped_subject,)
 
-        # Verify second turn reuses the exact same 1:1 dialogue session.
+        # Verify second turn under non-tightened policy reuses the exact same 1:1 dialogue session.
         res2 = await host.run_dialogue_turn(
             lanlan_name="Xiao8",
             session_key="main",
             prompt_text="Follow up later.",
             system_context="Persona: Xiao8, warm and concise.",
+            memory_scope="scoped",
+            subjects=(scoped_subject,),
         )
         assert res2.ok is True
         assert res2.session_id == res1.session_id
+
+        # Non-main policies must NEVER expose space_notes or recent_tasks.
+        scoped_tools = host.channels._build_dialogue_tools(
+            lanlan_name="Xiao8", language="en", policy=MemoryAccessPolicy(scope="scoped", subjects=(scoped_subject,))
+        )
+        assert set(scoped_tools) == {"recall_memory"}
+        none_tools = host.channels._build_dialogue_tools(
+            lanlan_name="Xiao8", language="en", policy=MemoryAccessPolicy(scope="none")
+        )
+        assert none_tools == {}
 
         # Verify custom-tools-only gateway rejects unauthorized tools (e.g. capability_call / bash).
         tools_map = host.channels._build_dialogue_tools(
@@ -620,10 +659,11 @@ async def test_silent_dialogue_turn_reuses_session_calls_scoped_tools_and_skips_
         )
         # Ensure recall_memory schema NEVER exposes ``subjects``.
         assert "subjects" not in tools_map["recall_memory"][0]["inputSchema"]["properties"]
-        # Ensure recent_tasks omits the failed task.
+        # Ensure recent_tasks omits both failed and queued tasks.
         recent_out = await tools_map["recent_tasks"][1]({"limit": 5})
         assert "Check weather" in recent_out
         assert "Broken job" not in recent_out
+        assert "Still queued job" not in recent_out
 
         # Gateway token rejects non-custom tool names.
         token = host.gateway.issue_custom("test-dialogue-grant", custom_tools=tools_map)
@@ -849,21 +889,38 @@ async def test_end_to_end_messenger_real_runtime_gateway_and_proactive_payload(
     monkeypatch.setattr(api_runtime, "ready_host", _ready_stub)
 
     try:
+        from main_logic.proactive_chat.generation import Phase2PromptContext
+
         png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nfake-screen-bytes").decode("ascii")
+        prompt_ctx = Phase2PromptContext(
+            music_playing_hint="",
+            character_prompt="Persona: Xiao8, warm and playful.",
+            inner_thoughts="",
+            state_section="User appears focused at the desk.",
+            memory_context="",
+            recent_chats_section="",
+            screen_section="Screen shows an editor window.",
+            external_section="",
+            music_section="",
+            meme_section="",
+            source_instruction="",
+            output_format_section="",
+        )
         payload1 = build_messenger_turn_payload(
             lanlan_name="Xiao8",
             master_name="User",
             proactive_lang="en",
             full_locale="en-US",
-            prompt_context=None,
-            fallback_system_prompt="Persona: Xiao8, warm and playful.",
+            prompt_context=prompt_ctx,
+            fallback_system_prompt="",
             human_text="Check in gently if the moment feels right.",
             screenshot_b64=png_b64,
             privacy_mode=False,
             vision_allowed=True,
         )
-        # Ensure stable persona framing passes through system_context.
-        payload1["system_context"] = "Persona: Xiao8, warm and playful."
+        # Do NOT overwrite payload1["system_context"] — assert producer output flows end-to-end.
+        assert "Persona: Xiao8, warm and playful." in payload1["system_context"]
+        assert payload1["context_tier"] == "screen"
         resp1 = await api_runtime.nekopower_dialogue_proactive_turn(payload1)
         assert resp1["ok"] is True and resp1["fallback"] is False, resp1
         assert "jasmine oolong" in resp1["text"]
@@ -872,7 +929,7 @@ async def test_end_to_end_messenger_real_runtime_gateway_and_proactive_payload(
         session_id = resp1["session_id"]
         assert isinstance(session_id, str) and session_id
 
-        # Inspect real LLM wire request 1: dialogue identity, ONLY the 3 read-only gateway tools, and inbound image.
+        # Inspect real LLM wire request 1: dialogue identity, producer persona, ONLY 3 read-only gateway tools, and image.
         def _sys_text(msgs: list[dict[str, Any]]) -> str:
             parts: list[str] = []
             for m in msgs:
@@ -887,6 +944,7 @@ async def test_end_to_end_messenger_real_runtime_gateway_and_proactive_payload(
 
         req1_sys = _sys_text(llm.requests[0])
         assert DIALOGUE_AGENT_IDENTITY.splitlines()[0] in req1_sys
+        assert "Persona: Xiao8, warm and playful." in req1_sys
         offered_tool_names = {
             t["function"]["name"] for t in llm.overrides[0].get("tools", []) if isinstance(t, dict)
         }
@@ -1045,5 +1103,588 @@ async def test_dialogue_turn_closes_runtime_session_when_cancelled_or_timed_out_
         with pytest.raises(asyncio.CancelledError):
             await task
         assert res.session_id in closed_sessions
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_dialogue_turn_honors_session_model_override_and_preserves_settled_model(tmp_path: Path) -> None:
+    """Dialogue turns must honor per-session set_model overrides and keep settled model identity."""
+    from types import SimpleNamespace
+    from nekopower.host.role_models import SLOT_NOT_FOUND, SlotUnavailable
+
+    class _FakeSlots:
+        def __init__(self) -> None:
+            self.by_id = {
+                "slot_custom": SimpleNamespace(
+                    slot_id="slot_custom",
+                    name="Custom Dialogue Slot",
+                    source="manual",
+                    host_api="",
+                    model="custom-dialogue-model",
+                    base_url="http://127.0.0.1:9999/v1",
+                    api_key="sk-custom",
+                    provider_type=None,
+                    protocol="openai",
+                    capabilities=("tool_calling", "image_input"),
+                    timeout_seconds=60.0,
+                    configured=True,
+                    free=False,
+                    error_code="",
+                ),
+                "slot_other": SimpleNamespace(
+                    slot_id="slot_other",
+                    name="Other Preset Slot",
+                    source="manual",
+                    host_api="",
+                    model="preset-changed-model",
+                    base_url="http://127.0.0.1:9998/v1",
+                    api_key="sk-other",
+                    provider_type=None,
+                    protocol="openai",
+                    capabilities=("tool_calling",),
+                    timeout_seconds=60.0,
+                    configured=True,
+                    free=False,
+                    error_code="",
+                ),
+            }
+
+        async def list(self) -> list[Any]:
+            return list(self.by_id.values())
+
+        async def resolve(self, slot_id: str) -> Any:
+            if slot_id not in self.by_id:
+                raise SlotUnavailable(SLOT_NOT_FOUND)
+            return self.by_id[slot_id]
+
+    runtimes: list[_FakeDialogueRuntime] = []
+
+    def _factory(on_event: Any, cb: Any) -> _FakeDialogueRuntime:
+        rt = _FakeDialogueRuntime(on_event, cb, reply_text="Hi there!")
+        runtimes.append(rt)
+        return rt
+
+    host = NekoPowerHost(
+        root=tmp_path / "model_override",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "default-agent-model", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-default"}
+        ),
+        model_slots=_FakeSlots(),
+        runtime_factory=_factory,
+    )
+    try:
+        # Turn 1 settles on default agent model.
+        r1 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Hello 1")
+        assert r1.ok is True and r1.session_id is not None
+        assert runtimes[0].started_specs[-1].model.model == "default-agent-model"
+
+        # Changing the preset default later must NOT switch an already-settled session's model.
+        await host.set_role_model("messenger", "slot_other")
+        r2 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Hello 2")
+        assert r2.ok is True and r2.session_id == r1.session_id
+        assert runtimes[0].started_specs[-1].model.model == "default-agent-model"
+
+        # Explicitly overriding this session's model via set_model MUST be honored on the next turn.
+        await host.set_model(r1.session_id, "slot_custom")
+        r3 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Hello 3")
+        assert r3.ok is True and r3.session_id == r1.session_id
+        assert runtimes[0].started_specs[-1].model.model == "custom-dialogue-model"
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_dialogue_turn_skips_dismissed_messenger_and_hides_from_board(tmp_path: Path) -> None:
+    """A dismissed Messenger agent must disappear from board.channels and fall back without starting runtime."""
+    runtimes: list[_FakeDialogueRuntime] = []
+
+    def _factory(on_event: Any, cb: Any) -> _FakeDialogueRuntime:
+        rt = _FakeDialogueRuntime(on_event, cb, reply_text="Active reply")
+        runtimes.append(rt)
+        return rt
+
+    host = NekoPowerHost(
+        root=tmp_path / "dismiss_messenger",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-user"}
+        ),
+        runtime_factory=_factory,
+    )
+    try:
+        r1 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="First ping")
+        assert r1.ok is True and r1.session_id is not None
+        board_before = await host.board()
+        assert any(c["session_id"] == r1.session_id for c in board_before.get("channels", []))
+
+        # Dismiss the Messenger agent.
+        await host.dismiss(r1.session_id)
+        board_after = await host.board()
+        assert not any(c["session_id"] == r1.session_id for c in board_after.get("channels", []))
+
+        starts_before = len(runtimes[0].started_specs)
+        r2 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Should not run")
+        assert r2.ok is False and r2.fallback is True and r2.reason == "agent_dismissed"
+        assert r2.session_id == r1.session_id
+        assert len(runtimes[0].started_specs) == starts_before
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_dialogue_turn_pre_request_budget_stops_mid_turn_and_meters_cache_write(tmp_path: Path) -> None:
+    """Shared free quota exhaustion during tool execution must halt request 2 via _cb_budget and meter cache_write."""
+    from utils.llm_client.messages import LLMStreamChunk
+    from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
+    from tests.unit.nekopower.host_fakes import scripted_runtime
+
+    quota_state = {"ok": True}
+    metered_tokens: list[tuple[str, int, int]] = []
+
+    class _QuotaFlipBridge(_FakeMemoryBridge):
+        async def query_memory(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            # Simulate another session exhausting the shared free quota while recall_memory runs.
+            quota_state["ok"] = False
+            return await super().query_memory(*args, **kwargs)
+
+    cache_write_usage = LLMStreamChunk(
+        content="",
+        usage_metadata={
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_creation_input_tokens": 250,
+        },
+    )
+    llm = ScriptedLLM(
+        [
+            [
+                call("recall_memory", {"query": "tea"}),
+                cache_write_usage,
+                finish("tool_calls"),
+            ],
+            [
+                say("This second request must NEVER be sent once shared quota is exhausted!"),
+                finish("stop"),
+            ],
+        ]
+    )
+
+    async def _quota_check(_cid: str) -> bool:
+        return quota_state["ok"]
+
+    async def _token_meter(cid: str, inp: int, out: int) -> bool:
+        metered_tokens.append((cid, inp, out))
+        return True
+
+    host = NekoPowerHost(
+        root=tmp_path / "mid_turn_quota",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "free-access"}
+        ),
+        runtime_factory=scripted_runtime(lambda _spec: llm),
+        task_agent_quota_check=_quota_check,
+        task_agent_token_meter=_token_meter,
+        memory_bridge=_QuotaFlipBridge(),
+    )
+    try:
+        res = await host.run_dialogue_turn(
+            lanlan_name="Xiao8",
+            prompt_text="Check memory then reply.",
+            max_requests=3,
+        )
+        assert res.ok is False and res.fallback is True and res.reason == "quota_exhausted"
+        # Pre-request budget callback stopped the run BEFORE request 2 reached the model.
+        assert len(llm.requests) == 1
+        # cache_write tokens (250) were included in metered input even when input_tokens=0 and output_tokens=0.
+        assert metered_tokens and metered_tokens[0][1] >= 250
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_dialogue_turn_rotates_session_on_policy_and_privacy_tier_tightening(tmp_path: Path) -> None:
+    """Tightening privacy context_tier or memory_scope must rotate to a clean dialogue session with zero prior leak."""
+    from tests.unit.nekopower.fakes import ScriptedLLM, finish, say
+    from tests.unit.nekopower.host_fakes import scripted_runtime
+
+    llm = ScriptedLLM(
+        [
+            [say("Noted your secret_project_window."), finish("stop")],
+            [say("Clean private check-in."), finish("stop")],
+            [say("Clean scoped check-in."), finish("stop")],
+        ]
+    )
+    host = NekoPowerHost(
+        root=tmp_path / "policy_rotation",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-user"}
+        ),
+        runtime_factory=scripted_runtime(lambda _spec: llm),
+        memory_bridge=_FakeMemoryBridge(),
+    )
+    try:
+        # Turn 1: main scope + screen tier -> writes window title into transcript.
+        r1 = await host.run_dialogue_turn(
+            lanlan_name="Xiao8",
+            session_key="main",
+            prompt_text="User is editing secret_project_window.",
+            memory_scope="main",
+            context_tier="screen",
+        )
+        assert r1.ok is True and r1.session_id is not None
+
+        # Turn 2: privacy mode ON (context_tier="private") -> must rotate session so secret_project_window never enters LLM.
+        r2 = await host.run_dialogue_turn(
+            lanlan_name="Xiao8",
+            session_key="main",
+            prompt_text="General news check-in.",
+            memory_scope="main",
+            context_tier="private",
+        )
+        assert r2.ok is True and r2.session_id is not None and r2.session_id != r1.session_id
+        assert "secret_project_window" not in str(llm.requests[1])
+
+        # Turn 3: memory scope tightened from main -> scoped -> must rotate session cleanly.
+        r3 = await host.run_dialogue_turn(
+            lanlan_name="Xiao8",
+            session_key="main",
+            prompt_text="Scoped turn.",
+            memory_scope="scoped",
+            subjects=(MemorySubjectSpec(subject_kind="participant", subject_id="u1"),),
+            context_tier="private",
+        )
+        assert r3.ok is True and r3.session_id is not None and r3.session_id != r2.session_id
+        assert "Clean private check-in" not in str(llm.requests[2])
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_dialogue_turn_busy_preserves_policy_leftover_template_fallback_and_startup_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify session_busy preserves persisted policy, leftover messenger.md falls back, and startup errors clean up."""
+    runtimes: list[_FakeDialogueRuntime] = []
+    factory_called = asyncio.Event()
+
+    def _slow_factory(on_event: Any, cb: Any) -> _FakeDialogueRuntime:
+        rt = _FakeDialogueRuntime(on_event, cb, delay_seconds=1.5, reply_text="Turn A reply")
+        runtimes.append(rt)
+        factory_called.set()
+        return rt
+
+    host = NekoPowerHost(
+        root=tmp_path / "busy_cleanup",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-user"}
+        ),
+        runtime_factory=_slow_factory,
+    )
+    try:
+        # Plant a pre-upgrade invalid messenger.md file -> built-in Messenger must still work.
+        tpl_dir = host.paths.space().templates_dir()
+        tpl_dir.mkdir(parents=True, exist_ok=True)
+        (tpl_dir / "messenger.md").write_text("---\nname: messenger\ndescription: custom\n---\n", encoding="utf-8")
+
+        turn_a = asyncio.create_task(
+            host.run_dialogue_turn(
+                lanlan_name="Xiao8",
+                session_key="main",
+                prompt_text="Turn A",
+                memory_scope="main",
+                timeout_seconds=10.0,
+            )
+        )
+        await asyncio.wait_for(factory_called.wait(), timeout=5.0)
+        await asyncio.wait_for(runtimes[0].prompt_started.wait(), timeout=5.0)
+
+        # Concurrent turn B rejected as session_busy must NOT overwrite persisted memory_policy_json.
+        turn_b = await host.run_dialogue_turn(
+            lanlan_name="Xiao8",
+            session_key="main",
+            prompt_text="Turn B",
+            memory_scope="none",
+        )
+        assert turn_b.ok is False and turn_b.fallback is True and turn_b.reason == "session_busy"
+        binding_mid = await host.ledger.get_channel_binding("Xiao8", "main", "main")
+        assert binding_mid is not None and binding_mid.memory_policy().get("scope") == "main"
+
+        res_a = await turn_a
+        assert res_a.ok is True and res_a.session_id is not None
+
+        # Startup failure after marking session 'running' must reset session status back to 'closed'.
+        async def _boom_gateway() -> str:
+            raise RuntimeError("gateway failed")
+
+        monkeypatch.setattr(host.gateway, "start", _boom_gateway)
+        res_fail = await host.run_dialogue_turn(lanlan_name="Xiao8", session_key="main", prompt_text="Fail start")
+        assert res_fail.ok is False and res_fail.fallback is True and res_fail.reason == "runtime_error"
+        sess_after = await host.ledger.get_session(res_a.session_id)
+        assert sess_after is not None and sess_after.status == "closed"
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_bind_channel_session_rejects_cross_character_session_id(tmp_path: Path) -> None:
+    """Explicitly binding character B to character A's dialogue session_id must raise ValueError."""
+    ledger = Ledger(tmp_path / "cross_char.db")
+    try:
+        _b1, sess_a, _c1 = await ledger.bind_channel_session("Xiao8", "main", "main")
+        with pytest.raises(ValueError, match="belongs to"):
+            await ledger.bind_channel_session("Yui", "main", "main", session_id=sess_a.id)
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_dialogue_turn_max_turns_does_not_leak_pre_tool_narration(tmp_path: Path) -> None:
+    """Hitting max_turns or ending empty after pre-tool narration must fall back, never speak narration."""
+    from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
+    from tests.unit.nekopower.host_fakes import scripted_runtime
+
+    # 1. max_turns exhausted after pre-tool narration
+    llm_max = ScriptedLLM(
+        [
+            [
+                say("Let me check memory first..."),
+                call("recall_memory", {"query": "tea"}),
+                finish("tool_calls"),
+            ],
+            [
+                say("Let me check recent tasks too..."),
+                call("recent_tasks", {}),
+                finish("tool_calls"),
+            ],
+        ]
+    )
+    host1 = NekoPowerHost(
+        root=tmp_path / "max_turns_narration",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-user"}
+        ),
+        runtime_factory=scripted_runtime(lambda _spec: llm_max),
+        memory_bridge=_FakeMemoryBridge(),
+    )
+    try:
+        res1 = await host1.run_dialogue_turn(
+            lanlan_name="Xiao8",
+            prompt_text="Check in warmly.",
+            max_requests=2,
+        )
+        assert res1.ok is False
+        assert res1.fallback is True
+        assert res1.reason in {"runtime_error", "empty_reply"}
+        assert res1.text == ""
+        assert len(llm_max.requests) == 2
+    finally:
+        await host1.shutdown()
+
+    # 2. Pre-tool narration followed by empty final message (EndedEvent.reason='completed', text='')
+    llm_empty_final = ScriptedLLM(
+        [
+            [
+                say("Let me check memory first..."),
+                call("recall_memory", {"query": "tea"}),
+                finish("tool_calls"),
+            ],
+            [finish("stop")],
+        ]
+    )
+    host2 = NekoPowerHost(
+        root=tmp_path / "narration_then_empty",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-user"}
+        ),
+        runtime_factory=scripted_runtime(lambda _spec: llm_empty_final),
+        memory_bridge=_FakeMemoryBridge(),
+    )
+    try:
+        res2 = await host2.run_dialogue_turn(
+            lanlan_name="Xiao8",
+            prompt_text="Check in warmly.",
+            max_requests=3,
+        )
+        assert res2.ok is False
+        assert res2.fallback is True
+        assert res2.reason == "empty_reply"
+        assert res2.text == ""
+        assert len(llm_empty_final.requests) == 2
+    finally:
+        await host2.shutdown()
+
+    # 3. Truncated final reply (stop_reason='length') must fall back, not speak a cut-off sentence
+    llm_truncated = ScriptedLLM([[say("Hey, I was going to say"), finish("length")]])
+    host3 = NekoPowerHost(
+        root=tmp_path / "truncated_dialogue",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-user"}
+        ),
+        runtime_factory=scripted_runtime(lambda _spec: llm_truncated),
+        memory_bridge=_FakeMemoryBridge(),
+    )
+    try:
+        res3 = await host3.run_dialogue_turn(
+            lanlan_name="Xiao8",
+            prompt_text="Check in warmly.",
+            max_requests=3,
+        )
+        assert res3.ok is False
+        assert res3.fallback is True
+        assert res3.reason == "empty_reply"
+        assert res3.text == ""
+        # Dialogue profile also skips coding/subagent output-cutoff continuation nudges.
+        assert len(llm_truncated.requests) == 1
+    finally:
+        await host3.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_dialogue_turn_empty_reply_does_not_trigger_subagent_summary_nudge(tmp_path: Path) -> None:
+    """Empty final reply on prompt_profile='dialogue' must NOT trigger MULTI-02 subagent summary prompt."""
+    from tests.unit.nekopower.fakes import ScriptedLLM, finish, say
+    from tests.unit.nekopower.host_fakes import scripted_runtime
+
+    llm = ScriptedLLM(
+        [
+            [finish("stop")],
+            [say("Summary of findings for the lead agent."), finish("stop")],
+        ]
+    )
+    host = NekoPowerHost(
+        root=tmp_path / "empty_no_nudge",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-user"}
+        ),
+        runtime_factory=scripted_runtime(lambda _spec: llm),
+        memory_bridge=_FakeMemoryBridge(),
+    )
+    try:
+        res = await host.run_dialogue_turn(
+            lanlan_name="Xiao8",
+            prompt_text="Decide whether to check in.",
+            max_requests=3,
+        )
+        assert res.ok is False
+        assert res.fallback is True
+        assert res.reason == "empty_reply"
+        assert res.text == ""
+        # Strictly 1 LLM call: MULTI-02 subagent summary nudge never fired.
+        assert len(llm.requests) == 1
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_dialogue_capabilities_and_images_unsupported_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Text-only Messenger model reports supports_images=False and rejects inbound images with fallback."""
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+
+    import app.agent_server as agent_server_facade
+    import app.agent_server.api_runtime as api_runtime
+    import nekopower.host.channel as channel_mod
+    from nekopower.host.role_models import SLOT_NOT_FOUND, SlotUnavailable
+    from tests.unit.nekopower.fakes import ScriptedLLM, finish, say
+    from tests.unit.nekopower.host_fakes import scripted_runtime
+
+    class _TextOnlySlots:
+        def __init__(self) -> None:
+            self.by_id = {
+                "slot_text_only": SimpleNamespace(
+                    slot_id="slot_text_only",
+                    name="Text Only Agent",
+                    source="host_follow",
+                    host_api="agent",
+                    model="text-only-model",
+                    base_url="http://127.0.0.1:9997/v1",
+                    api_key="sk-text",
+                    provider_type=None,
+                    protocol="openai",
+                    capabilities=("tool_calling",),
+                    timeout_seconds=60.0,
+                    configured=True,
+                    free=False,
+                    error_code="",
+                ),
+            }
+
+        async def list(self) -> list[Any]:
+            return list(self.by_id.values())
+
+        async def resolve(self, slot_id: str) -> Any:
+            if slot_id not in self.by_id:
+                raise SlotUnavailable(SLOT_NOT_FOUND)
+            return self.by_id[slot_id]
+
+        async def tier(self, _host_api: str) -> dict[str, Any]:
+            return {
+                "model": "text-only-model",
+                "base_url": "http://127.0.0.1:9997/v1",
+                "api_key": "sk-text",
+            }
+
+    llm = ScriptedLLM([[say("Should never be called with unsupported image"), finish("stop")]])
+    host = NekoPowerHost(
+        root=tmp_path / "text_only_messenger",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "text-only-model", "base_url": "http://127.0.0.1:9997/v1", "api_key": "sk-text"}
+        ),
+        model_slots=_TextOnlySlots(),
+        runtime_factory=scripted_runtime(lambda _spec: llm),
+        memory_bridge=_FakeMemoryBridge(),
+    )
+    try:
+        caps = await host.dialogue_capabilities(lanlan_name="Xiao8")
+        assert caps == {"ready": True, "supports_images": False, "reason": ""}
+
+        # Passing an inbound image to a text-only Messenger must fall back with 0 LLM requests.
+        tiny_png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nfake").decode("ascii")
+        res = await host.run_dialogue_turn(
+            lanlan_name="Xiao8",
+            prompt_text="Comment on screen.",
+            images=[{"data": tiny_png_b64, "mime_type": "image/png"}],
+        )
+        assert res.ok is False
+        assert res.fallback is True
+        assert res.reason == "images_unsupported"
+        assert len(llm.requests) == 0
+
+        # HTTP GET /nekopower/dialogue/capabilities must NEVER lazily build NekoPowerHost when cold.
+        ready_host_called = False
+
+        async def _fail_if_built() -> Any:
+            nonlocal ready_host_called
+            ready_host_called = True
+            raise AssertionError("ready_host must never be called by GET /nekopower/dialogue/capabilities")
+
+        async def _fake_cold_probe() -> dict[str, Any]:
+            return {"ready": True, "supports_images": False, "reason": ""}
+
+        monkeypatch.setattr(api_runtime, "nekopower_on", lambda: True)
+        monkeypatch.setattr(agent_server_facade, "_check_agent_api_gate", lambda: {"ready": True, "is_free_version": False})
+        monkeypatch.setattr(api_runtime, "peek_host", lambda: None)
+        monkeypatch.setattr(api_runtime, "ready_host", _fail_if_built)
+        monkeypatch.setattr(channel_mod, "probe_cold_dialogue_capabilities", _fake_cold_probe)
+
+        resp_payload = await api_runtime.nekopower_dialogue_capabilities(lanlan_name="Xiao8")
+        assert resp_payload == {"ready": True, "supports_images": False, "reason": ""}
+        assert ready_host_called is False
+        # Verify the route itself is mounted without trailing slash and gated by internal auth.
+        client = TestClient(api_runtime.app)
+        unauth = client.get("/nekopower/dialogue/capabilities", params={"lanlan_name": "Xiao8"})
+        assert unauth.status_code == 401
     finally:
         await host.shutdown()

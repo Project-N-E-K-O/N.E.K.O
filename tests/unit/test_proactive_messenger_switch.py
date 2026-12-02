@@ -177,6 +177,7 @@ def _build_service_harness(
     messenger_post_handler: object = None,
     banned_terms: list[str] | None = None,
     conversation_model_supports_vision: bool = True,
+    messenger_supports_images: bool = True,
 ) -> SimpleNamespace:
     """Create an isolated end-to-end harness for handle_proactive_chat."""
     monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
@@ -295,6 +296,15 @@ def _build_service_harness(
     post_calls: list[dict[str, object]] = []
 
     async def _fake_http_get(url: str, **_kwargs):
+        if "/nekopower/dialogue/capabilities" in url:
+            return _FakeResponse(
+                status_code=200,
+                json_data={
+                    "ready": True,
+                    "supports_images": messenger_supports_images,
+                    "reason": "",
+                },
+            )
         if "/followup_topics/" in url:
             return _FakeResponse(status_code=200, json_data={"topics": []})
         return _FakeResponse(status_code=200, text="Master | Hello there")
@@ -499,6 +509,7 @@ async def test_nekopower_on_calls_messenger_endpoint_and_commits_delivery(
     assert payload["session_key"] == "main"
     assert payload["channel_kind"] == "main"
     assert payload["memory_scope"] == "main"
+    assert payload["context_tier"] == "screen"
     assert payload["language"] == "en"
     assert payload["max_output_tokens"] == config.PROACTIVE_MESSENGER_MAX_OUTPUT_TOKENS
     assert payload["max_requests"] == config.PROACTIVE_MESSENGER_MAX_REQUESTS
@@ -752,6 +763,7 @@ async def test_privacy_mode_on_at_entry_strips_screen_context_and_images(
     assert len(messenger_posts) == 1
     payload = messenger_posts[0]["json"]
     assert payload["images"] == []
+    assert payload["context_tier"] == "private"
     assert "secret_ide_session" not in payload["prompt_text"]
     assert "secret_ide_session" not in payload["system_context"]
 
@@ -790,8 +802,36 @@ async def test_privacy_mode_enabled_mid_round_strips_activity_and_images(
     assert len(messenger_posts) == 1
     payload = messenger_posts[0]["json"]
     assert payload["images"] == []
+    assert payload["context_tier"] == "private"
     assert "secret_ide_session" not in payload["prompt_text"]
     assert "secret_ide_session" not in payload["system_context"]
+
+
+@pytest.mark.asyncio
+async def test_vision_disabled_without_privacy_mode_emits_activity_context_tier(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    harness = _build_service_harness(
+        monkeypatch,
+        tmp_path,
+        agent_enabled=True,
+        privacy_mode=False,
+        vision_enabled=False,
+    )
+
+    result = await _invoke_proactive(harness, enabled_modes=["news"])
+
+    assert result.status_code == 200
+    assert result.body["action"] == "chat"
+    messenger_posts = [
+        c for c in harness.post_calls if "/nekopower/dialogue/proactive_turn" in str(c["url"])
+    ]
+    assert len(messenger_posts) == 1
+    payload = messenger_posts[0]["json"]
+    assert payload["images"] == []
+    assert payload["context_tier"] == "activity"
+    assert "secret_ide_session" in payload["prompt_text"]
 
 
 @pytest.mark.asyncio
@@ -1320,3 +1360,42 @@ async def test_text_only_chat_model_passes_screenshot_to_messenger_and_omits_ima
         harness.mgr.finish_proactive_delivery.await_args.kwargs["vision_screenshot_b64"]
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_text_only_messenger_skips_screenshot_capture_and_omits_screen_section(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """When neither chat/vision nor Messenger agent model supports images, skip screenshot capture and screen_section."""
+    jpeg_b64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgc="
+    harness = _build_service_harness(
+        monkeypatch,
+        tmp_path,
+        agent_enabled=True,
+        privacy_mode=False,
+        vision_enabled=True,
+        conversation_model_supports_vision=False,
+        messenger_supports_images=False,
+        sources_override=(
+            ["vision"],
+            {"vision": {"window_title": "SecretEditorWindow", "screenshot_b64": jpeg_b64}},
+            False,
+        ),
+        fresh_screenshot_b64=jpeg_b64,
+    )
+
+    result = await _invoke_proactive(harness, enabled_modes=["vision"])
+
+    assert result.status_code == 200
+    assert result.body["action"] == "chat"
+    # No wasted desktop/frontend screenshot capture when neither vision nor Messenger supports images.
+    harness.mgr.request_fresh_screenshot.assert_not_awaited()
+    messenger_posts = [
+        c for c in harness.post_calls if "/nekopower/dialogue/proactive_turn" in str(c["url"])
+    ]
+    assert len(messenger_posts) == 1
+    payload = messenger_posts[0]["json"]
+    assert payload["images"] == []
+    assert "SecretEditorWindow" not in payload["prompt_text"]
+    assert "SecretEditorWindow" not in payload["system_context"]

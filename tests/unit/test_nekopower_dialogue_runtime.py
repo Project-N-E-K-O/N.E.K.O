@@ -686,3 +686,56 @@ async def test_oversized_multimodal_user_text_spills_while_preserving_image(tmp_
     finally:
         await session.close()
 
+
+async def test_runtime_prompt_converts_invalid_images_to_error_event_preserving_serial(tmp_path: Path) -> None:
+    """InProcessRuntime.prompt and SubprocessRuntime.prompt must emit ErrorEvent instead of raising ValidationError."""
+    # 1. InProcessRuntime.prompt
+    llm = ScriptedLLM([[say("unused"), finish()]])
+    inproc_events = Recorder()
+
+    async def _opener(spec: TaskAgentSpec, host: Any, on_event: Any) -> TaskAgentSession:
+        async def _factory() -> ScriptedLLM:
+            return llm
+
+        provider = LLMClientProvider(spec.model, client_factory=_factory)
+        return await TaskAgentSession.open(spec, host, on_event, model=provider)
+
+    inproc_dir = tmp_path / "inproc"
+    inproc_dir.mkdir(parents=True, exist_ok=True)
+    inproc = InProcessRuntime(inproc_events, NoHost(), open_session=_opener)
+    spec = make_spec(inproc_dir, session_id="s-inproc", prompt_profile="dialogue")
+    try:
+        await inproc.start(spec)
+        await inproc_events.wait_for(lambda event: event.get("type") == "started")
+        await inproc.prompt(
+            "s-inproc",
+            "bad image payload",
+            serial=77,
+            images=[{"data": "not!valid!base64", "mime_type": "image/png"}],
+        )
+        errs = inproc_events.of("error")
+        assert len(errs) == 1
+        assert errs[0]["command"] == "prompt"
+        assert errs[0]["serial"] == 77
+        assert errs[0]["session_id"] == "s-inproc"
+    finally:
+        await inproc.shutdown()
+
+    # 2. SubprocessRuntime.prompt (validation rejects before touching subprocess transport)
+    sub_events = Recorder()
+    sub = SubprocessRuntime(sub_events, NoHost())
+    try:
+        await sub.prompt(
+            "s-sub",
+            "too many images",
+            serial=88,
+            images=[{"data": _TINY_B64, "mime_type": "image/png"}] * (PROMPT_IMAGE_MAX_COUNT + 1),
+        )
+        sub_errs = sub_events.of("error")
+        assert len(sub_errs) == 1
+        assert sub_errs[0]["command"] == "prompt"
+        assert sub_errs[0]["serial"] == 88
+        assert sub_errs[0]["session_id"] == "s-sub"
+    finally:
+        await sub.shutdown()
+

@@ -831,7 +831,7 @@ class HttpMemoryBridge:
         if language:
             body["language"] = str(language)
         if norm.scope == "scoped":
-            body["subjects"] = list(norm.subjects)
+            body["subjects"] = [item.to_dict() for item in norm.subjects]
         try:
             resp = await self._client().post(
                 self._url(f"/query_memory/{encoded}"),
@@ -898,7 +898,7 @@ class HttpMemoryBridge:
         encoded = self._encode_name(lanlan_name)
         if not encoded or norm.scope != "scoped" or not norm.subjects:
             return ""
-        body: Dict[str, Any] = {"subjects": list(norm.subjects)}
+        body: Dict[str, Any] = {"subjects": [item.to_dict() for item in norm.subjects]}
         if language:
             body["language"] = str(language)
         try:

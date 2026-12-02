@@ -1131,7 +1131,7 @@ async def _run_phase2_generation(
                 messages[1] = HumanMessage(content=human_text)
 
         vision_declined = False
-        if vision_consent_required or screenshot_b64:
+        if (not privacy_active) or vision_consent_required or screenshot_b64:
             try:
                 await _check_proactive_vision_consent(live_consent_check)
             except Exception:

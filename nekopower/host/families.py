@@ -792,7 +792,6 @@ class Families:
             item
             for item in members
             if item.kind == "single"
-            and item.kind != SESSION_KIND_DIALOGUE
             and (not item.project or item.project == DEFAULT_PROJECT)
         ]
         if not members:

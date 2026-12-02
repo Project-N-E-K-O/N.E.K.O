@@ -841,7 +841,7 @@ class Board:
                 "card": card(channel_by_id[binding.session_id]),
             }
             for binding in rows.channel_bindings
-            if binding.session_id in channel_by_id
+            if binding.session_id in channel_by_id and not shelved(channel_by_id[binding.session_id])
         ]
         result: dict[str, Any] = {"projects": listed, "loose": cards(loose, settings.BOARD_LOOSE_CARDS_MAX)}
         if channels:

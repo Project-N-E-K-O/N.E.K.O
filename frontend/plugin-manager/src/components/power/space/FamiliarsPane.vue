@@ -342,7 +342,7 @@ let editorTurn = 0
 const draft = reactive({ name: '', title: '', duty: '', summary: '', preset: '', model: '' })
 // The card as it was when the editor was opened, and whose it is.
 const opened = reactive({ id: '', name: '', title: '', duty: '', summary: '', preset: '', kind: '', runtime: '', model: '' })
-const renameable = computed(() => ['project', 'line', 'single'].includes(opened.kind))
+const renameable = computed(() => ['project', 'line', 'single', 'dialogue'].includes(opened.kind))
 // The one chosen is merged into another member of its project.
 const merging = ref(false)
 const mergeInto = ref('')
@@ -354,7 +354,7 @@ let carried = { id: '', said: '' }
 const slots = ref<RoleModelSlot[]>([])
 const slotsRead = ref(false)
 // A leader, a member, one that works on its own: not a copy or one another started, which go by whoever they are of.
-const modelSettable = computed(() => ['project', 'line', 'single'].includes(opened.kind))
+const modelSettable = computed(() => ['project', 'line', 'single', 'dialogue'].includes(opened.kind))
 // Begun in the other runtime, it is sent to the model that runtime is set to, whatever is chosen here.
 const modelInDsh = computed(() => !!draft.model && !!opened.runtime && opened.runtime !== 'builtin')
 // The kinds a familiar can be made, read when the editor is opened: the project's own templates among them.
@@ -393,7 +393,10 @@ let turn = 0
 const members = computed<BoardCard[]>(() => {
   const now = board.value
   if (!now) return []
-  if (props.project === null) return now.loose ?? []
+  if (props.project === null) {
+    const channelCards = (now.channels ?? []).map(item => item.card).filter((c): c is BoardCard => Boolean(c?.id))
+    return [...(now.loose ?? []), ...channelCards]
+  }
   return (now.projects ?? []).find(project => project.name === props.project)?.members ?? []
 })
 const hasLeader = computed(() => members.value.some(card => card.leader))
@@ -429,7 +432,7 @@ watch(views, allowed => {
 })
 // A leader, and one that works in a project or on its own, is dismissed; not one that was already.
 const dismissable = computed(() =>
-  ['project', 'line', 'single'].includes(selected.value?.kind ?? '') && selected.value?.shelved !== 'dismissed')
+  ['project', 'line', 'single', 'dialogue'].includes(selected.value?.kind ?? '') && selected.value?.shelved !== 'dismissed')
 // The members of its project the one chosen can be merged into: those that take work, itself apart.
 // Only a member is merged, and only into a member: a leader is neither.
 const mergeTargets = computed(() => {

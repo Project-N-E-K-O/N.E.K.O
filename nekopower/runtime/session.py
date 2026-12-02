@@ -3997,7 +3997,12 @@ class TaskAgentSession(SessionInbox):
         self._turns_since_task_write += 1
         self._turns_since_task_nudge += 1
 
-        if message.stop_reason == "length" and not message.tool_calls and not cancelled:
+        if (
+            message.stop_reason == "length"
+            and not message.tool_calls
+            and not cancelled
+            and self.spec.prompt_profile != "dialogue"
+        ):
             if (
                 self._output_nudges < MAX_OUTPUT_CUT_OFF_NUDGES
                 and self._recovery_nudges < MAX_TOTAL_RECOVERY_NUDGES
@@ -5258,6 +5263,7 @@ class TaskAgentSession(SessionInbox):
                     # the parent does not receive "(it handed back nothing)".
                     if (
                         not self.spec.top_level
+                        and self.spec.prompt_profile != "dialogue"
                         and not subagent_empty_retried
                         and (self.spec.limits.max_turns is None or requests < self.spec.limits.max_turns)
                         and last is not None

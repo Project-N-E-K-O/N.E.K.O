@@ -638,8 +638,10 @@ class InProcessRuntime:
         serial: int | None = None,
         images: Sequence[Any] | None = (),
     ) -> None:
-        await self._core.handle(
-            protocol.PromptCommand(
+        from pydantic import ValidationError
+
+        try:
+            cmd = protocol.PromptCommand(
                 session_id=session_id,
                 text=text,
                 opening=opening,
@@ -647,7 +649,10 @@ class InProcessRuntime:
                 serial=serial,
                 images=tuple(images or ()),
             )
-        )
+        except ValidationError as exc:
+            self._core._reject(session_id, "prompt", str(exc), serial)
+            return
+        await self._core.handle(cmd)
 
     async def steer(self, session_id: str, text: str, *, human: bool = True, serial: int | None = None) -> None:
         await self._core.handle(

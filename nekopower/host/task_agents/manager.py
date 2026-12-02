@@ -261,8 +261,9 @@ class TaskAgentManager(
             **({"dsh_factory": dsh_runtime_factory} if dsh_runtime_factory is not None else {}),
         )
         self._sessions: dict[str, _Session] = {}
-        # Event callbacks for 1:1 silent dialogue sessions driven directly by ``ChannelService``.
+        # Event callbacks and active pre-request budget states for 1:1 silent dialogue sessions driven by ``ChannelService``.
         self._dialogue_listeners: dict[str, Callable[[dict[str, Any]], None]] = {}
+        self._dialogue_budget: dict[str, dict[str, Any]] = {}
         # Direct /runs may ask without starting a model runtime or taking a session slot.
         self._direct_questions: dict[str, _Session] = {}
         self._queue: deque[str] = deque()
@@ -1141,14 +1142,21 @@ class TaskAgentManager(
         self._events.put_nowait({**event, "_taint_tracked": True})
 
     def register_dialogue_listener(
-        self, session_id: str, listener: Callable[[dict[str, Any]], None]
+        self,
+        session_id: str,
+        listener: Callable[[dict[str, Any]], None],
+        *,
+        budget_state: dict[str, Any] | None = None,
     ) -> None:
-        """Route built-in runtime events for a silent dialogue session to ``listener``."""
+        """Route built-in runtime events and pre-request budget checks for a silent dialogue session."""
         self._dialogue_listeners[session_id] = listener
+        if budget_state is not None:
+            self._dialogue_budget[session_id] = budget_state
 
     def unregister_dialogue_listener(self, session_id: str) -> None:
-        """Stop routing runtime events for ``session_id`` to a dialogue listener."""
+        """Stop routing runtime events and budget checks for ``session_id`` to a dialogue listener."""
         self._dialogue_listeners.pop(session_id, None)
+        self._dialogue_budget.pop(session_id, None)
 
     def dialogue_runtime(self) -> Any:
         """Return the built-in runtime shared with dialogue sessions (lazy-created on first use)."""
@@ -1164,14 +1172,12 @@ class TaskAgentManager(
         """Resolve a bounded ``ModelConfig`` for a messenger dialogue session.
 
         Returns ``(model_config_or_none, is_free, session_model_columns)``.
-        Follows the ``messenger`` preset default (``model="agent"`` tier) and any
-        user-configured slot override without exposing ``conversation``/``vision``
-        tiers to third-party plugins.
+        Routes through ``session_model(session, record=True)`` so per-session
+        model overrides (``set_model``) and previously
+        settled model identities are honored consistently across turns without
+        exposing ``conversation``/``vision`` tiers to third-party plugins.
         """
-        async def _no_starter() -> Any:
-            return None
-
-        choice = await self.role_models.choose(session.preset or "messenger", None, _no_starter)
+        choice = await self.session_model(session, record=True)
         if choice.config is None:
             return None, bool(choice.free), {}
         cfg = {
@@ -1183,9 +1189,28 @@ class TaskAgentManager(
         model_cfg = await self._model_of(cfg, resolve_fallback=False)
         return model_cfg, bool(choice.free), choice.columns()
 
+    async def dialogue_model_capabilities(self, session: Session | None) -> dict[str, Any]:
+        """Return read-only readiness and image-input capability for a Messenger dialogue session."""
+        if session is not None:
+            choice = await self.session_model(session, record=False)
+        else:
+            choice = await self._new_session_model("messenger")
+        if choice.config is None:
+            return {"ready": False, "supports_images": False, "reason": "agent_api_not_ready"}
+        if "supports_images" in choice.config:
+            supports_images = bool(choice.config["supports_images"])
+        else:
+            supports_images = await self._sees_images(choice.config)
+        return {"ready": True, "supports_images": bool(supports_images), "reason": ""}
+
     async def check_dialogue_quota(self, session_id: str, *, free: bool) -> tuple[bool, str]:
         """Pre-check free daily quota and per-run usage limits before starting a dialogue turn."""
-        if free and self._quota_check is not None:
+        if not free:
+            return True, ""
+        now = self._ledger._clock()
+        if bool(getattr(self, "_quota_out", False)) and now < float(getattr(self, "_quota_asked_again_at", 0.0)):
+            return False, "quota_exhausted"
+        if self._quota_check is not None:
             try:
                 allowed = bool(await self._quota_check(f"dialogue:{session_id}"))
             except asyncio.CancelledError:
@@ -1193,6 +1218,7 @@ class TaskAgentManager(
             except Exception:  # noqa: BLE001 - fail safe to fallback when quota check cannot complete
                 return False, "quota_exhausted"
             if not allowed:
+                self._note_quota(False)
                 return False, "quota_exhausted"
         return True, ""
 
@@ -1238,18 +1264,22 @@ class TaskAgentManager(
                 raise
             except Exception:  # noqa: BLE001 - treat metering failure as quota-exhausted for safety
                 still_allowed = False
-        if self._token_meter is not None and (input_tokens > 0 or output_tokens > 0):
+        metered_input = max(0, int(input_tokens)) + max(0, int(cache_write))
+        metered_output = max(0, int(output_tokens))
+        if self._token_meter is not None and (metered_input > 0 or metered_output > 0):
             try:
                 if not await self._token_meter(
                     f"dialogue:{session_id}",
-                    max(0, int(input_tokens)),
-                    max(0, int(output_tokens)),
+                    metered_input,
+                    metered_output,
                 ):
                     still_allowed = False
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - treat token metering failure conservatively
                 still_allowed = False
+        if not still_allowed:
+            self._note_quota(False)
         return still_allowed
 
     async def _pump_events(self) -> None:
