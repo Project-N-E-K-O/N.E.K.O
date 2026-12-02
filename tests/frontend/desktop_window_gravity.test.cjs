@@ -2624,9 +2624,6 @@ function installPlaygroundPointerDrag(r) {
     _NEKO_IDLE_CAT1_PLAYGROUND_MIN_CLICK_DRAG_PX: 5,
     _NEKO_IDLE_CAT1_PLAYGROUND_AIR_ASSET_URL: 'air.gif',
     _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SWEEP_STEP_PX: 16,
-    _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SWEEP_MAX_STEPS: 8,
-    _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SWEEP_STEP_PX: 16,
-    _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SWEEP_MAX_STEPS: 8,
     _getNekoIdleCat1PlaygroundBodyVisibleInsetsPx: () => ({ left: 0, right: 0, top: 0, bottom: 0 }),
     _getNekoIdleCat1PlaygroundViewportBottomPx: () => r.window.innerHeight,
     _getNekoIdleCat1PlaygroundViewportTopPx: () => 0,
@@ -3854,4 +3851,3 @@ test('unload releases observers, frames and subscriptions; Web creates no gravit
   assert.equal(web.window.NekoDesktopWindowGravity, undefined);
   assert.deepEqual(web.resources(), { frames: 0, observers: 0, subscribers: 0 });
 });
-
