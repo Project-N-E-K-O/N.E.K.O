@@ -76,21 +76,18 @@ def test_fallback_profiles_mirror_api_providers_json():
     assert DEFAULT_ASSIST_API_KEY_FIELDS == data['assist_api_key_fields']
 
 
-# Google shut these down (https://aistudio.google.com/docs/deprecations): gemini-2.5-flash
-# and gemini-2.5-pro on 2026-12-01, their dated / preview variants earlier. OpenRouter no
-# longer serves google/gemini-2.5-flash. A default pointing at one breaks every user of
-# that tier who has not typed a model of their own. Other 2.5 siblings (flash-lite,
-# flash-image, native-audio) are separate models with their own dates, so they are not
-# matched by prefix.
+# Gemini text models a default must not use (https://aistudio.google.com/docs/deprecations):
+#   - gemini-2.5-flash / gemini-2.5-pro: shut down on 2026-12-01 (dated / preview variants
+#     earlier); OpenRouter no longer serves google/gemini-2.5-flash.
+#   - gemini-2.5-flash-lite: no shutdown date, but "Access to gemini-2.5-flash-lite requires
+#     prior Gemini 2.5 model usage", so a new key cannot call it; Requesty's model list also
+#     marks it retired on 2026-10-16.
+# A default pointing at one breaks every user of that tier who has not typed a model of
+# their own. Other 2.5 siblings (flash-image, native-audio, TTS) are separate models with
+# their own dates, so they are not matched by prefix.
 _RETIRED_UPSTREAM_MODEL = re.compile(
-    r'gemini-2\.5-pro(?:-.+)?|gemini-2\.5-flash(?:-preview-\d{2}-\d{2,4})?'
+    r'gemini-2\.5-pro(?:-.+)?|gemini-2\.5-flash(?:-lite)?(?:-preview-\d{2}-\d{2,4})?'
 )
-# Retired on one router only. Google announces no shutdown for gemini-2.5-flash-lite and
-# the official gemini / atlascloud tiers still default to it, but Requesty's model list
-# marks it retired on 2026-10-16.
-_RETIRED_ROUTER_MODELS = frozenset({
-    ('requesty', 'google/gemini-2.5-flash-lite'),
-})
 
 
 @pytest.mark.parametrize('profiles_name', [
@@ -98,7 +95,7 @@ _RETIRED_ROUTER_MODELS = frozenset({
     'DEFAULT_CORE_API_PROFILES',
 ])
 def test_defaults_avoid_retired_models(profiles_name):
-    """No tier may default to a model its vendor or router has shut down."""
+    """No tier may default to a Gemini 2.5 text model a new key cannot use."""
     import config
 
     offenders = []
@@ -108,8 +105,7 @@ def test_defaults_avoid_retired_models(profiles_name):
                 continue
             # Router ids carry a vendor prefix ("google/..."); variants a ":suffix".
             upstream = value.rsplit('/', 1)[-1].split(':', 1)[0]
-            if (_RETIRED_UPSTREAM_MODEL.fullmatch(upstream)
-                    or (tier, value) in _RETIRED_ROUTER_MODELS):
+            if _RETIRED_UPSTREAM_MODEL.fullmatch(upstream):
                 offenders.append((tier, field, value))
     assert offenders == []
 
@@ -117,8 +113,9 @@ def test_defaults_avoid_retired_models(profiles_name):
 def test_retired_model_pattern_scope():
     """The pattern catches retired variants without sweeping in live 2.5 siblings."""
     for model in ('gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-pro-preview-06-05',
-                  'gemini-2.5-flash-preview-09-2025', 'gemini-2.5-flash-preview-05-20'):
+                  'gemini-2.5-flash-preview-09-2025', 'gemini-2.5-flash-preview-05-20',
+                  'gemini-2.5-flash-lite', 'gemini-2.5-flash-lite-preview-09-2025'):
         assert _RETIRED_UPSTREAM_MODEL.fullmatch(model), model
-    for model in ('gemini-2.5-flash-lite', 'gemini-2.5-flash-image',
+    for model in ('gemini-2.5-flash-image', 'gemini-2.5-flash-preview-tts',
                   'gemini-2.5-flash-native-audio-preview-12-2025', 'gemini-3.5-flash-lite'):
         assert not _RETIRED_UPSTREAM_MODEL.fullmatch(model), model

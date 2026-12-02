@@ -27,7 +27,7 @@ https://generativelanguage.googleapis.com/v1beta/openai/
 | 用途                          | 推荐模型                   |
 |-------------------------------|---------------------------|
 | Agent                       | `gemini-3.8-flash`        |
-| Emotion Analysis              | `gemini-2.5-flash-lite`   |
+| Emotion Analysis              | `gemini-3.5-flash-lite`   |
 
 ## 控制 Thinking
 
@@ -41,6 +41,23 @@ extra_body = {
         "google": {
             "thinking_config": {
                 "thinking_budget": 0
+            }
+        }
+    }
+}
+```
+
+### 最低 Thinking（用于 Gemini Flash-Lite 3.x，如 gemini-3.5-flash-lite / gemini-3.1-flash-lite）
+
+Gemini 3.x 不能关闭 thinking，Flash-Lite 的最低档是 `minimal`（`EXTRA_BODY_GEMINI_3_MINIMAL`）。
+
+```python
+extra_body = {
+    "extra_body": {
+        "google": {
+            "thinking_config": {
+                "thinking_level": "minimal",
+                "include_thoughts": False
             }
         }
     }
@@ -101,7 +118,7 @@ if result_text.startswith("```"):
   "description": "Google AI 辅助模型，国内无法使用",
   "openrouter_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
   "memory_model": "gemini-3.1-flash-lite",
-  "recognition_model": "gemini-2.5-flash-lite",
+  "recognition_model": "gemini-3.5-flash-lite",
   "vision_model": "gemini-3.8-flash"
 }
 ```

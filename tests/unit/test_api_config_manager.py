@@ -295,7 +295,7 @@ class TestRequestyResolution:
         for task, model in {
             'conversation': 'google/gemini-3.5-flash-lite',
             'summary': 'google/gemini-3.5-flash-lite',
-            'emotion': 'google/gemini-3.1-flash-lite',
+            'emotion': 'google/gemini-3.5-flash-lite',
             'vision': 'google/gemini-3.5-flash-lite',
             'agent': 'google/gemini-3.8-flash',
         }.items():
@@ -470,7 +470,7 @@ class TestAtlasCloudResolution:
         for task, model in {
             'conversation': 'google/gemini-3.1-flash-lite',
             'summary': 'deepseek-ai/deepseek-v4-flash',
-            'emotion': 'google/gemini-2.5-flash-lite',
+            'emotion': 'google/gemini-3.5-flash-lite',
             'vision': 'google/gemini-3.1-flash-lite',
             'agent': 'google/gemini-3-flash-preview',
         }.items():

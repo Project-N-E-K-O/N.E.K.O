@@ -517,6 +517,9 @@ ATLASCLOUD_REASONING_EFFORT: dict[str, tuple[str, str]] = {
     "google/gemini-3-flash-preview": ("minimal", "low"),
     "google/gemini-3.1-flash-lite": ("minimal", "low"),
     "google/gemini-3.5-flash": ("minimal", "low"),
+    # Atlas Cloud recognition default; not measured on Atlas, placed with 3.1-flash-lite /
+    # 3.5-flash (0 reasoning tokens at minimal there) and on the Gemini 3.x minimal floor.
+    "google/gemini-3.5-flash-lite": ("minimal", "low"),
     "google/gemini-3.8-flash": ("low", "low"),
 }
 _ATLASCLOUD_REASONING = RouterReasoningConfig(
