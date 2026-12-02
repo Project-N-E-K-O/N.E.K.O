@@ -75,6 +75,8 @@ def test_fallback_profiles_mirror_api_providers_json():
 # Google shut these down on 2026-12-01 (https://aistudio.google.com/docs/deprecations);
 # OpenRouter no longer serves google/gemini-2.5-flash. A default pointing at one breaks
 # every user of that tier who has not typed a model of their own.
+# gemini-2.5-flash-lite is not listed: Google announces no shutdown for it and the
+# official gemini / atlascloud tiers still default to it (only Requesty marks it retired).
 _RETIRED_DEFAULT_MODELS = frozenset({
     'gemini-2.5-flash',
     'gemini-2.5-pro',
