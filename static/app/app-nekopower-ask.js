@@ -335,7 +335,10 @@
         // Whether an answer was taken is not known yet: nothing more is sent until it is.
         var unknown = false;
         var settling = Boolean(options.settle);
-        var wholeOpen = Boolean(shown.requireWholeBeforeApprove && shown.whole);
+        // Shown whole from the start where "once" alone allows all of it: the Python packages a
+        // familiar's plugin locks, asked about each time (one approval installs every one of them).
+        var packages = Boolean(options.question && options.question.category === 'plugin_dependencies');
+        var wholeOpen = Boolean((shown.requireWholeBeforeApprove || packages) && shown.whole);
         // Keep full plan text visible by default before approval; missing or collapsed plan disables approval buttons.
         var isPlanApproval = Boolean(shown.planApproval || shown.planText);
         var planOpen = true;

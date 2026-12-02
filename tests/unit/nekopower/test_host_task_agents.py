@@ -2506,7 +2506,8 @@ async def test_child_task_agent_runs_under_its_parent_and_reports_back_to_it(hos
     # The child got its part as its work and may not start task agents itself.
     child_spec = next(spec for spec in specs if not spec.top_level)
     assert sorted(child_spec.disabled_tools) == [
-        "ask_session", "cron", "hand_over", "message_session", "schedule_wake", "staff", "start_team", "subagent",
+        "ask_session", "cron", "hand_over", "message_session", "plugins", "schedule_wake", "staff", "start_team",
+        "subagent",
     ]
     assert child.requests[0][-1]["content"].startswith("Your part: count the files\nCount the files in the folder.")
     assert "another task agent" in child.requests[0][0]["content"]

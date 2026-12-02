@@ -44,11 +44,24 @@ _CONFIG_SECRET_FIELDS = (
 
 @pytest.fixture()
 def config_manager(clean_user_data_dir):
-    from utils.config_manager import get_config_manager
+    # The manager and its config directory are shared by the whole session:
+    # put core_config.json back as it was, so an ASR slot or key one test
+    # saves cannot change what a later test reads.
+    from utils.config_manager import get_config_manager, read_cache
 
     manager = get_config_manager('N.E.K.O')
     manager.config_dir.mkdir(parents=True, exist_ok=True)
-    return manager
+    path = manager.config_dir / 'core_config.json'
+    saved = path.read_bytes() if path.exists() else None
+    try:
+        yield manager
+    finally:
+        if saved is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_bytes(saved)
+        manager._core_config_cache = None
+        read_cache.invalidate()
 
 
 @pytest.fixture()

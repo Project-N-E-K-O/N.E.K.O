@@ -759,13 +759,19 @@ class Families:
 
     # -- families ---------------------------------------------------------
 
-    async def _form_family(self, member_ids: tuple[str, ...]) -> tuple[Any, list[str]] | None:
+    async def _form_family(
+        self, member_ids: tuple[str, ...], *, workdir: Callable[[str], Path] | None = None
+    ) -> tuple[Any, list[str]] | None:
         """Make a project of loose task agents that did the same job; returns it and its members, None when none was made.
 
         A project with a directory of its own, where whoever is started in
         it works; its members stay where they worked. Named as a review
         of one of them suggested, else after the card of the one last in
-        use.
+        use. ``workdir`` gives that directory, from the name the project
+        gets, where it is not the one the host gives a project
+        (``HostPaths.project_work_dir``): for a project that writes
+        plugins, ``<data root>/plugin_dev/<name>`` or the folder of a
+        plugin it takes (``nekopower.host.plugin_dev``).
         """
         if self._space is None:
             return None
@@ -779,10 +785,10 @@ class Families:
         members.sort(key=lambda item: item.last_active_at, reverse=True)
         try:
             name, description = await self._family_name(members)
-            workdir = self._paths.project_work_dir(name)
-            await asyncio.to_thread(workdir.mkdir, parents=True, exist_ok=True)
+            directory = workdir(name) if workdir is not None else self._paths.project_work_dir(name)
+            await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=True)
             project = await self._space.open_project(
-                name, description=description, workdir=str(workdir), unless_archived=True, description_by="creator"
+                name, description=description, workdir=str(directory), unless_archived=True, description_by="creator"
             )
             if project is None:
                 return None

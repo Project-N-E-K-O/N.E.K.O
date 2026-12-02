@@ -20,7 +20,7 @@ dependencies = [
   "numpy~=1.26.4",
   "websocket-client>=1.8,<1.10",
   "jinja2",
-  "dashscope==1.27.7",
+  "dashscope==1.27.8",
   "python-multipart",
   # Image-decoder security floor (13.0.0 fixes the 12.x CVE batch).
   "pillow>=13.0.0,<14",

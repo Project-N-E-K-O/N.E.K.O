@@ -27,8 +27,8 @@ Not every tool built here is offered by its name. Those needed only now
 and then are reached through ``more_tools``, by group
 (``ON_DEMAND_GROUPS`` of ``prompts_nekopower_tools.py``): what looks after
 the task agents a session started, what reaches other sessions, the goal
-tools (which the runtime builds and hands in), and what changes who works
-on a project. Such a tool is the same tool it would be by name: built
+tools (which the runtime builds and hands in), what changes who works
+on a project, and the plugins a project writes in the plugin workbench. Such a tool is the same tool it would be by name: built
 from its definition, its arguments checked against it, carried out by the
 same callback. Only where a model reads of it differs: one line of
 ``more_tools`` for its group, and the whole of it when the group is asked for.
@@ -598,6 +598,18 @@ def build_host_tools(
 
         for name in groups["staff"]["tools"]:
             on_demand("staff", name, staff(name))
+
+    if "plugins" in capabilities:
+        # The plugins a project writes in the plugin workbench: the host carries each one out.
+
+        def plugin_tool(name: str) -> Any:
+            async def carry_out(args: dict[str, Any], call: ToolCallInfo) -> str:
+                return said(await ask_host("plugins", {"tool": name, "arguments": dict(args)}, call), "message")
+
+            return carry_out
+
+        for name in groups["plugins"]["tools"]:
+            on_demand("plugins", name, plugin_tool(name))
 
     for group, built in (local or {}).items():
         # The runtime's own (the goal tools): built where the session is, carried out here.
