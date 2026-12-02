@@ -1043,18 +1043,31 @@ async def nekopower_brief(lanlan_name: str, language: Optional[str] = None):
 async def nekopower_proactive_candidates(lanlan_name: str):
     """Return read-only passive task results and vetted space notes for proactive chat.
 
-    Stays cheap and non-lazy: when NekoPower is off, or neither a ledger nor a
-    task agent space exists yet and no host is built, returns empty lists
-    without constructing the host.
+    Stays strictly read-only and non-lazy: when NekoPower is off, or neither a
+    ledger nor a task agent space exists yet and no host is built, returns
+    empty lists. When data exists on disk before the host is started, reads it
+    directly in read-only mode without calling ``ready_host()`` or starting
+    background workers / deferred-task timers.
     """
     if not nekopower_on() or not lanlan_name:
         return {"success": True, "task_results": [], "space_notes": []}
-    from .nekopower_mount import space_exists
+    host = peek_host()
+    if host is not None:
+        candidates = await host.proactive_candidates(lanlan_name=lanlan_name)
+    else:
+        from .nekopower_mount import space_exists
 
-    if peek_host() is None and not await ledger_exists() and not await space_exists():
-        return {"success": True, "task_results": [], "space_notes": []}
-    host = await ready_host()
-    candidates = await host.proactive_candidates(lanlan_name=lanlan_name)
+        if not await ledger_exists() and not await space_exists():
+            return {"success": True, "task_results": [], "space_notes": []}
+        from nekopower.host import mount
+        from nekopower.host.proactive_candidates import (
+            collect_proactive_candidates_from_disk,
+        )
+
+        candidates = await collect_proactive_candidates_from_disk(
+            lanlan_name=lanlan_name,
+            root=mount.configured_root(),
+        )
     return {
         "success": True,
         "task_results": list(candidates.get("task_results") or []),

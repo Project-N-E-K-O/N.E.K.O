@@ -47,6 +47,12 @@ from ._media import _FRAME_SOURCE_PROACTIVE
 _ephemeral_anti_repeat_handled_by_caller: contextvars.ContextVar[bool] = (
     contextvars.ContextVar("_ephemeral_anti_repeat_handled_by_caller", default=False)
 )
+# Task-local list populated by ``handle_text_data`` with chunks that actually
+# crossed the publish boundary, so proactive ephemeral replies only stage text
+# the user actually received into the anti-repeat corpus.
+_ephemeral_published_text_chunks: contextvars.ContextVar[list[str] | None] = (
+    contextvars.ContextVar("_ephemeral_published_text_chunks", default=None)
+)
 from ._shared import (
     _chat_route_config,
     _note_legacy_vision,
@@ -1338,20 +1344,24 @@ class _LifecycleMixin:
             # on_response_done's TTS finalization / turn end / request-ID cleanup.
             # Opposing requirements can coexist only after splitting.
             staged_anti_repeat = None
-            should_stage_anti_repeat = (
-                content_committed
-                and persist_response
-                and (
-                    completion_mode == "response"
-                    or not _ephemeral_anti_repeat_handled_by_caller.get()
-                )
-            )
-            if should_stage_anti_repeat:
+            anti_repeat_text = ""
+            if content_committed and persist_response:
+                if completion_mode == "response":
+                    anti_repeat_text = committed_text
+                elif not _ephemeral_anti_repeat_handled_by_caller.get():
+                    published_chunks = _ephemeral_published_text_chunks.get()
+                    if published_chunks is not None:
+                        anti_repeat_text = _strip_nonverbal_directives(
+                            "".join(published_chunks)
+                        ).strip()
+                    elif not response_cancelled and not interrupter_owned:
+                        anti_repeat_text = committed_text
+            if anti_repeat_text:
                 try:
                     from memory.anti_repeat import get_anti_repeat_corpus
                     staged_anti_repeat = get_anti_repeat_corpus().stage_output(
                         self.lanlan_name,
-                        committed_text,
+                        anti_repeat_text,
                         is_proactive=(completion_mode != "response"),
                     )
                 except Exception as _exc:  # pragma: no cover
@@ -1405,38 +1415,33 @@ class _LifecycleMixin:
             if reply_owner is not None and hasattr(reply_owner, "observation_close_reason"):
                 if reply_owner.observation_close_reason == "unknown":
                     reply_owner.observation_close_reason = observation_reason
-            if completion_mode == "response":
-                done_callback = response_done_callback or self.on_response_done
-                if not completion_taken_over and done_callback:
-                    await done_callback()
-                # Record normal replies only (completion_mode == "response"). Proactive paths already
-                # record through core.finish_proactive_delivery; doing so again duplicates writes.
-                # Same reason/fix as core.finish_proactive_delivery: detach without awaiting. Callers use
-                # return reported_committed below to determine whether this turn committed;
-                # a cancellation point before it would classify sent replies as unsent.
-                if staged_anti_repeat is not None:
-                    try:
-                        from memory.anti_repeat import get_anti_repeat_corpus
-                        get_anti_repeat_corpus().flush_staged_detached(staged_anti_repeat)
-                    except Exception as _exc:  # pragma: no cover
-                        logger.debug(
-                            "[AntiRepeat] flush reply skipped: %s", _exc,
-                        )
-            else:
-                proactive_done_cb = getattr(self, "on_proactive_done", None)
-                if not completion_taken_over and proactive_done_cb:
-                    await proactive_done_cb(content_committed)
-                elif not completion_taken_over and self.on_response_done:
-                    await self.on_response_done()
-                if staged_anti_repeat is not None:
-                    try:
-                        from memory.anti_repeat import get_anti_repeat_corpus
-                        get_anti_repeat_corpus().flush_staged_detached(staged_anti_repeat)
-                    except Exception as _exc:  # pragma: no cover
-                        logger.debug(
-                            "[AntiRepeat] flush proactive ephemeral reply skipped: %s",
-                            _exc,
-                        )
+            def _flush_staged_anti_repeat() -> None:
+                if staged_anti_repeat is None:
+                    return
+                try:
+                    from memory.anti_repeat import get_anti_repeat_corpus
+                    get_anti_repeat_corpus().flush_staged_detached(staged_anti_repeat)
+                except Exception as _exc:  # pragma: no cover
+                    logger.debug(
+                        "[AntiRepeat] flush reply skipped: %s", _exc,
+                    )
+
+            try:
+                if completion_mode == "response":
+                    done_callback = response_done_callback or self.on_response_done
+                    if not completion_taken_over and done_callback:
+                        await done_callback()
+                else:
+                    proactive_done_cb = getattr(self, "on_proactive_done", None)
+                    if not completion_taken_over and proactive_done_cb:
+                        await proactive_done_cb(content_committed)
+                    elif not completion_taken_over and self.on_response_done:
+                        await self.on_response_done()
+            finally:
+                # Always schedule the detached flush when in-memory staging
+                # already succeeded, even if the completion callback raises or
+                # is cancelled (never awaits, preserves original exception).
+                _flush_staged_anti_repeat()
             # Conversation bus's second record: actual spoken text. Unlike instructions, which ask whether
             # providers received it at first chunk, this asks whether she **spoke**
             # through commitment. Streaming alone is insufficient: non-language-only or discarded
@@ -1657,15 +1662,31 @@ class _LifecycleMixin:
         """Append route-safe proactive Phase 2 tool rounds into history and register
         their seating boundaries in ``_proactive_turn_rounds``.
 
-        Strips vendor-private ``extra_content`` (e.g. Gemini ``thought_signature``)
-        and ``reasoning_content`` so rounds generated by a temporary Phase 2 LLM
-        client can always be replayed on the session's active endpoint. Returns
-        the number of assistant tool-call rounds recorded.
+        Idempotent on ``tool_call_id`` so commit/error/cancellation fallbacks
+        never duplicate rounds. Uses the client's monotonic integer generation
+        counter so ``_cancelled_turn_end`` treats these rounds identically to
+        ``prompt_ephemeral`` rounds. Strips vendor-private ``extra_content``
+        (e.g. Gemini ``thought_signature``) and ``reasoning_content`` so rounds
+        generated by a temporary Phase 2 LLM client can always be replayed on
+        the session's active endpoint. Returns the number of assistant
+        tool-call rounds recorded.
         """
         if not tool_messages:
             return 0
+        existing_call_ids: set[str] = set()
+        for existing in self._conversation_history:
+            if not isinstance(existing, dict):
+                continue
+            if existing.get("role") == "tool" and existing.get("tool_call_id"):
+                existing_call_ids.add(str(existing["tool_call_id"]))
+            elif existing.get("role") == "assistant" and existing.get("tool_calls"):
+                for tc in existing.get("tool_calls") or ():
+                    if isinstance(tc, dict) and tc.get("id"):
+                        existing_call_ids.add(str(tc["id"]))
+
         sanitized: list[dict] = []
         assistant_rounds: list[dict] = []
+        added_call_ids: set[str] = set()
         for msg in tool_messages:
             if not isinstance(msg, dict):
                 continue
@@ -1675,10 +1696,15 @@ class _LifecycleMixin:
                 for tc in msg.get("tool_calls") or ():
                     if not isinstance(tc, dict):
                         continue
+                    tc_id = str(tc.get("id") or "")
+                    if tc_id and (tc_id in existing_call_ids or tc_id in added_call_ids):
+                        continue
                     tc_copy = {k: v for k, v in tc.items() if k != "extra_content"}
                     if isinstance(tc_copy.get("function"), dict):
                         tc_copy["function"] = dict(tc_copy["function"])
                     clean_calls.append(tc_copy)
+                    if tc_id:
+                        added_call_ids.add(tc_id)
                 if not clean_calls:
                     continue
                 entry = {
@@ -1689,6 +1715,11 @@ class _LifecycleMixin:
                 sanitized.append(entry)
                 assistant_rounds.append(entry)
             elif role == "tool":
+                tc_id = str(msg.get("tool_call_id") or "")
+                if tc_id and tc_id in existing_call_ids:
+                    continue
+                if tc_id and tc_id not in added_call_ids:
+                    continue
                 sanitized.append(dict(msg))
         if not assistant_rounds:
             return 0
@@ -1702,7 +1733,12 @@ class _LifecycleMixin:
             for generation, rounds in getattr(self, "_proactive_turn_rounds", ())
             if any(id(round_) in in_history for round_ in rounds)
         ]
-        self._proactive_turn_rounds.append((f"proactive_phase2:{uuid.uuid4().hex}", assistant_rounds))
+        # Advance the monotonic integer generation counter so _cancelled_turn_end
+        # recognizes Phase 2 rounds as starting a later turn after any older
+        # cancelled reply still winding down.
+        generation = int(getattr(self, "_response_generation", 0)) + 1
+        self._response_generation = generation
+        self._proactive_turn_rounds.append((generation, assistant_rounds))
         return len(assistant_rounds)
 
     async def close(self) -> None:

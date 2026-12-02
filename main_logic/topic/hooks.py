@@ -134,7 +134,6 @@ def build_nekopower_candidates_prompt(
     and the aggregate token budget.
     """
     key = _lang_key(lang)
-    used_tokens = 0
     lines: list[str] = []
     rendered_tasks: list[dict[str, Any]] = []
     rendered_notes: list[dict[str, Any]] = []
@@ -147,12 +146,10 @@ def build_nekopower_candidates_prompt(
         limit: int,
         sink: list[dict[str, Any]],
     ) -> None:
-        nonlocal used_tokens
         if limit <= 0:
             return
         intro = intro_map.get(key, intro_map["en"])
         label = label_map.get(key, label_map["en"])
-        intro_tokens = count_tokens(intro)
         seen_ids: set[str] = set()
         group_lines: list[str] = []
         group_items: list[dict[str, Any]] = []
@@ -176,14 +173,15 @@ def build_nekopower_candidates_prompt(
                 continue
             prefix = f"{label} [{project}]" if project else label
             line = f"- {prefix}: {body_text}"
-            line_tokens = count_tokens(line)
-            extra = (intro_tokens if not group_lines else 0) + line_tokens
-            if used_tokens + extra > max_total_tokens:
+            candidate_lines = (
+                [*lines, *group_lines, line]
+                if group_lines
+                else [*lines, intro, line]
+            )
+            if count_tokens("\n".join(candidate_lines) + "\n") > max_total_tokens:
                 break
             if not group_lines:
-                used_tokens += intro_tokens
                 group_lines.append(intro)
-            used_tokens += line_tokens
             group_lines.append(line)
             if cand_id:
                 seen_ids.add(cand_id)

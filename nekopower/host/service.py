@@ -526,10 +526,13 @@ class NekoPowerHost:
         return await self.brain.brief(**kwargs)
 
     async def proactive_candidates(self, *, lanlan_name: str) -> dict[str, list[dict[str, Any]]]:
-        """Return bounded, read-only passive task results and vetted space notes for proactive chat."""
+        """Return bounded, read-only passive task results and vetted space notes for proactive chat.
+
+        Deliberately skips ``_first_use()`` so polling candidates stays strictly
+        read-only and never starts deferred/cron/wake background work.
+        """
         from nekopower.host.proactive_candidates import collect_proactive_candidates
 
-        self._first_use()
         return await collect_proactive_candidates(self, lanlan_name=lanlan_name)
 
     def start(self) -> None:

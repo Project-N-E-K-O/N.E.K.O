@@ -1060,6 +1060,7 @@ async def test_a_proactive_turn_end_after_the_user_began_a_turn_does_not_have_th
     assert mgr.sync_message_queue.get_nowait() == {
         "type": "system",
         "data": "turn end agent_callback",
+        "proactive_kind": "proactive",
         "chat_original_id": expected_record_id,
     }
     # The new turn's marks are left for its own turn end.

@@ -2810,13 +2810,24 @@ async def handle_proactive_chat(
             log=logger,
         )
         await commitment_offer.record_if_offered()
+
+        def _persist_guarded_acted_tool_rounds() -> None:
+            if getattr(guarded_output, "acted_through_tools", False):
+                acted_rounds = list(getattr(guarded_output, "tool_rounds", ()) or ())
+                if acted_rounds:
+                    recorder = getattr(mgr, "record_proactive_tool_rounds", None)
+                    if callable(recorder):
+                        recorder(acted_rounds)
+
         if _round_preempted():
+            _persist_guarded_acted_tool_rounds()
             return await _end_proactive(ProactiveChatResult(
                 body=_proactive_preempted_json("phase2_post_generation"),
             ))
         # Consent was revoked during generation: the response uses screen/window content, and the screenshot would persist into the next round; do not commit it.
         if round_uses_vision_material and await _vision_consent_declined(vision_consent_check):
             logger.info("[%s] 视觉授权在生成期间撤回，放弃本轮投递", lanlan_name)
+            _persist_guarded_acted_tool_rounds()
             return await _end_proactive(ProactiveChatResult(
                 body=_proactive_pass_body(
                     PROACTIVE_REASON_PASS_PRIVACY,

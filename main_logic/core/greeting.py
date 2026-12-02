@@ -1102,10 +1102,17 @@ class GreetingMixin:
                     proactive_sid = self.current_speech_id
                 await self.state.fire(SessionEvent.PROACTIVE_CLAIM, sid=proactive_sid)
                 await self.state.fire(SessionEvent.PROACTIVE_PHASE2)
+                from main_logic.omni_offline_client._lifecycle import (
+                    _ephemeral_published_text_chunks,
+                )
+
+                _cat_published_chunks: list[str] = []
                 _sid_token = _proactive_expected_sid.set(proactive_sid)
                 _eng_token = _proactive_expected_engagement.set(
                     getattr(self, "last_user_engagement_time", None)
                 )
+                _pub_token = _proactive_published_text_chunks.set(_cat_published_chunks)
+                _eph_pub_token = _ephemeral_published_text_chunks.set(_cat_published_chunks)
                 _origin_token = conversation_reply_origin.set({
                     "kind": "system", "is_proactive": True, "plugin_id": None, "task_id": None,
                 })
@@ -1122,6 +1129,8 @@ class GreetingMixin:
                     delivered = await session_ref.prompt_ephemeral(instruction)
                 finally:
                     conversation_reply_origin.reset(_origin_token)
+                    _ephemeral_published_text_chunks.reset(_eph_pub_token)
+                    _proactive_published_text_chunks.reset(_pub_token)
                     _proactive_expected_engagement.reset(_eng_token)
                     _proactive_expected_sid.reset(_sid_token)
                 logger.info("[%s] trigger_cat_greeting: delivered=%s", self.lanlan_name, delivered)
@@ -1228,10 +1237,17 @@ class GreetingMixin:
                 history = getattr(self.session, "_conversation_history", None)
                 if isinstance(history, list):
                     history_len = len(history)
+                from main_logic.omni_offline_client._lifecycle import (
+                    _ephemeral_published_text_chunks,
+                )
+
+                _nc_published_chunks: list[str] = []
                 _sid_token = _proactive_expected_sid.set(proactive_sid)
                 _eng_token = _proactive_expected_engagement.set(
                     getattr(self, "last_user_engagement_time", None)
                 )
+                _pub_token = _proactive_published_text_chunks.set(_nc_published_chunks)
+                _eph_pub_token = _ephemeral_published_text_chunks.set(_nc_published_chunks)
                 _origin_token = conversation_reply_origin.set({
                     "kind": "system", "is_proactive": True, "plugin_id": None, "task_id": None,
                 })
@@ -1239,6 +1255,8 @@ class GreetingMixin:
                     delivered = await self.session.prompt_ephemeral(instruction)
                 finally:
                     conversation_reply_origin.reset(_origin_token)
+                    _ephemeral_published_text_chunks.reset(_eph_pub_token)
+                    _proactive_published_text_chunks.reset(_pub_token)
                     _proactive_expected_engagement.reset(_eng_token)
                     _proactive_expected_sid.reset(_sid_token)
                 if history_len is not None and isinstance(history, list) and len(history) > history_len:

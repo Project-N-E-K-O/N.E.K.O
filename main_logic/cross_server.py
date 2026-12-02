@@ -432,6 +432,22 @@ def _assistant_history_message(text, proof, *, proactive_kind: str | None = None
     return item
 
 
+def _classify_proactive_kind_from_turn_end_msg(message: dict) -> str | None:
+    """Return ``'agent_callback'`` only for genuine task/plugin callback turn ends.
+
+    User-preempted ordinary proactive turns reuse ``turn end agent_callback``
+    for turn-end routing, and carry ``proactive_kind='proactive'`` so they do
+    not displace real task reports during unsynced-tail collapsing.
+    """
+    if (
+        isinstance(message, dict)
+        and message.get('data') == 'turn end agent_callback'
+        and message.get('proactive_kind') != 'proactive'
+    ):
+        return 'agent_callback'
+    return None
+
+
 def _normalize_pending_user_attachments(pending_user_images: list) -> list[dict]:
     attachments = []
     for raw in pending_user_images or []:
@@ -1496,10 +1512,8 @@ async def run_sync_connector(
                                         _assistant_history_message(
                                             text_output_cache,
                                             text_output_proof,
-                                            proactive_kind=(
-                                                'agent_callback'
-                                                if is_agent_callback_turn_end
-                                                else None
+                                            proactive_kind=_classify_proactive_kind_from_turn_end_msg(
+                                                message
                                             ),
                                         )
                                     )

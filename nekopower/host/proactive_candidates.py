@@ -28,10 +28,13 @@ This module performs read-only async queries only and makes zero LLM calls.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+import sqlite3
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from config.proactive_settings import (
@@ -41,6 +44,8 @@ from config.proactive_settings import (
     PROACTIVE_NEKOPOWER_SPACE_NOTE_MAX_AGE_DAYS,
     PROACTIVE_NEKOPOWER_TASK_TTL_SECONDS,
 )
+from nekopower.host.ledger import Ledger
+from nekopower.host.paths import HostPaths
 from nekopower.host.space.models import ENTRY_ACTIVE, Entry
 from utils.tokenize import truncate_to_tokens
 
@@ -84,25 +89,37 @@ def _parse_entry_date_epoch(date_text: str) -> float | None:
     return None
 
 
+def _resolve_entry_epoch(entry: Entry) -> float | None:
+    """Resolve the authoritative timestamp of ``entry``, falling back to ``created``
+    only when ``updated`` is absent or unparseable."""
+    updated_epoch = _parse_entry_date_epoch(entry.updated)
+    if updated_epoch is not None:
+        return updated_epoch
+    return _parse_entry_date_epoch(entry.created)
+
+
 def _is_vetted_space_entry(entry: Entry, *, now: float, max_age_seconds: float) -> bool:
     """Return True only for active, trustworthy, recent space entries.
 
     External-web tainted entries, pending/expired/retired notes, outdated
-    entries, and entries flagged as contradicting user rules are strictly
-    excluded so unverified or injected material never enters proactive chat.
+    entries, entries flagged as contradicting user rules, and entries lacking
+    a parseable timestamp are strictly excluded so unverified, stale, or
+    injected material never enters proactive chat.
     """
     if entry.status != ENTRY_ACTIVE:
         return False
     if entry.retired or entry.outdated or entry.rule_conflict or entry.tainted:
         return False
-    updated_epoch = _parse_entry_date_epoch(entry.updated or entry.created)
-    if updated_epoch is not None and (now - updated_epoch) > max_age_seconds:
+    entry_epoch = _resolve_entry_epoch(entry)
+    if entry_epoch is None:
+        return False
+    if (now - entry_epoch) > max_age_seconds:
         return False
     return True
 
 
 def _space_entry_sort_key(entry: Entry) -> tuple[float, int, int, int]:
-    updated_epoch = _parse_entry_date_epoch(entry.updated or entry.created) or 0.0
+    updated_epoch = _resolve_entry_epoch(entry) or 0.0
     return (
         updated_epoch,
         _ENTRY_TYPE_RANK.get(entry.type, 0),
@@ -156,6 +173,21 @@ async def _collect_task_results(
         is_non_proactive_cron = commission.source == "cron" and delivery != "proactive"
         if not (is_passive or is_non_proactive_cron):
             continue
+        taint_checker = getattr(ledger, "commission_is_space_tainted", None)
+        if callable(taint_checker):
+            try:
+                is_tainted = bool(
+                    await taint_checker(commission.id, include_descendants=True)
+                )
+            except Exception as exc:  # noqa: BLE001 - fail closed on taint verification errors
+                logger.debug(
+                    "proactive_candidates: taint check failed for %s (%s), skipping",
+                    commission.id,
+                    type(exc).__name__,
+                )
+                continue
+            if is_tainted:
+                continue
         summary = _clean_line(
             commission.result_summary,
             max_tokens=PROACTIVE_NEKOPOWER_ITEM_MAX_TOKENS,
@@ -292,3 +324,71 @@ async def collect_proactive_candidates(
         "task_results": task_results,
         "space_notes": space_notes,
     }
+
+
+class _ReadOnlyLedger(Ledger):
+    """Pure read-only ``Ledger`` facade for disk inspection without host startup.
+
+    Overrides ``run`` to open SQLite with ``mode=ro`` and ``PRAGMA query_only``
+    on demand, avoiding ``Ledger._open()`` schema migrations, reconciliation,
+    or background task startup.
+    """
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path)
+        self._ro_path = Path(path)
+
+    async def run(self, fn: Any) -> Any:
+        def _work() -> Any:
+            uri = f"{self._ro_path.resolve().as_uri()}?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, timeout=2.0)
+            conn.row_factory = sqlite3.Row
+            try:
+                conn.execute("PRAGMA query_only = ON")
+                return fn(conn)
+            finally:
+                conn.close()
+
+        return await asyncio.to_thread(_work)
+
+
+async def collect_proactive_candidates_from_disk(
+    *,
+    lanlan_name: str,
+    root: Any = None,
+    now: float | None = None,
+    max_task_results: int = PROACTIVE_NEKOPOWER_MAX_TASK_RESULTS,
+    max_space_notes: int = PROACTIVE_NEKOPOWER_MAX_SPACE_NOTES,
+) -> dict[str, list[dict[str, Any]]]:
+    """Read proactive candidates directly from disk without constructing ``NekoPowerHost``.
+
+    Opens neither background workers nor deferred-task timers; touches only
+    existing ledger / space paths in read-only mode.
+    """
+    from types import SimpleNamespace
+
+    from nekopower.host.space.manager import TaskAgentSpace
+
+    def _resolve_paths() -> tuple[Path, Path, bool, bool]:
+        host_paths = HostPaths(root)
+        ledger_db = host_paths.ledger_db()
+        space_root = host_paths.space().root
+        return ledger_db, space_root, ledger_db.exists(), space_root.exists()
+
+    ledger_db, space_root, has_ledger, has_space = await asyncio.to_thread(_resolve_paths)
+    if not has_ledger and not has_space:
+        return {"task_results": [], "space_notes": []}
+
+    ro_ledger = _ReadOnlyLedger(ledger_db) if has_ledger else None
+    ro_space = (
+        TaskAgentSpace(lambda: HostPaths(root).space())
+        if has_space
+        else None
+    )
+    return await collect_proactive_candidates(
+        SimpleNamespace(ledger=ro_ledger, space=ro_space),
+        lanlan_name=lanlan_name,
+        now=now,
+        max_task_results=max_task_results,
+        max_space_notes=max_space_notes,
+    )

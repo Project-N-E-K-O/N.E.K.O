@@ -15,12 +15,16 @@
 
 """Delivery, post-commit recording, and lifecycle stages for proactive chat."""
 
+import asyncio
 import logging
+import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from config import MEMORY_SERVER_PORT
+from config.prompts.prompts_directives import is_semantically_empty_term
 from config.prompts.prompts_proactive import build_proactive_action_note
 from utils.logger_config import get_module_logger
 
@@ -304,6 +308,12 @@ async def _commit_proactive_delivery(
         "last_user_engagement_time",
         None,
     )
+    def _persist_acted_tool_rounds() -> None:
+        if acted_through_tools and tool_rounds:
+            recorder = getattr(mgr, "record_proactive_tool_rounds", None)
+            if callable(recorder):
+                recorder(tool_rounds)
+
     try:
         tts_accepted = await mgr.feed_tts_chunk(
             response_text,
@@ -320,10 +330,7 @@ async def _commit_proactive_delivery(
                 "[%s] buffered proactive TTS dropped after user interaction or takeover",
                 lanlan_name,
             )
-            if acted_through_tools and tool_rounds:
-                recorder = getattr(mgr, "record_proactive_tool_rounds", None)
-                if callable(recorder):
-                    recorder(tool_rounds)
+            _persist_acted_tool_rounds()
             if _proactive_turn_still_owned(mgr, proactive_sid):
                 await mgr.handle_new_message()
             return DeliveryCommit(
@@ -358,12 +365,16 @@ async def _commit_proactive_delivery(
             **extra_tool_kwargs,
             **delivery_round,
         )
+    except asyncio.CancelledError:
+        _persist_acted_tool_rounds()
+        raise
     except Exception as exc:
         active_logger.warning(
             "[%s] buffered proactive delivery failed: %s",
             lanlan_name,
             exc,
         )
+        _persist_acted_tool_rounds()
         if _proactive_turn_still_owned(mgr, proactive_sid):
             await mgr.handle_new_message()
         else:
@@ -386,10 +397,7 @@ async def _commit_proactive_delivery(
             "[%s] 主动搭话被用户接管，短路下游写入（topic/memory/response）",
             lanlan_name,
         )
-        if acted_through_tools and tool_rounds:
-            recorder = getattr(mgr, "record_proactive_tool_rounds", None)
-            if callable(recorder):
-                recorder(tool_rounds)
+        _persist_acted_tool_rounds()
         if _proactive_turn_still_owned(mgr, proactive_sid):
             # The TTS chunk was accepted before the final engagement check.
             # Retract it when UI-only engagement invalidates the commit.
@@ -481,6 +489,146 @@ async def _record_commitment_offer(
         logger.debug("[%s] 承诺提供记录失败，投递时再记: %s", lanlan_name, exc)
         return False
     return isinstance(body, dict) and body.get("commitments_recorded") is True
+
+
+_CANDIDATE_SEP_RE = re.compile(r"[_/\\]+")
+_CANDIDATE_ASCII_FILLER = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "have", "has", "had",
+    "was", "were", "are", "not", "but", "you", "your", "our", "out", "all",
+    "can", "will", "just", "now", "about", "into", "over", "after", "before",
+    "done", "task", "tasks", "note", "notes", "result", "results", "ready",
+    "finished", "complete", "completed", "update", "updated", "status",
+})
+
+
+def _is_cjk_token(token: str) -> bool:
+    return any(
+        "\u4e00" <= ch <= "\u9fff"
+        or "\u3040" <= ch <= "\u30ff"
+        or "\uac00" <= ch <= "\ud7af"
+        for ch in token
+    )
+
+
+def _extract_candidate_tokens(
+    text: str,
+    *,
+    stop_names: list[str] | None,
+    extract_keywords: Any,
+    fold_script: Any,
+) -> set[str]:
+    if not text:
+        return set()
+    normalized = fold_script(
+        unicodedata.normalize("NFKC", _CANDIDATE_SEP_RE.sub(" ", text))
+    ).casefold()
+    raw_tokens = extract_keywords(normalized, stop_names=stop_names)
+    tokens: set[str] = set()
+    for tok in raw_tokens:
+        if not tok or tok.isdigit():
+            continue
+        if is_semantically_empty_term(tok):
+            continue
+        if _is_cjk_token(tok):
+            if len(tok) >= 2:
+                tokens.add(tok)
+        elif len(tok) >= 3 and tok not in _CANDIDATE_ASCII_FILLER:
+            tokens.add(tok)
+    return tokens
+
+
+def _token_matches_reply(
+    token: str,
+    reply_tokens: set[str],
+    reply_long_words: list[str],
+) -> bool:
+    if token in reply_tokens:
+        return True
+    if not _is_cjk_token(token) and len(token) >= 5:
+        for word in reply_long_words:
+            if word.startswith(token) or token.startswith(word):
+                return True
+    return False
+
+
+def _candidate_mentioned_in_reply(
+    item: dict[str, Any],
+    response_text: str,
+    *,
+    stop_names: list[str] | None = None,
+) -> bool:
+    """Return whether ``response_text`` actually references ``item``.
+
+    Used to gate NekoPower cooldown and passive callback deduplication so
+    candidates surfaced in the Phase 2 prompt but ignored by the model stay
+    queued for a later turn.
+    """
+    if not response_text or not isinstance(item, dict):
+        return False
+    from memory.persona import _extract_keywords
+    from memory.script_fold import fold_script
+
+    norm_stop_names = (
+        [
+            fold_script(unicodedata.normalize("NFKC", name)).casefold()
+            for name in stop_names
+            if name
+        ]
+        if stop_names
+        else None
+    )
+    reply_tokens = _extract_candidate_tokens(
+        response_text,
+        stop_names=norm_stop_names,
+        extract_keywords=_extract_keywords,
+        fold_script=fold_script,
+    )
+    if not reply_tokens:
+        return False
+    reply_long_words = [
+        tok for tok in reply_tokens if not _is_cjk_token(tok) and len(tok) >= 5
+    ]
+
+    head_text = " ".join(
+        part
+        for part in (
+            str(item.get("project") or "").strip(),
+            str(item.get("title") or "").strip(),
+        )
+        if part
+    )
+    head_tokens = _extract_candidate_tokens(
+        head_text,
+        stop_names=norm_stop_names,
+        extract_keywords=_extract_keywords,
+        fold_script=fold_script,
+    )
+    for tok in head_tokens:
+        if _token_matches_reply(tok, reply_tokens, reply_long_words):
+            return True
+
+    summary_text = str(item.get("summary") or "").strip()
+    summary_tokens = _extract_candidate_tokens(
+        summary_text,
+        stop_names=norm_stop_names,
+        extract_keywords=_extract_keywords,
+        fold_script=fold_script,
+    )
+    if not summary_tokens:
+        return False
+    matched_summary = [
+        tok
+        for tok in summary_tokens
+        if _token_matches_reply(tok, reply_tokens, reply_long_words)
+    ]
+    if not matched_summary:
+        return False
+    if len(matched_summary) >= 2 or len(summary_tokens) == 1:
+        return True
+    tok = matched_summary[0]
+    # A single summary hit is strong enough when it is a 3+ char CJK n-gram or
+    # a 4+ char non-CJK word; ignore lone 2-char CJK filler overlaps.
+    return (len(tok) >= 3) if _is_cjk_token(tok) else (len(tok) >= 4)
 
 
 async def _record_committed_delivery(
@@ -626,15 +774,22 @@ async def _record_committed_delivery(
         )
 
     # Record NekoPower candidate cooldown & deduplicate pending passive callbacks
-    # only when Phase 2 delivered a plain chat turn (never when a song/meme/web
-    # card took the slot instead).
+    # only for candidates that the delivered plain chat turn actually referenced,
+    # so unmentioned passive results stay queued instead of being dropped silently.
     if (
         delivery.delivered_tag == "CHAT"
         and source_tag in ("", "CHAT")
         and not source_links
     ):
+        mention_stop_names = [lanlan_name] if lanlan_name else None
         consumed_commission_ids: list[str] = []
         for item in surfaced_nekopower_tasks or ():
+            if not _candidate_mentioned_in_reply(
+                item,
+                response_text,
+                stop_names=mention_stop_names,
+            ):
+                continue
             cand_id = str(item.get("id") or "").strip()
             if cand_id:
                 await _record_source_used(
@@ -658,6 +813,12 @@ async def _record_committed_delivery(
                         exc,
                     )
         for item in surfaced_nekopower_space_notes or ():
+            if not _candidate_mentioned_in_reply(
+                item,
+                response_text,
+                stop_names=mention_stop_names,
+            ):
+                continue
             cand_id = str(item.get("id") or "").strip()
             if cand_id:
                 await _record_source_used(

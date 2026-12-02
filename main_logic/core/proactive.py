@@ -59,6 +59,7 @@ from ._shared import (
     logger,
     _proactive_expected_sid,
     _proactive_expected_engagement,
+    _proactive_published_text_chunks,
     FreshScreenshot,
 )
 from .callback_render import _build_callback_instruction, _select_callbacks_within_token_budget
@@ -739,17 +740,33 @@ class ProactiveMixin:
         history = getattr(self.session, "_conversation_history", None)
         if not isinstance(history, list):
             return 0
+        existing_call_ids: set[str] = set()
+        for existing in history:
+            if not isinstance(existing, dict):
+                continue
+            if existing.get("role") == "tool" and existing.get("tool_call_id"):
+                existing_call_ids.add(str(existing["tool_call_id"]))
+            elif existing.get("role") == "assistant" and existing.get("tool_calls"):
+                for tc in existing.get("tool_calls") or ():
+                    if isinstance(tc, dict) and tc.get("id"):
+                        existing_call_ids.add(str(tc["id"]))
         recorded = 0
+        added_call_ids: set[str] = set()
         for msg in tool_rounds:
             if not isinstance(msg, dict):
                 continue
             role = msg.get("role")
             if role == "assistant" and msg.get("tool_calls"):
-                clean_calls = [
-                    {k: v for k, v in tc.items() if k != "extra_content"}
-                    for tc in (msg.get("tool_calls") or ())
-                    if isinstance(tc, dict)
-                ]
+                clean_calls = []
+                for tc in (msg.get("tool_calls") or ()):
+                    if not isinstance(tc, dict):
+                        continue
+                    tc_id = str(tc.get("id") or "")
+                    if tc_id and (tc_id in existing_call_ids or tc_id in added_call_ids):
+                        continue
+                    clean_calls.append({k: v for k, v in tc.items() if k != "extra_content"})
+                    if tc_id:
+                        added_call_ids.add(tc_id)
                 if not clean_calls:
                     continue
                 history.append({
@@ -759,6 +776,9 @@ class ProactiveMixin:
                 })
                 recorded += 1
             elif role == "tool":
+                tc_id = str(msg.get("tool_call_id") or "")
+                if tc_id and (tc_id in existing_call_ids or tc_id not in added_call_ids):
+                    continue
                 history.append(dict(msg))
         return recorded
 
@@ -1087,8 +1107,11 @@ class ProactiveMixin:
                 # when it ends. Nor may this turn end have cross_server check
                 # that turn by it: it carries none of that turn's marks, and a
                 # task done through a tool would be dispatched again. The
-                # callback kind ends a turn without a check.
+                # callback kind ends a turn without a check, while the explicit
+                # proactive_kind keeps cross_server from treating this ordinary
+                # proactive comment as a task-report slot during tail merges.
                 turn_end_msg['data'] = 'turn end agent_callback'
+                turn_end_msg['proactive_kind'] = 'proactive'
             proof = getattr(self, '_chat_original_turns', {}).get(str(commit_sid or ''))
             if proof:
                 turn_end_msg['chat_original_id'] = proof['recordId']
@@ -2310,10 +2333,17 @@ class ProactiveMixin:
                     ]
                     callbacks_snapshot[:] = []
 
+            from main_logic.omni_offline_client._lifecycle import (
+                _ephemeral_published_text_chunks,
+            )
+
+            _callback_published_chunks: list[str] = []
             _sid_token = _proactive_expected_sid.set(proactive_sid)
             _eng_token = _proactive_expected_engagement.set(
                 getattr(self, "last_user_engagement_time", None)
             )
+            _pub_token = _proactive_published_text_chunks.set(_callback_published_chunks)
+            _eph_pub_token = _ephemeral_published_text_chunks.set(_callback_published_chunks)
             _origin_token = conversation_reply_origin.set(ProactiveMixin._callback_reply_origin(active_callbacks))
             # Text-mode playback boundary for the pacing manager: no frontend
             # audio signal arrives for text delivery, so bracket prompt_ephemeral
@@ -2350,6 +2380,8 @@ class ProactiveMixin:
                         raise
             finally:
                 conversation_reply_origin.reset(_origin_token)
+                _ephemeral_published_text_chunks.reset(_eph_pub_token)
+                _proactive_published_text_chunks.reset(_pub_token)
                 _proactive_expected_engagement.reset(_eng_token)
                 _proactive_expected_sid.reset(_sid_token)
                 try:
