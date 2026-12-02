@@ -179,8 +179,7 @@ def _shipped_model_defaults():
         for tier, model in (plan.get('default_models') or {}).items():
             yield f'plan.{plan_id}.default_models.{tier}', model
     # Hard-coded speech models (OpenAI realtime transcription, the ASR slot and offline ASR).
-    # utils.openai_tts.OPENAI_TTS_DEFAULT_MODEL (gpt-4o-mini-tts) is not listed yet: the
-    # Speech API has no successor model, so it moves with the Realtime-based TTS change.
+    # OpenAI TTS (utils.openai_tts.OPENAI_TTS_DEFAULT_MODEL) is out of scope for this change.
     yield 'asr.workers.openai._OPENAI_MODEL', openai_asr._OPENAI_MODEL
     yield 'omni_realtime._OPENAI_INPUT_TRANSCRIPTION_MODEL', _transport._OPENAI_INPUT_TRANSCRIPTION_MODEL
     for key, meta in ASR_PROVIDER_REGISTRY.items():
