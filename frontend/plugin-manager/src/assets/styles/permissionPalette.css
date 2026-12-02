@@ -1,6 +1,5 @@
 /*
- * Risk tier colours of the plugin permission views (permission tab, privacy
- * page): a thin bar on the left, a small tag, an almost white background.
+ * Risk tier colours shared by the permission dialog, tab and privacy page.
  * Put `perm-palette` on the view's root; `data-tier` picks the tier.
  */
 .perm-palette {
@@ -17,6 +16,19 @@
   --perm-summary-bg: #fff8ef;
   --perm-summary-border: #f3c58f;
 }
+
+html.dark .perm-palette {
+  --perm-high: var(--el-color-danger);
+  --perm-high-bg: color-mix(in srgb, var(--perm-high) 5%, var(--surface-card));
+  --perm-high-tag: var(--el-color-danger-light-9);
+  --perm-medium: var(--el-color-warning);
+  --perm-medium-bg: color-mix(in srgb, var(--perm-medium) 5%, var(--surface-card));
+  --perm-medium-tag: var(--el-color-warning-light-9);
+  --perm-low: var(--el-color-primary);
+  --perm-low-bg: color-mix(in srgb, var(--perm-low) 5%, var(--surface-card));
+  --perm-low-tag: var(--el-color-primary-light-9);
+}
+
 .perm-palette [data-tier='high'],
 .perm-palette[data-tier='high'] {
   --perm-tier-color: var(--perm-high);

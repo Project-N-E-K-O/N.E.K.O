@@ -1,9 +1,11 @@
 import { expect, test, type Page } from '@playwright/test'
-import { PREVIEW_ORIGIN, stubCorePluginManagerApis } from './plugin-manager-test-helpers'
+import { PREVIEW_ORIGIN, contrastFailures, stubCorePluginManagerApis } from './plugin-manager-test-helpers'
 
 type Options = {
   analysisStatus?: string
   running?: boolean
+  locale?: 'en-US' | 'zh-CN'
+  darkPalette?: 'neko' | 'graphite'
   permissions?: Record<
     string,
     { declared: string | null; findings: Array<{ file: string; line: number }>; tier?: string }
@@ -56,10 +58,14 @@ async function fixture(page: Page, options: Options = {}) {
     } else await route.fulfill({ json: {} })
   })
   await page.routeWebSocket('**/*', () => {})
-  await page.addInitScript(() => {
-    localStorage.setItem('locale', 'en-US')
-    localStorage.setItem('neko-dark-mode', 'false')
-  })
+  await page.addInitScript(
+    ({ locale, darkPalette }) => {
+      localStorage.setItem('locale', locale ?? 'en-US')
+      localStorage.setItem('neko-dark-mode', String(Boolean(darkPalette)))
+      if (darkPalette) localStorage.setItem('neko-plugin-manager-dark-palette', darkPalette)
+    },
+    { locale: options.locale, darkPalette: options.darkPalette },
+  )
   await stubCorePluginManagerApis(page)
   const plugin = () => ({
     id: 'consent_demo',
@@ -350,6 +356,36 @@ test('a plugin that declares nothing, with only medium and low items found, star
   await expect.poll(() => calls.started).toBe(1)
   await expect(page.locator('[data-test="permission-dialog"]')).toHaveCount(0)
 })
+
+for (const darkPalette of ['neko', 'graphite'] as const) {
+  test(`inferred permissions are readable in the ${darkPalette} dark palette`, async ({ page }, testInfo) => {
+    await fixture(page, {
+      locale: 'zh-CN',
+      darkPalette,
+      permissions: {
+        [SPAWN]: { declared: null, findings: [{ file: 'main.py', line: 8 }] },
+        [FS_WRITE]: { declared: null, findings: [{ file: 'main.py', line: 14 }] },
+      },
+      waiting: 'inferred_high',
+    })
+    await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo`)
+    const html = page.locator('html')
+    await expect(html).toHaveClass(/\bdark\b/)
+    if (darkPalette === 'graphite') await expect(html).toHaveAttribute('data-dark-palette', 'graphite')
+    await page
+      .locator('[data-yui-guide-id="plugin-detail-actions"]')
+      .getByRole('button', { name: '启动', exact: true })
+      .click()
+
+    const content = '[data-test="permission-dialog"][data-kind="inferred"]'
+    const dialog = page.getByRole('dialog').filter({ has: page.locator(content) })
+    await expect(dialog).toContainText('这个插件没有可用的权限声明。')
+    await expect(page.locator('.el-overlay').last()).toHaveCSS('opacity', '1')
+    await dialog.screenshot({ path: testInfo.outputPath('permission-dialog.png'), animations: 'disabled' })
+    const selectors = ['.perm-dialog__item-head strong', '[data-test="undeclared"]', '.perm-dialog__line']
+    expect(await contrastFailures(page, selectors.map((selector) => `${content} ${selector}`))).toEqual([])
+  })
+}
 
 test('"Don\'t start" sends no start', async ({ page }) => {
   const calls = await fixture(page, { permissions: WAITING, waiting: 'to_confirm' })
