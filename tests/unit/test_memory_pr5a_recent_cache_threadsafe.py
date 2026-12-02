@@ -212,6 +212,11 @@ async def test_atruncate_tail_tokens_matches_sync():
         'Sure! ```json\n{"summary": "code:\\n```python\\nprint(1)\\n```"}\n```',
         'Result: ```{"summary":"compact"}``` thanks!',
         'Note: ```ignore``` Output: ```json {"summary": "code: ```py\\nprint(1)\\n```"} ``` done.',
+        '```json\n{"summary": "longer closing fence"}\n````',
+        '```json {"summary": "inline longer close"} ````',
+        'Here:\n```json\n{"summary": "line fence longer close"}\n````\ntrailing note',
+        'Result: ```json {"summary": "inline prose longer close"} ```` thanks!',
+        '````json\n{"summary": "nested ```py\\nprint(1)\\n``` inside 4-tick"}\n`````',
     ],
 )
 def test_parse_llm_json_response_preserves_embedded_code_blocks(raw: str):

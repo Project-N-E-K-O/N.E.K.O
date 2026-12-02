@@ -383,50 +383,69 @@ def _parse_llm_json_response(response_content: str):
         except Exception:
             return _PARSE_MISS
 
-    close_lines_by_fence: dict[str, list[re.Match]] = {}
-    for cm in _FENCE_LINE_CLOSE_RE.finditer(text):
-        close_lines_by_fence.setdefault(cm.group("fence"), []).append(cm)
+    close_lines: list[tuple[int, str]] = [
+        (cm.start(), cm.group("fence"))
+        for cm in _FENCE_LINE_CLOSE_RE.finditer(text)
+    ]
+    max_close_line_len = max((len(f) for _, f in close_lines), default=0)
+
+    def _try_closing_spans(
+        open_end: int,
+        open_fence: str,
+        closers: list[tuple[int, str]],
+        max_len: int,
+    ):
+        fence_char = open_fence[0]
+        fence_len = len(open_fence)
+        if fence_len > max_len:
+            return _PARSE_MISS
+        for close_start, close_fence in reversed(closers):
+            if close_start < open_end:
+                break
+            if close_fence[0] != fence_char or len(close_fence) < fence_len:
+                continue
+            parsed = _try_candidate(text[open_end:close_start])
+            if parsed is not _PARSE_MISS:
+                return parsed
+        return _PARSE_MISS
 
     m_open = _OUTER_FENCE_OPEN_RE.match(text)
     if m_open:
         fence = m_open.group("fence")
         rest = text[m_open.end():]
-        close_end_re = re.compile(rf'(?:\r?\n|[ \t])*{re.escape(fence)}[ \t]*$')
+        close_end_re = re.compile(
+            rf'(?:\r?\n|[ \t])*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$'
+        )
         parsed = _try_candidate(close_end_re.sub('', rest))
         if parsed is not _PARSE_MISS:
             return parsed
-        for cm in reversed(close_lines_by_fence.get(fence, ())):
-            if cm.start() < m_open.end():
-                break
-            parsed = _try_candidate(text[m_open.end():cm.start()])
-            if parsed is not _PARSE_MISS:
-                return parsed
+        parsed = _try_closing_spans(m_open.end(), fence, close_lines, max_close_line_len)
+        if parsed is not _PARSE_MISS:
+            return parsed
 
     for m_line in _FENCE_LINE_OPEN_RE.finditer(text):
-        fence = m_line.group("fence")
-        for cm in reversed(close_lines_by_fence.get(fence, ())):
-            if cm.start() < m_line.end():
-                break
-            parsed = _try_candidate(text[m_line.end():cm.start()])
-            if parsed is not _PARSE_MISS:
-                return parsed
+        parsed = _try_closing_spans(
+            m_line.end(), m_line.group("fence"), close_lines, max_close_line_len,
+        )
+        if parsed is not _PARSE_MISS:
+            return parsed
 
     # Inline fenced spans with optional surrounding prose, e.g.:
     #   Here is the result: ```json {"summary": "remember this"} ```
     # Try the outermost (last) matching closing fence first so embedded
     # triple-backtick code blocks inside JSON string values stay intact.
-    inline_fences_by_fence: dict[str, list[re.Match]] = {}
-    for cm in _INLINE_FENCE_CLOSE_RE.finditer(text):
-        inline_fences_by_fence.setdefault(cm.group("fence"), []).append(cm)
+    inline_fences: list[tuple[int, str]] = [
+        (cm.start(), cm.group("fence"))
+        for cm in _INLINE_FENCE_CLOSE_RE.finditer(text)
+    ]
+    max_inline_fence_len = max((len(f) for _, f in inline_fences), default=0)
 
     for m_inline in _INLINE_FENCE_OPEN_RE.finditer(text):
-        fence = m_inline.group("fence")
-        for cm in reversed(inline_fences_by_fence.get(fence, ())):
-            if cm.start() < m_inline.end():
-                break
-            parsed = _try_candidate(text[m_inline.end():cm.start()])
-            if parsed is not _PARSE_MISS:
-                return parsed
+        parsed = _try_closing_spans(
+            m_inline.end(), m_inline.group("fence"), inline_fences, max_inline_fence_len,
+        )
+        if parsed is not _PARSE_MISS:
+            return parsed
     raise first_error
 
 
