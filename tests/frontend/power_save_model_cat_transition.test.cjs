@@ -11,13 +11,13 @@ function harness(enabled = true) {
     let prepare;
     const ready = new Promise(resolve => { prepare = resolve; });
     const targets = [];
-    const window = {
+    const window = Object.assign(new EventTarget(), {
         appUi: {}, __appUiParts: { nekoModelCatTransitionToken: 0 },
-        innerWidth: 1920, innerHeight: 1080, addEventListener() {},
+        innerWidth: 1920, innerHeight: 1080,
         nekoPetPowerSave: { isEnabled: () => enabled, prepareFormChange(target) { targets.push(target); return ready; } },
-    };
+    });
     const context = {
-        window, document: { getElementById: id => elements.get(id) || null,
+        window, CustomEvent, document: { getElementById: id => elements.get(id) || null,
             querySelectorAll: () => [], createElement() { assert.fail('power-save form changes must not allocate a GIF overlay'); } },
         console, setTimeout, clearTimeout, requestAnimationFrame() { assert.fail('no entrance animation RAF'); },
         Image: class { constructor() { assert.fail('power-save mode must not decode the transition GIF'); } },
@@ -105,14 +105,18 @@ for (const type of ['live2d', 'vrm', 'mmd', 'pngtuber']) {
     test(`${type}: instant return waits for crop commit without a fade/scale timer`, async () => {
         const h = harness();
         const model = h.element(type);
+        let transitionsEnded = 0;
+        h.window.addEventListener('neko:model-transition-end', () => { transitionsEnded += 1; });
         h.I.playModelReturnEnter(model, { left: 300, top: 200, width: 100, height: 200 });
         const entrance = h.window._nekoModelReturnEnterPromise;
         assert.ok(entrance);
         assert.equal(model.getAttribute('data-neko-model-form-pending'), 'true');
         assert.equal(model.style.opacity, '0');
         assert.deepEqual(h.targets, ['model']);
+        assert.equal(transitionsEnded, 0);
         h.prepare(true);
         await entrance;
+        assert.equal(transitionsEnded, 1);
         assert.equal(model.getAttribute('data-neko-model-form-pending'), undefined);
         assert.equal(model.style.opacity, undefined);
         assert.equal(model.style.transform, undefined);

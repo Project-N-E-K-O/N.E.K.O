@@ -65,6 +65,12 @@ CanPreDispatch = Callable[[ToolCall], bool]
 # run together, at most this many at a time.
 MAX_PARALLEL_TOOL_CALLS: Final = 10
 
+# Local change: default per-turn cap on executed tool calls when callers omit
+# ``max_tool_calls_per_turn`` (kept inside ``nekopower.runtime.loop`` so the
+# loop package stays self-contained; outer callers pass
+# ``TASK_AGENT_MAX_TOOL_CALLS_PER_TURN``).
+DEFAULT_MAX_TOOL_CALLS_PER_TURN: Final = 100
+
 
 async def run_agent_loop(
     *,
@@ -76,6 +82,7 @@ async def run_agent_loop(
     prompts: Sequence[AgentMessage] = (),
     prelude_messages: Sequence[AgentMessage] = (),
     max_turns: int | None = None,
+    max_tool_calls_per_turn: int | None = None,
     turns_taken: int = 0,
     signal: CancellationToken | None = None,
     session_id: str | None = None,
@@ -167,12 +174,14 @@ async def run_agent_loop(
             # as soon as ToolCallEndEvent arrives during streaming; any
             # non-eligible call closes the barrier, and stream error/abort/close
             # cancels and awaits every in-flight task cleanly.
+            per_turn_limit = _resolve_max_tool_calls_per_turn(max_tool_calls_per_turn)
             dispatcher = _StreamPreDispatcher(
                 tools=tool_by_name,
                 signal=signal,
                 before_tool_call=before_tool_call,
                 can_pre_dispatch=can_pre_dispatch,
                 started_tool_call_ids=started_tool_call_ids,
+                max_tool_calls=per_turn_limit,
             )
             pre_dispatched: dict[str, _PreDispatchedCall] = {}
             try:
@@ -215,7 +224,13 @@ async def run_agent_loop(
                     return
 
                 calls = list(assistant.tool_calls)
-                pre_dispatched = await dispatcher.reconcile(calls)
+                if len(calls) > per_turn_limit:
+                    executed_calls = calls[:per_turn_limit]
+                    overflow_calls = calls[per_turn_limit:]
+                else:
+                    executed_calls = calls
+                    overflow_calls = []
+                pre_dispatched = await dispatcher.reconcile(executed_calls)
             finally:
                 await dispatcher.cancel_all()
 
@@ -225,7 +240,7 @@ async def run_agent_loop(
             # call or a run of adjacent parallel-safe calls executed together;
             # results still reach the transcript in call order.
             try:
-                for batch in _tool_batches(calls, tool_by_name):
+                for batch in _tool_batches(executed_calls, tool_by_name):
                     cancelled_before = signal is not None and signal.is_cancelled()
                     batch_pre = {
                         call.id: pre_dispatched.pop(call.id)
@@ -267,6 +282,42 @@ async def run_agent_loop(
             finally:
                 if pre_dispatched:
                     await _cancel_pre_dispatched(pre_dispatched.values())
+
+            # Local change: calls past the per-turn cap are skipped without
+            # executing, while still emitting matched error results and loop
+            # events so provider tool_use/tool_result pairing stays intact.
+            if overflow_calls:
+                assert per_turn_limit is not None
+                for call in overflow_calls:
+                    if signal is not None and signal.is_cancelled():
+                        overflow_result = _error_result(INTERRUPTED_TOOL_SKIPPED)
+                    else:
+                        overflow_result = _error_result(_tool_call_limit_error(per_turn_limit))
+                    all_tools_terminate = False
+                    yield ToolExecutionStartEvent(
+                        tool_call_id=call.id,
+                        tool_name=call.name,
+                        args=call.arguments,
+                    )
+                    yield ToolExecutionEndEvent(
+                        tool_call_id=call.id,
+                        tool_name=call.name,
+                        result=overflow_result,
+                        is_error=True,
+                    )
+                    overflow_message = ToolResultMessage(
+                        tool_call_id=call.id,
+                        tool_name=call.name,
+                        content=overflow_result.content,
+                        details=overflow_result.details,
+                        is_error=True,
+                        ended_turn=False,
+                    )
+                    yield MessageStartEvent(message=overflow_message)
+                    yield MessageEndEvent(message=overflow_message)
+                    tool_results.append(overflow_message)
+                    messages.append(overflow_message)
+                    new_messages.append(overflow_message)
 
             # Termination is a batch scheduling hint, not an interruption of
             # sibling tools or cancellation. Only final, post-hook results count.
@@ -536,18 +587,23 @@ class _StreamPreDispatcher:
         before_tool_call: BeforeToolCall | None,
         can_pre_dispatch: CanPreDispatch | None,
         started_tool_call_ids: set[str] | None,
+        max_tool_calls: int | None = None,
     ) -> None:
         self._tools = tools
         self._signal = signal
         self._before_tool_call = before_tool_call
         self._can_pre_dispatch = can_pre_dispatch
         self._started_tool_call_ids = started_tool_call_ids
+        self._max_tool_calls = max_tool_calls
         self.limiter = asyncio.Semaphore(MAX_PARALLEL_TOOL_CALLS)
         self._open = True
         self._entries: dict[str, _PreDispatchedCall] = {}
 
     def on_tool_call_end(self, call: ToolCall) -> None:
         if not self._open:
+            return
+        if self._max_tool_calls is not None and len(self._entries) >= self._max_tool_calls:
+            self._open = False
             return
         if self._signal is not None and self._signal.is_cancelled():
             self._open = False
@@ -1002,6 +1058,20 @@ async def _run_tool(
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
     yield outcome
+
+
+def _resolve_max_tool_calls_per_turn(limit: int | None) -> int:
+    """Resolve the per-turn tool call cap from the argument or loop default."""
+    if limit is None:
+        limit = DEFAULT_MAX_TOOL_CALLS_PER_TURN
+    return max(1, int(limit))
+
+
+def _tool_call_limit_error(limit: int) -> str:
+    return (
+        f"Skipped: this reply exceeded the per-turn tool call limit ({limit}). "
+        "Continue the remaining tool calls in smaller batches on the next turn."
+    )
 
 
 def _error_result(message: str) -> AgentToolResult:

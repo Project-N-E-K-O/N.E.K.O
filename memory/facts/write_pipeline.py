@@ -1265,11 +1265,15 @@ class WritePipelineMixin:
                 pending = row.get('_near_dup_pending') if isinstance(row, dict) else None
                 if not pending:
                     continue
+                row_domain = _fact_dedup_domain(row)
+                if row_domain is None:
+                    stale.add((row.get('id'), pending.get('existing_id'), None))
+                    continue
                 target = next((other for other in rows if isinstance(other, dict)
                                and other.get('id') == pending.get('existing_id')
-                               and _fact_dedup_domain(other) == _fact_dedup_domain(row)), None)
+                               and _fact_dedup_domain(other) == row_domain), None)
                 if target is None:
-                    stale.add((row.get('id'), pending.get('existing_id'), _fact_dedup_domain(row)))
+                    stale.add((row.get('id'), pending.get('existing_id'), row_domain))
                 else:
                     pairs.append((row, target, pending.get('text_overlap', 0.0)))
         if stale:
@@ -1306,7 +1310,7 @@ class WritePipelineMixin:
         payload: list[dict] = []
         for candidate, existing, overlap in pairs:
             domain = _fact_dedup_domain(existing)
-            if domain is None:
+            if domain is None or _fact_dedup_domain(candidate) is None:
                 continue
             payload.append({
                 'candidate_id': candidate.get('id'),
@@ -1326,9 +1330,20 @@ class WritePipelineMixin:
                 'text_overlap': overlap,
                 'detector': 'shared_source' if overlap == SHARED_SOURCE_OVERLAP else 'fts_near_dup',
             })
+        acknowledgements = {
+            (candidate.get('id'), existing.get('id'), _fact_dedup_domain(candidate))
+            for candidate, existing, _ in pairs
+        }
         if not payload:
+            if durable and acknowledgements:
+                try:
+                    await self._aack_near_dup_pairs(lanlan_name, acknowledgements)
+                except Exception as e:
+                    _facts_facade.logger.warning(
+                        f"[FactStore] {lanlan_name}: 清理无效近重复标记失败: {e}"
+                    )
+                    return False
             return True
-        acknowledgements = {(candidate.get('id'), existing.get('id'), _fact_dedup_domain(candidate)) for candidate, existing, _ in pairs}
         acknowledged = False
 
         async def acknowledge():

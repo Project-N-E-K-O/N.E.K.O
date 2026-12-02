@@ -337,3 +337,237 @@ async def test_a_failing_hook_in_a_parallel_batch_propagates_and_stops_the_other
     with pytest.raises(RuntimeError, match="hook exploded"):
         _ = [event async for event in stream]
     await asyncio.wait_for(cancelled.wait(), 5)
+
+
+async def test_per_turn_tool_call_cap_executes_first_100_and_synthesizes_overflow_errors() -> None:
+    from config.nekopower_settings import TASK_AGENT_MAX_TOOL_CALLS_PER_TURN
+    from nekopower.runtime.loop import MessageStartEvent, TurnEndEvent
+
+    assert TASK_AGENT_MAX_TOOL_CALLS_PER_TURN == 100
+
+    executed: list[str] = []
+    before_seen: list[str] = []
+    after_seen: list[str] = []
+    active = 0
+    peak = 0
+
+    async def read(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        nonlocal active, peak
+        del arguments, signal, on_update
+        active += 1
+        peak = max(peak, active)
+        executed.append(tool_call_id)
+        await asyncio.sleep(0)
+        active -= 1
+        return AgentToolResult(content=f"ok:{tool_call_id}")
+
+    async def before(call: ToolCall) -> tuple[bool, str | None]:
+        before_seen.append(call.id)
+        return False, None
+
+    async def after(
+        call: ToolCall, result: AgentToolResult, is_error: bool
+    ) -> tuple[AgentToolResult, bool]:
+        after_seen.append(call.id)
+        return result, is_error
+
+    # Exact boundary: 100 calls all execute with parallel concurrency limit preserved.
+    exact_calls = [ToolCall(id=f"exact_{i}", name="read", arguments={"i": i}) for i in range(100)]
+    exact_messages: list = []
+    _ = [
+        event
+        async for event in run_agent_loop(
+            provider=_provider(exact_calls),
+            model="fake",
+            system="",
+            messages=exact_messages,
+            tools=[_tool("read", read, parallel=True)],
+            prompts=[UserMessage(content="go")],
+            before_tool_call=before,
+            after_tool_call=after,
+        )
+    ]
+    assert len(executed) == 100
+    assert peak == MAX_PARALLEL_TOOL_CALLS
+    exact_results = [m for m in exact_messages if isinstance(m, ToolResultMessage)]
+    assert len(exact_results) == 100
+    assert all(not m.is_error for m in exact_results)
+
+    # Overflow: 103 calls -> first 100 execute, calls 101..103 skipped with matched error results.
+    executed.clear()
+    before_seen.clear()
+    after_seen.clear()
+    peak = 0
+    calls = [ToolCall(id=f"c{i}", name="read", arguments={"i": i}) for i in range(103)]
+    provider = _provider(calls)
+    messages: list = []
+    events = [
+        event
+        async for event in run_agent_loop(
+            provider=provider,
+            model="fake",
+            system="",
+            messages=messages,
+            tools=[_tool("read", read, parallel=True)],
+            prompts=[UserMessage(content="go")],
+            before_tool_call=before,
+            after_tool_call=after,
+        )
+    ]
+
+    assert len(executed) == 100
+    assert peak == MAX_PARALLEL_TOOL_CALLS
+    assert before_seen == [f"c{i}" for i in range(100)]
+    assert after_seen == [f"c{i}" for i in range(100)]
+
+    results = [m for m in messages if isinstance(m, ToolResultMessage)]
+    assert [(m.tool_call_id, m.tool_name) for m in results] == [(c.id, c.name) for c in calls]
+    assert all(not m.is_error for m in results[:100])
+    for overflow in results[100:]:
+        assert overflow.is_error is True
+        assert overflow.ended_turn is False
+        assert "100" in overflow.text
+
+    # Loop/trace events match for all 103 calls in order.
+    starts = [e for e in events if isinstance(e, ToolExecutionStartEvent)]
+    ends = [e for e in events if isinstance(e, ToolExecutionEndEvent)]
+    msg_starts = [
+        e.message for e in events if isinstance(e, MessageStartEvent) and isinstance(e.message, ToolResultMessage)
+    ]
+    msg_ends = [
+        e.message for e in events if isinstance(e, MessageEndEvent) and isinstance(e.message, ToolResultMessage)
+    ]
+    assert len(starts) == len(ends) == len(msg_starts) == len(msg_ends) == 103
+    assert all(e.is_error for e in ends[100:])
+    assert [e.tool_call_id for e in ends[100:]] == ["c100", "c101", "c102"]
+
+    turn_ends = [e for e in events if isinstance(e, TurnEndEvent)]
+    assert len(turn_ends) == 2
+    assert len(turn_ends[0].tool_results) == 103
+
+    # Second provider turn received every tool_call_id paired with its ToolResultMessage.
+    assert len(provider.calls) == 2
+    second_turn_results = [m for m in provider.calls[1][2] if isinstance(m, ToolResultMessage)]
+    assert [m.tool_call_id for m in second_turn_results] == [c.id for c in calls]
+
+
+async def test_overflow_tool_calls_still_continue_to_next_turn_when_executed_calls_terminate() -> None:
+    executed: list[str] = []
+
+    async def done_tool(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        del arguments, signal, on_update
+        executed.append(tool_call_id)
+        return AgentToolResult(content="done", terminate=True)
+
+    calls = [ToolCall(id=f"t{i}", name="done_tool", arguments={}) for i in range(4)]
+    provider = _provider(calls)
+    messages: list = []
+    _ = [
+        event
+        async for event in run_agent_loop(
+            provider=provider,
+            model="fake",
+            system="",
+            messages=messages,
+            tools=[_tool("done_tool", done_tool)],
+            prompts=[UserMessage(content="go")],
+            max_tool_calls_per_turn=2,
+        )
+    ]
+
+    assert executed == ["t0", "t1"]
+    # Model got a second turn to see the skipped overflow errors and finish.
+    assert len(provider.calls) == 2
+    results = [m for m in messages if isinstance(m, ToolResultMessage)]
+    assert [m.is_error for m in results] == [False, False, True, True]
+    assert [m.ended_turn for m in results] == [True, True, False, False]
+
+
+async def test_overflow_tool_calls_mark_interrupted_when_cancelled_in_executed_batch() -> None:
+    from nekopower.runtime.loop.harness import SimpleCancellationToken
+    from nekopower.runtime.loop.tool_history import INTERRUPTED_TOOL_SKIPPED
+
+    signal = SimpleCancellationToken()
+    executed: list[str] = []
+
+    async def cancel_tool(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        del arguments, on_update
+        executed.append(tool_call_id)
+        if signal is not None:
+            signal.cancel()
+        return AgentToolResult(content="stopped")
+
+    calls = [ToolCall(id=f"k{i}", name="cancel_tool", arguments={}) for i in range(4)]
+    messages: list = []
+    _ = [
+        event
+        async for event in run_agent_loop(
+            provider=_provider(calls),
+            model="fake",
+            system="",
+            messages=messages,
+            tools=[_tool("cancel_tool", cancel_tool)],
+            prompts=[UserMessage(content="go")],
+            signal=signal,
+            max_tool_calls_per_turn=2,
+        )
+    ]
+
+    assert executed == ["k0"]
+    results = [m for m in messages if isinstance(m, ToolResultMessage)]
+    assert [m.tool_call_id for m in results] == ["k0", "k1", "k2", "k3"]
+    assert results[2].is_error and results[2].text == INTERRUPTED_TOOL_SKIPPED
+    assert results[3].is_error and results[3].text == INTERRUPTED_TOOL_SKIPPED
+
+
+def test_loop_default_max_tool_calls_matches_nekopower_setting() -> None:
+    from config.nekopower_settings import TASK_AGENT_MAX_TOOL_CALLS_PER_TURN
+    from nekopower.runtime.loop import DEFAULT_MAX_TOOL_CALLS_PER_TURN
+
+    assert DEFAULT_MAX_TOOL_CALLS_PER_TURN > 0
+    assert DEFAULT_MAX_TOOL_CALLS_PER_TURN == TASK_AGENT_MAX_TOOL_CALLS_PER_TURN
+
+
+async def test_stream_pre_dispatch_respects_max_tool_calls_per_turn() -> None:
+    executed: list[str] = []
+
+    async def read_tool(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        del arguments, signal, on_update
+        executed.append(tool_call_id)
+        return AgentToolResult(content=f"ok:{tool_call_id}")
+
+    tool = AgentTool(
+        name="read_only",
+        label="read_only",
+        description="Read-only pre-dispatchable tool.",
+        parameters={"type": "object"},
+        execute_fn=read_tool,
+        execution_mode="parallel",
+        stream_pre_dispatch=True,
+    )
+    calls = [ToolCall(id=f"p{i}", name="read_only", arguments={"i": i}) for i in range(5)]
+    messages: list = []
+    events = [
+        event
+        async for event in run_agent_loop(
+            provider=_provider(calls),
+            model="fake",
+            system="",
+            messages=messages,
+            tools=[tool],
+            prompts=[UserMessage(content="go")],
+            max_tool_calls_per_turn=3,
+            can_pre_dispatch=lambda _call: True,
+        )
+    ]
+
+    assert executed == ["p0", "p1", "p2"]
+    results = [m for m in messages if isinstance(m, ToolResultMessage)]
+    assert [m.tool_call_id for m in results] == ["p0", "p1", "p2", "p3", "p4"]
+    assert [m.is_error for m in results] == [False, False, False, True, True]
+    assert "per-turn tool call limit (3)" in results[3].text
+    assert "per-turn tool call limit (3)" in results[4].text
+    start_ids = [e.tool_call_id for e in events if isinstance(e, ToolExecutionStartEvent)]
+    end_ids = [e.tool_call_id for e in events if isinstance(e, ToolExecutionEndEvent)]
+    assert start_ids == ["p0", "p1", "p2", "p3", "p4"]
+    assert end_ids == ["p0", "p1", "p2", "p3", "p4"]

@@ -1,0 +1,299 @@
+(function () {
+    'use strict';
+
+    const I = window.__appReactChatWindowParts;
+    const LONG_PRESS_MS = 500;
+    const MOVE_TOLERANCE = 8;
+    const HOVER_EXIT_MS = 100;
+    const READ_KEY_LIMIT = 20;
+    let message = null;
+    // Recent read reply keys, so an older reply stays read when a newer one is withdrawn.
+    const readKeys = new Set();
+    let restoredReplyKeys = null;
+    let published = null;
+    let handle;
+    let panel;
+    let view;
+    let dismissTimer;
+    let touch;
+    let suppressTouchEnd = false;
+    let hovering = false;
+    let desktopRequested = false;
+    let desktopPinned = false;
+
+    function isYarnBall() {
+        return I.minimized && !I.getShell()?.classList.contains('is-legacy-full-ball');
+    }
+
+    function canPreview() {
+        return isYarnBall()
+            && !I.getOverlay()?.hidden
+            && I.getShell()?.dataset.nekoCat1PlayHidden !== 'true'
+            && !I.isYuiGuideDragLocked();
+    }
+
+    function getPreviewLabels() {
+        return {
+            chatLabel: I.getI18nText('chat.title', 'Chat'),
+            closeLabel: I.getI18nText('common.close', 'Close'),
+        };
+    }
+
+    function sendGesture(gesture) {
+        const rect = window.__nekoMinimizedChatBallScreenRect;
+        I.dispatchHostEvent('minimized-message-preview-gesture', { gesture, anchor: rect });
+    }
+
+    function closePreview() {
+        window.clearTimeout(dismissTimer);
+        if (view?.isOpen()) {
+            void view.setOpen(false).then(finished => {
+                if (!finished || view.isOpen()) return;
+                panel.hidden = true;
+            });
+        }
+        if (desktopRequested) {
+            desktopRequested = false;
+            desktopPinned = false;
+            sendGesture('dismiss');
+        }
+    }
+
+    function scheduleClose() {
+        if (desktopRequested) {
+            // The desktop shell owns the pinned state and ignores `leave` while pinned.
+            // Keep the request alive while pinned so an outside press still sends `dismiss`.
+            sendGesture('leave');
+            if (!desktopPinned) desktopRequested = false;
+            return;
+        }
+        if (I.isElectronChatWindow()) return;
+        window.clearTimeout(dismissTimer);
+        dismissTimer = window.setTimeout(closePreview, HOVER_EXIT_MS);
+    }
+
+    function rememberRead(key) {
+        if (!key) return;
+        readKeys.delete(key);
+        readKeys.add(key);
+        if (readKeys.size > READ_KEY_LIMIT) readKeys.delete(readKeys.values().next().value);
+    }
+
+    function markRead(key) {
+        if (message?.key !== key || readKeys.has(key)) return;
+        rememberRead(key);
+        I.syncMinimizedChatMessage();
+    }
+
+    function placePreview() {
+        const gap = 8;
+        const ball = handle.getBoundingClientRect();
+        const viewport = window.visualViewport;
+        const left = viewport?.offsetLeft ?? 0;
+        const topEdge = viewport?.offsetTop ?? 0;
+        const width = viewport?.width ?? document.documentElement.clientWidth;
+        const height = viewport?.height ?? document.documentElement.clientHeight;
+        const above = ball.top - topEdge - 2 * gap;
+        const below = topEdge + height - ball.bottom - 2 * gap;
+        panel.style.maxWidth = Math.max(1, width - 2 * gap) + 'px';
+        const naturalHeight = Math.min(Math.max(1, height - 2 * gap), view.preferredHeight());
+        const showAbove = above >= naturalHeight || above >= below;
+        panel.style.height = Math.min(naturalHeight, Math.max(72, showAbove ? above : below)) + 'px';
+        const panelWidth = panel.offsetWidth;
+        const panelHeight = panel.offsetHeight;
+        const ballCenter = (ball.left + ball.right) / 2;
+        const x = Math.max(left + gap, Math.min(ballCenter - panelWidth / 2, left + width - panelWidth - gap));
+        const top = showAbove ? ball.top - panelHeight - gap : ball.bottom + gap;
+        panel.style.left = x + 'px';
+        panel.style.top = Math.max(topEdge + gap, Math.min(top, topEdge + height - panelHeight - gap)) + 'px';
+        view.setPlacement(showAbove ? 'above' : 'below', ballCenter - x);
+    }
+
+    function showPreview(gesture) {
+        if (!canPreview() || !message) return false;
+        if (I.isElectronChatWindow()) {
+            if (!desktopRequested || gesture === 'pin') desktopPinned = gesture === 'pin';
+            desktopRequested = true;
+            sendGesture(gesture);
+            return true;
+        }
+        if (!view) {
+            view = window.createNekoMinimizedMessageView({
+                onGesture: action => {
+                    if (action === 'dismiss') {
+                        // An explicit close (Esc / close button) holds until the pointer re-enters the ball.
+                        hovering = false;
+                        closePreview();
+                    }
+                    else if (action === 'hover') window.clearTimeout(dismissTimer);
+                    else if (action === 'leave' && view.isOpen() && panel.dataset.pinned !== 'true' && !hovering) scheduleClose();
+                },
+            });
+            panel = view.frame;
+            panel.setAttribute('data-neko-capture-mask', 'history');
+            I.getOverlay().appendChild(panel);
+            view.observeLayout(() => { if (view.isOpen()) placePreview(); });
+        }
+        window.clearTimeout(dismissTimer);
+        if (!view.isOpen() || gesture === 'pin') {
+            panel.dataset.pinned = String(gesture === 'pin');
+        }
+        view.update({ ...message, ...getPreviewLabels() });
+        panel.hidden = false;
+        placePreview();
+        void view.setOpen(true);
+        markRead(message.key);
+        return true;
+    }
+
+    function clearTouch() {
+        if (touch) window.clearTimeout(touch.timer);
+        touch = null;
+    }
+
+    function bindBall(nextHandle) {
+        if (!nextHandle || handle === nextHandle) return;
+        handle = nextHandle;
+        handle.addEventListener('pointerenter', event => {
+            if (event.pointerType !== 'mouse' || event.buttons) return;
+            hovering = true;
+            showPreview('hover');
+        });
+        handle.addEventListener('pointerleave', event => {
+            if (event.pointerType !== 'mouse') return;
+            hovering = false;
+            if (I.isElectronChatWindow() || panel?.dataset.pinned !== 'true') scheduleClose();
+        });
+        handle.addEventListener('focus', () => {
+            if (handle.matches(':focus-visible')) showPreview('pin');
+        });
+        handle.addEventListener('keydown', event => {
+            if (!canPreview() || !['Enter', ' '].includes(event.key)) return;
+            event.preventDefault();
+            I.toggleMinimized();
+        });
+    }
+
+    window.addEventListener('pointerdown', event => {
+        if (!(event.target instanceof Node)) return;
+        if (panel?.contains(event.target)) return;
+        if (event.pointerType === 'mouse' && event.button === 0 && handle?.contains(event.target)) hovering = false;
+        closePreview();
+        clearTouch();
+        suppressTouchEnd = false;
+        if (event.pointerType !== 'touch' || !event.isPrimary || !handle?.contains(event.target) || !canPreview() || !message) return;
+        touch = { id: event.pointerId, x: event.clientX, y: event.clientY };
+        touch.timer = window.setTimeout(() => {
+            clearTouch();
+            if (!showPreview('pin')) return;
+            suppressTouchEnd = true;
+            // End the page-side drag without a click so releasing the long press does not restore the window.
+            I.stopDrag?.({ suppressClick: true });
+        }, LONG_PRESS_MS);
+    }, true);
+    window.addEventListener('pointermove', event => {
+        if (touch?.id === event.pointerId && Math.hypot(event.clientX - touch.x, event.clientY - touch.y) >= MOVE_TOLERANCE) clearTouch();
+    }, true);
+    window.addEventListener('pointerup', clearTouch, true);
+    window.addEventListener('pointercancel', () => {
+        clearTouch();
+        suppressTouchEnd = false;
+    }, true);
+    window.addEventListener('touchend', event => {
+        if (!suppressTouchEnd) return;
+        suppressTouchEnd = false;
+        event.preventDefault();
+    }, { capture: true, passive: false });
+    window.addEventListener('contextmenu', event => {
+        if ((touch || suppressTouchEnd) && handle?.contains(event.target)) event.preventDefault();
+    }, true);
+    window.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && view?.isOpen()) view.escape();
+    });
+    window.addEventListener('resize', () => { if (view?.isOpen()) placePreview(); });
+    window.visualViewport?.addEventListener('resize', () => { if (view?.isOpen()) placePreview(); });
+    window.addEventListener('react-chat-window:closed', closePreview);
+    window.addEventListener('react-chat-window:minimized-message-preview-read', event => markRead(event.detail?.key));
+    window.addEventListener('react-chat-window:messages-replaced', event => {
+        restoredReplyKeys = event.detail?.historyRestore === true
+            ? new Set(event.detail.restoredReplyKeys)
+            : null;
+        if (event.detail?.conversationReset === true) readKeys.clear();
+        // A snapshot can include the reply already shown as unread.
+        if (message) restoredReplyKeys?.delete(message.key);
+    });
+    window.addEventListener('react-chat-window:messages-cleared', () => {
+        restoredReplyKeys = null;
+        readKeys.clear();
+    });
+    window.addEventListener('localechange', () => I.syncMinimizedChatMessage());
+    window.addEventListener('neko-theme-changed', () => I.syncMinimizedChatMessage());
+
+    I.reopenMinimizedMessageAfterDrag = function (clientX, clientY) {
+        hovering = handle?.contains(document.elementFromPoint(clientX, clientY)) === true;
+        if (hovering) showPreview('hover');
+    };
+
+    I.syncMinimizedChatMessage = function () {
+        const shell = I.getShell();
+        if (!shell) return;
+        const minimized = isYarnBall();
+        if (!minimized) {
+            rememberRead(message?.key);
+            if (desktopRequested || view?.isOpen()) closePreview();
+            hovering = false;
+            clearTouch();
+        } else {
+            bindBall(I.getHeader());
+        }
+        const unread = minimized && !!message && !readKeys.has(message.key);
+        shell.toggleAttribute('data-minimized-message-unread', unread);
+        shell.toggleAttribute('data-minimized-message-available', minimized && !!message);
+        if (handle) {
+            if (minimized) {
+                handle.removeAttribute('aria-hidden');
+                handle.tabIndex = 0;
+                handle.setAttribute('role', 'button');
+                const restore = I.getI18nText('chat.reactWindowRestore', 'Restore chat window');
+                const newMessage = I.getI18nText('chat.minimizedNewMessage', 'New message');
+                handle.setAttribute('aria-label', unread ? newMessage + '. ' + restore : restore);
+            } else {
+                handle.setAttribute('aria-hidden', 'true');
+                ['role', 'tabindex', 'aria-label'].forEach(attribute => handle.removeAttribute(attribute));
+            }
+        }
+        if (!I.isElectronChatWindow()) {
+            if (view?.isOpen() && message) view.update({ ...message, ...getPreviewLabels() });
+            return;
+        }
+        const next = minimized && message ? {
+            ...message,
+            ...getPreviewLabels(),
+            unread,
+            newMessageLabel: I.getI18nText('chat.minimizedNewMessage', 'New message'),
+            dark: document.documentElement.dataset.theme === 'dark',
+        } : null;
+        if (!next && !published) return;
+        if (next && published && Object.keys(next).every(key => next[key] === published[key])) return;
+        published = next;
+        I.dispatchHostEvent('minimized-message-preview-change', { message: next });
+    };
+
+    I.handleMinimizedChatMessageChange = function (next) {
+        message = next;
+        if (message && restoredReplyKeys?.has(message.key)) {
+            rememberRead(message.key);
+            // Keep the other restored keys: a withdrawn reply can bring an older restored one back.
+            restoredReplyKeys.delete(message.key);
+        }
+        I.syncMinimizedChatMessage();
+        if (!message) {
+            if (desktopRequested || view?.isOpen()) closePreview();
+        } else if (view?.isOpen()) {
+            placePreview();
+            markRead(message.key);
+        } else if (hovering && !desktopRequested) {
+            showPreview('hover');
+        }
+    };
+})();

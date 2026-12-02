@@ -47,6 +47,7 @@ from utils.file_utils import (
 from memory._reflection.transitions import (
     find_reflection,
 )
+from memory.introspection import is_permanently_suppressed
 
 from ._shared import (
     logger,
@@ -249,7 +250,7 @@ class EvidenceFlowMixin:
              `make_reflection_archive_handler`).
 
         Returns True if archived; False if `reflection_id` not found or
-        the entry is `protected`.
+        the entry is `protected` or permanently suppressed.
         """
         from memory.archive_shards import aappend_to_shard
         from memory.event_log import EVT_REFLECTION_STATE_CHANGED
@@ -268,10 +269,10 @@ class EvidenceFlowMixin:
                     f"reflection_id={reflection_id}"
                 )
                 return False
-            if entry.get('protected'):
+            if entry.get('protected') or is_permanently_suppressed(entry):
                 logger.debug(
-                    f"[Reflection] {lanlan_name}: aarchive_reflection 跳过 protected "
-                    f"reflection_id={reflection_id}"
+                    f"[Reflection] {lanlan_name}: aarchive_reflection 跳过 "
+                    f"protected/permanently_suppressed reflection_id={reflection_id}"
                 )
                 return False
 

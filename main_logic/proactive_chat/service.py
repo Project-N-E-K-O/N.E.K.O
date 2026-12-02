@@ -16,6 +16,7 @@
 """Framework-independent proactive-chat orchestration service."""
 
 import asyncio
+from dataclasses import replace as _dc_replace
 import random
 from typing import Any
 from uuid import uuid4
@@ -591,6 +592,16 @@ async def _vision_consent_declined(vision_consent_check: Any) -> bool:
     except Exception:
         return True
     return False
+
+
+async def _privacy_mode_active_for_round() -> bool:
+    """Fail-closed check whether privacy mode is active for the current round."""
+    from utils.preferences import ais_privacy_mode_enabled
+
+    try:
+        return bool(await ais_privacy_mode_enabled())
+    except Exception:
+        return True
 
 
 async def _withhold_revoked_vision_sources(
@@ -2506,9 +2517,15 @@ async def handle_proactive_chat(
         # Falls back to the entry snapshot if the refresh fails / is unavailable.
         # (The idle Focus decision no longer consumes a snapshot — it is a pure
         # charge cooldown — so this block only feeds the prompt now.)
+        # F0172: if privacy mode was enabled mid-round after the entry snapshot
+        # was captured, degrade cleanly to no-tracker mode (skipping fresh
+        # enrichment and omitting state_section) rather than aborting
+        # non-vision proactive chat. Vision/screenshot sources stay guarded by
+        # vision_consent_check.
+        if activity_snapshot is not None and await _privacy_mode_active_for_round():
+            activity_snapshot = None
+            _has_unfinished_thread = False
         if activity_snapshot is not None:
-            from dataclasses import replace as _dc_replace
-
             from main_logic.activity import format_activity_state_section
 
             try:
@@ -2648,6 +2665,32 @@ async def handle_proactive_chat(
         # exact episode/turn (race guard: a no-op if inline moved it since).
         lifecycle.mark_phase2(mgr.state.snapshot())
 
+        def _clear_activity_for_privacy() -> None:
+            nonlocal activity_snapshot, _has_unfinished_thread, state_section
+            activity_snapshot = None
+            _has_unfinished_thread = False
+            state_section = ""
+
+        # Re-check after prepare/phase2 awaits before handing prompts to Phase 2 LLM creation.
+        if state_section and await _privacy_mode_active_for_round():
+            _clear_activity_for_privacy()
+            phase2_system_prompt = _dc_replace(
+                phase2_prompt_context,
+                state_section="",
+            ).render(
+                proactive_lang=proactive_lang,
+                master_name=master_name_current,
+            )
+
+        phase2_degraded_system_prompt = (
+            _dc_replace(phase2_prompt_context, state_section="").render(
+                proactive_lang=proactive_lang,
+                master_name=master_name_current,
+            )
+            if state_section
+            else None
+        )
+
         # Recorded as offered once the model answered, whatever the answer: a
         # [PASS] must not bring the same promise (and another Phase 2 call)
         # back next round. The reply only sets a flag; the record goes out
@@ -2668,6 +2711,9 @@ async def handle_proactive_chat(
             proactive_lang=proactive_lang,
             master_name=master_name_current,
             system_prompt=phase2_system_prompt,
+            degraded_system_prompt=phase2_degraded_system_prompt,
+            privacy_mode_check=_privacy_mode_active_for_round if state_section else None,
+            on_privacy_degraded=_clear_activity_for_privacy if state_section else None,
             dynamic_context=dynamic_context_for_phase2,
             screenshot_b64=screenshot_b64_for_phase2,
             focus_thinking=_focus_phase2_thinking,

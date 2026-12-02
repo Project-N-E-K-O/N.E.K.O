@@ -60,7 +60,7 @@ jobs:
           path: neko
 
       - name: Install uv
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: Mount plugin into N.E.K.O tree
         run: |
@@ -227,13 +227,13 @@ jobs:
           PY
 
       - name: Upload Market evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.PLUGIN_ID }}-market-evidence
           path: neko/plugin/neko_plugin_cli/target/market-evidence.json
 
       - name: Upload verification artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.PLUGIN_ID }}-verification
           path: |

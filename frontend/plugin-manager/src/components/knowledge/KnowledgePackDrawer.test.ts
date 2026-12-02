@@ -4,6 +4,7 @@ import { createApp, h, markRaw, nextTick, reactive } from 'vue'
 import { createI18n } from 'vue-i18n'
 import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus'
 import enUS from '@/i18n/locales/en-US'
+import { MARKET_AUTH_CHANGED_EVENT } from '@/api/marketBridge'
 import { KnowledgeApiError, type KnowledgePack, type KnowledgePackJob } from '@/api/knowledge'
 
 const api = vi.hoisted(() => ({ sources: vi.fn(), sourceVersions: vi.fn(), restoreSource: vi.fn(), removeSource: vi.fn(), exportPack: vi.fn(), deleteExport: vi.fn(), artifact: vi.fn(), publish: vi.fn() }))
@@ -24,12 +25,25 @@ async function flushDialogTransition() {
 }
 function buttons(label: string) { return [...document.querySelectorAll<HTMLButtonElement>('button')].filter(row => row.textContent?.trim() === label) }
 
-async function mount(jobs: KnowledgePackJob[] = [], extra: Partial<KnowledgePack> = {}) {
+function mockMarketSession(authenticated: boolean) {
+  const fetch = vi.fn(async (path: string) => {
+    const data = path === '/market/bridge-token' ? { bridge_token: 'test-bridge' }
+      : path === '/market/oauth/status' ? { authenticated, market_state: authenticated ? 'ready' : null }
+      : path === '/market/oauth/account-summary' ? { authenticated, sources: {} }
+      : path === '/market/oauth/start' ? { auth_url: 'https://example.test/authorize' } : {}
+    return { ok: true, status: 200, json: async () => data }
+  })
+  vi.stubGlobal('fetch', fetch)
+  return fetch
+}
+
+async function mount(jobs: KnowledgePackJob[] = [], extra: Partial<KnowledgePack> = {}, exportsOnly = false) {
   const root = document.createElement('div')
   document.body.append(root)
   const pack = { pack_id: 'imp.test', source: { name: 'Notes', homepage: '', license: '' }, enabled: false,
     origin: 'imported', sources_managed: true, chunks_ready: 2, chunks_total: 2, export_ready: true, vector_state: 'complete', ...extra } as KnowledgePack
-  const state = reactive({ modelValue: true, pack: pack as KnowledgePack | null, jobs, onUpdated: vi.fn() })
+  // A fresh global history hydrates durable jobs without an installed pack.
+  const state = reactive({ modelValue: true, pack: (exportsOnly ? null : pack) as KnowledgePack | null, jobs, exportsOnly, onUpdated: vi.fn() })
   const app = createApp({ render: () => h(KnowledgePackDrawer, state) })
   app.use(ElementPlus)
   app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': enUS } }))
@@ -41,6 +55,7 @@ async function mount(jobs: KnowledgePackJob[] = [], extra: Partial<KnowledgePack
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mockMarketSession(true)
   vi.stubGlobal('MutationObserver', class extends NativeMutationObserver {
     constructor(callback: MutationCallback) { super(callback); markRaw(this) }
   })
@@ -65,6 +80,138 @@ afterEach(async () => {
 })
 
 describe('pack documents, versions and publication', () => {
+  it('loads retained v2 exports without an installed pack or source request', async () => {
+    const jobs = ['imp.deleted', 'imp.other'].map((pack_id, index) => ({
+      job_id: `retained-${index}`, pack_id, kind: 'pack_export', state: 'active',
+      created_at: '2026-11-19T07:00:00Z', result: { artifact_id: String(index).repeat(64),
+        name: `Retained ${index}`, format_version: 2, bytes: 1024 },
+    } as KnowledgePackJob))
+    // Retained legacy records are untrusted input outside the v2 API type.
+    const retired = { ...jobs[0]!, job_id: 'retired', result: { ...jobs[0]!.result!, format_version: 1 } } as unknown as KnowledgePackJob
+    await mount([...jobs,
+      { ...jobs[0]!, job_id: 'pending', state: 'queued', result: undefined }, retired,
+    ], {}, true)
+    expect([...document.querySelectorAll('.artifact-name')].map(row => row.textContent)).toEqual(['Retained 0', 'Retained 1'])
+    expect(document.querySelector('.export-count')!.textContent).toBe('2')
+    expect(buttons('Export data package')).toHaveLength(0)
+    expect(api.sources).not.toHaveBeenCalled()
+  })
+
+  it('downloads a retained export without a pack using its frozen response name', async () => {
+    const filename = 'Retained_2026-11-19_15-00-00.neko-knowledge.zip'
+    api.artifact.mockResolvedValue({ blob: new Blob(['zip']), filename })
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:retained-export')
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function(this: HTMLAnchorElement) {
+      expect(this.download).toBe(filename)
+    })
+    await mount([{ job_id: 'retained', pack_id: 'imp.deleted', kind: 'pack_export', state: 'active',
+      result: { artifact_id: 'f'.repeat(64), format_version: 2, name: 'Retained' } } as KnowledgePackJob], {}, true)
+    expect(buttons('Download')).toHaveLength(1)
+    buttons('Download')[0]!.click()
+    await flush()
+    expect(api.artifact).toHaveBeenCalledWith('f'.repeat(64))
+    expect(click).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([true, false])('recovers the publication form after an automatic status retry (signed in: %s)', async authenticated => {
+    const fetch = mockMarketSession(authenticated)
+    fetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ bridge_token: 'test-bridge' }) })
+    fetch.mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({}) })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await mount([{ job_id: 'export', pack_id: 'imp.test', kind: 'pack_export', state: 'active',
+        result: { artifact_id: 'a'.repeat(64), format_version: 2, name: 'My notes' } } as KnowledgePackJob])
+      buttons('Publish to market')[0]!.click()
+      await flush()
+      const dialog = document.querySelector<HTMLElement>('.el-dialog')!
+      expect(dialog.textContent).toContain(enUS.market.loginFailed)
+      expect(buttons(enUS.common.refresh).at(-1)?.disabled).toBe(false)
+      expect(dialog.querySelector('[data-testid="knowledge-publish-confirm"]')).toBeNull()
+
+      await vi.advanceTimersByTimeAsync(5000)
+      await flush()
+      expect(fetch.mock.calls.filter(([path]) => path === '/market/oauth/status')).toHaveLength(2)
+      expect(dialog.textContent).not.toContain(enUS.market.loginFailed)
+      if (authenticated) {
+        expect(dialog.querySelector('[data-testid="knowledge-publish-confirm"]')).not.toBeNull()
+        expect(buttons('Publish to market').at(-1)!.disabled).toBe(true)
+      } else {
+        expect(buttons(enUS.knowledge.loginToMarket)).toHaveLength(1)
+      }
+      expect(api.publish).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([false, true])('offers market login in the publication form (session expired on submit: %s)', async expired => {
+    const fetch = mockMarketSession(expired)
+    const popup = { opener: null, location: { href: '' }, closed: false, close: vi.fn() }
+    vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window)
+    await mount([{ job_id: 'export', pack_id: 'imp.test', kind: 'pack_export', state: 'active',
+      result: { artifact_id: 'a'.repeat(64), format_version: 2, name: 'My notes' } } as KnowledgePackJob])
+    buttons('Publish to market')[0]!.click()
+    await flush()
+    if (expired) {
+      api.publish.mockRejectedValueOnce(new KnowledgeApiError('market_auth_required'))
+      document.querySelector<HTMLElement>('[data-testid="knowledge-publish-confirm"]')!.click()
+      await flush()
+      buttons('Publish to market').at(-1)!.click()
+      await flush()
+    }
+    expect(document.querySelector('[data-testid="knowledge-publish-confirm"]')).toBeNull()
+    buttons(enUS.knowledge.loginToMarket)[0]!.click()
+    await flush()
+    expect(fetch.mock.calls.some(([url]) => url === '/market/oauth/start')).toBe(true)
+    expect(popup.location.href).toBe('https://example.test/authorize')
+    expect(document.querySelector<HTMLInputElement>('.el-dialog input')!.value).toBe('My notes')
+    expect(api.publish).toHaveBeenCalledTimes(expired ? 1 : 0)
+  })
+
+  it('rechecks an open publication and clears consent after a market account change', async () => {
+    await mount([{ job_id: 'export', pack_id: 'imp.test', kind: 'pack_export', state: 'active',
+      result: { artifact_id: 'a'.repeat(64), format_version: 2, name: 'My notes' } } as KnowledgePackJob])
+    buttons('Publish to market')[0]!.click()
+    await flush()
+    document.querySelector<HTMLElement>('[data-testid="knowledge-publish-confirm"]')!.click()
+    await flush()
+    expect(buttons('Publish to market').at(-1)!.disabled).toBe(false)
+    mockMarketSession(false)
+    window.dispatchEvent(new Event(MARKET_AUTH_CHANGED_EVENT))
+    await flush()
+    expect(buttons(enUS.knowledge.loginToMarket)).toHaveLength(1)
+    mockMarketSession(true)
+    window.dispatchEvent(new Event(MARKET_AUTH_CHANGED_EVENT))
+    await flush()
+    expect(buttons('Publish to market').at(-1)!.disabled).toBe(true)
+    expect(api.publish).not.toHaveBeenCalled()
+  })
+
+  it('keeps the new market session when a previous publication returns an authentication error', async () => {
+    let rejectUpload!: (reason: KnowledgeApiError) => void
+    api.publish.mockReturnValueOnce(new Promise((_, reject) => { rejectUpload = reject }))
+    await mount([{ job_id: 'export', pack_id: 'imp.test', kind: 'pack_export', state: 'active',
+      result: { artifact_id: 'a'.repeat(64), format_version: 2, name: 'My notes' } } as KnowledgePackJob])
+    buttons('Publish to market')[0]!.click()
+    await flush()
+    document.querySelector<HTMLElement>('[data-testid="knowledge-publish-confirm"]')!.click()
+    await flush()
+    buttons('Publish to market').at(-1)!.click()
+    await flush()
+    expect(api.publish).toHaveBeenCalledOnce()
+
+    const newSession = mockMarketSession(true)
+    window.dispatchEvent(new Event(MARKET_AUTH_CHANGED_EVENT))
+    await flush()
+    expect(newSession).toHaveBeenCalledWith('/market/oauth/status', expect.anything())
+    rejectUpload(new KnowledgeApiError('market_auth_required'))
+    await flush()
+
+    expect(buttons(enUS.knowledge.loginToMarket)).toHaveLength(0)
+    expect(document.querySelector('[data-testid="knowledge-publish-confirm"]')).not.toBeNull()
+    expect(buttons('Publish to market').at(-1)!.disabled).toBe(true)
+  })
+
   it.each([null, { pack_id: 'imp.other', source: { name: 'Other' }, sources_managed: true } as KnowledgePack])('does not delete a document after the confirmation target changes (%s)', async nextPack => {
     let confirm!: (value: Awaited<ReturnType<typeof ElMessageBox.confirm>>) => void
     vi.spyOn(ElMessageBox, 'confirm').mockReturnValue(new Promise(resolve => { confirm = resolve }))
@@ -79,9 +226,9 @@ describe('pack documents, versions and publication', () => {
     expect(document.body.textContent).toContain(enUS.knowledge.reasons.not_found)
   })
 
-  it('keeps a frozen publication request when switching between artifacts', async () => {
+  it.each([false, true])('keeps a frozen publication request when switching artifacts and global mode (%s)', async exportsOnly => {
     api.publish.mockRejectedValue(new KnowledgeApiError('knowledge_timeout'))
-    await mount(['a', 'b'].map(id => ({ job_id: `export-${id}`, pack_id: 'imp.test', kind: 'pack_export', state: 'active',
+    const state = await mount(['a', 'b'].map(id => ({ job_id: `export-${id}`, pack_id: 'imp.test', kind: 'pack_export', state: 'active',
       result: { artifact_id: id.repeat(64), format_version: 2, name: `Artifact ${id}` } } as KnowledgePackJob)))
     buttons('Publish to market')[0]!.click()
     await flush()
@@ -98,6 +245,11 @@ describe('pack documents, versions and publication', () => {
     const original = api.publish.mock.calls[0]![0]
     buttons('Cancel').at(-1)!.click()
     await flush()
+    if (exportsOnly) {
+      state.pack = null
+      state.exportsOnly = true
+      await flush()
+    }
     buttons('Publish to market')[1]!.click()
     await flush()
     buttons('Cancel').at(-1)!.click()
@@ -366,14 +518,14 @@ describe('pack documents, versions and publication', () => {
     expect(row.querySelectorAll('button')).toHaveLength(0)
   })
 
-  it.each([false, true])('confirms deletion and hides the row only after the server succeeds (retained=%s)', async retained => {
+  it.each([[false, false], [true, false], [false, true], [true, true]])('confirms deletion and hides the row only after the server succeeds (retained=%s, global=%s)', async (retained, exportsOnly) => {
     const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue(confirmAction)
     let finish!: (result: object) => void
     api.deleteExport.mockReturnValue(new Promise(resolve => { finish = resolve }))
     await mount([{ job_id: 'export-delete', pack_id: 'imp.test', kind: 'pack_export', state: 'active',
       created_at: '2026-11-19T07:00:00Z', result: {
         artifact_id: 'd'.repeat(64), name: 'Published notes', format_version: 2, bytes: 1024,
-      } } as KnowledgePackJob])
+      } } as KnowledgePackJob], {}, exportsOnly)
     buttons('Delete')[0]!.click()
     await flush()
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Published notes'), 'Delete this export', expect.any(Object))

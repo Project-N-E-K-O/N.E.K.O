@@ -8,38 +8,28 @@
  * Extracted from three near-identical copies (MarketPanel, the update store,
  * and now the install-task store) — keep this the only implementation.
  */
-const TOKEN_STORAGE_KEY = 'neko_bridge_token'
 const LOG_PREFIX = '[market-bridge]'
+const LEGACY_TOKEN_STORAGE_KEY = 'neko_bridge_token'
 export const MARKET_AUTH_CHANGED_EVENT = 'neko-market-auth-changed'
 
 let cachedToken = ''
 let inflightToken: Promise<string> | null = null
 
-function readStoredToken(): string {
+/** Best-effort cleanup of the retired persistent bridge token key. */
+export function clearLegacyBridgeTokenStorage(): void {
   try {
-    return localStorage.getItem(TOKEN_STORAGE_KEY) || ''
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY)
+    }
   } catch {
-    // Privacy mode / quota: the in-memory token still works for this session.
-    return ''
-  }
-}
-
-function storeToken(token: string): void {
-  try {
-    localStorage.setItem(TOKEN_STORAGE_KEY, token)
-  } catch {
-    // ignored
+    // Restricted or disabled storage contexts can ignore cleanup failures.
   }
 }
 
 export async function ensureBridgeToken(forceRefresh = false): Promise<string> {
+  clearLegacyBridgeTokenStorage()
   if (forceRefresh) {
     cachedToken = ''
-    try {
-      localStorage.removeItem(TOKEN_STORAGE_KEY)
-    } catch {
-      // ignored
-    }
   }
   if (cachedToken) return cachedToken
   if (inflightToken) return inflightToken
@@ -52,13 +42,11 @@ export async function ensureBridgeToken(forceRefresh = false): Promise<string> {
         const token = String(data?.bridge_token || '')
         if (token) {
           cachedToken = token
-          storeToken(token)
         }
       }
     } catch (err) {
       console.warn(LOG_PREFIX, 'token request failed', err)
     }
-    if (!cachedToken) cachedToken = readStoredToken()
     return cachedToken
   })()
 
@@ -67,11 +55,6 @@ export async function ensureBridgeToken(forceRefresh = false): Promise<string> {
   } finally {
     inflightToken = null
   }
-}
-
-function bridgeUrl(path: string, token: string): string {
-  const separator = path.includes('?') ? '&' : '?'
-  return `${path}${separator}token=${encodeURIComponent(token)}`
 }
 
 /**
@@ -98,7 +81,7 @@ export async function fetchBridge(
   }
 
   function send(bridgeToken: string): Promise<Response> {
-    if (!options.authorizationHeader) return fetch(bridgeUrl(path, bridgeToken), init)
+    // Always transmit the bridge token via Authorization header (never URL query params).
     const headers = new Headers(init?.headers)
     headers.set('Authorization', `Bearer ${bridgeToken}`)
     return fetch(path, { ...init, headers })

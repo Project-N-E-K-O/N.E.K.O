@@ -1,4 +1,5 @@
 import { ChatScreenVisibilityProvider, useChatScreenVisibility } from './ChatScreenVisibility';
+import { MinimizedChatMessageReport } from './MinimizedChatMessageReport';
 import {
   useState,
   useEffect,
@@ -18,6 +19,7 @@ import { CompactAskOrRecommendationPrompt, NekoPowerAskWaitingReport } from './C
 import { useNekoPowerAskDrafts } from './NekoPowerAskBlock';
 import ScreenObservationExposure from './ScreenObservationExposure';
 import MiniGameInvitePrompt from './MiniGameInvitePrompt';
+import { useMiniGameInviteResolutionRecorder } from './miniGameInviteResolutions';
 import AvatarToolItemManager, {
   type AvatarToolEditorResultMessage,
   type AvatarToolManagerAnchorRect,
@@ -929,6 +931,8 @@ export default function ChatWindowRoot(props: ChatWindowProps) {
       {/* Here too, whichever surface is drawn: the ball the chat folds into is the host's. */}
       <NekoPowerAskWaitingReport messages={props.messages || defaultMessages}
         onChange={props.onNekoPowerAskWaitingChange} />
+      <MinimizedChatMessageReport messages={props.messages || defaultMessages}
+        onChange={props.onMinimizedChatMessageChange} />
       <NekoTooltipLayer />
     </ChatScreenVisibilityProvider>
   );
@@ -1358,6 +1362,11 @@ function CompactChatApp({
     && typeof onTheaterSuggestedInputSelect === 'function';
   const choicePromptHasOptions = compactChoiceInteractionsAllowed && !theaterActive
     && !!(choicePrompt && choicePrompt.options.length > 0);
+  // The compact bubble closes with its layer, so it records the answer as
+  // already settled: the full surface then shows the one-line trace directly.
+  const recordInviteResolution = useMiniGameInviteResolutionRecorder(
+    choicePromptHasOptions && choicePrompt.source === 'mini_game_invite' ? choicePrompt.sessionId || '' : null,
+  );
   const galgameOptionsVisible =
     compactChoiceInteractionsAllowed && !theaterActive && galgameModeEnabled && !choicePromptHasOptions
     && (galgameOptionsLoading || galgameOptions.length > 0);
@@ -1375,6 +1384,66 @@ function CompactChatApp({
   const effectiveCompactChatState = isCompactSurface
     ? getEffectiveCompactChatState(requestedCompactChatState, compactSurfaceChoicesVisible, composerHidden)
     : requestedCompactChatState;
+  const compactTextInputVisible = isCompactSurface && effectiveCompactChatState === 'input' && !audioMessageActive;
+  const [compactInputRows, setCompactInputRows] = useState(1);
+  const measureCompactInputRows = useCallback(() => {
+    const input = compactInputRef.current;
+    if (!input?.value) {
+      setCompactInputRows(1);
+      return;
+    }
+
+    const style = window.getComputedStyle(input);
+    const lineHeight = parseFloat(style.lineHeight);
+    if (!(lineHeight > 0)) return;
+    const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+    const { height } = input.style;
+    const scrollTop = input.scrollTop;
+    // Measure at the one-line minimum so a tall input can also shrink.
+    input.style.height = '0px';
+    const rows = Math.round((input.scrollHeight - padding) / lineHeight);
+    input.style.height = height;
+    input.scrollTop = scrollTop;
+    setCompactInputRows(Math.max(1, Math.min(5, rows)));
+  }, []);
+
+  useLayoutEffect(() => {
+    if (compactTextInputVisible) measureCompactInputRows();
+    else setCompactInputRows(1);
+  }, [compactTextInputVisible, measureCompactInputRows, visibleDraft]);
+
+  useEffect(() => {
+    const input = compactInputRef.current;
+    if (!compactTextInputVisible || !input) return;
+    let width = input.clientWidth;
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+      if (input.clientWidth === width) return;
+      width = input.clientWidth;
+      measureCompactInputRows();
+    });
+    observer?.observe(input);
+    document.fonts?.addEventListener('loadingdone', measureCompactInputRows);
+    window.addEventListener('neko:chat-font-preset-changed', measureCompactInputRows);
+    return () => {
+      observer?.disconnect();
+      document.fonts?.removeEventListener('loadingdone', measureCompactInputRows);
+      window.removeEventListener('neko:chat-font-preset-changed', measureCompactInputRows);
+    };
+  }, [compactTextInputVisible, measureCompactInputRows]);
+
+  useEffect(() => {
+    const shell = compactInputShellRef.current;
+    if (!isCompactSurface || !shell || typeof ResizeObserver === 'undefined') return;
+    let height = shell.offsetHeight;
+    const observer = new ResizeObserver(() => {
+      if (shell.offsetHeight === height) return;
+      height = shell.offsetHeight;
+      window.dispatchEvent(new CustomEvent('neko:compact-surface-height-change', { detail: { height } }));
+    });
+    observer.observe(shell, { box: 'border-box' });
+    return () => observer.disconnect();
+  }, [isCompactSurface]);
+
   const getCompactSurfaceResizeMaxAvailableWidth = useCallback(() => {
     const desktopWindow = window as typeof window & {
       __nekoDesktopCompactLayout?: DesktopCompactChoicePlacementLayout | null;
@@ -1664,11 +1733,11 @@ function CompactChatApp({
       setCompactExpanding(false);
     }
   }, [chatSurfaceMode, compactExpanding]);
-  // 安全兜底：折叠流程是「compact 态置 collapsing→true，host ~280ms 后把 mode 切 minimized，
+  // 安全兜底：折叠流程是「compact 态置 collapsing→true，host 等擦除结束后把 mode 切 minimized，
   // 上面的 minimized 复位 effect 清掉 collapsing」。但若这 280ms 内窗口被关闭 / 折叠被取消，
   // mode 永远到不了 minimized，collapsing 会卡在 true；而 host 的 closeWindow 是隐藏而非卸载
   // React 树，重开时复用同一组件 → 胶囊带着 neko-compact-collapsing 的 mask 卡在不可见末态
-  // （Codex P2）。这里挂一道超过擦除时长（280ms wipe）的兜底超时确保复位：正常折叠会在
+  // （Codex P2）。这里的超时长于宿主等待擦除开始和结束的两个 380ms 超时：正常折叠会在
   // mode→minimized 时先复位、cleanup 清掉本超时（永不触发）；仅在取消场景兜底，此时窗口已隐藏，
   // 复位无可见副作用。
   useEffect(() => {
@@ -1683,14 +1752,14 @@ function CompactChatApp({
         compactHistoryReopenAfterRestoreRef.current = false;
         openCompactExportHistory({ persist: false }); // restore 重开不持久化：manual-open OPEN_KEY 本就 true（幂等），教程临时展开不变成偏好
       }
-    }, 600);
+    }, 850);
     return () => window.clearTimeout(t);
   }, [compactCollapsing, openCompactExportHistory]);
   // host 折叠取消序号变化 = 一次进行中的折叠被取消（如 280ms 折叠延时内 closeWindow）。host 关窗
   // 只隐藏 overlay、React 树与 state 存活；重开时该 prop 携新值到达。用 useLayoutEffect 在重开
-  // 首帧绘制前立即复位 compactCollapsing 并恢复历史区——否则要等上面 600ms 兜底，快速「关→重开」
+  // 首帧绘制前立即复位 compactCollapsing 并恢复历史区——否则要等上面的兜底超时，快速「关→重开」
   // 会让 compact 表面带着擦除 mask 的不可见 forwards 末态 + 历史区临时关闭重新出现（Codex P2）。
-  // 600ms 兜底保留作为「取消后一直没重开」场景的更晚双保险。
+  // 兜底超时仍处理取消后一直没重开的情况。
   useLayoutEffect(() => {
     if (compactMinimizeCancelSeq === prevCompactMinimizeCancelSeqRef.current) return;
     prevCompactMinimizeCancelSeqRef.current = compactMinimizeCancelSeq;
@@ -5438,12 +5507,12 @@ function CompactChatApp({
         toggleCompactInputToolFanByClick();
       }}
     >
-      <img
-        className={compactToolToggleActsAsSubmit ? undefined : 'compact-input-tool-toggle-icon'}
-        src={compactToolToggleActsAsSubmit ? '/static/icons/send_new_icon.png' : '/static/icons/dropdown_arrow.png'}
-        alt=""
-        aria-hidden="true"
-      />
+      <span className="compact-input-tool-toggle-face compact-input-tool-toggle-face-tools" aria-hidden="true">
+        <img className="compact-input-tool-toggle-icon" src="/static/icons/dropdown_arrow.png" alt="" />
+      </span>
+      <span className="compact-input-tool-toggle-face compact-input-tool-toggle-face-send" aria-hidden="true">
+        <img src="/static/icons/send_new_icon.png" alt="" />
+      </span>
     </button>
   ) : null;
 
@@ -6025,6 +6094,7 @@ function CompactChatApp({
                 submittingRef.current = true;
                 try {
                   restoreCompactExportHistoryToBottomForOutgoingMessage();
+                  recordInviteResolution({ prompt: choicePrompt, option, messages, settled: true });
                   onChoiceSelect?.(option, 'mini_game_invite');
                   requestCompactChatState('default');
                 } finally {
@@ -6377,6 +6447,8 @@ function CompactChatApp({
                     data-compact-drag-surface="true"
                     data-audio-message-active={audioMessageActive ? 'true' : undefined}
                     data-compact-chat-state={effectiveCompactChatState}
+                    data-compact-input-multiline={compactTextInputVisible && compactInputRows > 1 ? 'true' : undefined}
+                    style={compactTextInputVisible ? { '--compact-input-rows': compactInputRows } as CSSProperties : undefined}
                     data-compact-geometry-part={effectiveCompactChatState === 'input' ? 'inputBody' : 'capsuleBody'}
                     data-compact-geometry-hit-scope={!composerHidden ? 'children' : undefined}
                     data-compact-tool-toggle-visible={compactToolToggleVisible ? 'true' : 'false'}
@@ -6617,7 +6689,7 @@ function CompactChatApp({
                         </button>
                       </>
                     )}
-                    {!composerHidden && !compactCollapsing && audioMessageControl}
+                    {!composerHidden && audioMessageControl}
                     {compactInputToolToggleButton}
                   </div>
                   {composerAttachmentPreviewNode}
