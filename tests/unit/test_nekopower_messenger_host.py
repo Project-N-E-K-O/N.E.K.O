@@ -2741,9 +2741,15 @@ async def test_late_closed_dialogue_events_do_not_leak_into_manager_event_queue(
         assert res.ok is True and res.session_id is not None
         assert host.task_agents._events.empty()
 
-        # Simulate late trailing EndedEvent(reason='closed') emitted by subprocess after unregister_dialogue_listener().
+        # Simulate timeout-path two-event trailing sequence after unregister_dialogue_listener():
+        # EndedEvent(reason='aborted') must keep the tombstone active until EndedEvent(reason='closed') arrives.
+        runtimes[-1].on_event({"type": "ended", "session_id": res.session_id, "reason": "aborted"})
+        assert host.task_agents._events.empty()
+        assert res.session_id in host.task_agents._closed_dialogue_sessions
+
         runtimes[-1].on_event({"type": "ended", "session_id": res.session_id, "reason": "closed"})
         assert host.task_agents._events.empty()
+        assert res.session_id not in host.task_agents._closed_dialogue_sessions
 
         # Ordinary (non-dialogue) task-agent events still enqueue normally.
         runtimes[-1].on_event({"type": "ended", "session_id": "ordinary-task-session", "reason": "completed"})

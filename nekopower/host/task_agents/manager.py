@@ -1145,7 +1145,7 @@ class TaskAgentManager(
                 listener(event)
                 return
             if sid in self._closed_dialogue_sessions:
-                if event.get("type") == "ended":
+                if event.get("type") == "ended" and event.get("reason") == "closed":
                     self._closed_dialogue_sessions.pop(sid, None)
                 return
         self._track_external_taint(event)
