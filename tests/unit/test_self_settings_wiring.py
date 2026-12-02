@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import importlib
 import json
 import sys
@@ -326,7 +327,7 @@ async def test_websocket_reconnect_clears_reload_pending_and_flushes_queued_call
     ws = _FreshWS()
     session_ids: dict = {}
 
-    monkeypatch.setattr(websocket_router, "get_config_manager", lambda: SimpleNamespace())
+    monkeypatch.setattr(websocket_router, "get_config_manager", SimpleNamespace)
     monkeypatch.setattr(websocket_router, "get_session_manager", lambda: {"Lan": mgr})
     monkeypatch.setattr(websocket_router, "get_session_id", lambda: session_ids)
     monkeypatch.setattr(websocket_router, "register_chat_avatar_connection", lambda _ws: None)
@@ -700,10 +701,8 @@ async def test_cross_server_sidecar_prefilter_and_mutual_exclusion(
         assert taskbrain_calls == []
     finally:
         task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError):
             await task
-        except asyncio.CancelledError:
-            pass
 
 
 # ---------------------------------------------------------------------------
@@ -1334,10 +1333,8 @@ async def test_e2e_cross_server_real_sidecar_prefilter_promised_and_suppression(
         assert changes[0]["new_value"] is True
     finally:
         task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError):
             await task
-        except asyncio.CancelledError:
-            pass
         real_cards.reset_for_tests()
         from main_logic.self_settings import ledger as real_ledger_mod
 
@@ -1408,8 +1405,6 @@ async def test_cross_server_slow_sidecar_does_not_block_queue_or_memory_cache(mo
     finally:
         sidecar_release.set()
         task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError):
             await task
-        except asyncio.CancelledError:
-            pass
 

@@ -147,8 +147,8 @@ def resolve_session_manager(session_manager: Mapping[str, Any] | None = None) ->
             sm = hook()
             if isinstance(sm, Mapping):
                 return sm
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("self_settings host session_manager lookup failed: %s", type(exc).__name__)
     return {}
 
 
@@ -279,8 +279,8 @@ async def _collect_available_voices(cm: Any) -> dict[str, dict[str, Any]]:
         if isinstance(stored, dict):
             for vid, meta in stored.items():
                 catalog[str(vid)] = dict(meta) if isinstance(meta, dict) else {"name": str(vid)}
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("self_settings stored voice listing failed: %s", type(exc).__name__)
 
     try:
         from utils.tts import provider_registry as tts_provider_registry
@@ -311,8 +311,8 @@ async def _collect_available_voices(cm: Any) -> dict[str, dict[str, Any]]:
             free_voices = get_free_voices() or {}
             for label, vid in free_voices.items():
                 catalog.setdefault(str(vid), {"name": str(label)})
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("self_settings provider voice catalog lookup failed: %s", type(exc).__name__)
 
     return catalog
 

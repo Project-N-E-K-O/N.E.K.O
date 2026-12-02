@@ -126,11 +126,23 @@ def _install_self_settings_host_hooks() -> None:
 
         return _workshop._ugc_sync_lock
 
+    def _get_session_manager() -> Any:
+        return get_session_manager()
+
+    def _get_config_manager() -> Any:
+        return get_config_manager()
+
+    def _get_init_one_catgirl() -> Any:
+        return get_init_one_catgirl()
+
+    def _get_initialize_character_data() -> Any:
+        return get_initialize_character_data()
+
     configure_host(
-        get_session_manager=lambda: get_session_manager(),
-        get_config_manager=lambda: get_config_manager(),
-        get_init_one_catgirl=lambda: get_init_one_catgirl(),
-        get_initialize_character_data=lambda: get_initialize_character_data(),
+        get_session_manager=_get_session_manager,
+        get_config_manager=_get_config_manager,
+        get_init_one_catgirl=_get_init_one_catgirl,
+        get_initialize_character_data=_get_initialize_character_data,
         apply_noise_reduction_if_current=_apply_noise_reduction,
         ui_language_sync_lock=_get_ui_lang_lock,
         persist_ui_language_and_sync=_persist_ui_language,
