@@ -420,23 +420,112 @@ async def test_she_said_it_is_done_but_no_task_says_so(server, hosts, tmp_path):
     ]
 
 
-@pytest.mark.parametrize("status", ["done", "working", "failed"])
-async def test_she_said_it_is_done_and_a_task_about_it_is_on_record(server, hosts, tmp_path, status):
+async def test_she_said_it_is_done_and_a_done_task_about_it_is_on_record(server, hosts, tmp_path):
     _weather(server)
     llm = FakeDecisionLLM(turn=[{"verdict": "claimed_done", "task": "查上海明天的天气"}])
     host = _host(hosts, tmp_path, server, llm)
     commission, _created = await host.ledger.create(
         lanlan_name="Lan", title="查上海明天的天气", dispatch_text="查上海明天的天气", source="dispatch"
     )
-    if status != "failed":
-        await host.ledger.transition(commission.id, "working")
-    if status != "working":
-        await host.ledger.transition(commission.id, status, result_summary="晴，18 度")
+    await host.ledger.transition(commission.id, "working")
+    await host.ledger.transition(commission.id, "done", result_summary="晴，18 度")
 
     result = await _check(host, "天气查到了吗", "查到啦，明天晴，18 度", external_intent=0.8)
 
+    assert (result.verdict, result.action, result.model_calls) == ("claimed_done", "", 1)
+    assert await outbox(host, "correction") == []
+
+
+@pytest.mark.parametrize(
+    ("status", "expected_reason"),
+    [
+        ("queued", "still_under_way"),
+        ("working", "still_under_way"),
+        ("waiting_user", "still_under_way"),
+        ("failed", "not_done"),
+        ("blocked", "not_done"),
+        ("cancelled", "not_done"),
+    ],
+)
+async def test_she_said_it_is_done_splits_correction_by_status_without_extra_model_calls(
+    server, hosts, tmp_path, status, expected_reason
+):
+    from config.prompts.prompts_nekopower_brain import TURN_CHECK_TEXTS
+
+    _weather(server)
+    llm = FakeDecisionLLM(turn=[{"verdict": "claimed_done", "task": "查上海明天的天气"}])
+    host = _host(hosts, tmp_path, server, llm)
+    commission, _created = await host.ledger.create(
+        lanlan_name="Lan", title="查上海明天的天气", dispatch_text="查上海明天的天气", source="dispatch"
+    )
+    if status != "queued":
+        await host.ledger.transition(commission.id, "working")
+    if status not in ("queued", "working"):
+        await host.ledger.transition(commission.id, status)
+
+    result = await _check(host, "天气查到了吗", "查到啦，明天晴，18 度", external_intent=0.8)
+
+    # Strictly 0 extra LLM calls (just the single turn_check call).
+    assert (result.verdict, result.action, result.model_calls) == ("claimed_done", "corrected", 1)
+    assert await _notices(host) == [
+        (expected_reason, "proactive", TURN_CHECK_TEXTS["zh"][expected_reason].format(task="查上海明天的天气"))
+    ]
+
+
+@pytest.mark.parametrize("status", ["working", "failed"])
+async def test_claimed_done_status_split_respects_60s_looked_up_guard(server, hosts, tmp_path, status):
+    _weather(server)
+    llm = FakeDecisionLLM(turn=[{"verdict": "claimed_done", "task": "查上海明天的天气"}])
+    host = _host(hosts, tmp_path, server, llm)
+    done_item, _ = await host.ledger.create(
+        lanlan_name="Lan", title="关掉书房台灯", dispatch_text="关掉书房台灯", source="dispatch"
+    )
+    await host.ledger.transition(done_item.id, "working")
+    await host.ledger.transition(done_item.id, "done", result_summary="已关")
+    target, _ = await host.ledger.create(
+        lanlan_name="Lan", title="查上海明天的天气", dispatch_text="查上海明天的天气", source="dispatch"
+    )
+    await host.ledger.transition(target.id, "working")
+    if status == "failed":
+        await host.ledger.transition(target.id, "failed")
+
+    # Looking up her tasks records a recent done-task lookup, engaging the 60s passive guard.
+    await host.query("刚才的事办得怎么样了", lanlan_name="Lan", lang="zh")
+    result = await _check(host, "天气查到了吗", "都办好啦", external_intent=0.8)
+
+    assert (result.verdict, result.action, result.model_calls) == ("claimed_done", "asked", 1)
+    notices = await _notices(host)
+    assert len(notices) == 1 and notices[0][:2] == ("looked_up", "passive")
+
+
+async def test_claimed_done_done_record_takes_precedence_over_active_or_failed(server, hosts, tmp_path):
+    _weather(server)
+    llm = FakeDecisionLLM(turn=[{"verdict": "claimed_done", "task": "查上海明天的天气"}])
+    host = _host(hosts, tmp_path, server, llm)
+    older, _ = await host.ledger.create(
+        lanlan_name="Lan", title="查上海明天的天气", dispatch_text="查上海明天的天气", source="dispatch"
+    )
+    await host.ledger.transition(older.id, "working")
+    await host.ledger.transition(older.id, "done", result_summary="晴")
+    newer, _ = await host.ledger.create(
+        lanlan_name="Lan", title="查上海明天的天气", dispatch_text="查上海明天的天气", source="dispatch"
+    )
+    await host.ledger.transition(newer.id, "working")
+
+    result = await _check(host, "天气查到了吗", "查到了", external_intent=0.8)
+
     assert (result.verdict, result.action) == ("claimed_done", "")
     assert await outbox(host, "correction") == []
+
+
+def test_turn_check_status_split_texts_cover_all_eight_languages():
+    from config.prompts.prompts_nekopower_brain import TURN_CHECK_TEXTS
+
+    assert set(TURN_CHECK_TEXTS) == set(LANGUAGES)
+    for lang in LANGUAGES:
+        for key in ("still_under_way", "not_done"):
+            assert key in TURN_CHECK_TEXTS[lang], (lang, key)
+            assert "{task}" in TURN_CHECK_TEXTS[lang][key], (lang, key)
 
 
 async def test_another_characters_task_is_no_record_for_her(server, hosts, tmp_path):
@@ -527,7 +616,7 @@ async def test_a_done_task_the_answer_left_out_to_fit_backs_nothing(server, host
     await host.ledger.transition(working.id, "working")
     await _two_done(host)
     # Room for the task under way and the "more" line only.
-    kept = ["在办的事：", "- 查上海明天的天气 (进行中)", "还有 2 件没列出。"]
+    kept = ["在办的事：", f"- [{working.id[:6]}] 查上海明天的天气 (进行中)", "还有 2 件没列出。"]
     monkeypatch.setattr(
         "config.nekopower_settings.QUERY_RESULT_MAX_TOKENS", sum(count_tokens(line) + 1 for line in kept) + 1
     )
