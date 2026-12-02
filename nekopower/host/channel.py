@@ -898,6 +898,7 @@ class ChannelService:
         ledger_marked_running = False
         token_issued = False
         listener_registered = False
+        event_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         runtime: Any = None
         start_requested = False
         ended_text = ""
@@ -907,6 +908,22 @@ class ChannelService:
         quota_exhausted = False
         ended_reason = ""
         error_reason = ""
+
+        async def _record_model_cap(ev: dict[str, Any]) -> None:
+            await self._task_agents.record_dialogue_model_capability(
+                base_url=getattr(model_cfg, "base_url", None),
+                model=getattr(model_cfg, "model", None),
+                event=ev,
+            )
+
+        async def _drain_queued_model_caps() -> None:
+            while not event_queue.empty():
+                try:
+                    queued = event_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                if queued.get("type") == "model_capability":
+                    await _record_model_cap(queued)
 
         try:
             running_write = asyncio.ensure_future(
@@ -959,7 +976,6 @@ class ChannelService:
                 spec_kwargs["prompt_profile"] = getattr(template, "prompt_profile", "dialogue") or "dialogue"
             spec = TaskAgentSpec(**spec_kwargs)
 
-            event_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
             self._task_agents.register_dialogue_listener(
                 session.id, event_queue.put_nowait, budget_state=budget_state
             )
@@ -976,6 +992,9 @@ class ChannelService:
                     ev_type = ev.get("type")
                     if ev_type == "started":
                         break
+                    if ev_type == "model_capability":
+                        await _record_model_cap(ev)
+                        continue
                     if ev_type == "error":
                         error_reason = str(ev.get("message") or "start_error")
                         return
@@ -998,6 +1017,8 @@ class ChannelService:
                         tname = str(ev.get("tool_name") or "").strip()
                         if tname:
                             tools_called.append(tname)
+                    elif ev_type == "model_capability":
+                        await _record_model_cap(ev)
                     elif ev_type == "usage":
                         in_tok = int(ev.get("input") or 0)
                         out_tok = int(ev.get("output") or 0)
@@ -1049,6 +1070,10 @@ class ChannelService:
                 if start_requested and runtime is not None:
                     await asyncio.wait_for(runtime.abort(session.id), timeout=2.0)
             except Exception:  # noqa: BLE001 - best-effort bounded abort on timeout
+                pass
+            try:
+                await asyncio.wait_for(_drain_queued_model_caps(), timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS)
+            except Exception:  # noqa: BLE001 - best-effort bounded capability drain on timeout
                 pass
             return DialogueTurnResult(
                 ok=False,

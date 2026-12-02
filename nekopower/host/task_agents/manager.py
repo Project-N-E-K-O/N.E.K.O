@@ -1215,6 +1215,41 @@ class TaskAgentManager(
             "reason": "",
         }
 
+    async def record_dialogue_model_capability(
+        self,
+        *,
+        base_url: Any,
+        model: Any,
+        event: dict[str, Any],
+    ) -> None:
+        """Persist what a dialogue session learned about its resolved model (image refusal / context window)."""
+        if self._model_capabilities is None or not model:
+            return
+        window = event.get("context_window")
+        if window is not None:
+            try:
+                if await self._model_capabilities.note_context_window(base_url, model, window):
+                    logger.info(
+                        "dialogue task agent model %s states a window of %s tokens; used from now on",
+                        model,
+                        window,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - learned again from the next refusal
+                logger.warning("remembering the window of the dialogue task agent model failed", exc_info=True)
+        if event.get("supports_images") is False and event.get("lasting") is not False:
+            try:
+                if await self._model_capabilities.note_images_refused(base_url, model, event.get("reason")):
+                    logger.info(
+                        "dialogue task agent model %s takes no pictures; future image inputs will be skipped",
+                        model,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - learned again from the next refusal
+                logger.warning("remembering that the dialogue task agent model takes no pictures failed", exc_info=True)
+
     async def check_dialogue_quota(self, session_id: str, *, free: bool) -> tuple[bool, str]:
         """Pre-check free daily quota and per-run usage limits before starting a dialogue turn."""
         if not free:

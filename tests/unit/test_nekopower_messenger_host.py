@@ -101,6 +101,7 @@ class _FakeDialogueRuntime:
         emit_usage: tuple[int, int] = (120, 45),
         end_reason: str = "completed",
         end_stop_reason: str | None = "stop",
+        emit_extra_events: tuple[dict[str, Any], ...] = (),
     ) -> None:
         self.on_event = on_event
         self.reply_text = reply_text
@@ -109,6 +110,7 @@ class _FakeDialogueRuntime:
         self.emit_usage = emit_usage
         self.end_reason = end_reason
         self.end_stop_reason = end_stop_reason
+        self.emit_extra_events = list(emit_extra_events)
         self.started_specs: list[Any] = []
         self.prompts: list[dict[str, Any]] = []
         self.aborted: list[str] = []
@@ -161,6 +163,8 @@ class _FakeDialogueRuntime:
                         )
                         assert resp.status_code == 200
                 self.on_event({"type": "tool_end", "session_id": session_id, "tool_name": tool_name})
+            for extra in list(self.emit_extra_events):
+                self.on_event({"session_id": session_id, **extra})
             if self.emit_usage:
                 self.on_event(
                     {
@@ -2421,5 +2425,135 @@ async def test_dialogue_turn_rechecks_session_alive_before_marking_running(
         assert r1.ok is False and r1.fallback is True and r1.reason == "agent_dismissed"
         assert running_updates == []
         assert len(runtimes[-1].started_specs) == 1  # Only r0 ever started runtime.
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_dialogue_model_capability_image_refusal_persists_across_warm_and_cold_probes(
+    tmp_path: Path,
+) -> None:
+    """Dialogue model_capability(supports_images=False) must persist for the resolved model across warm/cold probes."""
+    import base64
+    from types import SimpleNamespace
+
+    from nekopower.host.model_capabilities import ModelCapabilityStore
+    from nekopower.host.role_models import SLOT_NOT_FOUND, SlotUnavailable
+    from nekopower.host.storage import HostPaths
+
+    class _OverrideSlots:
+        def __init__(self) -> None:
+            self.by_id = {
+                "slot_messenger_claimed_vision": SimpleNamespace(
+                    slot_id="slot_messenger_claimed_vision",
+                    name="Claimed Vision Messenger",
+                    source="manual",
+                    host_api="",
+                    model="no-vision-model",
+                    base_url="http://127.0.0.1:9991/v1",
+                    api_key="sk-messenger-paid",
+                    provider_type=None,
+                    protocol="openai",
+                    capabilities=("tool_calling", "image_input"),
+                    timeout_seconds=60.0,
+                    configured=True,
+                    free=False,
+                    error_code="",
+                ),
+            }
+
+        async def list(self) -> list[Any]:
+            return list(self.by_id.values())
+
+        async def resolve(self, slot_id: str) -> Any:
+            if slot_id not in self.by_id:
+                raise SlotUnavailable(SLOT_NOT_FOUND)
+            return self.by_id[slot_id]
+
+        async def tier(self, _host_api: str) -> dict[str, Any] | None:
+            return None
+
+    async def _global_agent_cfg() -> dict[str, Any]:
+        return {"model": "global-agent", "base_url": "http://127.0.0.1:9994/v1", "api_key": "sk-global"}
+
+    root = tmp_path / "dialogue_model_cap_refusal"
+    slots = _OverrideSlots()
+    runtimes: list[_FakeDialogueRuntime] = []
+
+    def _make_rt(on_ev: Any, cb: Any) -> _FakeDialogueRuntime:
+        rt = _FakeDialogueRuntime(on_ev, cb, reply_text="Text fallback OK")
+        runtimes.append(rt)
+        return rt
+
+    host = NekoPowerHost(
+        root=root,
+        enabled=lambda: True,
+        task_agent_model=_global_agent_cfg,
+        model_slots=slots,
+        runtime_factory=_make_rt,
+    )
+    try:
+        await host.set_role_model("messenger", "slot_messenger_claimed_vision")
+
+        # Before refusal, both warm and cold capability probes assume image support.
+        warm_before = await host.dialogue_capabilities(lanlan_name="Xiao8")
+        cold_before = await channel_mod.probe_cold_dialogue_capabilities(
+            root=root, lanlan_name="Xiao8", slots=slots, agent_config=_global_agent_cfg
+        )
+        assert warm_before["ready"] is True and warm_before["supports_images"] is True
+        assert cold_before["ready"] is True and cold_before["supports_images"] is True
+
+        png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nfake-bytes").decode("ascii")
+        img_item = {"mime_type": "image/png", "data": png_b64}
+
+        # 1. Session-only refusal (lasting=False) must NOT poison ModelCapabilityStore.
+        host.task_agents.dialogue_runtime()
+        runtimes[-1].emit_extra_events = [
+            {"type": "model_capability", "supports_images": False, "lasting": False, "reason": "bad payload"}
+        ]
+        r_transient = await host.run_dialogue_turn(
+            lanlan_name="Xiao8", prompt_text="Transient image error", images=[img_item]
+        )
+        assert r_transient.ok is True
+        assert (await host.dialogue_capabilities(lanlan_name="Xiao8"))["supports_images"] is True
+
+        # 2. Lasting provider refusal + learned context_window must persist for the resolved Messenger model.
+        runtimes[-1].emit_extra_events = [
+            {
+                "type": "model_capability",
+                "supports_images": False,
+                "lasting": True,
+                "context_window": 32768,
+                "reason": "provider does not support image_url",
+            }
+        ]
+        r_refused = await host.run_dialogue_turn(
+            lanlan_name="Xiao8", prompt_text="Try screenshot", images=[img_item]
+        )
+        assert r_refused.ok is True
+        assert len(runtimes[-1].prompts[-1]["images"]) == 1
+
+        # Verify persisted store keyed strictly by resolved Messenger model (not global Agent).
+        cap_store = ModelCapabilityStore(HostPaths(root).model_capabilities_json)
+        assert await cap_store.sees_images("http://127.0.0.1:9991/v1", "no-vision-model") is False
+        assert await cap_store.sees_images("http://127.0.0.1:9994/v1", "global-agent") is True
+        described = await cap_store.describe_window("http://127.0.0.1:9991/v1", "no-vision-model")
+        assert described.get("learned") == 32768
+
+        # Subsequent warm & cold probes both report supports_images=False.
+        warm_after = await host.dialogue_capabilities(lanlan_name="Xiao8")
+        cold_after = await channel_mod.probe_cold_dialogue_capabilities(
+            root=root, lanlan_name="Xiao8", slots=slots, agent_config=_global_agent_cfg
+        )
+        assert warm_after["ready"] is True and warm_after["supports_images"] is False
+        assert cold_after["ready"] is True and cold_after["supports_images"] is False
+
+        # Subsequent turn with images fast-rejects with images_unsupported without invoking runtime.
+        starts_before = len(runtimes[-1].started_specs)
+        r_next = await host.run_dialogue_turn(
+            lanlan_name="Xiao8", prompt_text="Next screenshot", images=[img_item]
+        )
+        assert r_next.ok is False and r_next.fallback is True and r_next.reason == "images_unsupported"
+        assert len(runtimes[-1].started_specs) == starts_before
     finally:
         await host.shutdown()
