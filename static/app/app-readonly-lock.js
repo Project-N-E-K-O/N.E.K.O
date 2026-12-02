@@ -55,6 +55,9 @@
         if (mod && (key === 'c' || key === 'C' || key === 'Insert')) return true; // copy
         if (key === 'F5' || (mod && (key === 'r' || key === 'R'))) return true; // reload
         if (key === 'F12' || (mod && event.shiftKey && (key === 'i' || key === 'I'))) return true; // devtools
+        // Moving focus, so keyboard users can reach the "get control" button.
+        // Typing, pasting and activating anything else stay blocked.
+        if (key === 'Tab' && !mod && !event.altKey) return true;
         return false;
     }
 

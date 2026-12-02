@@ -789,6 +789,19 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         except Exception as exc:  # noqa: BLE001
             logger.debug("[capture_bridge] unmark on demotion failed: %s", exc)
 
+    async def _on_terminal_promoted() -> None:
+        # This read-only socket just took input control. Agent results that
+        # waited for a connection are delivered on accept, which a read-only
+        # socket skipped: deliver them now. Looked up again because saving
+        # settings rebuilds the manager.
+        if lanlan_name not in session_manager:
+            return
+        promoted_mgr = session_manager[lanlan_name]
+        if promoted_mgr.pending_agent_callbacks:
+            logger.info(f"[{lanlan_name}] read-only terminal took control: "
+                        f"{len(promoted_mgr.pending_agent_callbacks)} pending callbacks, scheduling delivery")
+            _fire_task(promoted_mgr.trigger_agent_callbacks())
+
     # [DIAG] Per-connection stream_data counters expose first packet #1 after reconnect.
     # sd_log_counter = 0
     async with _lock:
@@ -802,6 +815,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             session_id_map=session_id,
             session_manager=session_manager,
             on_demoted=_on_terminal_demoted,
+            on_promoted=_on_terminal_promoted,
         )
         _terminal_readonly = _terminals.is_readonly(_terminal)
         if not _terminal_readonly:
@@ -809,13 +823,20 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     logger.info(f"⭐ WebSocket accepted: {websocket.client}, new session id: {this_session_id}, lanlan_name: {lanlan_name}"
                 + (" (read-only terminal)" if _terminal_readonly else ""))
 
-    mgr = session_manager[lanlan_name]
-    if not _terminal_readonly:
-        # Set session_manager websocket immediately for proactive chat.
-        # Even if cleanup() runs after this, start_session sets websocket again.
-        mgr.websocket = websocket
-        logger.info(f"✅ 已设置 {lanlan_name} 的WebSocket连接")
-    await _show_waiting_enable_card(websocket, lanlan_name)
+    try:
+        mgr = session_manager[lanlan_name]
+        if not _terminal_readonly:
+            # Set session_manager websocket immediately for proactive chat.
+            # Even if cleanup() runs after this, start_session sets websocket again.
+            mgr.websocket = websocket
+            logger.info(f"✅ 已设置 {lanlan_name} 的WebSocket连接")
+        await _show_waiting_enable_card(websocket, lanlan_name)
+    except BaseException:
+        # Not yet inside the try/finally below (character renamed or deleted
+        # just now, or the accept cancelled): take this socket off the roster
+        # here, or a dead controller would keep the next page read-only.
+        _terminals.depart(_terminal)
+        raise
 
     # Engagement-deferred voice-input claim. Claiming the manager-wide voice
     # connection identity at accept time would let a second socket for the

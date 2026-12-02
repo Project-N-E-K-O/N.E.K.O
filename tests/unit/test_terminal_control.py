@@ -803,3 +803,224 @@ async def test_locked_page_asking_for_its_role_after_reconnect_is_told(monkeypat
     assert reader.control("role")[-1]["role"] == "readonly"
     assert manager.websocket is alone
     await _close((alone, alone_task), (reader, reader_task))
+
+
+# ---------------------------------------------------------------------------
+# Handover races (review round 1)
+# ---------------------------------------------------------------------------
+
+
+async def _approved_and_switching(a: _LiveSocket, b: _LiveSocket, op: str = "request") -> None:
+    """B asks, A approves both checks; the switch then starts."""
+    _request(b, op)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: len(a.control("check")) == 2)
+    _answer(a, "ok", a.control("check")[-1])
+
+
+@pytest.mark.asyncio
+async def test_requester_leaving_while_the_switch_waits_changes_nothing(monkeypatch) -> None:
+    # The requester closes its page while the switch waits for the manager's
+    # websocket lock: the session must not be left pointing at its dead
+    # socket, so its disconnect does not end the controller's session.
+    manager, session_ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    a_id = session_ids["Lan"]
+    await manager.websocket_lock.acquire()
+    await _approved_and_switching(a, b)
+    await _until(lambda: terminal_control._rosters["Lan"].switching)
+
+    await _close((b, b_task))
+    manager.websocket_lock.release()
+    await _until(lambda: not terminal_control._rosters["Lan"].switching)
+
+    assert session_ids["Lan"] == a_id
+    assert manager.websocket is a
+    assert manager.cleanup_calls == 0
+    assert not a.control("role")
+    a.push({"action": "stream_data", "input_type": "text", "data": "still mine"})
+    await _until(lambda: [c for c in manager.calls if c[0] == "stream_data"])
+    await _close((a, a_task))
+
+
+@pytest.mark.asyncio
+async def test_switch_gives_way_to_a_page_that_took_control_meanwhile(monkeypatch) -> None:
+    # The controller refreshed (its tab is reserved); a read-only page asks in
+    # that gap and its switch waits for the lock while the refreshed page
+    # comes back and takes control by the reservation. The switch must give
+    # way instead of demoting the page that came back.
+    manager, session_ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    await _close((a, a_task))
+    await manager.websocket_lock.acquire()
+    _request(b)
+    await _until(lambda: terminal_control._rosters["Lan"].switching)
+
+    refreshed = _LiveSocket("tid-a", "pid-a2")
+    refreshed_task = _connect(refreshed)
+    await _until(lambda: manager.websocket is refreshed)
+    manager.websocket_lock.release()
+    await _until(lambda: not terminal_control._rosters["Lan"].switching)
+
+    roster = terminal_control._rosters["Lan"]
+    assert roster.holder is not None and roster.holder.websocket is refreshed
+    assert session_ids["Lan"] == roster.holder.session_uuid
+    assert manager.websocket is refreshed
+    assert refreshed.control() == []
+    assert [r["role"] for r in b.control("role")] == ["readonly"]
+    await _close((refreshed, refreshed_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_controller_closing_during_take_now_still_hands_over(monkeypatch) -> None:
+    # "Take now" during a voice reply. A's page never answers the final check,
+    # so the switch runs from the reply timeout (not inside A's own message
+    # loop) and waits for the reply text. A closes its page in that wait; the
+    # queued terminal must still get control as soon as the wait ends.
+    monkeypatch.setattr(terminal_control, "CHECK_REPLY_TIMEOUT_S", 0.05)
+    manager = _Manager()
+    manager.input_mode = "audio"
+    manager.session = SimpleNamespace(_is_responding=True)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+    _request(b, "take_now")
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: terminal_control._rosters["Lan"].switching)
+
+    await _close((a, a_task))
+    manager.session._is_responding = False
+    await _until(lambda: manager.websocket is b and b.control("role")[-1]["role"] == "controller")
+    await _close((b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_queued_terminal_gets_control_even_if_disconnect_cleanup_fails(monkeypatch) -> None:
+    # The old controller's disconnect cleanup raises before the handover step
+    # runs: the reservation left for the queued terminal still hands over.
+    monkeypatch.setattr(terminal_control, "RESERVATION_S", 0.05)
+    manager = _Manager()
+    manager.session = SimpleNamespace(_is_responding=True)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: a.control("handover_pending"))
+
+    async def failing_cleanup(*_args, **_kwargs):
+        raise RuntimeError("cleanup failed")
+
+    manager.cleanup = failing_cleanup
+    a.hang_up()
+    with pytest.raises(RuntimeError):
+        await asyncio.wait_for(a_task, 2)
+    await _until(lambda: manager.websocket is b and b.control("role")[-1]["role"] == "controller")
+    del manager.cleanup  # B's own disconnect cleans up normally
+    await _close((b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_promoted_terminal_delivers_pending_agent_results(monkeypatch) -> None:
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    delivered: list[int] = []
+
+    async def trigger_agent_callbacks() -> None:
+        delivered.append(len(manager.pending_agent_callbacks))
+
+    manager.trigger_agent_callbacks = trigger_agent_callbacks
+    manager.pending_agent_callbacks = ["task finished"]
+
+    await _hand_over(a, b)
+    await _until(lambda: delivered)
+    assert delivered == [1]
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_failed_accept_leaves_no_dead_controller_behind(monkeypatch) -> None:
+    # The accept fails before the connection's try/finally (character just
+    # renamed, accept cancelled): the next page alone must still get control.
+    manager = _Manager()
+    _install(monkeypatch, manager)
+    real_card = websocket_router._show_waiting_enable_card
+    failures = iter([True])
+
+    async def card_once_failing(websocket, lanlan_name):
+        if next(failures, False):
+            raise RuntimeError("accept failed")
+        await real_card(websocket, lanlan_name)
+
+    monkeypatch.setattr(websocket_router, "_show_waiting_enable_card", card_once_failing)
+    dead = _LiveSocket("tid-a", "pid-a")
+    with pytest.raises(RuntimeError):
+        await asyncio.wait_for(_connect(dead), 2)
+
+    alone = _LiveSocket("tid-n", "pid-n")
+    alone_task = _connect(alone)
+    await _until(lambda: manager.websocket is alone)
+    assert alone.control() == []
+    await _close((alone, alone_task))
+
+
+@pytest.mark.asyncio
+async def test_queued_page_reconnecting_is_shown_its_queue_place(monkeypatch) -> None:
+    manager = _Manager()
+    manager.session = SimpleNamespace(_is_responding=True)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: a.control("handover_pending"))
+
+    again = _LiveSocket("tid-b", "pid-b")
+    again_task = _connect(again)
+    await _until(lambda: again.control("queue"))
+
+    assert again.control("role")[-1]["role"] == "readonly"
+    assert again.control("queue")[-1]["state"] == "queued"
+    await _close((a, a_task), (b, b_task), (again, again_task))
+
+
+@pytest.mark.asyncio
+async def test_copy_of_a_readonly_tab_gets_its_own_identity(monkeypatch) -> None:
+    # A read-only tab is duplicated (same tid in sessionStorage). After the
+    # original takes control, refreshing the copy must not take it over.
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    copy = _LiveSocket("tid-b", "pid-copy")
+    copy_task = _connect(copy)
+    await _until(lambda: copy.control("role"))
+    copy_tid = copy.control("role")[-1].get("tid") or "tid-b"
+
+    await _hand_over(a, b)
+    refreshed = _LiveSocket(copy_tid, "pid-copy-2")
+    refreshed_task = _connect(refreshed)
+    await _until(lambda: refreshed.control("role") or manager.websocket is refreshed)
+
+    assert copy_tid != "tid-b"
+    assert manager.websocket is b
+    assert refreshed.control("role")[-1]["role"] == "readonly"
+    await _close((a, a_task), (b, b_task), (copy, copy_task), (refreshed, refreshed_task))
+
+
+@pytest.mark.asyncio
+async def test_kicked_readonly_terminal_still_leaves_as_readonly(monkeypatch) -> None:
+    # A read-only page disconnected for falling behind must not count as a
+    # controller leaving: the disconnect time decides whether the next new
+    # page is greeted as a refresh.
+    monkeypatch.setattr(terminal_control, "QUEUE_MAX", 2)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    await _settle()
+    before = websocket_router._ws_disconnect_time.get("Lan")
+    stuck = asyncio.Event()
+
+    async def never_sends(_payload):
+        await stuck.wait()
+
+    b.send_text = never_sends
+    for index in range(6):
+        await manager.websocket.send_json({"type": "gemini_response", "text": str(index)})
+    await _until(lambda: b.closed)
+    stuck.set()
+    await asyncio.wait_for(b_task, 2)
+
+    assert websocket_router._ws_disconnect_time.get("Lan") == before
+    assert manager.websocket is a
+    await _close((a, a_task))

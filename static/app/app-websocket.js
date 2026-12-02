@@ -1116,11 +1116,6 @@
     //   2. 多窗口下的 chat 窗口 -> 让位给主窗口（它和点唱机窗口同 partition，
     //      能听见拥有者；chat 处于 persist:neko-full-chat，听不见）
     //   3. 其余（网页端单窗口、pet 窗口）-> 本地执行
-    function isReadonlyTerminal() {
-        var control = window.nekoTerminalControl;
-        return !!(control && control.isReadonly());
-    }
-
     function isSecondaryJukeboxControlSurface() {
         return window.__NEKO_MULTI_WINDOW__ === true
             && /^\/chat(?:_full)?(?:\/|$)/.test(window.location.pathname || '');
@@ -1871,9 +1866,16 @@
     // 没有自触发风险，因此 proactive 轮也应当照常触发。
     function finalizeAssistantTurn(assistantTurnId, options) {
         // A read-only terminal only displays: music search, emotion analysis
-        // and subtitle translation are the controller's requests. (Inline check:
-        // static tests run this function on its own.)
-        if (window.nekoTerminalControl && window.nekoTerminalControl.isReadonly()) return;
+        // and subtitle translation are the controller's requests. Closing a
+        // structured subtitle as its [markdown] placeholder is local display,
+        // so it still runs. (Inline check: static tests run this function on
+        // its own.)
+        if (window.nekoTerminalControl && window.nekoTerminalControl.isReadonly()) {
+            if (window._turnIsStructured && typeof window.finalizeSubtitleAsStructured === 'function') {
+                try { window.finalizeSubtitleAsStructured(); } catch (_) {}
+            }
+            return;
+        }
         options = options || {};
         var enableMusic = options.enableMusic !== false;
         var reactionTarget = options.enableReactions !== false ? S.messageReactionTarget : null;
@@ -3458,7 +3460,7 @@
                 }
                 // Read-only terminals skip their own emotion analysis and get the
                 // controller's result instead (only they receive this frame).
-                if (response.type === 'emotion' && isReadonlyTerminal()) {
+                if (response.type === 'emotion' && (window.nekoTerminalControl && window.nekoTerminalControl.isReadonly())) {
                     if (response.emotion && typeof window.applyEmotion === 'function') window.applyEmotion(response.emotion);
                     return;
                 }
@@ -3545,7 +3547,7 @@
                     }
                     if (typeof response.memoryEditedName === 'string') {
                         // The refresh ends the session; only the controller does that.
-                        if (!isReadonlyTerminal() && window.nekoChatSync && typeof window.nekoChatSync.requestMemoryRefresh === 'function') {
+                        if (!(window.nekoTerminalControl && window.nekoTerminalControl.isReadonly()) && window.nekoChatSync && typeof window.nekoChatSync.requestMemoryRefresh === 'function') {
                             window.nekoChatSync.requestMemoryRefresh(response.memoryEditedName);
                         }
                         try {
@@ -6475,7 +6477,7 @@
                             action: response.action || '',
                             gameType: response.game_type || '',
                             // Read-only terminals dismiss the invite without opening the game.
-                            url: isReadonlyTerminal() ? '' : (response.game_url || ''),
+                            url: (window.nekoTerminalControl && window.nekoTerminalControl.isReadonly()) ? '' : (response.game_url || ''),
                         });
                     }
 
@@ -7208,6 +7210,21 @@
     window.nekoResendConnectHandshake = function nekoResendConnectHandshake() {
         var socket = S.socket;
         if (!socket || socket.readyState !== WebSocket.OPEN) return;
+        // Same order as onopen. The proactive vision consent matters most: the
+        // backend still holds the previous controller's value, and this page
+        // registers its own screen capture just below.
+        if (window.appSettings) syncProactiveVisionConsent();
+        if (S._conversationLanguageClearPending) {
+            var pendingLanguageClear = S._conversationLanguageClearPending;
+            if (pendingLanguageClear.characterName === getWebSocketLanlanName()) {
+                _syncClearedLanguageToBackend(
+                    getConversationLanguageForCurrentCharacter(),
+                    pendingLanguageClear.characterName
+                );
+            } else {
+                S._conversationLanguageClearPending = null;
+            }
+        }
         void _sendVisitBind(socket);
         _syncVmcStateOnConnect();
         if (!announceCaptureBridgeStatus(socket)) reannounceCaptureBridgeWhenReady(socket, 0);

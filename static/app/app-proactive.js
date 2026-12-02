@@ -1564,7 +1564,9 @@
                         try { Object.assign(hdrs, await voiceProactiveSec.getMutationHeaders()); } catch (_) { }
                     }
                     // 取请求头是异步的。这段时间里用户开始输入会刷新截止时间，不能再把搭话送出去。
-                    if (_inputSlowdownStillBlocksSend() || _systemQuietBlocksSend()) {
+                    // A handover may have started meanwhile too (this terminal is about to
+                    // hand control over, or already has): then nothing is sent.
+                    if (_inputSlowdownStillBlocksSend() || _systemQuietBlocksSend() || _terminalBlocksProactive()) {
                         return null;
                     }
                     // A switch may have gone off while the headers were
@@ -1923,7 +1925,9 @@
                     try { Object.assign(hdrs, await proactiveSec.getMutationHeaders()); } catch (_) { }
                 }
                 // 取请求头是异步的。这段时间里用户开始输入会刷新截止时间，不能再把搭话送出去。
-                if (_inputSlowdownStillBlocksSend() || _systemQuietBlocksSend()) {
+                // A handover may have started meanwhile too (this terminal is about to
+                // hand control over, or already has): then nothing is sent.
+                if (_inputSlowdownStillBlocksSend() || _systemQuietBlocksSend() || _terminalBlocksProactive()) {
                     return null;
                 }
                 // 截图、取 header、CSRF 重试期间都可能撤权后又重新开启。

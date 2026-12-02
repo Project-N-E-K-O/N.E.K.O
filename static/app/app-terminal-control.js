@@ -314,8 +314,10 @@
         card.querySelector('.neko-tq-text').textContent = text;
         var cancel = card.querySelector('.neko-tq-cancel');
         cancel.textContent = tr('cancelQueue', '取消排队');
-        cancel.hidden = mode === 'locked';
-        card.querySelector('.neko-tq-take').textContent = takeLabel;
+        cancel.hidden = mode !== 'queue';
+        var take = card.querySelector('.neko-tq-take');
+        take.textContent = takeLabel || '';
+        take.hidden = !takeLabel;
         card.hidden = false;
     }
 
@@ -539,20 +541,27 @@
     }
 
     async function runCheck(check) {
-        var windows = collectChildWindows();
-        if (windows.some(isBusyWindow)) return 'busy';
-        var unsaved = windows.filter(hasUnsavedEdits);
-        if (unsaved.length) {
-            replyCheck(check, 'confirming');
-            for (var i = 0; i < unsaved.length; i += 1) {
-                var win = unsaved[i];
-                if (isClosed(win)) continue;
-                var ok = memoryUnsaved(win)
-                    ? await resolveMemoryBrowser(win, check)
-                    : await resolveModelManager(win, check);
-                if (check.aborted) return null;
-                if (!ok) return 'declined';
+        if (collectChildWindows().some(isBusyWindow)) return 'busy';
+        // Collected again after each window: while one window asks, the user
+        // may edit another one, and those edits must be asked about too before
+        // the windows are closed. A resolved window is closed or has nothing
+        // unsaved left, so this ends unless the user keeps editing.
+        var confirming = false;
+        for (;;) {
+            var unsaved = collectChildWindows().filter(function (w) {
+                return !isClosed(w) && hasUnsavedEdits(w);
+            });
+            if (!unsaved.length) break;
+            if (!confirming) {
+                replyCheck(check, 'confirming');
+                confirming = true;
             }
+            var win = unsaved[0];
+            var ok = memoryUnsaved(win)
+                ? await resolveMemoryBrowser(win, check)
+                : await resolveModelManager(win, check);
+            if (check.aborted) return null;
+            if (!ok) return 'declined';
         }
         if (check.phase === 'final') {
             if (collectChildWindows().some(isBusyWindow)) return 'busy';
@@ -601,6 +610,7 @@
         if (!value) {
             clearTimeout(pendingToastTimer);
             pendingToastTimer = 0;
+            hideHandoverCard();
         }
         if (handoverPending === value) return;
         handoverPending = value;
@@ -611,10 +621,21 @@
         clearTimeout(pendingToastTimer);
         pendingToastTimer = setTimeout(function () {
             pendingToastTimer = 0;
-            if (role === 'controller' && handoverPending) {
-                toast('handoverPending', '有其他终端在等待，这一轮说完后将交出焦点', 4000);
+            if (role !== 'controller' || !handoverPending) return;
+            if (appState().isRecording) {
+                // The microphone looks open, but the backend drops what is
+                // said until the handover is done: say so for as long as it
+                // lasts, not in a toast that is gone after a few seconds.
+                fillCard('handover', tr('handoverBlocked', '即将交给其他终端'));
+                return;
             }
+            toast('handoverPending', '有其他终端在等待，这一轮说完后将交出焦点', 4000);
         }, PENDING_TOAST_DELAY_MS);
+    }
+
+    function hideHandoverCard() {
+        var card = document.getElementById(CARD_ID);
+        if (card && card.getAttribute('data-mode') === 'handover') card.hidden = true;
     }
 
     // ---- Role changes ----------------------------------------------------------
