@@ -276,10 +276,16 @@ class SignalsMixin:
             locale_text,
             ui_language=_facts_facade.get_global_language_full(),
         )
-        prompt = _facts_facade.get_signal_detection_prompt(prompt_lang) \
-            .replace('{NEW_FACTS}', new_facts_text) \
-            .replace('{EXISTING_OBSERVATIONS}', obs_text) \
-            .replace('{LANLAN_NAME}', lanlan_name)
+        from utils.prompt_fence import fence_safe, render_prompt_template
+
+        prompt = render_prompt_template(
+            _facts_facade.get_signal_detection_prompt(prompt_lang),
+            {
+                'NEW_FACTS': fence_safe(new_facts_text),
+                'EXISTING_OBSERVATIONS': fence_safe(obs_text),
+                'LANLAN_NAME': lanlan_name,
+            },
+        )
 
         # Phase D: enable thinking for Stage-2 signal detection:
         # judge new_fact × existing_observation relations and select target_id.
@@ -463,7 +469,9 @@ class SignalsMixin:
         - dispatch failure (caller side) → the caller doesn't call amark;
           retried next round
         """
-        extracted = await self._allm_extract_facts(lanlan_name, messages)
+        extracted = await self._allm_extract_facts(
+            lanlan_name, messages, treat_malformed_as_failure=True,
+        )
         if extracted is None:
             # Stage-1 terminal failure — caller MUST NOT advance cursor
             # (§3.4.3: Stage-1 failure → abort whole operation; retry next idle trigger.)

@@ -1091,15 +1091,19 @@ class FactDedupResolver:
                 zip(batch, batch_texts)
             )
         )
-        prompt = (
+        from utils.prompt_fence import fence_safe, render_prompt_template
+
+        prompt = render_prompt_template(
             get_fact_dedup_prompt(
                 _detect_fact_dedup_prompt_language(
                     self._locale_text(batch_texts),
                     ui_language=prompt_ui_language,
                 )
-            )
-            .replace('{PAIRS}', pairs_text)
-            .replace('{COUNT}', str(len(batch)))
+            ),
+            {
+                'PAIRS': fence_safe(pairs_text),
+                'COUNT': str(len(batch)),
+            },
         )
 
         try:
