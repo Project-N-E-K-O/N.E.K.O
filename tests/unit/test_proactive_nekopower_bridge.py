@@ -1920,7 +1920,14 @@ async def test_service_post_generation_preempt_and_vision_revoke_persist_acted_t
             await coro
     else:
         result = await coro
-        assert result.body.get("action") != "speak"
+        assert result.status_code == 200
+        assert result.body.get("action") == "pass"
+        expected_reason = (
+            contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+            if scenario == "preempt"
+            else contracts.PROACTIVE_REASON_PASS_PRIVACY
+        )
+        assert result.body.get("reason_code") == expected_reason
     commit_mock.assert_not_awaited()
     assert len(recorded_rounds) == 1
     assert recorded_rounds[0][0]["tool_calls"][0]["id"] == f"call_svc_{scenario}"
@@ -1928,11 +1935,13 @@ async def test_service_post_generation_preempt_and_vision_revoke_persist_acted_t
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_phase2_tools_refusal_retries_without_tools_and_sets_session_flags():
+async def test_phase2_tools_refusal_retries_without_tools_and_sets_session_flags(monkeypatch):
     """When an OpenAI-compatible endpoint rejects `tools` before the first chunk
     (e.g. Ollama 'does not support tools' or vision 'not supported with images'),
-    Phase 2 retries the round once without tools and updates the matching
-    session refusal flag so later turns skip tools cleanly."""
+    Phase 2 retries the round once without tools and updates route-scoped
+    refusal state (never disabling text-only conversation tools when a separate
+    vision model declines tools)."""
+    monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
 
     class _FailingThenOkLLM:
         def __init__(self, *, fail_exc: Exception | None = None, text: str = ""):
@@ -2327,9 +2336,10 @@ async def test_prompt_ephemeral_stages_published_prefix_on_stream_error_and_flus
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_run_phase2_persists_acted_tool_rounds_when_cancelled_during_guard_setup():
+async def test_run_phase2_persists_acted_tool_rounds_when_cancelled_during_guard_setup(monkeypatch):
     """If cancellation hits while _guard_phase2_output awaits anti_repeat
     preload, _run_phase2_generation still persists acted tool rounds."""
+    monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
     import asyncio
 
     recorded: list[list] = []
@@ -2392,3 +2402,154 @@ async def test_run_phase2_persists_acted_tool_rounds_when_cancelled_during_guard
             )
     assert len(recorded) == 1
     assert recorded[0][0]["tool_calls"][0]["id"] == "call_gc"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_phase2_separate_vision_route_tools_refusal_keeps_text_model_tools(monkeypatch):
+    """When a separately configured vision model rejects tools, only that vision
+    route is disabled; text-only proactive rounds and main conversation tools
+    keep working."""
+    monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
+
+    class _RefuseToolsLLM:
+        def __init__(self, *, fail: bool):
+            self._fail = fail
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def astream(self, _messages):
+            if self._fail:
+                raise RuntimeError("400: model does not support tools")
+            yield _FakeChunk(content="看到屏幕内容啦")
+
+    registry = ToolRegistry()
+    defn = ToolDefinition(
+        name="recall_memory",
+        description="recall",
+        parameters={"type": "object", "properties": {}},
+        handler=AsyncMock(return_value="ok"),
+        metadata={"source": "builtin"},
+    )
+    registry.register(defn)
+    session = SimpleNamespace(
+        _openai_tools_unsupported=False,
+        _openai_tools_unsupported_with_images=False,
+    )
+    mgr = SimpleNamespace(
+        lanlan_name="小八",
+        current_speech_id="sid-sep-vl",
+        session=session,
+        tool_registry=registry,
+        _is_agent_enabled=lambda: False,
+        state=SimpleNamespace(is_proactive_preempted=lambda _sid=None: False),
+        handle_new_message=AsyncMock(),
+    )
+    sep_cfg = ProactiveModelConfig(
+        "gpt-4o",
+        "https://chat.example/v1",
+        "k-chat",
+        "openai",
+        vision_model="vl-no-tools",
+        vision_base_url="https://vl.example/v1",
+        vision_api_key="k-vl",
+        vision_provider_type="openai",
+    )
+
+    async def _mk(**kwargs):
+        return _RefuseToolsLLM(fail=("tools" in kwargs))
+
+    gen = await _generate_phase2_stream(
+        mgr=mgr,
+        proactive_sid="sid-sep-vl",
+        lanlan_name="小八",
+        messages=[SystemMessage(content="sys"), HumanMessage(content="hi")],
+        make_llm=_mk,
+        phase2_use_vision=True,
+        phase2_disable_thinking=True,
+        conversation_model="gpt-4o",
+        expects_source_tag=False,
+        proactive_lang="zh",
+        master_name="哥哥",
+        human_text="hi",
+        screenshot_b64="abc",
+        proactive_tools=[defn.to_openai_chat()],
+        allowed_tool_names=frozenset({"recall_memory"}),
+        allowed_tool_defs={"recall_memory": defn},
+        model_config=sep_cfg,
+    )
+    assert gen.result is None
+    assert gen.response_text == "看到屏幕内容啦"
+    # Main chat session flag must remain untouched!
+    assert session._openai_tools_unsupported is False
+    # Vision route is now skipped, while text-only conversation route retains tools.
+    _, names_vision, _ = _collect_proactive_phase2_tools(
+        mgr, phase2_use_vision=True, model_config=sep_cfg,
+    )
+    _, names_text, _ = _collect_proactive_phase2_tools(
+        mgr, phase2_use_vision=False, model_config=sep_cfg,
+    )
+    assert names_vision == frozenset()
+    assert names_text == frozenset({"recall_memory"})
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_phase2_abort_cleanup_cancel_persists_acted_tool_rounds():
+    """If dispatch_task succeeds, the next round emits [PASS], and cancellation
+    arrives during await mgr.handle_new_message(), acted tool rounds are still
+    persisted before CancelledError propagates."""
+    import asyncio
+
+    recorded: list[list] = []
+    registry = ToolRegistry()
+    defn = ToolDefinition(
+        name=DISPATCH_TOOL_NAME,
+        description="dispatch",
+        parameters={"type": "object", "properties": {"task": {"type": "string"}}},
+        handler=AsyncMock(return_value="已受理"),
+        metadata={"source": "builtin"},
+    )
+    registry.register(defn)
+    mgr = SimpleNamespace(
+        lanlan_name="小八",
+        current_speech_id="sid-abort-cancel",
+        tool_registry=registry,
+        state=SimpleNamespace(is_proactive_preempted=lambda _sid=None: False),
+        _only_looks_up=lambda name: name != DISPATCH_TOOL_NAME,
+        handle_new_message=AsyncMock(side_effect=asyncio.CancelledError()),
+        record_proactive_tool_rounds=lambda rounds: recorded.append(list(rounds)),
+    )
+    rounds = [
+        [_FakeChunk(tool_call_deltas=[{"index": 0, "id": "call_ac", "function": {"name": DISPATCH_TOOL_NAME, "arguments": '{"task": "巡检"}'}}])],
+        [_FakeChunk(content="[PASS]")],
+    ]
+
+    async def _mk(**_kw):
+        return _FakeLLM(rounds.pop(0), received_messages=[])
+
+    with pytest.raises(asyncio.CancelledError):
+        await _generate_phase2_stream(
+            mgr=mgr,
+            proactive_sid="sid-abort-cancel",
+            lanlan_name="小八",
+            messages=[SystemMessage(content="sys"), HumanMessage(content="hi")],
+            make_llm=_mk,
+            phase2_use_vision=False,
+            phase2_disable_thinking=True,
+            conversation_model="gpt-4o",
+            expects_source_tag=False,
+            proactive_lang="zh",
+            master_name="哥哥",
+            human_text="hi",
+            screenshot_b64=None,
+            proactive_tools=[defn.to_openai_chat()],
+            allowed_tool_names=frozenset({DISPATCH_TOOL_NAME}),
+            allowed_tool_defs={DISPATCH_TOOL_NAME: defn},
+        )
+    assert len(recorded) == 1
+    assert recorded[0][0]["tool_calls"][0]["id"] == "call_ac"

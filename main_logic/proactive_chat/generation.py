@@ -667,6 +667,31 @@ _DISPATCH_NON_ACTING_OUTPUTS = frozenset(
 )
 
 
+def _proactive_phase2_tool_route(
+    model_config: ProactiveModelConfig | None,
+    *,
+    phase2_use_vision: bool,
+    fallback_model: str = "",
+) -> tuple[tuple[str, str, str], bool]:
+    """Return ``((provider_type, base_url, model), is_separate_vision_route)``
+    identifying the exact endpoint that Phase 2 will call."""
+    if model_config is None:
+        return ("", "", (fallback_model or "").strip()), False
+    conv_route = (
+        str(model_config.conversation_provider_type or "").strip().lower(),
+        str(model_config.conversation_base_url or "").strip().rstrip("/").lower(),
+        str(model_config.conversation_model or "").strip(),
+    )
+    if phase2_use_vision and model_config.has_vision_model:
+        vision_route = (
+            str(model_config.vision_provider_type or "").strip().lower(),
+            str(model_config.vision_base_url or "").strip().rstrip("/").lower(),
+            str(model_config.vision_model or "").strip(),
+        )
+        return vision_route, (vision_route != conv_route)
+    return conv_route, False
+
+
 def _collect_proactive_phase2_tools(
     mgr: Any,
     *,
@@ -689,12 +714,28 @@ def _collect_proactive_phase2_tools(
         return [], frozenset(), {}
     session = getattr(mgr, "session", None)
     if session is not None:
-        if getattr(session, "_openai_tools_unsupported", False):
+        route_key, is_separate_vision = _proactive_phase2_tool_route(
+            model_config,
+            phase2_use_vision=phase2_use_vision,
+        )
+        unsupported_routes = getattr(
+            session, "_proactive_tools_unsupported_routes", ()
+        )
+        if route_key in unsupported_routes:
             return [], frozenset(), {}
-        if phase2_use_vision and getattr(
-            session, "_openai_tools_unsupported_with_images", False
-        ):
-            return [], frozenset(), {}
+        if phase2_use_vision:
+            unsupported_img_routes = getattr(
+                session, "_proactive_tools_unsupported_image_routes", ()
+            )
+            if route_key in unsupported_img_routes:
+                return [], frozenset(), {}
+        if not is_separate_vision:
+            if getattr(session, "_openai_tools_unsupported", False):
+                return [], frozenset(), {}
+            if phase2_use_vision and getattr(
+                session, "_openai_tools_unsupported_with_images", False
+            ):
+                return [], frozenset(), {}
     tool_registry = getattr(mgr, "tool_registry", None)
     if tool_registry is None or not callable(getattr(tool_registry, "get", None)):
         return [], frozenset(), {}
@@ -1068,6 +1109,7 @@ async def _run_phase2_generation(
             "proactive_tools": proactive_tools,
             "allowed_tool_names": allowed_tool_names,
             "allowed_tool_defs": allowed_tool_defs,
+            "model_config": model_config,
         }
         if proactive_tools
         else {}
@@ -1249,6 +1291,7 @@ async def _generate_phase2_stream(
     proactive_tools: list[dict[str, Any]] | None = None,
     allowed_tool_names: frozenset[str] = frozenset(),
     allowed_tool_defs: dict[str, Any] | None = None,
+    model_config: ProactiveModelConfig | None = None,
 ) -> Phase2Generation:
     """Run the guarded Phase 2 stream and preserve its legacy abort semantics.
 
@@ -1484,14 +1527,45 @@ async def _generate_phase2_stream(
                         )
                         session = getattr(mgr, "session", None)
                         if session is not None:
+                            route_key, is_separate_vision = _proactive_phase2_tool_route(
+                                model_config,
+                                phase2_use_vision=phase2_use_vision,
+                                fallback_model=conversation_model,
+                            )
                             if refusal == "model":
-                                setattr(session, "_openai_tools_unsupported", True)
-                            elif phase2_use_vision:
-                                setattr(
-                                    session,
-                                    "_openai_tools_unsupported_with_images",
-                                    True,
+                                routes = getattr(
+                                    session, "_proactive_tools_unsupported_routes", None
                                 )
+                                if not isinstance(routes, set):
+                                    routes = set()
+                                    setattr(
+                                        session,
+                                        "_proactive_tools_unsupported_routes",
+                                        routes,
+                                    )
+                                routes.add(route_key)
+                                if not is_separate_vision:
+                                    setattr(session, "_openai_tools_unsupported", True)
+                            elif phase2_use_vision:
+                                img_routes = getattr(
+                                    session,
+                                    "_proactive_tools_unsupported_image_routes",
+                                    None,
+                                )
+                                if not isinstance(img_routes, set):
+                                    img_routes = set()
+                                    setattr(
+                                        session,
+                                        "_proactive_tools_unsupported_image_routes",
+                                        img_routes,
+                                    )
+                                img_routes.add(route_key)
+                                if not is_separate_vision:
+                                    setattr(
+                                        session,
+                                        "_openai_tools_unsupported_with_images",
+                                        True,
+                                    )
                         llm_kwargs.pop("tools", None)
                         round_tools = None
                         proactive_tools = None
@@ -1818,7 +1892,11 @@ async def _generate_phase2_stream(
     if aborted or not full_text.strip():
         final_reason = abort_reason_code or PROACTIVE_REASON_PASS_GENERATION_EMPTY
         if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
+            try:
+                await mgr.handle_new_message()
+            except asyncio.CancelledError:
+                _persist_acted_tool_rounds_on_cancel()
+                raise
             active_logger.debug(
                 "[%s] Phase 2 abort，已中断 TTS + 前端音频", lanlan_name
             )
@@ -1846,7 +1924,11 @@ async def _generate_phase2_stream(
     response_text = _strip_proactive_intent_label_leak(full_text.strip())
     if not response_text:
         if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
+            try:
+                await mgr.handle_new_message()
+            except asyncio.CancelledError:
+                _persist_acted_tool_rounds_on_cancel()
+                raise
         else:
             active_logger.info(
                 "[%s] cleaned proactive output is empty but user already "

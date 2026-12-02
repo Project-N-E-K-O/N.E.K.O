@@ -999,6 +999,7 @@ class _LifecycleMixin:
                 assistant_message_total += flush_text
                 if self.on_text_delta:
                     await _emit_observed_text(flush_text, is_first_chunk)
+                    delivered_delta_chunks.append(flush_text)
                 is_first_chunk = False
                 emitted_any = True
                 # Replies shorter than prefix-buffer thresholds entirely use this path without entering chunk handling;
@@ -1013,6 +1014,7 @@ class _LifecycleMixin:
         prefix_checked = True
         is_first_chunk = True
         emitted_any = False
+        delivered_delta_chunks: list[str] = []
 
         try:
             await self._run_displaced_followup()
@@ -1026,6 +1028,7 @@ class _LifecycleMixin:
                 prefix_buffer = ""
                 prefix_checked = not bool(self._prefix_buffer_size)
                 emitted_any = False  # Whether this attempt already emitted frontend text.
+                delivered_delta_chunks = []
 
                 # close() alone sets self.llm to None. If it occurs during retry sleep after
                 # APIConnectionError (mode switch / disconnection / session circuit breaking),
@@ -1143,6 +1146,7 @@ class _LifecycleMixin:
                             assistant_message_total += emit_content
                             if self.on_text_delta:
                                 await _emit_observed_text(emit_content, is_first_chunk)
+                                delivered_delta_chunks.append(emit_content)
                             is_first_chunk = False
                             emitted_any = True
                             # This turn actually spoke; show suspended image-reduction notices now.
@@ -1354,6 +1358,10 @@ class _LifecycleMixin:
                     if published_chunks is not None:
                         anti_repeat_text = _strip_nonverbal_directives(
                             "".join(published_chunks)
+                        ).strip()
+                    elif self.on_text_delta:
+                        anti_repeat_text = _strip_nonverbal_directives(
+                            "".join(delivered_delta_chunks)
                         ).strip()
                     elif content_committed and not response_cancelled and not interrupter_owned:
                         anti_repeat_text = committed_text
