@@ -374,19 +374,21 @@ class PersistenceMixin:
         def _existing_texts_for(facts_list):
             return {e.get('text', '') for e in facts_list if isinstance(e, dict)}
 
+        explicit_master_keys = {
+            k for k in (master_name, (name_mapping or {}).get('human'))
+            if isinstance(k, str) and k.strip()
+        }
         legacy_master_keys = {"主人", "master"}
         migrated_count = 0
         for section_key, facts_dict in old_settings.items():
             if not isinstance(facts_dict, dict):
                 continue
-            if (
-                (master_name and section_key == master_name)
-                or (name_mapping.get('human') and section_key == name_mapping.get('human'))
-                or section_key in legacy_master_keys
-            ):
+            if section_key in explicit_master_keys:
                 target = persona['master']['facts']
             elif section_key == name:
                 target = persona['neko']['facts']
+            elif section_key in legacy_master_keys:
+                target = persona['master']['facts']
             else:
                 target = persona['relationship']['facts']
 

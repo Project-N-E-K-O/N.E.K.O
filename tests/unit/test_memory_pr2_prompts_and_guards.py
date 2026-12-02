@@ -548,3 +548,111 @@ def test_legacy_settings_migration_still_handles_legacy_master_key_without_fallb
     assert count == 2
     assert any("摄影" in e["text"] for e in persona["master"]["facts"])
     assert any("早起" in e["text"] for e in persona["neko"]["facts"])
+
+    # Character named "master" or "主人" must win over legacy owner aliases when not equal to explicit master_name.
+    persona_named_master = {"neko": {"facts": []}, "master": {"facts": []}, "relationship": {"facts": []}}
+    count_m = pm_inst._apply_settings_migration(
+        "master", persona_named_master, "Alice", {"human": "Alice"},
+        {"Alice": {"爱好": "咖啡"}, "master": {"性格": "稳重"}, "主人": {"城市": "上海"}},
+    )
+    assert count_m == 3
+    assert any("咖啡" in e["text"] for e in persona_named_master["master"]["facts"])
+    assert any("上海" in e["text"] for e in persona_named_master["master"]["facts"])
+    assert any("稳重" in e["text"] for e in persona_named_master["neko"]["facts"])
+    assert not any("稳重" in e["text"] for e in persona_named_master["master"]["facts"])
+
+
+def test_synthesis_recovers_explicit_fact_event_window_when_reflection_event_when_is_null():
+    from datetime import datetime
+    from memory.reflection import ReflectionEngine
+
+    engine = ReflectionEngine(MagicMock(), MagicMock())
+    synth_now = datetime(2026, 12, 2, 18, 0, 0)
+
+    # Time-neutral fact whose relative time ("last week") was resolved into event_start_at.
+    dated_fact = {
+        "id": "f_job",
+        "text": "Alice 开始了新工作",
+        "importance": 7,
+        "source": "user",
+        "created_at": "2026-11-25T10:00:00",
+        "event_when_raw": {"start": {"offset": -1, "unit": "week"}, "end": None},
+        "event_start_at": "2026-11-18T10:00:00",
+        "event_end_at": None,
+    }
+    later_dated_fact = {
+        "id": "f_busy",
+        "text": "Alice 新工作节奏紧凑",
+        "importance": 6,
+        "source": "user",
+        "created_at": "2026-11-28T10:00:00",
+        "event_when_raw": {"start": {"offset": -1, "unit": "day"}, "end": None},
+        "event_start_at": "2026-11-27T10:00:00",
+        "event_end_at": None,
+    }
+    timeless_fact = {
+        "id": "f_tea",
+        "text": "Alice 喜欢抹茶",
+        "importance": 6,
+        "source": "user",
+        "created_at": "2026-11-20T10:00:00",
+        "event_when_raw": None,
+        "event_start_at": "2026-11-20T10:00:00",
+        "event_end_at": None,
+    }
+
+    # Episode/state with single explicit fact: recovers start and sets end=start (not synth_now).
+    draft_ep = {
+        "text": "Alice 入职了新公司",
+        "entity": "master",
+        "relation_type": "identity",
+        "temporal_scope": "episode",
+        "subject": None,
+        "event_when_raw": None,
+        "supporting": [dated_fact, timeless_fact],
+    }
+    ref_ep = engine._build_synthesized_reflection(draft_ep, "r_ep", "b1", synth_now, None)
+    assert ref_ep["event_start_at"] == "2026-11-18T10:00:00"
+    assert ref_ep["event_end_at"] == "2026-11-18T10:00:00"
+
+    # State spanning two explicit facts: start=earliest, end=latest explicit bound (not synth_now).
+    draft_state = {
+        "text": "Alice 处于新工作适应期",
+        "entity": "master",
+        "relation_type": "identity",
+        "temporal_scope": "state",
+        "subject": None,
+        "event_when_raw": None,
+        "supporting": [dated_fact, later_dated_fact],
+    }
+    ref_state = engine._build_synthesized_reflection(draft_state, "r_st", "b2", synth_now, None)
+    assert ref_state["event_start_at"] == "2026-11-18T10:00:00"
+    assert ref_state["event_end_at"] == "2026-11-27T10:00:00"
+
+    # Pattern with open-ended explicit fact: preserves start and leaves end=None.
+    draft_pat = {
+        "text": "Alice 在新公司工作",
+        "entity": "master",
+        "relation_type": "identity",
+        "temporal_scope": "pattern",
+        "subject": None,
+        "event_when_raw": None,
+        "supporting": [dated_fact],
+    }
+    ref_pat = engine._build_synthesized_reflection(draft_pat, "r_pat", "b3", synth_now, None)
+    assert ref_pat["event_start_at"] == "2026-11-18T10:00:00"
+    assert ref_pat["event_end_at"] is None
+
+    # Timeless-only facts still fall back to synth_now (backward compatible).
+    draft_timeless = {
+        "text": "Alice 喜欢抹茶",
+        "entity": "master",
+        "relation_type": "preference",
+        "temporal_scope": "pattern",
+        "subject": None,
+        "event_when_raw": None,
+        "supporting": [timeless_fact],
+    }
+    ref_tl = engine._build_synthesized_reflection(draft_timeless, "r_tl", "b4", synth_now, None)
+    assert ref_tl["event_start_at"] == synth_now.isoformat()
+    assert ref_tl["event_end_at"] is None

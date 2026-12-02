@@ -104,6 +104,34 @@ def _oldest_fact_time(facts: list[dict]) -> str | None:
     return oldest.isoformat() if oldest is not None else None
 
 
+def _recover_supporting_event_window(
+    supporting: list[dict], *, needs_end: bool,
+) -> tuple[str | None, str | None]:
+    """Recover explicit event bounds from supporting facts when synthesis emits no event_when.
+
+    Fact extraction keeps fact prose time-neutral and stores relative timing in
+    each fact's resolved ``event_start_at`` / ``event_end_at``. When reflection
+    synthesis omits ``event_when``, preserve the supporting facts' explicit
+    event window instead of falling back to the later synthesis timestamp.
+    """
+    from memory._reflection.refine import _merged_event_window, _pick_temporal_boundary
+    from memory.temporal import explicit_event_window
+
+    start_iso, end_iso = _merged_event_window(supporting)
+    if start_iso is None and end_iso is None:
+        return None, None
+    if needs_end and end_iso is None:
+        bounds = [
+            bound
+            for fact in supporting
+            if isinstance(fact, dict)
+            for bound in explicit_event_window(fact)
+            if bound is not None
+        ]
+        end_iso = _pick_temporal_boundary(bounds, latest=True) or start_iso
+    return start_iso, end_iso
+
+
 def _detect_synthesis_prompt_language(text: str) -> str:
     return detect_prompt_language_with_ascii_fallback(
         text,
@@ -755,12 +783,27 @@ class SynthesisMixin:
         from config import MEMORY_SCHEMA_VERSION_CURRENT as _SCHEMA_V
         temporal = draft['temporal_scope']
         _needs_end = temporal in ('state', 'episode')
-        event_start_at, event_end_at = _compute_ts(
-            draft['event_when_raw'],
-            now_iso,
-            fallback_start=True,
-            fallback_end=_needs_end,
-        )
+        if draft['event_when_raw'] is not None:
+            event_start_at, event_end_at = _compute_ts(
+                draft['event_when_raw'],
+                now_iso,
+                fallback_start=True,
+                fallback_end=_needs_end,
+            )
+        else:
+            rec_start, rec_end = _recover_supporting_event_window(
+                supporting, needs_end=_needs_end,
+            )
+            if rec_start is not None or rec_end is not None:
+                event_start_at = rec_start or now_iso
+                event_end_at = rec_end
+            else:
+                event_start_at, event_end_at = _compute_ts(
+                    None,
+                    now_iso,
+                    fallback_start=True,
+                    fallback_end=_needs_end,
+                )
 
         supporting_ids = sorted(f['id'] for f in supporting)
         reflection = self._normalize_reflection({
