@@ -96,10 +96,14 @@ _RETIRED_UPSTREAM_MODEL = re.compile(
 ])
 def test_defaults_avoid_retired_models(profiles_name):
     """No tier may default to a Gemini 2.5 text model a new key cannot use."""
-    import config
+    from config import DEFAULT_ASSIST_API_PROFILES, DEFAULT_CORE_API_PROFILES
 
+    profiles = {
+        'DEFAULT_ASSIST_API_PROFILES': DEFAULT_ASSIST_API_PROFILES,
+        'DEFAULT_CORE_API_PROFILES': DEFAULT_CORE_API_PROFILES,
+    }[profiles_name]
     offenders = []
-    for tier, profile in getattr(config, profiles_name).items():
+    for tier, profile in profiles.items():
         for field, value in profile.items():
             if not field.endswith('_MODEL') or not isinstance(value, str):
                 continue
