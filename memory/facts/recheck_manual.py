@@ -217,6 +217,48 @@ class RecheckManualMixin:
     async def amark_signal_processed(self, name: str, fact_ids: list[str]) -> None:
         await _facts_facade.asyncio.to_thread(self.mark_signal_processed, name, fact_ids)
 
+    async def _amark_weak_clues_signal_processed(
+        self, name: str, fact_ids: list[str],
+    ) -> None:
+        """Mark weak clues (< 5) processed under the persist lock, re-checking importance.
+
+        Serializes against concurrent dedup commits (``_aarchive_arbitrated_facts``
+        holds ``_get_persist_alock(name)``): if dedup promoted a weak clue to
+        ``importance >= 5`` and reopened ``signal_processed=False`` after the
+        Stage-2 snapshot was taken, this re-check skips it instead of sealing it
+        back to ``True``.
+        """
+        id_set = {
+            fid for fid in fact_ids
+            if isinstance(fid, (str, int, float)) and not isinstance(fid, bool) and fid != ''
+        }
+        if not id_set:
+            return
+        async with self._get_persist_alock(name):
+            await self.aload_facts(name)
+
+            def _mark_locked() -> None:
+                with self._get_lock(name):
+                    facts = self._facts.get(name, [])
+                    changed = False
+                    for f in facts:
+                        if not isinstance(f, dict):
+                            continue
+                        fid = _readable_fact_id(f)
+                        if (
+                            fid is not None
+                            and fid in id_set
+                            and not f.get('signal_processed', False)
+                            and not f.get('_near_dup_pending')
+                            and safe_importance(f, 5) < 5
+                        ):
+                            f['signal_processed'] = True
+                            changed = True
+                    if changed:
+                        self.save_facts(name, _fact_lock_held=True)
+
+            await _facts_facade.asyncio.to_thread(_mark_locked)
+
     def _recheck_mem(self) -> tuple[dict, threading.Lock]:
         """Return the recheck failure mirror and its guard, creating them once.
 

@@ -315,7 +315,11 @@ class SignalsMixin:
         # or hallucinated fact IDs absent from this prompt become valid sources
         # for evidence-counter updates.
         new_fact_ids = {f['id'] for f in new_facts if f.get('id')}
-        sole_fact_id = next(iter(new_fact_ids)) if len(new_fact_ids) == 1 else None
+        sole_fact_id = (
+            next(iter(new_fact_ids))
+            if len(new_facts) == 1 and len(new_fact_ids) == 1
+            else None
+        )
         validated: list[dict] = []
         seen_signals: set[tuple[object, str, str]] = set()
         # One Stage-2 call may return N signals for the same reflection with inconsistent
@@ -544,13 +548,15 @@ class SignalsMixin:
             if stray_ids:
                 await self.amark_signal_processed(lanlan_name, stray_ids)
         # Defense in depth: dequeue pre-existing weak clues (importance < 5)
-        # without invoking the Stage-2 thinking LLM.
+        # without invoking the Stage-2 thinking LLM. Re-verify importance < 5
+        # under the persist lock so a concurrent dedup promotion to >= 5 cannot
+        # have its reopened signal_processed=False overwritten back to True.
         weak_clues = [f for f in unprocessed if safe_importance(f, 5) < 5]
         if weak_clues:
             unprocessed = [f for f in unprocessed if safe_importance(f, 5) >= 5]
             weak_ids = [f['id'] for f in weak_clues if f.get('id')]
             if weak_ids:
-                await self.amark_signal_processed(lanlan_name, weak_ids)
+                await self._amark_weak_clues_signal_processed(lanlan_name, weak_ids)
         if not unprocessed:
             return [], []
 

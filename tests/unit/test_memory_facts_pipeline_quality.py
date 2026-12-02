@@ -1231,6 +1231,68 @@ async def test_stage2_rejects_sourceless_in_multifact_batch_and_dedups_or_drops_
     assert len(sole_signals) == 1
     assert sole_signals[0]["source_fact_id"] == "f1"
 
+    # Mixed batch (1 fact with id + 1 legacy fact without id) must NOT attribute
+    # sourceless signals to the sole id-bearing fact, while explicit valid ids pass.
+    idless_legacy = {
+        "text": "无 ID 遗留事实",
+        "importance": 7,
+        "entity": "master",
+        "source": "user_observation",
+        "created_at": "2026-12-01T10:00:00",
+        "absorbed": False,
+        "signal_processed": False,
+    }
+
+    async def _mixed_idless_llm(*_a, **_kw):
+        return {
+            "signals": [
+                {"target_type": "reflection", "target_id": "r2", "signal": "reinforces"},
+                {"source_fact_id": "f1", "target_type": "reflection", "target_id": "r1", "signal": "reinforces"},
+            ],
+        }
+
+    with patch.object(fs, "_allm_call_with_retries", new=AsyncMock(side_effect=_mixed_idless_llm)):
+        mixed_signals = await fs._allm_detect_signals("小天", [new_facts[0], idless_legacy], observations)
+
+    assert mixed_signals is not None
+    assert len(mixed_signals) == 1
+    assert mixed_signals[0]["source_fact_id"] == "f1"
+    assert mixed_signals[0]["target_id"] == "r1"
+
+
+@pytest.mark.asyncio
+async def test_weak_clue_dequeue_skips_fact_promoted_concurrently_by_dedup(tmp_path):
+    """If dedup promotes a weak clue to importance >= 5 before weak-dequeue writes, keep signal_processed=False."""
+    fs, _cm = _make_fs(tmp_path)
+    promoted_row = _fact_row("f_promoted", "对花生过敏", importance=3, signal_processed=False)
+    still_weak_row = _fact_row("f_still_weak", "路过一家咖啡馆", importance=2, signal_processed=False)
+    fs._facts["小天"] = [promoted_row, still_weak_row]
+    await fs.asave_facts("小天")
+
+    orig_mark_weak = fs._amark_weak_clues_signal_processed
+
+    async def _promote_before_dequeue(name: str, fact_ids: list[str]) -> None:
+        # Simulate concurrent dedup commit promoting f_promoted to importance=7
+        # and keeping signal_processed=False before weak dequeue acquires persist lock.
+        async with fs._get_persist_alock(name):
+            for row in fs._facts[name]:
+                if row.get("id") == "f_promoted":
+                    row["importance"] = 7
+                    row["signal_processed"] = False
+            fs.save_facts(name)
+        await orig_mark_weak(name, fact_ids)
+
+    with patch.object(fs, "_amark_weak_clues_signal_processed", side_effect=_promote_before_dequeue):
+        sigs, batch_ids = await fs.adetect_pending_signals("小天")
+
+    assert sigs == []
+    assert batch_ids == []
+    fs._facts.pop("小天", None)
+    reloaded = {r["id"]: r for r in await fs.aload_facts("小天")}
+    assert reloaded["f_promoted"]["importance"] == 7
+    assert reloaded["f_promoted"]["signal_processed"] is False
+    assert reloaded["f_still_weak"]["signal_processed"] is True
+
 
 @pytest.mark.asyncio
 async def test_negative_keyword_hook_deduplicates_repeated_targets():
