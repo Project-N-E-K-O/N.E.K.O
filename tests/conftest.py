@@ -106,11 +106,11 @@ asyncio.run = _compat_asyncio_run
 # `from asyncio import sleep` once per process, so a test that patches the
 # global asyncio.sleep while the backend loads for the first time would leave
 # anyio.sleep_forever() returning at once and break later TestClient WebSockets.
-# The module is private to anyio; if a release moves it, skip the preload
-# rather than fail collection of every test.
 try:
     import anyio._backends._asyncio  # noqa: E402,F401
 except ImportError:
+    # The module is private to anyio. If a release moves it, skip the preload
+    # rather than fail collection of every test.
     pass
 
 import os
