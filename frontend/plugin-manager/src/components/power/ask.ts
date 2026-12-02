@@ -58,8 +58,15 @@ export function askQuestions(ask: BoardAsk): AskQuestion[] {
   })
 }
 
+/** Permission choices offered by an ask payload, accepting both `options` and `choices`. */
+export function askOptions(ask: BoardAsk | null | undefined): string[] {
+  if (!ask) return []
+  const raw = ask.options?.length ? ask.options : (ask as { choices?: unknown }).choices
+  return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === 'string' && item.trim() !== '') : []
+}
+
 export function askShape(ask: BoardAsk): AskShape {
-  if (ask.options?.length) return 'permission'
+  if (askOptions(ask).length) return 'permission'
   if (ask.kind === 'confirmation') return 'confirmation'
   return askQuestions(ask).some(question => question.options.length) ? 'questions' : 'words'
 }
@@ -269,7 +276,164 @@ export function askWarning(ask: BoardAsk, t: Translate): string | null {
   return adds ? t('power.runtime.plugins.warning') : null
 }
 
-const SHOWN_APART = new Set(['command', 'path', 'tool', 'permissions', 'permissions_more'])
+const SHOWN_APART = new Set(['command', 'path', 'tool', 'permissions', 'permissions_more', 'setting_change'])
+
+export interface SettingConflictWarning {
+  code: string
+  ui_location_id: string
+}
+
+export interface SettingChangeDiff {
+  field: string
+  before: unknown
+  after: unknown
+}
+
+export interface SettingChangeDetail {
+  setting_key: string
+  risk: string
+  via: string
+  target_name: string
+  restarts_session: boolean
+  clears_recent_history: boolean
+  conflict_warnings: SettingConflictWarning[]
+  diffs: SettingChangeDiff[]
+}
+
+const DEFAULT_CONFLICT_LOCATIONS: Record<string, string> = {
+  privacy_mode_blocks_vision: 'privacy',
+  custom_prompt_conflicts_with_preset: 'character_editor',
+  voice_incompatible_or_starting: 'api_settings',
+}
+
+/** Parse structured `detail.setting_change` emitted by host-side self-settings confirmation cards. */
+export function settingChangeOf(detail: Record<string, unknown> | null | undefined): SettingChangeDetail | null {
+  if (!detail || typeof detail !== 'object') return null
+  const raw = detail.setting_change
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const obj = raw as Record<string, unknown>
+
+  const conflictWarnings: SettingConflictWarning[] = []
+  if (Array.isArray(obj.conflict_warnings)) {
+    for (const item of obj.conflict_warnings) {
+      if (typeof item === 'string' && item.trim()) {
+        conflictWarnings.push({ code: item.trim(), ui_location_id: '' })
+      } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const rec = item as Record<string, unknown>
+        const code = text(rec.code).trim()
+        if (code) {
+          conflictWarnings.push({ code, ui_location_id: text(rec.ui_location_id).trim() })
+        }
+      }
+    }
+  }
+
+  const diffs: SettingChangeDiff[] = []
+  if (Array.isArray(obj.diffs)) {
+    for (const item of obj.diffs) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+      const rec = item as Record<string, unknown>
+      const field = text(rec.field).trim()
+      if (!field) continue
+      diffs.push({
+        field,
+        before: 'before' in rec ? rec.before : null,
+        after: 'after' in rec ? rec.after : null,
+      })
+    }
+  }
+
+  return {
+    setting_key: text(obj.setting_key).trim(),
+    risk: text(obj.risk).trim(),
+    via: text(obj.via).trim(),
+    target_name: text(obj.target_name).trim(),
+    restarts_session: obj.restarts_session === true,
+    clears_recent_history: obj.clears_recent_history === true,
+    conflict_warnings: conflictWarnings,
+    diffs,
+  }
+}
+
+export function isSelfPersonaAsk(ask: BoardAsk | null | undefined): boolean {
+  if (!ask) return false
+  return ask.category === 'self_persona' || settingChangeOf(ask.detail)?.risk === 'persona'
+}
+
+export function isSelfSettingAsk(ask: BoardAsk | null | undefined): boolean {
+  if (!ask) return false
+  return ask.category === 'self_setting' || ask.category === 'self_persona' || settingChangeOf(ask.detail) !== null
+}
+
+/**
+ * Whether the 2-line AskBubble must hide direct quick-approve and require
+ * opening AskBox via "More" so the user sees the full payload and warnings.
+ */
+export function blocksBubbleQuickApprove(ask: BoardAsk | null | undefined): boolean {
+  if (!ask) return false
+  if (ask.category === 'cron_schedule') return true
+  if (isSelfPersonaAsk(ask)) return true
+  const change = settingChangeOf(ask.detail)
+  if (ask.category === 'self_setting' || change !== null) {
+    if (!change) return true
+    return change.conflict_warnings.length > 0 || change.restarts_session || change.clears_recent_history
+  }
+  return false
+}
+
+/** Localized label for a self-setting key (`proactive.mode` -> `power.settings.keys.proactive_mode`). */
+export function settingKeyLabel(settingKey: string, t: Translate, te: Exists): string {
+  const normalized = settingKey.trim().replace(/[.:]/g, '_')
+  if (!normalized) return ''
+  const key = `power.settings.keys.${normalized}`
+  return te(key) ? t(key) : settingKey
+}
+
+/** Localized label for a diff field name, falling back to the raw field name for custom profile fields. */
+export function settingFieldLabel(field: string, t: Translate, te: Exists): string {
+  const normalized = field.trim().replace(/[.:]/g, '_')
+  if (!normalized) return ''
+  for (const key of [`power.settings.keys.${normalized}`, `power.settings.fields.${normalized}`]) {
+    if (te(key)) return t(key)
+  }
+  return field
+}
+
+/** Localized UI menu name for a backend `ui_location_id`. */
+export function uiLocationLabel(locationId: string, t: Translate, te: Exists): string {
+  const normalized = locationId.trim().replace(/[.:]/g, '_')
+  if (!normalized) return ''
+  const key = `power.settings.uiLocations.${normalized}`
+  return te(key) ? t(key) : locationId
+}
+
+/** Localized conflict warning message for a `setting_change.conflict_warnings` entry. */
+export function settingConflictText(warning: SettingConflictWarning, t: Translate, te: Exists): string {
+  const locId = warning.ui_location_id || DEFAULT_CONFLICT_LOCATIONS[warning.code] || ''
+  const location = locId ? uiLocationLabel(locId, t, te) : ''
+  const key = `power.settings.conflicts.${warning.code}`
+  if (te(key)) {
+    const rendered = t(key, { location })
+    if (warning.ui_location_id && location && !rendered.includes(location)) {
+      return `${rendered} ${t('power.settings.locationHint', { location })}`
+    }
+    return rendered
+  }
+  return location ? `${warning.code} (${location})` : warning.code
+}
+
+/** Format an arbitrary setting value (scalar, null, boolean, or JSON object) for diff display. */
+export function formatSettingValue(value: unknown, t: Translate): string {
+  if (value === null || value === undefined || value === '') return t('power.settings.values.empty')
+  if (value === true) return t('power.settings.values.on')
+  if (value === false) return t('power.settings.values.off')
+  if (typeof value === 'string' || typeof value === 'number') return String(value)
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return String(value)
+  }
+}
 
 /**
  * The permissions of a plugin a familiar writes that the user has not decided, told with the
