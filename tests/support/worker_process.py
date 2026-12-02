@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from collections.abc import Iterator
+import os
 import sys
 
 
@@ -21,26 +22,37 @@ _PROCESS_TERMINATE = 0x0001
 
 
 class PinnedProcess:
-    """One child process, pinned by an OS handle taken while it is alive.
+    """One child process of this test process, pinned while it is alive.
 
     Open it only while the process is known to be running (or while the
     parent still holds its own handle), so the PID cannot yet name anything
-    else. ``close()`` kills a process that is still running, so a regression
-    that leaves the worker alive fails the test without leaking it.
+    else. As a second guard the pinned process must be a direct child of this
+    process; anything else is let go without being touched. ``close()`` kills
+    a process that is still running, so a regression that leaves the worker
+    alive fails the test without leaking it.
     """
 
     def __init__(self, pid: int):
+        import psutil
+
         self.pid = pid
+        self._handle = None
+        self._process = None
         if sys.platform == "win32":
             import _winapi
 
             self._handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE | _PROCESS_TERMINATE, False, pid)
-            self._process = None
-        else:
-            import psutil
-
-            self._handle = None
-            self._process = psutil.Process(pid)
+        try:
+            # With the handle held the PID cannot be reused, so this asks about the pinned process.
+            process = psutil.Process(pid)
+            parent = process.ppid()
+        except psutil.Error:
+            parent = None
+        if parent != os.getpid():
+            self._release()
+            raise ValueError(f"pid {pid} is not a child of this test process (parent {parent})")
+        if self._handle is None:
+            self._process = process
 
     def exited(self) -> bool:
         if self._handle is None and self._process is None:
@@ -49,35 +61,35 @@ class PinnedProcess:
             import _winapi
 
             return _winapi.WaitForSingleObject(self._handle, 0) == _winapi.WAIT_OBJECT_0
-        import psutil
-
-        try:
-            # is_running() compares the creation time, so a reused PID reads as gone.
-            return not self._process.is_running() or self._process.status() == psutil.STATUS_ZOMBIE
-        except psutil.NoSuchProcess:
-            return True
+        # is_running() compares the creation time, so a reused PID reads as gone.
+        # A zombie that nobody reaped still counts as running, as with pid_exists().
+        return not self._process.is_running()
 
     def close(self) -> None:
         if self._handle is not None:
             import _winapi
 
-            handle, self._handle = self._handle, None
             try:
-                if _winapi.WaitForSingleObject(handle, 0) != _winapi.WAIT_OBJECT_0:
-                    _winapi.TerminateProcess(handle, 1)
+                if _winapi.WaitForSingleObject(self._handle, 0) != _winapi.WAIT_OBJECT_0:
+                    _winapi.TerminateProcess(self._handle, 1)
             except OSError:
                 pass  # it finished on its own meanwhile
-            finally:
-                _winapi.CloseHandle(handle)
         elif self._process is not None:
             import psutil
 
-            process, self._process = self._process, None
             try:
-                if process.is_running():
-                    process.kill()
+                if self._process.is_running():
+                    self._process.kill()
             except psutil.NoSuchProcess:
                 pass
+        self._release()
+
+    def _release(self) -> None:
+        handle, self._handle, self._process = self._handle, None, None
+        if handle is not None:
+            import _winapi
+
+            _winapi.CloseHandle(handle)
 
 
 @contextmanager
