@@ -482,13 +482,29 @@ async def test_http_memory_bridge_endpoints_and_fail_closed_scoping() -> None:
     assert (await bridge.get_turn_context("Xiao8", "hi", policy=scoped_policy))["result"] == "unavailable"
     assert (await bridge.get_followup_topics("Xiao8", policy=scoped_policy))["topics"] == []
 
-    # Main policy reaches turn_context & followup_topics; scoped_context requires subjects.
+    # Main policy reaches turn_context & followup_topics; scoped_context requires scope=="scoped" and subjects.
     tc = await bridge.get_turn_context("Xiao8", "hello", policy=main_policy)
     assert tc["context"] == "recent fact"
     sc = await bridge.get_scoped_context("Xiao8", policy=scoped_policy)
     assert sc == "scoped persona text"
     ft = await bridge.get_followup_topics("Xiao8", policy=main_policy)
     assert ft["topics"] == [{"id": "t1"}]
+
+    # scope="none" and scope="main" with non-empty subjects must fail closed with zero HTTP calls.
+    calls_before = len(client.calls)
+    assert (
+        await bridge.get_scoped_context(
+            "Xiao8", policy=MemoryAccessPolicy(scope="none", subjects=("user:123",))
+        )
+        == ""
+    )
+    assert (
+        await bridge.get_scoped_context(
+            "Xiao8", policy=MemoryAccessPolicy(scope="main", subjects=("user:123",))
+        )
+        == ""
+    )
+    assert len(client.calls) == calls_before
 
 
 def test_format_memory_results_enforces_token_cap_and_untrusted_framing() -> None:
@@ -902,5 +918,131 @@ async def test_end_to_end_messenger_real_runtime_gateway_and_proactive_payload(
         assert _sys_text(llm.requests[2]) == req1_sys
         persisted = await host.ledger.get_session(session_id)
         assert persisted is not None and persisted.requests == 3 and persisted.tokens > 0
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_dialogue_turn_fails_fast_on_rejected_and_error_events(tmp_path: Path) -> None:
+    """Rejected/error events during start or prompt must return fallback immediately without waiting for timeout."""
+    import time as _time
+
+    scenarios: list[tuple[str, dict[str, Any]]] = [
+        ("start", {"type": "rejected", "command": "start", "reason": "session already exists"}),
+        ("prompt", {"type": "rejected", "command": "prompt", "reason": "invalid images"}),
+        ("prompt", {"type": "error", "command": "prompt", "message": "runtime shutting down"}),
+    ]
+
+    for stage, event_payload in scenarios:
+        closed_sessions: list[str] = []
+
+        class _RejectingRuntime:
+            def __init__(self, on_event: Any, _callbacks: Any) -> None:
+                self._on_event = on_event
+
+            async def start(self, spec: Any) -> None:
+                if stage == "start":
+                    self._on_event({"session_id": spec.session_id, **event_payload})
+                else:
+                    self._on_event({"type": "started", "session_id": spec.session_id, "tools": []})
+
+            async def prompt(self, session_id: str, _text: str, **_kwargs: Any) -> None:
+                if stage == "prompt":
+                    self._on_event({"session_id": session_id, **event_payload})
+
+            async def abort(self, _session_id: str, **_kwargs: Any) -> None:
+                return None
+
+            async def close(self, session_id: str) -> None:
+                closed_sessions.append(session_id)
+
+            async def shutdown(self) -> None:
+                return None
+
+        host = NekoPowerHost(
+            root=tmp_path / f"reject_{stage}_{event_payload['type']}",
+            enabled=lambda: True,
+            task_agent_model=lambda: asyncio.sleep(
+                0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-user"}
+            ),
+            runtime_factory=lambda on_event, cb: _RejectingRuntime(on_event, cb),
+        )
+        try:
+            t0 = _time.monotonic()
+            res = await host.run_dialogue_turn(
+                lanlan_name="Xiao8",
+                prompt_text="Check in",
+                timeout_seconds=15.0,
+            )
+            elapsed = _time.monotonic() - t0
+            assert res.ok is False and res.fallback is True and res.reason == "runtime_error"
+            assert elapsed < 3.0, f"expected fast fail on {stage}/{event_payload['type']}, took {elapsed:.2f}s"
+            assert res.session_id in closed_sessions
+        finally:
+            await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_dialogue_turn_closes_runtime_session_when_cancelled_or_timed_out_before_started(tmp_path: Path) -> None:
+    """Timeout or cancellation before 'started' must still invoke runtime.close so session IDs never leak."""
+    start_entered = asyncio.Event()
+    closed_sessions: list[str] = []
+
+    class _SlowStartRuntime:
+        def __init__(self, _on_event: Any, _callbacks: Any) -> None:
+            pass
+
+        async def start(self, _spec: Any) -> None:
+            start_entered.set()
+            # Never emits 'started' so timeout/cancel fires before started_in_runtime becomes True.
+            await asyncio.sleep(10.0)
+
+        async def prompt(self, _session_id: str, _text: str, **_kwargs: Any) -> None:
+            raise AssertionError("prompt must not be called before started")
+
+        async def abort(self, _session_id: str, **_kwargs: Any) -> None:
+            return None
+
+        async def close(self, session_id: str) -> None:
+            closed_sessions.append(session_id)
+
+        async def shutdown(self) -> None:
+            return None
+
+    host = NekoPowerHost(
+        root=tmp_path / "slow_start",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-user"}
+        ),
+        runtime_factory=lambda on_event, cb: _SlowStartRuntime(on_event, cb),
+    )
+    try:
+        # 1. Timeout before 'started' -> must still close session.
+        res = await host.run_dialogue_turn(
+            lanlan_name="Xiao8",
+            session_key="main",
+            prompt_text="Timeout before start",
+            timeout_seconds=1.0,
+        )
+        assert res.ok is False and res.fallback is True and res.reason == "timeout"
+        assert res.session_id in closed_sessions
+
+        # 2. Cancellation before 'started' -> must still close session and re-raise CancelledError.
+        closed_sessions.clear()
+        start_entered.clear()
+        task = asyncio.create_task(
+            host.run_dialogue_turn(
+                lanlan_name="Xiao8",
+                session_key="main",
+                prompt_text="Cancel before start",
+                timeout_seconds=10.0,
+            )
+        )
+        await asyncio.wait_for(start_entered.wait(), timeout=5.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert res.session_id in closed_sessions
     finally:
         await host.shutdown()

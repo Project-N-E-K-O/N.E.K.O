@@ -896,7 +896,7 @@ class HttpMemoryBridge:
     ) -> str:
         norm = policy.normalized()
         encoded = self._encode_name(lanlan_name)
-        if not encoded or not norm.subjects:
+        if not encoded or norm.scope != "scoped" or not norm.subjects:
             return ""
         body: Dict[str, Any] = {"subjects": list(norm.subjects)}
         if language:

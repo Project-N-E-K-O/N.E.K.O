@@ -558,6 +558,7 @@ class ChannelService:
         event_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._task_agents.register_dialogue_listener(session.id, event_queue.put_nowait)
         runtime = self._task_agents.dialogue_runtime()
+        start_requested = False
         started_in_runtime = False
         text_chunks: list[str] = []
         ended_text = ""
@@ -568,7 +569,9 @@ class ChannelService:
         error_reason = ""
 
         async def _drive_turn() -> None:
-            nonlocal started_in_runtime, ended_text, turn_tokens_used, quota_exhausted, ended_reason, error_reason
+            nonlocal start_requested, started_in_runtime, ended_text, turn_tokens_used
+            nonlocal quota_exhausted, ended_reason, error_reason
+            start_requested = True
             await runtime.start(spec)
             while True:
                 ev = await event_queue.get()
@@ -578,6 +581,9 @@ class ChannelService:
                     break
                 if ev_type == "error":
                     error_reason = str(ev.get("message") or "start_error")
+                    return
+                if ev_type == "rejected":
+                    error_reason = str(ev.get("reason") or ev.get("message") or "rejected")
                     return
                 if ev_type == "ended":
                     ended_reason = str(ev.get("reason") or "error")
@@ -625,8 +631,10 @@ class ChannelService:
                         await runtime.abort(session.id)
                 elif ev_type == "error":
                     error_reason = str(ev.get("message") or "runtime_error")
-                    if not started_in_runtime:
-                        return
+                    return
+                elif ev_type == "rejected":
+                    error_reason = str(ev.get("reason") or ev.get("message") or "rejected")
+                    return
                 elif ev_type == "ended":
                     ended_reason = str(ev.get("reason") or "completed")
                     raw_ended_text = ev.get("text")
@@ -669,7 +677,7 @@ class ChannelService:
             )
         finally:
             try:
-                if started_in_runtime:
+                if start_requested:
                     await asyncio.wait_for(runtime.close(session.id), timeout=3.0)
             except Exception:  # noqa: BLE001 - best-effort runtime session cleanup
                 pass
