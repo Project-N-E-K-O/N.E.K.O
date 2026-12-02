@@ -57,6 +57,7 @@ class AgentHarnessConfig:
     system: str
     tools: list[AgentTool] = field(default_factory=list)
     max_turns: int | None = None
+    max_tool_calls_per_turn: int | None = None
     queue_mode: QueueMode = "one_at_a_time"
     session_id: str | None = None
     before_tool_call: BeforeToolCall | None = None
@@ -205,6 +206,7 @@ class AgentHarness:
                     prelude_messages=repairs,
                     tools=self._config.tools,
                     max_turns=self._config.max_turns,
+                    max_tool_calls_per_turn=self._config.max_tool_calls_per_turn,
                     turns_taken=turns_taken,
                     signal=signal,
                     session_id=self._config.session_id,

@@ -54,7 +54,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -66,13 +66,14 @@ from nekopower.host.decision import (
     DecisionRequest,
     Selection,
     Triage,
+    can_be_repeated,
     commission_text,
     find_duplicate,
     is_capability_question,
     looks_like_a_task,
     quote_data,
 )
-from nekopower.host.ledger import ACTIVE_STATUSES, ENDED_STATUSES, Commission, Ledger
+from nekopower.host.ledger import ACTIVE_STATUSES, ENDED_STATUSES, UNDER_WAY_STATUSES, Commission, Ledger
 from nekopower.host.permissions import DENIED_BY_USER, GrantScope, PermissionGate, PermissionStore
 from nekopower.host.plugin_runs import (
     PluginRunner,
@@ -126,6 +127,13 @@ class Receipt:
     # meant the items it named and the reading was not shown these
     # (``Triage.left_running``). The receipt says they go on.
     left_running: list[Commission] = field(default_factory=list)
+    # For "answered" when the same utterance also tacked on an unrelated new
+    # task (``Triage.also_new``): the receipt of dispatching that new task.
+    also_receipt: Receipt | None = None
+    # True when an ``also_new`` task was mentioned alongside an answer that was
+    # ambiguous, unclear, or failed to deliver, so ``also_new`` was intentionally
+    # not dispatched.
+    also_new_not_dispatched: bool = False
 
     @property
     def first(self) -> Commission | None:
@@ -245,19 +253,85 @@ def waiting_row(head: str, commission: Commission, frame: str, lang: str) -> str
     return truncate_to_tokens(f"{head} {frame.format(question=asked)}", QUERY_PERMISSION_ROW_MAX_TOKENS)
 
 
-def whole_lines_within(lines: list[str], max_tokens: int, more: str) -> list[str]:
+_MIN_SHORT_ID_LEN = 6
+
+
+def _common_prefix_len(first: str, second: str) -> int:
+    """Return the length of the longest common prefix of two strings."""
+    limit = min(len(first), len(second))
+    idx = 0
+    while idx < limit and first[idx] == second[idx]:
+        idx += 1
+    return idx
+
+
+def _short_id_for(target_id: str, commissions: Sequence[Commission], *, min_len: int = _MIN_SHORT_ID_LEN) -> str:
+    """Return the minimal unambiguous prefix for ``target_id`` in O(N) time."""
+    low = target_id.casefold()
+    max_lcp = 0
+    for item in commissions:
+        if item.id == target_id:
+            continue
+        other = item.id.casefold()
+        if other == low:
+            max_lcp = len(low)
+            break
+        lcp = _common_prefix_len(low, other)
+        if lcp > max_lcp:
+            max_lcp = lcp
+    length = min(len(target_id), max(1, min_len, max_lcp + 1))
+    return target_id[:length]
+
+
+def _short_ids(commissions: Sequence[Commission], *, min_len: int = _MIN_SHORT_ID_LEN) -> dict[str, str]:
+    """Return minimal unambiguous prefix IDs (at least ``min_len`` chars) in O(N log N) time."""
+    unique_ids = list(dict.fromkeys(item.id for item in commissions))
+    if not unique_ids:
+        return {}
+    floor = max(1, min_len)
+    if len(unique_ids) == 1:
+        cid = unique_ids[0]
+        return {cid: cid[: min(len(cid), floor)]}
+    ordered = sorted(((cid.casefold(), cid) for cid in unique_ids), key=lambda pair: pair)
+    result: dict[str, str] = {}
+    count = len(ordered)
+    for idx, (low, cid) in enumerate(ordered):
+        max_lcp = 0
+        if idx > 0:
+            max_lcp = max(max_lcp, _common_prefix_len(low, ordered[idx - 1][0]))
+        if idx + 1 < count:
+            max_lcp = max(max_lcp, _common_prefix_len(low, ordered[idx + 1][0]))
+        length = min(len(cid), max(floor, max_lcp + 1))
+        result[cid] = cid[:length]
+    return result
+
+
+def whole_lines_within(
+    lines: list[str],
+    max_tokens: int,
+    more: str,
+    *,
+    extra_omitted: int = 0,
+) -> list[str]:
     """Return the lines that fit in ``max_tokens`` whole, then a line saying how many are not listed.
 
     ``more`` is that last line, with ``{count}`` for the number of commission
-    lines (those that begin with ``- ``) left out. No line is cut short: half
+    lines (those that begin with ``- ``) left out plus ``extra_omitted`` items
+    already omitted before calling this helper. No line is cut short: half
     a line could be a question without the answers on offer. Lines that all
-    fit come back as they are.
+    fit come back as they are (with ``more`` appended when ``extra_omitted > 0``).
     """
     from utils.tokenize import count_tokens
 
-    if count_tokens("\n".join(lines)) <= max_tokens:
-        return lines
-    room = max_tokens - count_tokens(more.format(count=len(lines))) - 1
+    extra = max(0, int(extra_omitted))
+    if extra == 0:
+        if count_tokens("\n".join(lines)) <= max_tokens:
+            return lines
+    else:
+        with_extra = [*lines, more.format(count=extra)]
+        if count_tokens("\n".join(with_extra)) <= max_tokens:
+            return with_extra
+    room = max_tokens - count_tokens(more.format(count=len(lines) + extra)) - 1
     kept: list[str] = []
     used = 0
     for line in lines:
@@ -270,7 +344,7 @@ def whole_lines_within(lines: list[str], max_tokens: int, more: str) -> list[str
     while kept and not kept[-1].startswith("- "):
         # A heading whose lines were all left out says nothing.
         kept.pop()
-    return [*kept, more.format(count=left_out)]
+    return [*kept, more.format(count=left_out + extra)]
 
 
 def render_receipt(receipt: Receipt, lang: str) -> str:
@@ -292,6 +366,8 @@ def render_receipt(receipt: Receipt, lang: str) -> str:
                 titles=named, count=count, more=count - RECEIPT_LEFT_RUNNING_TITLES
             )
         note += " " + templates["left_running"].format(titles=named)
+    if receipt.also_new_not_dispatched:
+        note += f" {templates['also_new_not_dispatched']}"
     if receipt.kind == "no_capability":
         reason = _texts(NO_CAPABILITY_REASONS, lang).get(receipt.reason) or receipt.reason
         return templates["no_capability"].format(reason=reason) + note
@@ -302,7 +378,9 @@ def render_receipt(receipt: Receipt, lang: str) -> str:
             f"- {commission.title} ({status_word(commission.status, lang)})" for commission in receipt.commissions
         )
         said = templates["ambiguous"].format(candidates=candidates)
-        return f"{said} {templates['by_buttons']}" if receipt.by_buttons else said
+        if receipt.by_buttons:
+            said = f"{said} {templates['by_buttons']}"
+        return said + note
     if receipt.kind == "stop_failed":
         said = []
         for key, items in (
@@ -318,7 +396,12 @@ def render_receipt(receipt: Receipt, lang: str) -> str:
     template = templates.get(receipt.kind)
     if template is None:
         return receipt.kind
-    return template.format(title=title) + note
+    # Attach notes about the answered task (e.g. narrowed permission) before the
+    # separate ``also_new`` receipt so they clearly describe the first task.
+    rendered = template.format(title=title) + note
+    if receipt.also_receipt is not None:
+        rendered += templates["also_new"].format(receipt=render_receipt(receipt.also_receipt, lang))
+    return rendered
 
 
 class _CancelNotTaken(RuntimeError):
@@ -610,11 +693,16 @@ class TaskBrain:
         if not self._is_enabled():
             return Receipt(kind="no_capability", reason="disabled")
         text = truncate_to_tokens(" ".join(str(text).split()), DISPATCH_TEXT_MAX_TOKENS)
-        user_text = truncate_to_tokens(str(user_text or "").strip(), DISPATCH_USER_TEXT_MAX_TOKENS)
+        raw_user_text = str(user_text or "")
+        user_text = truncate_to_tokens(raw_user_text.strip(), DISPATCH_USER_TEXT_MAX_TOKENS)
         if not text:
             return Receipt(kind="nothing_active")
 
-        first_kwargs: dict[str, Any] = {"input_mode": input_mode} if input_mode else {}
+        first_kwargs: dict[str, Any] = {}
+        if input_mode:
+            first_kwargs["input_mode"] = input_mode
+        if raw_user_text:
+            first_kwargs["raw_user_text"] = raw_user_text
         first = self._spawn(
             self._first_round(
                 text,
@@ -704,14 +792,16 @@ class TaskBrain:
         source_message_ref: str | None = None,
         *,
         input_mode: str = "",
+        raw_user_text: str = "",
     ) -> Receipt:
-        from config.nekopower_settings import COMMISSION_TITLE_MAX_TOKENS
-        from utils.tokenize import truncate_to_tokens
+        from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
 
         if generation is None:
             generation = self._dispatch_generation
         await self.expire_deferred()
         request = await self._request(text, user_text, lanlan_name, lang)
+        if raw_user_text and not request.raw_user_text:
+            request = replace(request, raw_user_text=raw_user_text)
         triage = await self._decision.triage(request)
         # What was read is acted on as it was read. One that ended while the
         # lists were read is among those under way and those that ended: an
@@ -731,79 +821,69 @@ class TaskBrain:
         if triage.kind == "nothing_active":
             return Receipt(kind="nothing_active", model_calls=calls)
         if triage.kind == "ambiguous":
-            return Receipt(kind="ambiguous", commissions=targets, model_calls=calls, by_buttons=triage.by_buttons)
+            return Receipt(
+                kind="ambiguous",
+                commissions=targets,
+                model_calls=calls,
+                by_buttons=triage.by_buttons,
+                also_new_not_dispatched=triage.also_new_deferred,
+            )
         if triage.kind == "duplicate" and targets:
             return Receipt(kind="duplicate", commissions=targets, model_calls=calls, unread=triage.unread)
         if triage.kind == "stop" and targets:
-            # Every one it means: "stop everything on the shop site" may be several.
-            # Each is stopped on its own: one that cannot be does not keep the
-            # others going. Only what this stop ends is said to be stopped (not
-            # one that ended meanwhile or was stopped from the board, nor one
-            # that is gone); one it could not stop is said to be so.
-            stopped: list[Commission] = []
-            # Stopped, though what was running could not all be told to end.
-            unconfirmed: list[Commission] = []
-            not_stopped: list[Commission] = []
-            # Over already (ended meanwhile, or stopped from the board).
-            over: list[Commission] = []
-            for target in targets:
-                if self._closed:
-                    # Closing ends what is under way with the host; nothing
-                    # more is begun after it.
-                    break
-                try:
-                    after, moved, failed = await self._stop(target.id, reason="stopped through a dispatch", notify=False)
-                except asyncio.CancelledError:
-                    raise
-                except Exception:  # noqa: BLE001 - the others are stopped all the same
-                    # Its status was not written: it goes on as it was.
-                    logger.warning("stopping commission %s through a dispatch failed", target.id, exc_info=True)
-                    not_stopped.append(target)
-                    continue
-                if failed is not None:
-                    logger.warning("ending what commission %s was running failed", target.id, exc_info=failed)
-                if moved and after is not None:
-                    (stopped if failed is None else unconfirmed).append(after)
-                elif failed is not None and after is not None:
-                    # Over already, and what it ran could not be told to end
-                    # again: not said to be nothing.
-                    unconfirmed.append(after)
-                elif after is not None:
-                    over.append(after)
-            # What of their project's work goes on, not meant by the stop ("the
-            # footer one" of the shop site's): as it is now, so not one that
-            # ended meanwhile or went with the stop. Read at once, in one look
-            # at her work under way. Not once the host is closing: it ends
-            # all of it.
-            left_running: list[Commission] = []
-            if triage.left_running and not self._closed:
-                try:
-                    under_way = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
-                except asyncio.CancelledError:
-                    raise
-                except Exception:  # noqa: BLE001 - said as it was read: under way
-                    logger.warning("reading her work under way after a stop failed", exc_info=True)
-                    under_way = [by_id[item] for item in triage.left_running if item in by_id]
-                now = {item.id: item for item in under_way}
-                left_running = [now[item] for item in triage.left_running if item in now]
-            if not_stopped or unconfirmed:
-                return Receipt(
-                    kind="stop_failed", commissions=not_stopped, stopped=stopped, unconfirmed=unconfirmed,
-                    left_running=left_running, model_calls=calls,
-                )
-            if not stopped:
-                if left_running:
-                    # What it names was over already (with how it ended), while
-                    # more of its project goes on: that may be what was meant.
-                    # Which, the user is asked.
-                    return Receipt(kind="ambiguous", commissions=[*over, *left_running], model_calls=calls)
-                return Receipt(kind="nothing_active", model_calls=calls)
-            return Receipt(kind="stopped", commissions=stopped, left_running=left_running, model_calls=calls)
+            return await self._execute_stop_triage(
+                triage=triage,
+                targets=targets,
+                by_id=by_id,
+                lanlan_name=lanlan_name,
+                calls=calls,
+            )
         if triage.kind == "answer" and targets:
             target = targets[0]
             is_permission = (target.question() or {}).get("kind") == "permission"
+            also_new = ""
+            also_new_rejected = triage.also_new_deferred
+            anchor_text = request.grounding_user_text
+            if triage.also_new:
+                from nekopower.host.task_agents.types import (
+                    extract_permission_note,
+                    extract_verbatim_also_new_text,
+                    is_also_new_grounded,
+                    within_grounding_budget,
+                )
+
+                grounding_budget = DISPATCH_USER_TEXT_MAX_TOKENS * 2 + 64
+                if not anchor_text or not within_grounding_budget(anchor_text, grounding_budget):
+                    also_new_rejected = True
+                elif is_also_new_grounded(triage.also_new, anchor_text):
+                    verbatim_also = extract_verbatim_also_new_text(anchor_text, triage.also_new)
+                    if verbatim_also and within_grounding_budget(verbatim_also, DISPATCH_USER_TEXT_MAX_TOKENS):
+                        also_new = verbatim_also
+                    else:
+                        also_new_rejected = True
+                elif not is_permission or (
+                    bool(extract_permission_note(anchor_text, denied=False))
+                    and bool(extract_permission_note(anchor_text, denied=True))
+                ):
+                    also_new_rejected = True
             if is_permission and triage.choice is None:
-                return Receipt(kind="unclear_answer", commissions=[target], model_calls=calls)
+                return Receipt(
+                    kind="unclear_answer",
+                    commissions=[target],
+                    model_calls=calls,
+                    also_new_not_dispatched=also_new_rejected or bool(also_new),
+                )
+            if not is_permission and also_new_rejected:
+                # When a non-permission answer carried an ungrounded ``also_new``
+                # task that could not be reliably separated from the reply, never
+                # blindly deliver the potentially rewritten dispatch ``text`` to
+                # the waiting question.
+                return Receipt(
+                    kind="ambiguous",
+                    commissions=[target],
+                    model_calls=calls,
+                    also_new_not_dispatched=True,
+                )
             # Not when NekoPower was switched off, or everything stopped, while
             # the answer was read (two requests to a model): what it allows
             # would start the work again.
@@ -813,14 +893,104 @@ class TaskBrain:
                 return Receipt(kind="no_capability", reason="stopped", model_calls=calls)
             # As the answer to the question it was read against: that one
             # may be answered, or gone, by now, with another in its place.
-            delivered = await self.answer(
-                target.id, text, choice=triage.choice, question_id=(target.question() or {}).get("id")
-            )
+            answer_text = text
+            answer_kwargs: dict[str, Any] = {
+                "choice": triage.choice,
+                "question_id": (target.question() or {}).get("id"),
+            }
+            if is_permission:
+                if also_new_rejected:
+                    from nekopower.host.task_agents.types import (
+                        has_unprotected_deferred_also_new_clause,
+                        within_grounding_budget,
+                    )
+
+                    grounding_budget = DISPATCH_USER_TEXT_MAX_TOKENS * 2 + 64
+                    if not anchor_text or not within_grounding_budget(anchor_text, grounding_budget):
+                        answer_kwargs["user_text"] = ""
+                    elif has_unprotected_deferred_also_new_clause(anchor_text):
+                        return Receipt(
+                            kind="ambiguous",
+                            commissions=[target],
+                            model_calls=calls,
+                            also_new_not_dispatched=True,
+                        )
+                    else:
+                        answer_kwargs["user_text"] = anchor_text
+                else:
+                    answer_kwargs["user_text"] = anchor_text
+            if also_new:
+                if is_permission:
+                    answer_kwargs["also_new"] = also_new
+                else:
+                    from nekopower.host.task_agents.types import (
+                        strip_also_new_clause_with_match,
+                        within_grounding_budget,
+                    )
+
+                    stripped, matched = strip_also_new_clause_with_match(anchor_text, also_new)
+                    if not matched or not stripped:
+                        # Never deliver an unmatched dispatch paraphrase or the ``also_new``
+                        # task text as the answer to the waiting question when no actual
+                        # answer can be recovered.
+                        return Receipt(
+                            kind="ambiguous",
+                            commissions=[target],
+                            model_calls=calls,
+                            also_new_not_dispatched=True,
+                        )
+                    if not within_grounding_budget(stripped, DISPATCH_USER_TEXT_MAX_TOKENS):
+                        return Receipt(
+                            kind="ambiguous",
+                            commissions=[target],
+                            model_calls=calls,
+                            also_new_not_dispatched=True,
+                        )
+                    answer_text = stripped
+            delivered = await self.answer(target.id, answer_text, **answer_kwargs)
+            if not delivered:
+                return Receipt(
+                    kind="ambiguous",
+                    commissions=[target],
+                    model_calls=calls,
+                    also_new_not_dispatched=also_new_rejected or bool(also_new),
+                )
+            also_receipt: Receipt | None = None
+            also_new_failed = also_new_rejected
+            if also_new:
+                try:
+                    also_receipt = await self._dispatch_new_directly(
+                        also_new,
+                        lanlan_name=lanlan_name,
+                        conversation_id=conversation_id,
+                        lang=lang,
+                        source=source,
+                        generation=generation,
+                        source_message_ref=source_message_ref,
+                        input_mode=input_mode,
+                        base_request=request,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - answer already delivered; never lose the answered receipt
+                    logger.warning(
+                        "dispatching also_new task after answering commission %s failed",
+                        target.id,
+                        exc_info=True,
+                    )
+                    also_new_failed = True
+                else:
+                    calls += also_receipt.model_calls
+                    if also_receipt.kind == "nothing_active":
+                        also_receipt = None
+                        also_new_failed = True
             return Receipt(
-                kind="answered" if delivered else "ambiguous",
+                kind="answered",
                 commissions=[target],
                 model_calls=calls,
-                narrowed=delivered and triage.narrowed,
+                narrowed=triage.narrowed,
+                also_receipt=also_receipt,
+                also_new_not_dispatched=also_new_failed,
             )
         if triage.kind == "tell" and targets:
             # Not when NekoPower was switched off, or everything stopped, while
@@ -886,6 +1056,40 @@ class TaskBrain:
             # stays as it ended. Written down in the second round, which
             # chooses for this sentence as for any other.
             follows = {"session_id": earlier.session_id, "continues": earlier.id, "project": earlier.project}
+        return await self._file_new_commission(
+            text,
+            user_text,
+            lanlan_name=lanlan_name,
+            conversation_id=conversation_id,
+            lang=lang,
+            source=source,
+            source_message_ref=source_message_ref,
+            input_mode=input_mode,
+            request=request,
+            triage=triage,
+            calls=calls,
+            follows=follows,
+        )
+
+    async def _file_new_commission(
+        self,
+        text: str,
+        user_text: str,
+        *,
+        lanlan_name: str,
+        conversation_id: str | None,
+        lang: str,
+        source: str,
+        source_message_ref: str | None,
+        input_mode: str,
+        request: DecisionRequest,
+        triage: Triage,
+        calls: int,
+        follows: dict[str, Any] | None = None,
+    ) -> Receipt:
+        from config.nekopower_settings import COMMISSION_TITLE_MAX_TOKENS
+        from utils.tokenize import truncate_to_tokens
+
         commission, created = await self._ledger.create(
             unless=lambda active: find_duplicate(text, user_text, active),
             lanlan_name=lanlan_name,
@@ -909,8 +1113,240 @@ class TaskBrain:
                 if callable(mark_voice):
                     mark_voice(commission.id)
         request.active = [item for item in request.active if item.id != commission.id]
-        self._spawn(self._second_round(commission, request, triage, follows=follows), commission_id=commission.id)
+        self._spawn(self._second_round(commission, request, triage, follows=follows or {}), commission_id=commission.id)
         return Receipt(kind="accepted", commissions=[commission], model_calls=calls, unread=triage.unread)
+
+    async def _execute_stop_triage(
+        self,
+        *,
+        triage: Triage,
+        targets: list[Commission],
+        by_id: dict[str, Commission],
+        lanlan_name: str,
+        calls: int,
+    ) -> Receipt:
+        """Stop every targeted commission and build the resulting stop/ambiguous receipt."""
+        # Every one it means: "stop everything on the shop site" may be several.
+        # Each is stopped on its own: one that cannot be does not keep the
+        # others going. Only what this stop ends is said to be stopped (not
+        # one that ended meanwhile or was stopped from the board, nor one
+        # that is gone); one it could not stop is said to be so.
+        stopped: list[Commission] = []
+        # Stopped, though what was running could not all be told to end.
+        unconfirmed: list[Commission] = []
+        not_stopped: list[Commission] = []
+        # Over already (ended meanwhile, or stopped from the board).
+        over: list[Commission] = []
+        for target in targets:
+            if self._closed:
+                # Closing ends what is under way with the host; nothing
+                # more is begun after it.
+                break
+            try:
+                after, moved, failed = await self._stop(target.id, reason="stopped through a dispatch", notify=False)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - the others are stopped all the same
+                # Its status was not written: it goes on as it was.
+                logger.warning("stopping commission %s through a dispatch failed", target.id, exc_info=True)
+                not_stopped.append(target)
+                continue
+            if failed is not None:
+                logger.warning("ending what commission %s was running failed", target.id, exc_info=failed)
+            if moved and after is not None:
+                (stopped if failed is None else unconfirmed).append(after)
+            elif failed is not None and after is not None:
+                # Over already, and what it ran could not be told to end
+                # again: not said to be nothing.
+                unconfirmed.append(after)
+            elif after is not None:
+                over.append(after)
+        # What of their project's work goes on, not meant by the stop ("the
+        # footer one" of the shop site's): as it is now, so not one that
+        # ended meanwhile or went with the stop. Read at once, in one look
+        # at her work under way. Not once the host is closing: it ends
+        # all of it.
+        left_running: list[Commission] = []
+        if triage.left_running and not self._closed:
+            try:
+                under_way = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - said as it was read: under way
+                logger.warning("reading her work under way after a stop failed", exc_info=True)
+                under_way = [by_id[item] for item in triage.left_running if item in by_id]
+            now = {item.id: item for item in under_way}
+            left_running = [now[item] for item in triage.left_running if item in now]
+        if not_stopped or unconfirmed:
+            return Receipt(
+                kind="stop_failed", commissions=not_stopped, stopped=stopped, unconfirmed=unconfirmed,
+                left_running=left_running, model_calls=calls,
+            )
+        if not stopped:
+            if left_running:
+                # What it names was over already (with how it ended), while
+                # more of its project goes on: that may be what was meant.
+                # Which, the user is asked.
+                return Receipt(kind="ambiguous", commissions=[*over, *left_running], model_calls=calls)
+            return Receipt(kind="nothing_active", model_calls=calls)
+        return Receipt(kind="stopped", commissions=stopped, left_running=left_running, model_calls=calls)
+
+    async def _dispatch_new_directly(
+        self,
+        also_text: str,
+        *,
+        lanlan_name: str,
+        conversation_id: str | None,
+        lang: str,
+        source: str,
+        generation: int,
+        source_message_ref: str | None,
+        input_mode: str,
+        base_request: DecisionRequest,
+    ) -> Receipt:
+        """Dispatch an unrelated ``also_new`` task, routing stop/control intents against all live active work."""
+        from config.nekopower_settings import DISPATCH_TEXT_MAX_TOKENS, DISPATCH_USER_TEXT_MAX_TOKENS
+        from nekopower.host.task_agents.types import extract_verbatim_also_new_text, within_grounding_budget
+        from utils.tokenize import truncate_to_tokens
+
+        anchor_text = base_request.grounding_user_text
+        if not anchor_text or not within_grounding_budget(anchor_text, DISPATCH_USER_TEXT_MAX_TOKENS * 2 + 64):
+            return Receipt(kind="nothing_active")
+        verbatim = extract_verbatim_also_new_text(anchor_text, str(also_text))
+        if not verbatim or not within_grounding_budget(verbatim, DISPATCH_USER_TEXT_MAX_TOKENS):
+            return Receipt(kind="nothing_active")
+        also_user_text = verbatim
+        if not self._is_enabled():
+            return Receipt(kind="no_capability", reason="disabled")
+        if generation != self._dispatch_generation:
+            return Receipt(kind="no_capability", reason="stopped")
+        # Preserve internal repeated spaces (e.g. ``/tmp/Q1  report.csv`` or
+        # ``printf 'a  b'``) while keeping ``dispatch_text`` / ``title`` on one line,
+        # and carry full verbatim formatting (including multiline indentation) in
+        # ``user_text`` for selection and task-agent opening prompts.
+        single_line = " ".join(line.strip() for line in verbatim.splitlines() if line.strip())
+        also_dispatch_text = truncate_to_tokens(single_line, DISPATCH_TEXT_MAX_TOKENS)
+        under_way = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
+        live_active = [item for item in under_way if item.parent_id is None]
+        also_request = replace(
+            base_request,
+            dispatch_text=also_dispatch_text,
+            user_text=also_user_text,
+            raw_user_text=verbatim,
+            active=live_active,
+            preferences="",
+        )
+        if live_active:
+            live_active_ids = {item.id for item in live_active}
+            also_triage_request = replace(
+                also_request,
+                active=live_active,
+                answerable=[],
+                recent=[],
+                children=[child for child in under_way if child.parent_id in live_active_ids],
+                skip_probe_on_unread=True,
+            )
+            also_triage = await self._decision.triage(also_triage_request)
+            live_by_id = {item.id: item for item in live_active}
+            if also_triage.kind == "stop":
+                stop_targets = [live_by_id[tid] for tid in also_triage.targets if tid in live_by_id]
+                if stop_targets:
+                    return await self._execute_stop_triage(
+                        triage=also_triage,
+                        targets=stop_targets,
+                        by_id=live_by_id,
+                        lanlan_name=lanlan_name,
+                        calls=also_triage.model_calls,
+                    )
+                return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
+            if also_triage.kind == "duplicate":
+                dup_ids = [tid for tid in also_triage.targets if tid in live_by_id]
+                if not dup_ids:
+                    return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
+                live_dup_targets: list[Commission] = []
+                for tid in dup_ids:
+                    fresh = await self._ledger.get(tid)
+                    if fresh is not None and fresh.status in ACTIVE_STATUSES and can_be_repeated(fresh):
+                        live_dup_targets.append(fresh)
+                if live_dup_targets:
+                    return Receipt(
+                        kind="duplicate",
+                        commissions=live_dup_targets,
+                        model_calls=also_triage.model_calls,
+                        unread=also_triage.unread,
+                    )
+                if also_triage.unread:
+                    return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
+                # Every duplicate target finished while triage waited; refresh the
+                # live active snapshot and continue filing as a fresh request.
+                under_way = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
+                live_active = [item for item in under_way if item.parent_id is None]
+                also_request = replace(also_request, active=live_active)
+                duplicate = find_duplicate(also_dispatch_text, also_user_text, live_active)
+                if duplicate is not None:
+                    return Receipt(
+                        kind="duplicate",
+                        commissions=[duplicate],
+                        model_calls=also_triage.model_calls,
+                        unread=also_triage.unread,
+                    )
+                probed = await self._decision.probe(also_request)
+                probed.model_calls += also_triage.model_calls
+                probed.unread = also_triage.unread or probed.unread
+                if probed.kind == "none":
+                    return Receipt(
+                        kind="no_capability",
+                        reason=await self._no_capability_reason(),
+                        model_calls=probed.model_calls,
+                    )
+            elif also_triage.unread:
+                return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
+            elif also_triage.kind == "none":
+                return Receipt(
+                    kind="no_capability",
+                    reason=await self._no_capability_reason(),
+                    model_calls=also_triage.model_calls,
+                )
+            elif also_triage.kind != "new":
+                return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
+            else:
+                duplicate = find_duplicate(also_dispatch_text, also_user_text, live_active)
+                if duplicate is not None:
+                    return Receipt(
+                        kind="duplicate",
+                        commissions=[duplicate],
+                        model_calls=also_triage.model_calls,
+                        unread=also_triage.unread,
+                    )
+                probed = also_triage
+        else:
+            duplicate = find_duplicate(also_dispatch_text, also_user_text, live_active)
+            if duplicate is not None:
+                return Receipt(kind="duplicate", commissions=[duplicate])
+            probed = await self._decision.probe(also_request)
+            if probed.kind == "none":
+                return Receipt(
+                    kind="no_capability",
+                    reason=await self._no_capability_reason(),
+                    model_calls=probed.model_calls,
+                )
+        if not self._is_enabled():
+            return Receipt(kind="no_capability", reason="disabled", model_calls=probed.model_calls)
+        if generation != self._dispatch_generation:
+            return Receipt(kind="no_capability", reason="stopped", model_calls=probed.model_calls)
+        return await self._file_new_commission(
+            also_dispatch_text,
+            also_user_text,
+            lanlan_name=lanlan_name,
+            conversation_id=conversation_id,
+            lang=lang,
+            source=source,
+            source_message_ref=source_message_ref,
+            input_mode=input_mode,
+            request=also_request,
+            triage=probed,
+            calls=probed.model_calls,
+        )
 
     async def _second_round(
         self,
@@ -1524,6 +1960,8 @@ class TaskBrain:
         choice: str | None = None,
         question_id: str | None = None,
         selected: dict[str, list[str]] | None = None,
+        also_new: str = "",
+        user_text: str | None = None,
     ) -> bool:
         """Give the user's answer to a commission that waits for one.
 
@@ -1533,12 +1971,24 @@ class TaskBrain:
         """
         if self._task_agents is None:
             return False
-        return await self._task_agents.answer(commission_id, text, choice, question_id=question_id, selected=selected)
+        kwargs: dict[str, Any] = {"question_id": question_id, "selected": selected}
+        if also_new:
+            kwargs["also_new"] = also_new
+        if user_text is not None:
+            kwargs["user_text"] = user_text
+        return await self._task_agents.answer(commission_id, text, choice, **kwargs)
 
     # -- query ------------------------------------------------------------
 
-    async def query(self, text: str, *, lanlan_name: str, lang: str = "en") -> QueryAnswer:
-        """Answer what is going on, or whether something can be done.
+    async def query(
+        self,
+        text: str,
+        *,
+        lanlan_name: str,
+        lang: str = "en",
+        commission_id: str = "",
+    ) -> QueryAnswer:
+        """Answer what is going on, inspect one task by short id, or check whether something can be done.
 
         No model is asked either way. Progress comes from the ledger alone.
         Whether something can be done is judged by the first round's local
@@ -1549,18 +1999,22 @@ class TaskBrain:
         """
         from config.nekopower_settings import (
             QUERY_LEDGER_ROWS,
-            QUERY_RECENT_SECONDS,
             QUERY_RESULT_MAX_TOKENS,
             QUERY_ROW_MAX_TOKENS,
         )
         from config.prompts.prompts_nekopower_brain import NO_CAPABILITY_REASONS, QUERY_TEXTS
         from nekopower.host.reports import tokens_text
-        from utils.tokenize import truncate_to_tokens
+        from utils.tokenize import count_tokens, truncate_to_tokens
 
         lang = prompt_language(lang)
         words = _texts(QUERY_TEXTS, lang)
         text = " ".join(str(text or "").split())
+        target_id = str(commission_id or "").strip()
         await self.expire_deferred()
+
+        now = self._ledger._clock()
+        if target_id:
+            return await self._query_by_id(target_id, lanlan_name=lanlan_name, lang=lang, words=words, now=now)
 
         if text and is_capability_question(text):
             if not self._is_enabled():
@@ -1591,17 +2045,8 @@ class TaskBrain:
                 text=truncate_to_tokens(answer, QUERY_RESULT_MAX_TOKENS), can_do=can_do, reason=reason, model_calls=calls
             )
 
-        now = self._ledger._clock()
-        active = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
-        recent = await self._ledger.select(
-            lanlan_name=lanlan_name,
-            statuses=ENDED_STATUSES - {"blocked"},
-            updated_since=now - QUERY_RECENT_SECONDS,
-            limit=QUERY_LEDGER_ROWS * 4,
-        )
-        # Task agents started by task agents are their parents' business.
-        active = [item for item in active if item.parent_id is None]
-        recent = [item for item in recent if item.parent_id is None]
+        active, recent = await self._visible_query_commissions(lanlan_name=lanlan_name, now=now)
+        full_visible = [*active, *recent]
         if text:
             # Which one is meant: the commissions sharing most words with the question first.
             def relevance(commission: Commission) -> float:
@@ -1610,19 +2055,7 @@ class TaskBrain:
             if any(relevance(item) > 0 for item in (*active, *recent)):
                 active = sorted(active, key=relevance, reverse=True)
                 recent = sorted(recent, key=relevance, reverse=True)
-        # One that is in both lists ended between the two readings. It is
-        # listed once: one that is looked at again below, as that look
-        # finds it (what the second list has of it is of an earlier moment
-        # by then: ended there, it may be under way again); any other (one
-        # that a plugin carries out is not looked at again), as the second
-        # list has it, which is the later of the two readings. Sorted out
-        # here, before the lists are cut to size: cut first, a first list
-        # that fills the rows by itself would leave no room for what the
-        # second has of it, and the earlier reading would be the one told.
-        twice = {item.id for item in active}.intersection(item.id for item in recent)
-        again = {item.id for item in active if item.id in twice and self._looked_at_again(item)}
-        active = [item for item in active if item.id not in twice or item.id in again]
-        recent = [item for item in recent if item.id not in again]
+        total_available = len(active) + len(recent)
         active = active[:QUERY_LEDGER_ROWS]
         recent = recent[: QUERY_LEDGER_ROWS - len(active)]
         # Each row from one look at its commission: its status, what it
@@ -1636,61 +2069,227 @@ class TaskBrain:
         active = [seen for seen, _said in looked if seen.status in ACTIVE_STATUSES]
         waiting = {seen.id: said for seen, said in looked if seen.status in ACTIVE_STATUSES}
         recent = [*ended, *recent]
+        listed = [*active, *recent]
+        list_truncated = total_available > len(listed)
+        # Disambiguate each shown ID against the full visibility window so any
+        # listed short ID resolves uniquely in ``_query_by_id`` (O(k * N) = O(N)).
+        short_ids = {item.id: _short_id_for(item.id, full_visible) for item in listed}
 
-        def line(commission: Commission) -> str:
-            stands = status_word(commission.status, lang)
-            if commission.tokens > 0:
-                # What it used so far, its task agents' requests counted in:
-                # she can say what a task cost when she is asked.
-                stands = f"{stands} · {words['used'].format(tokens=tokens_text(commission.tokens))}"
-            head = bare = f"- {commission.title} ({stands})"
-            if waiting.get(commission.id):
-                # What it waits for by its own asking, and what waits for it:
-                # right after its status, where a cut does not reach it.
-                head += f" [{waiting[commission.id]}]"
-            parts = [head]
-            if commission.status == "waiting_user":
-                # What it asks is told whole before what it waits for
-                # besides: where the two do not fit in the row together,
-                # the note of what waits gives way, and not the end of the
-                # question, which is where the answers on offer are.
-                asking = waiting_row(bare, commission, words["asked"], lang)
-                noted = waiting_row(head, commission, words["asked"], lang) if head != bare else asking
-                if asking:
-                    return noted if noted.endswith(asking[len(bare) :]) else asking
-            if commission.result_summary:
-                parts.append(words["result"].format(summary=commission.result_summary))
-            elif commission.status_reason and commission.status in ("failed", "blocked"):
-                parts.append(words["result"].format(summary=commission.status_reason))
-            return truncate_to_tokens(" ".join(parts), QUERY_ROW_MAX_TOKENS)
+        def render_list(*, with_ids: bool) -> tuple[list[str], set[str], bool]:
+            any_row_truncated = False
 
-        lines: list[str] = []
-        if active:
-            lines.append(words["active"])
-            lines.extend(line(item) for item in active)
-        done_lines: set[str] = set()
-        if recent:
-            lines.append(words["recent"])
-            for item in recent:
-                lines.append(line(item))
-                if item.status == "done":
-                    done_lines.add(lines[-1])
-        if not lines:
+            def line(commission: Commission) -> str:
+                nonlocal any_row_truncated
+                stands = status_word(commission.status, lang)
+                if commission.tokens > 0:
+                    # What it used so far, its task agents' requests counted in:
+                    # she can say what a task cost when she is asked.
+                    stands = f"{stands} · {words['used'].format(tokens=tokens_text(commission.tokens))}"
+                id_prefix = f"[{short_ids[commission.id]}] " if with_ids else ""
+                head = bare = f"- {id_prefix}{commission.title} ({stands})"
+                if waiting.get(commission.id):
+                    # What it waits for by its own asking, and what waits for it:
+                    # right after its status, where a cut does not reach it.
+                    head += f" [{waiting[commission.id]}]"
+                parts = [head]
+                if commission.status == "waiting_user":
+                    # What it asks is told whole before what it waits for
+                    # besides: where the two do not fit in the row together,
+                    # the note of what waits gives way, and not the end of the
+                    # question, which is where the answers on offer are.
+                    asking = waiting_row(bare, commission, words["asked"], lang)
+                    noted = waiting_row(head, commission, words["asked"], lang) if head != bare else asking
+                    if asking:
+                        chosen = noted if noted.endswith(asking[len(bare) :]) else asking
+                        full_question = pending_question_text(commission, lang)
+                        if full_question and not chosen.endswith(f" {words['asked'].format(question=full_question)}"):
+                            any_row_truncated = True
+                        return chosen
+                if commission.result_summary:
+                    parts.append(words["result"].format(summary=commission.result_summary))
+                elif commission.status_reason and commission.status in ("failed", "blocked"):
+                    parts.append(words["result"].format(summary=commission.status_reason))
+                raw_line = " ".join(parts)
+                capped = truncate_to_tokens(raw_line, QUERY_ROW_MAX_TOKENS)
+                if capped != raw_line:
+                    any_row_truncated = True
+                return capped
+
+            built: list[str] = []
+            done_set: set[str] = set()
+            if active:
+                built.append(words["active"])
+                built.extend(line(item) for item in active)
+            if recent:
+                built.append(words["recent"])
+                for item in recent:
+                    built.append(line(item))
+                    if item.status == "done":
+                        done_set.add(built[-1])
+            return built, done_set, any_row_truncated
+
+        show_ids = len(listed) > 1 or list_truncated
+        raw_lines, done_lines, row_truncated = render_list(with_ids=show_ids)
+        if not raw_lines:
             # A question that finds no task at all is often one she should
             # have dispatched ("look up the weather"): the answer says what a
             # query is for, so she does not take "no record" for "there is none".
-            lines.append(words["empty_asked"] if text else words["empty"])
-        # Whole lines only. The cut that follows is a backstop and takes
-        # nothing once the lines were made to fit.
-        lines = whole_lines_within(lines, QUERY_RESULT_MAX_TOKENS, words["more"])
+            fitted = [words["empty_asked"] if text else words["empty"]]
+        else:
+            # Whole lines only. The cut that follows is a backstop and takes
+            # nothing once the lines were made to fit.
+            fitted = whole_lines_within(raw_lines, QUERY_RESULT_MAX_TOKENS, words["more"])
+            whole_truncated = fitted != raw_lines or count_tokens("\n".join(fitted)) > QUERY_RESULT_MAX_TOKENS
+            if not show_ids and (row_truncated or whole_truncated):
+                # Single item, but truncated: include its short ID so she can
+                # look up the full untruncated detail via ``query_tasks(id=...)``.
+                raw_lines, done_lines, _ = render_list(with_ids=True)
+                fitted = whole_lines_within(raw_lines, QUERY_RESULT_MAX_TOKENS, words["more"])
         # Only a done task the answer still shows once cut to size.
-        if done_lines.intersection(lines):
+        if done_lines.intersection(fitted):
             self._status_answered_at[lanlan_name] = now
         else:
             self._status_answered_at.pop(lanlan_name, None)
         return QueryAnswer(
-            text=truncate_to_tokens("\n".join(lines), QUERY_RESULT_MAX_TOKENS),
-            commissions=[*active, *recent],
+            text=truncate_to_tokens("\n".join(fitted), QUERY_RESULT_MAX_TOKENS),
+            commissions=listed,
+        )
+
+    async def _visible_query_commissions(
+        self,
+        *,
+        lanlan_name: str,
+        now: float,
+    ) -> tuple[list[Commission], list[Commission]]:
+        """Return ``(active, recent)`` top-level commissions within the query visibility window."""
+        from config.nekopower_settings import QUERY_LEDGER_ROWS, QUERY_RECENT_SECONDS
+
+        active = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
+        recent = await self._ledger.select(
+            lanlan_name=lanlan_name,
+            statuses=ENDED_STATUSES - {"blocked"},
+            updated_since=now - QUERY_RECENT_SECONDS,
+            limit=max(512, QUERY_LEDGER_ROWS * 32),
+        )
+        # Task agents started by task agents are their parents' business.
+        active = [item for item in active if item.parent_id is None]
+        recent = [item for item in recent if item.parent_id is None]
+        # One that is in both lists ended between the two readings. It is
+        # listed once: one that is looked at again below, as that look
+        # finds it (what the second list has of it is of an earlier moment
+        # by then: ended there, it may be under way again); any other (one
+        # that a plugin carries out is not looked at again), as the second
+        # list has it, which is the later of the two readings. Sorted out
+        # here, before the lists are cut to size: cut first, a first list
+        # that fills the rows by itself would leave no room for what the
+        # second has of it, and the earlier reading would be the one told.
+        twice = {item.id for item in active}.intersection(item.id for item in recent)
+        again = {item.id for item in active if item.id in twice and self._looked_at_again(item)}
+        active = [item for item in active if item.id not in twice or item.id in again]
+        recent = [item for item in recent if item.id not in again]
+        return active, recent
+
+    async def _query_by_id(
+        self,
+        target_id: str,
+        *,
+        lanlan_name: str,
+        lang: str,
+        words: dict[str, str],
+        now: float,
+    ) -> QueryAnswer:
+        """Inspect one visible non-child commission by exact ID or >=6-char unambiguous prefix."""
+        from config.nekopower_settings import (
+            QUERY_DETAIL_MAX_TOKENS,
+            QUERY_DETAIL_REQUEST_MAX_TOKENS,
+            QUERY_DETAIL_RESULT_MAX_TOKENS,
+            QUERY_LEDGER_ROWS,
+            QUERY_RESULT_MAX_TOKENS,
+            QUERY_ROW_MAX_TOKENS,
+        )
+        from nekopower.host.reports import tokens_text
+        from utils.tokenize import truncate_to_tokens
+
+        active, recent = await self._visible_query_commissions(lanlan_name=lanlan_name, now=now)
+        own = [*active, *recent]
+        needle = target_id.casefold()
+        exact = [item for item in own if item.id.casefold() == needle]
+        if exact:
+            matches = exact
+        elif len(needle) < _MIN_SHORT_ID_LEN:
+            matches = []
+        else:
+            matches = [item for item in own if item.id.casefold().startswith(needle)]
+        if not matches:
+            self._status_answered_at.pop(lanlan_name, None)
+            return QueryAnswer(
+                text=truncate_to_tokens(words["id_not_found"].format(id=target_id), QUERY_DETAIL_MAX_TOKENS),
+                commissions=[],
+            )
+        if len(matches) > 1:
+            self._status_answered_at.pop(lanlan_name, None)
+            shorts = _short_ids(matches, min_len=max(_MIN_SHORT_ID_LEN, len(target_id) + 1))
+            shown = matches[:QUERY_LEDGER_ROWS]
+            row_lines = [
+                truncate_to_tokens(
+                    f"- [{shorts[item.id]}] {item.title} ({status_word(item.status, lang)})",
+                    QUERY_ROW_MAX_TOKENS,
+                )
+                for item in shown
+            ]
+            lines = [words["id_ambiguous"].format(id=target_id), *row_lines]
+            fitted = whole_lines_within(
+                lines,
+                QUERY_RESULT_MAX_TOKENS,
+                words["more"],
+                extra_omitted=len(matches) - len(shown),
+            )
+            kept_rows = 0
+            for line in fitted:
+                if kept_rows < len(row_lines) and line == row_lines[kept_rows]:
+                    kept_rows += 1
+            return QueryAnswer(
+                text=truncate_to_tokens("\n".join(fitted), QUERY_RESULT_MAX_TOKENS),
+                commissions=shown[:kept_rows],
+            )
+
+        item = matches[0]
+        waiting_note = ""
+        if item.status in ACTIVE_STATUSES:
+            item, waiting_note = await self._waiting_words(item, lang)
+        short = _short_id_for(item.id, own)
+        stands = status_word(item.status, lang)
+        if item.tokens > 0:
+            stands = f"{stands} · {words['used'].format(tokens=tokens_text(item.tokens))}"
+        head = f"[{short}] {item.title} ({stands})"
+        if waiting_note:
+            head += f" [{waiting_note}]"
+        detail_lines = [head]
+        if item.dispatch_text and item.dispatch_text.strip() != item.title.strip():
+            detail_lines.append(
+                words["detail_request"].format(
+                    text=truncate_to_tokens(item.dispatch_text.strip(), QUERY_DETAIL_REQUEST_MAX_TOKENS)
+                )
+            )
+        if item.status == "waiting_user":
+            asked = pending_question_text(item, lang)
+            if asked:
+                detail_lines.append(words["asked"].format(question=asked))
+        if item.result_summary:
+            detail_lines.append(
+                words["result"].format(summary=truncate_to_tokens(item.result_summary, QUERY_DETAIL_RESULT_MAX_TOKENS))
+            )
+        elif item.status_reason and item.status in ("failed", "blocked", "cancelled"):
+            detail_lines.append(
+                words["result"].format(summary=truncate_to_tokens(item.status_reason, QUERY_DETAIL_RESULT_MAX_TOKENS))
+            )
+        if item.status == "done":
+            self._status_answered_at[lanlan_name] = now
+        else:
+            self._status_answered_at.pop(lanlan_name, None)
+        return QueryAnswer(
+            text=truncate_to_tokens("\n".join(detail_lines), QUERY_DETAIL_MAX_TOKENS),
+            commissions=[item],
         )
 
     @staticmethod
@@ -1837,7 +2436,8 @@ class TaskBrain:
         elif verdict.kind == "claimed_done":
             from config.nekopower_settings import TURN_CHECK_STATUS_ANSWER_SECONDS
 
-            if not await self._has_record(lanlan_name, f"{task} {user_text}"):
+            record_state = await self._match_record_status(lanlan_name, f"{task} {user_text}")
+            if record_state != "done":
                 # She had just looked her tasks up and was told of one that
                 # is done. A summary of several matches no single one, and
                 # "no record ... dispatch it" had her deny finished work or
@@ -1851,7 +2451,7 @@ class TaskBrain:
                     answered_at is not None
                     and self._ledger._clock() - answered_at <= TURN_CHECK_STATUS_ANSWER_SECONDS
                 )
-                reason = "looked_up" if looked_up else "no_record"
+                reason = "looked_up" if looked_up else (record_state or "no_record")
                 await self._reporter.turn_notice(
                     lanlan_name,
                     reason=reason,
@@ -1892,8 +2492,8 @@ class TaskBrain:
             )
         return result
 
-    async def _has_record(self, lanlan_name: str, text: str) -> bool:
-        """Whether any of her tasks, under way or ended lately, is about this."""
+    async def _match_record_status(self, lanlan_name: str, text: str) -> str:
+        """Classify matching commissions of hers as ``done``, ``still_under_way``, ``not_done``, or ``""``."""
         from config.nekopower_settings import QUERY_RECENT_SECONDS, SUPPLEMENT_MIN_OVERLAP
 
         rows = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
@@ -1902,11 +2502,20 @@ class TaskBrain:
             statuses=ENDED_STATUSES,
             updated_since=self._ledger._clock() - QUERY_RECENT_SECONDS,
         )
-        return any(
-            item.parent_id is None
-            and similarity(text, f"{commission_text(item)} {item.result_summary or ''}") >= SUPPLEMENT_MIN_OVERLAP
-            for item in rows
-        )
+        # Later reading wins when one commission transitions between the two selects.
+        by_id = {item.id: item for item in rows if item.parent_id is None}
+        statuses = {
+            item.status
+            for item in by_id.values()
+            if similarity(text, f"{commission_text(item)} {item.result_summary or ''}") >= SUPPLEMENT_MIN_OVERLAP
+        }
+        if "done" in statuses:
+            return "done"
+        if statuses & UNDER_WAY_STATUSES:
+            return "still_under_way"
+        if statuses & {"failed", "blocked", "cancelled"}:
+            return "not_done"
+        return ""
 
     # -- shutdown ---------------------------------------------------------
 

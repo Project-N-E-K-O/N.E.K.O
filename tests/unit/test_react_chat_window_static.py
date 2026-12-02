@@ -1032,6 +1032,47 @@ def test_mobile_web_compact_surface_respects_width_bounds_and_position_vars():
     assert "overflow: visible;" in mobile_compact_overflow_block
 
 
+def test_minimized_preview_css_is_in_the_shared_react_chat_asset_version():
+    from main_routers.pages_router import _REACT_CHAT_ASSET_VERSION_PATHS
+
+    stylesheet = Path(__file__).resolve().parents[2] / "static/css/minimized-chat-message.css"
+    assert stylesheet in _REACT_CHAT_ASSET_VERSION_PATHS
+
+
+def test_compact_position_restores_legacy_top_and_current_bottom():
+    node_path = shutil.which("node")
+    if not node_path:
+        pytest.skip("Node.js is required")
+
+    source = (APP_REACT_CHAT_WINDOW_PATH.directory / "bootstrap-state-and-geometry.js").read_text(encoding="utf-8")
+    start = source.index("I.loadCompactSurfacePosition = function")
+    end = source.index("function loadCompactSurfaceStoredWidth", start)
+    script = f"""
+const assert = require('node:assert/strict');
+let position = {{ left: 100, top: 250 }};
+const window = {{ localStorage: {{ getItem: () => JSON.stringify(position) }} }};
+const COMPACT_SURFACE_POSITION_STORAGE_KEY = 'position';
+const I = {{ clampCompactSurfacePosition: (left, top) => ({{ left, top }}) }};
+{source[start:end]}
+const measured = height => ({{ height, heightMeasured: true }});
+// A placeholder height before the composer mounts must not lock the legacy bottom.
+assert.equal(I.loadCompactSurfacePosition({{ height: 64 }}).top, 250);
+assert.equal(I.loadCompactSurfacePosition(measured(110)).top, 250);
+// A legacy record keeps the bottom from its first measured restore while the composer grows.
+assert.equal(I.loadCompactSurfacePosition(measured(198)).top, 162);
+assert.equal(I.loadCompactSurfacePosition(measured(110)).top, 250);
+position.height = 110;
+// New-format records also ignore placeholder heights.
+assert.equal(I.loadCompactSurfacePosition({{ height: 64 }}).top, 250);
+assert.equal(I.loadCompactSurfacePosition(measured(150)).top, 210);
+"""
+    result = run_node_script(
+        node_path, script, cwd=Path(__file__).resolve().parents[2],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_yui_guide_fixed_compact_chat_uses_400_width_and_left_middle_lower_position():
     styles = STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8")
 
@@ -1048,12 +1089,13 @@ def test_yui_guide_fixed_compact_chat_uses_400_width_and_left_middle_lower_posit
 
     assert "body.yui-guide-compact-chat-fixed.subtitle-web-host:not(.electron-chat-window)" not in styles
     assert "left: clamp(24px, 6vw, 72px) !important;" in fixed_block
-    assert "top: min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) !important;" in fixed_block
+    assert "--guide-compact-surface-top: max(24px, calc(min(62vh + 58px, 100vh - 24px) - var(--compact-surface-height, 58px)));" in styles
+    assert "top: auto !important;" in fixed_block
     assert "width: min(400px, calc(100vw - 32px)) !important;" in fixed_block
-    assert "bottom: auto !important;" in fixed_block
+    assert "bottom: calc(100% - var(--guide-compact-surface-top) - var(--compact-surface-height, 58px)) !important;" in fixed_block
     assert "left: calc(clamp(24px, 6vw, 72px) + 200px);" in choice_anchor_block
-    assert "top: calc(min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) + var(--compact-surface-height, 58px) + 16px);" in choice_anchor_block
-    assert "bottom: calc(100vh - min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) + 16px);" in choice_anchor_block
+    assert "top: calc(var(--guide-compact-surface-top) + var(--compact-surface-height, 58px) + 16px);" in choice_anchor_block
+    assert "bottom: calc(100vh - var(--guide-compact-surface-top) + 16px);" in choice_anchor_block
 
 
 def test_compact_tool_fan_uses_shell_local_anchor_not_fixed_viewport_position():
@@ -1103,9 +1145,10 @@ def test_compact_tool_fan_uses_shell_local_anchor_not_fixed_viewport_position():
     assert "--compact-tool-wheel-charge-first-angle: 0deg;" in fan_block
     assert "--compact-tool-wheel-charge-second-angle: 0deg;" in fan_block
     assert "--compact-tool-toggle-center-x: calc(100% - var(--compact-input-tool-center-inset, 31px));" in fan_block
-    assert "--compact-tool-toggle-center-y: 31px;" in fan_block
+    assert "--compact-input-tool-center-bottom: 26px;" in styles
+    assert "grid-area: 1 / 1 / 2 / 2;" in fan_block
     assert "left: calc(var(--compact-tool-toggle-center-x) - var(--compact-tool-fan-focus-x));" in fan_block
-    assert "top: calc(var(--compact-tool-toggle-center-y) - var(--compact-tool-fan-focus-y));" in fan_block
+    assert "bottom: calc(var(--compact-input-tool-center-bottom) - var(--compact-tool-fan-focus-y));" in fan_block
     assert "width: calc(var(--compact-tool-wheel-hover-radius) * 2);" in fan_block
     assert "height: calc(var(--compact-tool-wheel-hover-radius) * 2);" in fan_block
     assert "--compact-tool-wheel-orbit-radius: 80px;" in fan_block
@@ -1156,8 +1199,7 @@ def test_compact_tool_fan_uses_shell_local_anchor_not_fixed_viewport_position():
     )
     assert "position: absolute;" in fixed_ball_block
     assert "left: var(--compact-chat-minimize-ball-inset);" in fixed_ball_block
-    assert "top: 50%;" in fixed_ball_block
-    assert "transform: translateY(-50%);" in fixed_ball_block
+    assert "top: 3px;" in fixed_ball_block
     assert "width: auto;" in compact_input_block
     assert "min-width: 0;" in compact_input_block
     assert "padding: 10px 8px 10px 0;" in compact_input_block

@@ -633,11 +633,30 @@ def make_reflection_archive_handler(reflection_engine):
         # Coderabbit PR #934 round-3 Major: if the named shard exists
         # but is corrupt, ``ensure_entry_in_named_shard_sync`` raises
         # ``ShardCorruptError`` instead of silently returning False.
-        # We MUST NOT proceed to step 3 in that case — removing the
+        # We MUST NOT proceed to Step 3 in that case — removing the
         # entry from the active view when we couldn't verify the shard
-        # would lose the only remaining copy. Bail with view intact;
-        # the next reconciler boot will retry once the operator has
-        # repaired (or removed) the corrupt shard.
+        # would lose a surviving copy. Skip Step 3 and return False so
+        # trailing events E2..En continue replaying normally rather than
+        # pausing and risking being orphaned by the next live
+        # ``record_and_save`` (``memory/event_log.py:1157-1180``).
+        #
+        # Note on recovery boundaries (do not assume universal auto-heal):
+        # 1. If the active view still holds the entry, skipping Step 3
+        #    leaves it intact; ``_periodic_archive_sweep_loop`` will only
+        #    re-archive entries matching its sweep criteria (legacy-private,
+        #    ``sub_zero_days`` threshold, etc.) — manual merge archives
+        #    carrying ``merged_keep_id`` are not retried by the sweep, so
+        #    the merge does not take effect during this replay and both
+        #    entries remain intact.
+        # 2. If a crash occurred after ``record_and_save`` already wrote
+        #    the mutated view and before advancing the sentinel, the entry
+        #    is already gone from the active view and ``entry_snapshot`` in
+        #    the event log is its only copy. While the shard remains
+        #    corrupt, ``make_archive_copy_check`` cannot read the shard
+        #    index (returns ``None``) and retains all archive events on
+        #    that side across log compaction; once repaired, retention
+        #    depends on fingerprint matching — matching the live path's
+        #    already-accepted risk when shard append fails.
         from memory.archive_shards import (
             ShardCorruptError,
             ensure_entry_in_named_shard_sync,
@@ -653,8 +672,8 @@ def make_reflection_archive_handler(reflection_engine):
                 )
             except ShardCorruptError as e:
                 logger.warning(
-                    f"[ArchiveHandler] {name}: 目标分片损坏，保留 active view "
-                    f"中的 reflection_id={rid} 待人工修复后重放: {e}"
+                    f"[ArchiveHandler] {name}: 目标分片损坏，跳过 active view "
+                    f"移除以保留 reflection_id={rid} 现存状态/日志快照: {e}"
                 )
                 return False
 
@@ -726,8 +745,20 @@ def make_persona_archive_handler(persona_manager):
         # entry_snapshot (round-1 logs).
         #
         # Coderabbit PR #934 round-3 Major (twin of reflection handler):
-        # corrupt target shard raises ``ShardCorruptError`` — bail with
-        # the persona view untouched so the entry isn't lost.
+        # corrupt target shard raises ``ShardCorruptError`` — skip Step 3
+        # and return False so trailing events E2..En continue replaying
+        # normally rather than pausing and risking being orphaned by the
+        # next live ``record_and_save`` (``memory/event_log.py:1157-1180``).
+        # As with the reflection handler, do not assume universal
+        # auto-heal: if the persona view still holds the entry, only
+        # entries matching ``_periodic_archive_sweep_loop`` criteria will
+        # be re-archived automatically; if ``record_and_save`` already
+        # wrote the mutated view before crashing prior to updating the
+        # sentinel, ``entry_snapshot`` in the event log remains the only
+        # copy: while the shard is corrupt, ``make_archive_copy_check``
+        # cannot read the shard index (returns ``None``) and retains all
+        # archive events on that side across log compaction; once
+        # repaired, retention depends on fingerprint matching.
         from memory.archive_shards import (
             ShardCorruptError,
             ensure_entry_in_named_shard_sync,
@@ -743,8 +774,8 @@ def make_persona_archive_handler(persona_manager):
                 )
             except ShardCorruptError as e:
                 logger.warning(
-                    f"[ArchiveHandler] {name}: 目标分片损坏，保留 persona "
-                    f"{entity_key}/{entry_id} 待人工修复后重放: {e}"
+                    f"[ArchiveHandler] {name}: 目标分片损坏，跳过 persona 视图"
+                    f"移除以保留 {entity_key}/{entry_id} 现存状态/日志快照: {e}"
                 )
                 return False
 

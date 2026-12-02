@@ -144,6 +144,9 @@
         // 移动过的拖拽不该再变成点击：吞掉 mouseup 落点补发的那一次 click。
         if (wasMoved) {
             I.armDragReleaseClickGuard();
+            if (I.minimized && opts.type === 'mouseup' && opts.button === 0 && !opts.suppressClick) {
+                I.reopenMinimizedMessageAfterDrag?.(opts.clientX, opts.clientY);
+            }
         }
 
         // 最小化状态下，未发生拖拽移动 → 视为点击，恢复窗口
@@ -893,6 +896,21 @@
             I.applyCompactSurfaceResizeRequest(event.detail || {});
         }, true);
         window.addEventListener('neko:compact-surface-resize-width-change', function () {
+            I.syncCompactInteractionGeometry();
+        });
+        window.addEventListener('neko:compact-surface-height-change', function (event) {
+            if (!I.isCompactHomeMinimizeBallEnabled()) return;
+            var height = event.detail?.height;
+            if (!Number.isFinite(height) || height <= 0) return;
+            if (!I.isElectronChatWindow() && I.compactSurfaceAnchorLocked && !I.dragState) {
+                var rect = I.getCurrentCompactSurfaceRect();
+                if (rect) {
+                    var bottom = I.compactSurfaceBottom ?? (rect.top + rect.height);
+                    I.applyCompactSurfaceRect(rect.left, bottom - height, rect.width, height, { preserveBottom: true });
+                    return;
+                }
+            }
+            I.syncCompactSurfaceAnchor();
             I.syncCompactInteractionGeometry();
         });
         window.addEventListener('neko:compact-interaction-geometry-refresh', function () {

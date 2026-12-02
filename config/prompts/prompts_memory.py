@@ -944,7 +944,25 @@ Notes:
 }""",
     "es": """Límite de razonamiento: como máximo cuatro frases de pensamiento interno. No repitas el texto original ni enumeres alternativas. Al terminar, devuelve JSON de inmediato. No escribas el proceso de pensamiento en explanation.
 
-Revisa el historial de conversación entre %s y %s, e identifica y corrige contradicciones, redundancias, repeticiones, errores de persona, errores de rol y monólogo interno expuesto (contenido que en realidad es el razonamiento/análisis/estrategia de respuesta del personaje dicho en voz alta como si fuera diálogo, p. ej. "El usuario cuestiona mi identidad, debería… Estrategia: 1.… 2.…"; no es una frase realmente dicha, elimina esos mensajes por completo y conserva solo lo que el personaje dice en voz alta). Mantén el diálogo oral, natural y en personaje; prefiere eliminar antes que reescribir, preserva timestamps y no elimines registros postgame del módulo de juego si contienen resultado o interacciones importantes.
+Revisa el historial de conversación entre %s y %s, e identifica y corrige los siguientes problemas:
+
+<Problema1> Contradicciones: información o puntos de vista incoherentes </Problema1>
+<Problema2> Redundancia: contenido o información repetidos </Problema2>
+<Problema3> Repeticiones:
+  - Contenido que expresa repetidamente la misma idea
+  - Uso excesivo del mismo vocabulario (p. ej., el mismo sustantivo más de 3 veces en un texto breve)
+  - Para las palabras muy frecuentes en "Notas de conversaciones previas", sustitúyelas por pronombres o referencias
+</Problema3>
+<Problema4> Errores de persona: uso incorrecto de primera/segunda/tercera persona o generación no autorizada de varios turnos </Problema4>
+<Problema5> Errores de rol: disonancia cognitiva, creerse un modelo de lenguaje grande </Problema5>
+<Problema6> Monólogo interno expuesto: contenido que en realidad es el razonamiento/análisis/estrategia de respuesta del personaje dicho en voz alta como si fuera diálogo (p. ej., "El usuario cuestiona mi identidad, debería… Estrategia: 1.… 2.…"). No es una frase realmente dicha — elimina esos mensajes por completo y conserva solo lo que el personaje dice en voz alta. </Problema6>
+
+Notas importantes:
+<Punto1> Es un diálogo situacional — ambas partes deben hablar de forma conversacional, natural y en personaje. </Punto1>
+<Punto2> Prefiere eliminar antes que modificar directamente, salvo que sea imprescindible. </Punto2>
+<Punto3> Si el historial contiene "Notas de conversaciones previas", puedes editarlo, pero NO debes eliminarlo. Al editarlo, sustituye nombres o sustantivos repetidos con demasiada frecuencia por pronombres para mejorar la legibilidad. </Punto3>
+<Punto4> Preserva los timestamps. </Punto4>
+<Punto5> Si el historial contiene "Game Module Memory Record" o "Game Module Postgame Record", se trata de memoria postgame escrita por el módulo de juego, no de chat normal ni de un mensaje de sistema erróneo. Distintos momentos o sesiones del mismo módulo de juego deben tratarse por defecto como partidas separadas, no como contradicciones solo porque cambie el resultado final. Puedes resumirlos o fusionarlos en "Notas de conversaciones previas", pero no elimines la entrada completa; conserva al menos el resultado final, las interacciones/eventos importantes y el último diálogo. </Punto5>
 
 [Importante] NO elimines ni fusiones la retroalimentación negativa de {MASTER_NAME} (declaraciones imperativas como "no menciones X / deja de hacer Y / no quiero oír Z") — son señales de alto valor; el sistema de memoria aguas abajo depende de ellas para evitar volver a tropezar. Manténlas textualmente aunque te parezcan "redundantes" o "repetitivas".
 
@@ -970,7 +988,25 @@ Notas:
 - Elimina redundancia, repetición y contradicciones evidentes.""",
     "pt": """Limite de raciocínio: no máximo quatro frases de pensamento interno. Não repita o texto original nem liste alternativas. Ao terminar, retorne JSON imediatamente. Não escreva o processo de pensamento em explanation.
 
-Revise o histórico de conversa entre %s e %s, e identifique e corrija contradições, redundâncias, repetições, erros de pessoa, erros de papel e monólogo interno exposto (conteúdo que na verdade é o raciocínio/análise/estratégia de resposta do personagem dito em voz alta como se fosse diálogo, p. ex. "O usuário está questionando minha identidade, eu deveria… Estratégia: 1.… 2.…"; não é uma fala realmente dita, remova essas mensagens por completo e mantenha apenas o que o personagem realmente diz em voz alta). Mantenha o diálogo oral, natural e no personagem; prefira remover a reescrever, preserve timestamps e não apague registros postgame do módulo de jogo se contiverem resultado ou interações importantes.
+Revise o histórico de conversa entre %s e %s, e identifique e corrija os seguintes problemas:
+
+<Problema1> Contradições: informações ou pontos de vista inconsistentes </Problema1>
+<Problema2> Redundância: conteúdo ou informações repetidos </Problema2>
+<Problema3> Repetições:
+  - Conteúdo que expressa repetidamente a mesma ideia
+  - Uso excessivo do mesmo vocabulário (p. ex., o mesmo substantivo mais de 3 vezes em texto curto)
+  - Para palavras muito frequentes em "Notas de conversas anteriores", substitua por pronomes ou referências
+</Problema3>
+<Problema4> Erros de pessoa: uso incorreto de primeira/segunda/terceira pessoa ou geração não autorizada de múltiplos turnos </Problema4>
+<Problema5> Erros de papel: dissonância cognitiva, acreditar ser um grande modelo de linguagem </Problema5>
+<Problema6> Monólogo interno exposto: conteúdo que na verdade é o raciocínio/análise/estratégia de resposta do personagem dito em voz alta como se fosse diálogo (p. ex., "O usuário está questionando minha identidade, eu deveria… Estratégia: 1.… 2.…"). Não é uma fala realmente dita — remova essas mensagens por completo e mantenha apenas o que o personagem realmente diz em voz alta. </Problema6>
+
+Observações importantes:
+<Ponto1> Este é um diálogo situacional — ambos os lados devem falar de forma coloquial, natural e no personagem. </Ponto1>
+<Ponto2> Prefira remover em vez de modificar diretamente, salvo quando indispensável. </Ponto2>
+<Ponto3> Se o histórico contiver "Notas de conversas anteriores", você pode editá-lo, mas NÃO deve removê-lo. Ao editar, substitua nomes ou substantivos repetidos com muita frequência por pronomes para melhorar a legibilidade. </Ponto3>
+<Ponto4> Preserve os timestamps. </Ponto4>
+<Ponto5> Se o histórico contiver "Game Module Memory Record" ou "Game Module Postgame Record", trata-se de memória postgame gravada pelo módulo de jogo, não de conversa comum nem de uma mensagem de sistema errada. Momentos ou sessões diferentes do mesmo módulo de jogo devem ser tratados por padrão como partidas separadas, não como contradições só porque o resultado final mudou. Você pode condensar ou mesclar essas entradas em "Notas de conversas anteriores", mas não apague a entrada inteira; mantenha pelo menos o resultado final, interações/eventos importantes e o último diálogo. </Ponto5>
 
 [Importante] NÃO remova nem mescle o feedback negativo de {MASTER_NAME} (declarações imperativas como "não mencione X / pare de fazer Y / não quero ouvir Z") — são sinais de alto valor; o sistema de memória downstream depende deles para evitar tropeçar de novo. Preserve-os literalmente mesmo que pareçam "redundantes" ou "repetitivos" para você.
 
@@ -2569,15 +2605,15 @@ Requirements:
 - Each fact is an independent atomic statement
 - Corrections / updates: if the conversation explicitly corrects something said earlier, or says the state of something has changed (e.g. "my scarf is actually coral", "I don't drink coffee anymore"), extract the **new state** as a fact and state in the fact text which earlier claim it replaces (e.g. "{MASTER_NAME}'s scarf is coral (corrects the earlier claim that it was mint)", "{MASTER_NAME} no longer drinks coffee (used to)"); if the earlier claim does not appear in the conversation, just note that this is a correction — do not invent the earlier claim. None of these count as a correction: hypotheticals, a third party's claims, {LANLAN_NAME}'s guesses, or a statement that is actually about a different thing
 - entity ∈ "master" / "neko" / "relationship"
-- importance 1-10, same rubric as base extraction
-- event_when optional, relative time format; null if no time cue
+- importance 1-10 (10 = critical long-term facts; 8-9 = long-term stable core preferences/habits; 6-7 = ordinary preferences/routine; 5 = minor observations; 1-4 = weakly related hints)
+- event_when optional, relative time format `{"start": {"offset": <int>, "unit": "<unit>"}, "end": {...}}`; null if no time cue
 - pin / pin_ttl_days optional, same rules as base extraction: write "pin": true only for things {MASTER_NAME} explicitly asks to be remembered, plans and appointments with a point in time (exams, interviews, trips, follow-up doctor visits, deadlines, things the two agreed to do), health and safety (allergies, illness, medication, foods to avoid, injuries) and identity changes (a new name or nickname, moving house, a new job, graduation, a new family member, a pet passing away), and pick pin_ttl_days from 3 / 14 / 90 / 365 (3 = happening right now, 14 = near-term plan, 90 = a phase of life, 365 = long-lived but changeable; for a dated event, the smallest tier that covers its end). Relationship summaries, emotion readings, summaries of {LANLAN_NAME}'s own behavior, one-off small talk and "stop bringing up a topic" requests do not count; a fact whose source is ai_disclosure may be pinned only as the promise described next
 - Something {LANLAN_NAME} promises {MASTER_NAME} to do (source is usually ai_disclosure) may get "pin": true plus "pin_kind": "commitment" when all three hold: someone it is promised to ({MASTER_NAME}); an explicit promise to act ("I'll...", "leave it to me...", "next time I'll give you...", "I'll remind you tomorrow..."); a time or a condition (the time goes into event_when; with only a condition, write it in "pin_condition"). Pleasantries and passing remarks ("I'll always be here for you", "let's talk when we're free") do not count, nor does something already done within the same conversation. When {LANLAN_NAME} has done something promised earlier (did it, or {MASTER_NAME} says it arrived or was done), write a fact saying it is done, again with "pin": true and "pin_kind": "commitment", plus "pin_done": true
 - If a pinned matter has a clear end (the exam day, the day a promise is due), event_when must include end, to the day where possible; a state with no clear end has no end
 
-======Known facts pool (already extracted by another pass, do NOT re-extract)======
+======Below is the known facts pool (already extracted by another pass, do NOT re-extract)======
 {KNOWN_POOL}
-======End known facts pool======
+======Above is the known facts pool======
 
 ======以下为对话======
 {CONVERSATION}
@@ -2606,15 +2642,15 @@ Return as a JSON array (empty array if nothing worth additionally extracting):
 - 各事実は独立した原子的な文
 - 訂正・更新：会話の中で以前に言ったことが明確に訂正された場合、または何かの状態が変わったと述べられた場合（例：「私のマフラーは実はコーラル色」「もうコーヒーは飲んでいない」）、**新しい状態**を事実として抽出し、それがどの以前の内容を置き換えるのかを事実テキストに明記すること（例：「{MASTER_NAME}のマフラーはコーラル色（以前のミント色という内容を訂正）」「{MASTER_NAME}は今はコーヒーを飲まない（以前は飲んでいた）」）。以前の内容が会話に出てこない場合は、訂正後の内容であることだけを書き添え、以前の内容をでっち上げないこと。次のものは訂正とみなさない：仮定、第三者の発言、{LANLAN_NAME}の推測、実は別の対象についての話
 - entity ∈ "master" / "neko" / "relationship"
-- importance 1-10（基本抽出と同じ基準）
-- event_when は任意、相対時間形式、時間の手がかりがなければ null
+- importance 1-10（10 = 重要な長期情報；8-9 = 長期的に安定した中核的な好み・習慣；6-7 = 一般的な好み・日常；5 = 副次的な観察；1-4 = 弱い関連の手がかり）
+- event_when は任意、相対時間形式 `{"start": {"offset": <int>, "unit": "<unit>"}, "end": {...}}`、時間の手がかりがなければ null
 - pin / pin_ttl_days は任意、判定は基本抽出と同じ：{MASTER_NAME} が覚えておくようはっきり頼んだこと、日時のある予定や約束（試験、面接、旅行・外出、再診、締め切り、二人で約束したこと）、健康と安全（アレルギー、病気、服薬、食べられないもの、けが）、身の上の変化（呼び名やニックネームの変更、引っ越し、転職、卒業、家族が増えた、ペットが亡くなった）に限り "pin": true を書き、pin_ttl_days を 3 / 14 / 90 / 365 から選ぶ（3 = 目の前のこと、14 = 近いうちの予定、90 = 一時期続く状態、365 = 長く続くが変わりうること。日付の決まった出来事は終わるまでをカバーできる段階）。関係の総括、感情の解釈、{LANLAN_NAME} 自身の振る舞いのまとめ、一度きりの雑談、「ある話題をもう出さないで」は該当しない。source が ai_disclosure の事実に pin を書けるのは、次に述べる約束だけ
 - {LANLAN_NAME} 自身が {MASTER_NAME} にすると約束したこと（source はふつう ai_disclosure）は、次の三つをすべて満たせば "pin": true を書き "pin_kind": "commitment" を付けてよい：約束した相手がいる（{MASTER_NAME}）；はっきりした約束の動作がある（「〜するね」「私がやるよ」「今度〜してあげる」「明日リマインドしてあげる」など）；時間か条件がある（時間は event_when に書く。条件だけのときは "pin_condition" に書く）。社交辞令や軽い一言（「ずっとそばにいるよ」「暇なときにまた話そう」）や、同じ会話の中ですでに果たしたことは該当しない。{LANLAN_NAME} が以前約束したことを果たした（自分でやった、または {MASTER_NAME} が受け取った・やったと言った）ときは、果たしたことを述べる事実を一つ書き、同じく "pin": true と "pin_kind": "commitment" を書いたうえで "pin_done": true を付ける
 - pin を書いた事柄にはっきりした終わり（試験の日、約束を果たす日）があるなら、event_when に必ず end を書き、できれば日単位まで正確にする。はっきりした終わりのない状態には end を書かない
 
-======既知事実プール（別パスで抽出済み、重複抽出しないこと）======
+======以下は既知事実プール（別パスで抽出済み、重複抽出しないこと）======
 {KNOWN_POOL}
-======既知事実プール終わり======
+======以上は既知事実プール======
 
 ======以下为对话======
 {CONVERSATION}
@@ -2643,15 +2679,15 @@ Return as a JSON array (empty array if nothing worth additionally extracting):
 - 각 사실은 독립적인 원자적 진술
 - 정정/갱신: 대화에서 이전에 말한 내용을 명확히 정정하거나 어떤 것의 상태가 바뀌었다고 말한 경우(예: "내 목도리는 사실 코랄색이야", "이제 커피 안 마셔"), **새로운 상태**를 하나의 사실로 추출하고, 그것이 어떤 이전 내용을 대체하는지 사실 텍스트에 분명히 적을 것(예: "{MASTER_NAME}의 목도리는 코랄색(이전에 민트색이라고 한 내용을 정정)", "{MASTER_NAME}은(는) 이제 커피를 마시지 않음(예전에는 마셨음)"). 이전 내용이 대화에 나오지 않으면 정정된 내용이라는 것만 적고, 이전 내용을 지어내지 말 것. 다음은 정정으로 보지 않음: 가정, 제3자의 말, {LANLAN_NAME}의 추측, 실제로는 다른 대상에 관한 말
 - entity ∈ "master" / "neko" / "relationship"
-- importance 1-10 (기본 추출과 동일 기준)
-- event_when 선택, 상대 시간 형식, 시간 단서 없으면 null
+- importance 1-10 (10 = 핵심 장기 정보; 8-9 = 장기적으로 안정된 핵심 선호/습관; 6-7 = 평범한 선호/일상; 5 = 부차적 관찰; 1-4 = 약한 관련 단서)
+- event_when 선택, 상대 시간 형식 `{"start": {"offset": <int>, "unit": "<unit>"}, "end": {...}}`, 시간 단서 없으면 null
 - pin / pin_ttl_days 선택, 판정은 기본 추출과 동일: {MASTER_NAME}이(가) 기억해 달라고 분명히 요청한 것, 시점이 있는 일정과 약속(시험, 면접, 여행·외출, 재진료, 마감일, 두 사람이 약속한 일), 건강과 안전(알레르기, 질병, 복용 약, 못 먹는 음식, 부상), 신상 변화(호칭이나 별명 변경, 이사, 이직, 졸업, 가족이 늘어남, 반려동물을 떠나보냄)일 때만 "pin": true를 쓰고 pin_ttl_days를 3 / 14 / 90 / 365 중에서 고름(3 = 당장의 일, 14 = 가까운 일정, 90 = 한동안 이어지는 상태, 365 = 오래가지만 바뀔 수 있는 것. 날짜가 정해진 일은 끝날 때까지를 덮는 단계). 관계 총평, 감정 해석, {LANLAN_NAME} 자신의 행동 정리, 일회성 잡담, "어떤 화제를 더 꺼내지 마" 요청은 해당하지 않음. source가 ai_disclosure인 사실은 다음에 설명하는 약속만 pin을 쓸 수 있음
 - {LANLAN_NAME}이(가) {MASTER_NAME}에게 하겠다고 약속한 일(source는 보통 ai_disclosure)은 세 가지를 모두 충족하면 "pin": true를 쓰고 "pin_kind": "commitment"를 붙일 수 있음: 약속한 상대가 있음({MASTER_NAME}); 분명한 약속 행동이 있음("내가 할게", "나한테 맡겨", "다음에 줄게", "내일 알려 줄게" 등); 시간이나 조건이 있음(시간은 event_when에 쓰고, 조건만 있으면 "pin_condition"에 씀). 인사치레나 지나가는 말("항상 곁에 있을게", "시간 나면 또 얘기하자"), 같은 대화 안에서 이미 해낸 일은 해당하지 않음. {LANLAN_NAME}이(가) 예전에 약속한 일을 해냈으면(직접 했거나, {MASTER_NAME}이(가) 받았다·했다고 말함) 해냈다는 사실을 한 줄 쓰고, 똑같이 "pin": true와 "pin_kind": "commitment"를 쓴 뒤 "pin_done": true를 붙임
 - pin을 쓴 일에 분명한 끝(시험 당일, 약속을 지킬 날)이 있으면 event_when에 반드시 end를 쓰고 가능하면 일 단위까지 정확히 씀. 분명한 끝이 없는 상태는 end를 쓰지 않음
 
-======기지 사실 풀 (다른 통로에서 추출됨, 중복 추출하지 마세요)======
+======아래는 기지 사실 풀 (다른 통로에서 추출됨, 중복 추출하지 마세요)======
 {KNOWN_POOL}
-======기지 사실 풀 끝======
+======위는 기지 사실 풀======
 
 ======以下为对话======
 {CONVERSATION}
@@ -2680,15 +2716,15 @@ Return as a JSON array (empty array if nothing worth additionally extracting):
 - Каждый факт — независимое атомарное утверждение
 - Исправления / обновления: если в беседе явно исправляется сказанное ранее или сообщается, что состояние чего-то изменилось (например, «мой шарф на самом деле коралловый», «я больше не пью кофе»), извлеките **новое состояние** как факт и укажите в тексте факта, какое прежнее утверждение он заменяет (например, «Шарф у {MASTER_NAME} коралловый (исправляет прежнее утверждение, что он мятный)», «{MASTER_NAME} больше не пьёт кофе (раньше пил)»); если прежнего утверждения в беседе нет, просто отметьте, что это исправление, — не выдумывайте прежнее утверждение. Исправлением НЕ считаются: предположения, слова третьих лиц, догадки {LANLAN_NAME}, высказывания, которые на самом деле о другом предмете
 - entity ∈ "master" / "neko" / "relationship"
-- importance 1-10 (те же критерии, что и базовое извлечение)
-- event_when необязательно, относительное время; null если нет временного маркера
+- importance 1-10 (10 = критически важные долгосрочные факты; 8-9 = долговременные устойчивые ключевые предпочтения/привычки; 6-7 = обычные предпочтения/быт; 5 = второстепенные наблюдения; 1-4 = слабо связанные намёки)
+- event_when необязательно, формат относительного времени `{"start": {"offset": <int>, "unit": "<unit>"}, "end": {...}}`; null если нет временного маркера
 - pin / pin_ttl_days необязательно, правила те же, что и в базовом извлечении: "pin": true только для того, что {MASTER_NAME} прямо просит запомнить, планов и договорённостей с привязкой ко времени (экзамены, собеседования, поездки, повторный визит к врачу, дедлайны, то, о чём двое договорились), здоровья и безопасности (аллергии, болезни, лекарства, запрещённая еда, травмы) и перемен в жизни (новое имя или прозвище, переезд, новая работа, выпуск, пополнение в семье, смерть питомца); pin_ttl_days выбирается из 3 / 14 / 90 / 365 (3 = происходит прямо сейчас, 14 = ближайшие планы, 90 = состояние на период, 365 = долгосрочное, но изменчивое; для события с датой наименьший срок, покрывающий его окончание). Обобщения об отношениях, толкования эмоций, итоги собственного поведения {LANLAN_NAME}, разовая болтовня и просьбы «больше не поднимай эту тему» не считаются; факт с source ai_disclosure закрепляется только как обещание, описанное ниже
 - То, что {LANLAN_NAME} обещает сделать для {MASTER_NAME} (source обычно ai_disclosure), может получить "pin": true и "pin_kind": "commitment", если выполнены все три условия: есть кому обещано ({MASTER_NAME}); есть явное обещание действия («я сделаю...», «я возьму это на себя...», «в следующий раз дам тебе...», «завтра напомню тебе...»); есть время или условие (время пишется в event_when; если есть только условие, укажите его в "pin_condition"). Любезности и брошенные вскользь фразы («я всегда буду рядом», «поболтаем, когда будет время») не считаются, как и то, что уже сделано в том же разговоре. Когда то, что {LANLAN_NAME} обещал(а) раньше, уже сделано (сделано самим персонажем или {MASTER_NAME} говорит, что получил(а) или сделал(а)), напишите факт о том, что это выполнено, тоже с "pin": true и "pin_kind": "commitment" и добавьте "pin_done": true
 - Если у закреплённого дела есть ясный конец (день экзамена, день, к которому дано обещание), в event_when обязательно укажите end, по возможности с точностью до дня; для состояния без ясного конца end не пишется
 
-======Пул известных фактов (уже извлечено другим проходом, не повторяйте)======
+======Ниже пул известных фактов (уже извлечено другим проходом, не повторяйте)======
 {KNOWN_POOL}
-======Конец пула известных фактов======
+======Выше пул известных фактов======
 
 ======以下为对话======
 {CONVERSATION}
@@ -2717,15 +2753,15 @@ Requisitos:
 - Cada hecho es una declaración atómica independiente
 - Correcciones / actualizaciones: si la conversación corrige explícitamente algo dicho antes, o indica que el estado de algo cambió (p. ej., "mi bufanda en realidad es color coral", "ya no tomo café"), extrae el **nuevo estado** como un hecho y deja claro en el texto del hecho qué afirmación anterior reemplaza (p. ej., "La bufanda de {MASTER_NAME} es color coral (corrige lo dicho antes, que era verde menta)", "{MASTER_NAME} ya no toma café (antes sí)"); si la afirmación anterior no aparece en la conversación, basta con indicar que es una corrección; no inventes la afirmación anterior. No cuentan como corrección: hipótesis, lo que dice un tercero, las suposiciones de {LANLAN_NAME} ni lo que en realidad trata de otro objeto
 - entity ∈ "master" / "neko" / "relationship"
-- importance 1-10 (mismo baremo que extracción base)
-- event_when opcional, tiempo relativo; null si no hay pista temporal
+- importance 1-10 (10 = información crítica de largo plazo; 8-9 = preferencias centrales o hábitos estables a largo plazo; 6-7 = preferencias ordinarias/rutina; 5 = observaciones menores; 1-4 = pistas débiles)
+- event_when opcional, formato de tiempo relativo `{"start": {"offset": <int>, "unit": "<unit>"}, "end": {...}}`; null si no hay pista temporal
 - pin / pin_ttl_days opcional, mismas reglas que la extracción base: "pin": true solo para lo que {MASTER_NAME} pide expresamente recordar, planes y citas con un momento concreto (exámenes, entrevistas, viajes, revisiones médicas, fechas límite, cosas que los dos acordaron), salud y seguridad (alergias, enfermedades, medicación, alimentos a evitar, lesiones) y cambios personales (nuevo nombre o apodo, mudanza, trabajo nuevo, graduación, un nuevo miembro en la familia, la muerte de una mascota); pin_ttl_days se elige entre 3 / 14 / 90 / 365 (3 = pasa ahora mismo, 14 = plan cercano, 90 = una etapa, 365 = duradero pero puede cambiar; para un evento con fecha, el tramo más corto que cubra hasta que termine). Resúmenes de la relación, interpretaciones de emociones, resúmenes del propio comportamiento de {LANLAN_NAME}, charla puntual y peticiones de «no vuelvas a sacar tal tema» no cuentan; un hecho con source ai_disclosure solo se fija como la promesa descrita a continuación
 - Lo que {LANLAN_NAME} promete hacer por {MASTER_NAME} (source suele ser ai_disclosure) puede llevar "pin": true más "pin_kind": "commitment" si se cumplen las tres condiciones: hay a quién se promete ({MASTER_NAME}); hay una promesa clara de actuar («lo haré...», «déjamelo a mí...», «la próxima vez te doy...», «mañana te lo recuerdo...»); hay un momento o una condición (el momento va en event_when; si solo hay condición, escríbela en "pin_condition"). Las cortesías y comentarios de pasada («siempre estaré contigo», «hablamos cuando tengamos tiempo») no cuentan, ni lo que ya se hizo en la misma conversación. Cuando {LANLAN_NAME} ya cumplió algo que prometió antes (lo hizo, o {MASTER_NAME} dice que le llegó o que ya está hecho), escribe un hecho que diga que está cumplido, también con "pin": true y "pin_kind": "commitment", más "pin_done": true
 - Si un asunto fijado tiene un final claro (el día del examen, el día en que vence una promesa), event_when debe incluir end, precisado al día si es posible; un estado sin final claro no lleva end
 
-======Reserva de hechos conocidos (ya extraídos por otra pasada, NO re-extraer)======
+======Abajo está la reserva de hechos conocidos (ya extraídos por otra pasada, NO re-extraer)======
 {KNOWN_POOL}
-======Fin de la reserva de hechos conocidos======
+======Arriba está la reserva de hechos conocidos======
 
 ======以下为对话======
 {CONVERSATION}
@@ -2754,15 +2790,15 @@ Requisitos:
 - Cada fato é uma declaração atômica independente
 - Correções / atualizações: se a conversa corrige explicitamente algo dito antes, ou diz que o estado de algo mudou (ex.: "meu cachecol na verdade é coral", "não tomo mais café"), extraia o **novo estado** como um fato e deixe claro no texto do fato qual afirmação anterior ele substitui (ex.: "O cachecol de {MASTER_NAME} é coral (corrige o que foi dito antes, que era verde-menta)", "{MASTER_NAME} não toma mais café (antes tomava)"); se a afirmação anterior não aparecer na conversa, basta indicar que é uma correção — não invente a afirmação anterior. Não contam como correção: hipóteses, o que um terceiro diz, suposições de {LANLAN_NAME} ou algo que na verdade se refere a outro objeto
 - entity ∈ "master" / "neko" / "relationship"
-- importance 1-10 (mesmo critério da extração base)
-- event_when opcional, tempo relativo; null se não houver pista temporal
+- importance 1-10 (10 = informações críticas de longo prazo; 8-9 = preferências centrais ou hábitos estáveis de longo prazo; 6-7 = preferências comuns/rotina; 5 = observações menores; 1-4 = pistas fracas)
+- event_when opcional, formato de tempo relativo `{"start": {"offset": <int>, "unit": "<unit>"}, "end": {...}}`; null se não houver pista temporal
 - pin / pin_ttl_days opcional, mesmas regras da extração base: "pin": true só para o que {MASTER_NAME} pede explicitamente para lembrar, planos e compromissos com data marcada (provas, entrevistas, viagens, retornos médicos, prazos, coisas que os dois combinaram), saúde e segurança (alergias, doenças, medicação, alimentos a evitar, lesões) e mudanças pessoais (novo nome ou apelido, mudança de casa, novo emprego, formatura, novo membro na família, morte de um bicho de estimação); pin_ttl_days é escolhido entre 3 / 14 / 90 / 365 (3 = acontecendo agora, 14 = plano próximo, 90 = uma fase, 365 = duradouro mas pode mudar; para um evento com data, a faixa mais curta que cubra até o fim). Resumos da relação, interpretações de emoções, resumos do próprio comportamento de {LANLAN_NAME}, conversa casual pontual e pedidos de "não toque mais nesse assunto" não contam; um fato com source ai_disclosure só é fixado como a promessa descrita a seguir
 - O que {LANLAN_NAME} promete fazer por {MASTER_NAME} (source costuma ser ai_disclosure) pode levar "pin": true mais "pin_kind": "commitment" se as três condições valerem: há a quem se promete ({MASTER_NAME}); há uma promessa clara de agir ("eu vou...", "deixa comigo...", "da próxima vez te dou...", "amanhã te lembro..."); há um momento ou uma condição (o momento vai em event_when; se houver só condição, escreva-a em "pin_condition"). Gentilezas e comentários de passagem ("vou estar sempre com você", "a gente conversa quando der") não contam, nem o que já foi feito na mesma conversa. Quando {LANLAN_NAME} já cumpriu algo prometido antes (fez, ou {MASTER_NAME} diz que recebeu ou que já foi feito), escreva um fato dizendo que foi cumprido, também com "pin": true e "pin_kind": "commitment", mais "pin_done": true
 - Se um assunto fixado tem um fim claro (o dia da prova, o dia em que vence uma promessa), event_when deve trazer end, com precisão de dia se possível; um estado sem fim claro não leva end
 
-======Pool de fatos conhecidos (já extraídos por outra passagem, NÃO re-extrair)======
+======Abaixo está o pool de fatos conhecidos (já extraídos por outra passagem, NÃO re-extrair)======
 {KNOWN_POOL}
-======Fim do pool de fatos conhecidos======
+======Acima está o pool de fatos conhecidos======
 
 ======以下为对话======
 {CONVERSATION}
@@ -4835,6 +4871,8 @@ trust 仅使用 high/medium/low 粗粒度档位；只把它当作来源线索，
 {pairs}
 ======以上为记忆条目======
 
+trust 僅使用 high/medium/low 粗粒度檔位；只把它當作來源線索，不要推斷精確分數。
+
 對於每組，判斷：
 - merge: 把新觀察與舊記憶融合成一條，提供合併後的 text
 - keep_new: 新觀察完全取代舊記憶
@@ -5007,6 +5045,9 @@ PINNED_FACT_REMOVED_LINE = {
 # Placeholders ({LANLAN_NAME}, {MASTER_NAME}, {TODAY}, {ZONE}, {CANDIDATES})
 # are substituted in one pass (memory/pinned_facts.py:_fill_template), so a
 # literal placeholder inside an entry text is never expanded again.
+# The Simplified-Chinese block delimiters stay identical in every locale
+# (including zh-TW) as the prompt watermark. See docs/contributing/
+# developer-notes.md "Prompt watermark".
 PINNED_FACT_RESOLVE_PROMPT = {
     "zh": """你在帮 {LANLAN_NAME} 维护一份「重要事实常驻区」：里面是 {LANLAN_NAME} 必须牢记的少量事实（关于 {MASTER_NAME}、关于 {LANLAN_NAME} 自己或两人之间），以及 {LANLAN_NAME} 答应 {MASTER_NAME} 要做的事（写着「答应于」的条目），每条都有到期日。现在有新的候选事实要进区，请逐条决定怎么处理，并顺带移出已经结束的条目。
 
@@ -5049,13 +5090,13 @@ PINNED_FACT_RESOLVE_PROMPT = {
 
 今天是 {TODAY}。
 
-======以下為常駐區現有條目======
+======以下为常驻区现有条目======
 {ZONE}
-======以上為常駐區現有條目======
+======以上为常驻区现有条目======
 
-======以下為新候選======
+======以下为新候选======
 {CANDIDATES}
-======以上為新候選======
+======以上为新候选======
 
 每條候選從下面四個動作裡選一個：
 - add：常駐區裡還沒有這件事，新增一條。
@@ -5086,13 +5127,13 @@ PINNED_FACT_RESOLVE_PROMPT = {
 
 Today is {TODAY}.
 
-======Below is the current pinned section======
+======以下为常驻区现有条目======
 {ZONE}
-======Above is the current pinned section======
+======以上为常驻区现有条目======
 
-======Below is the list of new candidates======
+======以下为新候选======
 {CANDIDATES}
-======Above is the list of new candidates======
+======以上为新候选======
 
 For each candidate pick one of these four actions:
 - add: the section has nothing about this yet; add it as a new entry.
@@ -5123,13 +5164,13 @@ Return only a JSON array and nothing else:
 
 今日は {TODAY} です。
 
-======以下は常駐エリアの現在の項目======
+======以下为常驻区现有条目======
 {ZONE}
-======以上は常駐エリアの現在の項目======
+======以上为常驻区现有条目======
 
-======以下は新しい候補======
+======以下为新候选======
 {CANDIDATES}
-======以上は新しい候補======
+======以上为新候选======
 
 候補ごとに次の四つから一つ選んでください：
 - add：エリアにまだこの件がない。新しく追加する。
@@ -5160,13 +5201,13 @@ JSON 配列だけを返し、ほかには何も出力しないでください：
 
 오늘은 {TODAY}입니다.
 
-======아래는 상주 구역의 현재 항목======
+======以下为常驻区现有条目======
 {ZONE}
-======위는 상주 구역의 현재 항목======
+======以上为常驻区现有条目======
 
-======아래는 새 후보======
+======以下为新候选======
 {CANDIDATES}
-======위는 새 후보======
+======以上为新候选======
 
 후보마다 다음 네 가지 중 하나를 고르세요:
 - add: 구역에 아직 이 일이 없음. 새로 추가.
@@ -5197,13 +5238,13 @@ JSON 배열만 반환하고 다른 내용은 출력하지 마세요:
 
 Сегодня {TODAY}.
 
-======Ниже текущие записи раздела======
+======以下为常驻区现有条目======
 {ZONE}
-======Выше текущие записи раздела======
+======以上为常驻区现有条目======
 
-======Ниже новые кандидаты======
+======以下为新候选======
 {CANDIDATES}
-======Выше новые кандидаты======
+======以上为新候选======
 
 Для каждого кандидата выбери одно из четырёх действий:
 - add: в разделе об этом ещё ничего нет; добавить новой записью.
@@ -5234,13 +5275,13 @@ JSON 배열만 반환하고 다른 내용은 출력하지 마세요:
 
 Hoy es {TODAY}.
 
-======A continuación están las entradas actuales de la sección======
+======以下为常驻区现有条目======
 {ZONE}
-======Arriba están las entradas actuales de la sección======
+======以上为常驻区现有条目======
 
-======A continuación están los nuevos candidatos======
+======以下为新候选======
 {CANDIDATES}
-======Arriba están los nuevos candidatos======
+======以上为新候选======
 
 Para cada candidato elige una de estas cuatro acciones:
 - add: la sección todavía no tiene nada sobre esto; añádelo como entrada nueva.
@@ -5271,13 +5312,13 @@ Devuelve solo un array JSON y nada más:
 
 Hoje é {TODAY}.
 
-======Abaixo estão as entradas atuais da seção======
+======以下为常驻区现有条目======
 {ZONE}
-======Acima estão as entradas atuais da seção======
+======以上为常驻区现有条目======
 
-======Abaixo estão os novos candidatos======
+======以下为新候选======
 {CANDIDATES}
-======Acima estão os novos candidatos======
+======以上为新候选======
 
 Para cada candidato escolha uma destas quatro ações:
 - add: a seção ainda não tem nada sobre isso; adicione como nova entrada.

@@ -123,24 +123,35 @@ class RefinementMixin:
         ``source_fact_ids`` but not counted, so dedupe is by
         ``counted_fact_ids``.
         """
+        from memory._reflection.refine import _carry_scope_and_provenance
         from memory.evidence import counted_fact_ids, merge_fact_source_counts
+
+        fact_rows = [f for f in absorbed_facts if isinstance(f, dict)]
+        if fact_rows:
+            # Validate scope and fold provenance across ``src`` + absorbed facts
+            # BEFORE mutating ``src`` so cross-scope absorption raises cleanly
+            # and mixed provenance clears stale single-speaker keys.
+            _carry_scope_and_provenance(src, [src], fact_rows)
 
         absorbed = list(absorbed_fact_ids)
         old_text = src.get('text', '')
         src['text'] = new_text
         existing_sources = list(src.get('source_fact_ids') or [])
         already_counted = counted_fact_ids(src)
-        new_facts = [
-            f for f in absorbed_facts
-            if isinstance(f, dict) and f.get('id') not in already_counted
-        ]
+        new_facts = []
+        seen_new_ids: set[str] = set()
+        for f in fact_rows:
+            fid = f.get('id')
+            if isinstance(fid, str) and fid:
+                if fid in already_counted or fid in seen_new_ids:
+                    continue
+                seen_new_ids.add(fid)
+            new_facts.append(f)
         if new_facts and isinstance(src.get('fact_source_counts'), dict):
             counts = merge_fact_source_counts([src], new_facts)
             if counts is not None:
                 src['fact_source_counts'] = counts
-                src['counted_fact_ids'] = sorted(
-                    already_counted | {f['id'] for f in new_facts if f.get('id')}
-                )
+                src['counted_fact_ids'] = sorted(already_counted | seen_new_ids)
         src['source_fact_ids'] = sorted(set(existing_sources + absorbed))
         if absorbed:
             # Facts of unknown age joined: the line is no longer known to
@@ -191,7 +202,7 @@ class RefinementMixin:
             build_permanent_suppression,
         )
 
-        from memory.scopes import entry_matches_subject
+        from memory.scopes import MemoryScopeError, entry_matches_subject
 
         applied = 0
         stale = 0
@@ -212,6 +223,7 @@ class RefinementMixin:
                     if (
                         src is None
                         or rid in consumed
+                        or src.get('protected')
                         or is_permanently_suppressed(src)
                         or src.get('text') != text
                         # A sync may move a row to another subject keeping
@@ -243,10 +255,14 @@ class RefinementMixin:
                         # of the merge as a fresh, uncooled reflection.
                         stale += 1
                         continue
-                    merged = self._build_merge_reflection(
-                        srcs, [], {'text': act['text']},
-                        srcs[0].get('entity') or 'master', now,
-                    )
+                    try:
+                        merged = self._build_merge_reflection(
+                            srcs, [], {'text': act['text']},
+                            srcs[0].get('entity') or 'master', now,
+                        )
+                    except MemoryScopeError:
+                        stale += 1
+                        continue
                     # The refine builder keeps only the top reinforcement;
                     # dropping a source's disputation or decay clock here
                     # could lift a disputed line to promotion.
@@ -306,6 +322,7 @@ class RefinementMixin:
 
         Returns: number of successfully applied actions."""
         from memory.refine import REFINE_TYPE_KEY, VALID_REFINE_ACTIONS
+        from memory.scopes import MemoryScopeError
 
         cluster_refl_ids = {
             e.get('id') for e in cluster
@@ -356,9 +373,9 @@ class RefinementMixin:
                     if not src_id or src_id not in cluster_refl_ids or src_id in consumed:
                         continue
                     src = refl_by_id.get(src_id)
-                    # A source suppressed since the cluster was gathered must
-                    # not come back as fresh, unflagged pieces.
-                    if not src or is_permanently_suppressed(src):
+                    # A source protected or suppressed since the cluster was gathered
+                    # must not come back as fresh, unflagged pieces.
+                    if not src or src.get('protected') or is_permanently_suppressed(src):
                         continue
                     produce = act_obj.get('produce')
                     if not isinstance(produce, list) or len(produce) < 2:
@@ -382,12 +399,23 @@ class RefinementMixin:
 
                 elif act == 'merge':
                     src_ids_raw = act_obj.get('source_ids') or []
-                    if not isinstance(src_ids_raw, list):
+                    if not isinstance(src_ids_raw, list) or not all(
+                        isinstance(sid, str) for sid in src_ids_raw
+                    ):
                         continue
                     # Every source_id must identify a reflection; a fact ID rejects the entire action
                     if any(sid in cluster_fact_ids for sid in src_ids_raw):
                         logger.warning(
                             "[Refine apply] reflection: merge source_ids 含 fact，拒绝"
+                        )
+                        continue
+                    if any(
+                        isinstance(refl_by_id.get(sid), dict)
+                        and refl_by_id[sid].get('protected')
+                        for sid in src_ids_raw
+                    ):
+                        logger.warning(
+                            "[Refine apply] reflection: merge source_ids 含 protected，拒绝"
                         )
                         continue
                     if any(
@@ -398,10 +426,11 @@ class RefinementMixin:
                         # retired source's content, so the whole merge goes.
                         continue
                     valid_refl_ids = [
-                        sid for sid in src_ids_raw
+                        sid for sid in dict.fromkeys(src_ids_raw)
                         if sid in cluster_refl_ids
                         and sid in refl_by_id
                         and sid not in consumed
+                        and not refl_by_id[sid].get('protected')
                     ]
                     if len(valid_refl_ids) < 2:
                         continue
@@ -409,7 +438,8 @@ class RefinementMixin:
                     if not isinstance(absorbed_fact_ids, list):
                         absorbed_fact_ids = []
                     valid_fact_sources = [
-                        fid for fid in absorbed_fact_ids if fid in cluster_fact_ids
+                        fid for fid in absorbed_fact_ids
+                        if isinstance(fid, str) and fid in cluster_fact_ids
                     ]
                     produce = act_obj.get('produce')
                     if not isinstance(produce, dict):
@@ -418,18 +448,20 @@ class RefinementMixin:
                     if not text:
                         continue
                     merge_srcs = [refl_by_id[sid] for sid in valid_refl_ids]
-                    from memory.evidence import counted_fact_ids
-                    already_counted: set[str] = set()
-                    for merge_src in merge_srcs:
-                        already_counted |= counted_fact_ids(merge_src)
-                    new_refl = self._build_merge_reflection(
-                        merge_srcs,
-                        valid_fact_sources, produce, entity, now,
-                        absorbed_facts=[
-                            cluster_facts[fid] for fid in dict.fromkeys(valid_fact_sources)
-                            if fid not in already_counted
-                        ],
-                    )
+                    absorbed_fact_objs = [
+                        cluster_facts[fid] for fid in dict.fromkeys(valid_fact_sources)
+                    ]
+                    try:
+                        new_refl = self._build_merge_reflection(
+                            merge_srcs,
+                            valid_fact_sources, produce, entity, now,
+                            absorbed_facts=absorbed_fact_objs,
+                        )
+                    except MemoryScopeError:
+                        logger.warning(
+                            "[Refine apply] reflection: 拒绝跨 scope merge"
+                        )
+                        continue
                     produced.append(new_refl)
                     consumed.update(valid_refl_ids)
                     applied += 1
@@ -439,7 +471,7 @@ class RefinementMixin:
                     if not src_id or src_id not in cluster_refl_ids or src_id in consumed:
                         continue
                     src = refl_by_id.get(src_id)
-                    if not src or is_permanently_suppressed(src):
+                    if not src or src.get('protected') or is_permanently_suppressed(src):
                         continue
                     produce = act_obj.get('produce')
                     if not isinstance(produce, dict):
@@ -451,24 +483,32 @@ class RefinementMixin:
                     if not isinstance(absorbed_fact_ids, list):
                         absorbed_fact_ids = []
                     valid_fact_sources = [
-                        fid for fid in absorbed_fact_ids if fid in cluster_fact_ids
+                        fid for fid in absorbed_fact_ids
+                        if isinstance(fid, str) and fid in cluster_fact_ids
                     ]
                     reason = str(act_obj.get('reason') or 'refine_modify')
-                    self._apply_refine_modify(
-                        src, new_text, reason, now_iso,
-                        absorbed_fact_ids=valid_fact_sources,
-                        absorbed_facts=[
-                            cluster_facts[fid]
-                            for fid in dict.fromkeys(valid_fact_sources)
-                        ],
-                    )
+                    try:
+                        self._apply_refine_modify(
+                            src, new_text, reason, now_iso,
+                            absorbed_fact_ids=valid_fact_sources,
+                            absorbed_facts=[
+                                cluster_facts[fid]
+                                for fid in dict.fromkeys(valid_fact_sources)
+                            ],
+                        )
+                    except MemoryScopeError:
+                        logger.warning(
+                            "[Refine apply] reflection: 拒绝跨 scope modify"
+                        )
+                        continue
                     applied += 1
 
                 elif act == 'discard':
                     src_id = act_obj.get('source_id')
                     if not src_id or src_id not in cluster_refl_ids or src_id in consumed:
                         continue
-                    if is_permanently_suppressed(refl_by_id.get(src_id)):
+                    src = refl_by_id.get(src_id)
+                    if not src or src.get('protected') or is_permanently_suppressed(src):
                         continue
                     consumed.add(src_id)
                     applied += 1

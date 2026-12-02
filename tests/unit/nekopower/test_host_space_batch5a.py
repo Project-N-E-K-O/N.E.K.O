@@ -571,7 +571,12 @@ async def test_after_compaction_refreshes_space_brief_and_rereads_recent_files(t
         await session.close()
 
 
-async def test_reused_session_gets_space_update_notice_without_breaking_system_prompt(tmp_path):
+async def test_reused_session_gets_space_update_notice_without_breaking_system_prompt(tmp_path, monkeypatch):
+    # Both notices quote absolute paths under tmp_path, so their token count
+    # depends on the machine: pytest's default Windows temp dir alone pushes
+    # the pair past the 200-token budget, and the index notice is held back.
+    # The budget split has its own test; here both notices must fit.
+    monkeypatch.setattr("config.nekopower_settings.SPACE_UPDATES_NOTICE_MAX_TOKENS", 10_000)
     first = ScriptedLLM([[call("report", {"status": "ready", "summary": "done 1"}), finish("tool_calls")]])
     second = ScriptedLLM([[call("report", {"status": "ready", "summary": "done 2"}), finish("tool_calls")]])
     models = [first, second]

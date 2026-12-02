@@ -192,6 +192,54 @@ def _extract_windows_backend(archive: Path, destination: Path) -> Path:
     return destination / executable
 
 
+def _outer_app_is_signed(app: Path) -> bool:
+    """Tell an unsigned outer app apart from one that carries a bundle signature.
+
+    Only a clear "no bundle signature" answer counts as unsigned: codesign
+    reports the bundle as unsigned (or only an ad-hoc, linker-signed
+    executable without sealed resources) and there is no ``_CodeSignature``
+    directory. A real identity whose seal is missing also prints
+    ``Sealed Resources=none`` and must still be verified.
+    Anything else, including a damaged signature, is treated as signed so the
+    strict verification below reports it.
+    """
+    if (app / "Contents/_CodeSignature").exists():
+        return True
+    result = subprocess.run(
+        ["codesign", "--display", "--verbose=2", str(app)],
+        capture_output=True, text=True, timeout=120,
+        env={**os.environ, "LC_ALL": "C"},
+    )
+    details = f"{result.stdout}\n{result.stderr}"
+    if result.returncode != 0:
+        return "code object is not signed at all" not in details
+    linker_signed_only = "Signature=adhoc" in details and "Sealed Resources=none" in details
+    return not linker_signed_only
+
+
+def _verify_macos_signatures(app: Path, backend_app: Path) -> None:
+    # Nuitka keeps every payload file under projectneko_server.app/Contents/MacOS,
+    # so codesign seals data files such as index.html as nested code and stores
+    # their signatures in extended attributes. The Portable tar.gz does not
+    # carry extended attributes, so an ad-hoc seal on the backend cannot
+    # survive the archive, and unsigned builds (nightly, forks, skip_signing)
+    # have no bundle seal worth checking here. Signed builds keep the strict
+    # checks. Whether the backend actually starts is still checked by
+    # --check-desktop-runtime.
+    if not _outer_app_is_signed(app):
+        print(
+            "Skipping codesign verification: the outer app is not signed, and the "
+            "Portable archive drops the extended attributes that hold the backend's "
+            "ad-hoc seal for data files under Contents/MacOS"
+        )
+        return
+    for bundle in (backend_app, app):
+        subprocess.run(
+            ["codesign", "--verify", "--deep", "--strict", str(bundle)],
+            check=True, timeout=120,
+        )
+
+
 @contextmanager
 def _packaged_backend(artifact: Path):
     if not artifact.is_file():
@@ -216,16 +264,7 @@ def _packaged_backend(artifact: Path):
                 desktop = destination / "Contents/MacOS/N.E.K.O"
                 backend_app = destination / "Contents/Resources/bin/projectneko_server.app"
                 backend = backend_app / "Contents/MacOS/projectneko_server"
-                # The outer app may be unsigned in nightly builds. The inner
-                # Nuitka app is signed even when Electron signing is disabled.
-                signed_apps = [backend_app]
-                if (destination / "Contents/_CodeSignature/CodeResources").is_file():
-                    signed_apps.append(destination)
-                for app in signed_apps:
-                    subprocess.run(
-                        ["codesign", "--verify", "--deep", "--strict", str(app)],
-                        check=True, timeout=120,
-                    )
+                _verify_macos_signatures(destination, backend_app)
             else:
                 desktop = destination / "n.e.k.o"
                 backend = destination / "resources/bin/projectneko_server"
