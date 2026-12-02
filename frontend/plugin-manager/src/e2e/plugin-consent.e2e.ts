@@ -245,6 +245,7 @@ const ENV = 'system.env:read'
 const SPAWN = 'system.process:spawn'
 const FS_WRITE = 'system.fs:write'
 const FS_READ = 'system.fs:read'
+const MODELS_INVOKE = 'plugin_sdk.models:invoke'
 const WAITING = {
   [NET]: { declared: 'require', findings: [{ file: 'main.py', line: 12 }] },
   [ENV]: { declared: null, findings: [{ file: 'main.py', line: 20 }] },
@@ -384,6 +385,32 @@ for (const darkPalette of ['neko', 'graphite'] as const) {
     await dialog.screenshot({ path: testInfo.outputPath('permission-dialog.png'), animations: 'disabled' })
     const selectors = ['.perm-dialog__item-head strong', '[data-test="undeclared"]', '.perm-dialog__line']
     expect(await contrastFailures(page, selectors.map((selector) => `${content} ${selector}`))).toEqual([])
+  })
+
+  test(`all declared risk tiers are readable in the ${darkPalette} dark palette`, async ({ page }) => {
+    await fixture(page, {
+      darkPalette,
+      permissions: {
+        [NET]: { declared: 'require', findings: [{ file: 'main.py', line: 8 }] },
+        [FS_READ]: { declared: 'require', findings: [{ file: 'main.py', line: 14 }], tier: 'medium' },
+        [MODELS_INVOKE]: { declared: 'require', findings: [{ file: 'main.py', line: 20 }], tier: 'low' },
+      },
+      waiting: 'to_confirm',
+    })
+    await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo`)
+    await startButton(page).click()
+
+    const dialog = '[data-test="permission-dialog"][data-kind="first"]'
+    await expect(page.locator(dialog)).toBeVisible()
+    const selectors = ['high', 'medium', 'low'].flatMap((tier) => {
+      const section = `${dialog} [data-tier="${tier}"]`
+      return [
+        `${section} .perm-dialog__item-head strong`,
+        `${section} [data-test="required"]`,
+        `${section} .perm-dialog__line`,
+      ]
+    })
+    expect(await contrastFailures(page, selectors)).toEqual([])
   })
 }
 
