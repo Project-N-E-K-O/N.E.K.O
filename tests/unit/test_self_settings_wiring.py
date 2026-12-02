@@ -487,3 +487,70 @@ async def test_e2e_tool_calling_real_preferences_real_ledger_broadcast_and_rest_
     cards.reset_for_tests()
     service.reset_host_for_tests()
     ledger_mod.set_default_ledger(None)
+
+
+@pytest.mark.asyncio
+async def test_agent_router_is_any_agent_enabled_supports_role_state_field_view_mapping(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """_is_any_agent_enabled accepts non-dict Mapping views (_RoleStateFieldView) and fails closed on empty/error."""
+    from collections.abc import Mapping
+
+    from main_routers.shared_state import _RoleStateFieldView
+
+    cards.reset_for_tests()
+    nekopower_enable.reset_for_tests()
+
+    mgr_off = _make_session_mixin(agent_enabled=False, lang="en")
+    role_state = {"Lan": SimpleNamespace(session_manager=mgr_off)}
+    field_view = _RoleStateFieldView(role_state, "session_manager")
+    assert not isinstance(field_view, dict)
+    assert isinstance(field_view, Mapping)
+
+    monkeypatch.setattr(agent_router, "get_session_manager", lambda: field_view)
+    assert agent_router._is_any_agent_enabled() is False
+
+    _, card = cards.create_card(
+        lanlan_name="Lan",
+        lang="en",
+        setting_key="autoMemoryRecallEnabled",
+        risk="medium",
+        via="tool",
+        target_name="",
+        target_value=False,
+        old_value=True,
+        restarts_session=False,
+        clears_recent_history=False,
+        conflict_warnings=[],
+        diffs=[{"field": "autoMemoryRecallEnabled", "before": "on", "after": "off"}],
+        short_summary="automatic memory recall: on -> off",
+    )
+
+    class _BrokenClient:
+        async def get(self, *_a, **_kw):
+            raise RuntimeError("tool server offline")
+
+    monkeypatch.setattr(agent_router, "_get_http_client", lambda: _BrokenClient())
+
+    # Production _RoleStateFieldView with agent_enabled=False: returns local cards with agent_unreadable=True.
+    resp_off = await agent_router.proxy_questions()
+    assert isinstance(resp_off, dict)
+    assert resp_off["agent_unreadable"] is True
+    assert any(row["task_id"] == card.task_id for row in resp_off["questions"])
+
+    # Flipping to agent_enabled=True through the same Mapping view preserves HTTP 502 on tool_server failure.
+    role_state["Lan"].session_manager = _make_session_mixin(agent_enabled=True, lang="en")
+    assert agent_router._is_any_agent_enabled() is True
+    resp_on = await agent_router.proxy_questions()
+    assert getattr(resp_on, "status_code", None) == 502
+
+    # Empty view (all None slots) and unreadable getter both fail closed (True -> preserve 502).
+    role_state["Lan"].session_manager = None
+    assert agent_router._is_any_agent_enabled() is True
+
+    def _boom_sm():
+        raise RuntimeError("shared_state uninitialized")
+
+    monkeypatch.setattr(agent_router, "get_session_manager", _boom_sm)
+    assert agent_router._is_any_agent_enabled() is True
+    cards.reset_for_tests()

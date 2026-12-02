@@ -33,6 +33,7 @@ import os
 import re
 import time
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlparse
 
@@ -780,14 +781,20 @@ def _is_any_agent_enabled() -> bool:
     of returning a partial snapshot that could dismiss pending task questions.
     """
     try:
-        sm = get_session_manager() or {}
+        sm = get_session_manager()
     except Exception:
         return True
-    if not isinstance(sm, dict) or not sm:
+    if not isinstance(sm, Mapping):
         return True
-    for mgr in sm.values():
+    try:
+        managers = list(sm.values())
+    except Exception:
+        return True
+    if not managers:
+        return True
+    for mgr in managers:
         flags = getattr(mgr, "agent_flags", None)
-        if isinstance(flags, dict) and bool(flags.get("agent_enabled")):
+        if isinstance(flags, Mapping) and bool(flags.get("agent_enabled")):
             return True
         checker = getattr(mgr, "_is_agent_enabled", None)
         if callable(checker):

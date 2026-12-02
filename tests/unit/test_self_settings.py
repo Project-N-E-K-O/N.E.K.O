@@ -3988,3 +3988,154 @@ async def test_round2_character_language_unset_compensation_and_slow_close_frame
     # Slow WS send was NOT cancelled at 0.05s; it completes cleanly in the tracked background task.
     await asyncio.wait_for(close_delivered.wait(), timeout=2.0)
     cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_round3_ui_language_rollback_checks_synced_character_drift_and_allows_force(
+    isolated_env,
+):
+    """Non-forced ui.language rollback detects synced-character drift (pre-check & atomic race) while force overrides."""
+    prefs = isolated_env["prefs"]
+    cm = isolated_env["cm"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    spec = SETTING_SPECS["ui.language"]
+
+    cm.characters["\u732b\u5a18"]["CharA"] = {"_reserved": {}}
+    cm.characters["\u5f53\u524d\u732b\u5a18"] = "CharA"
+    prefs.ui_language = "en"
+
+    char_lang_state = {"CharA": "en"}
+    apply_calls: list[tuple[str, str, Any]] = []
+    history_cleared = 0
+    _unset = object()
+
+    async def _read_char_lang(name: str) -> str | None:
+        return char_lang_state.get(name)
+
+    async def _apply_char_lang(
+        name: str,
+        language: str,
+        *,
+        expected_language: Any = _unset,
+    ) -> dict[str, Any]:
+        nonlocal history_cleared
+        apply_calls.append((name, language, expected_language))
+        cur = char_lang_state.get(name)
+        if expected_language is not _unset and cur != expected_language:
+            return {
+                "success": False,
+                "conflict": True,
+                "drifted": True,
+                "current_value": cur,
+                "previous_language": cur,
+            }
+        char_lang_state[name] = language
+        history_cleared += 1
+        return {"success": True, "language": language, "previous_language": cur}
+
+    async def _persist_ui_and_sync(normalized: str) -> dict[str, Any]:
+        prefs.ui_language = normalized
+        conv_sync = await _apply_char_lang("CharA", normalized)
+        return {
+            "success": True,
+            "language": normalized,
+            "character_name": "CharA",
+            "conversation_sync": conv_sync,
+        }
+
+    configure_host(
+        read_character_language_preference=_read_char_lang,
+        apply_character_language_preference=_apply_char_lang,
+        persist_ui_language_and_sync=_persist_ui_and_sync,
+    )
+
+    # (a) Forward apply: UI en -> ja syncs CharA en -> ja.
+    res_fwd = await service._apply_setting_mutation(
+        spec,
+        "ja",
+        lanlan_name="CharA",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_fwd["success"] is True
+    assert prefs.ui_language == "ja"
+    assert char_lang_state["CharA"] == "ja"
+    cid = res_fwd["change"]["change_id"]
+
+    # User independently changes CharA to "ko".
+    char_lang_state["CharA"] = "ko"
+    apply_calls.clear()
+    history_before = history_cleared
+
+    # Non-forced rollback MUST detect character drift, preserve UI="ja" & CharA="ko", and not clear history.
+    rb_drifted = await service.rollback_change(cid, force=False, lang="en", session_manager=sm, ledger=ledger)
+    assert rb_drifted["success"] is False
+    assert rb_drifted["status_code"] == 409
+    assert rb_drifted["code"] == "setting_drifted"
+    assert rb_drifted["current_value"] == "ko"
+    assert rb_drifted["expected_value"] == "ja"
+    assert rb_drifted["drifted_character"] == "CharA"
+    assert prefs.ui_language == "ja"
+    assert char_lang_state["CharA"] == "ko"
+    assert apply_calls == []
+    assert history_cleared == history_before
+    row_still_applied = await ledger.get_change(cid)
+    assert row_still_applied is not None and row_still_applied["status"] == "applied"
+
+    # Tool-side undo also detects synced-character drift before emitting a doomed card.
+    undo_res = await service.handle_self_settings_action(
+        lanlan_name="CharA",
+        lang="en",
+        action="undo",
+        request="",
+        raw_user_text="undo last change",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert undo_res["status"] == "drifted"
+    assert undo_res["acted"] is False
+
+    # Forced rollback still restores both UI="en" and CharA="en".
+    rb_forced = await service.rollback_change(cid, force=True, lang="en", session_manager=sm, ledger=ledger)
+    assert rb_forced["success"] is True and rb_forced["status_code"] == 200
+    assert prefs.ui_language == "en"
+    assert char_lang_state["CharA"] == "en"
+    assert apply_calls == [("CharA", "en", _unset)]
+
+    # (b) Concurrent race: pre-read sees "ja", then CharA changes to "ko" before apply_hook runs.
+    res_fwd2 = await service._apply_setting_mutation(
+        spec,
+        "ja",
+        lanlan_name="CharA",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_fwd2["success"] is True
+    cid2 = res_fwd2["change"]["change_id"]
+    apply_calls.clear()
+    history_before_race = history_cleared
+
+    async def _racing_read(name: str) -> str | None:
+        # Stale pre-read returns "ja", then a concurrent writer flips CharA to "ko" right before apply_hook.
+        char_lang_state[name] = "ko"
+        return "ja"
+
+    configure_host(read_character_language_preference=_racing_read)
+    rb_race = await service.rollback_change(cid2, force=False, lang="en", session_manager=sm, ledger=ledger)
+    assert rb_race["success"] is False
+    assert rb_race["status_code"] == 409
+    assert rb_race["code"] == "setting_drifted"
+    assert rb_race["current_value"] == "ko"
+    assert rb_race["expected_value"] == "ja"
+    # apply_hook received expected_language="ja", refused overwrite, and UI override was compensated back to "ja".
+    assert apply_calls == [("CharA", "en", "ja")]
+    assert prefs.ui_language == "ja"
+    assert char_lang_state["CharA"] == "ko"
+    assert history_cleared == history_before_race
+    row2 = await ledger.get_change(cid2)
+    assert row2 is not None and row2["status"] == "applied"
