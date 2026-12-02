@@ -710,6 +710,10 @@ def cap_parallel_batch_results(
 # Image retention
 # ---------------------------------------------------------------------------
 
+# Default in-memory retention cap for inbound user images when the session spec
+# does not configure an explicit ``"__user__"`` entry in ``image_retention``.
+DEFAULT_USER_IMAGE_RETENTION = 1
+
 
 def retain_recent_images(
     rows: Sequence[Row],
@@ -1135,11 +1139,22 @@ class ContextManager:
         before its first request, like before every request.
         """
         rows = transcript.rows()
+        retention = self.image_retention
+        include_user_images = "__user__" in retention
+        if not include_user_images and any(
+            isinstance(row.message, UserMessage)
+            and isinstance(row.message.content, list)
+            and any(isinstance(block, ImageContent) for block in row.message.content)
+            for row in rows
+        ):
+            retention = {**retention, "__user__": DEFAULT_USER_IMAGE_RETENTION}
+            include_user_images = True
         trimmed = retain_recent_images(
             rows,
-            self.image_retention,
+            retention,
             self.image_pools,
             evict_at=self.image_evict_at or None,
+            include_user_images=include_user_images,
         )
         if trimmed is not None:
             transcript.rewrite(trimmed)
