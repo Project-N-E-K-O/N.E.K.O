@@ -207,16 +207,6 @@ class ConfigManager(
 _config_manager = None
 _config_manager_migrated = False
 _config_manager_lock = threading.RLock()
-_config_manager_owned_instance = None
-_config_manager_env_key: tuple[str, str] | None = None
-
-
-def _storage_env_key() -> tuple[str, str]:
-    """Return the storage-root environment tuple that invalidates the cached singleton."""
-    return (
-        os.environ.get("NEKO_STORAGE_SELECTED_ROOT", "").strip(),
-        os.environ.get("NEKO_STORAGE_ANCHOR_ROOT", "").strip(),
-    )
 
 
 def _ensure_config_manager_migrated():
@@ -274,39 +264,29 @@ def _ensure_config_manager_migrated():
 
 def reset_config_manager_cache() -> None:
     """Clear the process-local ConfigManager singleton cache."""
-    global _config_manager, _config_manager_migrated, _config_manager_owned_instance, _config_manager_env_key
+    global _config_manager, _config_manager_migrated
     with _config_manager_lock:
         _config_manager = None
-        _config_manager_owned_instance = None
-        _config_manager_env_key = None
         _config_manager_migrated = False
         reset_announced_app_data_dirs()
 
 
 def get_config_manager(app_name=None, *, migrate=True):
-    """Get the config manager singleton, defaulting to APP_NAME from config."""
-    global _config_manager, _config_manager_migrated, _config_manager_owned_instance, _config_manager_env_key
+    """Get the config manager singleton, defaulting to APP_NAME from config.
+
+    The singleton is only rebuilt by an explicit ``reset_config_manager_cache()``.
+    Many modules keep the instance in module-level variables, so silently
+    replacing it would split caches and locks across two live instances.
+    """
+    global _config_manager, _config_manager_migrated
     with _config_manager_lock:
-        env_key = _storage_env_key()
-        if (
-            _config_manager is not None
-            and _config_manager is _config_manager_owned_instance
-            and _config_manager_env_key != env_key
-        ):
-            _config_manager = None
-            _config_manager_owned_instance = None
-            _config_manager_env_key = None
-            _config_manager_migrated = False
         if _config_manager is None:
-            instance = ConfigManager(app_name)
-            _config_manager = instance
-            _config_manager_owned_instance = instance
-            _config_manager_env_key = env_key
+            _config_manager = ConfigManager(app_name)
             _config_manager_migrated = False
         manager = _config_manager
     if migrate:
         _ensure_config_manager_migrated()
-    return _config_manager if _config_manager is not None else manager
+    return manager
 
 
 def peek_app_docs_dir():
@@ -342,23 +322,44 @@ def get_runtime_config_path(filename):
     return get_config_manager().get_runtime_config_path(filename)
 
 
+def _manager_matches_selected_root_env(manager) -> bool:
+    """Whether ``manager`` still points at the root named by ``NEKO_STORAGE_SELECTED_ROOT``.
+
+    Paths are compared after normalization, so re-exporting the same root in
+    canonical form (as the plugin host does) does not count as a change.
+    """
+    env_selected_root = os.environ.get("NEKO_STORAGE_SELECTED_ROOT", "").strip()
+    if not env_selected_root:
+        return True
+    app_docs_dir = getattr(manager, "app_docs_dir", None)
+    if app_docs_dir is None:
+        return True
+    from utils.storage_policy import paths_equal
+
+    return paths_equal(env_selected_root, app_docs_dir)
+
+
 def get_plugins_directory(app_name=None):
     """Get the user plugin root directory, defaulting to ``plugins`` under the app documents directory."""
-    # Reuse the singleton only when it belongs to the requested app; get_config_manager()
-    # does not compare app_name, so a singleton created for another app must not leak here.
+    # Reuse the singleton only when it belongs to the requested app and still matches the
+    # selected storage root; otherwise build a throwaway manager and leave the singleton
+    # alone. Check and acquisition share one lock (RLock, so get_config_manager can re-enter).
     requested_app_name = app_name if app_name is not None else APP_NAME
     with _config_manager_lock:
         current = _config_manager
         if current is None:
             use_singleton = requested_app_name == APP_NAME
         else:
-            use_singleton = getattr(current, "app_name", None) == requested_app_name
-    if use_singleton:
-        manager = get_config_manager(app_name, migrate=False)
-    else:
-        manager = ConfigManager(app_name)
+            use_singleton = (
+                getattr(current, "app_name", None) == requested_app_name
+                and _manager_matches_selected_root_env(current)
+            )
+        if use_singleton:
+            manager = get_config_manager(app_name, migrate=False)
+        else:
+            manager = ConfigManager(app_name)
     plugins_dir = manager.plugins_dir
-    if not Path(plugins_dir).exists():
+    if not Path(plugins_dir).is_dir():
         manager.ensure_plugins_directory()
     return plugins_dir
 

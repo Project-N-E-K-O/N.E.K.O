@@ -79,21 +79,83 @@ def test_get_plugins_directory_reuses_singleton_and_logs_once(
     assert captured.err.count("Using app data directory:") == 1
 
 
-def test_get_plugins_directory_refreshes_on_storage_env_change(
+def test_get_plugins_directory_follows_storage_env_without_replacing_singleton(
     _isolated_config_manager_env,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Changing NEKO_STORAGE_SELECTED_ROOT refreshes the owned singleton."""
+    """A different NEKO_STORAGE_SELECTED_ROOT is honored without swapping the global singleton."""
     tmp_path, _appdata_dir, selected_root = _isolated_config_manager_env
 
     first = Path(get_plugins_directory()).resolve()
     assert first == (selected_root / "plugins").resolve()
+    singleton = get_config_manager(migrate=False)
 
     second_root = tmp_path / "selected_b" / "N.E.K.O"
     monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(second_root))
 
     second = Path(get_plugins_directory()).resolve()
     assert second == (second_root / "plugins").resolve()
+    # Modules hold the singleton in module-level variables; it must never be swapped implicitly.
+    assert get_config_manager(migrate=False) is singleton
+    assert config_manager_module._config_manager is singleton
+
+
+def test_get_config_manager_survives_host_storage_env_refresh(
+    _isolated_config_manager_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Re-exporting the current storage layout (as the plugin host does) keeps the same instance."""
+    from utils.storage_layout import build_storage_layout, export_storage_layout_to_env
+
+    tmp_path, _appdata_dir, _selected_root = _isolated_config_manager_env
+    # Start from a non-canonical spelling so the re-export changes the raw env string.
+    monkeypatch.setenv(
+        "NEKO_STORAGE_SELECTED_ROOT",
+        str(tmp_path / "selected_a" / "." / "N.E.K.O"),
+    )
+
+    first = get_config_manager(migrate=False)
+    first_plugins = Path(get_plugins_directory())
+
+    refreshed_env: dict[str, str] = {}
+    export_storage_layout_to_env(
+        build_storage_layout(
+            selected_root=first.app_docs_dir,
+            anchor_root=first.anchor_root,
+            source="active_runtime",
+        ),
+        environ=refreshed_env,
+    )
+    for key, value in refreshed_env.items():
+        monkeypatch.setenv(key, value)
+
+    assert get_config_manager(migrate=False) is first
+    assert Path(get_plugins_directory()) == first_plugins
+    assert config_manager_module._config_manager is first
+
+
+def test_get_plugins_directory_acquires_singleton_under_lock(
+    _isolated_config_manager_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The app-name check and singleton acquisition happen in one lock section.
+
+    Otherwise another thread could install a singleton for a different app between
+    the check and get_config_manager(), and the default app would get its plugins dir.
+    """
+    original_get_config_manager = config_manager_module.get_config_manager
+    lock_held: list[bool] = []
+
+    def spying_get_config_manager(*args, **kwargs):
+        lock_held.append(config_manager_module._config_manager_lock._is_owned())
+        return original_get_config_manager(*args, **kwargs)
+
+    monkeypatch.setattr(config_manager_module, "get_config_manager", spying_get_config_manager)
+
+    get_plugins_directory()
+    get_plugins_directory()
+
+    assert lock_held == [True, True]
 
 
 def test_get_config_manager_preserves_monkeypatched_singleton(

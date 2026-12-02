@@ -37,7 +37,7 @@ from .json_update import aupdate_json_config, update_json_config
 
 
 _ANNOUNCED_APP_DATA_LOCK = threading.Lock()
-_ANNOUNCED_APP_DATA_DIRS: set[tuple[str, bool]] = set()
+_ANNOUNCED_APP_DATA_DIRS: set[str] = set()
 
 
 def reset_announced_app_data_dirs() -> None:
@@ -351,7 +351,7 @@ class StorageRootsMixin:
         """Log the selected app data directory once per process for a given path."""
         if not self._verbose:
             return
-        key = (str(docs_dir), bool(created))
+        key = str(docs_dir)
         with _ANNOUNCED_APP_DATA_LOCK:
             if key in _ANNOUNCED_APP_DATA_DIRS:
                 return
