@@ -32,6 +32,9 @@ from typing import Any
 import uuid
 
 from utils.config_manager import get_config_manager
+from utils.logger_config import get_module_logger
+
+logger = get_module_logger(__name__, "Main")
 
 LEDGER_FILENAME = "self_settings_ledger.db"
 
@@ -65,7 +68,18 @@ def _utc_now_iso() -> str:
 
 def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     raw_meta = row["metadata_json"] if "metadata_json" in row.keys() else None
-    metadata = json.loads(raw_meta) if raw_meta else None
+    metadata: dict[str, Any] | None = None
+    if raw_meta:
+        try:
+            parsed_meta = json.loads(raw_meta)
+            metadata = parsed_meta if isinstance(parsed_meta, dict) else {}
+        except (ValueError, TypeError) as exc:
+            logger.warning(
+                "self_settings ledger corrupt metadata_json for change %s: %s",
+                row["change_id"],
+                exc,
+            )
+            metadata = {}
     return {
         "change_id": row["change_id"],
         "lanlan_name": row["lanlan_name"],
@@ -119,7 +133,11 @@ class SelfSettingsLedger:
                     conn.executescript(_SCHEMA_SQL)
                     cols = {r["name"] for r in conn.execute("PRAGMA table_info(setting_changes)").fetchall()}
                     if "metadata_json" not in cols:
-                        conn.execute("ALTER TABLE setting_changes ADD COLUMN metadata_json TEXT")
+                        try:
+                            conn.execute("ALTER TABLE setting_changes ADD COLUMN metadata_json TEXT")
+                        except sqlite3.OperationalError as exc:
+                            if "duplicate column name" not in str(exc).lower():
+                                raise
                     conn.commit()
                     self._initialized_paths.add(key)
         return conn

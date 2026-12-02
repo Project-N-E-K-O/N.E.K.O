@@ -423,6 +423,13 @@ class ToolCallingMixin:
 
         _lang = _normalize_memory_prompt_lang(self.user_language)
         args_dict = arguments if isinstance(arguments, dict) else {}
+        # Fail closed on user-utterance provenance: unlike ``dispatch_task``,
+        # ``self_settings`` uses ``raw_user_text`` to authorize direct auto-apply
+        # for LOW-risk settings without a confirmation card. Realtime voice
+        # ``ToolCall`` invocations intentionally carry ``reply_owner=None``
+        # because ASR transcripts arrive asynchronously and ``_latest_user_utterance``
+        # may still hold the previous turn's text; passing "" ensures voice-mode
+        # LOW changes always fall back to an explicit confirmation card.
         owner = _reply_observation_owner.get()
         current_turn = str(getattr(self, "current_speech_id", "") or "")
         owner_speech_id = str(getattr(owner, "speech_id", "") or "") if owner is not None else ""

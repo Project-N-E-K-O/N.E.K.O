@@ -99,6 +99,9 @@ class PendingSettingCard:
 
 
 _cards: dict[str, PendingSettingCard] = {}
+_bg_close_tasks: set[asyncio.Task[Any]] = set()
+_CLOSE_FRAME_SEND_TIMEOUT_SECONDS = 5.0
+_CLOSE_FRAME_INLINE_GRACE_SECONDS = 0.05
 
 
 def _now(now: float | None) -> float:
@@ -485,6 +488,7 @@ def schedule_expiry(
 
 
 def _consume_bg_task_exception(task: asyncio.Task[Any]) -> None:
+    _bg_close_tasks.discard(task)
     if task.cancelled():
         return
     try:
@@ -493,6 +497,23 @@ def _consume_bg_task_exception(task: asyncio.Task[Any]) -> None:
             logger.debug("self_settings background closed-frame send failed: %s", type(exc).__name__)
     except Exception as exc:
         logger.debug("self_settings background closed-frame inspect failed: %s", type(exc).__name__)
+
+
+async def _send_closed_frame_bounded(websocket: Any, payload: dict[str, Any]) -> None:
+    """Best-effort bounded send of a card closed frame for slow WebSocket links."""
+    try:
+        await asyncio.wait_for(
+            _send_ws_frame(websocket, payload),
+            timeout=_CLOSE_FRAME_SEND_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        logger.warning(
+            "self_settings closed-frame send timed out after %.1fs (question_id=%s)",
+            _CLOSE_FRAME_SEND_TIMEOUT_SECONDS,
+            payload.get("question_id"),
+        )
+    except Exception as exc:
+        logger.debug("self_settings bounded closed-frame send failed: %s", type(exc).__name__)
 
 
 async def _run_shielded_card_settlement(coro: Any) -> Any:
@@ -531,9 +552,17 @@ async def _settle_accepted_card(
         if close_task.done():
             return
         try:
-            await asyncio.wait_for(asyncio.shield(close_task), timeout=0.5)
+            await asyncio.wait_for(
+                asyncio.shield(close_task),
+                timeout=_CLOSE_FRAME_INLINE_GRACE_SECONDS,
+            )
         except asyncio.TimeoutError:
-            close_task.cancel()
+            # Allow slow WebSocket links to finish sending in the tracked background task
+            # up to ``_CLOSE_FRAME_SEND_TIMEOUT_SECONDS`` without blocking approval.
+            logger.debug(
+                "self_settings closed-frame send continuing in background (question_id=%s)",
+                claimed.question_id,
+            )
         except Exception as exc:
             logger.debug("self_settings closed-frame await failed: %s", type(exc).__name__)
 
@@ -726,8 +755,9 @@ async def answer_card(
     # Approved ("once" / "yes"): decouple best-effort closed-frame send from claimed
     # approval settlement so cancelling or failing during WS send never drops approval.
     close_task = asyncio.create_task(
-        _send_ws_frame(ws_before, closed_frame(claimed.lanlan_name, claimed.question_id))
+        _send_closed_frame_bounded(ws_before, closed_frame(claimed.lanlan_name, claimed.question_id))
     )
+    _bg_close_tasks.add(close_task)
     close_task.add_done_callback(_consume_bg_task_exception)
     return await _run_shielded_card_settlement(
         _settle_accepted_card(
@@ -741,7 +771,11 @@ async def answer_card(
 
 
 def reset_for_tests() -> None:
-    """Clear all pending cards and cancel background expiry timers."""
+    """Clear all pending cards and cancel background expiry/closed-frame timers."""
     for card in list(_cards.values()):
         _cancel_expiry_task(card)
     _cards.clear()
+    for bg_task in list(_bg_close_tasks):
+        if not bg_task.done():
+            bg_task.cancel()
+    _bg_close_tasks.clear()

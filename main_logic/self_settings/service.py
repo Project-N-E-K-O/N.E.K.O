@@ -24,7 +24,7 @@ pushed in through ``configure_host`` at startup by
 from __future__ import annotations
 
 import asyncio
-from contextlib import nullcontext
+from contextlib import AsyncExitStack, nullcontext
 import copy
 from datetime import datetime, timezone
 import hashlib
@@ -768,12 +768,20 @@ async def _apply_setting_mutation(
                         for k in fields_payload
                     }
                     try:
-                        await asyncio.to_thread(
+                        comp_res = await asyncio.to_thread(
                             save_global_conversation_settings_versioned,
                             restore_payload,
                             expected_revision=write_result.snapshot.revision,
                             audit_origin="system",
                         )
+                        if comp_res.conflict or not comp_res.success:
+                            logger.error(
+                                "self_settings conversation ledger-failure compensation incomplete "
+                                "(conflict=%s, success=%s, written_revision=%s)",
+                                comp_res.conflict,
+                                comp_res.success,
+                                write_result.snapshot.revision,
+                            )
                     except Exception as comp_exc:
                         logger.error(
                             "self_settings conversation ledger-failure compensation failed: %s",
@@ -784,6 +792,7 @@ async def _apply_setting_mutation(
             # Post-commit runtime hooks and WS broadcast run strictly AFTER releasing
             # _GLOBAL_CONVERSATION_SETTINGS_LOCK, while still inside the cancellation-shielded
             # unit so active audio pipelines and live windows stay in sync with disk + ledger.
+            runtime_sync_failed = False
             if (
                 isinstance(fields_payload.get("noiseReductionEnabled"), bool)
                 and next_settings.get("noiseReductionEnabled") == fields_payload["noiseReductionEnabled"]
@@ -793,6 +802,7 @@ async def _apply_setting_mutation(
                     try:
                         await nr_hook(fields_payload["noiseReductionEnabled"])
                     except Exception as exc:
+                        runtime_sync_failed = True
                         logger.warning("self_settings noise reduction sync failed: %s", exc)
 
             await _notify_settings_changed(
@@ -800,13 +810,16 @@ async def _apply_setting_mutation(
                 list(fields_payload.keys()),
             )
 
-            return {
+            result_payload: dict[str, Any] = {
                 "success": True,
                 "change": change,
                 "old_value": old_val,
                 "new_value": new_val,
                 "summary": f"{_format_value_display(spec, old_val, lang)} -> {_format_value_display(spec, new_val, lang)}",
             }
+            if runtime_sync_failed:
+                result_payload["runtime_sync_failed"] = True
+            return result_payload
 
         return await _run_cancellation_shielded(_commit_conversation_unit())
 
@@ -893,12 +906,11 @@ async def _apply_setting_mutation(
                     if isinstance(rb_char_from_raw, str) and is_supported_language_code(rb_char_from_raw)
                     else None
                 )
-                use_distinct_rb_char_restore = bool(
-                    rollback_change_id
-                    and rb_char_name
-                    and rb_char_from
-                    and rb_char_from != effective_after
-                )
+                # Whenever rollback metadata names the character synced during forward apply,
+                # restore that recorded character directly instead of delegating to
+                # persist_ui_language_and_sync (which would overwrite a different current
+                # character if the user switched characters before rolling back).
+                use_recorded_rb_char_restore = bool(rollback_change_id and rb_char_name)
 
                 synced_char_name: str | None = None
                 synced_char_from: str | None = None
@@ -950,7 +962,7 @@ async def _apply_setting_mutation(
                         return False, sync_res if isinstance(sync_res, dict) else None, err_msg
                     return True, sync_res, ""
 
-                if target_value is None or use_distinct_rb_char_restore:
+                if target_value is None or use_recorded_rb_char_restore:
                     saved = await asave_ui_language_override(target_value)
                     if not saved:
                         return {"success": False, "error": "ui_language_save_failed"}
@@ -959,10 +971,14 @@ async def _apply_setting_mutation(
                         catgirls = characters.get(_CHARACTER_CATGIRL_KEY) or {}
                         target_char = (
                             rb_char_name
-                            if use_distinct_rb_char_restore
+                            if use_recorded_rb_char_restore
                             else str(characters.get(_CHARACTER_CURRENT_KEY) or "").strip()
                         )
-                        target_char_lang = rb_char_from if use_distinct_rb_char_restore else effective_after
+                        target_char_lang = (
+                            (rb_char_from or effective_after)
+                            if use_recorded_rb_char_restore
+                            else effective_after
+                        )
                         if target_char and target_char in catgirls and target_char_lang:
                             prev_char_lang: str | None = None
                             if callable(read_char_hook):
@@ -1063,14 +1079,28 @@ async def _apply_setting_mutation(
                 if ledger_err:
                     try:
                         if await aload_ui_language_override() == target_value:
-                            await asave_ui_language_override(prev_override)
+                            restored_ui = await asave_ui_language_override(prev_override)
+                            if not restored_ui:
+                                logger.error(
+                                    "self_settings ui_language ledger-failure compensation failed to restore override %r",
+                                    prev_override,
+                                )
                         if (
                             synced_char_name
                             and synced_char_from
                             and callable(apply_hook)
                             and is_supported_language_code(synced_char_from)
                         ):
-                            await apply_hook(synced_char_name, synced_char_from)
+                            comp_sync = await apply_hook(synced_char_name, synced_char_from)
+                            if not isinstance(comp_sync, dict) or (
+                                comp_sync.get("success") is not True
+                                and not comp_sync.get("partial_success")
+                            ):
+                                logger.error(
+                                    "[%s] self_settings ui_language ledger-failure character compensation incomplete: %r",
+                                    synced_char_name,
+                                    comp_sync,
+                                )
                     except Exception as comp_exc:
                         logger.error(
                             "self_settings ui_language ledger-failure compensation failed: %s",
@@ -1081,21 +1111,29 @@ async def _apply_setting_mutation(
                 _UI_LANGUAGE_BROADCAST_REVISION += 1
                 ui_lang_rev = _UI_LANGUAGE_BROADCAST_REVISION
 
-            snap = await aload_global_conversation_settings_snapshot()
-            await _notify_settings_changed(
-                snap.revision,
-                ["ui.language"],
-                ui_language=effective_after,
-                ui_language_revision=ui_lang_rev,
-            )
+            runtime_sync_failed = False
+            try:
+                snap = await aload_global_conversation_settings_snapshot()
+                await _notify_settings_changed(
+                    snap.revision,
+                    ["ui.language"],
+                    ui_language=effective_after,
+                    ui_language_revision=ui_lang_rev,
+                )
+            except Exception as sync_exc:
+                runtime_sync_failed = True
+                logger.warning("self_settings ui_language post-commit broadcast failed: %s", sync_exc)
             new_display = target_value if target_value is not None else _format_value_display(spec, None, lang)
-            return {
+            ui_result: dict[str, Any] = {
                 "success": True,
                 "change": change,
                 "old_value": prev_override,
                 "new_value": target_value,
                 "summary": f"{old_display} -> {new_display}",
             }
+            if runtime_sync_failed:
+                ui_result["runtime_sync_failed"] = True
+            return ui_result
 
         return await _run_cancellation_shielded(_commit_ui_language_unit())
 
@@ -1114,6 +1152,9 @@ async def _apply_setting_mutation(
                         "current_value": state_now.get("value"),
                     }
                 old_lang = state_now.get("value")
+                previous_explicit_durable: str | None = (
+                    state_now.get("durable_value") if state_now.get("durable_available") else None
+                )
                 effective_target = target_value or get_global_language_full()
                 apply_hook = _HOST_HOOKS.get("apply_character_language_preference")
                 if callable(apply_hook):
@@ -1153,11 +1194,16 @@ async def _apply_setting_mutation(
                     if "previous_language" in res:
                         prev_from_lock = res.get("previous_language")
                         if isinstance(prev_from_lock, str) and is_supported_language_code(prev_from_lock):
-                            old_lang = normalize_language_code(prev_from_lock, format="full")
+                            normalized_prev = normalize_language_code(prev_from_lock, format="full")
+                            old_lang = normalized_prev
+                            previous_explicit_durable = normalized_prev
                         elif prev_from_lock is not None:
                             old_lang = prev_from_lock
-                        elif old_lang is None:
-                            old_lang = get_global_language_full()
+                            previous_explicit_durable = str(prev_from_lock)
+                        else:
+                            previous_explicit_durable = None
+                            if old_lang is None:
+                                old_lang = get_global_language_full()
                     elif old_lang is None:
                         old_lang = get_global_language_full()
                 else:
@@ -1184,7 +1230,23 @@ async def _apply_setting_mutation(
                 if ledger_err:
                     try:
                         if callable(apply_hook):
-                            if old_lang and is_supported_language_code(old_lang):
+                            if previous_explicit_durable is None:
+                                clear_char_lang_hook = _HOST_HOOKS.get("clear_character_language_preference")
+                                if callable(clear_char_lang_hook):
+                                    clear_res = await clear_char_lang_hook(lanlan_name)
+                                    if isinstance(clear_res, dict) and clear_res.get("success") is False:
+                                        logger.error(
+                                            "[%s] self_settings character_language ledger-failure clear compensation failed: %r",
+                                            lanlan_name,
+                                            clear_res,
+                                        )
+                                else:
+                                    logger.error(
+                                        "[%s] self_settings character_language ledger-failure compensation skipped: "
+                                        "no prior explicit override existed and no clear hook is registered",
+                                        lanlan_name,
+                                    )
+                            elif is_supported_language_code(previous_explicit_durable):
                                 comp_kwargs: dict[str, Any] = {}
                                 try:
                                     comp_sig = inspect.signature(apply_hook)
@@ -1198,7 +1260,17 @@ async def _apply_setting_mutation(
                                         comp_kwargs["expected_language"] = effective_target
                                 except (TypeError, ValueError):
                                     logger.debug("self_settings char_lang compensation signature inspect skipped")
-                                await apply_hook(lanlan_name, old_lang, **comp_kwargs)
+                                comp_res = await apply_hook(lanlan_name, previous_explicit_durable, **comp_kwargs)
+                                if not isinstance(comp_res, dict) or (
+                                    comp_res.get("drifted") is True
+                                    or comp_res.get("conflict") is True
+                                    or (comp_res.get("success") is not True and not comp_res.get("partial_success"))
+                                ):
+                                    logger.error(
+                                        "[%s] self_settings character_language ledger-failure compensation incomplete: %r",
+                                        lanlan_name,
+                                        comp_res,
+                                    )
                         else:
                             mgr = sm.get(lanlan_name)
                             setter = getattr(mgr, "set_user_language", None) if mgr is not None else None
@@ -1290,36 +1362,44 @@ async def _apply_setting_mutation(
                         logger.error("self_settings voice ledger-failure compensation failed: %s", comp_exc)
                     return {"success": False, "error": ledger_err}
 
-            refresh_hook = _HOST_HOOKS.get("refresh_character_voice")
-            if callable(refresh_hook):
-                await refresh_hook(
-                    lanlan_name,
-                    sm,
-                    is_current,
-                    old_voice,
-                    voice_str,
-                    cleared=clearing_voice,
-                )
-            else:
-                mgr = sm.get(lanlan_name)
-                if is_current and mgr is not None and getattr(mgr, "is_active", False):
-                    notify_ended = getattr(mgr, "send_session_ended_by_server", None)
-                    if callable(notify_ended):
-                        await notify_ended()
-                    await mgr.end_session(by_server=True)
-                init_one_hook = _HOST_HOOKS.get("get_init_one_catgirl")
-                if callable(init_one_hook):
-                    init_one = init_one_hook()
-                    if callable(init_one):
-                        await init_one(lanlan_name, is_new=False)
+            runtime_sync_failed = False
+            try:
+                refresh_hook = _HOST_HOOKS.get("refresh_character_voice")
+                if callable(refresh_hook):
+                    await refresh_hook(
+                        lanlan_name,
+                        sm,
+                        is_current,
+                        old_voice,
+                        voice_str,
+                        cleared=clearing_voice,
+                    )
+                else:
+                    mgr = sm.get(lanlan_name)
+                    if is_current and mgr is not None and getattr(mgr, "is_active", False):
+                        notify_ended = getattr(mgr, "send_session_ended_by_server", None)
+                        if callable(notify_ended):
+                            await notify_ended()
+                        await mgr.end_session(by_server=True)
+                    init_one_hook = _HOST_HOOKS.get("get_init_one_catgirl")
+                    if callable(init_one_hook):
+                        init_one = init_one_hook()
+                        if callable(init_one):
+                            await init_one(lanlan_name, is_new=False)
+            except Exception as sync_exc:
+                runtime_sync_failed = True
+                logger.warning("[%s] self_settings voice post-commit runtime sync failed: %s", lanlan_name, sync_exc)
 
-            return {
+            voice_result: dict[str, Any] = {
                 "success": True,
                 "change": change,
                 "old_value": old_voice,
                 "new_value": voice_str,
                 "summary": f"{old_voice or '-'} -> {voice_str or '-'}",
             }
+            if runtime_sync_failed:
+                voice_result["runtime_sync_failed"] = True
+            return voice_result
 
         return await _run_cancellation_shielded(_commit_voice_unit())
 
@@ -1371,31 +1451,43 @@ async def _apply_setting_mutation(
                         logger.error("self_settings user_profile ledger-failure compensation failed: %s", comp_exc)
                     return {"success": False, "error": ledger_err}
 
+            runtime_sync_failed = False
             reload_hook = _HOST_HOOKS.get("get_initialize_character_data")
             if callable(reload_hook):
                 reloader = reload_hook()
                 if callable(reloader):
-                    await reloader()
+                    try:
+                        await reloader()
+                    except Exception as sync_exc:
+                        runtime_sync_failed = True
+                        logger.warning("self_settings user_profile post-commit reload failed: %s", sync_exc)
 
             summary_parts = [f"{k}: {old_subset[k] or '-'} -> {new_subset[k] or '-'}" for k in new_subset]
-            return {
+            profile_result: dict[str, Any] = {
                 "success": True,
                 "change": change,
                 "old_value": old_subset,
                 "new_value": new_subset,
                 "summary": "; ".join(summary_parts),
             }
+            if runtime_sync_failed:
+                profile_result["runtime_sync_failed"] = True
+            return profile_result
 
         return await _run_cancellation_shielded(_commit_user_profile_unit())
 
-    # 7. User rename (under _ugc_sync_lock + rename event).
+    # 7. User rename (under character_config_mutation_lock -> _ugc_sync_lock + rename event).
     if spec.storage == "user_rename":
         new_name = str(target_value or "").strip()
         if not new_name:
             return {"success": False, "error": "empty_profile_name"}
 
         async def _commit_user_rename_unit() -> dict[str, Any]:
-            async with _get_ugc_sync_lock():
+            async with AsyncExitStack() as lock_stack:
+                await lock_stack.enter_async_context(character_config_mutation_lock)
+                ugc_lock = _get_ugc_sync_lock()
+                if ugc_lock is not None and ugc_lock is not character_config_mutation_lock:
+                    await lock_stack.enter_async_context(ugc_lock)
                 rb_err = await _check_rollback_target_still_applied(active_ledger, rollback_change_id)
                 if rb_err:
                     return {"success": False, "error": rb_err}
@@ -1434,19 +1526,27 @@ async def _apply_setting_mutation(
                         logger.error("self_settings user_rename ledger-failure compensation failed: %s", comp_exc)
                     return {"success": False, "error": ledger_err}
 
+            runtime_sync_failed = False
             reload_hook = _HOST_HOOKS.get("get_initialize_character_data")
             if callable(reload_hook):
                 reloader = reload_hook()
                 if callable(reloader):
-                    await reloader()
+                    try:
+                        await reloader()
+                    except Exception as sync_exc:
+                        runtime_sync_failed = True
+                        logger.warning("self_settings user_rename post-commit reload failed: %s", sync_exc)
 
-            return {
+            rename_result: dict[str, Any] = {
                 "success": True,
                 "change": change,
                 "old_value": old_name,
                 "new_value": new_name,
                 "summary": f"{old_name or '-'} -> {new_name}",
             }
+            if runtime_sync_failed:
+                rename_result["runtime_sync_failed"] = True
+            return rename_result
 
         return await _run_cancellation_shielded(_commit_user_rename_unit())
 
@@ -1607,7 +1707,7 @@ async def _apply_setting_mutation(
                     if init_one_succeeded:
                         await _do_clear_recent()
 
-                async def _rollback_persona_override_surgically() -> None:
+                async def _rollback_persona_override_surgically() -> bool:
                     try:
                         async with character_config_mutation_lock:
                             latest_chars = await cm.aload_characters()
@@ -1618,10 +1718,10 @@ async def _apply_setting_mutation(
                                 else None
                             )
                             if not isinstance(latest_char, dict):
-                                return
+                                return False
                             current_override = get_reserved(latest_char, "persona_override", default=None)
                             if _json_hash(current_override) != expected_override_hash:
-                                return
+                                return False
                             if prev_override_snapshot is _MISSING:
                                 delete_reserved(latest_char, "persona_override")
                             else:
@@ -1649,13 +1749,16 @@ async def _apply_setting_mutation(
                             _PERSONA_PRESET_OWNERSHIP_SEQ[lanlan_name] = (
                                 _PERSONA_PRESET_OWNERSHIP_SEQ.get(lanlan_name, 0) + 1
                             )
+                            return True
                     except Exception as rb_exc:
                         logger.error(
                             "[%s] self_settings persona_preset rollback save failed: %s",
                             lanlan_name,
                             rb_exc,
                         )
+                        return False
 
+                init_one: Any = None
                 try:
                     mgr = sm.get(lanlan_name) if is_current else None
                     if mgr is not None:
@@ -1818,7 +1921,16 @@ async def _apply_setting_mutation(
                     reverts_change_id=rollback_change_id,
                 )
                 if ledger_err:
-                    await _rollback_persona_override_surgically()
+                    restored_disk = await _rollback_persona_override_surgically()
+                    if restored_disk and callable(init_one):
+                        try:
+                            await init_one(lanlan_name, is_new=False)
+                        except Exception as reinit_exc:
+                            logger.error(
+                                "[%s] self_settings persona_preset ledger-failure init_one compensation failed: %s",
+                                lanlan_name,
+                                reinit_exc,
+                            )
                     return {"success": False, "error": ledger_err}
                 return {
                     "success": True,
@@ -1847,6 +1959,9 @@ def _build_diffs(spec: SettingSpec, old_value: Any, new_value: Any, lang: str) -
             if prev_str != next_str:
                 diffs.append({"field": field_name, "before": prev_str, "after": next_str})
         return diffs
+
+    if value_matches(old_value, new_value):
+        return []
 
     return [
         {
@@ -2417,6 +2532,31 @@ async def handle_self_settings_action(
                 "acted": False,
             }
         target_value = resolved_preset
+
+    # Universal no-op early exit across all writable settings: when the requested
+    # value already matches the current state, return a read-only confirmation without
+    # emitting a card, writing disk, restarting sessions, clearing history, or logging a change.
+    if spec.key == "user.profile":
+        is_noop = not _build_diffs(spec, state.get("value"), target_value, norm_lang)
+    elif spec.key == "ui.language":
+        is_noop = (
+            state.get("raw_override") is None
+            if target_value is None
+            else value_matches(state.get("value"), target_value)
+        )
+    else:
+        is_noop = value_matches(state.get("value"), target_value)
+
+    if is_noop and not (spec.key == "character.voice_id" and voice_valid is False):
+        label = setting_human_label(spec.key, norm_lang)
+        summary = _format_value_display(spec, state.get("value"), norm_lang)
+        return {
+            "status": "unchanged",
+            "setting_key": spec.key,
+            "text": loc_self_settings(RESULT_GET_VALUE, norm_lang).format(label=label, value=summary),
+            "value": state.get("value"),
+            "acted": False,
+        }
 
     conflict_report = _conflict_checker.check(
         spec,
