@@ -519,10 +519,20 @@ class Reporter:
         raw_summary = str(summary or "")
         raw_shown = str(shown) if shown is not None else ""
         raw_error = str(error_message or "")
-        resolved_spoken_brief = build_spoken_brief(
-            spoken_brief if spoken_brief is not None else raw_summary,
-            max_tokens=TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS,
-        )
+        # Auto-generate the 250-token spoken_brief only for task_agent commissions
+        # (which persist full_result and render companion cards). Direct plugin
+        # completions keep their full summary/detail budget unless explicitly given.
+        resolved_spoken_brief: str | None = None
+        if spoken_brief is not None:
+            resolved_spoken_brief = build_spoken_brief(
+                spoken_brief,
+                max_tokens=TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS,
+            )
+        elif channel == "task_agent":
+            resolved_spoken_brief = build_spoken_brief(
+                raw_summary,
+                max_tokens=TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS,
+            )
         resolved_outcome_brief = extract_outcome_brief(
             outcome_brief if outcome_brief is not None else (raw_shown or raw_summary or raw_error),
             max_chars=TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS,
@@ -550,7 +560,6 @@ class Reporter:
             "text": truncate_to_tokens(raw_shown, TASK_SUMMARY_MAX_TOKENS) if raw_shown else summary,
             "summary": summary,
             "detail": truncate_to_tokens(detail, TASK_LARGE_DETAIL_MAX_TOKENS) if detail else "",
-            "spoken_brief": resolved_spoken_brief,
             "outcome_brief": resolved_outcome_brief,
             "commission_ref": resolved_ref,
             "error_message": truncate_to_tokens(raw_error, TASK_ERROR_MAX_TOKENS) if raw_error else "",
@@ -562,6 +571,8 @@ class Reporter:
             "expires_in_s": expires_in_s,
             "title": commission.title,
         }
+        if resolved_spoken_brief is not None:
+            payload["spoken_brief"] = resolved_spoken_brief
         if isinstance(ui_notice, dict) and ui_notice:
             payload["ui_notice"] = _truncate_ui_notice(
                 ui_notice,
@@ -660,6 +671,7 @@ class Reporter:
         report: tuple[str, dict[str, Any]] | None = None,
         archive_full_result: str | None = None,
         archive_artifacts: list[dict[str, Any]] | None = None,
+        preserve_archive_full_result: bool = False,
         **values: Any,
     ) -> Transition:
         """Change a commission's status and store ``report`` in the same transaction.
@@ -680,6 +692,7 @@ class Reporter:
             leveled=with_level_up,
             archive_full_result=archive_full_result,
             archive_artifacts=archive_artifacts,
+            preserve_archive_full_result=preserve_archive_full_result,
             **values,
         )
         if moved.outbox_ids and self._sender is not None:

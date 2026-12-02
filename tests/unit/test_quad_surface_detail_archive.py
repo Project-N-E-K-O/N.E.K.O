@@ -24,15 +24,7 @@ from typing import Any
 
 import pytest
 
-from config.nekopower_settings import (
-    COMMISSION_ARCHIVE_FULL_RESULT_MAX_BYTES,
-    COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES,
-    COMMISSION_DIFF_FILE_MAX_BYTES,
-    COMMISSION_DIFF_MAX_FILES,
-    COMMISSION_DIFF_TOTAL_MAX_BYTES,
-    TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS,
-    TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS,
-)
+import config.nekopower_settings as np_settings
 from nekopower.host.commission_archive import (
     build_bounded_diff_snapshot,
     build_commission_ref,
@@ -95,7 +87,7 @@ def test_spoken_brief_strips_code_paths_and_caps_at_250_tokens() -> None:
         + ("Detailed explanation sentence with context. " * 120)
     )
     brief = build_spoken_brief(raw)
-    assert count_tokens(brief) <= TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS
+    assert count_tokens(brief) <= np_settings.TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS
     assert "```" not in brief
     assert "Traceback" not in brief
     assert "C:\\Users\\dev" not in brief
@@ -109,11 +101,11 @@ def test_outcome_brief_extracts_bounded_first_sentence() -> None:
     text = "# 完成报告\n已修改 3 个文件，12 项单测全部通过。后续还会继续观察日志情况。"
     brief = extract_outcome_brief(text)
     assert brief == "已修改 3 个文件，12 项单测全部通过。"
-    assert len(brief) <= TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS
+    assert len(brief) <= np_settings.TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS
 
     long_sentence = "A" * 100
     cut = extract_outcome_brief(long_sentence)
-    assert len(cut) == TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS
+    assert len(cut) == np_settings.TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS
     assert cut.endswith("…")
 
 
@@ -171,12 +163,12 @@ async def test_commission_archive_persistence_truncation_and_transactional_trans
         await ledger.transition(c1.id, "working")
 
         # 1) Plan submitted (approved_at=None) then approved (approved_at set).
-        oversized_plan = "步骤内容" * (COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES // 2)
+        oversized_plan = "步骤内容" * (np_settings.COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES // 2)
         submitted = await ledger.save_commission_plan_copy(c1.id, oversized_plan, approved_at=None)
         assert submitted.plan_truncated is True
         assert submitted.plan_approved_at is None
         assert submitted.plan_copy is not None
-        assert len(submitted.plan_copy.encode("utf-8")) <= COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES
+        assert len(submitted.plan_copy.encode("utf-8")) <= np_settings.COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES
 
         approved = await ledger.save_commission_plan_copy(c1.id, "# Final Plan\n1. Do X\n2. Do Y\n", approved=True)
         assert approved.plan_truncated is False
@@ -184,14 +176,14 @@ async def test_commission_archive_persistence_truncation_and_transactional_trans
         assert approved.plan_copy == "# Final Plan\n1. Do X\n2. Do Y\n"
 
         # 2) Full result written atomically with terminal transition; preserves plan_copy.
-        huge_result = "R" * (COMMISSION_ARCHIVE_FULL_RESULT_MAX_BYTES + 1024)
+        huge_result = "R" * (np_settings.COMMISSION_ARCHIVE_FULL_RESULT_MAX_BYTES + 1024)
         report = reporter.task_result_report(
             c1, channel="task_agent", success=True, summary=huge_result, status="completed"
         )
         assert report is not None
         _kind, payload = report
-        assert count_tokens(payload["spoken_brief"]) <= TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS
-        assert len(payload["outcome_brief"]) <= TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS
+        assert count_tokens(payload["spoken_brief"]) <= np_settings.TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS
+        assert len(payload["outcome_brief"]) <= np_settings.TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS
         assert payload["commission_ref"]["page"] == "commission"
         assert payload["commission_ref"]["commission"] == c1.id
 
@@ -208,7 +200,7 @@ async def test_commission_archive_persistence_truncation_and_transactional_trans
         assert kept is not None
         assert kept.full_result_truncated is True
         assert kept.full_result is not None
-        assert len(kept.full_result.encode("utf-8")) == COMMISSION_ARCHIVE_FULL_RESULT_MAX_BYTES
+        assert len(kept.full_result.encode("utf-8")) == np_settings.COMMISSION_ARCHIVE_FULL_RESULT_MAX_BYTES
         assert kept.plan_copy == "# Final Plan\n1. Do X\n2. Do Y\n"
         assert kept.plan_approved_at is not None
         assert len(kept.artifacts) == 1
@@ -223,6 +215,45 @@ async def test_commission_archive_persistence_truncation_and_transactional_trans
         await ledger.close()
 
 
+async def test_reporter_auto_populates_spoken_brief_only_for_task_agent_channel(tmp_path: Path) -> None:
+    ledger = await _make_ledger(tmp_path)
+    try:
+        reporter = Reporter(ledger)
+        long_summary = "Weather forecast summary sentence. " * 60
+        long_detail = "Detailed hourly forecast entry with humidity and wind. " * 80
+
+        c_plugin = await _file_commission(ledger, title="Weather lookup")
+        plugin_report = reporter.task_result_report(
+            c_plugin,
+            channel="plugin",
+            success=True,
+            summary=long_summary,
+            detail=long_detail,
+            status="completed",
+        )
+        assert plugin_report is not None
+        _, plugin_payload = plugin_report
+        assert "spoken_brief" not in plugin_payload
+        assert count_tokens(plugin_payload["detail"]) > np_settings.TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS
+
+        c_agent = await _file_commission(ledger, title="Refactor module")
+        agent_report = reporter.task_result_report(
+            c_agent,
+            channel="task_agent",
+            success=True,
+            summary=long_summary,
+            detail=long_detail,
+            status="completed",
+        )
+        assert agent_report is not None
+        _, agent_payload = agent_report
+        assert "spoken_brief" in agent_payload
+        assert agent_payload["spoken_brief"]
+        assert count_tokens(agent_payload["spoken_brief"]) <= np_settings.TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS
+    finally:
+        await ledger.close()
+
+
 def test_with_level_up_updates_spoken_brief_only_when_present() -> None:
     reached = {"preset": "scout", "title": "links", "level": 4, "was": 3, "lang": "en"}
     legacy = {"task_id": "c", "summary": "Done.", "detail": "Done.", "text": "Done.", "status": "completed"}
@@ -231,7 +262,7 @@ def test_with_level_up_updates_spoken_brief_only_when_present() -> None:
 
     modern = {**legacy, "spoken_brief": "word " * 260}
     modern_out = with_level_up(KIND_TASK_RESULT, modern, reached)
-    assert count_tokens(modern_out["spoken_brief"]) <= TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS
+    assert count_tokens(modern_out["spoken_brief"]) <= np_settings.TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS
     assert modern_out["spoken_brief"].endswith("just reached level 4.")
 
 
@@ -256,11 +287,11 @@ def test_bounded_diff_snapshot_caps_files_per_file_and_total_and_logs(tmp_path: 
             "additions": 500,
             "deletions": 10,
             "binary": False,
-            "size_bytes": COMMISSION_DIFF_FILE_MAX_BYTES + 1000,
-            "patch": "+" + ("x" * (COMMISSION_DIFF_FILE_MAX_BYTES + 500)),
+            "size_bytes": np_settings.COMMISSION_DIFF_FILE_MAX_BYTES + 1000,
+            "patch": "+" + ("x" * (np_settings.COMMISSION_DIFF_FILE_MAX_BYTES + 500)),
         },
     ]
-    for i in range(COMMISSION_DIFF_MAX_FILES + 5):
+    for i in range(np_settings.COMMISSION_DIFF_MAX_FILES + 5):
         entries.append(
             {
                 "path": f"src/f_{i}.py",
@@ -278,13 +309,13 @@ def test_bounded_diff_snapshot_caps_files_per_file_and_total_and_logs(tmp_path: 
     assert saved is not None
     relpath, written_bytes, truncated = saved
     assert relpath == "outputs/diff-c_cap_test.json"
-    assert written_bytes <= COMMISSION_DIFF_TOTAL_MAX_BYTES
+    assert written_bytes <= np_settings.COMMISSION_DIFF_TOTAL_MAX_BYTES
     assert truncated is True
     assert any("wrote diff snapshot" in rec.message and "truncated=True" in rec.message for rec in caplog.records)
 
     loaded = read_diff_snapshot_sync(session_dir, relpath)
     assert loaded is not None
-    assert len(loaded["files"]) == COMMISSION_DIFF_MAX_FILES
+    assert len(loaded["files"]) == np_settings.COMMISSION_DIFF_MAX_FILES
     assert loaded["truncated"] is True
     # Binary entry keeps filename & size, drops patch.
     bin_meta = next(f for f in loaded["files"] if f["path"] == "assets/logo.png")
@@ -293,7 +324,7 @@ def test_bounded_diff_snapshot_caps_files_per_file_and_total_and_logs(tmp_path: 
     # Oversized per-file patch is bounded.
     huge_patch = loaded["patches"]["src/huge.py"]
     assert huge_patch["truncated"] is True
-    assert len(huge_patch["patch"].encode("utf-8")) <= COMMISSION_DIFF_FILE_MAX_BYTES
+    assert len(huge_patch["patch"].encode("utf-8")) <= np_settings.COMMISSION_DIFF_FILE_MAX_BYTES
 
 
 async def test_worktree_capture_diff_entries_includes_tracked_untracked_and_binary(
@@ -378,8 +409,6 @@ async def test_worktree_capture_diff_entries_includes_tracked_untracked_and_bina
         assert len(snap["files"]) == 5
 
         # Per-file cap truncates during capture and propagates truncated=True.
-        import config.nekopower_settings as np_settings
-
         monkeypatch.setattr(np_settings, "COMMISSION_DIFF_FILE_MAX_BYTES", 40)
         per_file_entries = await mgr.capture_diff_entries(wt, merged)
         first_text = next(item for item in per_file_entries if not item["binary"])
@@ -464,7 +493,9 @@ def test_write_diff_snapshot_guards_metadata_overflow_and_temp_symlinks(
     assert not (session_dir / "outputs" / "diff-c_sym.json").exists()
 
 
-async def test_manual_landing_end_preserves_existing_archived_full_result(tmp_path: Path) -> None:
+async def test_manual_landing_end_preserves_existing_archived_full_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from nekopower.host.service import NekoPowerHost
 
     host = NekoPowerHost(root=tmp_path / "np_preserve")
@@ -490,6 +521,13 @@ async def test_manual_landing_end_preserves_existing_archived_full_result(tmp_pa
         assert ended_blocked is True
         await host.ledger.transition(comm.id, "working", reason="user asked to land", only_from=("blocked",))
 
+        # Even if external archive pre-read fails, the SQLite transaction must still preserve original full_result.
+        orig_get_archive = host.ledger.get_commission_archive
+
+        async def _boom_archive(_cid: str) -> object:
+            raise RuntimeError("transient read failure")
+
+        monkeypatch.setattr(host.ledger, "get_commission_archive", _boom_archive)
         landing_note = "Merged into the project's directory: router.py."
         ended_done = await host.task_agents._end(
             comm.id,
@@ -501,6 +539,7 @@ async def test_manual_landing_end_preserves_existing_archived_full_result(tmp_pa
         )
         assert ended_done is True
 
+        monkeypatch.setattr(host.ledger, "get_commission_archive", orig_get_archive)
         done_comm = await host.ledger.get(comm.id)
         archive = await host.ledger.get_commission_archive(comm.id)
         assert done_comm is not None
@@ -512,7 +551,7 @@ async def test_manual_landing_end_preserves_existing_archived_full_result(tmp_pa
 
 
 def test_spoken_brief_preserves_narrative_after_non_log_stderr_and_skips_only_log_blocks() -> None:
-    # Counterexample from review: inline narrative mention of stderr must NOT drop trailing prose.
+    # Counterexample 1: inline narrative mention of stderr must NOT drop trailing prose.
     narrative = (
         "\u4fee\u597d\u4e86\u89e3\u6790\u5668\u3002\n"
         "stderr: \u6d4b\u8bd5\u671f\u95f4\u65e0\u8f93\u51fa\u3002\n"
@@ -522,6 +561,12 @@ def test_spoken_brief_preserves_narrative_after_non_log_stderr_and_skips_only_lo
     assert "\u4fee\u597d\u4e86\u89e3\u6790\u5668" in brief_narrative
     assert "52" in brief_narrative
     assert "parser.py" in brief_narrative
+
+    # Counterexample 2: plain indented prose under stderr: without explicit log/trace signatures is preserved.
+    indented_prose = "Summary:\nstderr:\n  No errors were reported.\n  All 52 tests passed."
+    brief_indented = build_spoken_brief(indented_prose)
+    assert "No errors were reported." in brief_indented
+    assert "All 52 tests passed." in brief_indented
 
     # Confirmed multi-line stderr log dump in the middle drops only the log dump, keeping trailing prose.
     with_log_dump = (
@@ -552,6 +597,9 @@ def test_spoken_brief_preserves_narrative_after_non_log_stderr_and_skips_only_lo
 
 
 def test_write_diff_snapshot_merges_multiple_landings_for_same_commission(tmp_path: Path) -> None:
+    import concurrent.futures
+    import threading
+
     session_dir = tmp_path / "sess_multi"
     session_dir.mkdir()
 
@@ -615,6 +663,34 @@ def test_write_diff_snapshot_merges_multiple_landings_for_same_commission(tmp_pa
     assert "+b_v2" in loaded["patches"]["src/b.py"]["patch"]
     assert "+b_v1" not in loaded["patches"]["src/b.py"]["patch"]
     assert "+c_new" in loaded["patches"]["src/c.py"]["patch"]
+
+    # Concurrent merges on the same commission serialize under the per-snapshot lock without losing files.
+    barrier = threading.Barrier(8)
+
+    def _worker(idx: int) -> tuple[str, int, bool] | None:
+        barrier.wait()
+        return write_diff_snapshot_sync(
+            session_dir,
+            "c_race",
+            [
+                {
+                    "path": f"src/part_{idx}.py",
+                    "status": "A",
+                    "additions": 1,
+                    "deletions": 0,
+                    "binary": False,
+                    "size_bytes": 20,
+                    "patch": f"@@ -0,0 +1 @@\n+val_{idx}\n",
+                }
+            ],
+        )
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(_worker, range(8)))
+    assert all(res is not None for res in results)
+    race_loaded = read_diff_snapshot_sync(session_dir, results[0][0])
+    assert race_loaded is not None
+    assert {item["path"] for item in race_loaded["files"]} == {f"src/part_{i}.py" for i in range(8)}
 
 
 def test_extract_doing_step_strips_duplicate_commission_title_prefix() -> None:

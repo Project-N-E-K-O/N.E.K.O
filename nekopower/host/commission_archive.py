@@ -25,6 +25,8 @@ import json
 import logging
 import os
 import re
+import threading
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -177,15 +179,45 @@ def _strip_fenced_blocks(text: str, *, keep_short_blocks: bool) -> str:
     return "\n".join(out_lines).strip()
 
 
-def _is_log_or_trace_line(line: str) -> bool:
-    """Return True when ``line`` looks like a raw log record, stack frame, or indented trace line."""
-    if not line.strip():
+class _SnapshotLock:
+    """Weak-referenceable mutex context manager for per-snapshot mutual exclusion."""
+
+    __slots__ = ("_lock", "__weakref__")
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def __enter__(self) -> _SnapshotLock:
+        self._lock.acquire()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._lock.release()
+
+
+_DIFF_SNAPSHOT_LOCKS_GUARD = threading.Lock()
+_DIFF_SNAPSHOT_LOCKS: weakref.WeakValueDictionary[tuple[str, str], _SnapshotLock] = (
+    weakref.WeakValueDictionary()
+)
+
+
+def _diff_snapshot_lock(resolved_base: Path, relpath: str) -> _SnapshotLock:
+    """Return a strong-referenced per-snapshot lock holder scoped to ``(session_dir, diff_relpath)``."""
+    key = (os.path.normcase(str(resolved_base)), relpath)
+    with _DIFF_SNAPSHOT_LOCKS_GUARD:
+        holder = _DIFF_SNAPSHOT_LOCKS.get(key)
+        if holder is None:
+            holder = _SnapshotLock()
+            _DIFF_SNAPSHOT_LOCKS[key] = holder
+        return holder
+
+
+def _is_explicit_log_or_trace_line(line: str) -> bool:
+    """Return True only when ``line`` carries an explicit log-record or stack-frame signature."""
+    stripped = line.lstrip(" \t")
+    if not stripped:
         return False
-    return bool(
-        _LOG_LINE_RE.match(line)
-        or _TRACEBACK_START_RE.match(line)
-        or line.startswith((" ", "\t"))
-    )
+    return bool(_LOG_LINE_RE.match(stripped) or _TRACEBACK_START_RE.match(line))
 
 
 def _strip_raw_log_blocks(text: str) -> str:
@@ -213,19 +245,52 @@ def _strip_raw_log_blocks(text: str) -> str:
                 break
             continue
 
-        # 2) Labelled log cue (stdout:/stderr:/etc.): only drop when followed by >=2 log/trace lines.
+        # 2) Labelled log cue (stdout:/stderr:/etc.): require an explicit log/trace line first;
+        # plain indented prose is never treated as a log block.
         if _LABELLED_LOG_HEADER_RE.match(line):
             probe = idx + 1
             while probe < total and not lines[probe].strip():
                 probe += 1
-            run_end = probe
-            while run_end < total and _is_log_or_trace_line(lines[run_end]):
-                run_end += 1
-            if run_end < total and run_end > probe and _TRACEBACK_EXC_RE.match(lines[run_end].strip()):
-                run_end += 1
-            if (run_end - probe) >= 2:
-                idx = run_end
-                continue
+            if probe < total and _is_explicit_log_or_trace_line(lines[probe]):
+                first_line = lines[probe]
+                base_indent = len(first_line) - len(first_line.lstrip(" \t"))
+                if _TRACEBACK_START_RE.match(first_line):
+                    run_end = probe + 1
+                    while run_end < total:
+                        nxt = lines[run_end]
+                        if not nxt.strip():
+                            break
+                        nxt_indent = len(nxt) - len(nxt.lstrip(" \t"))
+                        if _TRACEBACK_CONT_RE.match(nxt) or nxt_indent > base_indent:
+                            run_end += 1
+                            continue
+                        if _TRACEBACK_EXC_RE.match(nxt.strip()):
+                            run_end += 1
+                            break
+                        break
+                    if (run_end - probe) >= 2:
+                        idx = run_end
+                        continue
+                else:
+                    run_end = probe
+                    explicit_count = 0
+                    while run_end < total:
+                        nxt = lines[run_end]
+                        stripped_nxt = nxt.lstrip(" \t")
+                        if not stripped_nxt:
+                            break
+                        nxt_indent = len(nxt) - len(stripped_nxt)
+                        if _LOG_LINE_RE.match(stripped_nxt) or _TRACEBACK_START_RE.match(nxt):
+                            explicit_count += 1
+                            run_end += 1
+                            continue
+                        if explicit_count > 0 and nxt_indent > base_indent:
+                            run_end += 1
+                            continue
+                        break
+                    if explicit_count >= 1 and (run_end - probe) >= 2:
+                        idx = run_end
+                        continue
 
         # 3) Stand-alone contiguous log dump (>=3 timestamped/severity log lines).
         if _LOG_LINE_RE.match(line):
@@ -587,139 +652,145 @@ def write_diff_snapshot_sync(
     base = Path(session_dir)
     if not base.is_dir() or base.is_symlink():
         return None
+    try:
+        resolved_base = base.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
     relpath = diff_snapshot_relpath(commission_id)
     outputs_dir = base / _DIFF_SNAPSHOT_SUBDIR
     if outputs_dir.is_symlink():
         return None
     outputs_dir.mkdir(parents=True, exist_ok=True)
 
-    effective_entries = list(entries)
-    prior_truncated = False
-    if merge_existing:
-        existing = read_diff_snapshot_sync(base, relpath)
-        if isinstance(existing, dict) and isinstance(existing.get("files"), list):
-            merged_by_path: dict[str, dict[str, Any]] = {}
-            existing_patches = existing.get("patches") if isinstance(existing.get("patches"), dict) else {}
-            for old_meta in existing["files"]:
-                if not isinstance(old_meta, dict):
-                    continue
-                old_path = validate_diff_relpath(str(old_meta.get("path") or "").replace("\\", "/"))
-                if old_path is None:
-                    continue
-                old_patch_entry = existing_patches.get(old_path) if isinstance(existing_patches, dict) else None
-                if not isinstance(old_patch_entry, dict):
-                    old_patch_entry = {}
-                merged_by_path[old_path] = {
-                    "path": old_path,
-                    "status": old_meta.get("status", "M"),
-                    "additions": old_meta.get("additions", 0),
-                    "deletions": old_meta.get("deletions", 0),
-                    "binary": bool(old_meta.get("binary", old_patch_entry.get("binary", False))),
-                    "size_bytes": old_meta.get("size_bytes", old_patch_entry.get("size_bytes")),
-                    "patch": str(old_patch_entry.get("patch") or ""),
-                    "truncated": bool(old_patch_entry.get("truncated", False)),
-                    "omitted_by_budget": bool(old_patch_entry.get("omitted_by_budget", False)),
-                }
-            for new_item in entries:
-                if not isinstance(new_item, dict):
-                    continue
-                new_path = validate_diff_relpath(str(new_item.get("path") or "").replace("\\", "/"))
-                if new_path is None:
-                    continue
-                merged_by_path[new_path] = dict(new_item, path=new_path)
-            effective_entries = list(merged_by_path.values())
-            prior_truncated = bool(existing.get("truncated", False))
+    lock = _diff_snapshot_lock(resolved_base, relpath)
+    with lock:
+        effective_entries = list(entries)
+        prior_truncated = False
+        if merge_existing:
+            existing = _read_diff_snapshot_unlocked(base, relpath)
+            if isinstance(existing, dict) and isinstance(existing.get("files"), list):
+                merged_by_path: dict[str, dict[str, Any]] = {}
+                existing_patches = existing.get("patches") if isinstance(existing.get("patches"), dict) else {}
+                for old_meta in existing["files"]:
+                    if not isinstance(old_meta, dict):
+                        continue
+                    old_path = validate_diff_relpath(str(old_meta.get("path") or "").replace("\\", "/"))
+                    if old_path is None:
+                        continue
+                    old_patch_entry = existing_patches.get(old_path) if isinstance(existing_patches, dict) else None
+                    if not isinstance(old_patch_entry, dict):
+                        old_patch_entry = {}
+                    merged_by_path[old_path] = {
+                        "path": old_path,
+                        "status": old_meta.get("status", "M"),
+                        "additions": old_meta.get("additions", 0),
+                        "deletions": old_meta.get("deletions", 0),
+                        "binary": bool(old_meta.get("binary", old_patch_entry.get("binary", False))),
+                        "size_bytes": old_meta.get("size_bytes", old_patch_entry.get("size_bytes")),
+                        "patch": str(old_patch_entry.get("patch") or ""),
+                        "truncated": bool(old_patch_entry.get("truncated", False)),
+                        "omitted_by_budget": bool(old_patch_entry.get("omitted_by_budget", False)),
+                    }
+                for new_item in entries:
+                    if not isinstance(new_item, dict):
+                        continue
+                    new_path = validate_diff_relpath(str(new_item.get("path") or "").replace("\\", "/"))
+                    if new_path is None:
+                        continue
+                    merged_by_path[new_path] = dict(new_item, path=new_path)
+                effective_entries = list(merged_by_path.values())
+                prior_truncated = bool(existing.get("truncated", False))
 
-    snapshot = build_bounded_diff_snapshot(
-        commission_id,
-        effective_entries,
-        file_max_bytes=file_max_bytes,
-        total_max_bytes=total_max_bytes,
-        max_files=max_files,
-    )
-    if prior_truncated:
-        snapshot["truncated"] = True
-    total_cap = COMMISSION_DIFF_TOTAL_MAX_BYTES if total_max_bytes is None else max(0, int(total_max_bytes))
-    encoded = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    # Guard final serialized JSON size including metadata wrapper against total_cap.
-    if len(encoded) > total_cap:
-        snapshot["truncated"] = True
+        snapshot = build_bounded_diff_snapshot(
+            commission_id,
+            effective_entries,
+            file_max_bytes=file_max_bytes,
+            total_max_bytes=total_max_bytes,
+            max_files=max_files,
+        )
+        if prior_truncated:
+            snapshot["truncated"] = True
+        total_cap = COMMISSION_DIFF_TOTAL_MAX_BYTES if total_max_bytes is None else max(0, int(total_max_bytes))
         encoded = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        overflow = len(encoded) - total_cap
-        # 1) Trim patches from the tail until serialized size fits total_cap.
-        for file_meta in reversed(snapshot["files"]):
-            if overflow <= 0:
-                break
-            entry = snapshot["patches"].get(file_meta["path"])
-            if not isinstance(entry, dict) or not entry.get("patch"):
-                continue
-            raw_bytes = len(str(entry["patch"]).encode("utf-8"))
-            keep = max(0, raw_bytes - overflow - 64)
-            trimmed, _ = truncate_utf8_bytes(str(entry["patch"]), keep)
-            entry["patch"] = trimmed
-            entry["truncated"] = True
-            if not trimmed and raw_bytes > 0:
-                entry["omitted_by_budget"] = True
-            encoded = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-            overflow = len(encoded) - total_cap
-        # 2) If metadata alone still exceeds total_cap, drop tail file entries until it fits.
-        while overflow > 0 and snapshot["files"]:
-            dropped = snapshot["files"].pop()
-            snapshot["patches"].pop(dropped["path"], None)
-            encoded = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-            overflow = len(encoded) - total_cap
-        # 3) If even the empty wrapper exceeds total_cap, refuse to write an oversized snapshot.
+        # Guard final serialized JSON size including metadata wrapper against total_cap.
         if len(encoded) > total_cap:
-            logger.warning(
-                "commission %s: diff snapshot metadata (%d bytes) exceeds total_cap=%d; skipping write",
-                commission_id,
-                len(encoded),
-                total_cap,
-            )
-            return None
-
-    target = base / relpath
-    tmp = target.with_name(target.name + ".tmp")
-    if target.is_symlink() or tmp.is_symlink():
-        logger.warning("commission %s: refusing to write diff snapshot through symlink", commission_id)
-        return None
-    open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    fd: int | None = None
-    try:
-        try:
-            fd = os.open(tmp, open_flags, 0o600)
-        except FileExistsError:
-            if tmp.is_symlink():
-                logger.warning("commission %s: refusing to follow symlink temp file", commission_id)
+            snapshot["truncated"] = True
+            encoded = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            overflow = len(encoded) - total_cap
+            # 1) Trim patches from the tail until serialized size fits total_cap.
+            for file_meta in reversed(snapshot["files"]):
+                if overflow <= 0:
+                    break
+                entry = snapshot["patches"].get(file_meta["path"])
+                if not isinstance(entry, dict) or not entry.get("patch"):
+                    continue
+                raw_bytes = len(str(entry["patch"]).encode("utf-8"))
+                keep = max(0, raw_bytes - overflow - 64)
+                trimmed, _ = truncate_utf8_bytes(str(entry["patch"]), keep)
+                entry["patch"] = trimmed
+                entry["truncated"] = True
+                if not trimmed and raw_bytes > 0:
+                    entry["omitted_by_budget"] = True
+                encoded = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                overflow = len(encoded) - total_cap
+            # 2) If metadata alone still exceeds total_cap, drop tail file entries until it fits.
+            while overflow > 0 and snapshot["files"]:
+                dropped = snapshot["files"].pop()
+                snapshot["patches"].pop(dropped["path"], None)
+                encoded = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                overflow = len(encoded) - total_cap
+            # 3) If even the empty wrapper exceeds total_cap, refuse to write an oversized snapshot.
+            if len(encoded) > total_cap:
+                logger.warning(
+                    "commission %s: diff snapshot metadata (%d bytes) exceeds total_cap=%d; skipping write",
+                    commission_id,
+                    len(encoded),
+                    total_cap,
+                )
                 return None
-            # Clear a leftover regular temp file from an interrupted prior write once.
-            tmp.unlink(missing_ok=True)
-            fd = os.open(tmp, open_flags, 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            fd = None
-            handle.write(encoded)
-            handle.flush()
-            os.fsync(handle.fileno())
-        if target.is_symlink():
-            tmp.unlink(missing_ok=True)
-            logger.warning("commission %s: target diff snapshot became symlink; aborting replace", commission_id)
+
+        target = base / relpath
+        tmp = target.with_name(target.name + ".tmp")
+        if target.is_symlink() or tmp.is_symlink():
+            logger.warning("commission %s: refusing to write diff snapshot through symlink", commission_id)
             return None
-        os.replace(tmp, target)
-    except OSError:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                # Best-effort descriptor cleanup; the write failure itself is logged below.
-                logger.debug("commission %s: closing diff snapshot temp fd failed", commission_id, exc_info=True)
+        open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd: int | None = None
         try:
-            if not tmp.is_symlink():
+            try:
+                fd = os.open(tmp, open_flags, 0o600)
+            except FileExistsError:
+                if tmp.is_symlink():
+                    logger.warning("commission %s: refusing to follow symlink temp file", commission_id)
+                    return None
+                # Clear a leftover regular temp file from an interrupted prior write once.
                 tmp.unlink(missing_ok=True)
+                fd = os.open(tmp, open_flags, 0o600)
+            with os.fdopen(fd, "wb") as handle:
+                fd = None
+                handle.write(encoded)
+                handle.flush()
+                os.fsync(handle.fileno())
+            if target.is_symlink():
+                tmp.unlink(missing_ok=True)
+                logger.warning("commission %s: target diff snapshot became symlink; aborting replace", commission_id)
+                return None
+            os.replace(tmp, target)
         except OSError:
-            # Best-effort temp file cleanup; the write failure itself is logged below.
-            logger.debug("commission %s: removing diff snapshot temp file failed", commission_id, exc_info=True)
-        logger.warning("commission %s: writing diff snapshot failed", commission_id, exc_info=True)
-        return None
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    # Best-effort descriptor cleanup; the write failure itself is logged below.
+                    logger.debug("commission %s: closing diff snapshot temp fd failed", commission_id, exc_info=True)
+            try:
+                if not tmp.is_symlink():
+                    tmp.unlink(missing_ok=True)
+            except OSError:
+                # Best-effort temp file cleanup; the write failure itself is logged below.
+                logger.debug("commission %s: removing diff snapshot temp file failed", commission_id, exc_info=True)
+            logger.warning("commission %s: writing diff snapshot failed", commission_id, exc_info=True)
+            return None
 
     logger.info(
         "commission %s: wrote diff snapshot %s (%d bytes, %d files, truncated=%s)",
@@ -732,8 +803,8 @@ def write_diff_snapshot_sync(
     return relpath, len(encoded), bool(snapshot["truncated"])
 
 
-def read_diff_snapshot_sync(session_dir: str | Path, diff_relpath: str) -> dict[str, Any] | None:
-    """Read a previously written diff snapshot JSON from ``<session_dir>/outputs/``. Blocking."""
+def _read_diff_snapshot_unlocked(session_dir: str | Path, diff_relpath: str) -> dict[str, Any] | None:
+    """Read a diff snapshot JSON without acquiring the per-snapshot lock. Blocking."""
     resolved = _resolve_snapshot_file(session_dir, diff_relpath)
     if resolved is None:
         return None
@@ -744,3 +815,19 @@ def read_diff_snapshot_sync(session_dir: str | Path, diff_relpath: str) -> dict[
     if not isinstance(data, dict) or not isinstance(data.get("files"), list):
         return None
     return data
+
+
+def read_diff_snapshot_sync(session_dir: str | Path, diff_relpath: str) -> dict[str, Any] | None:
+    """Read a previously written diff snapshot JSON from ``<session_dir>/outputs/``. Blocking."""
+    rel = validate_diff_relpath(diff_relpath)
+    if rel is None:
+        return None
+    base = Path(session_dir)
+    if not base.is_dir() or base.is_symlink():
+        return None
+    try:
+        resolved_base = base.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    with _diff_snapshot_lock(resolved_base, rel):
+        return _read_diff_snapshot_unlocked(base, rel)

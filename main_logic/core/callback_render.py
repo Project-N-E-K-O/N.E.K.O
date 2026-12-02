@@ -472,6 +472,7 @@ def _format_voice_swap_item(
     *,
     lanlan_name: str = "",
     master_name: str = "",
+    spoken: bool = True,
 ) -> str:
     """Render a single voice-mode pending_extra_replies entry to a bulleted
     line for the hot-swap injection.
@@ -508,7 +509,8 @@ def _format_voice_swap_item(
     )
     text = spoken_brief or summary or detail
     if text:
-        text = simplify_for_spoken_delivery(text)
+        if spoken:
+            text = simplify_for_spoken_delivery(text)
         if single_brief_mode:
             from config.nekopower_settings import TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS
             from utils.tokenize import truncate_to_tokens
@@ -549,6 +551,7 @@ def _render_pending_extra_replies_by_origin(
     lang: str,
     lanlan_name: str,
     master_name: str,
+    spoken: bool = True,
 ) -> str:
     """Render voice-mode ``pending_extra_replies`` into the hot-swap injection
     string, grouped by ``origin``.
@@ -599,7 +602,13 @@ def _render_pending_extra_replies_by_origin(
     blocks: list[str] = []
     if task_entries:
         items = [
-            _format_voice_swap_item(e, lang, lanlan_name=lanlan_name, master_name=master_name)
+            _format_voice_swap_item(
+                e,
+                lang,
+                lanlan_name=lanlan_name,
+                master_name=master_name,
+                spoken=spoken,
+            )
             for e in task_entries
         ]
         items = [s for s in items if s]
@@ -611,7 +620,13 @@ def _render_pending_extra_replies_by_origin(
             )
     if event_entries:
         items = [
-            _format_voice_swap_item(e, lang, lanlan_name=lanlan_name, master_name=master_name)
+            _format_voice_swap_item(
+                e,
+                lang,
+                lanlan_name=lanlan_name,
+                master_name=master_name,
+                spoken=spoken,
+            )
             for e in event_entries
         ]
         items = [s for s in items if s]

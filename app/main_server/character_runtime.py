@@ -2001,18 +2001,27 @@ async def _handle_agent_event(event: dict):
                             and not outcome_already_committed
                             and hasattr(mgr, "commit_task_outcome")
                         ):
+                            sent_direct_outcome = False
                             try:
-                                await mgr.commit_task_outcome(
-                                    outcome_delivery_id,
-                                    mode="attach" if direct_reply_sid else "standalone",
-                                    turn_id=direct_reply_sid,
-                                    block=outcome_block,
+                                sent_direct_outcome = bool(
+                                    await mgr.commit_task_outcome(
+                                        outcome_delivery_id,
+                                        mode="attach" if direct_reply_sid else "standalone",
+                                        turn_id=direct_reply_sid,
+                                        block=outcome_block,
+                                    )
                                 )
                             except Exception as e:
                                 logger.warning(
                                     "[EventBus] direct task_result task_outcome commit failed: %s",
                                     e,
                                 )
+                            if not sent_direct_outcome:
+                                remember_fn = getattr(
+                                    mgr, "_remember_pending_task_outcome_commit", None
+                                )
+                                if callable(remember_fn):
+                                    remember_fn(outcome_delivery_id, outcome_block)
                         # detail_text is a user-facing response; do not write it to logger.
                         logger.info(
                             "[EventBus] direct task_result reply delivered (detail_len=%d)",
@@ -2108,6 +2117,7 @@ async def _handle_agent_event(event: dict):
                         callback["output_hint"] = raw_output_hint
                     else:
                         callback["output_hint"] = _TASK_OUTCOME_CARD_OUTPUT_HINT
+                    callback["_task_outcome_output_hint"] = callback["output_hint"]
                 elif sent_question_card and isinstance(event.get("question"), dict):
                     q_hint = str(event["question"].get("output_hint") or "").strip()
                     if q_hint:

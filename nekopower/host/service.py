@@ -1407,7 +1407,6 @@ class NekoPowerHost:
                 raise ValueError("bad_path")
         archive = await self.ledger.get_commission_archive(commission_id)
         session = await self.ledger.get_session(commission.session_id) if commission.session_id else None
-        session_dir = commission.session_dir or (session.session_dir if session is not None else None)
 
         if archive is None or not archive.diff_relpath:
             if commission.route != "task_agent":
@@ -1437,11 +1436,36 @@ class NekoPowerHost:
                 raise LookupError(reason)
             return {"available": False, "reason": reason, "files": [], "truncated": False}
 
-        snapshot = (
-            await asyncio.to_thread(read_diff_snapshot_sync, session_dir, archive.diff_relpath)
-            if session_dir
-            else None
-        )
+        def _read_snapshot() -> dict[str, Any] | None:
+            candidates: list[Path] = []
+            if session is not None:
+                try:
+                    resolved_dir = Path(self.task_agents.session_dir_of(session))
+                    candidates.append(resolved_dir)
+                except ValueError:
+                    logger.debug("commission %s: skipping invalid session_dir_of target", commission_id)
+            if commission.session_dir:
+                cand = Path(commission.session_dir)
+                if cand not in candidates:
+                    candidates.append(cand)
+            if session is not None and session.session_dir:
+                cand = Path(session.session_dir)
+                if cand not in candidates:
+                    candidates.append(cand)
+            if session is None:
+                try:
+                    cand = self.paths.session_dir(commission.id, commission.project)
+                    if cand not in candidates:
+                        candidates.append(cand)
+                except ValueError:
+                    logger.debug("commission %s: skipping derived session_dir due to invalid path segments", commission_id)
+            for candidate in candidates:
+                found = read_diff_snapshot_sync(candidate, archive.diff_relpath)
+                if found is not None:
+                    return found
+            return None
+
+        snapshot = await asyncio.to_thread(_read_snapshot)
         if snapshot is None:
             if rel is not None:
                 raise LookupError("expired_or_removed")

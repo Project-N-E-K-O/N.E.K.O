@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import io
 import json
@@ -524,6 +525,62 @@ async def test_console_plan_falls_back_to_waiting_user_question_and_default_memb
             d_empty = (await client.get(f"/console/commissions/{c_empty.id}/diff", headers=headers)).json()
             assert d_empty["available"] is False
             assert d_empty["reason"] == "no_changes"
+
+            # Moved data folder: recorded session_dir no longer exists, snapshot lives under current host.paths.
+            old_dir = tmp_path / "removed_old_root" / "sessions" / "sess_moved"
+            moved_session = await host.ledger.create_session(
+                name="moved-member",
+                lanlan_name="Xiao8",
+                kind="line",
+                project="demo",
+                workdir=str(tmp_path / "work"),
+                session_dir=str(old_dir),
+                seat="tree",
+            )
+            c_moved, _ = await host.ledger.create(
+                lanlan_name="Xiao8",
+                title="Moved data root diff",
+                dispatch_text="Move",
+                user_text="Move",
+                source="dispatch",
+                route="task_agent",
+                project="demo",
+                session_dir=str(old_dir),
+                session_id=moved_session.id,
+            )
+            await host.ledger.transition(c_moved.id, "working")
+            current_session_dir = host.paths.session_dir(moved_session.id, moved_session.project)
+            current_session_dir.mkdir(parents=True, exist_ok=True)
+            moved_saved = write_diff_snapshot_sync(
+                current_session_dir,
+                c_moved.id,
+                [
+                    {
+                        "path": "src/moved.py",
+                        "status": "M",
+                        "additions": 1,
+                        "deletions": 0,
+                        "binary": False,
+                        "size_bytes": 24,
+                        "patch": "@@ -1 +1,2 @@\n+moved_ok\n",
+                    }
+                ],
+            )
+            assert moved_saved is not None
+            await host.ledger.save_commission_diff_relpath(c_moved.id, moved_saved[0])
+            await host.ledger.transition(c_moved.id, "done", reason="done")
+
+            d_moved = (await client.get(f"/console/commissions/{c_moved.id}/diff", headers=headers)).json()
+            assert d_moved["available"] is True
+            assert [f["path"] for f in d_moved["files"]] == ["src/moved.py"]
+            d_moved_file = (
+                await client.get(
+                    f"/console/commissions/{c_moved.id}/diff",
+                    params={"file": "src/moved.py"},
+                    headers=headers,
+                )
+            ).json()
+            assert "+moved_ok" in d_moved_file["patch"]
     finally:
         await host.shutdown()
 
@@ -808,9 +865,7 @@ async def test_doing_only_hud_update_skips_redundant_ledger_reads(monkeypatch: p
         worker = mount._updates_worker
         if worker is not None and not worker.done():
             worker.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await worker
-            except asyncio.CancelledError:
-                pass
         mount.hud._tasks.clear()
         mount.hud._tasks.update(saved_tasks)

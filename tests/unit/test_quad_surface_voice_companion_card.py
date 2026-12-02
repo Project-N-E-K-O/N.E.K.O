@@ -921,6 +921,7 @@ async def test_failed_commit_releases_eligibility_and_retries_on_reconnect(
     ws_back = _ConnectedWS()
     mgr_passive.websocket = ws_back
     flushed = await mgr_passive.flush_pending_task_outcome_commits()
+    await mgr_passive.flush_bg()
     assert flushed == 3
     committed_cids = {
         f["block"]["commissionId"]
@@ -928,6 +929,7 @@ async def test_failed_commit_releases_eligibility_and_retries_on_reconnect(
         if f.get("type") == "task_outcome_commit" and f.get("mode") == "standalone"
     }
     assert committed_cids == {"comm-passive-off", "comm-silent-off", "comm-pro-retry"}
+    assert len([f for f in ws_back.sent if f.get("type") == "task_outcome_commit"]) == 3
     assert cb_passive["_task_outcome_committed"] is True
     assert cb_pro["_task_outcome_committed"] is True
     # Subsequent flush is a no-op (no duplicates).
@@ -1211,3 +1213,455 @@ async def test_clear_chat_non_blocking_withdraw_and_drops_inflight_voice_timer(
         f.get("delivery_id") == "del-voice-old" and f.get("mode") == "withdraw"
         for f in ws.sent
     )
+
+
+@pytest.mark.asyncio
+async def test_websocket_reconnect_setter_auto_flushes_pending_cards_without_new_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Re-binding mgr.websocket on bare reconnect flushes buffered offline cards with no new turn or start_session."""
+    mgr = _OutcomeManager(ws=None)
+    monkeypatch.setattr(
+        character_runtime,
+        "_get_session_manager",
+        lambda name: mgr if name == "Neko" else None,
+    )
+
+    silent_event: dict[str, Any] = {
+        "event_type": "task_result",
+        "lanlan_name": "Neko",
+        "task_id": "comm-bare-reconn",
+        "channel": CHANNEL_TASK_AGENT,
+        "status": "completed",
+        "success": True,
+        "title": "Silent background check",
+        "source_kind": "task_agent",
+        "source_name": "Silent background check",
+        "text": "Finished while offline.",
+        "summary": "Finished while offline.",
+        "detail": "Finished while offline.",
+        "has_diff": True,
+        "landed_files_count": 1,
+        "delivery_mode": "silent",
+        "commission_ref": {"page": "commission", "commission": "comm-bare-reconn", "tab": "diff"},
+    }
+    await character_runtime._handle_agent_event(silent_event)
+    assert mgr.pending_agent_callbacks == []
+    assert len(getattr(mgr, "_pending_task_outcome_commits", {})) == 1
+
+    # Binding a legacy socket without task_outcome cap must leave the card buffered.
+    ws_legacy = _ConnectedWS(caps=None)
+    mgr.websocket = ws_legacy
+    await mgr.flush_bg()
+    assert ws_legacy.sent == []
+    assert len(getattr(mgr, "_pending_task_outcome_commits", {})) == 1
+
+    # Bare WS reconnect (mirroring websocket_router: mgr.websocket = websocket) auto-flushes standalone.
+    ws_reconnected = _ConnectedWS()
+    mgr.websocket = ws_reconnected
+    await mgr.flush_bg()
+    commits = [f for f in ws_reconnected.sent if f.get("type") == "task_outcome_commit"]
+    assert len(commits) == 1
+    assert commits[0]["mode"] == "standalone"
+    assert commits[0]["block"]["commissionId"] == "comm-bare-reconn"
+    assert getattr(mgr, "_pending_task_outcome_commits", {}) == {}
+
+    # Re-attaching another socket emits zero duplicates.
+    ws_third = _ConnectedWS()
+    mgr.websocket = ws_third
+    await mgr.flush_bg()
+    assert ws_third.sent == []
+
+    # Rapid reconnect while an earlier flush fails mid-send triggers follow-up flush on the new socket.
+    fail_entered = asyncio.Event()
+    fail_release = asyncio.Event()
+
+    class _SlowFailingWS(_ConnectedWS):
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            fail_entered.set()
+            await fail_release.wait()
+            raise RuntimeError("stale socket dropped")
+
+    mgr._remember_pending_task_outcome_commit(
+        "del-rapid-reconn", _sample_outcome_block("comm-rapid-reconn")
+    )
+    mgr.websocket = _SlowFailingWS()
+    await asyncio.wait_for(fail_entered.wait(), timeout=1.0)
+    ws_healthy = _ConnectedWS()
+    mgr.websocket = ws_healthy
+    fail_release.set()
+    await mgr.flush_bg()
+    rapid_commits = [f for f in ws_healthy.sent if f.get("delivery_id") == "del-rapid-reconn"]
+    assert len(rapid_commits) == 1
+    assert rapid_commits[0]["mode"] == "standalone"
+
+
+@pytest.mark.asyncio
+async def test_direct_reply_buffers_standalone_outcome_when_commit_fails_or_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When direct_reply succeeds but task_outcome commit fails/raises, card buffers for reconnect without resending reply."""
+    for fail_mode in ("return_false", "raise_exc"):
+        ws_initial = _ConnectedWS()
+        mgr = _OutcomeManager(ws_initial)
+        direct_replies: list[str] = []
+
+        async def _rotate_speech_id() -> None:
+            mgr.current_speech_id = f"sid-direct-{fail_mode}"
+
+        async def _send_lanlan_response(text: str, *_a: Any, **_kw: Any) -> bool:
+            direct_replies.append(text)
+            return True
+
+        async def _handle_proactive_complete(**_kw: Any) -> None:
+            return None
+
+        async def _failing_commit(delivery_id: str, **kwargs: Any) -> bool:
+            if fail_mode == "raise_exc":
+                raise RuntimeError("ws write failed")
+            return False
+
+        mgr.rotate_speech_id_for_response_done = _rotate_speech_id  # type: ignore[method-assign]
+        mgr.send_lanlan_response = _send_lanlan_response  # type: ignore[method-assign]
+        mgr.handle_proactive_complete = _handle_proactive_complete  # type: ignore[method-assign]
+        mgr.commit_task_outcome = _failing_commit  # type: ignore[method-assign]
+        monkeypatch.setattr(
+            character_runtime,
+            "_get_session_manager",
+            lambda name, _m=mgr: _m if name == "Neko" else None,
+        )
+
+        event: dict[str, Any] = {
+            "event_type": "task_result",
+            "lanlan_name": "Neko",
+            "task_id": f"comm-direct-{fail_mode}",
+            "channel": CHANNEL_TASK_AGENT,
+            "status": "completed",
+            "success": True,
+            "title": "Direct report",
+            "source_kind": "task_agent",
+            "source_name": "Direct report",
+            "text": "Direct reply body.",
+            "summary": "Direct reply body.",
+            "detail": "Direct reply body.",
+            "has_diff": True,
+            "landed_files_count": 2,
+            "delivery_mode": "proactive",
+            "direct_reply": True,
+            "commission_ref": {
+                "page": "commission",
+                "commission": f"comm-direct-{fail_mode}",
+                "tab": "diff",
+            },
+        }
+        await character_runtime._handle_agent_event(event)
+        assert direct_replies == ["Direct reply body."]
+        assert mgr.pending_agent_callbacks == []
+        pending = getattr(mgr, "_pending_task_outcome_commits", {})
+        assert len(pending) == 1
+        buffered_id = next(iter(pending.keys()))
+
+        # Restore real commit_task_outcome and reconnect WS -> buffered standalone card flushes once.
+        del mgr.commit_task_outcome
+        ws_reconnected = _ConnectedWS()
+        mgr.websocket = ws_reconnected
+        await mgr.flush_bg()
+        assert direct_replies == ["Direct reply body."]
+        commits = [f for f in ws_reconnected.sent if f.get("type") == "task_outcome_commit"]
+        assert len(commits) == 1
+        assert commits[0]["delivery_id"] == buffered_id
+        assert commits[0]["mode"] == "standalone"
+        assert commits[0]["block"]["commissionId"] == f"comm-direct-{fail_mode}"
+
+
+@pytest.mark.asyncio
+async def test_flush_pending_task_outcome_commits_stops_mid_flush_on_chat_reset() -> None:
+    """If conversation generation bumps during flush_pending_task_outcome_commits, remaining old cards are dropped."""
+    mgr = _OutcomeManager(ws=None)
+    cb_a = {
+        "_callback_delivery_id": "del-flush-a",
+        "_task_outcome_block": _sample_outcome_block("comm-flush-a"),
+        "_task_outcome_staged": False,
+        "_task_outcome_generation": 0,
+        "origin": "task_result",
+        "channel": "task_agent",
+    }
+    cb_b = {
+        "_callback_delivery_id": "del-flush-b",
+        "_task_outcome_block": _sample_outcome_block("comm-flush-b"),
+        "_task_outcome_staged": False,
+        "_task_outcome_generation": 0,
+        "origin": "task_result",
+        "channel": "task_agent",
+    }
+    mgr._remember_pending_task_outcome_commit(
+        "del-flush-a", cb_a["_task_outcome_block"], cb=cb_a, generation=0
+    )
+    mgr._remember_pending_task_outcome_commit(
+        "del-flush-b", cb_b["_task_outcome_block"], cb=cb_b, generation=0
+    )
+
+    class _ResettingWS(_ConnectedWS):
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            await super().send_json(payload)
+            if payload.get("delivery_id") == "del-flush-a":
+                mgr.invalidate_staged_task_outcomes_for_reset()
+
+    ws = _ResettingWS()
+    # Attach via backing slot so this test drives flush_pending_task_outcome_commits directly.
+    mgr._websocket_slot = ws
+    flushed = await mgr.flush_pending_task_outcome_commits()
+    assert flushed == 1
+    sent_ids = [f.get("delivery_id") for f in ws.sent if f.get("type") == "task_outcome_commit"]
+    assert sent_ids == ["del-flush-a"]
+    assert getattr(mgr, "_pending_task_outcome_commits", {}) == {}
+
+
+@pytest.mark.asyncio
+async def test_stale_generation_caller_does_not_clobber_restamped_live_callback() -> None:
+    """A stale caller (expected_generation=0) aborts without marking a live gen-1 callback committed."""
+    ws = _ConnectedWS()
+    mgr = _OutcomeManager(ws)
+    cb = {
+        "_callback_delivery_id": "del-restamped",
+        "_task_outcome_block": _sample_outcome_block("comm-restamped"),
+        "_task_outcome_staged": True,
+        "origin": "task_result",
+        "channel": "task_agent",
+        "status": "completed",
+        "summary": "Still queued across reset",
+    }
+    mgr.enqueue_agent_callback(cb)
+    assert cb["_task_outcome_generation"] == 0
+
+    # Chat reset preserves live queued callback by re-stamping generation -> 1.
+    withdrawn_ids = mgr.invalidate_staged_task_outcomes_for_reset()
+    assert withdrawn_ids == ["del-restamped"]
+    assert cb["_task_outcome_generation"] == 1
+    assert not cb.get("_task_outcome_committed")
+
+    # Stale task from gen 0 runs later -> must return False and leave cb eligible for gen 1.
+    assert (
+        await mgr._acommit_callback_task_outcome(
+            cb, mode="standalone", expected_generation=0
+        )
+        is False
+    )
+    assert not cb.get("_task_outcome_committed")
+    assert "del-restamped" in getattr(mgr, "_tracked_task_outcome_callbacks", {})
+
+    # Current gen-1 delivery commits cleanly.
+    assert (
+        await mgr._acommit_callback_task_outcome(
+            cb, mode="standalone", expected_generation=1
+        )
+        is True
+    )
+    assert cb["_task_outcome_committed"] is True
+    commits = [f for f in ws.sent if f.get("delivery_id") == "del-restamped"]
+    assert len(commits) == 1
+    assert commits[0]["mode"] == "standalone"
+
+
+@pytest.mark.asyncio
+async def test_withdraw_without_mark_committed_clears_card_output_hint_only() -> None:
+    """Withdrawing staged cards with mark_committed=False strips card-bound output_hint but keeps question hints."""
+    ws = _ConnectedWS()
+    mgr = _OutcomeManager(ws)
+
+    card_hint = "Full details and artifacts are displayed in the chat card."
+    question_hint = "A question card is visible for the user to pick an option."
+
+    cb_card = {
+        "_callback_delivery_id": "del-card-hint",
+        "_task_outcome_block": _sample_outcome_block("comm-card-hint"),
+        "_task_outcome_staged": True,
+        "output_hint": card_hint,
+        "_task_outcome_output_hint": card_hint,
+        "origin": "task_result",
+        "channel": "task_agent",
+        "status": "completed",
+        "summary": "Card task finished",
+    }
+    cb_question = {
+        "_callback_delivery_id": "del-q-hint",
+        "origin": "event",
+        "channel": "task_agent",
+        "question": {"id": "q-1", "prompt": "Proceed?"},
+        "output_hint": question_hint,
+        "status": "blocked",
+        "summary": "Need confirmation",
+    }
+    mgr.enqueue_agent_callback(cb_card)
+    mgr.enqueue_agent_callback(cb_question)
+
+    # Verify both mirrors received their output_hint on enqueue.
+    card_mirrors = [
+        e for e in mgr.pending_extra_replies if e.get("_callback_delivery_id") == "del-card-hint"
+    ]
+    q_mirrors = [
+        e for e in mgr.pending_extra_replies if e.get("_callback_delivery_id") == "del-q-hint"
+    ]
+    assert card_mirrors and card_mirrors[0].get("output_hint") == card_hint
+    assert q_mirrors and q_mirrors[0].get("output_hint") == question_hint
+
+    # 1. withdraw_staged_task_outcomes(mark_committed=False) clears only the card-bound hint.
+    withdrawn = await mgr.withdraw_staged_task_outcomes(mark_committed=False)
+    assert withdrawn == 1
+    assert "output_hint" not in cb_card
+    assert "output_hint" not in card_mirrors[0]
+    assert cb_question.get("output_hint") == question_hint
+    assert q_mirrors[0].get("output_hint") == question_hint
+
+    # 2. invalidate_staged_task_outcomes_for_reset() also clears card-bound hint on live queued cards.
+    cb_reset = {
+        "_callback_delivery_id": "del-reset-hint",
+        "_task_outcome_block": _sample_outcome_block("comm-reset-hint"),
+        "_task_outcome_staged": True,
+        "output_hint": card_hint,
+        "_task_outcome_output_hint": card_hint,
+        "origin": "task_result",
+        "channel": "task_agent",
+        "status": "completed",
+        "summary": "Reset card task",
+    }
+    mgr.enqueue_agent_callback(cb_reset)
+    reset_mirrors = [
+        e for e in mgr.pending_extra_replies if e.get("_callback_delivery_id") == "del-reset-hint"
+    ]
+    assert reset_mirrors and reset_mirrors[0].get("output_hint") == card_hint
+
+    reset_ids = mgr.invalidate_staged_task_outcomes_for_reset()
+    assert reset_ids == ["del-reset-hint"]
+    assert "output_hint" not in cb_reset
+    assert "output_hint" not in reset_mirrors[0]
+    assert not cb_reset.get("_task_outcome_committed")
+    assert cb_question.get("output_hint") == question_hint
+
+
+@pytest.mark.asyncio
+async def test_attach_commit_withdraws_if_chat_resets_while_staging() -> None:
+    """If chat resets while _acommit_callback_task_outcome awaits stage_task_outcome, withdraw and never attach."""
+    stage_entered = asyncio.Event()
+    stage_release = asyncio.Event()
+
+    class _PausingStageWS(_ConnectedWS):
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            if payload.get("type") == "task_outcome_stage":
+                stage_entered.set()
+                await stage_release.wait()
+            await super().send_json(payload)
+
+    ws = _PausingStageWS()
+    mgr = _OutcomeManager(ws)
+    cb = {
+        "_callback_delivery_id": "del-stage-race",
+        "_task_outcome_block": _sample_outcome_block("comm-stage-race"),
+        "_task_outcome_staged": False,
+        "_task_outcome_generation": 0,
+        "origin": "task_result",
+        "channel": "task_agent",
+        "status": "completed",
+        "summary": "Race during stage",
+    }
+    mgr._track_task_outcome_callback(cb)
+
+    commit_task = asyncio.create_task(
+        mgr._acommit_callback_task_outcome(
+            cb, mode="attach", turn_id="turn-before-reset", expected_generation=0
+        )
+    )
+    await asyncio.wait_for(stage_entered.wait(), timeout=1.0)
+    # Chat clears while stage_task_outcome is suspended mid-flight.
+    mgr.invalidate_staged_task_outcomes_for_reset()
+    stage_release.set()
+
+    result = await asyncio.wait_for(commit_task, timeout=1.0)
+    assert result is False
+    assert not any(
+        f.get("type") == "task_outcome_commit" and f.get("mode") == "attach"
+        for f in ws.sent
+    )
+    withdraws = [
+        f
+        for f in ws.sent
+        if f.get("type") == "task_outcome_commit"
+        and f.get("delivery_id") == "del-stage-race"
+        and f.get("mode") == "withdraw"
+    ]
+    assert len(withdraws) == 1
+    assert getattr(mgr, "_pending_task_outcome_commits", {}) == {}
+
+
+@pytest.mark.asyncio
+async def test_cancelled_commit_buffers_pending_card_for_reconnect_flush() -> None:
+    """CancelledError mid-commit buffers an uncommitted valid-generation card so reconnect flushes it."""
+    send_entered = asyncio.Event()
+    hold_forever = asyncio.Event()
+
+    class _BlockingCommitWS(_ConnectedWS):
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            if payload.get("type") == "task_outcome_commit":
+                send_entered.set()
+                await hold_forever.wait()
+            await super().send_json(payload)
+
+    ws_old = _BlockingCommitWS()
+    mgr = _OutcomeManager(ws_old)
+    cb = {
+        "_callback_delivery_id": "del-cancel-retry",
+        "_task_outcome_block": _sample_outcome_block("comm-cancel-retry"),
+        "_task_outcome_staged": True,
+        "_task_outcome_generation": 0,
+        "origin": "task_result",
+        "channel": "task_agent",
+        "status": "completed",
+        "summary": "Cancelled mid-commit",
+    }
+    mgr._track_task_outcome_callback(cb)
+
+    commit_task = asyncio.create_task(
+        mgr._acommit_callback_task_outcome(
+            cb, mode="standalone", expected_generation=0
+        )
+    )
+    await asyncio.wait_for(send_entered.wait(), timeout=1.0)
+    commit_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await commit_task
+
+    assert not cb.get("_task_outcome_committing")
+    assert not cb.get("_task_outcome_committed")
+    assert "del-cancel-retry" in getattr(mgr, "_pending_task_outcome_commits", {})
+
+    # Reconnect triggers automatic standalone flush of the cancelled card.
+    ws_reconnected = _ConnectedWS()
+    mgr.websocket = ws_reconnected
+    await mgr.flush_bg()
+    commits = [f for f in ws_reconnected.sent if f.get("delivery_id") == "del-cancel-retry"]
+    assert len(commits) == 1
+    assert commits[0]["mode"] == "standalone"
+    assert commits[0]["block"]["commissionId"] == "comm-cancel-retry"
+    assert cb["_task_outcome_committed"] is True
+
+    # Cancelling a withdraw must NOT buffer a standalone card.
+    send_entered.clear()
+    mgr._websocket_slot = _BlockingCommitWS()
+    cb_withdraw = {
+        "_callback_delivery_id": "del-cancel-withdraw",
+        "_task_outcome_block": _sample_outcome_block("comm-cancel-withdraw"),
+        "_task_outcome_staged": True,
+        "_task_outcome_generation": 0,
+        "origin": "task_result",
+        "channel": "task_agent",
+    }
+    withdraw_task = asyncio.create_task(
+        mgr._acommit_callback_task_outcome(
+            cb_withdraw, mode="withdraw", expected_generation=0
+        )
+    )
+    await asyncio.wait_for(send_entered.wait(), timeout=1.0)
+    withdraw_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await withdraw_task
+    assert "del-cancel-withdraw" not in getattr(mgr, "_pending_task_outcome_commits", {})

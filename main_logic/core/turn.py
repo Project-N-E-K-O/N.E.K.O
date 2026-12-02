@@ -527,6 +527,11 @@ class TurnMixin:
             payload["tts_cutover"] = True
         try:
             async def _do_send() -> bool:
+                if (
+                    effective_turn_id
+                    and getattr(self, "current_speech_id", None) != effective_turn_id
+                ):
+                    return False
                 cur_ws = getattr(self, "websocket", None)
                 if (
                     cur_ws
@@ -3091,13 +3096,6 @@ class TurnMixin:
             "turn_id": effective_turn_id,
             "request_id": effective_request_id,
         }
-        if ws_supports_capability(getattr(self, "websocket", None), "spoken_delta"):
-            if not ui_enabled:
-                message["ui_enabled"] = False
-            if not tts_enabled:
-                message["tts_enabled"] = False
-            if tts_cutover:
-                message["tts_cutover"] = True
         # Source proof is server-created and immutable for this particular reply.
         proof = mark_turn_origin(self, effective_turn_id, 'chat')
         message['chat_original_source'] = proof
@@ -3251,8 +3249,25 @@ class TurnMixin:
             )
         try:
             async def _do_send():
-                if self.websocket and hasattr(self.websocket, 'client_state') and self.websocket.client_state == self.websocket.client_state.CONNECTED:
-                    await self.websocket.send_json(message)
+                cur_ws = getattr(self, "websocket", None)
+                if (
+                    cur_ws
+                    and hasattr(cur_ws, 'client_state')
+                    and cur_ws.client_state == cur_ws.client_state.CONNECTED
+                ):
+                    ws_payload = message
+                    if (
+                        (not ui_enabled or not tts_enabled or tts_cutover)
+                        and ws_supports_capability(cur_ws, "spoken_delta")
+                    ):
+                        ws_payload = dict(message)
+                        if not ui_enabled:
+                            ws_payload["ui_enabled"] = False
+                        if not tts_enabled:
+                            ws_payload["tts_enabled"] = False
+                        if tts_cutover:
+                            ws_payload["tts_cutover"] = True
+                    await cur_ws.send_json(ws_payload)
                     return True
                 return False
 

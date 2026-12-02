@@ -30,6 +30,7 @@ from config.nekopower_settings import TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS
 from main_logic.core.callback_render import (
     _build_callback_instruction,
     _format_voice_swap_item,
+    _render_pending_extra_replies_by_origin,
     _select_callbacks_within_token_budget,
 )
 from main_logic.core.lifecycle import LifecycleMixin
@@ -723,3 +724,171 @@ async def test_handle_text_data_suppresses_spoken_only_frame_when_tts_enqueue_fa
     assert ws.sent[0]["ui_enabled"] is False
     assert ws.sent[0]["tts_enabled"] is True
     assert ws.sent[0]["tts_cutover"] is True
+
+
+def test_render_pending_extra_replies_by_origin_respects_spoken_flag() -> None:
+    """Text-only hot-swap (spoken=False) preserves paths/URLs on ordinary events while still capping task_agent briefs."""
+    long_url = "https://internal.example.com/very/long/debug/trace/path?token=xyz123456"
+    event_entry = {
+        "origin": "event",
+        "status": "completed",
+        "source_kind": "plugin",
+        "source_name": "notifier",
+        "summary": f"Exported C:\\Users\\alice\\docs\\report.pdf and {long_url}",
+        "detail": "",
+    }
+    rendered_text_only = _render_pending_extra_replies_by_origin(
+        [event_entry],
+        lang="en",
+        lanlan_name="Neko",
+        master_name="Master",
+        spoken=False,
+    )
+    assert "C:\\Users\\alice\\docs\\report.pdf" in rendered_text_only
+    assert long_url in rendered_text_only
+
+    rendered_spoken = _render_pending_extra_replies_by_origin(
+        [event_entry],
+        lang="en",
+        lanlan_name="Neko",
+        master_name="Master",
+        spoken=True,
+    )
+    assert "C:\\Users\\alice" not in rendered_spoken
+    assert "token=xyz123456" not in rendered_spoken
+
+    long_task_entry = {
+        "origin": "task_result",
+        "channel": "task_agent",
+        "source_kind": "task_agent",
+        "source_name": "Research",
+        "status": "completed",
+        "summary": " ".join(f"finding{i}" for i in range(420)),
+        "detail": "",
+    }
+    item_text_only = _format_voice_swap_item(
+        long_task_entry,
+        "en",
+        lanlan_name="Neko",
+        master_name="Master",
+        spoken=False,
+    )
+    assert count_tokens(item_text_only) <= TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS + 10
+
+
+@pytest.mark.asyncio
+async def test_send_spoken_only_delta_frame_drops_stale_turn_under_ws_lock() -> None:
+    """_send_spoken_only_delta_frame drops the frame if current_speech_id rotates while waiting on websocket_lock."""
+    import re
+
+    ws = _ConnectedWS()
+
+    class _SpokenDeltaHarness(TurnMixin):
+        def __init__(self) -> None:
+            self.lanlan_name = "Neko"
+            self.websocket = ws
+            self.websocket_lock = asyncio.Lock()
+            self.current_speech_id = "turn-1"
+            self._active_text_request_id = "req-1"
+            self.emotion_pattern = re.compile(r"<(.*?)>")
+
+    mgr = _SpokenDeltaHarness()
+
+    # Hold websocket_lock while a spoken-only delta for turn-1 queues up, then rotate turn_id.
+    async with mgr.websocket_lock:
+        send_task = asyncio.create_task(
+            mgr._send_spoken_only_delta_frame(
+                "Stale cutover summary", turn_id="turn-1", tts_cutover=True
+            )
+        )
+        await asyncio.sleep(0)
+        mgr.current_speech_id = "turn-2"
+
+    assert await send_task is False
+    assert ws.sent == []
+
+    # Matching current_speech_id sends normally.
+    assert (
+        await mgr._send_spoken_only_delta_frame(
+            "Current turn summary", turn_id="turn-2", tts_cutover=True
+        )
+        is True
+    )
+    assert len(ws.sent) == 1
+    assert ws.sent[0]["turn_id"] == "turn-2"
+    assert ws.sent[0]["tts_cutover"] is True
+
+
+@pytest.mark.asyncio
+async def test_send_lanlan_response_checks_spoken_delta_cap_under_ws_lock_and_keeps_sync_queue_clean() -> None:
+    """send_lanlan_response checks spoken_delta cap under websocket_lock and never pollutes sync_message_queue."""
+    import re
+    from queue import Queue
+
+    ws_capable = _ConnectedWS(caps="task_outcome,spoken_delta")
+    ws_legacy = _ConnectedWS(caps=None)
+
+    class _SwapWsHarness(TurnMixin):
+        def __init__(self, initial_ws: Any) -> None:
+            self.lanlan_name = "Neko"
+            self.master_name = "Master"
+            self.websocket = initial_ws
+            self.websocket_lock = asyncio.Lock()
+            self.current_speech_id = "turn-swap-1"
+            self._active_text_request_id = "req-swap"
+            self.emotion_pattern = re.compile(r"<(.*?)>")
+            self.sync_message_queue = Queue()
+            self._current_ai_turn_text = ""
+            self._current_ai_turn_id = ""
+            self._current_ai_turn_started_at = 0.0
+            self._current_ai_turn_reply_owner = None
+            self._current_ai_turn_observation = None
+            self._current_ai_turn_client_owned = False
+            self._current_ai_turn_type = "assistant_message"
+            self._turn_has_spoken = False
+            self.session = None
+            self.state = None
+            self._pending_ai_voice_echo_chunks = deque()
+            self._confirmed_ai_voice_echo_audio_speech_ids: set[str] = set()
+
+        async def _push_focus_thinking(self, _active: bool) -> None:
+            return None
+
+    # 1. Capable -> legacy swap while waiting on websocket_lock: legacy receives NO split flags, sync queue stays clean.
+    mgr_to_legacy = _SwapWsHarness(ws_capable)
+    async with mgr_to_legacy.websocket_lock:
+        task_a = asyncio.create_task(
+            mgr_to_legacy.send_lanlan_response(
+                "Tail text A", False, ui_enabled=True, tts_enabled=False
+            )
+        )
+        await asyncio.sleep(0)
+        mgr_to_legacy.websocket = ws_legacy
+    assert await task_a is True
+    assert len(ws_legacy.sent) == 1
+    assert "tts_enabled" not in ws_legacy.sent[0]
+    assert "ui_enabled" not in ws_legacy.sent[0]
+    assert "tts_cutover" not in ws_legacy.sent[0]
+    sync_item_a = mgr_to_legacy.sync_message_queue.get_nowait()["data"]
+    assert "tts_enabled" not in sync_item_a
+    assert "ui_enabled" not in sync_item_a
+    assert "tts_cutover" not in sync_item_a
+
+    # 2. Legacy -> capable swap while waiting on websocket_lock: capable receives tts_enabled=False, sync queue stays clean.
+    ws_capable_2 = _ConnectedWS(caps="task_outcome,spoken_delta")
+    mgr_to_capable = _SwapWsHarness(ws_legacy)
+    async with mgr_to_capable.websocket_lock:
+        task_b = asyncio.create_task(
+            mgr_to_capable.send_lanlan_response(
+                "Tail text B", False, ui_enabled=True, tts_enabled=False
+            )
+        )
+        await asyncio.sleep(0)
+        mgr_to_capable.websocket = ws_capable_2
+    assert await task_b is True
+    assert len(ws_capable_2.sent) == 1
+    assert ws_capable_2.sent[0]["tts_enabled"] is False
+    sync_item_b = mgr_to_capable.sync_message_queue.get_nowait()["data"]
+    assert "tts_enabled" not in sync_item_b
+    assert "ui_enabled" not in sync_item_b
+    assert "tts_cutover" not in sync_item_b

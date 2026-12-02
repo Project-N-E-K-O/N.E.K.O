@@ -2582,6 +2582,7 @@ class Ledger:
         leveled: LevelTold | None = None,
         archive_full_result: str | None = None,
         archive_artifacts: list[dict[str, Any]] | None = None,
+        preserve_archive_full_result: bool = False,
         **values: Any,
     ) -> Transition:
         """Move a commission to ``status`` if ``ALLOWED_TRANSITIONS`` permits it.
@@ -2634,6 +2635,7 @@ class Ledger:
                     commission_id,
                     full_result=archive_full_result,
                     artifacts=archive_artifacts,
+                    preserve_existing_full_result=preserve_archive_full_result,
                 )
             if not reports:
                 return moved
@@ -7521,6 +7523,7 @@ class Ledger:
         full_result: str | None = None,
         truncated: bool | None = None,
         artifacts: list[dict[str, Any]] | None = None,
+        preserve_existing_full_result: bool = False,
     ) -> CommissionArchive:
         from config.nekopower_settings import COMMISSION_ARCHIVE_FULL_RESULT_MAX_BYTES
         from nekopower.host.commission_archive import truncate_utf8_bytes
@@ -7530,7 +7533,8 @@ class Ledger:
             "SELECT * FROM commission_archives WHERE commission_id = ?",
             (commission_id,),
         ).fetchone()
-        if full_result is not None:
+        existing_full = existing["full_result"] if existing is not None else None
+        if full_result is not None and not (preserve_existing_full_result and existing_full):
             bounded_text, cut = truncate_utf8_bytes(full_result, COMMISSION_ARCHIVE_FULL_RESULT_MAX_BYTES)
             is_truncated = 1 if (cut or bool(truncated)) else 0
         elif existing is not None:

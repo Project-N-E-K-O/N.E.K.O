@@ -1389,6 +1389,9 @@ class LifecycleMixin:
         logger.info(f"[语音会话诊断] 开始 start_session: input_mode={input_mode}, new={new}")
         logger.info(f"启动新session: input_mode={input_mode}, new={new}")
         self.websocket = websocket
+        schedule_flush = getattr(self, "_schedule_flush_pending_task_outcomes", None)
+        if callable(schedule_flush):
+            schedule_flush()
         self.input_mode = input_mode
         self._reset_voice_echo_suppression_cache()
 
@@ -3622,6 +3625,7 @@ class LifecycleMixin:
                     lang=_lang,
                     lanlan_name=self.lanlan_name,
                     master_name=self.master_name,
+                    spoken=self._swap_prime_spoken_delivery(),
                 )
                 # Passive read callbacks piggyback here only by recording budget references (extras take
                 # priority); defer selection until the unified injection point after main prime, narrowing the stale

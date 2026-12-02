@@ -5495,7 +5495,6 @@ class TaskAgentManager(
             return False
         report = None
         media_artifacts: list[dict[str, Any]] = []
-        existing_archive = None
         if commission.parent_id is None and target != "cancelled":
             # Whoever stopped it knows; the task brain reports a stop when one is due.
             # The commission's own setting decides; the task agent's wish is the fallback.
@@ -5560,36 +5559,23 @@ class TaskAgentManager(
                 has_plan=archive_has_plan,
                 landed_files_count=landed_files_count,
             )
-        elif preserve_archive_full_result:
-            try:
-                existing_archive = await self._ledger.get_commission_archive(commission_id)
-            except Exception:  # noqa: BLE001 - best-effort archive check
-                existing_archive = None
-            if unless is not None and unless():
-                return False
         # Capture external taint before transition notifies _on_commission_change
         # (which clears the child's own commission-level taint entry on done/cancelled).
         child_tainted = commission_id in self._tainted_commissions or bool(
             commission.session_id and commission.session_id in self._tainted_sessions
         )
-        # Preserve an already-archived full report when a later manual landing
-        # finishes a blocked commission with only a short landing notice.
-        archive_full_result: str | None = text if text else None
-        if (
-            preserve_archive_full_result
-            and existing_archive is not None
-            and existing_archive.full_result
-        ):
-            archive_full_result = None
         # (Nothing is awaited between ``unless`` and here.)
+        # Preservation of an existing archived full_result is enforced atomically
+        # inside Ledger.transition's SQLite transaction via preserve_archive_full_result.
         with self._nothing_more_said(commission_id) if hold else contextlib.nullcontext():
             moved = await self._reporter.transition(
                 commission_id,
                 target,
                 reason=reason,
                 report=report,
-                archive_full_result=archive_full_result,
+                archive_full_result=text if text else None,
                 archive_artifacts=media_artifacts or None,
+                preserve_archive_full_result=preserve_archive_full_result,
                 **values,
             )
         if not moved.applied or moved.commission is None:
