@@ -50,6 +50,7 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
     reads = []
     html = """
         <!doctype html><html lang="en"><head>
+        <link rel="stylesheet" href="/host.css">
         <link rel="stylesheet" href="/chat.css">
         <link id="neko-theme-package" rel="stylesheet" href="/api/theme-packages/active.css">
         <script defer src="/theme-packages.js"></script>
@@ -59,17 +60,23 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
           <div class="chat-body">
             <div class="message-list">
             <div class="message-bubble message-bubble-user">Hello</div>
+            <div id="react-chat-window-root"><div class="message-bubble message-bubble-tool">Tool message</div></div>
             <div class="message-bubble message-bubble-assistant"><div class="message-block-markdown">
               <h2>Heading</h2><blockquote>Quote</blockquote>
               <p><a href="#example">Link</a> <code>inline()</code></p>
-              <div class="message-code-block"><pre class="message-markdown-pre"><code>block()</code></pre></div>
-              <table><tr><th><a href="#column">Header link</a></th></tr></table>
+              <div class="message-code-block">
+                <div class="message-code-header"><span class="message-code-language">Python</span></div>
+                <pre class="message-markdown-pre"><code>block()</code></pre>
+              </div>
+              <table><tr><th>Header</th><th><a href="#column">Header link</a></th></tr></table>
             </div></div>
             </div>
           </div>
           <div class="compact-chat-surface-frame" data-compact-chat-state="default">
             <div class="compact-chat-capsule-text">Compact preview</div>
           </div>
+          <button class="composer-tool-btn composer-overflow-btn">More tools</button>
+          <div class="composer-overflow-popover"><button class="composer-tool-btn">Translate</button></div>
         </div>
         </body></html>
     """
@@ -81,6 +88,8 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
             route.fulfill(body=stylesheet, content_type="text/css")
         elif path == "/chat.css":
             route.fulfill(path=ROOT / "frontend/react-neko-chat/src/styles.css", content_type="text/css")
+        elif path == "/host.css":
+            route.fulfill(path=ROOT / "static/css/index.css", content_type="text/css")
         elif path == "/theme-packages.js":
             route.fulfill(path=ROOT / "static/js/theme-packages.js", content_type="text/javascript")
         else:
@@ -92,6 +101,11 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
     page.clock.fast_forward(60_000)
     assert len(reads) == 1
     native_fill = page.locator(".chat-body").evaluate("el => getComputedStyle(el).backgroundColor")
+    tool_bubble = page.locator(".message-bubble-tool")
+    expect(tool_bubble).to_have_css("color", "rgb(53, 37, 87)")
+    native_tool_fill = tool_bubble.evaluate("el => getComputedStyle(el).backgroundImage")
+    overflow_trigger = page.get_by_role("button", name="More tools")
+    expect(overflow_trigger).to_have_css("color", "rgb(74, 100, 120)")
     page.evaluate("document.documentElement.style.setProperty('--neko-chat-opacity-factor', '0')")
     transparent = page.locator(".chat-body").evaluate("""el => {
         const canvas = document.createElement('canvas').getContext('2d');
@@ -110,6 +124,11 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
             "--nts-chat-bg": "#112233",
             "--nts-user-bubble-bg": "#445566",
             "--nts-user-bubble-text": "#fff",
+            "--nts-popover-bg": "#111",
+            "--nts-popover-text": "#fff",
+            "--nts-text-gradient": "linear-gradient(90deg, #f00, #00f)",
+            "--nts-tool-bubble-bg": "#234567",
+            "--nts-tool-bubble-text": "#fff",
             "--nts-chat-blur": "blur(8px)",
             "--nts-chat-panel-bg": "#f4ecdc",
             "--nts-font-family": "Courier New, monospace",
@@ -120,10 +139,23 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
             "--nts-panel-glow-strength": "0.5",
             "--nts-panel-glow-size": "20px",
         },
-        dark={"--nts-chat-bg": "#fff", "--nts-ai-bubble-bg": "#fff", "--nts-ai-bubble-text": "#161616"},
+        dark={
+            "--nts-chat-bg": "#fff",
+            "--nts-ai-bubble-bg": "#fff",
+            "--nts-ai-bubble-text": "#161616",
+            "--nts-tool-bubble-bg": "#eee",
+            "--nts-tool-bubble-text": "#123456",
+        },
     ).stylesheet()
     sender.evaluate("new BroadcastChannel('neko:theme-package').postMessage('selected')")
     expect(page.locator(".message-bubble-user")).to_have_css("color", "rgb(255, 255, 255)")
+    expect(overflow_trigger).to_have_css("color", "rgb(74, 100, 120)")
+    expect(page.get_by_role("button", name="Translate")).to_have_css("color", "rgb(255, 255, 255)")
+    expect(tool_bubble).to_have_css("background", re.compile(r"rgb\(35, 69, 103\)"))
+    expect(tool_bubble).to_have_css("color", "rgb(255, 255, 255)")
+    expect(page.locator(".message-block-markdown")).to_have_css("-webkit-text-fill-color", "rgba(0, 0, 0, 0)")
+    for label in (page.get_by_role("columnheader", name="Header", exact=True), page.get_by_text("Python")):
+        assert label.evaluate("el => getComputedStyle(el).webkitTextFillColor === getComputedStyle(el).color")
     expect(page.locator(".compact-chat-surface-frame")).to_have_css("backdrop-filter", "blur(8px)")
     expect(page.locator(".compact-chat-capsule-text")).to_have_css("color", "rgb(52, 83, 108)")
     expect(page.locator(".message-block-markdown")).to_have_css("font-family", '"Courier New", monospace')
@@ -137,6 +169,8 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
         "el => getComputedStyle(el, '::after').boxShadow"
     )
     page.evaluate("document.documentElement.dataset.theme = 'dark'")
+    expect(tool_bubble).to_have_css("background", re.compile(r"rgb\(238, 238, 238\)"))
+    expect(tool_bubble).to_have_css("color", "rgb(18, 52, 86)")
     expect(page.locator(".message-list")).to_have_css("box-shadow", "none")
     assert page.locator(".message-block-markdown").evaluate("el => getComputedStyle(el).fontSize") != "18px"
     expect(page.locator(".message-bubble-user")).to_have_css("color", "rgb(216, 230, 255)")
@@ -184,6 +218,8 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
     page.evaluate("delete document.documentElement.dataset.theme")
     sender.evaluate("new BroadcastChannel('neko:theme-package').postMessage('selected')")
     expect(page.locator("html")).to_have_css("--neko-chat-opacity-factor", "0.6")
+    expect(tool_bubble).to_have_css("background-image", native_tool_fill)
+    expect(tool_bubble).to_have_css("color", "rgb(53, 37, 87)")
     page.evaluate("document.documentElement.style.removeProperty('--neko-chat-opacity-factor')")
     expect(page.locator(".chat-body")).to_have_css("background-color", native_fill)
 
@@ -234,11 +270,13 @@ def test_host_settings_preview_install_apply_and_reset(
             template_source,
         ))
         assert desktop_topbar.count(".window-topbar") == 2
+        placeholder_rule = re.search(r'(?m)^\s*\.composer-input::placeholder \{[^}]+\}', template_source)
+        assert placeholder_rule
         return Response(f"""
             <!doctype html><link rel="stylesheet" href="/chat-styles.css">
             <link id="neko-theme-package" rel="stylesheet" href="/api/theme-packages/active.css">
             <script defer src="/static/js/theme-packages.js"></script>
-            <style>{desktop_topbar}</style>
+            <style>{desktop_topbar}{placeholder_rule.group(0)}</style>
             <body class="neko-electron-runtime">
             <div id="react-chat-window-shell" data-chat-surface-mode="full">
               <div class="chat-window"><header class="window-topbar"></header>
@@ -282,6 +320,7 @@ def test_host_settings_preview_install_apply_and_reset(
             }}))
             archive.writestr("assets/neko/ui/composer.json", json.dumps({
                 "light": {"background": "#336699", "border": "#224466", "text": "#112233", "placeholder": "#fff"},
+                "dark": {"placeholder": "#ffeebb"},
             }))
             for component, fields in {
                 "send": {"background": "#37b79c", "text": "#113355"},
@@ -304,7 +343,8 @@ def test_host_settings_preview_install_apply_and_reset(
         else:
             gradient = {"angle": 135, "stops": [["#112233", 0], ["#445566", 1]]}
             archive.writestr("theme.json", json.dumps({
-                "schema_version": 1, "name": "Local test", "dark": {},
+                "schema_version": 1, "name": "Local test",
+                "dark": {"surface": "#ddd", "text": "#112233"},
                 "light": {
                     "surface": "#112233", "gradients": {"surface": gradient, "panel": gradient},
                     "chrome": {
@@ -453,6 +493,8 @@ def test_host_settings_preview_install_apply_and_reset(
             chat.evaluate("document.documentElement.dataset.theme = 'dark'")
             expect(full_input).to_have_css("color", "rgb(232, 234, 237)")
             expect(compact_input).to_have_css("color", "rgb(233, 244, 255)")
+            for field in (full_input, compact_input):
+                assert field.evaluate("el => getComputedStyle(el, '::placeholder').color") == "rgb(255, 238, 187)"
             expect(status).to_have_css("color", "rgb(232, 180, 74)")
             expect(popover).to_have_css("border-top-left-radius", "12px")
             expect(panel).to_have_css("box-shadow", "none")
@@ -473,6 +515,14 @@ def test_host_settings_preview_install_apply_and_reset(
                 "el => getComputedStyle(el, '::before').animationName"
             ) == "neko-package-glass"
             assert compact_shell.evaluate("el => getComputedStyle(el, '::after').animationName") == "neko-package-glass"
+            size, position, repeat = compact_shell.evaluate("""el => {
+                const style = getComputedStyle(el, '::after');
+                return [style.backgroundSize, style.backgroundPosition, style.backgroundRepeat].map(v => v.split(', '));
+            }""")
+            assert len(size) == len(position) == len(repeat) == 11
+            assert size[5:] == ["auto"] * 6
+            assert position[5:] == ["50% 50%"] * 6
+            assert repeat[5:] == ["no-repeat"] * 6
             panel.dispatch_event("scroll")
             expect(panel).to_have_css("backdrop-filter", "none")
             expect(panel).to_have_css("backdrop-filter", "blur(4px)")
@@ -497,6 +547,8 @@ def test_host_settings_preview_install_apply_and_reset(
                 "el => getComputedStyle(el).backgroundImage"
             )
             expect(chat.locator(".composer-input-shell")).to_have_css("background-color", "color(srgb 0.2 0.4 0.6)")
+            expect(chat.get_by_placeholder("Full")).to_have_css("color", "rgb(17, 34, 51)")
+            expect(chat.get_by_placeholder("Compact")).to_have_css("color", "rgb(17, 34, 51)")
             expect(chat.locator(".window-topbar")).to_have_css("background-color", "color(srgb 0.133333 0.266667 0.4)")
             for selector, radius in [(".chat-window", "20px"), (".message-list", "24px"), (".composer-input-shell", "12px")]:
                 expect(chat.locator(selector)).to_have_css("border-top-left-radius", radius)
@@ -511,6 +563,8 @@ def test_host_settings_preview_install_apply_and_reset(
             expect(chat.locator("#compact-tools")).to_have_css("background-color", "rgba(0, 0, 0, 0)")
             chat.evaluate("document.documentElement.dataset.theme = 'dark'")
             expect(chat.locator(".window-topbar")).to_have_css("background-color", "rgba(50, 50, 72, 0.35)")
+            expect(chat.get_by_placeholder("Full")).to_have_css("color", "rgb(232, 234, 237)")
+            expect(chat.get_by_placeholder("Compact")).to_have_css("color", "rgb(17, 34, 51)")
             expect(chat.locator("#compact-send img")).to_have_css("display", "block")
             chat.close()
         elif format_version == 1:
@@ -533,6 +587,9 @@ def test_host_settings_preview_install_apply_and_reset(
         if format_version == 2:
             expect(panel).to_have_css("box-shadow", "none")
             expect(popover).to_have_css("border-top-left-radius", "12px")
+            assert full_input.evaluate(
+                "el => getComputedStyle(el, '::placeholder').color"
+            ) == "rgba(102, 117, 141, 0.5)"
             expect(chat.locator(".chat-body")).to_have_css("backdrop-filter", "none")
             assert panel.bounding_box() == box
             chat.close()

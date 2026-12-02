@@ -53,6 +53,7 @@ _GLASS_POINTER = {"--nts-glass-specular", "--nts-ambient-glow"}
 _GLASS_NOISE = "--nts-glass-noise"
 _GLASS_LIGHTING = _GLASS_MOTION | _GLASS_POINTER | {_GLASS_NOISE}
 _ADVANCED_EFFECTS = _GLASS_FILTERS | _GLASS_LIGHTING | {_PULSE_SPEED, _PULSE_STRENGTH, _PANEL_BLUR}
+_WORKSHOP_COMPACT_INPUT_TEXT = "--chat-theme-workshop-compact-input-text"
 _PANEL_DEPTH = {
     "--nts-panel-edge-gradient": "--chat-theme-panel-edge",
     "--nts-panel-inner-glow": "--chat-theme-panel-inner",
@@ -484,7 +485,9 @@ def _shadow(value: str) -> bool:
     return True
 
 
-def _palette(raw: object, images: dict, ignored: set[str]) -> dict[str, str]:
+def _palette(
+    raw: object, images: dict, ignored: set[str], *, extra_colors: frozenset[str] = frozenset(),
+) -> dict[str, str]:
     if not isinstance(raw, dict):
         raise ThemePackageError("invalid")
     result = {}
@@ -492,13 +495,13 @@ def _palette(raw: object, images: dict, ignored: set[str]) -> dict[str, str]:
         key = _TOKEN_ALIASES.get(name, name)
         if name != key and key in raw:
             continue
-        if key not in _TOKENS:
+        if key not in _TOKENS and key not in extra_colors:
             ignored.add(key)
             continue
         if not isinstance(value, str) or len(value) > 256:
             raise ThemePackageError("invalid")
         value = value.strip()
-        if key in _COLORS:
+        if key in _COLORS or key in extra_colors:
             valid = _color(value)
         elif key in _GRADIENTS:
             if value == "none":
@@ -672,6 +675,9 @@ def _workshop_chrome(raw: object, ignored: set[str]) -> dict:
         font = _workshop_fields(chrome["font"], _UI_RESOURCES["typography"], ignored, "chrome.font")
         if "--nts-font-size" in font:
             font["--nts-font-size"] = _workshop_number(font["--nts-font-size"], 11, 20) + "px"
+        line_height = font.get("--nts-line-height")
+        if type(line_height) in (int, float):
+            font["--nts-line-height"] = str(line_height)
         result.update(font)
     return result
 
@@ -683,9 +689,9 @@ def _workshop_palette(raw: object, ignored: set[str]) -> dict:
         "tint": "--nts-glass-tint", "panel_opacity": "--nts-chat-opacity", "blur_px": _BLUR_KEY,
         "background_image": _IMAGE_KEY, "gradients": "gradients", "chrome": "chrome",
     }, ignored, "palette")
-    if "text" in palette:
-        color = palette.pop("text")
-        palette.update({"--nts-ai-bubble-text": color, "--nts-user-bubble-text": color, "--nts-input-text": color})
+    color = palette.pop("text", None)
+    if color is not None:
+        palette.update({"--nts-ai-bubble-text": color, "--nts-user-bubble-text": color})
     if "--nts-chat-opacity" in palette:
         palette["--nts-chat-opacity"] = _workshop_number(palette["--nts-chat-opacity"], 0, 1)
     if _BLUR_KEY in palette:
@@ -706,6 +712,9 @@ def _workshop_palette(raw: object, ignored: set[str]) -> dict:
         palette.update({key: _workshop_gradient(value) for key, value in gradients.items()})
     if "chrome" in palette:
         palette.update(_workshop_chrome(palette.pop("chrome"), ignored))
+    # The compact composer can use the general surface behind the field.
+    if color is not None and "--nts-chat-bg" in palette and not {"--nts-input-bg", "--nts-input-text"} & palette.keys():
+        palette[_WORKSHOP_COMPACT_INPUT_TEXT] = color
     return palette
 
 
@@ -734,8 +743,9 @@ def _workshop_package(entries: dict[str, bytes], digest: str) -> ThemePackage:
         name: name for name in ("schema_version", "name", "light", "dark")
     }, ignored, "theme")
     images = {name: _image(raw, name) for name, raw in entries.items() if name != "theme.json"}
-    light = _palette(_workshop_palette(theme.get("light"), ignored), images, ignored)
-    dark = _palette(_workshop_palette(theme.get("dark"), ignored), images, ignored)
+    extra_colors = frozenset({_WORKSHOP_COMPACT_INPUT_TEXT})
+    light = _palette(_workshop_palette(theme.get("light"), ignored), images, ignored, extra_colors=extra_colors)
+    dark = _palette(_workshop_palette(theme.get("dark"), ignored), images, ignored, extra_colors=extra_colors)
     if set(images) != {palette[_IMAGE_KEY] for palette in (light, dark) if _IMAGE_KEY in palette}:
         raise ThemePackageError("invalid")
     return ThemePackage(info, light, dark, images, len(ignored))

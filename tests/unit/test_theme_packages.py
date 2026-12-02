@@ -35,12 +35,14 @@ def pack(*, light=None, dark=None, version=1, entries=(), materials=None):
 def test_package_is_data_only_and_falls_back_per_mode():
     theme = parse_package(pack(light={
         "--nts-accent": "#123abc", "--nts-new-key": "ignored",
+        "--chat-theme-workshop-compact-input-text": "#fff",
         "--nts-user-bubble-gradient": "linear-gradient(135deg, rgba(2, 3, 4, 0.8) 0%, #ffaabb 100%)",
         "--nts-chat-blur": "blur(8px)",
     }, dark={"--nts-ai-bubble-text": "#fff"}))
     assert theme.light["--nts-accent"] == "#123abc"
-    assert theme.ignored_fields == 1
+    assert theme.ignored_fields == 2
     assert "--nts-new-key" not in theme.stylesheet()
+    assert "--chat-theme-workshop-compact-input-text" not in theme.stylesheet()
     assert theme.dark == {"--nts-ai-bubble-text": "#fff"}
     assert theme.stylesheet().endswith(':root[data-theme="dark"]{--nts-ai-bubble-text:#fff}')
 
@@ -71,6 +73,7 @@ def test_resource_pack_overrides_only_named_fields_and_modes():
     (2, "assets/neko/ui/composer.json", '{"light":{"background":"invalid"}}'),
     (2, "assets/neko/ui/composer.json", '{"light":[]}'),
     (2, "assets/neko/ui/chat.json", '{"light":{"image":"images/missing.png"}}'),
+    (2, "assets/neko/ui/typography.json", '{"light":{"line_height":1.6}}'),
 ])
 def test_resource_format_validates_layout_and_known_values(version, path, content):
     with pytest.raises(ThemePackageError, match="invalid"):
@@ -128,6 +131,41 @@ def test_workshop_import_retains_supported_settings_and_reports_others():
     assert theme.ignored_fields == 2
     assert theme.images["wall.png"][1] == "image/png"
     assert f'/api/theme-packages/image/{theme.info["sha256"]}/wall.png' in theme.stylesheet()
+
+
+def test_workshop_import_accepts_numeric_and_string_line_height():
+    theme = parse_package(workshop_pack({
+        "light": {"chrome": {"font": {"size": 15, "line_height": 1.6}}},
+        "dark": {"chrome": {"font": {"line_height": "1.75"}}},
+    }))
+    assert theme.light == {"--nts-font-size": "15px", "--nts-line-height": "1.6"}
+    assert theme.dark == {"--nts-line-height": "1.75"}
+
+
+@pytest.mark.parametrize("line_height", [True, 0.79, 3.01, float("inf"), "1.6px"])
+def test_workshop_import_rejects_invalid_line_height(line_height):
+    with pytest.raises(ThemePackageError, match="invalid"):
+        parse_package(workshop_pack({"light": {"chrome": {"font": {"line_height": line_height}}}}))
+
+
+@pytest.mark.parametrize(("composer", "input_colors"), [
+    ({}, {"--chat-theme-workshop-compact-input-text": "#fff"}),
+    ({"bg": "#eee"}, {"--nts-input-bg": "#eee"}),
+    ({"text": "#ddf"}, {"--nts-input-text": "#ddf"}),
+])
+def test_workshop_import_scopes_general_text_to_matching_compact_surface(composer, input_colors):
+    theme = parse_package(workshop_pack({
+        "light": {
+            "surface": "#123", "text": "#fff",
+            "chrome": {"bubble_text": {"assistant": "#abc"}, "surfaces": {"composer": composer}},
+        },
+        "dark": {"text": "#111"},
+    }))
+    assert theme.light == {
+        "--nts-chat-bg": "#123", "--nts-ai-bubble-text": "#abc", "--nts-user-bubble-text": "#fff",
+        **input_colors,
+    }
+    assert theme.dark == {"--nts-ai-bubble-text": "#111", "--nts-user-bubble-text": "#111"}
 
 
 @pytest.mark.parametrize(("theme", "entries", "error"), [

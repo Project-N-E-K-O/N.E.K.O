@@ -1006,33 +1006,35 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   position: absolute;
   inset: 0;
   border-radius: inherit;
+  background-image: var(--chat-theme-glass-images);
   pointer-events: none;
 }
 
-.chat-body::before,
-.compact-chat-surface-frame::after {
+.chat-body::before, .compact-chat-surface-frame::after {
   --chat-theme-ambient-light: radial-gradient(ellipse at var(--chat-theme-pointer-x, 50%) var(--chat-theme-pointer-y, 0%),
     rgb(255 255 255 / calc(0.22 * var(--nts-ambient-glow))), transparent 65%);
   --chat-theme-specular-light: radial-gradient(ellipse at var(--chat-theme-pointer-x, 28%) var(--chat-theme-pointer-y, 14%),
     rgb(255 255 255 / var(--nts-glass-specular)), transparent 48%);
-  background-image: var(--chat-theme-glass-caustic, none), var(--chat-theme-glass-sweep, none),
+  --chat-theme-glass-images: var(--chat-theme-glass-caustic, none), var(--chat-theme-glass-sweep, none),
     var(--chat-theme-ambient-light, none), var(--chat-theme-specular-light, none),
-    var(--chat-theme-noise-image, none), var(--chat-theme-panel-overlay, none);
-  background-size: 170% 180%, 220% 100%, auto, auto, 80px 80px, auto;
+    var(--chat-theme-noise-image, none);
+  /* The compact frame adds four corners, a sheen, and its native glow. */
+  background-size: 170% 180%, 220% 100%, auto, auto, 80px 80px,
+    auto, auto, auto, auto, auto, auto;
   background-position: center;
-  background-repeat: no-repeat, no-repeat, no-repeat, no-repeat, repeat, no-repeat;
+  background-repeat: no-repeat, no-repeat, no-repeat, no-repeat, repeat,
+    no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat;
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .chat-body::before,
-  .compact-chat-surface-frame::after {
+  .chat-body::before, .compact-chat-surface-frame::after {
     animation: var(--chat-theme-glass-motion, none) 13s ease-in-out infinite alternate;
   }
 }
 
 @keyframes neko-package-glass {
-  from { background-position: 20% 75%, 100% 50%, center, center, center, center; }
-  to { background-position: 80% 25%, 0% 50%, center, center, center, center; }
+  from { background-position: 20% 75%, 100% 50%, center, center, center, center, center, center, center, center, center; }
+  to { background-position: 80% 25%, 0% 50%, center, center, center, center, center, center, center, center, center; }
 }
 
 /* Jukebox button — floating at top-right of chat-body */
@@ -1379,7 +1381,7 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   -webkit-text-fill-color: var(--chat-theme-gradient-text, currentColor);
 }
 
-.message-bubble .message-block-markdown :is(a, code, pre) {
+.message-bubble .message-block-markdown :is(a, code, pre, th, .message-code-block) {
   -webkit-text-fill-color: currentColor;
 }
 
@@ -2718,7 +2720,7 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   border: 0;
   border-radius: 6px;
   background: var(--nts-button-bg, transparent);
-  color: var(--nts-button-text, var(--nts-popover-text, ButtonText));
+  color: var(--nts-button-text, ButtonText);
   cursor: pointer;
   transition: background 0.15s ease;
 }
@@ -2904,7 +2906,7 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 }
 
 .composer-overflow-btn {
-  color: var(--nts-button-text, var(--nts-popover-text, #4a6478));
+  color: var(--nts-button-text, #4a6478);
 }
 
 .composer-overflow-btn svg {
@@ -2953,6 +2955,10 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
     opacity: 1;
     transform: translateY(0) scale(1);
   }
+}
+
+.composer-overflow-popover .composer-tool-btn {
+  color: var(--nts-button-text, var(--nts-popover-text, ButtonText));
 }
 
 /* 折叠面板内的工具菜单包装（emoji 子弹窗仍向上弹出，不受影响） */
@@ -3974,7 +3980,8 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   border-radius: inherit;
   corner-shape: inherit;
   backdrop-filter: var(--nts-panel-glass-blur, none);
-  --chat-theme-panel-overlay: var(--chat-theme-panel-corners, none), var(--chat-theme-panel-sheen, none),
+  background-image: var(--chat-theme-glass-images), var(--chat-theme-panel-corners, none, none, none, none),
+    var(--chat-theme-panel-sheen, none),
     linear-gradient(180deg, var(--compact-chat-surface-glow) 0%, rgba(255, 255, 255, calc(0.05 * var(--neko-chat-opacity-factor, 1))) 16%, transparent 40%, transparent 82%, rgba(115, 181, 229, calc(0.05 * var(--neko-chat-opacity-factor, 1))) 100%);
   box-shadow:
     var(--chat-theme-panel-outline, inset 0 0 transparent),
@@ -5627,7 +5634,7 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   padding: 10px 8px 10px 0;
   border: 0;
   background: transparent;
-  color: var(--nts-input-text, #2f526b);
+  color: var(--nts-input-text, var(--chat-theme-workshop-compact-input-text, #2f526b));
   caret-color: #167fbd;
   font-weight: 500;
   line-height: var(--compact-input-line-height);
@@ -10698,7 +10705,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 [data-theme="dark"] .composer-overflow-btn {
-  color: var(--nts-button-text, var(--nts-popover-text, rgba(255, 255, 255, 0.7)));
+  color: var(--nts-button-text, rgba(255, 255, 255, 0.7));
 }
 
 [data-theme="dark"] .composer-overflow-btn.is-active {
@@ -10901,7 +10908,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 [data-theme="dark"] .compact-chat-surface-frame[data-compact-chat-state="input"] .composer-input {
-  color: var(--nts-input-text, #e9f4ff);
+  color: var(--nts-input-text, var(--chat-theme-workshop-compact-input-text, #e9f4ff));
   caret-color: #74d7ff;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.42);
 }
