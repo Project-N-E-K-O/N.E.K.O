@@ -1685,22 +1685,133 @@ async def _handle_agent_event(event: dict):
                         master_name=getattr(mgr, "master_name", "") or "",
                     )
                     delivered = False
+                    published_to_sync = False
+                    direct_reply_recorded = False
+                    direct_reply_session = None
+                    ar_name = getattr(mgr, "lanlan_name", "") or lanlan or ""
+
+                    def _can_append_direct_reply_history(sess: Any, hist: list) -> bool:
+                        if bool(getattr(sess, "_is_responding", False)):
+                            return False
+                        if getattr(sess, "_active_response_generation", None) is not None:
+                            return False
+                        if bool(getattr(sess, "_in_flight_user_messages", None)):
+                            return False
+                        if hist:
+                            from utils.llm_client import HumanMessage
+
+                            if isinstance(hist[-1], (HumanMessage, dict)):
+                                return False
+                        return True
+
+                    def _record_direct_reply_commit() -> None:
+                        nonlocal direct_reply_recorded
+                        if direct_reply_recorded:
+                            return
+                        direct_reply_recorded = True
+                        # Keep direct_reply visible in the captured offline session's
+                        # conversation history and anti-repeat corpus synchronously at
+                        # the publish boundary so concurrent turns, session swaps, or
+                        # post-publish WS cancellation cannot misorder or drop it.
+                        if direct_reply_session is not None:
+                            can_clear_shot = False
+                            try:
+                                history = getattr(
+                                    direct_reply_session, "_conversation_history", None
+                                )
+                                if isinstance(history, list) and _can_append_direct_reply_history(
+                                    direct_reply_session, history
+                                ):
+                                    can_clear_shot = True
+                                    from utils.llm_client import AIMessage
+
+                                    history.append(
+                                        AIMessage(
+                                            content=detail_text,
+                                            additional_kwargs={
+                                                "dialog_source": "proactive",
+                                                "proactive_origin": "plugin_direct_reply",
+                                            },
+                                        )
+                                    )
+                            except Exception as _hist_exc:
+                                logger.debug(
+                                    "[EventBus] direct task_result history update skipped: %s",
+                                    type(_hist_exc).__name__,
+                                )
+                            if can_clear_shot:
+                                try:
+                                    clear_shot = getattr(
+                                        direct_reply_session, "set_proactive_screenshot", None
+                                    )
+                                    if callable(clear_shot):
+                                        clear_shot(None)
+                                except Exception as _shot_exc:
+                                    logger.debug(
+                                        "[EventBus] direct task_result screenshot clear skipped: %s",
+                                        type(_shot_exc).__name__,
+                                    )
+                        try:
+                            from memory.anti_repeat import get_anti_repeat_corpus
+
+                            corpus = get_anti_repeat_corpus()
+                            staged_ar = corpus.stage_output(
+                                ar_name,
+                                detail_text,
+                                is_proactive=True,
+                            )
+                            corpus.flush_staged_detached(staged_ar)
+                        except Exception as _ar_exc:
+                            logger.debug(
+                                "[EventBus] direct task_result anti-repeat skipped: %s",
+                                type(_ar_exc).__name__,
+                            )
+
+                    def _mark_direct_reply_published(_ts: float) -> None:
+                        nonlocal published_to_sync
+                        published_to_sync = True
+                        _record_direct_reply_commit()
+
                     if detail_text and hasattr(mgr, "send_lanlan_response"):
+                        # Preload the anti-repeat corpus off the event loop before
+                        # entering the synchronous on_published commit boundary.
+                        try:
+                            from memory.anti_repeat import get_anti_repeat_corpus
+
+                            await get_anti_repeat_corpus().apreload(ar_name)
+                        except Exception as _ar_pre_exc:
+                            logger.debug(
+                                "[EventBus] direct task_result anti-repeat preload skipped: %s",
+                                type(_ar_pre_exc).__name__,
+                            )
                         try:
                             await mgr.rotate_speech_id_for_response_done()
                             direct_reply_sid = mgr.current_speech_id
-                            # The reply's turn as it was before the send:
-                            # a user turn begun during it is not this one's.
+                            # The reply's turn and session as they were right before
+                            # send_lanlan_response's publish boundary.
                             direct_reply_engaged = getattr(mgr, "last_user_engagement_time", None)
-                            delivered = bool(
-                                await mgr.send_lanlan_response(detail_text, True, turn_id=direct_reply_sid,
-                                                              expected_speech_id=direct_reply_sid)
+                            direct_reply_session = getattr(mgr, "session", None)
+                            ws_sent = bool(
+                                await mgr.send_lanlan_response(
+                                    detail_text,
+                                    True,
+                                    turn_id=direct_reply_sid,
+                                    expected_speech_id=direct_reply_sid,
+                                    on_published=_mark_direct_reply_published,
+                                )
                             )
+                            delivered = ws_sent or published_to_sync
                         except Exception as e:
+                            delivered = published_to_sync
                             logger.warning(
                                 "[EventBus] direct task_result reply failed: %s", e
                             )
+                    if delivered and not direct_reply_recorded:
+                        # Fallback for test doubles whose send_lanlan_response returns
+                        # True without invoking on_published.
+                        _record_direct_reply_commit()
                     if delivered and hasattr(mgr, "handle_proactive_complete"):
+                        _cb_kind_token = core._proactive_turn_end_kind.set("agent_callback")
                         try:
                             await mgr.handle_proactive_complete(
                                 expected_speech_id=direct_reply_sid,
@@ -1710,6 +1821,8 @@ async def _handle_agent_event(event: dict):
                             logger.warning(
                                 "[EventBus] direct task_result turn_end failed: %s", e
                             )
+                        finally:
+                            core._proactive_turn_end_kind.reset(_cb_kind_token)
                     if delivered:
                         # detail_text is a user-facing response; do not write it to logger.
                         logger.info(
