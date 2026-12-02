@@ -309,6 +309,8 @@ class RefinementMixin:
         cluster: list[dict],
         actions: list[dict],
         cluster_hash: str,
+        *,
+        text_snapshots: dict[str, str] | None = None,
     ) -> int:
         """Apply the four MemoryRefineEngine action types to reflections.
 
@@ -317,7 +319,9 @@ class RefinementMixin:
         may only serve as absorbed_from_fact_ids of merge / modify. Enforced in
         code, not left to prompt goodwill.
 
-        Inside the lock: reload → validate → apply → stamp → save.
+        Inside the lock: reload -> validate (including pre-LLM text snapshots,
+        all-or-nothing merge validation, and output-ID collision checks) ->
+        apply -> stamp non-drifted survivors -> save.
         Newly produced reflections aren't stamped — the next cron re-examines them.
 
         Returns: number of successfully applied actions."""
@@ -337,6 +341,16 @@ class RefinementMixin:
             and e.get('id')
         }
         cluster_fact_ids = set(cluster_facts)
+        cluster_text_by_id: dict[str, str] = {
+            e.get('id'): e.get('text', '')
+            for e in cluster
+            if isinstance(e, dict)
+            and e.get(REFINE_TYPE_KEY) == 'reflection'
+            and e.get('id')
+            and 'text' in e
+        }
+        if text_snapshots is not None:
+            cluster_text_by_id.update(text_snapshots)
 
         async with self._get_alock(name):
             reflections = await self.aload_reflections(name)
@@ -344,9 +358,19 @@ class RefinementMixin:
                 r.get('id'): r for r in reflections
                 if isinstance(r, dict) and r.get('id')
             }
+            # Detect reflections edited during the unlocked LLM window before
+            # applying any mutation or stamping survivors.
+            drifted_ids: set[str] = {
+                rid for rid, snap_text in cluster_text_by_id.items()
+                if rid in refl_by_id
+                and (refl_by_id[rid].get('text') or '') != (snap_text or '')
+            }
 
             consumed: set[str] = set()
+            modified: set[str] = set()
+            retry_ids: set[str] = set()
             produced: list[dict] = []
+            produced_ids: set[str] = set()
             applied = 0
             now = datetime.now()
             now_iso = now.isoformat()
@@ -362,6 +386,8 @@ class RefinementMixin:
                 # Facts cannot be source_id for split / discard / modify; enforce this in code
                 if act in ('split', 'discard', 'modify'):
                     sid = act_obj.get('source_id')
+                    if not isinstance(sid, str) or not sid:
+                        continue
                     if sid in cluster_fact_ids:
                         logger.warning(
                             f"[Refine apply] reflection: 拒绝对 fact id={sid} 做 {act}"
@@ -370,12 +396,21 @@ class RefinementMixin:
 
                 if act == 'split':
                     src_id = act_obj.get('source_id')
-                    if not src_id or src_id not in cluster_refl_ids or src_id in consumed:
+                    if (
+                        src_id not in cluster_refl_ids
+                        or src_id in consumed
+                        or src_id in modified
+                    ):
                         continue
                     src = refl_by_id.get(src_id)
-                    # A source protected or suppressed since the cluster was gathered
-                    # must not come back as fresh, unflagged pieces.
-                    if not src or src.get('protected') or is_permanently_suppressed(src):
+                    # A source protected, suppressed, or text-drifted since the
+                    # cluster was gathered must not be split on stale text.
+                    if (
+                        not src
+                        or src.get('protected')
+                        or is_permanently_suppressed(src)
+                        or src_id in drifted_ids
+                    ):
                         continue
                     produce = act_obj.get('produce')
                     if not isinstance(produce, list) or len(produce) < 2:
@@ -393,46 +428,66 @@ class RefinementMixin:
                         )
                         for p in valid_produce
                     ]
+                    new_ids = [ne['id'] for ne in new_entries]
+                    if (
+                        len(set(new_ids)) != len(new_ids)
+                        or any(nid in produced_ids or nid in refl_by_id for nid in new_ids)
+                    ):
+                        logger.warning(
+                            f"[Refine apply] reflection: split 产物 id 撞车，跳过该 action "
+                            f"(source_id={src_id})"
+                        )
+                        retry_ids.add(src_id)
+                        continue
                     produced.extend(new_entries)
+                    produced_ids.update(new_ids)
                     consumed.add(src_id)
+                    retry_ids.discard(src_id)
                     applied += 1
 
                 elif act == 'merge':
                     src_ids_raw = act_obj.get('source_ids') or []
                     if not isinstance(src_ids_raw, list) or not all(
-                        isinstance(sid, str) for sid in src_ids_raw
+                        isinstance(sid, str) and sid for sid in src_ids_raw
                     ):
                         continue
+                    # Deduplicate preserving order before length check so [A, A]
+                    # cannot pass merge validation or double-count evidence.
+                    unique_ids = list(dict.fromkeys(src_ids_raw))
+                    if len(unique_ids) < 2:
+                        retry_ids.update(sid for sid in unique_ids if sid in cluster_refl_ids)
+                        continue
                     # Every source_id must identify a reflection; a fact ID rejects the entire action
-                    if any(sid in cluster_fact_ids for sid in src_ids_raw):
+                    if any(sid in cluster_fact_ids for sid in unique_ids):
                         logger.warning(
                             "[Refine apply] reflection: merge source_ids 含 fact，拒绝"
                         )
+                        retry_ids.update(sid for sid in unique_ids if sid in cluster_refl_ids)
                         continue
                     if any(
                         isinstance(refl_by_id.get(sid), dict)
                         and refl_by_id[sid].get('protected')
-                        for sid in src_ids_raw
+                        for sid in unique_ids
                     ):
                         logger.warning(
                             "[Refine apply] reflection: merge source_ids 含 protected，拒绝"
                         )
+                        retry_ids.update(sid for sid in unique_ids if sid in cluster_refl_ids)
                         continue
+                    # All-or-nothing merge: if any requested source is
+                    # out-of-cluster, missing, consumed, modified, suppressed,
+                    # or text-drifted during the unlocked LLM window, abort the
+                    # entire merge rather than applying merged_text partially.
                     if any(
-                        is_permanently_suppressed(refl_by_id.get(sid))
-                        for sid in src_ids_raw
+                        sid not in cluster_refl_ids
+                        or sid not in refl_by_id
+                        or sid in consumed
+                        or sid in modified
+                        or is_permanently_suppressed(refl_by_id[sid])
+                        or sid in drifted_ids
+                        for sid in unique_ids
                     ):
-                        # Same rule as persona: the merged text carries the
-                        # retired source's content, so the whole merge goes.
-                        continue
-                    valid_refl_ids = [
-                        sid for sid in dict.fromkeys(src_ids_raw)
-                        if sid in cluster_refl_ids
-                        and sid in refl_by_id
-                        and sid not in consumed
-                        and not refl_by_id[sid].get('protected')
-                    ]
-                    if len(valid_refl_ids) < 2:
+                        retry_ids.update(sid for sid in unique_ids if sid in cluster_refl_ids)
                         continue
                     absorbed_fact_ids = act_obj.get('absorbed_from_fact_ids') or []
                     if not isinstance(absorbed_fact_ids, list):
@@ -443,11 +498,13 @@ class RefinementMixin:
                     ]
                     produce = act_obj.get('produce')
                     if not isinstance(produce, dict):
+                        retry_ids.update(unique_ids)
                         continue
                     text = str(produce.get('text', '')).strip()
                     if not text:
+                        retry_ids.update(unique_ids)
                         continue
-                    merge_srcs = [refl_by_id[sid] for sid in valid_refl_ids]
+                    merge_srcs = [refl_by_id[sid] for sid in unique_ids]
                     absorbed_fact_objs = [
                         cluster_facts[fid] for fid in dict.fromkeys(valid_fact_sources)
                     ]
@@ -461,17 +518,36 @@ class RefinementMixin:
                         logger.warning(
                             "[Refine apply] reflection: 拒绝跨 scope merge"
                         )
+                        retry_ids.update(unique_ids)
+                        continue
+                    if new_refl['id'] in produced_ids or new_refl['id'] in refl_by_id:
+                        logger.warning(
+                            f"[Refine apply] reflection: merge 产物 id 撞车，跳过该 action "
+                            f"(id={new_refl['id']})"
+                        )
+                        retry_ids.update(unique_ids)
                         continue
                     produced.append(new_refl)
-                    consumed.update(valid_refl_ids)
+                    produced_ids.add(new_refl['id'])
+                    consumed.update(unique_ids)
+                    retry_ids.difference_update(unique_ids)
                     applied += 1
 
                 elif act == 'modify':
                     src_id = act_obj.get('source_id')
-                    if not src_id or src_id not in cluster_refl_ids or src_id in consumed:
+                    if (
+                        src_id not in cluster_refl_ids
+                        or src_id in consumed
+                        or src_id in modified
+                    ):
                         continue
                     src = refl_by_id.get(src_id)
-                    if not src or src.get('protected') or is_permanently_suppressed(src):
+                    if (
+                        not src
+                        or src.get('protected')
+                        or is_permanently_suppressed(src)
+                        or src_id in drifted_ids
+                    ):
                         continue
                     produce = act_obj.get('produce')
                     if not isinstance(produce, dict):
@@ -500,17 +576,30 @@ class RefinementMixin:
                         logger.warning(
                             "[Refine apply] reflection: 拒绝跨 scope modify"
                         )
+                        retry_ids.add(src_id)
                         continue
+                    modified.add(src_id)
+                    retry_ids.discard(src_id)
                     applied += 1
 
                 elif act == 'discard':
                     src_id = act_obj.get('source_id')
-                    if not src_id or src_id not in cluster_refl_ids or src_id in consumed:
+                    if (
+                        src_id not in cluster_refl_ids
+                        or src_id in consumed
+                        or src_id in modified
+                    ):
                         continue
                     src = refl_by_id.get(src_id)
-                    if not src or src.get('protected') or is_permanently_suppressed(src):
+                    if (
+                        not src
+                        or src.get('protected')
+                        or is_permanently_suppressed(src)
+                        or src_id in drifted_ids
+                    ):
                         continue
                     consumed.add(src_id)
+                    retry_ids.discard(src_id)
                     applied += 1
 
             # Stamp decisions (combined Codex P1 + P2 #1392 semantics):
@@ -533,11 +622,18 @@ class RefinementMixin:
                 if not isinstance(r, dict):
                     continue
                 rid = r.get('id')
-                if rid in cluster_refl_ids and rid not in consumed:
+                # Do not stamp reflections whose text drifted during the unlocked
+                # LLM window or whose action was aborted, so the next pass re-judges them.
+                if (
+                    rid in cluster_refl_ids
+                    and rid not in consumed
+                    and rid not in drifted_ids
+                    and rid not in retry_ids
+                ):
                     r['last_refine_cluster_hash'] = cluster_hash
                     r['last_refine_at'] = now_iso
                     # Successful stamping clears Site 4 liveness counters (symmetric with
-                    # PersonaManager.apply_refine_actions）
+                    # PersonaManager.apply_refine_actions)
                     if r.get('refine_attempts'):
                         r['refine_attempts'] = 0
                     stamped += 1
