@@ -40,6 +40,7 @@ from config.prompts.prompts_task_tools import (
     DISPATCH_TOOL_NAME,
     DISPATCH_TOOL_TASK_DESCRIPTION,
     QUERY_TOOL_DESCRIPTION,
+    QUERY_TOOL_ID_DESCRIPTION,
     QUERY_TOOL_NAME,
     QUERY_TOOL_QUESTION_DESCRIPTION,
     TASK_TOOL_EMPTY,
@@ -397,6 +398,7 @@ class ToolCallingMixin:
                     "type": "object",
                     "properties": {
                         "question": {"type": "string", "description": _loc(QUERY_TOOL_QUESTION_DESCRIPTION, _lang)},
+                        "id": {"type": "string", "description": _loc(QUERY_TOOL_ID_DESCRIPTION, _lang)},
                     },
                 },
                 handler=self._handle_query_tasks_call,
@@ -408,7 +410,11 @@ class ToolCallingMixin:
             if current is not None and current.metadata.get("source") != "builtin":
                 # A tool of another source holds the name; it is left alone.
                 continue
-            if current is not None and current.description == definition.description:
+            if (
+                current is not None
+                and current.description == definition.description
+                and current.parameters == definition.parameters
+            ):
                 # Registered already, in this language: nothing to do. Every
                 # status push calls this, so it must not register (and log) again.
                 continue
@@ -743,10 +749,12 @@ class ToolCallingMixin:
         args_dict = arguments if isinstance(arguments, dict) else {}
         question = args_dict.get("question")
         question = question.strip() if isinstance(question, str) else ""
-        data, _may_have_arrived = await self._post_to_task_system(
-            "/nekopower/query",
-            {"text": question, "lanlan_name": self.lanlan_name, "language": self.user_language},
-        )
+        task_id = args_dict.get("id")
+        task_id = task_id.strip() if isinstance(task_id, str) else ""
+        payload = {"text": question, "lanlan_name": self.lanlan_name, "language": self.user_language}
+        if task_id:
+            payload["id"] = task_id
+        data, _may_have_arrived = await self._post_to_task_system("/nekopower/query", payload)
         text = str((data or {}).get("text") or "").strip()
         logger.info(
             "[query_tasks] called by name=%s mode=%s lang=%s → %s",

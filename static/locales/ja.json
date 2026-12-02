@@ -884,6 +884,7 @@
         "reactWindowMinimizeShort": "最小化",
         "reactWindowCompact": "コンパクトチャットに切り替え",
         "reactWindowCompactShort": "コンパクト",
+        "minimizedNewMessage": "新着メッセージ",
         "reactWindowRestore": "チャットウィンドウを復元",
         "reactWindowRestoreShort": "復元",
         "nekoPowerAskWaitingBadge": "NekoPower があなたの返事を待っています",

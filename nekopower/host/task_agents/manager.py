@@ -6279,6 +6279,8 @@ class TaskAgentManager(
         question_id: str | None = None,
         selected: dict[str, list[str]] | None = None,
         replied_in_chat: bool = False,
+        also_new: str = "",
+        user_text: str | None = None,
     ) -> bool:
         """Give the user's answer to a commission that waits for it.
 
@@ -6321,14 +6323,16 @@ class TaskAgentManager(
                 # With nothing awaited between this and the answer being
                 # in: whoever asked gets to go on only later.
                 session.at_answer()
-            session.question.set_result(
-                {
-                    "text": text,
-                    "choice": choice,
-                    "selected": selected,
-                    "replied_in_chat": replied_in_chat,
-                }
-            )
+            answer_payload: dict[str, Any] = {
+                "text": text,
+                "choice": choice,
+                "selected": selected,
+                "replied_in_chat": replied_in_chat,
+                "also_new": also_new,
+            }
+            if user_text is not None:
+                answer_payload["user_text"] = user_text
+            session.question.set_result(answer_payload)
             return True
         if session.awaiting_prompt and self._runtime_of(session) is not None:
             if not session.run_ended:

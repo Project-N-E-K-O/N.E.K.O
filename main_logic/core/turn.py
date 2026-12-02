@@ -2121,8 +2121,10 @@ class TurnMixin:
             return
         # The user's own words of the turn now starting; the dispatch tool
         # passes them on with the task (plugins read them as
-        # ``_ctx.latest_user_request``).
-        self._latest_user_utterance = cleaned
+        # ``_ctx.latest_user_request``). Preserve raw leading indentation so
+        # downstream Markdown/code-block grounding sees the exact lines while
+        # the plugin bus event still publishes ``cleaned``.
+        self._latest_user_utterance = text
         published_at = time.time() if ts is None else ts
         event_id = uuid4().hex
         # Plugin conversations bus: original user wording, paired with _publish_ai_message_to_plugin_bus;

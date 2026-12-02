@@ -52,7 +52,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from config.nekopower_settings import BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_HEADLESS_BROWSER
+from config.nekopower_settings import (
+    BUILTIN_GROUP_BROWSER,
+    BUILTIN_GROUP_HEADLESS_BROWSER,
+    TASK_AGENT_MAX_TOOL_CALLS_PER_TURN,
+)
 from config.prompts import prompts_nekopower as texts
 from nekopower.runtime import protocol
 from nekopower.runtime import fork
@@ -1072,6 +1076,7 @@ class TaskAgentSession(SessionInbox):
                 system=self._system,
                 tools=self._tools,
                 max_turns=spec.limits.max_turns,
+                max_tool_calls_per_turn=TASK_AGENT_MAX_TOOL_CALLS_PER_TURN,
                 queue_mode="all",
                 session_id=self.session_id,
                 before_tool_call=_before_tool_call,

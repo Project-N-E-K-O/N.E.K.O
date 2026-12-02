@@ -461,6 +461,23 @@ async def test_a_query_without_a_question_asks_what_is_under_way(agent_process):
 
     assert await manager._handle_query_tasks_call({}) == "Nothing is under way."
     assert process.requests[0]["body"]["text"] == ""
+    assert "id" not in process.requests[0]["body"]
+
+
+@pytest.mark.asyncio
+async def test_a_query_with_id_forwards_trimmed_id_to_agent_server(agent_process):
+    process = agent_process(lambda request: httpx.Response(200, json={"text": "[abc123] full detail"}))
+    manager = _manager(lang="zh")
+
+    answer = await manager._handle_query_tasks_call({"id": "  abc123  "})
+
+    assert answer == "[abc123] full detail"
+    assert process.requests == [
+        {
+            "url": f"http://127.0.0.1:{TOOL_SERVER_PORT}/nekopower/query",
+            "body": {"text": "", "lanlan_name": "Lan", "language": "zh", "id": "abc123"},
+        }
+    ]
 
 
 @pytest.mark.asyncio
