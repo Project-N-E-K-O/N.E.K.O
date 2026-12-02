@@ -22,6 +22,9 @@ from memory.speaker_trust import (
     normalize_trust,
     provenance_of_entries,
 )
+from utils.logger_config import get_module_logger
+
+logger = get_module_logger(__name__, "Memory")
 
 _SCOPE_FIELDS = ("subject_kind", "subject_id", "scope")
 _PROVENANCE_KEYS = (
@@ -329,21 +332,25 @@ def build_merge_reflection(
         "schema_version": first.get("schema_version", 2),
     }
     if best_status == "confirmed":
-        confirmed_times = [
-            ts for source in srcs
-            if isinstance((ts := source.get("confirmed_at")), str) and ts.strip()
-        ]
-        parsed_confirmed = [
-            parsed for ts in confirmed_times
-            if (parsed := _parse_oldest_at(ts)) is not None
-        ]
+        confirmed_srcs = [s for s in srcs if s.get("status") == "confirmed"]
+        parsed_confirmed: list[tuple[datetime, str]] = []
+        for source in confirmed_srcs:
+            ts = source.get("confirmed_at")
+            if isinstance(ts, str) and ts.strip():
+                parsed = _parse_oldest_at(ts)
+                if parsed is not None:
+                    parsed_confirmed.append(parsed)
+                else:
+                    logger.debug(
+                        "[build_merge_reflection] Skipping unparseable confirmed_at "
+                        "(source_id=%s, value=%r)",
+                        source.get("id"),
+                        ts[:64],
+                    )
         if parsed_confirmed:
             built["confirmed_at"] = min(parsed_confirmed, key=lambda item: item[0])[1]
-        elif confirmed_times:
-            built["confirmed_at"] = min(confirmed_times)
         else:
             built["confirmed_at"] = now.isoformat()
-        confirmed_srcs = [s for s in srcs if s.get("status") == "confirmed"]
         if confirmed_srcs and all(s.get("auto_confirmed") for s in confirmed_srcs):
             built["auto_confirmed"] = True
     merged_oldest = _merged_source_facts_oldest_at(srcs, fact_source_ids, absorbed_facts)
