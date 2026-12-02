@@ -432,6 +432,7 @@ def _reset_pending_retirements():
         "memory.anti_repeat_effects",
         "memory.anti_repeat",
         "memory.startup_greeting_history",
+        "memory.user_directives",
     ):
         module = sys.modules.get(module_name)
         pending = getattr(module, "_PENDING_RETIREMENTS", None)

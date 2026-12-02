@@ -397,8 +397,10 @@ def ensure_entry_in_named_shard_sync(
     here so the entry is reconstructed from the event payload's
     ``entry_snapshot`` (coderabbit PR #934 round-2 Major #3).
 
-    Returns True if a write happened (entry was missing or shard was
-    absent); False if the entry was already present.
+    Returns True if a write happened (archived copy was missing or shard was
+    absent); False if the same archived copy (matching ``id``,
+    ``archive_copy_fingerprint``, and ``entity_key`` when present) was already
+    present.
 
     Corruption posture (coderabbit PR #934 round-3 Major): if the named
     shard exists but is corrupt (non-JSON / not list), we raise
@@ -439,9 +441,24 @@ def ensure_entry_in_named_shard_sync(
                 shard_path, f"top-level is {type(data).__name__}, not list"
             )
         existing = [x for x in data if isinstance(x, dict)]
+        target_fp = archive_copy_fingerprint(entry)
+        raw_target_subject = entry.get('entity_key')
+        target_subject = (
+            raw_target_subject
+            if isinstance(raw_target_subject, str) and raw_target_subject
+            else None
+        )
         for e in existing:
-            if e.get('id') == eid:
-                return False  # Already present → idempotent no-op.
+            raw_subject = e.get('entity_key')
+            existing_subject = (
+                raw_subject if isinstance(raw_subject, str) and raw_subject else None
+            )
+            if (
+                e.get('id') == eid
+                and archive_copy_fingerprint(e) == target_fp
+                and existing_subject == target_subject
+            ):
+                return False  # Exact archived copy already present -> idempotent no-op.
     merged = existing + [dict(entry)]
     atomic_write_json(shard_path, merged, indent=2, ensure_ascii=False)
     return True
