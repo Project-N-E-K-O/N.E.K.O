@@ -1651,3 +1651,61 @@ async def test_confirm_never_moves_a_mapping_without_a_local_handler(monkeypatch
     assert await plugin._confirm_pending_chat_tools_locked("srv") == 0
     assert "mcp_srv_tool" not in plugin._chat_tools
     assert "mcp_srv_tool" in plugin._pending_chat_tools
+
+
+@pytest.mark.asyncio
+async def test_a_name_kept_by_a_failed_pending_removal_stays_reserved_for_its_tool(monkeypatch):
+    plugin = MCPAdapterPlugin(_Ctx())
+    monkeypatch.setattr(plugin, "_notify_llm_tool_registered", lambda *a, **k: None)
+    monkeypatch.setattr(plugin, "_notify_llm_tool_unregistered", lambda *a, **k: None)
+
+    async def no_foreign():
+        return frozenset()
+
+    async def failed(name, *, request_timeout):
+        return _unregister_result(ok=False, removed=False, error="timeout")
+
+    monkeypatch.setattr(plugin, "_fetch_foreign_llm_tool_names", no_foreign)
+    monkeypatch.setattr(plugin, "unregister_llm_tool_async", failed)
+
+    async def register(tool_id):
+        return await plugin._register_chat_tool_local_locked(
+            tool_id=tool_id, server_name="srv", tool_name=tool_id, description="d", schema=None,
+        )
+
+    # Both ids normalize to the same LLM tool name.
+    first, second = "mcp_srv_a.b", "mcp_srv_a b"
+    assert await register(first) == "registered"
+    kept = plugin._pending_chat_tools[first]["llm_name"]
+    assert await plugin._unregister_chat_tool_locked(first) == "failed"
+    assert not plugin._holds_llm_tool_locally(kept)
+
+    # Another tool does not take the name the failed removal still holds.
+    assert await register(second) == "registered"
+    other = plugin._pending_chat_tools[second]["llm_name"]
+    assert other != kept
+
+    # The original tool gets its own name back, with its own handler.
+    assert await register(first) == "registered"
+    assert plugin._pending_chat_tools[first]["llm_name"] == kept
+    assert plugin._holds_llm_tool_locally(kept) and plugin._holds_llm_tool_locally(other)
+
+
+@pytest.mark.asyncio
+async def test_a_tool_registered_again_reuses_its_kept_suffixed_name(monkeypatch):
+    plugin = MCPAdapterPlugin(_Ctx())
+    monkeypatch.setattr(plugin, "_notify_llm_tool_registered", lambda *a, **k: None)
+
+    async def no_foreign():
+        return frozenset()
+
+    monkeypatch.setattr(plugin, "_fetch_foreign_llm_tool_names", no_foreign)
+    # Kept after a failed removal; it got a suffix when it was first registered.
+    plugin._pending_chat_tools["mcp_srv_tool"] = {
+        "server_name": "srv", "llm_name": "mcp_srv_tool_2", "tool_name": "tool",
+    }
+    assert await plugin._register_chat_tool_local_locked(
+        tool_id="mcp_srv_tool", server_name="srv", tool_name="tool", description="d", schema=None,
+    ) == "registered"
+    assert plugin._pending_chat_tools["mcp_srv_tool"]["llm_name"] == "mcp_srv_tool_2"
+    assert plugin._holds_llm_tool_locally("mcp_srv_tool_2")

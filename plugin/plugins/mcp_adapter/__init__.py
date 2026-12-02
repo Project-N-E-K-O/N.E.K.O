@@ -1694,13 +1694,26 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
         across plugins (deduplicated with this plugin's registered names); append runtime numeric suffixes on conflict.
         Return None if suffixes are exhausted and conflicts remain, letting the caller skip injection.
         """
+        # Names held by another tool's mapping stay reserved even without a local
+        # handler (a pending one kept after its removal failed); a tool reuses its own.
+        mappings = (getattr(self, "_chat_tools", {}), getattr(self, "_pending_chat_tools", {}))
+        own = mappings[1].get(tool_id) or mappings[0].get(tool_id) or {}
+        own_name = str(own.get("llm_name") or "")
+        if own_name and own_name not in self._llm_tools and own_name not in taken:
+            return own_name
+        reserved = {
+            str(info.get("llm_name") or "")
+            for mapping in mappings
+            for tid, info in mapping.items()
+            if tid != tool_id
+        }
         base = re.sub(r"[^A-Za-z0-9_\-]+", "_", tool_id).strip("_-")
         if not base:
             base = "mcp_tool"
         base = base[:56]
         candidate = base
         suffix = 2
-        while candidate in self._llm_tools or candidate in taken:
+        while candidate in self._llm_tools or candidate in taken or candidate in reserved:
             if suffix > _LLM_TOOL_NAME_MAX_SUFFIX:
                 return None
             candidate = f"{base}_{suffix}"

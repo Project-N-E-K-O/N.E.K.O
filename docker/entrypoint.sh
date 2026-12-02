@@ -1033,6 +1033,25 @@ prepare_tool_registration_token_files() {
     fi
 }
 
+# Wait until the server started as PID $2 has read and deleted its credential
+# file $1 (it does so at import). Stops early if that process exits. On
+# failure the credential directory is removed: a server that has not loaded
+# its file would hold a different credential than the other one.
+wait_for_tool_registration_credential() {
+    local file="$TOOL_REGISTRATION_TOKEN_DIR/$1"
+    local pid="$2"
+    local waited=0
+    while [ -e "$file" ] && [ "$waited" -lt 600 ] && kill -0 "$pid" 2>/dev/null; do
+        sleep 0.5
+        waited=$((waited + 1))
+    done
+    if [ -e "$file" ]; then
+        rm -rf "$TOOL_REGISTRATION_TOKEN_DIR"
+        echo "❌ $1 server did not load the tool registration credential" >&2
+        return 1
+    fi
+}
+
 # 7. 服务启动优化
 start_services() {
     echo "🚀 Starting N.E.K.O. services..."
@@ -1088,24 +1107,20 @@ start_services() {
         local pid=$!
         PIDS+=("$pid")
         echo "     Started $service with PID: $pid (running as neko)"
+        # Each server deletes its credential file at import. agent_server starts
+        # only after main_server has loaded its copy.
         if [[ "$service" == "app/main_server/__main__.py" ]]; then
-            # main_server deletes its credential file at import. Start the
-            # plugin host only after that: a main_server that has not loaded
-            # the file would hold a different credential than agent_server.
-            local waited=0
-            while [ -e "$TOOL_REGISTRATION_TOKEN_DIR/main" ] && [ "$waited" -lt 120 ] && kill -0 "$pid" 2>/dev/null; do
-                sleep 0.5
-                waited=$((waited + 1))
-            done
-            if [ -e "$TOOL_REGISTRATION_TOKEN_DIR/main" ]; then
-                rm -f "$TOOL_REGISTRATION_TOKEN_DIR/main" "$TOOL_REGISTRATION_TOKEN_DIR/agent"
-                echo "❌ main_server did not load the tool registration credential" >&2
-                return 1
-            fi
+            wait_for_tool_registration_credential main "$pid" || return 1
+        elif [[ "$service" == "app/agent_server/__main__.py" ]]; then
+            wait_for_tool_registration_credential agent "$pid" || return 1
         fi
         sleep 5  # 给服务启动留出更多时间
     done
     
+    # Both servers have read their copies by now; nothing of the credential
+    # stays on disk even if a server was skipped.
+    rm -rf "$TOOL_REGISTRATION_TOKEN_DIR"
+
     # 健康检查
     echo "🔍 Performing health checks..."
     sleep 15

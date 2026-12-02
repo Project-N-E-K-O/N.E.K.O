@@ -4,7 +4,7 @@
 ``main_server`` accepts ``/api/tools/register``, ``/unregister``, ``/clear``
 and ``/release-host`` only with this credential in the
 ``X-Neko-Tool-Registration-Token`` header. The plugin server (hosted by
-agent_server) holds it; plugin processes must not.
+agent_server) holds it; plugin processes are not given it.
 
 How each launch mode shares one value between main_server and agent_server:
 
@@ -22,7 +22,8 @@ How each launch mode shares one value between main_server and agent_server:
 
 The file variable is removed from ``os.environ`` on import, so processes
 started afterwards (plugin processes in particular) do not inherit it. A
-forked child starts with an empty value (``os.register_at_fork``); the
+forked child starts with an empty value (``os.register_at_fork``); a spawned
+child imports this module afresh and holds an unrelated random value. The
 launcher installs the value again in the server processes it starts.
 """
 
@@ -40,11 +41,10 @@ _token = ""
 
 
 def _read_token_file(path: str) -> str:
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            value = handle.read().strip()
-    except OSError:
-        return ""
+    # A configured file that cannot be read propagates the error: a random
+    # value here would not match the other server's credential.
+    with open(path, "r", encoding="utf-8") as handle:
+        value = handle.read().strip()
     try:
         os.unlink(path)
     except FileNotFoundError:
@@ -57,15 +57,22 @@ def _read_token_file(path: str) -> str:
 
 def _load_initial_token() -> str:
     path = os.environ.pop(ENV_TOKEN_FILE, "").strip()
-    from_file = _read_token_file(path) if path else ""
-    return from_file or secrets.token_urlsafe(32)
+    if not path:
+        return secrets.token_urlsafe(32)
+    value = _read_token_file(path)
+    if not value:
+        raise RuntimeError(f"{ENV_TOKEN_FILE} names an empty file: {path}")
+    return value
 
 
 _token = _load_initial_token()
 
 
 def current() -> str:
-    """Return the credential this process holds; empty in plugin processes."""
+    """Return the credential this process holds.
+
+    Empty in a forked child; a spawned child holds an unrelated random value.
+    """
     return _token
 
 

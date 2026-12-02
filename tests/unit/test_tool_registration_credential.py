@@ -197,6 +197,21 @@ def test_a_file_that_cannot_be_removed_stops_the_load(monkeypatch, tmp_path):
         credential._load_initial_token()
 
 
+def test_a_configured_file_that_cannot_be_read_stops_the_load(monkeypatch, tmp_path):
+    monkeypatch.setenv(credential.ENV_TOKEN_FILE, str(tmp_path / "missing"))
+    with pytest.raises(FileNotFoundError):
+        credential._load_initial_token()
+
+
+def test_a_configured_empty_file_stops_the_load_without_naming_a_value(monkeypatch, tmp_path):
+    token_file = tmp_path / "token"
+    token_file.write_text("  \n", encoding="utf-8")
+    monkeypatch.setenv(credential.ENV_TOKEN_FILE, str(token_file))
+    with pytest.raises(RuntimeError, match="empty file"):
+        credential._load_initial_token()
+    assert not token_file.exists()
+
+
 def test_a_file_already_removed_after_reading_still_loads(monkeypatch, tmp_path):
     token_file = tmp_path / "token"
     token_file.write_text("file-credential\n", encoding="utf-8")
