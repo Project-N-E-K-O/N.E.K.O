@@ -633,6 +633,7 @@ class _ToolingMixin(_TurnContextMixin):
             tool_rounds.append(assistant_turn)
         tool_results: list = []
         image_results: list = []
+        recalled_by_message: list[tuple[dict, tuple[str, ...]]] = []
         round_complete = False
         try:
             for tool_call in tool_calls:
@@ -672,6 +673,9 @@ class _ToolingMixin(_TurnContextMixin):
                 }
                 messages.append(tool_result_message)
                 tool_results.append(tool_result_message)
+                recalled_ids = getattr(result, "recalled_memory_ids", ())
+                if recalled_ids:
+                    recalled_by_message.append((tool_result_message, tuple(recalled_ids)))
                 if getattr(result, "images", None):
                     image_results.append((result, tool_result_message))
             else:
@@ -684,6 +688,12 @@ class _ToolingMixin(_TurnContextMixin):
             kept = len(tool_results)
             if not round_complete or not generation_is_active() or tool_results:
                 kept = self._settle_unfinished_tool_round(messages, assistant_turn, tool_results)
+        # Anchor active-recall exclusions strictly to tool-result messages that
+        # actually persisted in live history (skipping nonpersistent turns that
+        # run on a disposable copy, or rounds dropped by settlement / history wipe).
+        if kept and recalled_by_message and messages is self._conversation_history:
+            for tool_msg, memory_ids in recalled_by_message:
+                self.record_recalled_memory_ids(memory_ids, anchor=tool_msg)
         # A round that left history with its turn (kept nothing) is not live:
         # its images would be orphaned at the end of history.
         live = round_complete and generation_is_active() and (kept or not tool_results)

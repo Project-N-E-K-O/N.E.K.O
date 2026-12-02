@@ -215,6 +215,50 @@ async def test_exclude_memory_ids_never_busts_background_cache_or_shifts_rare_df
     assert df_res["result"] == "miss"
 
 
+async def test_bm25_fallback_backfills_when_top_candidates_are_excluded(tmp_path):
+    """Excluding top BM25 hits must let lower-ranked eligible candidates backfill."""
+    facts = [
+        _fact("b1", "周末去西湖划船拍照西湖划船"),
+        _fact("b2", "周末去西湖划船拍照西湖"),
+        _fact("b3", "周末去西湖划船拍照挺开心"),
+        _fact("b4", "周末去西湖划船拍照真不错"),
+    ]
+    fact_store, reflection_engine, persona_manager = _stores(tmp_path, facts=facts)
+
+    with patch.object(emb, "get_embedding_service", MagicMock(return_value=_no_vectors())), \
+         patch("memory.stop_names.collect_stop_names", return_value=[]):
+        first = await mtc.amemory_turn_context(
+            lanlan_name="小天",
+            text="周末去西湖划船拍照",
+            fact_store=fact_store,
+            reflection_engine=reflection_engine,
+            persona_manager=persona_manager,
+            config_manager=MagicMock(),
+            budget_ms=1000,
+            language="zh",
+            exclude_memory_ids=[],
+        )
+        assert first["result"] == "matched"
+        first_ids = list(first["memory_ids"])
+        assert len(first_ids) >= 2
+
+        second = await mtc.amemory_turn_context(
+            lanlan_name="小天",
+            text="周末去西湖划船拍照",
+            fact_store=fact_store,
+            reflection_engine=reflection_engine,
+            persona_manager=persona_manager,
+            config_manager=MagicMock(),
+            budget_ms=1000,
+            language="zh",
+            exclude_memory_ids=first_ids,
+        )
+
+    assert second["result"] == "matched"
+    assert second["memory_ids"], "eligible BM25 fallback candidates must backfill"
+    assert set(second["memory_ids"]).isdisjoint(first_ids)
+
+
 async def test_turn_context_route_normalizes_and_caps_exclude_memory_ids():
     from app.memory_server import routes as memory_routes
     from app.memory_server.scoped_history_routes import MemoryTurnContextRequest
@@ -284,6 +328,146 @@ async def test_failed_turn_does_not_cool_memory_or_advance_cooldown_clock(monkey
     await client.stream_text("句3")
     assert client.excluded_turn_context_memory_ids() == ["f1"]
     await client.stream_text("句4")
+    assert client.excluded_turn_context_memory_ids() == []
+
+
+async def test_empty_chunk_and_midstream_error_turns_do_not_settle_memory_cooldown(monkeypatch):
+    """Empty role/finish chunks (LLM_NO_RESPONSE) and mid-stream errors (TEXT_GEN_ERROR)
+    must neither cool injected passive memories nor age existing cooldowns."""
+    monkeypatch.setattr(_client_tc, "TURN_CONTEXT_MEMORY_COOLDOWN_TURNS", 2)
+
+    async def _boom():
+        raise RuntimeError("midstream provider error")
+
+    client = _client("openai", handler=_ok_tool_handler())
+    client.script = [
+        # Turn 1: succeeds and cools f1.
+        [_text("答1"), _text("", "stop")],
+        # Turn 2: 3 retry attempts all yield an empty finish chunk only -> LLM_NO_RESPONSE.
+        [_text("", "stop")],
+        [_text("", "stop")],
+        [_text("", "stop")],
+        # Turn 3: yields empty chunk (and partial text) then raises mid-stream -> TEXT_GEN_ERROR.
+        [_text("", None), _text("半句", None), _boom],
+        # Turn 4 & 5: two real settled turns to verify f1's cooldown was never aged.
+        [_text("答4"), _text("", "stop")],
+        [_text("答5"), _text("", "stop")],
+    ]
+
+    await client.stream_text("句1", turn_context=_turn_ctx(memory_ids=("f1",)))
+    assert client._turn_context_settled_turns == 1
+    assert client.excluded_turn_context_memory_ids() == ["f1"]
+
+    await client.stream_text("句2", turn_context=_turn_ctx(memory_ids=("f2",)))
+    assert client._turn_context_settled_turns == 1
+    assert client.excluded_turn_context_memory_ids() == ["f1"]
+
+    await client.stream_text("句3", turn_context=_turn_ctx(memory_ids=("f3",)))
+    assert client._turn_context_settled_turns == 1
+    assert client.excluded_turn_context_memory_ids() == ["f1"]
+
+    await client.stream_text("句4")
+    assert client._turn_context_settled_turns == 2
+    assert client.excluded_turn_context_memory_ids() == ["f1"]
+
+    await client.stream_text("句5")
+    assert client._turn_context_settled_turns == 3
+    assert client.excluded_turn_context_memory_ids() == []
+
+
+async def test_nonpersistent_ephemeral_recall_memory_does_not_exclude_live_session():
+    """``recall_memory`` inside ``prompt_ephemeral(persist_response=False)`` runs on a
+    disposable history copy and must not exclude those memories on the live session,
+    while persisted turns anchor exclusions directly to the saved tool-result message."""
+    from main_logic.core.tool_calling import ToolCallingMixin
+    from main_logic.tool_calling import ToolDefinition, ToolRegistry
+    from utils.llm_client import AIMessage, LLMStreamChunk
+
+    def _recall_call(call_id: str, query: str) -> LLMStreamChunk:
+        return LLMStreamChunk(
+            content="",
+            finish_reason="tool_calls",
+            tool_call_deltas=[{
+                "index": 0,
+                "id": call_id,
+                "type": "function",
+                "function": {
+                    "name": "recall_memory",
+                    "arguments": f'{{"query": "{query}"}}',
+                },
+            }],
+        )
+
+    class _Harness(ToolCallingMixin):
+        def __init__(self, session):
+            self.user_language = "zh"
+            self.lanlan_name = "小天"
+            self.input_mode = "text"
+            self.session = session
+            self.memory_server_port = 12345
+            self.tool_registry = ToolRegistry()
+            self._turn_acted_through_tools = False
+            self._turn_has_spoken = False
+            self._tool_wait_bubble = False
+
+    client = _client("openai")
+    client._conversation_history = [
+        HumanMessage(content="早安"),
+        AIMessage(content="早安呀"),
+    ]
+    harness = _Harness(client)
+    harness.tool_registry.register(
+        ToolDefinition(
+            name="recall_memory",
+            description="recall",
+            parameters={"type": "object", "properties": {"query": {"type": "string"}}},
+            handler=harness._handle_recall_memory_call,
+        ),
+        replace=True,
+    )
+    client.on_tool_call = harness._make_tool_call_handler(client)
+    client._tool_definitions = harness.tool_registry.all()
+
+    responses = iter([
+        {"results": [{"id": "f_avatar", "text": "之前去过海边", "tier": "fact", "entity": "master"}]},
+        {"results": [{"id": "f_persisted", "text": "在海边看过日落", "tier": "fact", "entity": "master"}]},
+    ])
+
+    async def fake_post(url, json=None, timeout=None):
+        payload = next(responses)
+        return SimpleNamespace(is_success=True, status_code=200, text="", json=lambda: payload)
+
+    http_client = SimpleNamespace(post=fake_post)
+    client.script = [
+        # Nonpersistent avatar-style turn: calls recall_memory on a disposable copy.
+        [_recall_call("c_avatar", "海边")],
+        [_text("哈哈别戳啦"), _text("", "stop")],
+        # Persistent normal user turn: calls recall_memory into live _conversation_history.
+        [_recall_call("c_live", "日落")],
+        [_text("记得那次日落"), _text("", "stop")],
+    ]
+
+    with patch("utils.internal_http_client.get_internal_http_client", return_value=http_client):
+        await client.prompt_ephemeral(
+            "用户戳了戳你的头像",
+            completion_mode="response",
+            persist_response=False,
+        )
+        assert client.excluded_turn_context_memory_ids() == []
+        assert len(client._conversation_history) == 2
+
+        await client.stream_text("还记得海边日落吗")
+        assert client.excluded_turn_context_memory_ids() == ["f_persisted"]
+
+    tool_msgs = [
+        m for m in client._conversation_history
+        if isinstance(m, dict) and m.get("role") == "tool" and m.get("name") == "recall_memory"
+    ]
+    assert len(tool_msgs) == 1
+    assert client._recalled_memory_entries()[0].anchor is tool_msgs[0]
+
+    # Once the persisted tool-result message leaves history, the exclusion clears automatically.
+    client._conversation_history.remove(tool_msgs[0])
     assert client.excluded_turn_context_memory_ids() == []
 
 

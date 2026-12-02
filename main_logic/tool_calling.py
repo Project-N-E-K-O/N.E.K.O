@@ -201,6 +201,10 @@ class ToolResult:
     # model at all, and empties the list when it cannot -- so anything
     # downstream may treat a non-empty list as "these are going out".
     images: List["ToolImage"] = field(default_factory=list)
+    # Host-only memory ids returned by ``recall_memory`` after render budget
+    # trimming; never serialized into ``output``. ``OmniOfflineClient``
+    # anchors them strictly to persisted tool-result messages in live history.
+    recalled_memory_ids: Tuple[str, ...] = field(default=(), repr=False, compare=False)
 
     def output_as_json_string(self) -> str:
         """Render ``output`` as the JSON string that OpenAI Realtime / GLM /

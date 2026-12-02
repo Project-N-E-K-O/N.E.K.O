@@ -28,7 +28,7 @@ from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic import public_knowledge
 from main_logic import nekopower_enable
 from main_logic.activity.system_signals import is_remote_backend_deployment
-from main_logic.core._shared import _reply_observation_owner
+from main_logic.core._shared import _recall_memory_ids_sink, _reply_observation_owner
 from main_logic.tool_calling import ToolCall, ToolDefinition, ToolOwnerCheck, ToolResult
 from config.prompts.prompts_sys import _loc
 from config.turn_context_settings import (
@@ -237,6 +237,15 @@ class ToolCallingMixin:
                 result = await self.tool_registry.execute(call)
             finally:
                 _reply_observation_owner.reset(owner_token)
+        elif call.name == "recall_memory":
+            recalled_ids: list[str] = []
+            recall_token = _recall_memory_ids_sink.set(recalled_ids)
+            try:
+                result = await self.tool_registry.execute(call)
+            finally:
+                _recall_memory_ids_sink.reset(recall_token)
+            if recalled_ids:
+                result.recalled_memory_ids = tuple(recalled_ids)
         else:
             result = await self.tool_registry.execute(call)
         if result.images:
@@ -984,14 +993,16 @@ class ToolCallingMixin:
             _lang,
             fallback_nearest=fallback_nearest,
         )
-        if (
-            recall_request_ok
-            and kept_ids
-            and session_ref is not None
-            and self.session is session_ref
-            and hasattr(session_ref, "record_recalled_memory_ids")
-        ):
-            session_ref.record_recalled_memory_ids(kept_ids)
+        if recall_request_ok and kept_ids:
+            sink = _recall_memory_ids_sink.get()
+            if sink is not None:
+                sink.extend(kept_ids)
+            elif (
+                session_ref is not None
+                and self.session is session_ref
+                and hasattr(session_ref, "record_recalled_memory_ids")
+            ):
+                session_ref.record_recalled_memory_ids(kept_ids)
         return rendered_text
 
     @staticmethod

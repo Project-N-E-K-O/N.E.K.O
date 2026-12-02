@@ -747,7 +747,7 @@ async def _arecall(
 
         bm25_top = [
             (doc, score) for doc, score in bm25_scored
-            if score >= HYBRID_RECALL_BM25_THRESHOLD
+            if score >= HYBRID_RECALL_BM25_THRESHOLD and not _is_excluded(doc)
         ][:PASSIVE_BM25_TOP]
         if thresholds is not None:
             mode = "hybrid"

@@ -163,7 +163,7 @@ class _TurnContextMixin:
         present = {id(message) for message in history}
         live = [
             entry for entry in entries
-            if entry.anchor is None or id(entry.anchor) in present
+            if entry.anchor is not None and id(entry.anchor) in present
         ]
         if len(live) != len(entries):
             entries[:] = live
@@ -235,9 +235,17 @@ class _TurnContextMixin:
             _MemoryCooldownEntry(anchor=anchor, ids=cleaned, settled_turn=settled)
         )
 
-    def record_recalled_memory_ids(self, memory_ids: Iterable[str]) -> None:
+    def record_recalled_memory_ids(
+        self, memory_ids: Iterable[str], *, anchor: Any = None,
+    ) -> None:
         """Exclude explicitly recalled memories from passive re-injection for
-        the remainder of this session's current history."""
+        the remainder of this session's current history.
+
+        ``anchor``, when supplied, binds the exclusion to the persisted
+        tool-result message in ``_conversation_history``; entries without an
+        anchor present in current history are ignored so nonpersistent turns
+        cannot pollute live session exclusions.
+        """
         cleaned = tuple(
             dict.fromkeys(
                 mid.strip() for mid in (memory_ids or ())
@@ -247,10 +255,13 @@ class _TurnContextMixin:
         if not cleaned:
             return
         history = self._history_snapshot()
-        anchor = next(
-            (msg for msg in reversed(history) if not isinstance(msg, SystemMessage)),
-            None,
-        )
+        if anchor is None:
+            anchor = next(
+                (msg for msg in reversed(history) if not isinstance(msg, SystemMessage)),
+                None,
+            )
+        if anchor is None or not any(msg is anchor for msg in history):
+            return
         self._recalled_memory_entries().append(
             _RecalledMemoryEntry(anchor=anchor, ids=cleaned)
         )
