@@ -77,6 +77,7 @@ from config.prompts.prompts_memory import (
     RECALL_MEMORY_TOOL_FOUND_HEADER,
     _normalize_memory_prompt_lang,
 )
+from config.prompts.prompts_turn_context import RECALL_MEMORY_TIME_FALLBACK_HEADER
 from ._shared import logger
 
 
@@ -877,7 +878,8 @@ class ToolCallingMixin:
         raw_time = args_dict.get("time")
         if isinstance(raw_time, str):
             time_arg = raw_time.strip()
-        session_kind = type(self.session).__name__ if self.session is not None else "no-session"
+        session_ref = self.session
+        session_kind = type(session_ref).__name__ if session_ref is not None else "no-session"
 
         # Return early on empty input: the model sometimes sends empty args to "check whether the tool is available," avoiding an HTTP call.
         # But input with time (time-based recall does not require query) is not empty.
@@ -971,10 +973,73 @@ class ToolCallingMixin:
         # the event loop could also stall voice sessions. Keep rendering itself a synchronous function (matching
         # memory_bridge.render_relevant_memory on the plugin side and directly testable); offload
         # only at this sole async call site.
-        return await asyncio.to_thread(self._render_recall_block, results, _lang)
+        fallback_nearest = (
+            bool(result_payload.get("fallback_nearest"))
+            if isinstance(result_payload, dict)
+            else False
+        )
+        rendered_text, kept_ids = await asyncio.to_thread(
+            self._render_recall_block_with_ids,
+            results,
+            _lang,
+            fallback_nearest=fallback_nearest,
+        )
+        if (
+            recall_request_ok
+            and kept_ids
+            and session_ref is not None
+            and self.session is session_ref
+            and hasattr(session_ref, "record_recalled_memory_ids")
+        ):
+            session_ref.record_recalled_memory_ids(kept_ids)
+        return rendered_text
 
     @staticmethod
-    def _render_recall_block(results: list, _lang: str) -> str:
+    def _render_recall_block_with_ids(
+        results: list,
+        _lang: str,
+        *,
+        fallback_nearest: bool = False,
+    ) -> tuple[str, list[str]]:
+        """Render recall hits through the shared entry point and return the ids
+        that survived the token budget (so passive turn context only excludes
+        memories the model actually received)."""
+        from config import RECALL_RENDER_TOTAL_MAX_TOKENS
+        from memory.recall_render import render_recall_block
+
+        header_table = (
+            RECALL_MEMORY_TIME_FALLBACK_HEADER
+            if fallback_nearest
+            else RECALL_MEMORY_TOOL_FOUND_HEADER
+        )
+        block = render_recall_block(
+            results, _lang,
+            header_template=_loc(header_table, _lang),
+        )
+        if block.dropped:
+            logger.info(
+                "[recall_memory] rendered block over %d tok budget; dropped "
+                "trailing %d entries", RECALL_RENDER_TOTAL_MAX_TOKENS, block.dropped,
+            )
+        rendered_candidates = [
+            item for item in (results or [])
+            if isinstance(item, dict) and str(item.get("text") or "").strip()
+        ]
+        kept_ids = [
+            str(item.get("id") or "").strip()
+            for item in rendered_candidates[:block.kept]
+            if str(item.get("id") or "").strip()
+        ]
+        return block.text, kept_ids
+
+    @classmethod
+    def _render_recall_block(
+        cls,
+        results: list,
+        _lang: str,
+        *,
+        fallback_nearest: bool = False,
+    ) -> str:
         """Render recall hits through the shared entry point, with a header.
 
         Format: ``1. [fact/about user] text  (2026-05-01, 23 days ago)``, under an
@@ -996,19 +1061,10 @@ class ToolCallingMixin:
         Deliberately synchronous, and called through ``asyncio.to_thread``
         — see the caller.
         """  # noqa: DOCSTRING_CJK
-        from config import RECALL_RENDER_TOTAL_MAX_TOKENS
-        from memory.recall_render import render_recall_block
-
-        block = render_recall_block(
-            results, _lang,
-            header_template=_loc(RECALL_MEMORY_TOOL_FOUND_HEADER, _lang),
+        text, _kept_ids = cls._render_recall_block_with_ids(
+            results, _lang, fallback_nearest=fallback_nearest,
         )
-        if block.dropped:
-            logger.info(
-                "[recall_memory] rendered block over %d tok budget; dropped "
-                "trailing %d entries", RECALL_RENDER_TOTAL_MAX_TOKENS, block.dropped,
-            )
-        return block.text
+        return text
 
     async def _sync_tools_to_active_session(self, *, raise_on_failure: bool = False) -> None:
         """Sync the registry's current state to all active clients.

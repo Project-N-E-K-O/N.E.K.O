@@ -49,6 +49,7 @@ import itertools
 import re
 import time
 import weakref
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
@@ -206,37 +207,34 @@ def _parse_time(value) -> datetime | None:
     return to_naive_local(_parse_iso_safe(value))
 
 
-async def _aload_pools(
-    lanlan_name: str, fact_store, reflection_engine, persona_manager,
-    session_started_at: datetime | None, experience_store=None,
-):
-    from memory.hybrid_recall import (
-        _aload_archive_facts,
-        _aload_experiences,
-        _aload_reflections_for_recall,
-        _drop_archive_overlap,
-        _render_reflection_split,
-        _tag_tier,
-    )
+def _prepare_residency_inputs(
+    reflections: list[dict],
+    archive: list[dict],
+    facts: list[dict],
+    lanlan_name: str,
+) -> tuple[list[dict], list[dict], list[dict]]:
+    """Split reflections and drop archive/active overlap in a worker thread."""
+    from memory.hybrid_recall import _drop_archive_overlap, _render_reflection_split
+
+    pending, confirmed = _render_reflection_split(reflections)
+    deduped_archive = _drop_archive_overlap(archive, facts, lanlan_name)
+    return pending, confirmed, deduped_archive
+
+
+def _assemble_passive_pools(
+    facts: list[dict],
+    reflections: list[dict],
+    archive: list[dict],
+    persona_left_out: list[dict],
+    resident_reflections: set[str],
+    experiences: list[dict],
+    session_started_at: datetime | None,
+) -> tuple[list[dict], list[dict]]:
+    """Filter, scope-check, and hard-filter passive pools off the event loop."""
+    from memory.hybrid_recall import _tag_tier
     from memory.recall import MemoryRecallReranker
     from memory.scopes import filter_entries_for_subjects
 
-    facts, reflections, archive, experiences = await asyncio.gather(
-        fact_store.aload_facts(lanlan_name),
-        _aload_reflections_for_recall(reflection_engine, lanlan_name),
-        _aload_archive_facts(fact_store, lanlan_name),
-        _aload_experiences(experience_store, lanlan_name),
-    )
-    # Pending/confirmed come from the same cached parse, not two more reads.
-    pending, confirmed = _render_reflection_split(reflections or [])
-    facts = facts or []
-    archive = _drop_archive_overlap(archive or [], facts, lanlan_name)
-    persona_left_out: list[dict] = []
-    resident_reflections: set[str] = set()
-    if persona_manager is not None:
-        persona_left_out, resident_reflections = await persona_manager.arecall_residency(
-            lanlan_name, pending, confirmed,
-        )
     if session_started_at is not None:
         # Facts written during this session come from a conversation the
         # model still has in front of it.
@@ -253,7 +251,7 @@ async def _aload_pools(
             or updated < session_started_at
         ]
     reflections = [
-        reflection for reflection in reflections or []
+        reflection for reflection in reflections
         if str(reflection.get('id') or '') not in resident_reflections
     ]
     tagged = {
@@ -275,6 +273,54 @@ async def _aload_pools(
         tagged['fact'] + tagged['reflection'] + tagged['persona'] + tagged['experience']
     )
     return bm25_pool, embedding_pool
+
+
+async def _aload_pools(
+    lanlan_name: str, fact_store, reflection_engine, persona_manager,
+    session_started_at: datetime | None, experience_store=None,
+):
+    from memory.hybrid_recall import (
+        _aload_archive_facts,
+        _aload_experiences,
+        _aload_reflections_for_recall,
+    )
+
+    facts, reflections, archive, experiences = await asyncio.gather(
+        fact_store.aload_facts(lanlan_name),
+        _aload_reflections_for_recall(reflection_engine, lanlan_name),
+        _aload_archive_facts(fact_store, lanlan_name),
+        _aload_experiences(experience_store, lanlan_name),
+    )
+    # Snapshot cached lists on the event loop before offloading CPU work to a
+    # worker thread (writers may shrink FactStore's cached list in place).
+    facts_snap = list(facts or ())
+    reflections_snap = list(reflections or ())
+    archive_snap = list(archive or ())
+    experiences_snap = list(experiences or ())
+    # Pending/confirmed come from the same cached parse, not two more reads.
+    pending, confirmed, archive_deduped = await asyncio.to_thread(
+        _prepare_residency_inputs,
+        reflections_snap,
+        archive_snap,
+        facts_snap,
+        lanlan_name,
+    )
+    persona_left_out: list[dict] = []
+    resident_reflections: set[str] = set()
+    if persona_manager is not None:
+        persona_left_out, resident_reflections = await persona_manager.arecall_residency(
+            lanlan_name, pending, confirmed,
+        )
+    return await asyncio.to_thread(
+        _assemble_passive_pools,
+        facts_snap,
+        reflections_snap,
+        archive_deduped,
+        list(persona_left_out or ()),
+        set(resident_reflections or ()),
+        experiences_snap,
+        session_started_at,
+    )
 
 
 def _is_card(doc: dict) -> bool:
@@ -451,6 +497,7 @@ async def amemory_turn_context(
     language: str,
     session_started_at: datetime | None = None,
     experience_store=None,
+    exclude_memory_ids: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """Memories to show this reply unasked; never raises.
 
@@ -514,6 +561,7 @@ async def amemory_turn_context(
             language=language,
             session_started_at=session_started_at,
             experience_store=experience_store,
+            exclude_memory_ids=exclude_memory_ids,
             superseded=lambda: _latest_request.get(lanlan_name) != number,
             finish=finish,
             in_worker=in_worker,
@@ -543,6 +591,7 @@ async def _arecall(
     in_worker,
     track,
     experience_store=None,
+    exclude_memory_ids: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """The body of ``amemory_turn_context``, once the previous request is done.
 
@@ -605,9 +654,27 @@ async def _arecall(
             and term not in common
         }
 
+        # Exclude already-shown session memories strictly at selection time,
+        # never from ``bm25_pool`` / ``embedding_pool`` or ``_backgrounds``
+        # cache keys: IDF, rare-term document frequencies, and the calibrated
+        # small-talk background must stay invariant across turns.
+        excluded_ids = {
+            item.strip()
+            for item in (exclude_memory_ids or ())
+            if isinstance(item, str) and item.strip()
+        }
+
+        def _is_excluded(doc: dict) -> bool:
+            if not excluded_ids:
+                return False
+            doc_id = str(doc.get('id') or '').strip()
+            return bool(doc_id) and doc_id in excluded_ids
+
         chosen: dict[int, tuple[int, float, dict]] = {}
 
         def offer(doc: dict, strength: int, score: float) -> None:
+            if _is_excluded(doc):
+                return
             current = chosen.get(id(doc))
             if current is None or (strength, score) > current[:2]:
                 chosen[id(doc)] = (strength, score, doc)
@@ -688,13 +755,18 @@ async def _arecall(
             for doc, score in cosine:
                 if id(doc) in top_ids and score >= thresholds.dual:
                     offer(doc, 2, score)
+            semantic_candidates = (
+                [pair for pair in cosine if not _is_excluded(pair[0])]
+                if excluded_ids
+                else cosine
+            )
             take = leading_take(
-                [score for _doc, score in cosine],
+                [score for _doc, score in semantic_candidates],
                 threshold=thresholds.semantic,
                 lead=thresholds.lead,
                 max_take=TURN_CONTEXT_MAX_ITEMS_PER_KIND,
             )
-            for doc, score in cosine[:take]:
+            for doc, score in semantic_candidates[:take]:
                 offer(doc, 1, score)
         else:
             # No usable vector signal: keywords alone, on a very high bar.

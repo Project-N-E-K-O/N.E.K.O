@@ -34,11 +34,15 @@ that carried it; until then it belongs to that turn alone.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Optional, Sequence
+from typing import Any, Iterable, Optional, Sequence
 
-from config.turn_context_settings import TURN_CONTEXT_RESIDENT_KNOWLEDGE_MAX_TOKENS
+from config.turn_context_settings import (
+    TURN_CONTEXT_MAX_EXCLUDE_MEMORY_IDS,
+    TURN_CONTEXT_MEMORY_COOLDOWN_TURNS,
+    TURN_CONTEXT_RESIDENT_KNOWLEDGE_MAX_TOKENS,
+)
 
-from ._shared import logger
+from ._shared import SystemMessage, logger
 
 
 # Internal metadata key marking a turn-context message. ``metadata`` never
@@ -59,13 +63,16 @@ class TurnContext:
     ``resident`` stays in the session's requests after this turn (knowledge),
     ``ephemeral`` rides this turn's requests only (corpus, memories). Either
     may be ``None``. ``resident_ids`` name what ``resident`` holds, so later
-    turns do not send it again while the model still sees it.
+    turns do not send it again while the model still sees it. ``memory_ids``
+    name passively injected memories so settled turns place them on a sliding
+    cooldown without affecting explicit ``recall_memory`` calls.
     """
 
     resident: Any = None
     resident_ids: tuple[str, ...] = ()
     resident_tokens: int = 0
     ephemeral: Any = None
+    memory_ids: tuple[str, ...] = ()
 
     @property
     def empty(self) -> bool:
@@ -81,6 +88,19 @@ class _ResidentEntry:
     delivered: bool = False
 
 
+@dataclass(eq=False)
+class _MemoryCooldownEntry:
+    anchor: Any
+    ids: tuple[str, ...]
+    settled_turn: int
+
+
+@dataclass(eq=False)
+class _RecalledMemoryEntry:
+    anchor: Any
+    ids: tuple[str, ...]
+
+
 class _TurnContextMixin:
     def _resident_entries(self) -> list:
         entries = getattr(self, "_resident_turn_context", None)
@@ -89,13 +109,62 @@ class _TurnContextMixin:
             self._resident_turn_context = entries
         return entries
 
+    def _memory_cooldown_entries(self) -> list:
+        entries = getattr(self, "_memory_turn_context", None)
+        if entries is None:
+            entries = []
+            self._memory_turn_context = entries
+        return entries
+
+    def _recalled_memory_entries(self) -> list:
+        entries = getattr(self, "_recalled_memory_context", None)
+        if entries is None:
+            entries = []
+            self._recalled_memory_context = entries
+        return entries
+
+    def _history_snapshot(self) -> Sequence:
+        return getattr(self, "_conversation_history", None) or ()
+
     def _live_resident_entries(self) -> list:
         """Entries whose anchor is still in the history; the rest are dropped."""
         entries = self._resident_entries()
         if not entries:
             return entries
-        present = {id(message) for message in self._conversation_history}
+        present = {id(message) for message in self._history_snapshot()}
         live = [entry for entry in entries if id(entry.anchor) in present]
+        if len(live) != len(entries):
+            entries[:] = live
+        return entries
+
+    def _live_memory_cooldown_entries(self) -> list:
+        """Passive memory cooldown entries still anchored in history and active."""
+        entries = self._memory_cooldown_entries()
+        if not entries:
+            return entries
+        present = {id(message) for message in self._history_snapshot()}
+        settled_turns = int(getattr(self, "_turn_context_settled_turns", 0) or 0)
+        cooldown = max(0, int(TURN_CONTEXT_MEMORY_COOLDOWN_TURNS))
+        live = [
+            entry for entry in entries
+            if id(entry.anchor) in present
+            and (settled_turns - entry.settled_turn) < cooldown
+        ]
+        if len(live) != len(entries):
+            entries[:] = live
+        return entries
+
+    def _live_recalled_memory_entries(self) -> list:
+        """Active recall exclusions whose anchor is still in the history."""
+        entries = self._recalled_memory_entries()
+        if not entries:
+            return entries
+        history = self._history_snapshot()
+        present = {id(message) for message in history}
+        live = [
+            entry for entry in entries
+            if entry.anchor is None or id(entry.anchor) in present
+        ]
         if len(live) != len(entries):
             entries[:] = live
         return entries
@@ -112,6 +181,79 @@ class _TurnContextMixin:
             if entry.delivered:
                 ids.extend(entry.ids)
         return ids
+
+    def excluded_turn_context_memory_ids(self) -> list[str]:
+        """Memory ids excluded from passive turn context for the next turn.
+
+        Includes memories returned by explicit ``recall_memory`` calls in this
+        session (kept until history clears) and passively injected memories
+        still within their sliding cooldown window (newest first, capped).
+        """
+        ordered: list[str] = []
+        seen: set[str] = set()
+        cap = max(0, int(TURN_CONTEXT_MAX_EXCLUDE_MEMORY_IDS))
+        if cap == 0:
+            return ordered
+        for entry in reversed(self._live_recalled_memory_entries()):
+            for memory_id in entry.ids:
+                if memory_id and memory_id not in seen:
+                    seen.add(memory_id)
+                    ordered.append(memory_id)
+                    if len(ordered) >= cap:
+                        return ordered
+        for entry in reversed(self._live_memory_cooldown_entries()):
+            for memory_id in entry.ids:
+                if memory_id and memory_id not in seen:
+                    seen.add(memory_id)
+                    ordered.append(memory_id)
+                    if len(ordered) >= cap:
+                        return ordered
+        return ordered
+
+    def _settle_memory_turn_context(
+        self, anchor, memory_ids: Iterable[str], *, delivered: bool,
+    ) -> None:
+        """Advance the passive cooldown clock once a reply actually reaches the
+        provider, and record any passive memories delivered on that turn."""
+        if not delivered:
+            return
+        settled = int(getattr(self, "_turn_context_settled_turns", 0) or 0) + 1
+        self._turn_context_settled_turns = settled
+        # Prune expired entries first so long sessions keep bounded state.
+        self._live_memory_cooldown_entries()
+        cleaned = tuple(
+            dict.fromkeys(
+                mid.strip() for mid in (memory_ids or ())
+                if isinstance(mid, str) and mid.strip()
+            )
+        )
+        if not cleaned or anchor is None:
+            return
+        if int(TURN_CONTEXT_MEMORY_COOLDOWN_TURNS) <= 0:
+            return
+        self._memory_cooldown_entries().append(
+            _MemoryCooldownEntry(anchor=anchor, ids=cleaned, settled_turn=settled)
+        )
+
+    def record_recalled_memory_ids(self, memory_ids: Iterable[str]) -> None:
+        """Exclude explicitly recalled memories from passive re-injection for
+        the remainder of this session's current history."""
+        cleaned = tuple(
+            dict.fromkeys(
+                mid.strip() for mid in (memory_ids or ())
+                if isinstance(mid, str) and mid.strip()
+            )
+        )
+        if not cleaned:
+            return
+        history = self._history_snapshot()
+        anchor = next(
+            (msg for msg in reversed(history) if not isinstance(msg, SystemMessage)),
+            None,
+        )
+        self._recalled_memory_entries().append(
+            _RecalledMemoryEntry(anchor=anchor, ids=cleaned)
+        )
 
     def _register_resident_context(self, anchor, context: Optional[TurnContext]):
         """Tie ``context.resident`` to ``anchor`` for this turn; None when it
@@ -191,12 +333,25 @@ class _TurnContextMixin:
         return ids
 
     def _rebind_resident_anchor(self, old, new) -> None:
-        """A history message was replaced by a copy: its blocks follow it."""
+        """A history message was replaced by a copy: its blocks and memory
+        exclusions follow it."""
         if old is new:
             return
         for entry in self._resident_entries():
             if entry.anchor is old:
                 entry.anchor = new
+        for entry in self._memory_cooldown_entries():
+            if entry.anchor is old:
+                entry.anchor = new
+        for entry in self._recalled_memory_entries():
+            if entry.anchor is old:
+                entry.anchor = new
+
+    def _clear_turn_context_memory_state(self) -> None:
+        """Drop session memory cooldowns and active recall exclusions."""
+        self._memory_cooldown_entries().clear()
+        self._recalled_memory_entries().clear()
+        self._turn_context_settled_turns = 0
 
     def _with_resident_context(self, messages: Sequence) -> Sequence:
         """``messages`` with each resident block right after its anchor;

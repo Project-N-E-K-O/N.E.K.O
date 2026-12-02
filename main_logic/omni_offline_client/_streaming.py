@@ -498,8 +498,9 @@ class _StreamingMixin:
             else:
                 self._conversation_history = []
 
-            # Clear repetition-detection cache.
+            # Clear repetition-detection cache and session memory exclusions.
             self._recent_responses.clear()
+            self._clear_turn_context_memory_state()
 
             # Trigger callback.
             if self.on_repetition_detected:
@@ -1405,6 +1406,8 @@ class _StreamingMixin:
         # This turn's resident blocks initially belong only to it, surviving for later turns after provider response;
         # bind before try so finally can access them.
         _resident_entry = None
+        _turn_context_memory_ids = tuple(getattr(turn_context, "memory_ids", ()) or ())
+        _memory_turn_settled = False
         _ephemeral_context = getattr(turn_context, "ephemeral", None)
         if _ephemeral_context is not None:
             # Internal marker (not sent to provider): request views must not treat this as the user's turn.
@@ -1765,6 +1768,11 @@ class _StreamingMixin:
                             # blocks survive in subsequent requests of this session.
                             if _resident_entry is not None and not _resident_entry.delivered:
                                 self._settle_resident_context(_resident_entry, delivered=True)
+                            if not _memory_turn_settled:
+                                _memory_turn_settled = True
+                                self._settle_memory_turn_context(
+                                    user_message, _turn_context_memory_ids, delivered=True,
+                                )
                             # The provider has this turn's request now: its user
                             # message is no longer heading there (an interrupted
                             # reply's cleanup may run long after this point).
@@ -2677,6 +2685,11 @@ class _StreamingMixin:
             if _resident_entry is not None and not _resident_entry.delivered:
                 self._settle_resident_context(
                     _resident_entry, delivered=bool(_turn_tool_rounds),
+                )
+            if not _memory_turn_settled:
+                _memory_turn_settled = True
+                self._settle_memory_turn_context(
+                    user_message, _turn_context_memory_ids, delivered=bool(_turn_tool_rounds),
                 )
 
             if history_replacement_text:
