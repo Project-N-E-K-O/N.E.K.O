@@ -34,6 +34,10 @@ _repo_root = os.path.dirname(
 if sys.path[0:1] != [_repo_root]:
     sys.path.insert(0, _repo_root)
 
+# Takes the tool registration credential out of the environment before this
+# process starts any child process.
+from utils import tool_registration_credential as _tool_registration_credential  # noqa: F401,E402
+
 # Wire DI bindings (config._runtime resolvers ← utils.language_utils /
 # utils.tokenize). Under launcher this is also done by app/__init__.py's
 # side effect when ``from app import main_server`` runs. The explicit call is

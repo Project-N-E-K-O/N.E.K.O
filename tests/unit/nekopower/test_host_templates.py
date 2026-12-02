@@ -145,8 +145,8 @@ def test_a_scout_and_a_planner_read_only(name):
 
     assert item.read_only and item.writes == "none" and item.memory == "project"
     assert item.withheld() == frozenset(
-        {"write", "edit", "bash", "pwsh", "monitor", "capability_call", "note_lesson", "subagent"}
-    ) == frozenset(READ_ONLY_WITHHELD)
+        {"write", "edit", "bash", "pwsh", "monitor", "capability_call", "note_lesson", "subagent", "plugins", "plugin_create"}
+    ) == frozenset(READ_ONLY_WITHHELD) | {"plugin_create"}
     # The gateway calls nothing for it, and it starts no task agents.
     assert item.calls_nothing and not item.delegates
     # Word to another session is not a way to write: where it has those tools, it keeps them.
@@ -156,7 +156,7 @@ def test_a_scout_and_a_planner_read_only(name):
 def test_an_inspector_runs_commands_and_writes_nothing_and_has_no_memory():
     item = builtin_templates()["inspector"]
 
-    assert item.withheld() == frozenset({"write", "edit", "capability_call", "note_lesson", "subagent"})
+    assert item.withheld() == frozenset({"write", "edit", "capability_call", "note_lesson", "subagent", "plugin_create"})
     # It has checks to run.
     assert not {"bash", "pwsh"} & item.withheld()
     assert (item.read_only, item.writes, item.memory) == (False, "none", "none")
@@ -259,7 +259,7 @@ def test_a_template_file_is_read_with_all_its_fields():
         label="文档猫",
         source="global",
     )
-    assert made.withheld() == frozenset({"bash", "web_fetch", "write", "edit", "note_lesson"})
+    assert made.withheld() == frozenset({"bash", "web_fetch", "write", "edit", "note_lesson", "plugin_create"})
 
 
 @pytest.mark.parametrize("model", ["agent", "inherit", "advanced"])
@@ -283,7 +283,7 @@ def test_read_only_alone_means_it_writes_nowhere():
     made = _parse("read_only: true\n")
 
     assert (made.read_only, made.writes) == (True, "none")
-    assert made.withheld() == frozenset(READ_ONLY_WITHHELD)
+    assert made.withheld() == frozenset(READ_ONLY_WITHHELD) | {"plugin_create"}
 
 
 @pytest.mark.parametrize(

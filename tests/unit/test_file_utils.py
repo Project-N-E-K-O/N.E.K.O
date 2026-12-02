@@ -335,6 +335,56 @@ def test_a_busy_target_is_retried_until_the_other_handle_goes_away(tmp_path, mon
     assert _tmp_siblings(target) == []
 
 
+def _busy_open(monkeypatch, times: int) -> list[str]:
+    """Make ``open`` in file_utils (only) fail ``times`` times as busy, the
+    way Windows' CRT ``open()`` reports it: EACCES, no ``winerror``."""
+    import builtins
+    import errno
+    from types import SimpleNamespace
+
+    attempts: list[str] = []
+
+    def flaky(path, *args, **kwargs):
+        attempts.append(str(path))
+        if len(attempts) <= times:
+            exc = PermissionError(errno.EACCES, "Permission denied", str(path))
+            assert getattr(exc, "winerror", None) is None
+            raise exc
+        return builtins.open(path, *args, **kwargs)
+
+    monkeypatch.setattr(file_utils, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(file_utils, "open", flaky, raising=False)
+    return attempts
+
+
+def test_read_bytes_with_busy_retry_reads_once_the_file_is_free(tmp_path, monkeypatch):
+    target = tmp_path / "marker.json"
+    target.write_bytes(b"0123456789")
+    attempts = _busy_open(monkeypatch, 2)
+    spy = _SleepSpy()
+    monkeypatch.setattr(file_utils, "time", spy)
+
+    assert file_utils.read_bytes_with_busy_retry(target, 4) == b"0123"
+    assert len(attempts) == 3
+    assert spy.delays == [0.005, 0.01]
+
+
+def test_read_bytes_with_busy_retry_never_sleeps_on_an_event_loop(tmp_path, monkeypatch):
+    target = tmp_path / "marker.json"
+    target.write_bytes(b"x")
+    attempts = _busy_open(monkeypatch, 1)
+    spy = _SleepSpy()
+    monkeypatch.setattr(file_utils, "time", spy)
+
+    async def read():
+        return file_utils.read_bytes_with_busy_retry(target, 1)
+
+    with pytest.raises(PermissionError):
+        asyncio.run(read())
+    assert len(attempts) == 1
+    assert spy.delays == []
+
+
 def test_a_target_that_stays_busy_raises_the_real_replace_error(tmp_path, monkeypatch):
     # Enforce a hard retry bound and ultimately raise os.replace's actual exception,
     # not a retry-failed wrapper. Permanently held/read-only targets retain previous behavior:

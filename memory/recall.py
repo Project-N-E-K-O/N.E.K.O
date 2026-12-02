@@ -743,11 +743,15 @@ class MemoryRecallReranker:
         candidates_text = truncate_to_tokens(
             "\n".join(cand_lines), RECALL_CANDIDATES_TOTAL_MAX_TOKENS
         )
-        prompt = (
-            prompt_loader(lang)
-            .replace('{QUERY}', query_text)
-            .replace('{CANDIDATES}', candidates_text)
-            .replace('{BUDGET}', str(budget))
+        from utils.prompt_fence import fence_safe, render_prompt_template
+
+        prompt = render_prompt_template(
+            prompt_loader(lang),
+            {
+                'QUERY': fence_safe(query_text),
+                'CANDIDATES': fence_safe(candidates_text),
+                'BUDGET': str(budget),
+            },
         )
 
         set_call_type("memory_recall_rerank")

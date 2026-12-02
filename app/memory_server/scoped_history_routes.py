@@ -963,6 +963,7 @@ async def memory_turn_context(lanlan_name: str, req: MemoryTurnContextRequest):
             budget_ms=max(50, min(int(req.budget_ms or 0), 5000)),
             language=_normalize_memory_prompt_lang(resolved_language),
             session_started_at=started_at,
+            experience_store=getattr(_routes.runtime, "experience_store", None),
         )
 
 

@@ -1109,6 +1109,28 @@ def read_bytes_tolerating_replace(path: str | os.PathLike[str]) -> bytes:
     return target_path.read_bytes()
 
 
+def read_bytes_with_busy_retry(path: str | os.PathLike[str], limit: int) -> bytes:
+    """Read up to ``limit`` bytes of ``path``, riding out a Windows "file is
+    busy" error the way :func:`read_bytes_tolerating_replace` does (Win32
+    5/32 or CRT ``EACCES``, see :func:`is_replace_busy_read_error`; never
+    sleeping on an event loop)."""
+
+    def attempt() -> bytes:
+        with open(path, "rb") as stream:
+            return stream.read(limit)
+
+    for delay in _REPLACE_RETRY_BACKOFF_S:
+        try:
+            return attempt()
+        except OSError as exc:
+            if not is_replace_busy_read_error(exc):
+                raise
+            if running_on_event_loop():
+                raise
+        time.sleep(delay)
+    return attempt()
+
+
 def read_json(path: str | os.PathLike[str], *, encoding: str = "utf-8") -> Any:
     with open(path, "r", encoding=encoding) as f:
         return json.load(f)

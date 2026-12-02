@@ -245,7 +245,7 @@ async def test_a_ledger_of_an_earlier_build_is_given_the_column(tmp_path):
         assert (await after.resume(member.id))["growth"]["level"]["done"] == 1
         assert (await _job(after, member, "next")).preset == member.preset
         version = await after.run(lambda conn: conn.execute("PRAGMA user_version").fetchone()[0])
-        assert version == 14
+        assert version == 15
     finally:
         await after.close()
 

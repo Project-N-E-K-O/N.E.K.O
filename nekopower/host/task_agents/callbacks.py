@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -749,21 +750,21 @@ class CallbacksMixin:
                     # Not a call that goes through, as the call itself is answered.
                     pass
         if payload.get("tool") == "more_tools" and session_id in self._sessions:
-            # A change to who works on a project that it proposes (the group ``staff``): the
-            # user is asked now, and the call is answered by what they said. Nothing else
-            # that is reached through ``more_tools`` waits for the user.
+            # A change to who works on a project that it proposes (the group ``staff``), or
+            # starting a plugin its project writes (the group ``plugins``): the user is asked
+            # now, and the call is answered by what they said. Nothing else that is reached
+            # through ``more_tools`` waits for the user before it is carried out.
             from nekopower.runtime.tools.host_tools import on_demand_tools
 
             commission = await self._ledger.get(session_id)
             arguments = payload.get("arguments")
             wanted = arguments if isinstance(arguments, dict) else {}
-            if (
-                commission is not None
-                and commission.session_id
-                and on_demand_tools().get(str(wanted.get("tool") or "").strip()) == "staff"
-            ):
+            group = on_demand_tools().get(str(wanted.get("tool") or "").strip())
+            if commission is not None and commission.session_id and group in ("staff", "plugins"):
+                # (Of the group ``plugins``, starting a plugin asks the user: ``PluginDesk``.)
+                ahead = self._cb_staff if group == "staff" else self._cb_plugins
                 try:
-                    await self._cb_staff(
+                    await ahead(
                         commission.session_id,
                         {"tool": wanted.get("tool"), "arguments": wanted.get("arguments")},
                         ahead=True,
@@ -863,11 +864,43 @@ class CallbacksMixin:
                 logger.warning("noting what the user answered a copy failed", exc_info=True)
         return answers
 
+    @staticmethod
+    def _read_trusted_plan_copy_sync(plan_path: str, session_dir: str | None) -> str | None:
+        """Read ``plan_path`` off disk when it is a trusted regular file, or return None.
+
+        Rejects symlinks/reparse escapes and, when ``session_dir`` is provided,
+        requires the resolved file to stay strictly inside ``session_dir``.
+        """
+        raw_path = str(plan_path or "").strip()
+        if not raw_path:
+            return None
+        candidate = Path(raw_path)
+        try:
+            if os.path.islink(candidate):
+                return None
+            expected_dir = os.path.realpath(candidate.parent)
+            expected = os.path.normcase(os.path.join(expected_dir, candidate.name))
+            actual = os.path.realpath(candidate)
+            if os.path.normcase(actual) != expected:
+                return None
+            resolved = Path(actual)
+            if session_dir:
+                root = Path(os.path.realpath(session_dir))
+                if not resolved.is_relative_to(root):
+                    return None
+            if not resolved.is_file():
+                return None
+            content = resolved.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        return content if content.strip() else None
+
     async def _cb_plan_approval(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Surface an interactive plan for user approval via the existing waiting_user channel (MULTI-08)."""
         from config.prompts._locale import normalize_prompt_locale
         from config.prompts.prompts_nekopower_brain import PLAN_APPROVAL_TEXTS
         from config.prompts.prompts_sys import _loc
+        from nekopower.host.commission_archive import extract_plan_step_count
 
         commission_id = self._at_work_in(session_id)
         commission = await self._ledger.get(commission_id)
@@ -877,17 +910,46 @@ class CallbacksMixin:
         plan_path = str(payload.get("plan_path") or "")
         plan_text = str(payload.get("plan_text") or "")
         plan_body = plan_text.strip()
-        summary = str(payload.get("summary") or "").strip()
-        # Security: never let an agent-supplied summary hide the digest-bound plan text
-        # from approval prompts (especially on text-only or non-plan-aware surfaces).
-        if summary and plan_body:
-            prompt_text = f"{summary}\n\n{plan_body}"
-        elif plan_body:
-            prompt_text = plan_body
-        elif summary:
-            prompt_text = summary
-        else:
+        session_dir = str(commission.session_dir or "").strip() if commission is not None else ""
+        disk_plan_on_submit = await asyncio.to_thread(
+            self._read_trusted_plan_copy_sync, plan_path, session_dir or None
+        )
+        submitted_plan_copy = disk_plan_on_submit if disk_plan_on_submit is not None else plan_body
+        step_count = extract_plan_step_count(submitted_plan_copy)
+        host_title = str(commission.title or "").strip() if commission is not None else ""
+        # Security & spoken-delivery policy (owner 4.1):
+        # Never use the agent-supplied ``summary`` in approval prompts (keeps
+        # agent-authored text from steering approval decisions), and never dump
+        # raw ``plan_text`` into spoken/LLM narration. Build the prompt solely
+        # from the host-owned commission title plus a deterministic rule-based
+        # step count (or title alone when steps cannot be counted); full
+        # ``plan_text`` stays on the structured card and in commission_archives.
+        if host_title and step_count > 0:
+            tpl = texts.get("title_with_steps") or "{header}: {title} ({steps} steps)"
+            prompt_text = tpl.format(header=texts["header"], title=host_title, steps=step_count)
+        elif host_title:
+            tpl = texts.get("title_only") or "{header}: {title}"
+            prompt_text = tpl.format(header=texts["header"], title=host_title)
+        elif step_count > 0:
+            tpl = texts.get("steps_only") or "{header} ({steps} steps)"
+            prompt_text = tpl.format(header=texts["header"], steps=step_count)
+        elif plan_path:
             prompt_text = texts["fallback_question"].format(path=plan_path)
+        else:
+            prompt_text = texts["header"]
+        plan_output_hint = (
+            "The full plan.md is displayed in the chat approval card and commission detail view; "
+            "mention only the task title and step count verbally and do not read raw plan text aloud."
+        )
+        if submitted_plan_copy and hasattr(self._ledger, "save_commission_plan_copy"):
+            try:
+                await self._ledger.save_commission_plan_copy(
+                    commission_id,
+                    submitted_plan_copy,
+                    approved_at=None,
+                )
+            except Exception:  # noqa: BLE001 - archive persistence must not block approval
+                logger.warning("saving submitted plan copy failed for %s", commission_id, exc_info=True)
         questions = [
             {
                 "id": "plan_decision",
@@ -919,8 +981,9 @@ class CallbacksMixin:
                 "plan_approval": True,
                 "questions": questions,
                 "plan_path": plan_path,
-                "plan_text": plan_text,
-                "plan_summary": summary,
+                "plan_text": submitted_plan_copy,
+                "plan_steps": step_count,
+                "output_hint": plan_output_hint,
             },
         )
         text = str(answer.get("text") or "").strip()
@@ -1010,6 +1073,24 @@ class CallbacksMixin:
                 decision = "approve"
             else:
                 decision = "revise"
+        if decision in ("approve", "approve_clear") and hasattr(self._ledger, "save_commission_plan_copy"):
+            # Re-read plan.md from disk (matching plan.py:258) so edits made by
+            # the user while reviewing are persisted in the approved snapshot.
+            # When disk re-read returns None/empty, plan.py refuses to lift the
+            # write lock — never fall back to submitted_plan_copy or stamp
+            # approved=True so archive state stays consistent with runtime.
+            disk_plan_on_approve = await asyncio.to_thread(
+                self._read_trusted_plan_copy_sync, plan_path, session_dir or None
+            )
+            if disk_plan_on_approve:
+                try:
+                    await self._ledger.save_commission_plan_copy(
+                        commission_id,
+                        disk_plan_on_approve,
+                        approved=True,
+                    )
+                except Exception:  # noqa: BLE001 - archive persistence must not break approval
+                    logger.warning("saving approved plan copy failed for %s", commission_id, exc_info=True)
         return {"decision": decision, "feedback": text}
 
     async def _cb_goal_evaluate(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:

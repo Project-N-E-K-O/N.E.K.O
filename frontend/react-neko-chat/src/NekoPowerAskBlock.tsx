@@ -1,8 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 import { i18n } from './i18n';
-import type { ChatMessage, MessageAction, MessageBlock } from './message-schema';
+import { usePowerDetailOpener, type OpenPowerDetailHandler } from './PowerDetailContext';
+import { powerDetailRefSchema, type ChatMessage, type MessageAction, type MessageBlock, type PowerDetailRef } from './message-schema';
 
 type AskBlock = Extract<MessageBlock, { type: 'nekopower_ask' }>;
+
+function resolveAskDetailRef(block: AskBlock, fallbackTab: PowerDetailRef['tab']): PowerDetailRef {
+  const rawRef = (block.question as Record<string, unknown> | null | undefined)?.commission_ref;
+  const parsed = powerDetailRefSchema.safeParse(rawRef);
+  if (parsed.success) {
+    return parsed.data.tab ? parsed.data : { ...parsed.data, tab: fallbackTab };
+  }
+  return {
+    page: 'commission',
+    commission: block.taskId,
+    tab: fallbackTab,
+  };
+}
 
 /**
  * How long the buttons of a question that took the place of another are held back: a press
@@ -172,14 +186,16 @@ export function askView(question: Record<string, unknown>) {
  * `settle`: it took the place of another question a moment ago (in the slot above the
  * composer), so its buttons wait for a moment.
  */
-export default function NekoPowerAskBlock({ block, message, interactive, onAction, presentation = 'card', settle = false }: {
+export default function NekoPowerAskBlock({ block, message, interactive, onAction, onOpenPowerDetail, presentation = 'card', settle = false }: {
   block: AskBlock;
   message: ChatMessage;
   interactive: boolean;
   presentation?: 'card' | 'bubble';
   settle?: boolean;
   onAction?: (message: ChatMessage, action: MessageAction) => void;
+  onOpenPowerDetail?: OpenPowerDetailHandler;
 }) {
+  const openPowerDetail = usePowerDetailOpener(onOpenPowerDetail);
   const view = askView(block.question);
   const draftKey = `${block.taskId}:${block.questionId}`;
   const [reply, setReply] = useState(() => drafts.get(draftKey)?.reply ?? '');
@@ -201,7 +217,10 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
   const composing = useRef(false);
   useEffect(() => { composing.current = false; }, [block.state]);
   const open = block.state === 'pending' || block.state === 'sending';
-  const defaultWholeOpen = open && view.requireWholeBeforeApprove && Boolean(view.whole);
+  // Shown whole from the start where "once" alone allows all of it: the Python packages a
+  // familiar's plugin locks, asked about each time (one approval installs every one of them).
+  const packages = (block.question as { category?: unknown }).category === 'plugin_dependencies';
+  const defaultWholeOpen = open && (view.requireWholeBeforeApprove || packages) && Boolean(view.whole);
   const [wholeOpen, setWholeOpen] = useState(defaultWholeOpen);
   useEffect(() => { setWholeOpen(defaultWholeOpen); }, [draftKey, defaultWholeOpen]);
   // Keep plan text visible by default on pending approvals so a misleading summary cannot hide edits.
@@ -325,8 +344,31 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
               onClick={() => setPlanOpen(!planOpen)}>
               {planOpen ? i18n('agent.ask.hideWhole', 'Show less') : i18n('agent.ask.showWhole', 'Show all of it')}
             </button>
+            <button
+              type="button"
+              className="nekopower-ask-button is-plain nekopower-ask-detail-link"
+              data-ask-open-detail="plan"
+              disabled={!interactive || !openPowerDetail}
+              {...hit('open-detail-plan')}
+              onClick={() => openPowerDetail?.(resolveAskDetailRef(block, 'plan'))}
+            >
+              {i18n('agent.ask.openDetailContext', 'View full context in familiar details')} ↗
+            </button>
           </div>
         </>
+      ) : isPlanApproval ? (
+        <div className="nekopower-ask-row">
+          <button
+            type="button"
+            className="nekopower-ask-button is-plain nekopower-ask-detail-link"
+            data-ask-open-detail="plan"
+            disabled={!interactive || !openPowerDetail}
+            {...hit('open-detail-plan')}
+            onClick={() => openPowerDetail?.(resolveAskDetailRef(block, 'plan'))}
+          >
+            {i18n('agent.ask.openDetailContext', 'View full context in familiar details')} ↗
+          </button>
+        </div>
       ) : null}
 
       {open && view.shape === 'permission' ? (
@@ -358,10 +400,22 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
               ))}
           </div>
           {wholeGateBlocked && hasGatedPermissionChoice ? (
-            <p className="nekopower-ask-hint">{view.whole
-              ? i18n('agent.ask.wideHint', 'Wider approvals appear once all of it is shown')
-              // Cut or missing full payload: approval must happen where the full payload can be inspected.
-              : i18n('agent.ask.wideBlocked', 'Not all of it can be shown here: give a wider approval in the NekoPower window')}</p>
+            view.whole ? (
+              <p className="nekopower-ask-hint">{i18n('agent.ask.wideHint', 'Wider approvals appear once all of it is shown')}</p>
+            ) : (
+              // Cut or missing full payload: upgrade the dead text into a direct jump to familiar details.
+              <button
+                type="button"
+                className="nekopower-ask-hint nekopower-ask-hint-button"
+                data-ask-open-detail="wide-blocked"
+                disabled={!interactive || !openPowerDetail}
+                aria-label={i18n('agent.ask.openDetailAction', 'Open familiar details')}
+                {...hit('open-detail-wide')}
+                onClick={() => openPowerDetail?.(resolveAskDetailRef(block, 'overview'))}
+              >
+                {i18n('agent.ask.wideBlocked', 'Not all of it can be shown here: give a wider approval in the NekoPower window')} ↗
+              </button>
+            )
           ) : null}
         </>
       ) : null}

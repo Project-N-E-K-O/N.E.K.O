@@ -252,6 +252,7 @@ jobs:
           tests/frontend/cat_happy_independent_action.test.cjs
           tests/frontend/cat_drag_interruption_semantics.test.cjs
           tests/frontend/cat_playground_drag_semantics.test.cjs
+          tests/frontend/cat_playground_drag_collision.test.cjs
           tests/frontend/cat_playground_legacy_consumers.test.cjs
           tests/frontend/cat_playground_basic_interactions.test.cjs
           tests/frontend/cat_playground_stationary_actions.test.cjs

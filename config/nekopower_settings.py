@@ -887,7 +887,7 @@ the most, and the time is mostly a runtime process coming up."""
 TASK_AGENT_FORK_WITHHELD_TOOLS = (
     "write", "edit", "bash", "pwsh", "monitor", "enter_plan_mode", "exit_plan_mode",
     "subagent", "capability_call", "note_lesson",
-    "message_session", "schedule_wake", "ask_session", "staff",
+    "message_session", "schedule_wake", "ask_session", "staff", "plugins",
     "task_create", "task_update",
 )
 """The tools a session that is a copy of another is opened without. It has
@@ -1673,7 +1673,10 @@ SPACE_PREFETCH_MIN_SIMILARITY = 0.35
 """Conservative lexical similarity threshold for zero-LLM overflow prefetch."""
 
 SPACE_UPDATES_NOTICE_MAX_TOKENS = 200
-"""Cap on the cache-preserving change notice appended to reused session openings."""
+"""Cap on the cache-preserving change notice appended to reused session openings.
+
+Counts only the notice text; the data paths it quotes are added whole on top.
+"""
 
 COMPACTION_REREAD_MAX_FILES = 5
 """Most recently read files re-read from disk after in-turn compaction."""
@@ -2559,4 +2562,47 @@ media store."""
 IMAGE_GEN_MAX_REFERENCE_IMAGES = 5
 """Maximum number of reference images allowed by the standard image
 generation/editing plugin contract."""
+
+# ---------------------------------------------------------------------------
+# Quad-surface presentation: spoken briefs, commission archives & diffs
+# ---------------------------------------------------------------------------
+
+TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS = 250
+"""Cap on the single spoken brief handed to the main dialogue model for a
+task-agent report across all modes (voice and text). Full output is stored in
+``commission_archives.full_result`` for the commission detail view."""
+
+TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS = 48
+"""Maximum character length of the rule-extracted terminal first-sentence
+summary (``outcome_brief``) shown on HUD cards without an LLM call."""
+
+TASK_AGENT_HUD_DOING_THROTTLE_SECONDS = 1.0
+"""Minimum interval in seconds between event-driven HUD ``doing`` updates for
+one running commission (at most 1 Hz)."""
+
+COMMISSION_ARCHIVE_FULL_RESULT_MAX_BYTES = 256 * 1024
+"""Maximum UTF-8 byte size persisted in ``commission_archives.full_result``;
+larger reports are cut on a UTF-8 boundary with ``full_result_truncated=1``."""
+
+COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES = 256 * 1024
+"""Maximum UTF-8 byte size persisted in ``commission_archives.plan_copy``;
+larger plans are cut on a UTF-8 boundary with ``plan_truncated=1``."""
+
+COMMISSION_DIFF_FILE_MAX_BYTES = 256 * 1024
+"""Maximum UTF-8 byte size kept per file patch inside one landed diff
+snapshot."""
+
+COMMISSION_DIFF_TOTAL_MAX_BYTES = 2 * 1024 * 1024
+"""Maximum total byte size of a landed diff snapshot written under
+``<session_dir>/outputs/`` for one commission."""
+
+COMMISSION_DIFF_MAX_FILES = 200
+"""Maximum number of changed files recorded inside one landed diff snapshot."""
+
+COMMISSION_EVENTS_DEFAULT_LIMIT = 200
+"""Default page size for ``GET /console/commissions/{commission_id}/events``."""
+
+COMMISSION_EVENTS_MAX_LIMIT = 500
+"""Upper bound on ``limit`` for ``GET /console/commissions/{commission_id}/events``."""
+
 

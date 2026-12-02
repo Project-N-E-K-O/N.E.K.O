@@ -28,22 +28,130 @@ failure downstream is no longer silent about its cause.
 
 from __future__ import annotations
 
+import asyncio
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+import math
+import random
+import time
 from typing import Any
 
-from config import LLM_OUTPUT_GUARD_MAX_TOKENS, MEMORY_THINKING_OUTPUT_MAX_TOKENS
+import httpx
+
+from config import (
+    LLM_OUTPUT_GUARD_MAX_TOKENS,
+    MEMORY_LLM_HARD_TIMEOUT_SECONDS,
+    MEMORY_THINKING_OUTPUT_MAX_TOKENS,
+)
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Memory")
 
 _TOKEN_FIELDS = ('max_tokens', 'max_completion_tokens', 'max_output_tokens')
+_OUTPUT_CAP_REJECTED_STATUS_CODES = frozenset({400, 422})
+_TRANSIENT_MAX_RETRIES = 1
+_TRANSIENT_BASE_BACKOFF_SECONDS = 1.0
+_TRANSIENT_JITTER_MAX_SECONDS = 0.5
+_TRANSIENT_MAX_BACKOFF_SECONDS = 15.0
+_MIN_RETRY_REMAINING_SECONDS = 5.0
+_MAX_RETRY_AFTER_HEADER_CHARS = 64
+
+
+def _extract_status_code(exc: BaseException) -> int | None:
+    """Return the HTTP status code on ``exc`` or its attached ``response``."""
+    status = getattr(exc, 'status_code', None)
+    if status is None:
+        response = getattr(exc, 'response', None)
+        status = getattr(response, 'status_code', None) if response is not None else None
+    if isinstance(status, int) and not isinstance(status, bool):
+        return status
+    return None
 
 
 def output_cap_rejected(exc: BaseException) -> bool:
-    """True when a 400 says the requested output cap exceeds the model's limit."""
-    if getattr(exc, 'status_code', None) != 400:
+    """True when a 400 or 422 says the requested output cap exceeds the model's limit."""
+    if _extract_status_code(exc) not in _OUTPUT_CAP_REJECTED_STATUS_CODES:
         return False
     text = str(exc).lower()
     return any(key in text for key in _TOKEN_FIELDS)
+
+
+def _is_timeout_error(exc: BaseException) -> bool:
+    """True for stdlib, httpx, or SDK timeout errors, which must not be retried."""
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return True
+    if any(cls.__name__ == 'APITimeoutError' for cls in type(exc).__mro__):
+        return True
+    cause = exc.__cause__
+    return cause is not None and isinstance(cause, (TimeoutError, httpx.TimeoutException))
+
+
+def _is_transient_error(exc: BaseException) -> bool:
+    """True for retryable 429/5xx upstream responses or transient connection errors."""
+    if _is_timeout_error(exc):
+        return False
+    status = _extract_status_code(exc)
+    if status is not None:
+        return status == 429 or 500 <= status < 600
+    if isinstance(exc, (httpx.ConnectError, httpx.RemoteProtocolError, ConnectionError)):
+        return True
+    # OpenAI and Anthropic SDKs wrap connect/protocol drops in APIConnectionError
+    # (APITimeoutError subclasses it and is already excluded above).
+    return any(cls.__name__ == 'APIConnectionError' for cls in type(exc).__mro__)
+
+
+def _parse_retry_after(exc: BaseException) -> float | None:
+    """Parse a numeric or HTTP-date ``Retry-After`` header from ``exc``."""
+    response = getattr(exc, 'response', None)
+    headers = getattr(response, 'headers', None) if response is not None else None
+    if headers is None:
+        headers = getattr(exc, 'headers', None)
+    if headers is None:
+        return None
+    raw: Any = None
+    if hasattr(headers, 'get'):
+        raw = headers.get('Retry-After')
+        if raw is None:
+            raw = headers.get('retry-after')
+    if raw is None and hasattr(headers, 'items'):
+        for key, value in headers.items():
+            if isinstance(key, str) and key.lower() == 'retry-after':
+                raw = value
+                break
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text or len(text) > _MAX_RETRY_AFTER_HEADER_CHARS:
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        seconds = None
+    if seconds is not None:
+        if not math.isfinite(seconds):
+            return None
+        return max(0.0, seconds)
+    try:
+        target = parsedate_to_datetime(text)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if target is None:
+        return None
+    if target.tzinfo is None:
+        target = target.replace(tzinfo=timezone.utc)
+    return max(0.0, (target - datetime.now(timezone.utc)).total_seconds())
+
+
+def _compute_transient_backoff(exc: BaseException) -> float:
+    """Compute bounded retry delay honoring ``Retry-After`` plus small jitter."""
+    retry_after = _parse_retry_after(exc)
+    base = (
+        min(retry_after, _TRANSIENT_MAX_BACKOFF_SECONDS)
+        if retry_after is not None
+        else _TRANSIENT_BASE_BACKOFF_SECONDS
+    )
+    jitter = random.uniform(0.0, _TRANSIENT_JITTER_MAX_SECONDS)
+    return min(base + jitter, _TRANSIENT_MAX_BACKOFF_SECONDS)
 
 
 def _metadata(response: Any) -> dict:
@@ -125,26 +233,71 @@ async def ainvoke_thinking(
     """Run one thinking-on memory call; return ``(response, output_cap_used)``.
 
     ``prompt`` must already be input-budgeted by the caller. ``output_caps``
-    is the ladder walked down while the endpoint rejects a cap (a 400 naming
-    the token field, raised before anything is generated); by default the
-    shared thinking allowance, then the shared guard. Any other exception,
-    and a rejection of the last step, propagates unchanged.
+    is the ladder walked down while the endpoint rejects a cap (a 400 or 422
+    naming the token field, raised before anything is generated); by default
+    the shared thinking allowance, then the shared guard. Transient upstream
+    failures (429/5xx or connection errors, never timeouts or deterministic
+    4xx) are retried at most once within the remaining timeout budget (capped
+    at ``MEMORY_LLM_HARD_TIMEOUT_SECONDS``). Any other exception, and a
+    rejection of the last step, propagates unchanged.
     """
     caps = output_caps or (MEMORY_THINKING_OUTPUT_MAX_TOKENS, LLM_OUTPUT_GUARD_MAX_TOKENS)
-    for step, output_cap in enumerate(caps):
-        llm = await _acreate(api_config, timeout=timeout, output_cap=output_cap)
+    effective_timeout = min(timeout, MEMORY_LLM_HARD_TIMEOUT_SECONDS)
+    deadline = time.monotonic() + effective_timeout
+    transient_retries_used = 0
+    step = 0
+    call_timeout: float = effective_timeout
+
+    while True:
+        output_cap = caps[step]
+        llm = await _acreate(api_config, timeout=call_timeout, output_cap=output_cap)
         try:
-            response = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # caller passes an already budgeted prompt.
-        except Exception as cap_error:
-            if step + 1 >= len(caps) or not output_cap_rejected(cap_error):
-                raise
-            logger.info(
-                f"[MemoryThinking] {call_label}: 模型拒绝 {output_cap} 输出额度，"
-                f"改用 {caps[step + 1]} 重试"
-            )
-            continue
-        finally:
-            await aclose_quietly(llm, call_label)
+            try:
+                response = await asyncio.wait_for(
+                    llm.ainvoke(prompt),  # noqa: LLM_INPUT_BUDGET  # caller passes an already budgeted prompt.
+                    timeout=call_timeout,
+                )
+            finally:
+                await aclose_quietly(llm, call_label)
+        except Exception as exc:
+            if step + 1 < len(caps) and output_cap_rejected(exc):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    logger.warning(
+                        f"[MemoryThinking] {call_label}: 模型拒绝 {output_cap} 输出额度，"
+                        f"但剩余超时预算已耗尽，跳过降档重试"
+                    )
+                    raise
+                logger.info(
+                    f"[MemoryThinking] {call_label}: 模型拒绝 {output_cap} 输出额度，"
+                    f"改用 {caps[step + 1]} 重试"
+                )
+                step += 1
+                call_timeout = remaining
+                continue
+            if transient_retries_used < _TRANSIENT_MAX_RETRIES and _is_transient_error(exc):
+                delay = _compute_transient_backoff(exc)
+                remaining_before_sleep = deadline - time.monotonic()
+                if remaining_before_sleep - delay < _MIN_RETRY_REMAINING_SECONDS:
+                    logger.warning(
+                        f"[MemoryThinking] {call_label}: 上游瞬态错误但剩余超时预算不足 "
+                        f"(remaining={remaining_before_sleep:.1f}s, delay={delay:.1f}s)，跳过重试 "
+                        f"({type(exc).__name__}, status={_extract_status_code(exc)})"
+                    )
+                    raise
+                transient_retries_used += 1
+                logger.warning(
+                    f"[MemoryThinking] {call_label}: 上游瞬态错误 "
+                    f"({type(exc).__name__}, status={_extract_status_code(exc)})，"
+                    f"{delay:.2f}s 后重试一次"
+                )
+                await asyncio.sleep(delay)
+                remaining_after_sleep = deadline - time.monotonic()
+                if remaining_after_sleep < _MIN_RETRY_REMAINING_SECONDS:
+                    raise
+                call_timeout = remaining_after_sleep
+                continue
+            raise
         break
 
     if response_hit_output_limit(response, output_cap):

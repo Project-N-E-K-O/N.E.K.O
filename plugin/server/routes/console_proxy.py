@@ -24,7 +24,7 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from plugin.server.infrastructure.mutation_auth import (
     csrf_token,
@@ -114,7 +114,95 @@ def _console_url(path: str) -> str:
     return str(url)
 
 
-async def _forward(request: Request, path: str) -> JSONResponse:
+_ALLOWED_BINARY_MEDIA_TYPES: frozenset[str] = frozenset(
+    {"image/png", "image/jpeg", "image/webp", "image/gif"}
+)
+
+
+def _is_binary_artifact_path(path: str) -> bool:
+    """Return True strictly for ``commissions/<id>/artifacts/<artifact_id>/content``."""
+    segments = path.split("/")
+    return (
+        len(segments) == 5
+        and segments[0] == "commissions"
+        and segments[2] == "artifacts"
+        and segments[4] == "content"
+        and bool(segments[1])
+        and bool(segments[3])
+    )
+
+
+def _normalize_content_type(raw: str | None) -> str:
+    return str(raw or "").split(";", 1)[0].strip().lower()
+
+
+async def _forward_binary(request: Request, path: str) -> Response:
+    """Stream a validated raster image artifact from the agent process.
+
+    Enforces a strict raster-image MIME allowlist (blocking SVG/HTML/script
+    responses) and attaches ``X-Content-Type-Options: nosniff`` plus sandbox CSP.
+    """
+    url = _console_url(path)
+    client = _http()
+    req = client.build_request(
+        "GET",
+        url,
+        params=list(request.query_params.multi_items()),
+        headers={TOKEN_HEADER: csrf_token()},
+    )
+    try:
+        answer = await client.send(req, stream=True)
+    except httpx.HTTPError as exc:
+        logger.warning("the agent process did not answer a console binary request (exc_type=%s)", type(exc).__name__)
+        raise HTTPException(502, {"code": "agent_unreachable"}) from None
+
+    if answer.status_code >= 400:
+        try:
+            raw_err = await answer.aread()
+        except httpx.HTTPError:
+            raise HTTPException(502, {"code": "agent_unreachable"}) from None
+        finally:
+            await answer.aclose()
+        try:
+            import json as _json
+
+            content = _json.loads(raw_err.decode("utf-8")) if raw_err else {}
+        except ValueError:
+            raise HTTPException(502, {"code": "agent_unreachable"}) from None
+        return JSONResponse(content, status_code=answer.status_code)
+
+    media_type = _normalize_content_type(answer.headers.get("content-type"))
+    if media_type not in _ALLOWED_BINARY_MEDIA_TYPES:
+        await answer.aclose()
+        raise HTTPException(502, {"code": "unsupported_media_type"})
+
+    headers: dict[str, str] = {
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Cache-Control": "private, max-age=300",
+    }
+    raw_disposition = answer.headers.get("content-disposition") or ""
+    if raw_disposition and raw_disposition.isascii() and "\r" not in raw_disposition and "\n" not in raw_disposition:
+        headers["Content-Disposition"] = raw_disposition
+
+    async def _iter_stream():
+        try:
+            async for chunk in answer.aiter_bytes():
+                yield chunk
+        finally:
+            await answer.aclose()
+
+    return StreamingResponse(
+        _iter_stream(),
+        status_code=answer.status_code,
+        media_type=media_type,
+        headers=headers,
+    )
+
+
+async def _forward(request: Request, path: str) -> Response:
+    if request.method == "GET" and _is_binary_artifact_path(path):
+        return await _forward_binary(request, path)
     url = _console_url(path)
     options: dict[str, Any] = {"params": list(request.query_params.multi_items()), "headers": {TOKEN_HEADER: csrf_token()}}
     if path in _SLOW:
@@ -206,8 +294,35 @@ async def set_switch(request: Request) -> JSONResponse:
     return JSONResponse({"success": True})
 
 
+async def archive_familiar_project(project: str) -> tuple[bool, str]:
+    """Archive a project of the task agent space, as the console's archive button does; returns (archived, why not).
+
+    For the plugin workbench, when the last plugin bound to that project is
+    removed from it (``routes/plugin_projects.py``). The same route of the
+    agent process as the button (``/console/space/projects/archive``),
+    with this launch's token; what is in the project stays (it is put
+    away, not removed), and a project something is at work in is left as
+    it is (``project_busy``). Never raises.
+    """
+    if _remote():
+        return False, "remote_backend"
+    try:
+        answer = await _http().post(
+            _console_url("space/projects/archive"), json={"project": project}, headers={TOKEN_HEADER: csrf_token()}
+        )
+        content = answer.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("the agent process did not answer archiving a project (exc_type=%s)", type(exc).__name__)
+        return False, "agent_unreachable"
+    if answer.is_success and isinstance(content, dict) and content.get("success") is True:
+        return True, ""
+    detail = content.get("detail") if isinstance(content, dict) else None
+    code = detail.get("code") if isinstance(detail, dict) else None
+    return False, str(code or f"http_{answer.status_code}")
+
+
 @router.get("/{path:path}", dependencies=[Depends(require_plugin_token_bootstrap_access)])
-async def read_console(request: Request, path: str) -> JSONResponse:
+async def read_console(request: Request, path: str) -> Response:
     """Read something of the task agents for a console page."""
     return await _forward(request, path)
 

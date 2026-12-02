@@ -17,7 +17,7 @@ import {
 import MessageList from './MessageList';
 import { ACTIVE_AVATAR_TOOLS_STORAGE_KEY, ACTIVE_AVATAR_TOOLS_STORAGE_KEYS } from './avatarTools';
 import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from './chat-copy';
-import { parseChatMessage, type CompactChatState } from './message-schema';
+import { parseChatMessage, parseChatWindowProps, type CompactChatState } from './message-schema';
 import compactChatStyles from './styles.css?raw';
 
 describe('App', () => {
@@ -307,6 +307,43 @@ describe('App', () => {
     expect(container.querySelector('.composer-bottom-tools')).toBeNull();
     expect(container.querySelector('.send-button-circle')).toBeNull();
   });
+
+  it.each(['through a hidden capsule', 'directly from cat input'])(
+    'reveals the compact welcome caption without flashing when returning %s',
+    async (returnPath) => {
+      vi.useFakeTimers();
+      try {
+        const leavingOrReturning = parseChatWindowProps({
+          chatSurfaceMode: 'compact',
+          composerHidden: true,
+          goodbyeComposerHidden: true,
+        });
+        const { container, rerender } = render(<App compactChatState="input" />);
+        const caption = () => container.querySelector('.compact-chat-capsule-text');
+
+        rerender(<App {...leavingOrReturning} />);
+        expect(caption()).toBeEmptyDOMElement();
+
+        rerender(<App compactChatState="input" goodbyeComposerHidden catLocalTextOnly />);
+        expect(screen.getByPlaceholderText('Type a message...')).toBeInTheDocument();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+
+        if (returnPath === 'through a hidden capsule') {
+          rerender(<App {...leavingOrReturning} />);
+          expect(caption()).toBeEmptyDOMElement();
+        }
+
+        rerender(<App />);
+        expect(caption()).toBeEmptyDOMElement();
+        await act(async () => { await vi.advanceTimersByTimeAsync(18); });
+        expect(caption()?.textContent).toBe(DEFAULT_CHAT_EMPTY_STATE_FALLBACK.slice(0, 1));
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(caption()?.textContent).toBe(DEFAULT_CHAT_EMPTY_STATE_FALLBACK);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('keeps compact cat chat text-only and in input state after submit', () => {
     const onComposerSubmit = vi.fn();
