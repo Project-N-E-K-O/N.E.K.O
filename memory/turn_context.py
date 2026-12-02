@@ -49,7 +49,7 @@ import itertools
 import re
 import time
 import weakref
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -381,12 +381,17 @@ def _same_thing(doc: dict, card: dict) -> bool:
     return _names_title(text, title)
 
 
-def _pick(ranked: list[dict]) -> list[dict]:
+def _pick(
+    ranked: list[dict],
+    *,
+    excluded_cards: Sequence[dict] = (),
+) -> list[dict]:
     """The memories to show, best first, from the candidates in rank order.
 
     At most ``TURN_CONTEXT_MAX_ITEMS_PER_KIND`` in all, of which at most
     ``TURN_CONTEXT_MAX_EXPERIENCES`` cards. A fact that is the same thing as
-    a shown card is dropped and its slot goes to the next candidate.
+    a shown or recently-shown (excluded) card is dropped and its slot goes to
+    the next candidate.
     """
     picked: list[dict] = []
     cards = 0
@@ -397,10 +402,13 @@ def _pick(ranked: list[dict]) -> list[dict]:
             if cards >= TURN_CONTEXT_MAX_EXPERIENCES:
                 continue
             cards += 1
+        elif excluded_cards and any(_same_thing(doc, card) for card in excluded_cards):
+            continue
         picked.append(doc)
     shown_cards = [doc for doc in picked if _is_card(doc)]
     if not shown_cards:
         return picked
+    dedup_cards = [*shown_cards, *excluded_cards]
     kept = [
         doc for doc in picked
         if _is_card(doc) or not any(_same_thing(doc, card) for card in shown_cards)
@@ -412,7 +420,7 @@ def _pick(ranked: list[dict]) -> list[dict]:
             break
         if _is_card(doc) or any(doc is seen for seen in picked):
             continue
-        if any(_same_thing(doc, card) for card in shown_cards):
+        if any(_same_thing(doc, card) for card in dedup_cards):
             continue
         kept.append(doc)
     return kept
@@ -755,6 +763,9 @@ async def _arecall(
             for doc, score in cosine:
                 if id(doc) in top_ids and score >= thresholds.dual:
                     offer(doc, 2, score)
+            # Deliberately drop excluded ids before ``leading_take`` so lower-ranked
+            # eligible memories can backfill into the slot without changing the
+            # underlying pool or calibrated background thresholds.
             semantic_candidates = (
                 [pair for pair in cosine if not _is_excluded(pair[0])]
                 if excluded_ids
@@ -777,8 +788,16 @@ async def _arecall(
                     if coverage >= TURN_CONTEXT_MEMORY_BM25_MIN_COVERAGE:
                         offer(doc, 2, score)
 
+        excluded_cards = (
+            [doc for doc in bm25_pool if _is_card(doc) and _is_excluded(doc)]
+            if excluded_ids
+            else []
+        )
         ranked = sorted(chosen.values(), key=lambda item: (-item[0], -item[1]))
-        picked = _pick([doc for _strength, _score, doc in ranked])
+        picked = _pick(
+            [doc for _strength, _score, doc in ranked],
+            excluded_cards=excluded_cards,
+        )
         if not picked:
             return finish("miss", mode=mode)
         if superseded():

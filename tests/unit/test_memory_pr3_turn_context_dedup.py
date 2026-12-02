@@ -22,7 +22,6 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import numpy as np
 import pytest
 
 import main_logic.omni_offline_client._turn_context as _client_tc
@@ -259,6 +258,106 @@ async def test_bm25_fallback_backfills_when_top_candidates_are_excluded(tmp_path
     assert set(second["memory_ids"]).isdisjoint(first_ids)
 
 
+async def test_excluded_experience_card_blocks_same_event_fact_from_backfilling(tmp_path, monkeypatch):
+    """While an experience card is excluded (cooling or already recalled), a dated fact
+    about the same work must not sneak back in as a substitute, whereas an unrelated
+    or undated preference fact remains eligible."""
+    from memory import experiences
+
+    monkeypatch.setattr(experiences, "assert_cloudsave_writable", lambda *a, **kw: None)
+    store = ExperienceStore(SimpleNamespace(memory_dir=str(tmp_path)))
+    when = datetime(2026, 11, 20, 21, 0)
+    card_id = store.upsert_keyed(
+        "小天",
+        "watch:dune2",
+        kind="video",
+        source="watch_together",
+        title="沙丘",
+        summary="两人一起看完了科幻电影沙丘第二部结局",
+        status="completed",
+        event_start_at=when.isoformat(),
+        event_end_at=when.isoformat(),
+        now=when,
+    )[1]
+    bg_facts = [
+        _fact("bg1", "每天早上习惯喝一杯美式咖啡"),
+        _fact("bg2", "养了一只橘猫叫年糕"),
+        _fact("bg3", "周末喜欢去郊外骑行"),
+        _fact("bg4", "工作用机械键盘红轴"),
+        _fact("bg5", "下个月计划去京都旅游"),
+    ]
+    dated_dup = _fact("f_same", "上周一起看完了科幻电影《沙丘》第二部结局")
+    dated_dup["event_when_raw"] = "上周"
+    fact_store, reflection_engine, persona_manager = _stores(tmp_path, facts=[dated_dup, *bg_facts])
+    directives = MagicMock()
+    directives.get_active_terms = MagicMock(return_value=[])
+    query = "科幻电影 沙丘 第二部 结局"
+
+    with patch.object(emb, "get_embedding_service", MagicMock(return_value=_no_vectors())), \
+         patch("memory.stop_names.collect_stop_names", return_value=[]), \
+         patch("memory.user_directives.get_user_directives_manager", MagicMock(return_value=directives)):
+        # Sanity check: without the card, the dated fact itself clears passive recall.
+        alone = await mtc.amemory_turn_context(
+            lanlan_name="小天",
+            text=query,
+            fact_store=fact_store,
+            reflection_engine=reflection_engine,
+            persona_manager=persona_manager,
+            config_manager=MagicMock(),
+            budget_ms=1000,
+            language="zh",
+        )
+        assert alone["memory_ids"] == ["f_same"]
+
+        first = await mtc.amemory_turn_context(
+            lanlan_name="小天",
+            text=query,
+            fact_store=fact_store,
+            reflection_engine=reflection_engine,
+            persona_manager=persona_manager,
+            config_manager=MagicMock(),
+            budget_ms=1000,
+            language="zh",
+            experience_store=store,
+        )
+        assert first["result"] == "matched"
+        assert first["memory_ids"] == [card_id]
+
+        # Next turn: card is on cooldown; the dated duplicate fact must NOT backfill.
+        second = await mtc.amemory_turn_context(
+            lanlan_name="小天",
+            text=query,
+            fact_store=fact_store,
+            reflection_engine=reflection_engine,
+            persona_manager=persona_manager,
+            config_manager=MagicMock(),
+            budget_ms=1000,
+            language="zh",
+            experience_store=store,
+            exclude_memory_ids=[card_id],
+        )
+        assert second["result"] == "miss"
+        assert second["memory_ids"] == []
+
+        # An undated preference fact naming the same work is NOT a duplicate status
+        # record and stays eligible while the card cools down.
+        pref_fact = _fact("f_pref", "最喜欢的科幻电影《沙丘》第二部结局")
+        fs2, re2, pm2 = _stores(tmp_path, facts=[dated_dup, pref_fact, *bg_facts])
+        third = await mtc.amemory_turn_context(
+            lanlan_name="小天",
+            text=query,
+            fact_store=fs2,
+            reflection_engine=re2,
+            persona_manager=pm2,
+            config_manager=MagicMock(),
+            budget_ms=1000,
+            language="zh",
+            experience_store=store,
+            exclude_memory_ids=[card_id],
+        )
+        assert third["memory_ids"] == ["f_pref"]
+
+
 async def test_turn_context_route_normalizes_and_caps_exclude_memory_ids():
     from app.memory_server import routes as memory_routes
     from app.memory_server.scoped_history_routes import MemoryTurnContextRequest
@@ -468,6 +567,14 @@ async def test_nonpersistent_ephemeral_recall_memory_does_not_exclude_live_sessi
 
     # Once the persisted tool-result message leaves history, the exclusion clears automatically.
     client._conversation_history.remove(tool_msgs[0])
+    assert client.excluded_turn_context_memory_ids() == []
+
+    # When history has no non-system anchor (e.g. brand-new session), direct recording
+    # must skip instead of creating an un-anchored immortal exclusion.
+    from utils.llm_client import SystemMessage
+
+    client._conversation_history = [SystemMessage(content="sys")]
+    client.record_recalled_memory_ids(["f_orphan"])
     assert client.excluded_turn_context_memory_ids() == []
 
 

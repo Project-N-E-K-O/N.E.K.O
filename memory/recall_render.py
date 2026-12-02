@@ -138,7 +138,9 @@ def _truncate_with_ellipsis(
     if body_cap <= 0:
         return cut
     while body_cap > 0:
-        body = truncate_fn(text, body_cap).rstrip()
+        # Slice from ``cut`` (already bounded to ``max_tokens``) rather than
+        # re-tokenizing the full raw ``text`` on each adjustment pass.
+        body = truncate_fn(cut, body_cap).rstrip()
         if not body:
             return cut
         candidate = body if body.endswith(ellipsis) else f"{body}{ellipsis}"
