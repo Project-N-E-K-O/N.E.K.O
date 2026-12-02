@@ -274,14 +274,18 @@ def build_messenger_turn_payload(
     screenshot_b64: str | None,
     privacy_mode: bool,
     vision_allowed: bool,
+    images_supported: bool = True,
     window_source_active: bool = False,
     log: logging.Logger | None = None,
 ) -> dict[str, Any]:
     """Build the JSON request body for POST /nekopower/dialogue/proactive_turn."""
     effective_privacy = bool(privacy_mode)
+    allow_screen_media = bool(
+        vision_allowed and images_supported and not effective_privacy
+    )
     images = build_messenger_inbound_images(
         screenshot_b64,
-        privacy_mode=effective_privacy or not vision_allowed,
+        privacy_mode=not allow_screen_media,
         log=log,
     )
     character_prompt = (
@@ -297,9 +301,12 @@ def build_messenger_turn_payload(
         master_name=master_name,
         human_text=human_text,
         privacy_mode=effective_privacy,
-        strip_screen=not vision_allowed,
+        strip_screen=not allow_screen_media,
         window_source_active=window_source_active,
     )
+    # Keep context_tier strictly driven by user privacy/consent state (never by
+    # model image capability) so text-only Messenger channels do not rotate and
+    # wipe conversation history whenever a screenshot is captured.
     context_tier = (
         "private"
         if effective_privacy

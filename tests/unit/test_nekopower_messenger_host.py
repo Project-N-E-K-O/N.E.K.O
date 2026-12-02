@@ -776,13 +776,14 @@ async def test_proactive_turn_route_prechecks_and_fallback(monkeypatch: pytest.M
     assert ready_called is False
 
     # Pre-check 2: Agent API gate not ready -> fast fallback, zero host build.
+    # Probe returns ready=True, custom_slot=False so the global gate check is the sole rejection path.
     monkeypatch.setattr(api_runtime, "nekopower_on", lambda: True)
     monkeypatch.setattr(agent_facade, "_check_agent_api_gate", lambda: {"ready": False, "reasons": ["no key"], "is_free_version": False})
 
-    async def _caps_unready(**_kw: Any) -> dict[str, Any]:
-        return {"ready": False, "supports_images": False, "free": False, "custom_slot": False, "reason": "agent_api_not_ready"}
+    async def _caps_ready_non_custom(**_kw: Any) -> dict[str, Any]:
+        return {"ready": True, "supports_images": False, "free": False, "custom_slot": False, "reason": ""}
 
-    monkeypatch.setattr(api_runtime, "_probe_dialogue_model_caps", _caps_unready)
+    monkeypatch.setattr(api_runtime, "_probe_dialogue_model_caps", _caps_ready_non_custom)
     r2 = await api_runtime.nekopower_dialogue_proactive_turn({"lanlan_name": "Xiao8", "prompt_text": "hi"})
     assert r2["ok"] is False and r2["fallback"] is True and r2["reason"] == "agent_api_not_ready"
     assert ready_called is False
@@ -975,6 +976,10 @@ async def test_end_to_end_messenger_real_runtime_gateway_and_proactive_payload(
         )
         assert bridge.calls and bridge.calls[0]["op"] == "query_memory"
         assert bridge.calls[0]["query"] == "afternoon tea"
+        assert any(
+            m.get("role") == "tool" and "jasmine oolong" in str(m.get("content") or "")
+            for m in llm.requests[1]
+        )
 
         # Verify persisted transcript has NO raw base64 image payload and system.json records dialogue prompt_profile.
         sess_dir = host.paths.dialogue_session_dir(session_id)
@@ -1196,19 +1201,22 @@ async def test_dialogue_turn_honors_session_model_override_and_preserves_settled
         # Turn 1 settles on default agent model.
         r1 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Hello 1")
         assert r1.ok is True and r1.session_id is not None
-        assert runtimes[0].started_specs[-1].model.model == "default-agent-model"
+        assert sum(len(rt.started_specs) for rt in runtimes) == 1
+        assert runtimes[-1].started_specs[-1].model.model == "default-agent-model"
 
         # Changing the preset default later must NOT switch an already-settled session's model.
         await host.set_role_model("messenger", "slot_other")
         r2 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Hello 2")
         assert r2.ok is True and r2.session_id == r1.session_id
-        assert runtimes[0].started_specs[-1].model.model == "default-agent-model"
+        assert sum(len(rt.started_specs) for rt in runtimes) == 2
+        assert runtimes[-1].started_specs[-1].model.model == "default-agent-model"
 
         # Explicitly overriding this session's model via set_model MUST be honored on the next turn.
         await host.set_model(r1.session_id, "slot_custom")
         r3 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Hello 3")
         assert r3.ok is True and r3.session_id == r1.session_id
-        assert runtimes[0].started_specs[-1].model.model == "custom-dialogue-model"
+        assert sum(len(rt.started_specs) for rt in runtimes) == 3
+        assert runtimes[-1].started_specs[-1].model.model == "custom-dialogue-model"
     finally:
         await host.shutdown()
 
@@ -1247,11 +1255,11 @@ async def test_dialogue_turn_skips_dismissed_messenger_and_hides_from_board(tmp_
         assert loose_total >= 1 and any(row.session.id == r1.session_id for row in loose_rows)
         assert all_total >= 1 and any(row.session.id == r1.session_id for row in all_rows)
 
-        starts_before = len(runtimes[0].started_specs)
+        starts_before = sum(len(rt.started_specs) for rt in runtimes)
         r2 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Should not run")
         assert r2.ok is False and r2.fallback is True and r2.reason == "agent_dismissed"
         assert r2.session_id == r1.session_id
-        assert len(runtimes[0].started_specs) == starts_before
+        assert sum(len(rt.started_specs) for rt in runtimes) == starts_before
 
         # Messenger cannot be recalled into a coding project.
         await host.space.touch_project("CodingProj")
@@ -2216,10 +2224,12 @@ async def test_dialogue_turn_bounds_hung_status_write_and_busy_lookup_without_cl
             await asyncio.sleep(0.05)
             release_shutdown_write.set()
 
+        assert not turn_task.done()
         releaser = asyncio.create_task(_release_soon())
         await asyncio.wait_for(host.channels.close(), timeout=2.0)
         await releaser
-        await asyncio.gather(turn_task, return_exceptions=True)
+        results = await asyncio.gather(turn_task, return_exceptions=True)
+        assert isinstance(results[0], asyncio.CancelledError)
         after_shutdown = await host.ledger.get_session(r0.session_id)
         assert after_shutdown is not None and after_shutdown.status == "closed"
     finally:
@@ -2426,7 +2436,7 @@ async def test_dialogue_turn_rechecks_session_alive_before_marking_running(
         r1 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Should abort before running")
         assert r1.ok is False and r1.fallback is True and r1.reason == "agent_dismissed"
         assert running_updates == []
-        assert len(runtimes[-1].started_specs) == 1  # Only r0 ever started runtime.
+        assert sum(len(rt.started_specs) for rt in runtimes) == 1  # Only r0 ever started runtime.
     finally:
         await host.shutdown()
 
@@ -2551,12 +2561,12 @@ async def test_dialogue_model_capability_image_refusal_persists_across_warm_and_
         assert cold_after["ready"] is True and cold_after["supports_images"] is False
 
         # Subsequent turn with images fast-rejects with images_unsupported without invoking runtime.
-        starts_before = len(runtimes[-1].started_specs)
+        starts_before = sum(len(rt.started_specs) for rt in runtimes)
         r_next = await host.run_dialogue_turn(
             lanlan_name="Xiao8", prompt_text="Next screenshot", images=[img_item]
         )
         assert r_next.ok is False and r_next.fallback is True and r_next.reason == "images_unsupported"
-        assert len(runtimes[-1].started_specs) == starts_before
+        assert sum(len(rt.started_specs) for rt in runtimes) == starts_before
     finally:
         await host.shutdown()
 
@@ -2665,8 +2675,9 @@ async def test_capabilities_quota_probe_suppresses_toast_and_proactive_turn_boun
     assert caps_res == {"ready": False, "supports_images": False, "reason": "quota_exhausted"}
     assert quota_calls == [{"metered": True, "notify_if_exceeded": False}]
 
-    # 2. POST /proactive_turn subtracts preflight + ready_host elapsed time from turn timeout_seconds
-    #    and times out cleanly if ready_host() itself exceeds the request budget.
+    # 2. POST /proactive_turn subtracts preflight + ready_host elapsed time deterministically,
+    #    bounds preflight & ready_host timeouts without lazily constructing the host, handles
+    #    overflowing timeout strings safely, and does not mask unexpected host TimeoutError.
     monkeypatch.setattr(np_settings, "DIALOGUE_TURN_MIN_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(
         agent_facade,
@@ -2674,8 +2685,20 @@ async def test_capabilities_quota_probe_suppresses_toast_and_proactive_turn_boun
         lambda: {"ready": True, "reasons": [], "is_free_version": False},
     )
 
+    import time as _real_time
+    from types import SimpleNamespace
+
+    clock = [100.0]
+    # Replace only api_runtime's module-level ``time`` binding so stdlib ``time.monotonic``
+    # (and asyncio's event-loop clock) stays untouched.
+    monkeypatch.setattr(
+        api_runtime,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock[0], time=_real_time.time),
+    )
+
     async def _caps_paid_slow(**_kw: Any) -> dict[str, Any]:
-        await asyncio.sleep(0.15)
+        clock[0] += 0.15
         return {"ready": True, "supports_images": False, "free": False, "custom_slot": False, "reason": ""}
 
     monkeypatch.setattr(api_runtime, "_probe_dialogue_model_caps", _caps_paid_slow)
@@ -2690,7 +2713,7 @@ async def test_capabilities_quota_probe_suppresses_toast_and_proactive_turn_boun
             )
 
     async def _slow_ready_host() -> Any:
-        await asyncio.sleep(0.15)
+        clock[0] += 0.15
         return _RecordingHost()
 
     monkeypatch.setattr(api_runtime, "ready_host", _slow_ready_host)
@@ -2700,17 +2723,70 @@ async def test_capabilities_quota_probe_suppresses_toast_and_proactive_turn_boun
     )
     assert r_ok["ok"] is True and r_ok["text"] == "Within budget"
     assert len(seen_timeouts) == 1
-    assert 0.1 < seen_timeouts[0] < 0.85
+    assert seen_timeouts[0] == pytest.approx(0.70, abs=1e-6)
+
+    # Huge / overflowing numeric timeout falls back to default budget instead of raising OverflowError.
+    r_overflow = await api_runtime.nekopower_dialogue_proactive_turn(
+        {"lanlan_name": "Xiao8", "prompt_text": "Overflow check", "timeout_seconds": 10**400}
+    )
+    assert r_overflow["ok"] is True
+    assert seen_timeouts[-1] == pytest.approx(
+        float(np_settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS) - 0.30, abs=1e-6
+    )
+
+    # Unexpected TimeoutError inside host.run_dialogue_turn maps to runtime_error (not silently 'timeout').
+    class _TimeoutRaisingHost:
+        async def run_dialogue_turn(self, **_kwargs: Any) -> Any:
+            raise asyncio.TimeoutError("unexpected host internal timeout")
+
+    async def _timeout_host() -> Any:
+        return _TimeoutRaisingHost()
+
+    monkeypatch.setattr(api_runtime, "ready_host", _timeout_host)
+    r_internal_to = await api_runtime.nekopower_dialogue_proactive_turn(
+        {"lanlan_name": "Xiao8", "prompt_text": "Internal timeout", "timeout_seconds": 1.0}
+    )
+    assert r_internal_to["ok"] is False and r_internal_to["fallback"] is True
+    assert r_internal_to["reason"] == "runtime_error"
+
+    # Real-clock preflight timeout: hung _probe_dialogue_model_caps times out without building NekoPowerHost.
+    monkeypatch.setattr(api_runtime, "time", _real_time)
+    ready_called_on_probe_timeout = False
+
+    async def _fail_ready_host() -> Any:
+        nonlocal ready_called_on_probe_timeout
+        ready_called_on_probe_timeout = True
+        return _RecordingHost()
+
+    async def _hung_probe(**_kw: Any) -> dict[str, Any]:
+        await asyncio.sleep(10.0)
+        return {"ready": True, "supports_images": False, "free": False, "custom_slot": False, "reason": ""}
+
+    monkeypatch.setattr(api_runtime, "ready_host", _fail_ready_host)
+    monkeypatch.setattr(api_runtime, "_probe_dialogue_model_caps", _hung_probe)
+    r_probe_timeout = await asyncio.wait_for(
+        api_runtime.nekopower_dialogue_proactive_turn(
+            {"lanlan_name": "Xiao8", "prompt_text": "Hung probe", "timeout_seconds": 0.2}
+        ),
+        timeout=2.0,
+    )
+    assert r_probe_timeout["ok"] is False and r_probe_timeout["fallback"] is True
+    assert r_probe_timeout["reason"] == "timeout"
+    assert ready_called_on_probe_timeout is False
 
     # If ready_host() hangs past total_budget -> returns fallback timeout promptly.
+    async def _fast_probe(**_kw: Any) -> dict[str, Any]:
+        return {"ready": True, "supports_images": False, "free": False, "custom_slot": False, "reason": ""}
+
     async def _hung_ready_host() -> Any:
         await asyncio.sleep(10.0)
         return _RecordingHost()
 
+    monkeypatch.setattr(api_runtime, "_probe_dialogue_model_caps", _fast_probe)
     monkeypatch.setattr(api_runtime, "ready_host", _hung_ready_host)
     r_timeout = await asyncio.wait_for(
         api_runtime.nekopower_dialogue_proactive_turn(
-            {"lanlan_name": "Xiao8", "prompt_text": "Hung ready_host", "timeout_seconds": 0.3}
+            {"lanlan_name": "Xiao8", "prompt_text": "Hung ready_host", "timeout_seconds": 0.25}
         ),
         timeout=2.0,
     )
@@ -2761,7 +2837,21 @@ async def test_late_closed_dialogue_events_do_not_leak_into_manager_event_queue(
 @pytest.mark.asyncio
 async def test_persisted_image_refusal_overrides_explicit_supports_images_true(tmp_path: Path) -> None:
     """A persisted lasting image refusal must override explicit supports_images=True across warm, cold, and resolve_dialogue_model."""
+    from nekopower.host.role_models import SLOT_NOT_FOUND, SlotUnavailable
+
     root = tmp_path / "explicit_supports_images_refusal"
+
+    class _EmptySlots:
+        async def list(self) -> list[Any]:
+            return []
+
+        async def resolve(self, _slot_id: str) -> Any:
+            raise SlotUnavailable(SLOT_NOT_FOUND)
+
+        async def tier(self, _host_api: str) -> dict[str, Any] | None:
+            return None
+
+    empty_slots = _EmptySlots()
 
     async def _explicit_vision_model() -> dict[str, Any]:
         return {
@@ -2782,13 +2872,14 @@ async def test_persisted_image_refusal_overrides_explicit_supports_images_true(t
         root=root,
         enabled=lambda: True,
         task_agent_model=_explicit_vision_model,
+        model_slots=empty_slots,
         runtime_factory=_make_rt,
     )
     try:
         # Before refusal, warm & cold probes report supports_images=True.
         assert (await host.dialogue_capabilities(lanlan_name="Xiao8"))["supports_images"] is True
         cold_before = await channel_mod.probe_cold_dialogue_capabilities(
-            root=root, lanlan_name="Xiao8", agent_config=_explicit_vision_model
+            root=root, lanlan_name="Xiao8", slots=empty_slots, agent_config=_explicit_vision_model
         )
         assert cold_before["supports_images"] is True
 
@@ -2808,7 +2899,7 @@ async def test_persisted_image_refusal_overrides_explicit_supports_images_true(t
         # Persisted refusal now overrides explicit supports_images=True in warm, cold, and resolve_dialogue_model.
         assert (await host.dialogue_capabilities(lanlan_name="Xiao8"))["supports_images"] is False
         cold_after = await channel_mod.probe_cold_dialogue_capabilities(
-            root=root, lanlan_name="Xiao8", agent_config=_explicit_vision_model
+            root=root, lanlan_name="Xiao8", slots=empty_slots, agent_config=_explicit_vision_model
         )
         assert cold_after["supports_images"] is False
         sess = await host.ledger.get_session(res.session_id)
@@ -2883,5 +2974,159 @@ async def test_channel_binding_rejects_rebinding_session_already_bound_to_anothe
             "Xiao8", "qq", "group:999", session_id=unbound.id
         )
         assert created_b is True and b_b.session_id == unbound.id and sess_b.id == unbound.id
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_recent_tasks_redacts_persisted_space_tainted_commission(tmp_path: Path) -> None:
+    """recent_tasks must consult persisted commission_is_space_tainted even when in-memory sets and sessions.space_tainted are clean."""
+    host = NekoPowerHost(
+        root=tmp_path / "recent_tasks_persisted_taint",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-user"}
+        ),
+        runtime_factory=lambda on_ev, cb: _FakeDialogueRuntime(on_ev, cb, reply_text="Hi"),
+    )
+    try:
+        clean_comm, _ = await host.ledger.create(
+            lanlan_name="Xiao8", title="Local build check", dispatch_text="run local build", source="dispatch"
+        )
+        await host.ledger.transition(clean_comm.id, "working")
+        await host.ledger.transition(clean_comm.id, "done", result_summary="Build passed")
+
+        tainted_comm, _ = await host.ledger.create(
+            lanlan_name="Xiao8", title="Fetched external webpage", dispatch_text="fetch page", source="dispatch"
+        )
+        await host.ledger.transition(tainted_comm.id, "working")
+        await host.ledger.append_event(
+            tainted_comm.id, "tool_start", {"tool_name": "web_fetch", "tool_call_id": "tc-ext-1"}
+        )
+        await host.ledger.append_event(
+            tainted_comm.id, "tool_end", {"tool_name": "web_fetch", "tool_call_id": "tc-ext-1", "is_error": False}
+        )
+        await host.ledger.transition(tainted_comm.id, "done", result_summary="Untrusted web snippet")
+
+        # Confirm neither in-memory taint tracking nor sessions.space_tainted knows about tainted_comm.
+        assert host.task_agents.is_commission_tainted(tainted_comm) is False
+        assert await host.ledger.commission_is_space_tainted(tainted_comm.id) is True
+
+        tools_map = host.channels._build_dialogue_tools(
+            lanlan_name="Xiao8", language="en", policy=MemoryAccessPolicy(scope="main")
+        )
+        recent_out = await tools_map["recent_tasks"][1]({"limit": 5})
+        assert "Local build check" in recent_out
+        assert "Fetched external webpage" not in recent_out
+        assert "Untrusted web snippet" not in recent_out
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_dialogue_turn_rejects_images_when_runtime_prompt_lacks_images_param(tmp_path: Path) -> None:
+    """When images are supplied and the runtime prompt() cannot accept images, return images_unsupported without starting runtime."""
+    import base64
+
+    class _TextOnlyPromptRuntime:
+        def __init__(self, on_event: Any, _cb: Any) -> None:
+            self.on_event = on_event
+            self.started: list[Any] = []
+            self.prompted: list[str] = []
+
+        async def start(self, spec: Any) -> None:
+            self.started.append(spec)
+            self.on_event({"type": "started", "session_id": spec.session_id})
+
+        async def prompt(
+            self, session_id: str, text: str, *, opening: bool = False, human: bool = True
+        ) -> None:
+            self.prompted.append(text)
+            self.on_event({"type": "ended", "session_id": session_id, "reason": "completed", "stop_reason": "stop", "text": "ok"})
+
+        async def abort(self, _session_id: str) -> None:
+            return None
+
+        async def close(self, _session_id: str) -> None:
+            return None
+
+    runtimes: list[_TextOnlyPromptRuntime] = []
+
+    def _factory(on_ev: Any, cb: Any) -> _TextOnlyPromptRuntime:
+        rt = _TextOnlyPromptRuntime(on_ev, cb)
+        runtimes.append(rt)
+        return rt
+
+    host = NekoPowerHost(
+        root=tmp_path / "runtime_no_images_param",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0,
+            result={
+                "model": "vision-model",
+                "base_url": "http://127.0.0.1:9/v1",
+                "api_key": "sk-user",
+                "supports_images": True,
+            },
+        ),
+        runtime_factory=_factory,
+    )
+    try:
+        png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nfake").decode("ascii")
+        res = await host.run_dialogue_turn(
+            lanlan_name="Xiao8",
+            prompt_text="Look at this",
+            images=[{"mime_type": "image/png", "data": png_b64}],
+        )
+        assert res.ok is False and res.fallback is True and res.reason == "images_unsupported"
+        assert sum(len(rt.started) for rt in runtimes) == 0
+        assert sum(len(rt.prompted) for rt in runtimes) == 0
+    finally:
+        await host.shutdown()
+
+
+def test_validate_inbound_images_rejects_oversized_whitespace_padded_payload() -> None:
+    """Oversized whitespace-padded image data is rejected before splitting, while small wrapped base64 still passes."""
+    import base64
+
+    png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nvalid").decode("ascii")
+    wrapped = f"  {png_b64[:8]}\n{png_b64[8:]}  "
+    assert channel_mod.validate_inbound_images([{"mime_type": "image/png", "data": wrapped}]) == [
+        {"mime_type": "image/png", "data": png_b64}
+    ]
+
+    max_b64_chars = ((channel_mod.DIALOGUE_IMAGE_MAX_BYTES * 4) // 3) + 16
+    padded_huge = (" " * (max_b64_chars * 2 + 1)) + png_b64
+    assert channel_mod.validate_inbound_images([{"mime_type": "image/png", "data": padded_huge}]) == []
+
+
+@pytest.mark.asyncio
+async def test_bind_channel_session_rotation_clears_dirs_and_rejects_historical_session_id(tmp_path: Path) -> None:
+    """Rotation clears caller-supplied old dirs so fresh dirs are allocated, and historical session_ids cannot be bound."""
+    ledger = Ledger(tmp_path / "ledger_rotate_dirs.db")
+    try:
+        await ledger.open()
+        old_sdir = str(tmp_path / "old_session")
+        old_wdir = str(tmp_path / "old_work")
+        b1, s1, created1 = await ledger.bind_channel_session(
+            "Xiao8", "main", "main", session_dir=old_sdir, workdir=old_wdir
+        )
+        assert created1 is True
+        assert s1.session_dir == old_sdir and s1.workdir == old_wdir
+
+        # Rotate while caller mistakenly passes the previous session's dirs -> must clear to None.
+        b2, s2, created2 = await ledger.bind_channel_session(
+            "Xiao8", "main", "main", session_dir=old_sdir, workdir=old_wdir, rotate=True
+        )
+        assert created2 is True and b2.id == b1.id and s2.id != s1.id
+        assert s2.session_dir is None and s2.workdir is None
+
+        # Binding another channel key to the rotated-out historical session must fail with session_not_current.
+        with pytest.raises(ValueError, match="session_not_current"):
+            await ledger.bind_channel_session("Xiao8", "qq", "group:hist", session_id=s1.id)
+
+        # Idempotent call on the current channel still returns the active binding.
+        b3, s3, created3 = await ledger.bind_channel_session("Xiao8", "main", "main")
+        assert created3 is False and b3.id == b2.id and s3.id == s2.id
     finally:
         await ledger.close()

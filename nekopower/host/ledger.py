@@ -2412,8 +2412,9 @@ class Ledger:
                 "kind": SESSION_KIND_DIALOGUE,
                 "preset": PRESET_OF_KIND[SESSION_KIND_DIALOGUE],
                 "runtime": runtime_set or "builtin",
-                "workdir": workdir,
-                "session_dir": session_dir,
+                # Rotated sessions always allocate fresh session/work directories for the new session ID.
+                "workdir": None if rotate else workdir,
+                "session_dir": None if rotate else session_dir,
                 "title": bound_session.title if keep_title else title,
                 "duty": bound_session.duty if keep_duty else duty,
             }
@@ -2452,6 +2453,12 @@ class Ledger:
                     raise ValueError(
                         f"session {session_id!r} belongs to {found.lanlan_name!r}, expected {lanlan_name!r}"
                     )
+                if found.agent_id:
+                    agent_row = _agent(
+                        conn.execute("SELECT * FROM agents WHERE id = ?", (found.agent_id,)).fetchone()
+                    )
+                    if agent_row is not None and agent_row.session_id != found.id:
+                        raise ValueError("session_not_current")
                 target_session = found
             owner_row = conn.execute(
                 "SELECT lanlan_name, channel_kind, session_key FROM channel_bindings WHERE session_id = ?",

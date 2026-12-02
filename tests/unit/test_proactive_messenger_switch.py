@@ -218,9 +218,10 @@ def _build_service_harness(
 
         await sm.fire(
             SessionEvent.PROACTIVE_CLAIM,
-            speech_id="sid-proactive-1",
+            sid="sid-proactive-1",
             round_id=round_id,
         )
+        assert sm.proactive_sid == "sid-proactive-1"
         return True
 
     mgr_attrs: dict[str, object] = {
@@ -293,9 +294,11 @@ def _build_service_harness(
             lambda _cfg: True,
         )
 
+    get_calls: list[str] = []
     post_calls: list[dict[str, object]] = []
 
     async def _fake_http_get(url: str, **_kwargs):
+        get_calls.append(url)
         if "/nekopower/dialogue/capabilities" in url:
             return _FakeResponse(
                 status_code=200,
@@ -405,6 +408,7 @@ def _build_service_harness(
         state=sm,
         config_manager=config_manager,
         privacy_state=privacy_state,
+        get_calls=get_calls,
         post_calls=post_calls,
         seen_legacy_messages=seen_legacy_messages,
         http_client=fake_http_client,
@@ -471,6 +475,44 @@ async def test_nekopower_off_takes_pure_legacy_path_with_zero_messenger_calls(
     harness.mgr.finish_proactive_delivery.assert_awaited_once()
     assert (
         harness.mgr.finish_proactive_delivery.await_args.args[0] == "Legacy reply here."
+    )
+
+
+@pytest.mark.asyncio
+async def test_nekopower_off_with_screenshot_skips_capabilities_and_proactive_turn(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """When NekoPower is OFF on a vision/screenshot round, neither /capabilities nor /proactive_turn is called."""
+    jpeg_b64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgc="
+    harness = _build_service_harness(
+        monkeypatch,
+        tmp_path,
+        agent_enabled=False,
+        privacy_mode=False,
+        vision_enabled=True,
+        conversation_model_supports_vision=True,
+        sources_override=(
+            ["vision"],
+            {"vision": {"window_title": "PhotoApp", "screenshot_b64": jpeg_b64}},
+            False,
+        ),
+        fresh_screenshot_b64=jpeg_b64,
+    )
+
+    result = await _invoke_proactive(harness, enabled_modes=["vision"])
+
+    assert result.status_code == 200
+    assert result.body["action"] == "chat"
+    assert [u for u in harness.get_calls if "/nekopower/dialogue/capabilities" in u] == []
+    assert [
+        c for c in harness.post_calls if "/nekopower/dialogue/proactive_turn" in str(c["url"])
+    ] == []
+    assert len(harness.seen_legacy_messages) == 1
+    harness.mgr.finish_proactive_delivery.assert_awaited_once()
+    assert (
+        harness.mgr.finish_proactive_delivery.await_args.kwargs["vision_screenshot_b64"]
+        == jpeg_b64
     )
 
 
@@ -1668,7 +1710,7 @@ async def test_text_only_messenger_with_legacy_vision_runs_text_only_and_preserv
     assert len(messenger_posts) == 1
     payload = messenger_posts[0]["json"]
     assert payload["images"] == []
-    assert payload["context_tier"] == "activity"
+    assert payload["context_tier"] == "screen"
     # Screen prompt section stripped for text-only Messenger.
     assert "screenshot" not in payload["prompt_text"].lower()
     assert (
@@ -1721,3 +1763,287 @@ async def test_text_only_messenger_with_legacy_vision_runs_text_only_and_preserv
         == jpeg_b64
     )
     assert res_fb.body.get("screen_observation") is not None
+
+
+@pytest.mark.asyncio
+async def test_text_only_messenger_screenshot_turn_does_not_rotate_channel_session(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A no-screenshot turn followed by a text-only Messenger screenshot turn keeps context_tier='screen' with zero rotation."""
+    from nekopower.host.service import NekoPowerHost
+
+    class _SimpleDialogueRuntime:
+        def __init__(self, on_event, _cb) -> None:
+            self.on_event = on_event
+
+        async def start(self, spec) -> None:
+            self.on_event({"type": "started", "session_id": spec.session_id})
+
+        async def prompt(self, session_id: str, _text: str, *, opening: bool = False, human: bool = True, images=None) -> None:
+            self.on_event(
+                {
+                    "type": "ended",
+                    "session_id": session_id,
+                    "reason": "completed",
+                    "stop_reason": "stop",
+                    "text": "[CHAT]\nStaying in the same Messenger session!",
+                }
+            )
+
+        async def abort(self, _session_id: str) -> None:
+            return None
+
+        async def close(self, _session_id: str) -> None:
+            return None
+
+    host = NekoPowerHost(
+        root=tmp_path / "no_rotate_host",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0,
+            result={
+                "model": "text-only-agent",
+                "base_url": "http://127.0.0.1:9/v1",
+                "api_key": "sk-user",
+                "supports_images": False,
+            },
+        ),
+        runtime_factory=lambda on_ev, cb: _SimpleDialogueRuntime(on_ev, cb),
+    )
+    session_ids: list[str] = []
+
+    async def _dispatch_to_real_host(_url: str, **kwargs):
+        body = kwargs["json"]
+        turn = await host.run_dialogue_turn(
+            lanlan_name=body["lanlan_name"],
+            prompt_text=body["prompt_text"],
+            session_key=body["session_key"],
+            channel_kind=body["channel_kind"],
+            system_context=body["system_context"],
+            images=body["images"],
+            timeout_seconds=body["timeout_seconds"],
+            memory_scope=body["memory_scope"],
+            context_tier=body["context_tier"],
+            language=body["language"],
+            max_output_tokens=body["max_output_tokens"],
+            max_requests=body["max_requests"],
+        )
+        assert turn.ok is True and turn.session_id is not None
+        session_ids.append(turn.session_id)
+        return _FakeResponse(status_code=200, json_data=turn.to_dict())
+
+    try:
+        # Turn 1: No screenshot (news-only round), vision enabled.
+        h1 = _build_service_harness(
+            monkeypatch,
+            tmp_path / "turn1",
+            agent_enabled=True,
+            privacy_mode=False,
+            vision_enabled=True,
+            conversation_model_supports_vision=True,
+            messenger_supports_images=False,
+            messenger_post_handler=_dispatch_to_real_host,
+        )
+        res1 = await _invoke_proactive(h1, enabled_modes=["news"])
+        assert res1.status_code == 200 and res1.body["action"] == "chat"
+        p1 = [c["json"] for c in h1.post_calls if "/nekopower/dialogue/proactive_turn" in str(c["url"])][0]
+        assert p1["context_tier"] == "screen"
+
+        # Turn 2: Captured screenshot with text-only Messenger -> same session_id (ZERO rotation!).
+        jpeg_b64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgc="
+        h2 = _build_service_harness(
+            monkeypatch,
+            tmp_path / "turn2",
+            agent_enabled=True,
+            privacy_mode=False,
+            vision_enabled=True,
+            conversation_model_supports_vision=True,
+            messenger_supports_images=False,
+            messenger_post_handler=_dispatch_to_real_host,
+            sources_override=(
+                ["vision"],
+                {"vision": {"window_title": "SecretCanvasWindow", "screenshot_b64": jpeg_b64}},
+                False,
+            ),
+            fresh_screenshot_b64=jpeg_b64,
+        )
+        res2 = await _invoke_proactive(h2, enabled_modes=["vision"])
+        assert res2.status_code == 200 and res2.body["action"] == "chat"
+        p2 = [c["json"] for c in h2.post_calls if "/nekopower/dialogue/proactive_turn" in str(c["url"])][0]
+        assert p2["context_tier"] == "screen"
+        assert p2["images"] == []
+        assert "SecretCanvasWindow" not in p2["prompt_text"]
+        assert len(session_ids) == 2
+        assert session_ids[1] == session_ids[0]
+        assert h2.mgr.finish_proactive_delivery.await_args.kwargs["vision_screenshot_b64"] is None
+        assert res2.body.get("screen_observation") is None
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_privacy_mode_enabled_during_messenger_turn_suppresses_delivery(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """If privacy mode flips ON while Messenger HTTP call is in flight, suppress delivery with PASS_PRIVACY."""
+    harness = _build_service_harness(
+        monkeypatch,
+        tmp_path,
+        agent_enabled=True,
+        privacy_mode=False,
+        vision_enabled=True,
+    )
+
+    async def _enable_privacy_mid_flight(url: str, **kwargs):
+        if "/nekopower/dialogue/proactive_turn" in url:
+            harness.privacy_state["enabled"] = True
+            return _FakeResponse(
+                status_code=200,
+                json_data={
+                    "ok": True,
+                    "fallback": False,
+                    "text": "[CHAT]\nSaw you working in secret_ide_session!",
+                    "tool_used": False,
+                    "tools_called": [],
+                    "session_id": "dialogue-yui-main",
+                    "reason": "",
+                },
+            )
+        return _FakeResponse(status_code=200, json_data={"commitments_recorded": True})
+
+    harness.http_client.post = AsyncMock(side_effect=_enable_privacy_mid_flight)
+
+    result = await _invoke_proactive(harness, enabled_modes=["news"])
+
+    assert result.status_code == 200
+    assert result.body["action"] == "pass"
+    assert result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_PRIVACY
+    harness.mgr.finish_proactive_delivery.assert_not_awaited()
+    assert harness.seen_legacy_messages == []
+
+
+@pytest.mark.asyncio
+async def test_user_takeover_during_messenger_turn_records_commitment_only_when_replied(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """on_model_reply must fire before user-takeover exit when Messenger replied, and not fire when Messenger failed."""
+    for replied in (True, False):
+        harness = _build_service_harness(
+            monkeypatch,
+            tmp_path / f"takeover_{replied}",
+            agent_enabled=True,
+        )
+        replied_calls: list[bool] = []
+
+        async def _takeover_outcome(_payload, **_kw):
+            harness.mgr.last_user_engagement_time = 250.0
+            harness.mgr.current_speech_id = "sid-user-takeover"
+            await harness.state.reset(force=True)
+            if replied:
+                return messenger.MessengerTurnOutcome(
+                    succeeded=True,
+                    text="[CHAT]\nChecking in!",
+                    session_id="dialogue-yui-main",
+                )
+            return messenger.MessengerTurnOutcome(
+                succeeded=False,
+                reason="timeout",
+            )
+
+        monkeypatch.setattr(generation, "request_messenger_proactive_turn", _takeover_outcome)
+        output = await generation._run_phase2_generation(
+            mgr=harness.mgr,
+            proactive_sid="sid-proactive-1",
+            model_config=generation.ProactiveModelConfig(
+                conversation_model="gpt-chat",
+                conversation_base_url="http://127.0.0.1:9/v1",
+                conversation_api_key="sk-chat",
+                conversation_provider_type="openai_compatible",
+            ),
+            lanlan_name="Yui",
+            proactive_lang="en",
+            master_name="Master",
+            system_prompt="You are Yui.",
+            dynamic_context="Check in.",
+            screenshot_b64=None,
+            focus_thinking=False,
+            expects_source_tag=False,
+            active_channels=["news"],
+            selected_music_link=None,
+            selected_meme_link=None,
+            music_content=None,
+            meme_content=None,
+            is_playing_music=False,
+            music_cooldown=False,
+            on_model_reply=lambda: replied_calls.append(True),
+        )
+        assert output.result is not None
+        assert output.result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+        assert harness.seen_legacy_messages == []
+        assert len(replied_calls) == (1 if replied else 0)
+
+
+@pytest.mark.asyncio
+async def test_messenger_empty_after_tag_strip_falls_back_to_legacy_while_pass_stays_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Tag-only empty Messenger output ('[CHAT]\\n') falls back to legacy Phase 2, while explicit '[PASS]' stays terminal."""
+    async def _tag_only_reply(_url: str, **_kwargs):
+        return _FakeResponse(
+            status_code=200,
+            json_data={
+                "ok": True,
+                "fallback": False,
+                "text": "[CHAT]\n",
+                "tool_used": False,
+                "tools_called": [],
+                "session_id": "dialogue-yui-main",
+                "reason": "",
+            },
+        )
+
+    h_empty = _build_service_harness(
+        monkeypatch,
+        tmp_path / "tag_only",
+        agent_enabled=True,
+        messenger_post_handler=_tag_only_reply,
+        legacy_chunks=["[CHAT]\n", "Legacy rescued empty tag output!"],
+    )
+    res_empty = await _invoke_proactive(h_empty)
+    assert res_empty.status_code == 200
+    assert res_empty.body["action"] == "chat"
+    assert len(h_empty.seen_legacy_messages) == 1
+    assert (
+        h_empty.mgr.finish_proactive_delivery.await_args.args[0]
+        == "Legacy rescued empty tag output!"
+    )
+
+    async def _explicit_pass_reply(_url: str, **_kwargs):
+        return _FakeResponse(
+            status_code=200,
+            json_data={
+                "ok": True,
+                "fallback": False,
+                "text": "[CHAT]\n[PASS]",
+                "tool_used": False,
+                "tools_called": [],
+                "session_id": "dialogue-yui-main",
+                "reason": "",
+            },
+        )
+
+    h_pass = _build_service_harness(
+        monkeypatch,
+        tmp_path / "explicit_pass",
+        agent_enabled=True,
+        messenger_post_handler=_explicit_pass_reply,
+    )
+    res_pass = await _invoke_proactive(h_pass)
+    assert res_pass.status_code == 200
+    assert res_pass.body["action"] == "pass"
+    assert res_pass.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_MODEL_PASS
+    assert h_pass.seen_legacy_messages == []

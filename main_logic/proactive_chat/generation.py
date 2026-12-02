@@ -838,7 +838,7 @@ async def _finalize_messenger_phase2_output(
     lanlan_name: str,
     raw_text: str,
     log: logging.Logger | None = None,
-) -> Phase2Generation:
+) -> Phase2Generation | None:
     """Apply Phase 2 prefix parsing, [PASS], fence, and token-cap guards to Messenger output."""
     active_logger = log or logger
     cleaned, source_tag = _parse_proactive_phase2_prefix(raw_text, final=True)
@@ -890,16 +890,11 @@ async def _finalize_messenger_phase2_output(
             )
         )
     if not response_text:
-        if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
-        return Phase2Generation(
-            result=ProactiveChatResult(
-                body=_proactive_pass_body(
-                    PROACTIVE_REASON_PASS_GENERATION_EMPTY,
-                    message="Messenger cat output empty after cleanup",
-                )
-            )
+        active_logger.info(
+            "[%s] proactive messenger output empty after tag cleanup; falling back to legacy Phase 2",
+            lanlan_name,
         )
+        return None
 
     pipe_count = sum(response_text.count(mark) for mark in ("|", "｜"))
     if pipe_count >= 2:
@@ -1200,7 +1195,6 @@ async def _run_phase2_generation(
             (not privacy_active)
             and (not vision_declined)
             and live_consent_check()
-            and (messenger_supports_images is not False)
         )
         messenger_payload = build_messenger_turn_payload(
             lanlan_name=lanlan_name,
@@ -1213,6 +1207,7 @@ async def _run_phase2_generation(
             screenshot_b64=screenshot_b64,
             privacy_mode=privacy_active,
             vision_allowed=vision_allowed,
+            images_supported=(messenger_supports_images is not False),
             window_source_active=window_source_active,
             log=active_logger,
         )
@@ -1221,6 +1216,9 @@ async def _run_phase2_generation(
             lanlan_name=lanlan_name,
             log=active_logger,
         )
+        if messenger_outcome.succeeded and on_model_reply is not None:
+            on_model_reply()
+            on_model_reply = None
         silence_since_after_messenger = _proactive_silence_since(mgr)
         messenger_user_interacted = (
             silence_since_after_messenger is not None
@@ -1245,9 +1243,28 @@ async def _run_phase2_generation(
                 )
             )
         if messenger_outcome.succeeded:
-            if on_model_reply is not None:
-                on_model_reply()
-                on_model_reply = None
+            if not privacy_active:
+                try:
+                    privacy_enabled_after_messenger = bool(
+                        await effective_privacy_checker()
+                    )
+                except Exception:
+                    privacy_enabled_after_messenger = True
+                if privacy_enabled_after_messenger:
+                    active_logger.info(
+                        "[%s] privacy mode enabled during proactive messenger turn; suppressing reply",
+                        lanlan_name,
+                    )
+                    if _proactive_turn_still_owned(mgr, proactive_sid):
+                        await mgr.handle_new_message()
+                    return Phase2GuardedOutput(
+                        result=ProactiveChatResult(
+                            body=_proactive_pass_body(
+                                PROACTIVE_REASON_PASS_PRIVACY,
+                                message="privacy mode enabled during messenger generation",
+                            )
+                        )
+                    )
             messenger_used_output = True
             messenger_used_image = bool(messenger_payload.get("images"))
             generated = await _finalize_messenger_phase2_output(

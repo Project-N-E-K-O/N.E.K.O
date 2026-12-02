@@ -172,11 +172,15 @@ def validate_inbound_images(raw_images: Any) -> list[dict[str, str]]:
         mime = raw_mime.strip().lower()
         if mime not in DIALOGUE_IMAGE_ALLOWED_MIME_TYPES:
             continue
+        max_b64_chars = ((DIALOGUE_IMAGE_MAX_BYTES * 4) // 3) + 16
+        # Reject huge raw strings before whitespace splitting to avoid temporary allocations.
+        if len(raw_data) > max_b64_chars * 2:
+            continue
         data = "".join(raw_data.split())
         if not data or data.lower().startswith("data:"):
             continue
         # Quick pre-check before base64 decoding to prevent huge allocations.
-        if len(data) > ((DIALOGUE_IMAGE_MAX_BYTES * 4) // 3) + 16:
+        if len(data) > max_b64_chars:
             continue
         try:
             decoded = base64.b64decode(data.encode("ascii"), validate=True)
@@ -509,6 +513,8 @@ class ChannelService:
                     continue
                 sess = sessions_map.get(item.session_id or "")
                 if sess is not None and sess.space_tainted:
+                    continue
+                if await self._ledger.commission_is_space_tainted(item.id):
                     continue
                 title = " ".join(str(item.title or "").split())
                 summary = " ".join(str(item.result_summary or "").split())
@@ -904,6 +910,11 @@ class ChannelService:
         except asyncio.TimeoutError:
             return DialogueTurnResult(ok=False, fallback=True, session_id=session.id, reason="timeout")
 
+        if images and not _runtime_accepts_images(self._task_agents.dialogue_runtime()):
+            return DialogueTurnResult(
+                ok=False, fallback=True, session_id=session.id, reason="images_unsupported"
+            )
+
         turn_gen = self._session_turn_gen.get(session.id, 0) + 1
         self._session_turn_gen[session.id] = turn_gen
         ledger_marked_running = False
@@ -984,8 +995,10 @@ class ChannelService:
                 "limits": RuntimeLimits(max_turns=min(max_requests, template.max_requests or max_requests)),
             }
             if "prompt_profile" in getattr(TaskAgentSpec, "model_fields", {}):
-                # Hard-enforce dialogue prompt profile regardless of any custom messenger.md override.
-                spec_kwargs["prompt_profile"] = "dialogue" if "dialogue" in PROMPT_PROFILES else PROMPT_PROFILES[0]
+                if "dialogue" not in PROMPT_PROFILES:
+                    raise RuntimeError("Dialogue prompt_profile is missing from PROMPT_PROFILES")
+                # Hard-enforce dialogue prompt profile regardless of any custom template override.
+                spec_kwargs["prompt_profile"] = "dialogue"
             spec = TaskAgentSpec(**spec_kwargs)
 
             self._task_agents.register_dialogue_listener(
@@ -1018,7 +1031,10 @@ class ChannelService:
                         return
 
                 prompt_kwargs: dict[str, Any] = {"opening": False, "human": True}
-                if images and _runtime_accepts_images(runtime):
+                if images:
+                    if not _runtime_accepts_images(runtime):
+                        error_reason = "images_unsupported"
+                        return
                     prompt_kwargs["images"] = images
                 await runtime.prompt(session.id, capped_prompt, **prompt_kwargs)
 
@@ -1155,7 +1171,7 @@ class ChannelService:
                 tool_used=bool(tools_called),
                 tools_called=tuple(tools_called),
                 session_id=session.id,
-                reason="runtime_error",
+                reason="images_unsupported" if error_reason == "images_unsupported" else "runtime_error",
             )
         if ended_stop_reason != "stop":
             return DialogueTurnResult(
