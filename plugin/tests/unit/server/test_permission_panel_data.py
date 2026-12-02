@@ -2893,6 +2893,12 @@ def test_a_gap_file_time_after_now_is_taken_as_now(tmp_path):
     index = _index(tmp_path)
     index.observe({"ts": _ts(timedelta(days=90)), "kind": "usage_coverage_start"})
     assert index.last_use_since() == NOW
+    # Written back as now: 31 days later the gap no longer matters.
+    assert json.loads((tmp_path / "audit" / GAP_FILE).read_text(encoding="utf-8"))["gap_at"] == NOW.isoformat()
+    assert index.save_summary() is True
+    later = UsageIndex(now=lambda: NOW + timedelta(days=31), directory=str(tmp_path / "audit"))
+    assert later.last_use_since() == NOW
+    assert later.last_use_covers_days(30) is True
 
 
 # ---------------------------------------------------------------------------

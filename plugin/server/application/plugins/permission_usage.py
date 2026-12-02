@@ -529,12 +529,18 @@ class UsageIndex:
         except Exception as exc:
             logger.warning("permission usage: gap file not usable: error={}", type(exc).__name__)
             return
-        # Saved while the clock was ahead: taken as now (see _merge_summary).
-        gap = min(gap, self._now())
+        # Saved while the clock was ahead: taken as now (see _merge_summary),
+        # and written back as now, or each later start would move the gap
+        # up to its own "now" again.
+        now = self._now()
+        ahead = gap > now
+        gap = min(gap, now)
         with self._lock:
             if self._gap_at is None or gap > self._gap_at:
                 self._gap_at = gap
                 self._dirty = True
+        if ahead:
+            self._save_gap_marker(gap)
 
     def _save_gap_marker(self, gap: datetime) -> None:
         """Write the gap file. Never raises."""
