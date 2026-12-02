@@ -2793,11 +2793,14 @@ async def test_openai_failed_event_without_valid_item_id_fails_closed(
     [
         ("gpt-4o-transcribe", "server_vad"),
         ("gpt-transcribe", "semantic_vad"),
+        ("gpt-transcribe-diarize", "server_vad"),
+        ("gpt-transcribe-2026-05", "server_vad"),
+        (None, "server_vad"),
     ],
 )
 async def test_openai_rejects_unaccepted_session_capabilities(
     monkeypatch,
-    accepted_model: str,
+    accepted_model: str | None,
     accepted_vad: str,
 ) -> None:
     async def on_send(ws: _FakeWebSocket, payload: str | bytes) -> None:
@@ -2829,6 +2832,36 @@ async def test_openai_rejects_unaccepted_session_capabilities(
     assert error.error_code == "ASR_OPENAI_PROTOCOL_ERROR"
     await _next_event(responses, "closed")
     await asyncio.wait_for(task, 1)
+
+
+@pytest.mark.parametrize("accepted_model", ["gpt-transcribe", "gpt-transcribe-2026-05-01"])
+async def test_openai_accepts_alias_or_its_dated_snapshot(monkeypatch, accepted_model: str) -> None:
+    async def on_send(ws: _FakeWebSocket, payload: str | bytes) -> None:
+        if not isinstance(payload, str):
+            return
+        message = json.loads(payload)
+        if message["type"] != "session.update":
+            return
+        accepted = message["session"]
+        accepted["audio"]["input"]["transcription"]["model"] = accepted_model
+        await ws.server_send({"type": "session.updated", "session": accepted})
+
+    websocket = _FakeWebSocket(on_send=on_send)
+    connector = _FakeConnector(websocket)
+    monkeypatch.setattr(openai.websockets, "connect", connector)
+    requests: asyncio.Queue[_AsrWorkerRequest] = asyncio.Queue()
+    responses: asyncio.Queue[_AsrWorkerEvent] = asyncio.Queue()
+    task = asyncio.create_task(
+        openai.openai_asr_worker(
+            requests,
+            responses,
+            "key",
+            AsrSessionConfig(endpointing_mode="provider"),
+        )
+    )
+
+    await _next_event(responses, "ready")
+    await _stop_worker(task, requests, responses)
 
 
 async def test_grok_manual_binary_finalize_and_shutdown(monkeypatch) -> None:
