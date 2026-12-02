@@ -418,6 +418,16 @@ def test_openai_realtime_tts_worker_retries_once_when_reused_socket_drops_before
         [
             {"type": "response.done", "response": {"status": "completed"}},
         ],
+        [
+            {"type": "response.output_audio.delta", "delta": _pcm16_b64(120)},
+            {
+                "type": "response.done",
+                "response": {
+                    "status": "incomplete",
+                    "status_details": {"reason": "content_filter"},
+                },
+            },
+        ],
     ],
 )
 def test_openai_realtime_tts_worker_reports_upstream_and_empty_errors(monkeypatch, turn_events):

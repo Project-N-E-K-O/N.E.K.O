@@ -179,8 +179,8 @@ async def _stream_realtime_tts_response(
             elif event_type == "response.done":
                 response_obj = event.get("response") or {}
                 status = str(response_obj.get("status") or "").strip().lower()
+                status_details = response_obj.get("status_details") or {}
                 if status == "failed":
-                    status_details = response_obj.get("status_details") or {}
                     raise _OpenAIRealtimeTtsError(
                         _format_realtime_error(
                             status_details.get("error"),
@@ -189,6 +189,16 @@ async def _stream_realtime_tts_response(
                     )
                 if status == "cancelled":
                     raise _OpenAIRealtimeTtsError("OpenAI Realtime TTS response cancelled")
+                if status == "incomplete":
+                    reason = str(status_details.get("reason") or "").strip()
+                    detail = f" ({reason})" if reason else ""
+                    raise _OpenAIRealtimeTtsError(
+                        f"OpenAI Realtime TTS response incomplete{detail}"
+                    )
+                if status and status != "completed":
+                    raise _OpenAIRealtimeTtsError(
+                        f"OpenAI Realtime TTS unexpected response status: {status}"
+                    )
                 break
         else:
             raise RuntimeError("OpenAI Realtime TTS closed before response.done")

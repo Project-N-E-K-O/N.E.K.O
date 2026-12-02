@@ -1023,11 +1023,14 @@ async def get_voice_preview(
                             'error': 'TTS_AUDIO_API_KEY_MISSING',
                             'code': 'TTS_AUDIO_API_KEY_MISSING'
                         }, status_code=400)
+                    native_base_url = None
+                    if str((core_config or {}).get('CORE_API_TYPE') or '').strip().lower() == 'openai':
+                        native_base_url = (core_config or {}).get('CORE_URL') or None
                     audio_data = await _synthesize_openai_native_voice_preview(
                         voice_id=native_voice_id,
                         preview_line=text,
                         audio_api_key=native_audio_api_key,
-                        base_url=(core_config or {}).get('CORE_URL') or None,
+                        base_url=native_base_url,
                     )
                 else:
                     return JSONResponse({
