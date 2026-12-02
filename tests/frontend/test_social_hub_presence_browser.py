@@ -344,6 +344,33 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
         self.open_menu()
         self.assertEqual(self.page.locator(MENU).evaluate('e=>getComputedStyle(e).getPropertyValue("--hub-text").trim()'), '#edf5ff')
 
+    def test_power_save_crop_keeps_panel_and_menu_beside_the_button(self):
+        body = {**BODY, 'friends': BODY['friends'][:1], 'recommendations': []}
+        self.complete_refresh(body)
+        button = self.page.locator('#preview-btn-social')
+        button.click()
+        self.page.set_viewport_size({'width': 576, 'height': 740})
+        self.page.evaluate('''() => {
+            Object.defineProperties(screen, {
+                availLeft: {value: 0}, availTop: {value: 0},
+                availWidth: {value: 1700}, availHeight: {value: 1050}
+            });
+            window.__nekoNiriPetPhysicalCrop = {getLayoutState: () => ({
+                enabled: true, offsetX: 840, offsetY: 280,
+                virtualBounds: {x: 0, y: 0, width: 1700, height: 1050}
+            })};
+            Object.assign(document.body.style, {
+                width: '1700px', height: '1050px', transform: 'translate(-840px, -280px)'
+            });
+            Object.assign(document.querySelector('#preview-btn-social').style, {left: '950px', top: '430px'});
+        }''')
+
+        button.click()
+        self.complete_refresh(body)
+        expect(self.page.locator(PANEL)).to_be_in_viewport(ratio=0.9)
+        self.open_menu()
+        self.assert_options_hit_test()
+
     def test_standalone_window_menu_uses_root_and_remains_clickable(self):
         for route in self.pending:
             route.abort()
