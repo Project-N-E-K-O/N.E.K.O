@@ -31,7 +31,8 @@ though ``history_since`` / ``last_use_since`` still start no earlier than it
 (as for a gap kept in the summary). A gap file that cannot be read (after a
 short retry while Windows reports it busy), or is not a gap file, counts as a
 gap of its own, as an audit file that cannot be read does; one that is not a
-gap file is also moved aside (``usage_gap.json.bad``).
+gap file is also copied aside (``usage_gap.json.bad``) and left in place
+until this run's gap replaces it.
 
 Lost entries (``note_loss``): what the plugin process could not send or the
 host did not take (``system_use_lost``). An entry the host's audit file
@@ -47,6 +48,7 @@ import bisect
 import json
 import os
 import re
+import shutil
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -517,7 +519,7 @@ class UsageIndex:
         """Merge the gap file into ``gap_at``. False when it exists but could
         not be read now or is not a gap file: the gap it may hold is unknown,
         so the run counts as one with an unread audit file (a file that is
-        not a gap file is also moved aside). Logged by error type. Never
+        not a gap file is also copied aside). Logged by error type. Never
         raises."""
         try:
             from utils.file_utils import read_bytes_with_busy_retry
@@ -540,11 +542,14 @@ class UsageIndex:
             if gap is None:
                 raise ValueError("unknown gap file format")
         except Exception as exc:
-            logger.warning("permission usage: gap file not usable, moved aside: error={}", type(exc).__name__)
+            logger.warning("permission usage: gap file not usable, copied aside: error={}", type(exc).__name__)
             try:
-                os.replace(path, path + ".bad")  # kept for a look, never read back
+                # Copied, not moved: the file stays until this run's gap
+                # replaces it (see ensure_seeded), so a stop in between
+                # still finds a gap file it cannot use, i.e. a gap.
+                shutil.copyfile(path, path + ".bad")  # kept for a look, never read back
             except Exception:
-                pass  # replaced by this run's gap (see ensure_seeded)
+                pass
             return False
         # Saved while the clock was ahead: taken as now (see _merge_summary),
         # and written back as now, or each later start would move the gap

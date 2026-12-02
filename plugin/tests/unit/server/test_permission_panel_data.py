@@ -2890,6 +2890,23 @@ def test_a_gap_file_that_is_not_one_is_a_gap_of_its_own(tmp_path, content):
     assert json.loads(gap_file.read_text(encoding="utf-8"))["gap_at"] == index._created.isoformat()
 
 
+def test_an_unusable_gap_file_stays_until_this_runs_gap_replaces_it(tmp_path):
+    """The host stops right after the unusable gap file was found, before
+    this run's gap is written: the next start still counts a gap."""
+    from plugin.server.application.plugins.permission_usage import GAP_FILE
+
+    (tmp_path / "audit").mkdir()
+    (tmp_path / "audit" / GAP_FILE).write_text("{}", encoding="utf-8")
+    _summary_path(tmp_path).write_text(json.dumps({
+        "schema_version": 1, "covered_since": _ts(timedelta(days=90)), "gap_at": None, "plugins": {},
+    }), encoding="utf-8")
+    first = _index(tmp_path, created=NOW - timedelta(minutes=1))
+    assert first._load_gap_marker() is False  # stopped here, nothing written
+    index = _index(tmp_path)
+    assert index.last_use_since() == index._created
+    assert index.last_use_covers_days(30) is False
+
+
 def test_a_gap_file_busy_for_a_moment_is_read_after_a_retry(tmp_path, monkeypatch):
     """Windows reports the file busy (e.g. a scanner) on the first open:
     read on a retry, so the run is not counted as a gap."""
