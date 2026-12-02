@@ -401,6 +401,15 @@ class SynthesisMixin:
             return []
 
         _, _, _, _, name_mapping, _, _, _, _ = await self._config_manager.aget_character_data()
+        prompt_lang = _detect_synthesis_prompt_language(
+            self._synthesis_locale_text(unabsorbed),
+        )
+        from config.prompts.prompts_memory import (
+            get_neutral_human_label,
+            get_reflection_ai_disclosure_mark,
+        )
+        from utils.prompt_fence import fence_safe, render_prompt_template
+
         if memory_subject is not None:
             # Scoped synthesis never injects private-chat master names: legacy reflection templates'
             # {MASTER_NAME} asks for insights about the master, rewriting correctly
@@ -409,15 +418,13 @@ class SynthesisMixin:
             # already contains readable member labels, preserving model anchoring.
             master_name = memory_subject.key
         else:
-            master_name = name_mapping.get('human', '主人')
+            master_name = str((name_mapping or {}).get('human') or '').strip() or get_neutral_human_label(prompt_lang)
 
-        prompt_lang = _detect_synthesis_prompt_language(
-            self._synthesis_locale_text(unabsorbed),
+        ai_mark = get_reflection_ai_disclosure_mark(prompt_lang).replace(
+            '{LANLAN_NAME}', lanlan_name,
         )
-        from config.prompts.prompts_memory import get_reflection_ai_disclosure_mark
-        ai_mark = get_reflection_ai_disclosure_mark(prompt_lang)
         facts_text = "\n".join(
-            _synthesis_fact_line(f, ai_mark, number)
+            fence_safe(_synthesis_fact_line(f, ai_mark, number))
             for number, f in enumerate(unabsorbed, 1)
         )
         related_block = await self._build_related_context_block(
@@ -435,11 +442,16 @@ class SynthesisMixin:
             )
         )
         reflection_prompt = get_reflection_prompt(prompt_lang)
-        prompt = reflection_prompt.replace('{RELATED_CONTEXT_BLOCK}', related_block)
-        prompt = prompt.replace('{EXISTING_IMPRESSIONS_BLOCK}', impressions_block)
-        prompt = prompt.replace('{FACTS}', facts_text)
-        prompt = prompt.replace('{LANLAN_NAME}', lanlan_name)
-        prompt = prompt.replace('{MASTER_NAME}', master_name)
+        prompt = render_prompt_template(
+            reflection_prompt,
+            {
+                'RELATED_CONTEXT_BLOCK': related_block,
+                'EXISTING_IMPRESSIONS_BLOCK': impressions_block,
+                'FACTS': facts_text,
+                'LANLAN_NAME': lanlan_name,
+                'MASTER_NAME': master_name,
+            },
+        )
 
         try:
             set_call_type("memory_reflection")
@@ -919,8 +931,12 @@ class SynthesisMixin:
             get_reflection_ai_disclosure_mark,
             get_reflection_related_context_note,
         )
-        ai_mark = get_reflection_ai_disclosure_mark(prompt_lang)
-        related_text = "\n".join(_synthesis_fact_line(f, ai_mark) for f in related)
+        from utils.prompt_fence import fence_safe
+
+        ai_mark = get_reflection_ai_disclosure_mark(prompt_lang).replace(
+            '{LANLAN_NAME}', lanlan_name,
+        )
+        related_text = "\n".join(fence_safe(_synthesis_fact_line(f, ai_mark)) for f in related)
         return (
             "======以下为相关历史背景======\n"
             f"{related_text}\n"
@@ -1026,13 +1042,14 @@ class SynthesisMixin:
         if not ranked:
             return "", {}
 
+        from utils.prompt_fence import fence_safe
         from utils.tokenize import take_lines_within_token_budget, truncate_to_tokens
         lines = [
             f"[{pool[i][0]}] "
-            + truncate_to_tokens(
+            + fence_safe(truncate_to_tokens(
                 str(pool[i][2].get('text') or '').strip(),
                 REFLECTION_TEXT_MAX_TOKENS,
-            )
+            ))
             for i in ranked
         ]
         lines, _dropped = take_lines_within_token_budget(

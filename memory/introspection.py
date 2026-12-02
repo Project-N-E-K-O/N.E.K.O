@@ -55,6 +55,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from utils.logger_config import get_module_logger
 
@@ -348,10 +349,6 @@ class IntrospectionPlan:
 
 
 _NUMBER_RE = re.compile(r'\d+')
-# A run of '=' as long as the prompt's own delimiters. Entry text (a Workshop
-# card line, say) could otherwise close the memory block early and continue
-# as instructions.
-_DELIMITER_RUN_RE = re.compile(r'={6,}')
 # A numbered bullet as the render writes it: the tag opens its own line.
 _TAG_LINE_RE = re.compile(r'(?m)^[ \t]*- \[(\d+)(?: P)?( RO)?\] ')
 # The time label older reflections carry between the tag and the text.
@@ -575,6 +572,7 @@ def _shown_lines(
 def _build_prompt(
     memory_text: str, *, ai_name: str, master_name: str,
     lines: dict[int, AnnotatedLine], scoped: bool = False,
+    today: str | None = None,
 ) -> tuple[str, dict[int, AnnotatedLine]]:
     """The prompt, and the numbered lines it shows in full.
 
@@ -588,11 +586,13 @@ def _build_prompt(
     from config.prompts.prompts_memory import (
         get_memory_introspection_prompt,
         get_memory_introspection_scoped_prompt,
+        get_neutral_human_label,
     )
     from utils.language_utils import (
         detect_prompt_language_with_ascii_fallback,
         get_global_language_full,
     )
+    from utils.prompt_fence import fence_safe, render_prompt_template
     from utils.tokenize import truncate_to_tokens
 
     # The render is already budgeted (persona / reflection pools plus count
@@ -600,7 +600,7 @@ def _build_prompt(
     # card import big enough to outgrow the sum.
     memory_text = truncate_to_tokens(memory_text, MEMORY_INTROSPECTION_INPUT_MAX_TOKENS)
     shown = _shown_lines(memory_text, lines)
-    memory_text = _DELIMITER_RUN_RE.sub('==', memory_text)
+    memory_text = fence_safe(memory_text)
     lang = detect_prompt_language_with_ascii_fallback(
         memory_text, ui_language=get_global_language_full(),
     )
@@ -608,12 +608,20 @@ def _build_prompt(
         get_memory_introspection_scoped_prompt(lang) if scoped
         else get_memory_introspection_prompt(lang)
     )
-    prompt = (
-        template
-        .replace('{AI_NAME}', ai_name)
-        .replace('{MASTER_NAME}', master_name)
-        .replace('{MAX_ACTIONS}', str(MEMORY_INTROSPECTION_MAX_ACTIONS_PER_ROUND))
-        .replace('{MEMORY}', memory_text)
+    resolved_master = (
+        "" if scoped
+        else ((master_name or "").strip() or get_neutral_human_label(lang))
+    )
+    today_str = (today or "").strip() or datetime.now().strftime("%Y-%m-%d")
+    prompt = render_prompt_template(
+        template,
+        {
+            'AI_NAME': ai_name,
+            'MASTER_NAME': resolved_master,
+            'MAX_ACTIONS': str(MEMORY_INTROSPECTION_MAX_ACTIONS_PER_ROUND),
+            'MEMORY': memory_text,
+            'TODAY': today_str,
+        },
     )
     return prompt, shown
 
@@ -668,7 +676,7 @@ async def arun_introspection(
         master_name = ''
     else:
         _, _, _, _, name_mapping, _, _, _, _ = await config_manager.aget_character_data()
-        master_name = name_mapping.get('human', '主人')
+        master_name = str((name_mapping or {}).get('human') or '').strip()
     for round_no in range(1, MEMORY_INTROSPECTION_MAX_ROUNDS + 1):
         annotator = RenderAnnotator(mark_persona=scoped)
         if scoped:

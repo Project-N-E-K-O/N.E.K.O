@@ -374,11 +374,16 @@ class PersistenceMixin:
         def _existing_texts_for(facts_list):
             return {e.get('text', '') for e in facts_list if isinstance(e, dict)}
 
+        legacy_master_keys = {"主人", "master"}
         migrated_count = 0
         for section_key, facts_dict in old_settings.items():
             if not isinstance(facts_dict, dict):
                 continue
-            if section_key == master_name or section_key == name_mapping.get('human', ''):
+            if (
+                (master_name and section_key == master_name)
+                or (name_mapping.get('human') and section_key == name_mapping.get('human'))
+                or section_key in legacy_master_keys
+            ):
                 target = persona['master']['facts']
             elif section_key == name:
                 target = persona['neko']['facts']
@@ -410,7 +415,7 @@ class PersistenceMixin:
         _, _, _, _, name_mapping, _, _, _, _ = (
             self._config_manager.get_character_data()
         )
-        master_name = name_mapping.get('human', '主人')
+        master_name = str((name_mapping or {}).get('human') or '').strip()
 
         for section_key in ('neko', 'master', 'relationship'):
             persona.setdefault(section_key, {}).setdefault('facts', [])
@@ -435,7 +440,7 @@ class PersistenceMixin:
         _, _, _, _, name_mapping, _, _, _, _ = (
             await self._config_manager.aget_character_data()
         )
-        master_name = name_mapping.get('human', '主人')
+        master_name = str((name_mapping or {}).get('human') or '').strip()
 
         for section_key in ('neko', 'master', 'relationship'):
             persona.setdefault(section_key, {}).setdefault('facts', [])

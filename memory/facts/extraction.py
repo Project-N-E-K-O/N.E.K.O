@@ -195,9 +195,8 @@ class ExtractionMixin:
         persistence honours. Without it every fact counts as the others'
         words."""
         _, _, _, _, name_mapping, _, _, _, _ = await self._config_manager.aget_character_data()
+        name_mapping = dict(name_mapping or {})
         name_mapping['ai'] = lanlan_name
-        if speaker_label:
-            name_mapping['human'] = speaker_label
         prompt_lang = _detect_fact_extraction_prompt_language(
             self._messages_locale_text(
                 messages,
@@ -205,6 +204,14 @@ class ExtractionMixin:
             ),
             ui_language=_facts_facade.get_global_language_full(),
         )
+        from config.prompts.prompts_memory import get_neutral_human_label
+        from utils.prompt_fence import fence_safe, render_prompt_template
+
+        if speaker_label:
+            master_name = speaker_label
+        else:
+            master_name = str(name_mapping.get('human') or '').strip() or get_neutral_human_label(prompt_lang)
+        name_mapping['human'] = master_name
         from memory.long_term_sync import retirement_source_prompt
         conversation_text, source_instruction = retirement_source_prompt(
             os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None,
@@ -222,11 +229,13 @@ class ExtractionMixin:
                 get_fact_extraction_group_source_addendum,
             )
             template += get_fact_extraction_group_source_addendum(prompt_lang)
-        prompt = (
-            template
-            .replace('{CONVERSATION}', conversation_text)
-            .replace('{LANLAN_NAME}', lanlan_name)
-            .replace('{MASTER_NAME}', name_mapping.get('human', '主人'))
+        prompt = render_prompt_template(
+            template,
+            {
+                'CONVERSATION': fence_safe(conversation_text),
+                'LANLAN_NAME': lanlan_name,
+                'MASTER_NAME': master_name,
+            },
         )
 
         prompt += source_instruction
@@ -241,6 +250,18 @@ class ExtractionMixin:
         )
         if extracted is None:
             return None
+        if (
+            isinstance(extracted, dict)
+            and set(extracted.keys()) == {"facts"}
+            and isinstance(extracted["facts"], list)
+            and all(
+                isinstance(item, dict)
+                and isinstance(item.get("text"), str)
+                and bool(item["text"].strip())
+                for item in extracted["facts"]
+            )
+        ):
+            extracted = extracted["facts"]
         if not isinstance(extracted, list):
             if treat_malformed_as_failure:
                 _facts_facade.logger.warning(
@@ -280,11 +301,15 @@ class ExtractionMixin:
             nonce=nonce,
             ui_lang=ui_lang,
         )
-        prompt = (
-            _facts_facade.get_fact_extraction_batch_prompt(lang)
-            .replace('{LANLAN_NAME}', lanlan_name)
-            .replace('{SEGMENT_NONCE}', nonce)
-            .replace('{SEGMENTS}', rendered_segments)
+        from utils.prompt_fence import fence_safe, render_prompt_template
+
+        prompt = render_prompt_template(
+            _facts_facade.get_fact_extraction_batch_prompt(lang),
+            {
+                'LANLAN_NAME': lanlan_name,
+                'SEGMENT_NONCE': nonce,
+                'SEGMENTS': fence_safe(rendered_segments),
+            },
         )
         extracted = await self._allm_call_with_retries(
             prompt, lanlan_name,
