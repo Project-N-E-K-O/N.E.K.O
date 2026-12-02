@@ -235,12 +235,30 @@ def truncate_tail_tokens(
     tokens = enc.encode(text, disallowed_special=())
     if len(tokens) <= max_tokens:
         return text
-    decoded = enc.decode(tokens[-max_tokens:])
-    # Slicing a byte-level BPE stream from the tail can cut inside a multi-byte
-    # UTF-8 character and emit leading U+FFFD replacement chars; strip them unless
-    # the source itself contained U+FFFD.
-    if "\ufffd" in decoded and "\ufffd" not in text:
-        decoded = decoded.lstrip("\ufffd")
+    tail = tokens[-max_tokens:]
+    if hasattr(enc, "decode_bytes"):
+        # Slicing a byte-level BPE stream from the tail can cut inside a multi-byte
+        # UTF-8 code point; drop only leading UTF-8 continuation bytes (10xxxxxx)
+        # so the result stays a valid code-point suffix while preserving any
+        # genuine U+FFFD that started on a valid boundary in the retained tail.
+        raw_bytes = enc.decode_bytes(tail)
+        start = 0
+        while start < len(raw_bytes) and (raw_bytes[start] & 0xC0) == 0x80:
+            start += 1
+        decoded = raw_bytes[start:].decode("utf-8", errors="replace")
+        if start > 0 and decoded and len(enc.encode(decoded, disallowed_special=())) > max_tokens:
+            for drop in range(1, len(tail) + 1):
+                raw_bytes = enc.decode_bytes(tail[drop:])
+                sub_start = 0
+                while sub_start < len(raw_bytes) and (raw_bytes[sub_start] & 0xC0) == 0x80:
+                    sub_start += 1
+                decoded = raw_bytes[sub_start:].decode("utf-8", errors="replace")
+                if not decoded or len(enc.encode(decoded, disallowed_special=())) <= max_tokens:
+                    break
+        return decoded
+    decoded = enc.decode(tail)
+    while decoded.startswith("\ufffd") and not text.endswith(decoded):
+        decoded = decoded[1:]
     return decoded
 
 

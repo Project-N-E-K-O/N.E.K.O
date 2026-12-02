@@ -154,7 +154,34 @@ def test_truncate_tail_tokens_strips_split_utf8_leading_replacement():
     for budget in range(1, 25):
         out = truncate_tail_tokens(text, budget)
         assert "\ufffd" not in out, f"budget={budget} leaked replacement char: {out!r}"
+        assert text.endswith(out), f"budget={budget} broke suffix invariant: {out!r}"
         assert count_tokens(out) <= budget
+
+
+def test_truncate_tail_tokens_repairs_boundary_even_when_earlier_text_has_ufffd():
+    # Earlier genuine U+FFFD in the dropped prefix must not prevent stripping
+    # orphan UTF-8 continuation bytes at a mid-codepoint tail cut.
+    suffix_body = "😀🎉🔥🚀中文内容一二三四五六七八九十最新结尾"
+    text = "早期异常字符\ufffd历史前缀" * 3 + suffix_body
+    for budget in range(1, 28):
+        out = truncate_tail_tokens(text, budget)
+        assert text.endswith(out), f"budget={budget} not a true suffix: {out!r}"
+        assert count_tokens(out) <= budget
+        if len(out) <= len(suffix_body):
+            assert "\ufffd" not in out, f"budget={budget} leaked spurious U+FFFD: {out!r}"
+
+
+def test_truncate_tail_tokens_preserves_genuine_ufffd_in_retained_suffix():
+    # Genuine U+FFFD inside the retained suffix starts on a valid UTF-8 lead
+    # byte (0xEF) and must be preserved intact while maintaining the suffix invariant.
+    tail_part = "保留段中的\ufffd真实字符结尾"
+    text = "很长的旧对话前缀一二三四五六七八九十" * 10 + tail_part
+    budget = count_tokens(tail_part) + 4
+    out = truncate_tail_tokens(text, budget)
+    assert text.endswith(out)
+    assert tail_part in out
+    assert "\ufffd" in out
+    assert count_tokens(out) <= budget
 
 
 @pytest.mark.asyncio
@@ -192,6 +219,39 @@ def test_parse_llm_json_response_preserves_embedded_code_blocks(raw: str):
     assert isinstance(parsed, dict)
     assert "summary" in parsed
     assert parsed["summary"]
+
+
+def test_parse_llm_json_response_bounds_line_fence_attempts_and_bytes(monkeypatch):
+    real_loads = recent_module.robust_json_loads
+    calls = 0
+
+    def _counting_loads(value: str):
+        nonlocal calls
+        calls += 1
+        return real_loads(value)
+
+    monkeypatch.setattr(recent_module, "robust_json_loads", _counting_loads)
+
+    # 1. Valid raw JSON with fences still succeeds on the very first direct parse.
+    raw_valid = json.dumps({"summary": "```py\nprint(1)\n```"}, ensure_ascii=False)
+    assert _parse_llm_json_response(raw_valid) == {"summary": "```py\nprint(1)\n```"}
+    assert calls == 1
+
+    # 2. Hundreds of standalone fence lines with invalid JSON must hit the shared
+    #    attempt cap rather than enumerating O(N^2) candidates.
+    calls = 0
+    adversarial = "prefix\n" + "".join(f"```\nnot-json-{i}\n" for i in range(120)) + "```\n"
+    with pytest.raises(Exception):
+        _parse_llm_json_response(adversarial)
+    assert calls <= 1 + recent_module._MAX_FENCE_PARSE_ATTEMPTS
+
+    # 3. Shared cumulative byte cap stops enumeration early even below attempt cap.
+    monkeypatch.setattr(recent_module, "_MAX_FENCE_PARSE_BYTES", 512)
+    calls = 0
+    chunked = "intro\n" + "".join(f"```json\n{'x' * 300}-{i}\n```\n" for i in range(10))
+    with pytest.raises(Exception):
+        _parse_llm_json_response(chunked)
+    assert calls <= 2
 
 
 @pytest.mark.asyncio
@@ -622,6 +682,72 @@ async def test_review_history_normal_memo_editable_oversized_memo_preserved(tmp_
     assert status == "patched"
     saved = _read_recent(mgr.log_file_path[name])
     assert saved[0].content == huge_memo
+
+
+@pytest.mark.asyncio
+async def test_review_history_restored_truncated_message_preserves_additional_kwargs_and_sync_metadata(
+    tmp_path, monkeypatch,
+):
+    mgr, name = _make_manager(tmp_path)
+    monkeypatch.setattr(recent_module, "RECENT_PER_MESSAGE_MAX_TOKENS", 30)
+    middle_secret = "SCREEN_SHARE_LONG_PAYLOAD_MIDDLE_INTACT"
+    huge_screen_msg = (
+        ("屏幕分享前缀日志 " * 30) + middle_secret + (" 屏幕分享尾部日志" * 30)
+    )
+    snapshot = [
+        HumanMessage(
+            content=huge_screen_msg,
+            additional_kwargs={"memory_line_context": "screen_share"},
+            metadata={
+                "recent_memory_id": "mem-screen-1",
+                "chat_original_source": "screen",
+            },
+        ),
+        AIMessage(
+            content="收到啦，我来看看",
+            metadata={"recent_memory_id": "mem-ai-1"},
+        ),
+        HumanMessage(
+            content="再帮我看一眼",
+            metadata={"recent_memory_id": "mem-user-2"},
+        ),
+    ]
+    _write_recent(mgr.log_file_path[name], snapshot)
+
+    class _SyncReviewLLM:
+        async def ainvoke(self, _prompt: str, **_kwargs: Any):
+            payload = {
+                "explanation": "keep truncated screen message and lightly polish ai reply",
+                "corrected_dialogue": [
+                    {
+                        "source_index": 0,
+                        "role": "Alex",
+                        "content": f"屏幕分享前缀日志{_REVIEW_TRUNCATION_SEPARATOR}屏幕分享尾部日志",
+                    },
+                    {"source_index": 1, "role": name, "content": "收到啦，这就帮你看"},
+                    {"source_index": 2, "role": "Alex", "content": "再帮我看一眼"},
+                ],
+            }
+            return SimpleNamespace(content=json.dumps(payload, ensure_ascii=False))
+
+        async def aclose(self):
+            return None
+
+    mgr._get_review_llm = lambda *_a, **_kw: _SyncReviewLLM()
+    status, _fp = await mgr.review_history(name, snapshot=list(snapshot))
+    assert status == "patched"
+
+    # Reload from disk to verify full persistence round-trip.
+    reloaded = _read_recent(mgr.log_file_path[name])
+    assert len(reloaded) == 3
+    assert reloaded[0].content == huge_screen_msg
+    assert reloaded[0].additional_kwargs == {"memory_line_context": "screen_share"}
+    assert reloaded[0].metadata.get("recent_memory_id") == "mem-screen-1"
+    assert reloaded[0].metadata.get("chat_original_source") == "screen"
+    # Normal edited non-truncated message still updates cleanly.
+    assert reloaded[1].content == "收到啦，这就帮你看"
+    assert reloaded[1].additional_kwargs == {}
+    assert reloaded[1].metadata.get("recent_memory_id") == "mem-ai-1"
 
 
 # ── 7. Eight-locale compression prompt guardrails ───────────────────────────

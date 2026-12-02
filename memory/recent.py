@@ -44,6 +44,7 @@ from utils.llm_client import (
     messages_to_dict,
     openai_retry_error_types,
 )
+import copy
 import re
 import json
 import os
@@ -313,11 +314,19 @@ _FENCE_LINE_OPEN_RE = re.compile(
     r'(?:^|\r?\n)[ \t]*(?P<fence>`{3,})[ \t]*(?:json)?[ \t]*\r?\n',
     re.IGNORECASE,
 )
+_FENCE_LINE_CLOSE_RE = re.compile(
+    r'^[ \t]*(?P<fence>`{3,})[ \t]*\r?$',
+    re.MULTILINE,
+)
 _INLINE_FENCE_OPEN_RE = re.compile(
     r'(?<!`)(?P<fence>`{3,})(?!`)(?:[ \t]*json(?![a-zA-Z0-9_-]))?[ \t]*',
     re.IGNORECASE,
 )
-_MAX_INLINE_FENCE_PARSE_ATTEMPTS = 32
+_INLINE_FENCE_CLOSE_RE = re.compile(r'(?<!`)(?P<fence>`{3,})(?!`)')
+_MAX_FENCE_PARSE_ATTEMPTS = 32
+_MAX_INLINE_FENCE_PARSE_ATTEMPTS = _MAX_FENCE_PARSE_ATTEMPTS
+_MAX_FENCE_PARSE_BYTES = 1024 * 1024
+_PARSE_MISS = object()
 
 
 def _is_non_retryable_client_error(exc: BaseException) -> bool:
@@ -342,6 +351,8 @@ def _parse_llm_json_response(response_content: str):
     (with or without surrounding prose), peels the outer fence up to its last
     closing delimiter instead of a non-greedy ``.*?`` match so embedded
     triple-backtick code blocks inside JSON string values remain intact.
+    All fence-extraction branches share bounded attempt and cumulative byte
+    caps so adversarial multi-fence outputs cannot exhaust CPU or memory.
     """
     text = str(response_content).strip()
     if not text:
@@ -352,68 +363,70 @@ def _parse_llm_json_response(response_content: str):
     except Exception as exc:
         first_error = exc
 
-    candidates: list[str] = []
+    seen_candidates: set[str] = set()
+    attempts = 0
+    candidate_bytes = 0
+
+    def _try_candidate(raw_body: str):
+        nonlocal attempts, candidate_bytes
+        body = raw_body.strip()
+        if not body or body in seen_candidates:
+            return _PARSE_MISS
+        body_bytes = len(body.encode("utf-8", errors="surrogatepass"))
+        attempts += 1
+        candidate_bytes += body_bytes
+        if attempts > _MAX_FENCE_PARSE_ATTEMPTS or candidate_bytes > _MAX_FENCE_PARSE_BYTES:
+            raise first_error
+        seen_candidates.add(body)
+        try:
+            return robust_json_loads(body)
+        except Exception:
+            return _PARSE_MISS
+
+    close_lines_by_fence: dict[str, list[re.Match]] = {}
+    for cm in _FENCE_LINE_CLOSE_RE.finditer(text):
+        close_lines_by_fence.setdefault(cm.group("fence"), []).append(cm)
+
     m_open = _OUTER_FENCE_OPEN_RE.match(text)
     if m_open:
         fence = m_open.group("fence")
         rest = text[m_open.end():]
         close_end_re = re.compile(rf'(?:\r?\n|[ \t])*{re.escape(fence)}[ \t]*$')
-        stripped = close_end_re.sub('', rest).strip()
-        if stripped:
-            candidates.append(stripped)
-        close_any = list(re.finditer(
-            rf'(?:^|\r?\n)[ \t]*{re.escape(fence)}[ \t]*(?=\r?\n|$)',
-            rest,
-        ))
-        for cm in reversed(close_any):
-            body = rest[:cm.start()].strip()
-            if body and body not in candidates:
-                candidates.append(body)
+        parsed = _try_candidate(close_end_re.sub('', rest))
+        if parsed is not _PARSE_MISS:
+            return parsed
+        for cm in reversed(close_lines_by_fence.get(fence, ())):
+            if cm.start() < m_open.end():
+                break
+            parsed = _try_candidate(text[m_open.end():cm.start()])
+            if parsed is not _PARSE_MISS:
+                return parsed
 
     for m_line in _FENCE_LINE_OPEN_RE.finditer(text):
         fence = m_line.group("fence")
-        rest = text[m_line.end():]
-        close_matches = list(re.finditer(
-            rf'(?:^|\r?\n)[ \t]*{re.escape(fence)}[ \t]*(?=\r?\n|$)',
-            rest,
-        ))
-        for cm in reversed(close_matches):
-            body = rest[:cm.start()].strip()
-            if body and body not in candidates:
-                candidates.append(body)
-
-    seen_candidates: set[str] = set()
-    for cand in candidates:
-        if cand in seen_candidates:
-            continue
-        seen_candidates.add(cand)
-        try:
-            return robust_json_loads(cand)
-        except Exception:
-            continue
+        for cm in reversed(close_lines_by_fence.get(fence, ())):
+            if cm.start() < m_line.end():
+                break
+            parsed = _try_candidate(text[m_line.end():cm.start()])
+            if parsed is not _PARSE_MISS:
+                return parsed
 
     # Inline fenced spans with optional surrounding prose, e.g.:
     #   Here is the result: ```json {"summary": "remember this"} ```
     # Try the outermost (last) matching closing fence first so embedded
     # triple-backtick code blocks inside JSON string values stay intact.
-    attempts = 0
+    inline_fences_by_fence: dict[str, list[re.Match]] = {}
+    for cm in _INLINE_FENCE_CLOSE_RE.finditer(text):
+        inline_fences_by_fence.setdefault(cm.group("fence"), []).append(cm)
+
     for m_inline in _INLINE_FENCE_OPEN_RE.finditer(text):
         fence = m_inline.group("fence")
-        rest = text[m_inline.end():]
-        close_re = re.compile(rf'(?<!`){re.escape(fence)}(?!`)')
-        close_matches = list(close_re.finditer(rest))
-        for cm in reversed(close_matches):
-            body = rest[:cm.start()].strip()
-            if not body or body in seen_candidates:
-                continue
-            seen_candidates.add(body)
-            attempts += 1
-            if attempts > _MAX_INLINE_FENCE_PARSE_ATTEMPTS:
-                raise first_error
-            try:
-                return robust_json_loads(body)
-            except Exception:
-                continue
+        for cm in reversed(inline_fences_by_fence.get(fence, ())):
+            if cm.start() < m_inline.end():
+                break
+            parsed = _try_candidate(text[m_inline.end():cm.start()])
+            if parsed is not _PARSE_MISS:
+                return parsed
     raise first_error
 
 
@@ -739,8 +752,15 @@ def _copy_message_metadata(message, metadata):
         "ai": AIMessage,
         "system": SystemMessage,
     }.get(message_type, SystemMessage)
+    raw_additional = getattr(message, "additional_kwargs", None)
+    additional_kwargs = (
+        copy.deepcopy(raw_additional)
+        if isinstance(raw_additional, dict) and raw_additional
+        else {}
+    )
     return message_class(
         content=getattr(message, "content", ""),
+        additional_kwargs=additional_kwargs,
         metadata=dict(metadata),
     )
 
