@@ -66,6 +66,7 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-02-shared-experience-copy-main-merge",
         "2026-12-02-shared-experience-copy",
         "2026-12-02-chat-message-preview-privacy-merge",
         "2026-12-01-chat-message-preview-quota-merge",
@@ -748,7 +749,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "574642826c93a32664aaacb75c2b0b25109c0d9def4aa9e39b4e9c314811b960"
+LOCALE_KEY_SIGNATURE = "6590d74b914e0b43cce887134cbe8a916e23d10c0c45b5282029d90bc9b21457"
 
 
 _BUMP_INSTRUCTIONS = (

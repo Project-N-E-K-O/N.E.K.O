@@ -612,6 +612,9 @@ def _push_emotion_update(lanlan_name, emotion, confidence):
                 "confidence": confidence
             }
         })
+    # Read-only terminals skip their own emotion request; copy this one to them.
+    from main_routers.terminal_control import mirror_emotion
+    mirror_emotion(lanlan_name, emotion, confidence)
 
 
 # One emoji grapheme, matched whole as an emoji sequence: a keycap, a flag, a

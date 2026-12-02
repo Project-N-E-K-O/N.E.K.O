@@ -1116,6 +1116,11 @@
     //   2. 多窗口下的 chat 窗口 -> 让位给主窗口（它和点唱机窗口同 partition，
     //      能听见拥有者；chat 处于 persist:neko-full-chat，听不见）
     //   3. 其余（网页端单窗口、pet 窗口）-> 本地执行
+    function isReadonlyTerminal() {
+        var control = window.nekoTerminalControl;
+        return !!(control && control.isReadonly());
+    }
+
     function isSecondaryJukeboxControlSurface() {
         return window.__NEKO_MULTI_WINDOW__ === true
             && /^\/chat(?:_full)?(?:\/|$)/.test(window.location.pathname || '');
@@ -1865,6 +1870,10 @@
     // emotion 本身是只读的（仅向头像推一条表情，不触发对话 / 记忆 / 再投递），
     // 没有自触发风险，因此 proactive 轮也应当照常触发。
     function finalizeAssistantTurn(assistantTurnId, options) {
+        // A read-only terminal only displays: music search, emotion analysis
+        // and subtitle translation are the controller's requests. (Inline check:
+        // static tests run this function on its own.)
+        if (window.nekoTerminalControl && window.nekoTerminalControl.isReadonly()) return;
         options = options || {};
         var enableMusic = options.enableMusic !== false;
         var reactionTarget = options.enableReactions !== false ? S.messageReactionTarget : null;
@@ -3032,6 +3041,9 @@
         // 编成 %XX，下面幂等守卫用 S.socket.url === wsUrl 比对，两侧编码口径必须一致，
         // 否则中文名时守卫永远失败、造不出真正的幂等。
         var wsUrl = protocol + '://' + window.location.host + '/ws/' + encodeURIComponent(currentLanlanName);
+        // Terminal identity (tid/pid) for multi-terminal input control; fixed per
+        // page load so the idempotency check below still compares equal URLs.
+        if (window.nekoTerminalControl) wsUrl += window.nekoTerminalControl.urlQuery();
 
         // 幂等兜底：如果当前 socket 已经 OPEN 且指向同一个 URL，说明有 stale 路径
         // （比如 Chat 窗口里被误触发 onclose 排队的 auto-reconnect）到了这一步。
@@ -3439,6 +3451,17 @@
 
             try {
                 var response = preParsedResponse || JSON.parse(event.data);
+                // Multi-terminal input control; never sent to a single terminal.
+                if (response.type === 'terminal_control') {
+                    if (window.nekoTerminalControl) window.nekoTerminalControl.receive(response);
+                    return;
+                }
+                // Read-only terminals skip their own emotion analysis and get the
+                // controller's result instead (only they receive this frame).
+                if (response.type === 'emotion' && isReadonlyTerminal()) {
+                    if (response.emotion && typeof window.applyEmotion === 'function') window.applyEmotion(response.emotion);
+                    return;
+                }
                 // UI activity is independent of assistant turns, voice and tutorial state.
                 if (response.type === 'reviewed_input_activity') {
                     window.appProactive?.receiveReviewedInputActivity?.(response);
@@ -3521,7 +3544,8 @@
                         window.nekoChatSync.notifyMediaChanged().catch(function () {});
                     }
                     if (typeof response.memoryEditedName === 'string') {
-                        if (window.nekoChatSync && typeof window.nekoChatSync.requestMemoryRefresh === 'function') {
+                        // The refresh ends the session; only the controller does that.
+                        if (!isReadonlyTerminal() && window.nekoChatSync && typeof window.nekoChatSync.requestMemoryRefresh === 'function') {
                             window.nekoChatSync.requestMemoryRefresh(response.memoryEditedName);
                         }
                         try {
@@ -6450,7 +6474,8 @@
                             sessionId: response.session_id || '',
                             action: response.action || '',
                             gameType: response.game_type || '',
-                            url: response.game_url || '',
+                            // Read-only terminals dismiss the invite without opening the game.
+                            url: isReadonlyTerminal() ? '' : (response.game_url || ''),
                         });
                     }
 
@@ -7176,6 +7201,52 @@
             console.warn('[cat_greeting_check] send failed:', e);
         }
     });
+
+    // Called by app-terminal-control.js when this terminal gains control after
+    // being read-only: the backend ignored the handshake onopen sent then.
+    // Reuses onopen's calls (onopen itself is unchanged); no greeting.
+    window.nekoResendConnectHandshake = function nekoResendConnectHandshake() {
+        var socket = S.socket;
+        if (!socket || socket.readyState !== WebSocket.OPEN) return;
+        void _sendVisitBind(socket);
+        _syncVmcStateOnConnect();
+        if (!announceCaptureBridgeStatus(socket)) reannounceCaptureBridgeWhenReady(socket, 0);
+        if (window.appAudioCapture && typeof window.appAudioCapture.sendVoiceInputControlState === 'function') {
+            window.appAudioCapture.sendVoiceInputControlState(true);
+        }
+        try {
+            var pendingGoodbye = window.__nekoGoodbyeSilentState;
+            var goodbyeSync = null;
+            if (pendingGoodbye && pendingGoodbye.pending === true) {
+                goodbyeSync = {
+                    active: !!pendingGoodbye.active,
+                    reason: pendingGoodbye.reason || (pendingGoodbye.active ? 'goodbye' : 'return')
+                };
+            }
+            var goodbyeActive = (typeof window.isNekoGoodbyeModeActive === 'function')
+                ? window.isNekoGoodbyeModeActive()
+                : !!((window.live2dManager && window.live2dManager._goodbyeClicked)
+                    || (window.vrmManager && window.vrmManager._goodbyeClicked)
+                    || (window.mmdManager && window.mmdManager._goodbyeClicked));
+            if (!goodbyeSync && goodbyeActive) goodbyeSync = { active: true, reason: 'terminal-control-goodbye' };
+            if (!goodbyeSync && pendingGoodbye && pendingGoodbye.active === true) {
+                goodbyeSync = { active: true, reason: 'terminal-control-goodbye-from-sync' };
+            }
+            if (goodbyeSync) {
+                socket.send(JSON.stringify({
+                    action: 'goodbye_state',
+                    active: goodbyeSync.active,
+                    reason: goodbyeSync.reason
+                }));
+                window.__nekoGoodbyeSilentState = {
+                    active: goodbyeSync.active,
+                    reason: goodbyeSync.reason,
+                    pending: false,
+                    updatedAt: Date.now()
+                };
+            }
+        } catch (_) { /* goodbye sync is best effort, as in onopen */ }
+    };
 
     // ========================  Export module  ========================
     window.appWebSocket = mod;

@@ -10137,5 +10137,28 @@
                 }
             }
         }
+    },
+    "terminalControl": {
+        "lockedHint": "點「取得焦點」後可操作",
+        "requestControl": "取得焦點",
+        "queued": "排隊中，對方說完這一輪就交給你",
+        "confirming": "等待對方確認",
+        "cancelQueue": "取消排隊",
+        "takeNow": "立即取得",
+        "hideCard": "收起",
+        "deniedBusy": "對方終端正在進行任務，暫時無法切換",
+        "deniedDeclined": "對方暫不切換",
+        "deniedTheater": "對方正在進行小劇場，結束後再申請",
+        "deniedGame": "對方正在進行小遊戲，結束後再申請",
+        "deniedAnotherRequest": "已有其他終端在申請，請稍後再試",
+        "handoverPending": "有其他終端在等待，這一輪說完後將交出焦點",
+        "handoverBlocked": "即將交給其他終端",
+        "becameReadonly": "焦點在其他終端，此終端唯讀",
+        "gainedControl": "已取得焦點",
+        "unsavedPrompt": "有其他終端申請焦點。有未儲存的設定，是否儲存？",
+        "unsavedTitle": "切換終端",
+        "save": "儲存",
+        "dontSave": "不儲存",
+        "saveFailed": "儲存未完成，暫不切換"
     }
 }

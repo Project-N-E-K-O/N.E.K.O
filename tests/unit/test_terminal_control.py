@@ -1,0 +1,701 @@
+"""Multi-terminal input ownership on the main ``/ws`` endpoint.
+
+One terminal controls input; the others are read-only, see a copy of the
+controller's display frames and may only ask for control (a queue, with a
+pre-handover check answered by the controller). With a single connection
+nothing new is sent and nothing is hooked.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from types import SimpleNamespace
+
+import pytest
+
+import main_routers.websocket_router as websocket_router
+from main_routers import terminal_control
+from utils import external_route_registry
+
+
+@pytest.fixture(autouse=True)
+def _fresh_roster(monkeypatch):
+    terminal_control.reset_for_tests()
+    monkeypatch.setattr(terminal_control, "IDLE_POLL_S", 0.01)
+    yield
+    terminal_control.reset_for_tests()
+
+
+class _LiveSocket:
+    client = "test-client"
+
+    def __init__(self, tid: str = "", pid: str = "") -> None:
+        if tid or pid:
+            self.query_params = {"tid": tid, "pid": pid}
+        self.inbox: asyncio.Queue = asyncio.Queue()
+        self.sent_text: list[str] = []
+        self.closed = False
+        self.close_code = None
+
+    async def accept(self) -> None:
+        return None
+
+    async def receive(self) -> dict:
+        return await self.inbox.get()
+
+    def push(self, message: dict) -> None:
+        self.inbox.put_nowait({"type": "websocket.receive", "text": json.dumps(message)})
+
+    def hang_up(self) -> None:
+        self.inbox.put_nowait({"type": "websocket.disconnect", "code": 1000})
+
+    async def send_text(self, payload: str) -> None:
+        self.sent_text.append(payload)
+
+    async def send_json(self, payload: dict) -> None:
+        self.sent_text.append(json.dumps(payload))
+
+    async def close(self, code: int = 1000) -> None:
+        self.closed = True
+        self.close_code = code
+        self.hang_up()
+
+    def frames(self) -> list[dict]:
+        return [json.loads(text) for text in self.sent_text]
+
+    def control(self, event: str | None = None) -> list[dict]:
+        return [
+            frame for frame in self.frames()
+            if frame.get("type") == terminal_control.CONTROL_TYPE
+            and (event is None or frame.get("event") == event)
+        ]
+
+
+class _Manager:
+    def __init__(self) -> None:
+        self.pending_agent_callbacks = []
+        self.websocket = None
+        self.websocket_lock = asyncio.Lock()
+        self.active_session_is_idle = True
+        self.input_mode = "text"
+        self.session = None
+        self._starting_session_count = 0
+        self.calls: list[tuple[str, object]] = []
+        self.statuses: list[dict] = []
+        self.cleanup_calls = 0
+        self.voice_playing = False
+        self.state = SimpleNamespace(phase=SimpleNamespace(name="IDLE"))
+
+    def _is_voice_playing(self) -> bool:
+        return self.voice_playing
+
+    def set_goodbye_silent(self, active, reason) -> None:
+        self.calls.append(("goodbye", active))
+
+    def reset_session_start_circuit(self) -> None:
+        return None
+
+    def start_session(self, websocket, *_args, **_kwargs):
+        self.calls.append(("start_session", websocket))
+
+        async def _done() -> None:
+            return None
+
+        return _done()
+
+    async def stream_data(self, message: dict) -> None:
+        self.calls.append(("stream_data", message))
+
+    def note_stream_input_ingress(self, _message) -> bool:
+        return True
+
+    async def handle_avatar_interaction(self, message) -> None:
+        self.calls.append(("avatar_interaction", message))
+
+    def request_end_session(self, **_kwargs):
+        self.calls.append(("end_session", None))
+        return asyncio.create_task(asyncio.sleep(0))
+
+    async def send_status(self, payload: str) -> None:
+        self.statuses.append(json.loads(payload))
+
+    async def cleanup(self, expected_websocket=None, **_kwargs) -> None:
+        self.cleanup_calls += 1
+        if self.websocket is expected_websocket:
+            self.websocket = None
+
+
+async def _finalize_none(_name: str) -> int:
+    return 0
+
+
+def _install(monkeypatch, manager: _Manager, names=("Lan",)) -> dict:
+    session_ids: dict[str, object] = {}
+    sessions = {name: manager for name in names}
+
+    async def _route_external(_name: str, _message: dict):
+        return False
+
+    monkeypatch.setattr(websocket_router, "get_config_manager", lambda: object())
+    monkeypatch.setattr(websocket_router, "get_session_manager", lambda: sessions)
+    monkeypatch.setattr(websocket_router, "get_session_id", lambda: session_ids)
+    external_route_registry.register_external_route_kind(
+        external_route_registry.ExternalRouteKind(
+            kind="game",
+            is_active=lambda _name: False,
+            route_stream_message=_route_external,
+            on_start_session=None,
+            finalize_for_character=_finalize_none,
+            current_instance=lambda _name: "test-instance",
+            audio_passthrough=True,
+        )
+    )
+    return session_ids
+
+
+async def _until(predicate, timeout: float = 2.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        await asyncio.sleep(0.002)
+    raise AssertionError("condition not reached")
+
+
+async def _settle(rounds: int = 20) -> None:
+    for _ in range(rounds):
+        await asyncio.sleep(0)
+
+
+def _connect(socket: _LiveSocket, name: str = "Lan") -> asyncio.Task:
+    return asyncio.create_task(websocket_router.websocket_endpoint(socket, name))
+
+
+async def _two_terminals(monkeypatch, manager: _Manager | None = None):
+    manager = manager or _Manager()
+    session_ids = _install(monkeypatch, manager)
+    a = _LiveSocket("tid-a", "pid-a")
+    a_task = _connect(a)
+    await _until(lambda: manager.websocket is a)
+    b = _LiveSocket("tid-b", "pid-b")
+    b_task = _connect(b)
+    await _until(lambda: b.control("role"))
+    return manager, session_ids, a, a_task, b, b_task
+
+
+async def _close(*pairs) -> None:
+    for socket, task in pairs:
+        if not task.done():
+            socket.hang_up()
+    for _socket, task in pairs:
+        await asyncio.wait_for(task, 2)
+
+
+def _request(socket: _LiveSocket, op: str = "request") -> None:
+    socket.push({"action": terminal_control.CONTROL_TYPE, "op": op})
+
+
+def _answer(socket: _LiveSocket, answer: str, check: dict) -> None:
+    socket.push({
+        "action": terminal_control.CONTROL_TYPE,
+        "op": "check_reply",
+        "check_id": check["check_id"],
+        "answer": answer,
+    })
+
+
+async def _hand_over(controller: _LiveSocket, requester: _LiveSocket) -> None:
+    seen = len(controller.control("check"))
+    _request(requester)
+    await _until(lambda: len(controller.control("check")) == seen + 1)
+    _answer(controller, "ok", controller.control("check")[-1])
+    await _until(lambda: len(controller.control("check")) == seen + 2)
+    assert controller.control("check")[-1]["phase"] == "final"
+    _answer(controller, "ok", controller.control("check")[-1])
+    await _until(lambda: requester.control("role")[-1]["role"] == "controller"
+                 and controller.control("role")
+                 and controller.control("role")[-1]["role"] == "readonly")
+
+
+# ---------------------------------------------------------------------------
+# Single terminal: nothing changes
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", [("tid-a", "pid-a"), ("", "")])
+async def test_single_terminal_sends_nothing_new_and_is_not_hooked(monkeypatch, identity) -> None:
+    manager = _Manager()
+    session_ids = _install(monkeypatch, manager)
+    a = _LiveSocket(*identity)
+    task = _connect(a)
+    await _until(lambda: manager.websocket is a)
+    a.push({"action": "ping"})
+    a.push({"action": "stream_data", "input_type": "text", "data": "hello"})
+    await _until(lambda: ("stream_data" in [name for name, _ in manager.calls]))
+
+    assert a.frames() == [{"type": "pong"}]
+    assert not getattr(a, "_neko_terminal_mirror", False)
+    assert "Lan" in session_ids
+    assert terminal_control.readonly_count("Lan") == 0
+
+    await _close((a, task))
+    assert manager.cleanup_calls == 1
+    assert a.frames() == [{"type": "pong"}]
+
+
+@pytest.mark.asyncio
+async def test_same_page_reconnect_takes_over_without_new_frames(monkeypatch) -> None:
+    manager = _Manager()
+    _install(monkeypatch, manager)
+    a = _LiveSocket("tid-a", "pid-a")
+    a_task = _connect(a)
+    await _until(lambda: manager.websocket is a)
+    again = _LiveSocket("tid-a", "pid-a")
+    again_task = _connect(again)
+    await _until(lambda: manager.websocket is again)
+
+    assert a.control() == [] and again.control() == []
+    assert terminal_control.readonly_count("Lan") == 0
+    await _close((a, again_task), (again, again_task))
+    await asyncio.wait_for(a_task, 2)
+
+
+# ---------------------------------------------------------------------------
+# Read-only terminals
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_second_terminal_is_readonly_and_its_input_is_dropped(monkeypatch) -> None:
+    manager, session_ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    owner_id = session_ids["Lan"]
+
+    assert b.control("role") == [{"type": "terminal_control", "event": "role", "role": "readonly"}]
+    assert manager.websocket is a
+    for message in (
+        {"action": "start_session", "input_type": "text"},
+        {"action": "stream_data", "input_type": "text", "data": "from b"},
+        {"action": "avatar_interaction", "interaction_id": "x"},
+        {"action": "goodbye_state", "active": True},
+        {"action": "end_session"},
+        {"action": "some_future_action"},
+        {"action": "ping"},
+    ):
+        b.push(message)
+    await _until(lambda: {"type": "pong"} in b.frames())
+
+    assert manager.calls == []
+    assert manager.statuses == []
+    assert session_ids["Lan"] == owner_id
+    assert terminal_control.readonly_count("Lan") == 1
+
+    disconnect_time = websocket_router._ws_disconnect_time.get("Lan")
+    await _close((b, b_task))
+    assert manager.cleanup_calls == 0
+    assert websocket_router._ws_disconnect_time.get("Lan") == disconnect_time
+    await _close((a, a_task))
+
+
+@pytest.mark.asyncio
+async def test_controller_display_frames_are_copied_by_type(monkeypatch) -> None:
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    await manager.websocket.send_json({"type": "gemini_response", "text": "hi", "isNewMessage": True})
+    await manager.websocket.send_json({"type": "plugin_view", "view": {"id": "v1"}})
+    await manager.websocket.send_text(json.dumps({"type": "visit_line", "text": "hello"}))
+    await manager.websocket.send_json({"type": "status", "message": "{}"})
+    await manager.websocket.send_json({"type": "audio_chunk", "data": "x"})
+    await manager.websocket.send_json({"type": "session_started", "input_mode": "text"})
+    await manager.websocket.send_json({"type": "brand_new_type"})
+    await _until(lambda: len(b.frames()) >= 4)
+    await _settle()
+
+    copied = [frame for frame in b.frames() if frame.get("type") != terminal_control.CONTROL_TYPE]
+    assert [frame["type"] for frame in copied] == ["gemini_response", "plugin_view", "visit_line"]
+    # Byte-identical copy of what the controller received.
+    assert a.sent_text[0] in b.sent_text
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_typed_text_is_copied_as_user_transcript(monkeypatch) -> None:
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    a.push({"action": "stream_data", "input_type": "text", "data": "  hello there "})
+    a.push({"action": "stream_data", "input_type": "screen", "data": "data:image/png;base64,AAAA"})
+    await _until(lambda: [m for m in b.frames() if m.get("type") == "user_transcript"])
+    await _settle()
+
+    transcripts = [m for m in b.frames() if m.get("type") == "user_transcript"]
+    assert transcripts == [{"type": "user_transcript", "text": "hello there"}]
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_emotion_result_reaches_readonly_terminals(monkeypatch) -> None:
+    from main_routers.system_router import emotion
+
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    queued = []
+    monkeypatch.setattr(emotion, "get_sync_message_queue",
+                        lambda: {"Lan": SimpleNamespace(put=queued.append)})
+
+    emotion._push_emotion_update("Lan", "happy", 0.9)
+    await _until(lambda: [m for m in b.frames() if m.get("type") == "emotion"])
+
+    assert [m for m in b.frames() if m.get("type") == "emotion"] == [
+        {"type": "emotion", "emotion": "happy", "confidence": 0.9}
+    ]
+    assert len(queued) == 1  # the sync queue still gets exactly one entry
+    assert not [m for m in a.frames() if m.get("type") == "emotion"]
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_stalled_readonly_terminal_is_disconnected_instead_of_losing_frames(monkeypatch) -> None:
+    monkeypatch.setattr(terminal_control, "QUEUE_MAX", 2)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    await _settle()
+    stuck = asyncio.Event()
+
+    async def never_sends(_payload):
+        await stuck.wait()
+
+    b.send_text = never_sends
+    for index in range(6):
+        await manager.websocket.send_json({"type": "gemini_response", "text": str(index)})
+    await _until(lambda: b.closed)
+
+    assert b.close_code == terminal_control.CLOSE_CODE_TRY_AGAIN
+    assert terminal_control.readonly_count("Lan") == 0
+    assert manager.websocket is a
+    stuck.set()
+    await _close((a, a_task), (b, b_task))
+
+
+# ---------------------------------------------------------------------------
+# Asking for control
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_request_check_and_handover_when_controller_is_idle(monkeypatch) -> None:
+    manager, session_ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    a_id = session_ids["Lan"]
+
+    _request(b)
+    await _until(lambda: a.control("check"))
+    assert b.control("queue")[-1]["state"] == "queued"
+    first = a.control("check")[-1]
+    assert first["phase"] == "request"
+    _answer(a, "ok", first)
+    await _until(lambda: [c for c in a.control("check") if c["phase"] == "final"])
+    assert a.control("handover_pending")
+    assert manager.websocket is a  # not switched before the final check
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: manager.websocket is b and a.control("role")
+                 and b.control("role")[-1]["role"] == "controller")
+
+    assert session_ids["Lan"] != a_id
+    assert a.control("role")[-1]["role"] == "readonly"
+
+    # Roles really swapped: the old controller's input is dropped now.
+    a.push({"action": "stream_data", "input_type": "text", "data": "late"})
+    b.push({"action": "stream_data", "input_type": "text", "data": "mine"})
+    await _until(lambda: [c for c in manager.calls if c[0] == "stream_data"])
+    await _settle()
+    assert [c[1]["data"] for c in manager.calls if c[0] == "stream_data"] == ["mine"]
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_handover_waits_for_the_turn_and_blocks_new_input(monkeypatch) -> None:
+    manager = _Manager()
+    manager.session = SimpleNamespace(_is_responding=True)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: a.control("handover_pending"))
+
+    a.push({"action": "start_session", "input_type": "text"})
+    a.push({"action": "stream_data", "input_type": "text", "data": "one more"})
+    a.push({"action": "end_session"})
+    await _until(lambda: ("end_session", None) in manager.calls)
+    await asyncio.sleep(0.05)
+    assert [c[0] for c in manager.calls] == ["end_session"]
+    assert len(a.control("check")) == 1  # still waiting for the reply to finish
+
+    manager.session._is_responding = False
+    await _until(lambda: len(a.control("check")) == 2)
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: manager.websocket is b)
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_take_now_does_not_wait_for_the_turn(monkeypatch) -> None:
+    manager = _Manager()
+    manager.session = SimpleNamespace(_is_responding=True)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+
+    _request(b, "take_now")
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: len(a.control("check")) == 2)
+    assert a.control("check")[-1]["phase"] == "final"
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: manager.websocket is b)
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["busy", "declined"])
+async def test_busy_or_declined_controller_keeps_control(monkeypatch, answer) -> None:
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, answer, a.control("check")[-1])
+    await _until(lambda: b.control("denied"))
+
+    assert b.control("denied")[-1]["reason"] == answer
+    assert not a.control("handover_pending")
+    assert not a.control("check_cancel")
+    assert manager.websocket is a
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_confirming_controller_is_waited_for_without_a_time_limit(monkeypatch) -> None:
+    monkeypatch.setattr(terminal_control, "CHECK_REPLY_TIMEOUT_S", 0.02)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "confirming", a.control("check")[-1])
+    await _until(lambda: b.control("queue") and b.control("queue")[-1]["state"] == "confirming")
+    await asyncio.sleep(0.1)
+    assert manager.websocket is a
+    assert not a.control("handover_pending")
+
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: a.control("handover_pending"))
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_unresponsive_controller_frontend_counts_as_ok(monkeypatch) -> None:
+    monkeypatch.setattr(terminal_control, "CHECK_REPLY_TIMEOUT_S", 0.02)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    _request(b)
+    await _until(lambda: manager.websocket is b and a.control("role"))
+    assert a.control("role")[-1]["role"] == "readonly"
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_cancel_withdraws_the_request_and_clears_handover(monkeypatch) -> None:
+    manager = _Manager()
+    manager.session = SimpleNamespace(_is_responding=True)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: a.control("handover_pending"))
+    _request(b, "cancel")
+    await _until(lambda: a.control("handover_cleared"))
+
+    a.push({"action": "stream_data", "input_type": "text", "data": "back to normal"})
+    await _until(lambda: [c for c in manager.calls if c[0] == "stream_data"])
+    assert manager.websocket is a
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_theater_in_progress_denies_the_request(monkeypatch) -> None:
+    import utils.theater_activity as theater_activity
+
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    monkeypatch.setattr(theater_activity, "is_theater_active", lambda _name, **_kw: True)
+
+    _request(b, "take_now")
+    await _until(lambda: b.control("denied"))
+
+    assert b.control("denied")[-1]["reason"] == "theater"
+    assert not a.control("check")
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", ["request", "take_now"])
+async def test_third_terminal_cannot_ask_while_another_request_is_open(monkeypatch, op) -> None:
+    manager = _Manager()
+    manager.session = SimpleNamespace(_is_responding=True)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+    c = _LiveSocket("tid-c", "pid-c")
+    c_task = _connect(c)
+    await _until(lambda: c.control("role"))
+
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _request(c, op)
+    await _until(lambda: c.control("denied"))
+    assert c.control("denied")[-1]["reason"] == "another_request"
+    assert len(a.control("check")) == 1
+
+    # B's request goes on unaffected and B gets control.
+    _answer(a, "ok", a.control("check")[-1])
+    manager.session._is_responding = False
+    await _until(lambda: len(a.control("check")) == 2)
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: manager.websocket is b)
+
+    # Once that request is settled, C may ask again (now B is asked).
+    _request(c)
+    await _until(lambda: b.control("check"))
+    assert c.control("queue")[-1]["state"] == "queued"
+    await _close((a, a_task), (b, b_task), (c, c_task))
+
+
+@pytest.mark.asyncio
+async def test_rapid_back_and_forth_handovers_stay_consistent(monkeypatch) -> None:
+    manager, session_ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    for _ in range(3):
+        await _hand_over(a, b)
+        assert manager.websocket is b
+        await _hand_over(b, a)
+        assert manager.websocket is a
+    assert terminal_control.readonly_count("Lan") == 1
+
+    b.push({"action": "stream_data", "input_type": "text", "data": "read-only"})
+    a.push({"action": "stream_data", "input_type": "text", "data": "controller"})
+    await _until(lambda: [c for c in manager.calls if c[0] == "stream_data"])
+    await _settle()
+    assert [c[1]["data"] for c in manager.calls if c[0] == "stream_data"] == ["controller"]
+    await _close((a, a_task), (b, b_task))
+
+
+# ---------------------------------------------------------------------------
+# Disconnects and reconnects
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_controller_leaving_hands_control_to_the_queued_terminal(monkeypatch) -> None:
+    manager = _Manager()
+    manager.session = SimpleNamespace(_is_responding=True)
+    manager, session_ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+
+    _request(b)
+    await _until(lambda: a.control("check"))
+    await _close((a, a_task))
+    await _until(lambda: manager.websocket is b)
+
+    assert manager.cleanup_calls == 1
+    assert b.control("role")[-1]["role"] == "controller"
+    await _close((b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_controller_reconnecting_within_reservation_gets_control_back(monkeypatch) -> None:
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    await _close((a, a_task))
+    assert manager.websocket is None
+    refreshed = _LiveSocket("tid-a", "pid-a2")
+    refreshed_task = _connect(refreshed)
+    await _until(lambda: manager.websocket is refreshed)
+
+    assert refreshed.control() == []
+    assert b.control("role")[-1]["role"] == "readonly"
+    await _close((refreshed, refreshed_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_lapsed_reservation_hands_control_to_the_earliest_readonly(monkeypatch) -> None:
+    monkeypatch.setattr(terminal_control, "RESERVATION_S", 0.05)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    await _close((a, a_task))
+    await _until(lambda: manager.websocket is b)
+    assert b.control("role")[-1]["role"] == "controller"
+    await _close((b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_duplicated_tab_comes_back_readonly_with_a_new_terminal_id(monkeypatch) -> None:
+    manager = _Manager()
+    _install(monkeypatch, manager)
+    original = _LiveSocket("tid-a", "pid-a")
+    original_task = _connect(original)
+    await _until(lambda: manager.websocket is original)
+    duplicate = _LiveSocket("tid-a", "pid-copy")
+    duplicate_task = _connect(duplicate)
+    await _until(lambda: manager.websocket is duplicate)
+
+    # The displaced page reconnects while the copy still lives.
+    returning = _LiveSocket("tid-a", "pid-a")
+    returning_task = _connect(returning)
+    await _until(lambda: returning.control("role"))
+
+    role = returning.control("role")[-1]
+    assert role["role"] == "readonly"
+    assert role["tid"] and role["tid"] != "tid-a"
+    assert manager.websocket is duplicate
+    await _close((original, original_task), (duplicate, duplicate_task), (returning, returning_task))
+
+
+@pytest.mark.asyncio
+async def test_greeting_budget_counts_only_the_controller(monkeypatch) -> None:
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    assert websocket_router._ws_active_count["Lan"] - terminal_control.readonly_count("Lan") == 1
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_character_switch_reserves_the_new_character_for_the_switching_page(monkeypatch) -> None:
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    await manager.websocket.send_json({"type": "catgirl_switched", "new_catgirl": "Mio", "old_catgirl": "Lan"})
+    await _until(lambda: [m for m in b.frames() if m.get("type") == "catgirl_switched"])
+
+    reservation = terminal_control._rosters["Mio"].reservation
+    assert reservation is not None and reservation.kind == "pid" and reservation.value == "pid-a"
+    assert reservation.strict
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_locked_page_asking_for_its_role_after_reconnect_is_told(monkeypatch) -> None:
+    # A page that was read-only reconnects as the only terminal: no role frame
+    # comes on its own, so it asks once and learns it is the controller.
+    manager = _Manager()
+    _install(monkeypatch, manager)
+    alone = _LiveSocket("tid-b", "pid-b")
+    alone_task = _connect(alone)
+    await _until(lambda: manager.websocket is alone)
+    assert alone.control() == []
+
+    _request(alone, "sync")
+    await _until(lambda: alone.control("role"))
+    assert alone.control("role") == [
+        {"type": terminal_control.CONTROL_TYPE, "event": "role", "role": "controller"}
+    ]
+
+    reader = _LiveSocket("tid-c", "pid-c")
+    reader_task = _connect(reader)
+    await _until(lambda: reader.control("role"))
+    _request(reader, "sync")
+    await _until(lambda: len(reader.control("role")) == 2)
+    assert reader.control("role")[-1]["role"] == "readonly"
+    assert manager.websocket is alone
+    await _close((alone, alone_task), (reader, reader_task))

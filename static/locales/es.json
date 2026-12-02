@@ -10137,5 +10137,28 @@
                 }
             }
         }
+    },
+    "terminalControl": {
+        "lockedHint": "Pulsa «Tomar el control» para interactuar",
+        "requestControl": "Tomar el control",
+        "queued": "En cola: tendrás el control cuando el otro terminal termine este turno",
+        "confirming": "Esperando la confirmación del otro terminal",
+        "cancelQueue": "Salir de la cola",
+        "takeNow": "Tomar ahora",
+        "hideCard": "Ocultar",
+        "deniedBusy": "El otro terminal está ejecutando una tarea y no puede cambiar ahora",
+        "deniedDeclined": "El otro terminal no quiere cambiar por ahora",
+        "deniedTheater": "El otro terminal está en una sesión de teatro; vuelve a pedirlo cuando termine",
+        "deniedGame": "El otro terminal está jugando un minijuego; vuelve a pedirlo cuando termine",
+        "deniedAnotherRequest": "Otro terminal ya lo está pidiendo; inténtalo más tarde",
+        "handoverPending": "Otro terminal está esperando; recibirá el control al terminar este turno",
+        "handoverBlocked": "Pasando el control a otro terminal",
+        "becameReadonly": "Otro terminal tiene el control; este es de solo lectura",
+        "gainedControl": "Ahora tienes el control",
+        "unsavedPrompt": "Otro terminal pide el control. Tienes ajustes sin guardar. ¿Guardarlos?",
+        "unsavedTitle": "Cambiar de terminal",
+        "save": "Guardar",
+        "dontSave": "No guardar",
+        "saveFailed": "No se terminó de guardar; no se cambia de terminal"
     }
 }

@@ -10137,5 +10137,28 @@
                 }
             }
         }
+    },
+    "terminalControl": {
+        "lockedHint": "\"제어권 가져오기\"를 누르면 조작할 수 있습니다",
+        "requestControl": "제어권 가져오기",
+        "queued": "대기 중: 상대가 이번 턴을 마치면 넘겨받습니다",
+        "confirming": "상대의 확인을 기다리는 중",
+        "cancelQueue": "대기 취소",
+        "takeNow": "지금 가져오기",
+        "hideCard": "닫기",
+        "deniedBusy": "상대 단말에서 작업이 진행 중이라 지금은 전환할 수 없습니다",
+        "deniedDeclined": "상대가 전환을 거절했습니다",
+        "deniedTheater": "상대가 소극장 진행 중입니다. 끝난 뒤 다시 요청하세요",
+        "deniedGame": "상대가 미니게임 중입니다. 끝난 뒤 다시 요청하세요",
+        "deniedAnotherRequest": "다른 단말이 이미 요청 중입니다. 잠시 후 다시 시도하세요",
+        "handoverPending": "다른 단말이 기다리고 있습니다. 이번 턴이 끝나면 제어권을 넘깁니다",
+        "handoverBlocked": "곧 다른 단말로 넘어갑니다",
+        "becameReadonly": "제어권이 다른 단말에 있습니다. 이 단말은 보기 전용입니다",
+        "gainedControl": "제어권을 가져왔습니다",
+        "unsavedPrompt": "다른 단말이 제어권을 요청했습니다. 저장하지 않은 설정이 있습니다. 저장할까요?",
+        "unsavedTitle": "단말 전환",
+        "save": "저장",
+        "dontSave": "저장 안 함",
+        "saveFailed": "저장이 완료되지 않아 전환하지 않습니다"
     }
 }
