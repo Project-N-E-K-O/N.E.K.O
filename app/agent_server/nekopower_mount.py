@@ -608,7 +608,7 @@ async def _record_task_agent_tokens(commission_id: str, input_tokens: int, outpu
     return not bool(isinstance(info, dict) and info.get("exceeded"))
 
 
-async def _check_task_agent_quota(commission_id: str) -> bool:
+async def _check_task_agent_quota(commission_id: str, *, notify_if_exceeded: bool = True) -> bool:
     """Check today's shared free quota state off-loop without consuming a request unit.
 
     Returns False once any daily limit (requests, non-cached input tokens, or output
@@ -622,7 +622,7 @@ async def _check_task_agent_quota(commission_id: str) -> bool:
     get_status = getattr(cm, "aget_agent_quota_status", None)
     if not callable(get_status):
         return True
-    info = await get_status(metered=True, notify_if_exceeded=True)
+    info = await get_status(metered=True, notify_if_exceeded=notify_if_exceeded)
     return not bool(isinstance(info, dict) and info.get("exceeded"))
 
 
@@ -832,6 +832,215 @@ class _HostCapabilityEnabler:
         return True, ""
 
 
+def _memory_server_base_url() -> str:
+    """Resolve the local memory_server base URL inside L6 (never imported by nekopower/host)."""
+    from config import MEMORY_SERVER_PORT
+
+    return f"http://127.0.0.1:{int(MEMORY_SERVER_PORT)}"
+
+
+class HttpMemoryBridge:
+    """L6 HTTP-backed read-only ``MemoryBridge`` talking to ``app/memory_server``.
+
+    Enforces ``MemoryAccessPolicy`` fail-closed before every HTTP call:
+    - Uses ``GET /internal/memory/{name}/persona`` (never ``/get_persona``).
+    - Injects ``policy.subjects`` on the host side; callers never pass subjects
+      from LLM tool arguments.
+    - Never writes to ``legacy_private`` memory or marks follow-up topics surfaced.
+    """
+
+    def __init__(
+        self,
+        *,
+        base_url: Optional[str] = None,
+        client_provider: Optional[Callable[[], Any]] = None,
+        timeout_seconds: float = 3.0,
+    ) -> None:
+        self._base_url = base_url.rstrip("/") if isinstance(base_url, str) and base_url.strip() else None
+        self._client_provider = client_provider
+        self._timeout_seconds = max(0.5, float(timeout_seconds))
+
+    def _url(self, path: str) -> str:
+        root = self._base_url if self._base_url is not None else _memory_server_base_url()
+        return f"{root}{path}"
+
+    def _client(self) -> Any:
+        if self._client_provider is not None:
+            return self._client_provider()
+        from utils.internal_http_client import get_internal_http_client
+
+        return get_internal_http_client()
+
+    @staticmethod
+    def _encode_name(lanlan_name: str) -> str:
+        from urllib.parse import quote
+
+        return quote(str(lanlan_name or "").strip(), safe="")
+
+    async def get_persona(
+        self,
+        lanlan_name: str,
+        *,
+        policy: Any,
+    ) -> Optional[Dict[str, Any]]:
+        norm = policy.normalized()
+        encoded = self._encode_name(lanlan_name)
+        if not encoded or norm.scope != "main":
+            return None
+        try:
+            resp = await self._client().get(
+                self._url(f"/internal/memory/{encoded}/persona"),
+                timeout=self._timeout_seconds,
+            )
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            return data if isinstance(data, dict) else None
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] get_persona failed (exc_type=%s)", type(exc).__name__)
+            return None
+
+    async def query_memory(
+        self,
+        lanlan_name: str,
+        query: str,
+        *,
+        time_spec: str = "",
+        budget_ms: int = 800,
+        language: Optional[str] = None,
+        policy: Any,
+    ) -> Dict[str, Any]:
+        empty: Dict[str, Any] = {"results": [], "query": query, "candidates_total": 0, "elapsed_ms": 0.0}
+        norm = policy.normalized()
+        encoded = self._encode_name(lanlan_name)
+        if not encoded or norm.scope == "none":
+            return empty
+        if norm.scope == "scoped" and not norm.subjects:
+            # Fail closed: scoped sessions without authorized subjects never touch legacy private corpus.
+            return empty
+        body: Dict[str, Any] = {
+            "query": str(query or "").strip(),
+            "budget_ms": max(50, min(int(budget_ms), 5000)),
+        }
+        if time_spec and str(time_spec).strip():
+            body["time"] = str(time_spec).strip()
+        if language:
+            body["language"] = str(language)
+        if norm.scope == "scoped":
+            body["subjects"] = [item.to_dict() for item in norm.subjects]
+        try:
+            resp = await self._client().post(
+                self._url(f"/query_memory/{encoded}"),
+                json=body,
+                timeout=max(self._timeout_seconds, (body["budget_ms"] / 1000.0) + 1.5),
+            )
+            if resp.status_code != 200:
+                return empty
+            data = resp.json()
+            return data if isinstance(data, dict) else empty
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] query_memory failed (exc_type=%s)", type(exc).__name__)
+            return empty
+
+    async def get_turn_context(
+        self,
+        lanlan_name: str,
+        text: str,
+        *,
+        budget_ms: int = 800,
+        language: Optional[str] = None,
+        session_started_at: Optional[float] = None,
+        policy: Any,
+    ) -> Dict[str, Any]:
+        empty: Dict[str, Any] = {"result": "unavailable", "context": "", "memory_ids": [], "tokens": 0}
+        norm = policy.normalized()
+        encoded = self._encode_name(lanlan_name)
+        if not encoded or norm.scope != "main":
+            return empty
+        body: Dict[str, Any] = {
+            "text": str(text or ""),
+            "budget_ms": max(50, min(int(budget_ms), 5000)),
+        }
+        if language:
+            body["language"] = str(language)
+        if session_started_at is not None:
+            body["session_started_at"] = float(session_started_at)
+        try:
+            resp = await self._client().post(
+                self._url(f"/internal/memory/{encoded}/turn_context"),
+                json=body,
+                timeout=max(self._timeout_seconds, (body["budget_ms"] / 1000.0) + 1.5),
+            )
+            if resp.status_code != 200:
+                return empty
+            data = resp.json()
+            return data if isinstance(data, dict) else empty
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] get_turn_context failed (exc_type=%s)", type(exc).__name__)
+            return empty
+
+    async def get_scoped_context(
+        self,
+        lanlan_name: str,
+        *,
+        language: Optional[str] = None,
+        policy: Any,
+    ) -> str:
+        norm = policy.normalized()
+        encoded = self._encode_name(lanlan_name)
+        if not encoded or norm.scope != "scoped" or not norm.subjects:
+            return ""
+        body: Dict[str, Any] = {"subjects": [item.to_dict() for item in norm.subjects]}
+        if language:
+            body["language"] = str(language)
+        try:
+            resp = await self._client().post(
+                self._url(f"/internal/memory/{encoded}/scoped_context"),
+                json=body,
+                timeout=self._timeout_seconds,
+            )
+            if resp.status_code != 200:
+                return ""
+            return str(resp.text or "")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] get_scoped_context failed (exc_type=%s)", type(exc).__name__)
+            return ""
+
+    async def get_followup_topics(
+        self,
+        lanlan_name: str,
+        *,
+        policy: Any,
+    ) -> Dict[str, Any]:
+        empty: Dict[str, Any] = {"topics": [], "commitment": None}
+        norm = policy.normalized()
+        encoded = self._encode_name(lanlan_name)
+        if not encoded or norm.scope != "main":
+            return empty
+        try:
+            resp = await self._client().get(
+                self._url(f"/followup_topics/{encoded}"),
+                timeout=self._timeout_seconds,
+            )
+            if resp.status_code != 200:
+                return empty
+            data = resp.json()
+            return data if isinstance(data, dict) else empty
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] get_followup_topics failed (exc_type=%s)", type(exc).__name__)
+            return empty
+
+
 def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> None:
     """Register this process with the NekoPower host. Cheap; safe to call twice."""
     global _unsubscribe
@@ -859,6 +1068,9 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
             # What a task agent that found the browser, the keyboard and mouse or the plugins
             # switched off turns on, after the user said yes.
             capability_enabler=_HostCapabilityEnabler(),
+            # Read-only HTTP bridge to memory_server (injected from L6 so nekopower/host
+            # never imports memory or reads MEMORY_SERVER_PORT directly).
+            memory_bridge=HttpMemoryBridge(),
         )
         if _unsubscribe is None:
             # A plugin that starts, stops, reloads, is installed or removed

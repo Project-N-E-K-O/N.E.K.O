@@ -156,6 +156,7 @@ const STEP_MS = 700
 const cards = computed<BoardCard[]>(() => [
   ...(board.value?.projects ?? []).filter(project => !project.archived).flatMap(project => project.members),
   ...(board.value?.loose ?? []),
+  ...(board.value?.channels ?? []).map(item => item.card).filter((c): c is BoardCard => Boolean(c?.id)),
 ])
 const byId = computed(() => new Map(cards.value.map(card => [card.id, card])))
 const ghosts = computed(() => ghostsOf(entries.value, new Set(byId.value.keys())))
@@ -195,6 +196,10 @@ const lands = computed<Territory[]>(() => {
     .filter(project => !project.archived && project.members.length)
     .map(project => ({ key: `project:${project.name}`, name: project.name, loose: false, members: project.members.map(member) }))
   if (now.loose?.length) made.push({ key: 'loose', name: t('power.home.loose'), loose: true, members: now.loose.map(member) })
+  const channelCards = (now.channels ?? []).map(item => item.card).filter((c): c is BoardCard => Boolean(c?.id))
+  if (channelCards.length) {
+    made.push({ key: 'channels', name: t('power.home.presets.messenger'), loose: true, members: channelCards.map(member) })
+  }
   if (position.value === null) {
     // The one that would be opened for what waits for a busy one: drawn beside that one, not there yet.
     for (const item of besides.value) {

@@ -680,7 +680,9 @@ class DelegationMixin:
         wanted = " ".join(str(arguments.get("preset") or "").split())
         listed = await asyncio.to_thread(self.templates.listing, target.project)
         usable = [
-            item.name for item in listed if item.valid and item.name not in (PRESET_OF_KIND["project"], SHADOW)
+            item.name
+            for item in listed
+            if item.valid and item.name not in (PRESET_OF_KIND["project"], PRESET_OF_KIND["dialogue"], SHADOW)
         ]
         preset = next((name for name in usable if wanted in (name, model_name(name))), None)
         if preset is None:

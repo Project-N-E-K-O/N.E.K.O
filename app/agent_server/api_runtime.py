@@ -1039,6 +1039,279 @@ async def nekopower_brief(lanlan_name: str, language: Optional[str] = None):
     return {"success": True, "lines": lines}
 
 
+def _dialogue_fallback(reason: str, *, session_id: Optional[str] = None) -> Dict[str, Any]:
+    return {
+        "ok": False,
+        "fallback": True,
+        "text": "",
+        "tool_used": False,
+        "tools_called": [],
+        "session_id": session_id,
+        "reason": reason,
+    }
+
+
+async def _run_dialogue_quota_check(
+    checker: Any,
+    commission_id: str,
+    *,
+    notify_if_exceeded: bool,
+) -> bool:
+    """Invoke ``_check_task_agent_quota`` forwarding ``notify_if_exceeded`` when supported."""
+    import inspect
+
+    try:
+        params = inspect.signature(checker).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "notify_if_exceeded" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    ):
+        return bool(await checker(commission_id, notify_if_exceeded=notify_if_exceeded))
+    return bool(await checker(commission_id))
+
+
+async def _probe_dialogue_model_caps(
+    *,
+    lanlan_name: str,
+    channel_kind: str,
+    session_key: str,
+) -> Dict[str, Any]:
+    """Probe Messenger model readiness/image/billing status without lazily building NekoPowerHost."""
+    from nekopower.host.channel import probe_cold_dialogue_capabilities
+
+    host = peek_host()
+    if host is not None:
+        return await host.dialogue_capabilities(
+            lanlan_name=lanlan_name,
+            channel_kind=channel_kind,
+            session_key=session_key,
+        )
+    return await probe_cold_dialogue_capabilities(
+        lanlan_name=lanlan_name,
+        channel_kind=channel_kind,
+        session_key=session_key,
+    )
+
+
+@app.get("/nekopower/dialogue/capabilities")
+async def nekopower_dialogue_capabilities(
+    lanlan_name: str = "",
+    session_key: str = "main",
+    channel_kind: str = "main",
+):
+    """Return read-only readiness and image-input capability for the Messenger task agent.
+
+    Never constructs ``NekoPowerHost`` lazily. Checks readiness and free-tier
+    quota against the resolved Messenger model (honoring paid preset/session
+    model-slot overrides even when the global Agent model is free or unready).
+    """
+    from app import agent_server as _agent_server_facade
+
+    from .nekopower_mount import _check_task_agent_quota
+
+    if not nekopower_on():
+        return {"ready": False, "supports_images": False, "reason": "nekopower_disabled"}
+
+    clean_name = str(lanlan_name or "").strip()
+    clean_key = str(session_key or "main").strip() or "main"
+    clean_channel = str(channel_kind or "main").strip() or "main"
+
+    gate = _agent_server_facade._check_agent_api_gate()
+    gate_ready = isinstance(gate, dict) and bool(gate.get("ready"))
+    gate_is_free = isinstance(gate, dict) and bool(gate.get("is_free_version"))
+
+    try:
+        caps = await _probe_dialogue_model_caps(
+            lanlan_name=clean_name,
+            channel_kind=clean_channel,
+            session_key=clean_key,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - fail closed on capability lookup error
+        return {"ready": False, "supports_images": False, "reason": "runtime_error"}
+
+    custom_slot = bool(caps.get("custom_slot"))
+    if not caps.get("ready"):
+        return {
+            "ready": False,
+            "supports_images": False,
+            "reason": str(caps.get("reason") or "agent_api_not_ready"),
+        }
+    if not gate_ready and not custom_slot:
+        return {"ready": False, "supports_images": False, "reason": "agent_api_not_ready"}
+
+    needs_free_quota = bool(caps.get("free")) if custom_slot else bool(caps.get("free") or gate_is_free)
+    if needs_free_quota:
+        try:
+            quota_ok = await _run_dialogue_quota_check(
+                _check_task_agent_quota, "dialogue:proactive", notify_if_exceeded=False
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fail closed when quota cannot be checked
+            quota_ok = False
+        if not quota_ok:
+            return {"ready": False, "supports_images": False, "reason": "quota_exhausted"}
+
+    return {
+        "ready": True,
+        "supports_images": bool(caps.get("supports_images")),
+        "reason": "",
+    }
+
+
+@app.post("/nekopower/dialogue/proactive_turn")
+async def nekopower_dialogue_proactive_turn(payload: Dict[str, Any]):
+    """Run one bounded silent dialogue turn on the 1:1 Messenger task agent for proactive chat.
+
+    Pre-checks NekoPower enabled state, resolved Messenger model readiness, and
+    free daily quota (when the resolved Messenger model uses free-tier access)
+    before constructing the host or invoking any model. Any unavailability, quota
+    exhaustion, timeout, or runtime failure returns HTTP 200 with ``fallback=True``
+    so ``main_logic/proactive_chat`` degrades seamlessly to legacy single-shot Phase 2.
+    """
+    from app import agent_server as _agent_server_facade
+    from config import nekopower_settings as np_settings
+
+    from .nekopower_mount import _check_task_agent_quota
+
+    handler_started = time.monotonic()
+
+    body = payload if isinstance(payload, dict) else {}
+    lanlan_name = body.get("lanlan_name")
+    prompt_text = body.get("prompt_text")
+    if not isinstance(lanlan_name, str) or not lanlan_name.strip():
+        raise HTTPException(400, "lanlan_name required")
+    if not isinstance(prompt_text, str) or not prompt_text.strip():
+        raise HTTPException(400, "prompt_text required")
+
+    if not nekopower_on():
+        return _dialogue_fallback("nekopower_disabled")
+
+    raw_timeout = body.get("timeout_seconds", np_settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS)
+    try:
+        parsed_timeout = (
+            float(raw_timeout)
+            if not isinstance(raw_timeout, bool)
+            else float(np_settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS)
+        )
+    except (TypeError, ValueError, OverflowError):
+        parsed_timeout = float(np_settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS)
+    if not math.isfinite(parsed_timeout):
+        parsed_timeout = float(np_settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS)
+    total_budget = max(
+        float(np_settings.DIALOGUE_TURN_MIN_TIMEOUT_SECONDS),
+        min(parsed_timeout, float(np_settings.DIALOGUE_TURN_MAX_TIMEOUT_SECONDS)),
+    )
+    deadline = handler_started + total_budget
+
+    clean_name = lanlan_name.strip()
+    session_key = body.get("session_key")
+    channel_kind = body.get("channel_kind")
+    clean_key = session_key.strip() if isinstance(session_key, str) and session_key.strip() else "main"
+    clean_channel = channel_kind.strip() if isinstance(channel_kind, str) and channel_kind.strip() else "main"
+
+    gate = _agent_server_facade._check_agent_api_gate()
+    gate_ready = isinstance(gate, dict) and bool(gate.get("ready"))
+    gate_is_free = isinstance(gate, dict) and bool(gate.get("is_free_version"))
+
+    remaining_for_probe = deadline - time.monotonic()
+    if remaining_for_probe <= 0:
+        return _dialogue_fallback("timeout")
+    try:
+        caps = await asyncio.wait_for(
+            _probe_dialogue_model_caps(
+                lanlan_name=clean_name,
+                channel_kind=clean_channel,
+                session_key=clean_key,
+            ),
+            timeout=max(0.05, remaining_for_probe),
+        )
+    except asyncio.TimeoutError:
+        return _dialogue_fallback("timeout")
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - fail closed without building NekoPowerHost on capability lookup error
+        return _dialogue_fallback("runtime_error")
+
+    custom_slot = bool(caps.get("custom_slot"))
+    if not caps.get("ready"):
+        return _dialogue_fallback(str(caps.get("reason") or "agent_api_not_ready"))
+    if not gate_ready and not custom_slot:
+        return _dialogue_fallback("agent_api_not_ready")
+
+    needs_free_quota = bool(caps.get("free")) if custom_slot else bool(caps.get("free") or gate_is_free)
+    if needs_free_quota:
+        remaining_for_quota = deadline - time.monotonic()
+        if remaining_for_quota <= 0:
+            return _dialogue_fallback("timeout")
+        try:
+            quota_ok = await asyncio.wait_for(
+                _run_dialogue_quota_check(
+                    _check_task_agent_quota, "dialogue:proactive", notify_if_exceeded=True
+                ),
+                timeout=max(0.05, remaining_for_quota),
+            )
+        except asyncio.TimeoutError:
+            return _dialogue_fallback("timeout")
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fail safe to legacy fallback on quota check error
+            quota_ok = False
+        if not quota_ok:
+            return _dialogue_fallback("quota_exhausted")
+
+    system_context = body.get("system_context")
+    images = body.get("images")
+    memory_scope = body.get("memory_scope")
+    subjects = body.get("subjects")
+    context_tier = body.get("context_tier")
+    max_output_tokens = body.get("max_output_tokens", np_settings.DIALOGUE_TURN_DEFAULT_OUTPUT_TOKENS)
+    max_requests = body.get("max_requests", np_settings.DIALOGUE_TURN_MAX_REQUESTS)
+    lang = _resolve_session_language(body.get("language"))
+
+    try:
+        remaining_for_host = deadline - time.monotonic()
+        if remaining_for_host <= 0:
+            return _dialogue_fallback("timeout")
+        try:
+            host = await asyncio.wait_for(ready_host(), timeout=max(0.05, remaining_for_host))
+        except asyncio.TimeoutError:
+            return _dialogue_fallback("timeout")
+        remaining_for_turn = deadline - time.monotonic()
+        if remaining_for_turn <= 0:
+            return _dialogue_fallback("timeout")
+        # Let ChannelService enforce its own turn deadline without an outer wait_for so
+        # timeout cleanup drains queued model_capability events and preserves session metadata.
+        result = await host.run_dialogue_turn(
+            lanlan_name=clean_name,
+            prompt_text=prompt_text.strip(),
+            session_key=clean_key,
+            channel_kind=clean_channel,
+            system_context=system_context if isinstance(system_context, str) else "",
+            images=images if isinstance(images, list) else (),
+            timeout_seconds=remaining_for_turn,
+            memory_scope=memory_scope if isinstance(memory_scope, str) and memory_scope.strip() else "main",
+            subjects=subjects if isinstance(subjects, list) else (),
+            context_tier=context_tier.strip() if isinstance(context_tier, str) and context_tier.strip() else "screen",
+            language=lang,
+            max_output_tokens=max_output_tokens,
+            max_requests=max_requests,
+        )
+        return result.to_dict()
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - never break proactive chat; fall back cleanly
+        logger.warning(
+            "[NekoPower] dialogue proactive_turn failed: lanlan=%s exc_type=%s",
+            clean_name,
+            type(exc).__name__,
+        )
+        return _dialogue_fallback("runtime_error")
+
+
 @app.post("/nekopower/system_resume")
 async def nekopower_system_resume(payload: Optional[Dict[str, Any]] = None):
     """Notify schedulers and external HTTP pool that the OS just resumed from sleep/lock.

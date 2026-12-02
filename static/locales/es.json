@@ -4943,7 +4943,8 @@
                 "scout": "Gato explorador",
                 "inspector": "Gato capataz",
                 "planner": "Gato estratega",
-                "general": "Gato currante"
+                "general": "Gato currante",
+                "messenger": "Gato mensajero"
             }
         },
         "hudNotice": {

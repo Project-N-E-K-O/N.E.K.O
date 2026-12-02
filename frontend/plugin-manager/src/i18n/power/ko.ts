@@ -181,7 +181,7 @@ const messages: PowerMessages = {
     bossHint: '대장 고양이는 일을 나눠 주기만 하고 직접 하지는 않아요. 이 프로젝트에 새로 온 일 중 지금 있는 사역마가 맡던 일이 아닌 것을 다른 사역마에게 맡겨요.',
     presets: {
       boss: '대장 고양이', worker: '막내 고양이', scout: '정찰 고양이', inspector: '감독 고양이', planner: '책사 고양이',
-      general: '일꾼 고양이', shadow: '분신',
+      general: '일꾼 고양이', messenger: '전령 고양이', shadow: '분신',
     },
   },
   runtime: {
@@ -961,6 +961,7 @@ const messages: PowerMessages = {
       scout: '찾아보는 일을 맡아요. 저렴한 모델이 잘 맞아요.',
       inspector: '결과를 검수해요. 강한 모델이 좋고, 일을 한 쪽과 다른 제공업체의 모델이면 더 좋아요.',
       planner: '계획을 세워요. 강한 모델이 잘 맞아요.',
+      messenger: '대화와 먼저 말 걸기를 맡아요. 응답이 빠르고 말투가 자연스러운 모델이 좋아요.',
     },
     noteNewOnly: '바꾼 설정은 그 뒤에 새로 만든 사역마에게만 적용돼요. 이미 있는 사역마는 끝까지 같은 모델을 써요. 중간에 모델을 바꾸면 제공업체가 캐시해 둔 대화를 쓰지 못하게 되기 때문이에요.',
     noteBuiltinOnly: '사역마 모델이 아닌 다른 모델을 쓰는 사역마는 내장 런타임에서만 실행돼요. dsh의 사역마는 그대로 사역마 모델을 써요.',
