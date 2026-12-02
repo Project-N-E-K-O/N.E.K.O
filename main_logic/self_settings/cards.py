@@ -358,6 +358,19 @@ def withdraw(lanlan_name: str, question_id: str) -> PendingSettingCard | None:
     return card
 
 
+def withdraw_for_setting(lanlan_name: str, setting_key: str) -> list[PendingSettingCard]:
+    """Remove all waiting cards for ``(lanlan_name, setting_key)`` and cancel their expiry timers."""
+    target_char = lanlan_name or ""
+    removed: list[PendingSettingCard] = []
+    for task_id, existing in list(_cards.items()):
+        if existing.lanlan_name == target_char and existing.setting_key == setting_key:
+            popped = _cards.pop(task_id, None)
+            if popped is not None:
+                _cancel_expiry_task(popped)
+                removed.append(popped)
+    return removed
+
+
 def withdraw_expired(*, now: float | None = None) -> list[PendingSettingCard]:
     """Remove and return expired cards that are not owned by an active expiry task."""
     current_time = _now(now)

@@ -1174,6 +1174,10 @@ async def _apply_setting_mutation(
                                             "expected_value": rb_char_to,
                                             "drifted_character": target_char,
                                         }
+                                elif check_rb_char_drift and not _hook_accepts_kwarg(
+                                    apply_hook, "expected_language"
+                                ):
+                                    return {"success": False, "error": "character_language_read_failed"}
                     saved = await asave_ui_language_override(target_value)
                     if not saved:
                         return {"success": False, "error": "ui_language_save_failed"}
@@ -2321,7 +2325,14 @@ async def _apply_setting_mutation(
     return {"success": False, "error": "unsupported_storage"}
 
 
-def _build_diffs(spec: SettingSpec, old_value: Any, new_value: Any, lang: str) -> list[dict[str, str]]:
+def _build_diffs(
+    spec: SettingSpec,
+    old_value: Any,
+    new_value: Any,
+    lang: str,
+    *,
+    old_is_inherited: bool = False,
+) -> list[dict[str, str]]:
     if spec.key == "user.profile" and isinstance(new_value, dict):
         old_map = old_value if isinstance(old_value, dict) else {}
         diffs: list[dict[str, str]] = []
@@ -2334,6 +2345,17 @@ def _build_diffs(spec: SettingSpec, old_value: Any, new_value: Any, lang: str) -
         return diffs
 
     if value_matches(old_value, new_value):
+        if old_is_inherited and new_value is not None:
+            default_label = loc_self_settings(DEFAULT_VALUE_LABEL, lang)
+            old_disp = _format_value_display(spec, old_value, lang)
+            before_str = f"{default_label} ({old_disp})" if old_value is not None else default_label
+            return [
+                {
+                    "field": spec.key,
+                    "before": before_str,
+                    "after": _format_value_display(spec, new_value, lang),
+                }
+            ]
         return []
 
     return [
@@ -2406,6 +2428,46 @@ async def apply_approved_card(
     return res
 
 
+async def _withdraw_pending_cards_for_slot(
+    lanlan_name: str,
+    setting_key: str,
+    *,
+    websocket: Any = None,
+    session_manager: dict | None = None,
+) -> list[str]:
+    """Withdraw pending cards for ``(lanlan_name, setting_key)`` and emit closed frames best-effort."""
+    removed = cards.withdraw_for_setting(lanlan_name, setting_key)
+    if not removed:
+        return []
+    ws = websocket
+    if ws is None:
+        sm = resolve_session_manager(session_manager)
+        mgr = sm.get(lanlan_name)
+        ws = getattr(mgr, "websocket", None) if mgr is not None else None
+    removed_qids = [card.question_id for card in removed]
+    if ws is not None:
+        slot_lock = _CARD_SEND_LOCKS.setdefault((lanlan_name or "", setting_key), asyncio.Lock())
+        async with slot_lock:
+            for qid in removed_qids:
+                try:
+                    async with asyncio.timeout(_CARD_FRAME_SEND_TIMEOUT_SECONDS):
+                        await ws.send_json(cards.closed_frame(lanlan_name, qid))
+                except TimeoutError:
+                    logger.warning(
+                        "[%s] self_settings noop close send timed out after %.1fs (question_id=%s)",
+                        lanlan_name,
+                        _CARD_FRAME_SEND_TIMEOUT_SECONDS,
+                        qid,
+                    )
+                except Exception as exc:
+                    logger.debug(
+                        "[%s] self_settings noop close send failed: %s",
+                        lanlan_name,
+                        type(exc).__name__,
+                    )
+    return removed_qids
+
+
 async def _emit_confirmation_card(
     *,
     spec: SettingSpec,
@@ -2423,7 +2485,15 @@ async def _emit_confirmation_card(
 ) -> tuple[str, bool, cards.PendingSettingCard | None]:
     """Create, push over WebSocket, and arm expiry for a confirmation card."""
     old_value = state.get("value")
-    diffs = _build_diffs(spec, old_value, target_value, lang)
+    old_is_inherited = (
+        (
+            spec.storage == "character_language"
+            and bool(state.get("durable_available"))
+            and state.get("durable_value") is None
+        )
+        or (spec.storage == "ui_language" and state.get("raw_override") is None)
+    )
+    diffs = _build_diffs(spec, old_value, target_value, lang, old_is_inherited=old_is_inherited)
     if spec.risk == RiskTier.PERSONA and not diffs:
         label = setting_human_label(spec.key, lang)
         summary = _format_value_display(spec, old_value, lang)
@@ -2891,6 +2961,13 @@ async def handle_self_settings_action(
                                 else raw_cur_char
                             )
                         except Exception:
+                            apply_hook = _HOST_HOOKS.get("apply_character_language_preference")
+                            if not _hook_accepts_kwarg(apply_hook, "expected_language"):
+                                return {
+                                    "status": "failed",
+                                    "text": loc_self_settings(RESULT_INVALID_REQUEST, norm_lang),
+                                    "acted": False,
+                                }
                             cur_char_lang = rb_char_to
                         if cur_char_lang != rb_char_to:
                             return {
@@ -3088,10 +3165,24 @@ async def handle_self_settings_action(
             if target_value is None
             else (norm_override is not None and value_matches(norm_override, target_value))
         )
+    elif spec.storage == "character_language" and state.get("durable_available"):
+        durable_val = state.get("durable_value")
+        is_noop = (
+            durable_val is None
+            if target_value is None
+            else (durable_val is not None and value_matches(durable_val, target_value))
+        )
     else:
         is_noop = value_matches(state.get("value"), target_value)
 
     if is_noop and not (spec.key == "character.voice_id" and voice_valid is False):
+        if not (callable(abort_if_stale) and abort_if_stale()):
+            await _withdraw_pending_cards_for_slot(
+                lanlan_name,
+                spec.key,
+                websocket=websocket,
+                session_manager=session_manager,
+            )
         label = setting_human_label(spec.key, norm_lang)
         summary = _format_value_display(spec, state.get("value"), norm_lang)
         return {
@@ -3162,14 +3253,21 @@ async def handle_self_settings_action(
                 "acted": False,
             }
         bump_settings_write_generation()
-        notes = conflict_report.summary_notes()
+        notes_parts: list[str] = []
+        conflict_notes = conflict_report.summary_notes()
+        if conflict_notes:
+            notes_parts.append(conflict_notes)
+        runtime_sync_failed = bool(apply_res.get("runtime_sync_failed"))
+        if runtime_sync_failed:
+            notes_parts.append(loc_self_settings(CARD_REPORT_RUNTIME_SYNC_WARNING, norm_lang))
+        notes = " ".join(part for part in notes_parts if part).strip()
         label = setting_human_label(spec.key, norm_lang)
         text = loc_self_settings(RESULT_APPLIED, norm_lang).format(
             label=label,
             summary=apply_res.get("summary", ""),
             notes=notes,
         ).strip()
-        return {
+        applied_result: dict[str, Any] = {
             "status": "applied",
             "setting_key": spec.key,
             "text": text,
@@ -3177,6 +3275,9 @@ async def handle_self_settings_action(
             "acted": True,
             "change": apply_res.get("change"),
         }
+        if runtime_sync_failed:
+            applied_result["runtime_sync_failed"] = True
+        return applied_result
 
     # Medium, Persona, C3 confirm_card, or unverified/missing user request -> ask-user confirmation card.
     card_text, emitted, card = await _emit_confirmation_card(

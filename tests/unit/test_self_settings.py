@@ -6121,3 +6121,380 @@ async def test_round6_expected_character_uid_forwarded_on_char_lang_write_compen
     assert apply_invocations[-1]["expected_character_uid"] is None
     assert prefs.ui_language == "zh-CN" and char_lang["Lanlan"] == "en"
     cards.reset_for_tests()
+
+
+# ---------------------------------------------------------------------------
+# 17. Round 7 regressions (Claude Code Round 2)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_round7_low_direct_apply_surfaces_runtime_sync_failed_and_warning_text(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """LOW direct apply propagates runtime_sync_failed=True and appends warning text when post-commit runtime sync raises."""
+    from config.prompts.prompts_self_settings import CARD_REPORT_RUNTIME_SYNC_WARNING, loc_self_settings
+
+    prefs = isolated_env["prefs"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    prefs.settings["noiseReductionEnabled"] = True
+
+    async def _boom_nr(_enabled: bool) -> None:
+        raise RuntimeError("audio pipeline crashed")
+
+    async def _extract_nr_off(**_kw: Any) -> ExtractedIntent:
+        return ExtractedIntent(
+            action="set",
+            key="noiseReductionEnabled",
+            value=False,
+            user_requested_this_change=True,
+            used_llm=True,
+        )
+
+    configure_host(apply_noise_reduction_if_current=_boom_nr)
+    monkeypatch.setattr(service, "extract_self_settings_intent", _extract_nr_off)
+
+    res_warn = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="set",
+        request="turn off noise reduction",
+        raw_user_text="turn off noise reduction",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_warn["status"] == "applied"
+    assert res_warn["acted"] is True
+    assert res_warn["runtime_sync_failed"] is True
+    assert loc_self_settings(CARD_REPORT_RUNTIME_SYNC_WARNING, "en") in res_warn["text"]
+    assert prefs.settings["noiseReductionEnabled"] is False
+    rows = await ledger.list_changes(limit=5)
+    assert len(rows) == 1 and rows[0]["setting_key"] == "noiseReductionEnabled" and rows[0]["new_value"] is False
+
+    # Clean LOW direct apply omits runtime_sync_failed and warning text.
+    async def _ok_nr(_enabled: bool) -> None:
+        return None
+
+    async def _extract_nr_on(**_kw: Any) -> ExtractedIntent:
+        return ExtractedIntent(
+            action="set",
+            key="noiseReductionEnabled",
+            value=True,
+            user_requested_this_change=True,
+            used_llm=True,
+        )
+
+    configure_host(apply_noise_reduction_if_current=_ok_nr)
+    monkeypatch.setattr(service, "extract_self_settings_intent", _extract_nr_on)
+
+    res_ok = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="set",
+        request="turn on noise reduction",
+        raw_user_text="turn on noise reduction",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_ok["status"] == "applied"
+    assert res_ok["acted"] is True
+    assert "runtime_sync_failed" not in res_ok
+    assert loc_self_settings(CARD_REPORT_RUNTIME_SYNC_WARNING, "en") not in res_ok["text"]
+    assert prefs.settings["noiseReductionEnabled"] is True
+
+
+@pytest.mark.asyncio
+async def test_round7_character_language_pin_when_inherited_opens_card_with_diff_and_persists_then_noop(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Pinning inherited character language (durable_value=None, effective=zh-CN) emits card with non-empty diff, then no-ops once pinned."""
+    sm = isolated_env["sm"]
+    mgr = isolated_env["mgr"]
+    ledger = isolated_env["ledger"]
+    cards.reset_for_tests()
+    mgr.user_language = "zh-CN"
+
+    durable: dict[str, str | None] = {"Lanlan": None}
+    apply_calls: list[dict[str, Any]] = []
+
+    async def _read_durable(name: str) -> str | None:
+        return durable.get(name)
+
+    async def _apply_durable(
+        name: str,
+        language: str,
+        *,
+        expected_language: object = service._UNSET_EXPECTED,
+        expected_character_uid: str | None = None,
+    ) -> dict[str, Any]:
+        del expected_character_uid
+        prev = durable.get(name)
+        apply_calls.append({"name": name, "language": language, "expected_language": expected_language})
+        if expected_language is not service._UNSET_EXPECTED and prev != expected_language:
+            return {"success": False, "conflict": True, "drifted": True, "current_value": prev}
+        durable[name] = language
+        return {"success": True, "language": language, "previous_language": prev}
+
+    configure_host(
+        read_character_language_preference=_read_durable,
+        apply_character_language_preference=_apply_durable,
+    )
+
+    async def _extract_pin_zh(**_kw: Any) -> ExtractedIntent:
+        return ExtractedIntent(
+            action="set",
+            key="character.language_preference",
+            value="zh-CN",
+            user_requested_this_change=True,
+            used_llm=True,
+        )
+
+    monkeypatch.setattr(service, "extract_self_settings_intent", _extract_pin_zh)
+
+    # 1. durable_value=None while effective=zh-CN -> NOT unchanged; emits confirmation card with non-empty diff.
+    res_card = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="set",
+        request="pin character language to zh-CN",
+        raw_user_text="keep speaking Chinese with me",
+        websocket=mgr.websocket,
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_card["status"] == "card_sent"
+    assert res_card["acted"] is True
+    card = res_card["card"]
+    assert card is not None
+    assert card.diffs == [
+        {"field": "character.language_preference", "before": "default (zh-CN)", "after": "zh-CN"}
+    ]
+    assert "default (zh-CN) -> zh-CN" in card.question["line"]
+
+    # 2. Approving card persists explicit zh-CN with expected_language=None.
+    ans = await cards.answer_card(
+        card.task_id,
+        question_id=card.question_id,
+        choice="once",
+        session_manager=sm,
+    )
+    assert ans["success"] is True and ans["outcome"] == cards.ACCEPTED
+    assert durable["Lanlan"] == "zh-CN"
+    assert apply_calls == [{"name": "Lanlan", "language": "zh-CN", "expected_language": None}]
+
+    # 3. Requesting zh-CN again now that durable_value == "zh-CN" -> unchanged no-op.
+    res_noop = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="set",
+        request="pin character language to zh-CN",
+        raw_user_text="keep speaking Chinese with me",
+        websocket=mgr.websocket,
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_noop["status"] == "unchanged"
+    assert res_noop["acted"] is False
+    assert cards.waiting_rows() == []
+    cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_round7_noop_set_withdraws_stale_pending_card_for_same_slot_unless_turn_stale(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Unchanged/no-op set withdraws any pending confirmation card for the same slot and emits closed_frame."""
+    prefs = isolated_env["prefs"]
+    sm = isolated_env["sm"]
+    mgr = isolated_env["mgr"]
+    ledger = isolated_env["ledger"]
+    cards.reset_for_tests()
+    prefs.settings["subtitleEnabled"] = True
+
+    # 1. Unverified turn opens a pending confirmation card proposing subtitleEnabled=False.
+    async def _extract_sub_off_unverified(**_kw: Any) -> ExtractedIntent:
+        return ExtractedIntent(
+            action="set",
+            key="subtitleEnabled",
+            value=False,
+            user_requested_this_change=False,
+            used_llm=True,
+        )
+
+    monkeypatch.setattr(service, "extract_self_settings_intent", _extract_sub_off_unverified)
+    res_open = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="set",
+        request="turn off subtitles",
+        raw_user_text="",
+        websocket=mgr.websocket,
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_open["status"] == "card_sent"
+    pending_card = res_open["card"]
+    assert pending_card is not None
+    assert len(cards.waiting_rows()) == 1
+
+    # 2. A stale turn hitting no-op must NOT withdraw the newer turn's pending card.
+    async def _extract_sub_on(**_kw: Any) -> ExtractedIntent:
+        return ExtractedIntent(
+            action="set",
+            key="subtitleEnabled",
+            value=True,
+            user_requested_this_change=True,
+            used_llm=True,
+        )
+
+    monkeypatch.setattr(service, "extract_self_settings_intent", _extract_sub_on)
+    res_stale_noop = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="set",
+        request="keep subtitles on",
+        raw_user_text="keep subtitles on",
+        websocket=mgr.websocket,
+        session_manager=sm,
+        ledger=ledger,
+        abort_if_stale=lambda: True,
+    )
+    assert res_stale_noop["status"] == "unchanged"
+    assert len(cards.waiting_rows()) == 1
+
+    # 3. An active turn hitting no-op withdraws the pending card and emits a closed frame.
+    sent_before = len(mgr.websocket.sent)
+    res_noop = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="set",
+        request="keep subtitles on",
+        raw_user_text="keep subtitles on",
+        websocket=mgr.websocket,
+        session_manager=sm,
+        ledger=ledger,
+        abort_if_stale=lambda: False,
+    )
+    assert res_noop["status"] == "unchanged"
+    assert res_noop["acted"] is False
+    assert cards.waiting_rows() == []
+    closed_frames = [
+        f for f in mgr.websocket.sent[sent_before:]
+        if f.get("question") is None and f.get("question_id") == pending_card.question_id
+    ]
+    assert len(closed_frames) == 1
+
+    # Withdrawn card is no longer clickable.
+    stale_ans = await cards.answer_card(
+        pending_card.task_id,
+        question_id=pending_card.question_id,
+        choice="once",
+        session_manager=sm,
+    )
+    assert stale_ans["success"] is False and stale_ans["status_code"] == 409
+    assert prefs.settings["subtitleEnabled"] is True
+    cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_round7_ui_language_rollback_fails_closed_when_read_hook_raises_and_apply_lacks_expected_language(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Non-forced ui.language rollback fails closed if read_char_hook raises and apply_hook lacks expected_language."""
+    prefs = isolated_env["prefs"]
+    sm = isolated_env["sm"]
+    mgr = isolated_env["mgr"]
+    ledger = isolated_env["ledger"]
+    cards.reset_for_tests()
+    prefs.ui_language = "zh-CN"
+
+    char_lang = {"Lanlan": "en"}
+    read_broken = {"flag": False}
+    legacy_apply_calls: list[tuple[str, str]] = []
+
+    async def _read_char_lang(name: str) -> str | None:
+        if read_broken["flag"]:
+            raise RuntimeError("memory server unreachable")
+        return char_lang.get(name)
+
+    async def _legacy_apply_char_lang(name: str, language: str) -> dict[str, Any]:
+        # Intentionally 2-arg hook without expected_language.
+        legacy_apply_calls.append((name, language))
+        prev = char_lang.get(name)
+        char_lang[name] = language
+        return {"success": True, "language": language, "previous_language": prev}
+
+    async def _persist_ui_and_sync(normalized: str) -> dict[str, Any]:
+        prefs.ui_language = normalized
+        conv_sync = await _legacy_apply_char_lang("Lanlan", normalized)
+        return {
+            "success": True,
+            "language": normalized,
+            "character_name": "Lanlan",
+            "conversation_sync": conv_sync,
+        }
+
+    configure_host(
+        read_character_language_preference=_read_char_lang,
+        apply_character_language_preference=_legacy_apply_char_lang,
+        persist_ui_language_and_sync=_persist_ui_and_sync,
+    )
+
+    spec_ui = resolve_setting_spec("ui.language")
+    assert spec_ui is not None
+    fwd = await service._apply_setting_mutation(
+        spec_ui,
+        "ja",
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert fwd["success"] is True
+    cid = fwd["change"]["change_id"]
+    legacy_apply_calls.clear()
+
+    # Break read_char_hook -> non-forced REST rollback and tool undo BOTH fail closed with zero mutations.
+    read_broken["flag"] = True
+    rb_fail = await service.rollback_change(cid, force=False, lang="en", session_manager=sm, ledger=ledger)
+    assert rb_fail["success"] is False
+    assert rb_fail["code"] == "character_language_read_failed"
+    assert prefs.ui_language == "ja"
+    assert char_lang["Lanlan"] == "ja"
+    assert legacy_apply_calls == []
+
+    async def _extract_undo_ui(**_kw: Any) -> ExtractedIntent:
+        return ExtractedIntent(
+            action="undo",
+            key="ui.language",
+            value=None,
+            user_requested_this_change=True,
+            used_llm=True,
+            value_provided=False,
+        )
+
+    monkeypatch.setattr(service, "extract_self_settings_intent", _extract_undo_ui)
+    undo_fail = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="undo",
+        request="undo ui language",
+        raw_user_text="undo ui language",
+        websocket=mgr.websocket,
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert undo_fail["status"] == "failed" and undo_fail["acted"] is False
+    assert cards.waiting_rows() == []
+
+    # force=True bypasses drift verification and still succeeds cleanly.
+    rb_forced = await service.rollback_change(cid, force=True, lang="en", session_manager=sm, ledger=ledger)
+    assert rb_forced["success"] is True and rb_forced["status_code"] == 200
+    assert prefs.ui_language == "zh-CN" and char_lang["Lanlan"] == "en"
+    cards.reset_for_tests()
