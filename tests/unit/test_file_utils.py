@@ -336,17 +336,23 @@ def test_a_busy_target_is_retried_until_the_other_handle_goes_away(tmp_path, mon
 
 
 def _busy_open(monkeypatch, times: int) -> list[str]:
-    """Make ``open`` in file_utils (only) fail ``times`` times as busy."""
+    """Make ``open`` in file_utils (only) fail ``times`` times as busy, the
+    way Windows' CRT ``open()`` reports it: EACCES, no ``winerror``."""
     import builtins
+    import errno
+    from types import SimpleNamespace
 
     attempts: list[str] = []
 
     def flaky(path, *args, **kwargs):
         attempts.append(str(path))
         if len(attempts) <= times:
-            raise _busy_error(32)
+            exc = PermissionError(errno.EACCES, "Permission denied", str(path))
+            assert getattr(exc, "winerror", None) is None
+            raise exc
         return builtins.open(path, *args, **kwargs)
 
+    monkeypatch.setattr(file_utils, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(file_utils, "open", flaky, raising=False)
     return attempts
 

@@ -2924,7 +2924,10 @@ def test_a_gap_file_busy_for_a_moment_is_read_after_a_retry(tmp_path, monkeypatc
     """Windows reports the file busy (e.g. a scanner) on the first open:
     read on a retry, so the run is not counted as a gap."""
     import builtins
+    import errno
+    import os
 
+    import utils.file_utils as file_utils
     from plugin.server.application.plugins.permission_usage import GAP_FILE
 
     (tmp_path / "audit").mkdir()
@@ -2939,12 +2942,19 @@ def test_a_gap_file_busy_for_a_moment_is_read_after_a_retry(tmp_path, monkeypatc
     def flaky(name, *args, **kwargs):
         if str(name) == str(gap_file) and busy["left"]:
             busy["left"] -= 1
-            error = PermissionError("busy")
-            error.winerror = 32  # ERROR_SHARING_VIOLATION
-            raise error
+            # As Windows' CRT open() reports a sharing violation: EACCES,
+            # no winerror.
+            raise PermissionError(errno.EACCES, "Permission denied", str(name))
         return real_open(name, *args, **kwargs)
 
+    class _WindowsOs:
+        name = "nt"
+
+        def __getattr__(self, attr):
+            return getattr(os, attr)
+
     monkeypatch.setattr(builtins, "open", flaky)
+    monkeypatch.setattr(file_utils, "os", _WindowsOs())
     index = _index(tmp_path, created=NOW - timedelta(minutes=1))
     assert index.last_use_since() == NOW - timedelta(days=2)
     assert busy["left"] == 0

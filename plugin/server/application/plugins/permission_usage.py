@@ -550,7 +550,7 @@ class UsageIndex:
                 with open(path + ".bad", "wb") as stream:
                     stream.write(raw)
             except Exception:
-                pass
+                pass  # the copy is only for a look; the gap is counted either way
             return False
         # Saved while the clock was ahead: taken as now (see _merge_summary),
         # and written back as now, or each later start would move the gap
