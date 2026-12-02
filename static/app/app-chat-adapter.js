@@ -575,6 +575,22 @@
         var remainingBatch = [];
         for (var i = 0; i < batch.length; i++) {
             var pendingMsg = batch[i];
+            if (
+                pendingMsg
+                && pendingMsg.role === 'assistant'
+                && pendingMsg.turnId
+                && typeof _preparePendingTaskOutcomes === 'function'
+            ) {
+                var preparedForFlush = _preparePendingTaskOutcomes(pendingMsg);
+                if (preparedForFlush) {
+                    if (typeof _recordPendingMessageOutcomes === 'function') {
+                        _recordPendingMessageOutcomes(pendingMsg, preparedForFlush.entries);
+                    }
+                    if (typeof _commitPreparedTaskOutcomes === 'function') {
+                        _commitPreparedTaskOutcomes(preparedForFlush);
+                    }
+                }
+            }
             if (appendHostMessageSafely(host, pendingMsg, 'flush_pending_host_message')) {
                 if (pendingMsg && typeof pendingMsg === 'object') {
                     pendingMsg._nekoCommittedOutcomes = null;

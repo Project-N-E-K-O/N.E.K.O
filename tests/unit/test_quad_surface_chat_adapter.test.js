@@ -960,3 +960,56 @@ test('withdraw cancels queued pending outcome delivery and restore metadata whil
         false,
     );
 });
+
+test('flushing already-queued bubble B attaches task_outcome D restored when earlier queued bubble A drops on 4th failure', () => {
+    const h = createAdapterHarness({ hostReady: false, mergeMessages: false });
+    h.window._nekoAssistantTurnId = 't_both_queued';
+
+    // Host is not mounted: queue bubble A (carrying D) and bubble B (already in _pendingHostMessages) for the same turn.
+    h.window.stageReactTaskOutcome({
+        delivery_id: 'd_queued_restore',
+        block: sampleOutcomeBlock({ commissionId: 'c_queued_restore' }),
+    });
+    assert.equal(h.window.commitReactTaskOutcome({
+        delivery_id: 'd_queued_restore',
+        mode: 'attach',
+        turn_id: 't_both_queued',
+    }), true);
+    const refA = h.window.createGeminiBubble('Already queued bubble A', { turnId: 't_both_queued' });
+    const refB = h.window.createGeminiBubble('Already queued bubble B', { turnId: 't_both_queued' });
+    const idA = refA.dataset.reactChatMessageId;
+    const idB = refB.dataset.reactChatMessageId;
+    assert.equal(h.messages.length, 0);
+
+    // Host permanently rejects A, fails B once transiently, then accepts B on retry.
+    const origAppend = h.host.appendMessage.bind(h.host);
+    let failBOnce = true;
+    h.host.appendMessage = (msg) => {
+        if (msg.id === idA) throw new Error('permanent failure on A');
+        if (msg.id === idB && failBOnce) {
+            failBOnce = false;
+            throw new Error('transient failure on B');
+        }
+        return origAppend(msg);
+    };
+    h.window.reactChatWindowHost = h.host;
+
+    // Attempts 1, 2, 3 hold [A, B] in queue.
+    h.window._tryFlushPendingHostMessages();
+    h.window._tryFlushPendingHostMessages();
+    h.window._tryFlushPendingHostMessages();
+    assert.equal(h.messages.length, 0);
+
+    // Attempt 4 drops A (restoring D), immediately attaches D to already-queued B, then B fails once transiently.
+    h.window._tryFlushPendingHostMessages();
+    assert.equal(h.messages.length, 0);
+
+    // Attempt 5 flushes B cleanly with D attached exactly once (no duplicate outcome blocks).
+    h.window._tryFlushPendingHostMessages();
+    assert.equal(h.messages.length, 1);
+    assert.equal(h.messages[0].id, idB);
+    const matchingOutcomes = h.messages[0].blocks.filter(
+        (b) => b.type === 'task_outcome' && b.commissionId === 'c_queued_restore',
+    );
+    assert.equal(matchingOutcomes.length, 1);
+});
