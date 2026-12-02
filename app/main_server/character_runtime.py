@@ -1021,7 +1021,24 @@ async def _stage_task_outcome_for_event(
                 )
             return outcome_block, sent, sent, bool(validated_artifacts), (None if sent else failed_ws)
         try:
-            sent = bool(await mgr.stage_task_outcome(delivery_id, outcome_block))
+            stage_kwargs: dict[str, Any] = {}
+            if expected_generation is not None:
+                try:
+                    sig = inspect.signature(mgr.stage_task_outcome)
+                    accepts_expected_gen = (
+                        "expected_generation" in sig.parameters
+                        or any(
+                            p.kind == inspect.Parameter.VAR_KEYWORD
+                            for p in sig.parameters.values()
+                        )
+                    )
+                except (TypeError, ValueError):
+                    accepts_expected_gen = False
+                if accepts_expected_gen:
+                    stage_kwargs["expected_generation"] = expected_generation
+            sent = bool(
+                await mgr.stage_task_outcome(delivery_id, outcome_block, **stage_kwargs)
+            )
         except Exception as exc:
             logger.warning(
                 "[EventBus] task_outcome stage failed; continuing delivery: %s",
@@ -2503,31 +2520,45 @@ async def _handle_agent_event(event: dict):
                 # Empty-text task_result (e.g. error/diff/media-only) skips the
                 # LLM callback branch above; flush any staged companion card as
                 # standalone immediately so it never lingers uncommitted.
+                # Passive deliveries already attempted an inline standalone
+                # commit inside ``_stage_task_outcome_for_event``; if that
+                # failed, buffer directly for reconnect/switch flush instead of
+                # retrying immediately on the same failing WebSocket.
                 if _task_outcome_generation_matches(mgr, outcome_gen):
-                    sent_empty = False
-                    failed_ws = getattr(mgr, "websocket", None)
-                    try:
-                        sent_empty = await _commit_task_outcome_checked(
-                            mgr,
-                            outcome_delivery_id,
-                            mode="standalone",
-                            block=outcome_block,
-                            expected_generation=outcome_gen,
-                        )
-                    except Exception as e:
-                        logger.warning(
-                            "[EventBus] empty-text task_result standalone commit failed: %s",
-                            e,
-                        )
-                    if not sent_empty:
+                    if delivery_mode == "passive":
                         _remember_pending_task_outcome_checked(
                             mgr,
                             outcome_delivery_id,
                             outcome_block,
                             expected_generation=outcome_gen,
-                            failed_ws=failed_ws,
+                            failed_ws=outcome_failed_ws,
                             check_ws_switch=True,
                         )
+                    else:
+                        sent_empty = False
+                        failed_ws = getattr(mgr, "websocket", None)
+                        try:
+                            sent_empty = await _commit_task_outcome_checked(
+                                mgr,
+                                outcome_delivery_id,
+                                mode="standalone",
+                                block=outcome_block,
+                                expected_generation=outcome_gen,
+                            )
+                        except Exception as e:
+                            logger.warning(
+                                "[EventBus] empty-text task_result standalone commit failed: %s",
+                                e,
+                            )
+                        if not sent_empty:
+                            _remember_pending_task_outcome_checked(
+                                mgr,
+                                outcome_delivery_id,
+                                outcome_block,
+                                expected_generation=outcome_gen,
+                                failed_ws=failed_ws,
+                                check_ws_switch=True,
+                            )
         elif event_type == "agent_notification":
             ws = getattr(mgr, "websocket", None)
             if _is_websocket_connected(ws):

@@ -338,15 +338,24 @@ class ProactiveMixin:
         self,
         delivery_id: str,
         block: dict[str, Any],
+        *,
+        expected_generation: Optional[int] = None,
     ) -> bool:
         """Stage a ``task_outcome`` companion card on the connected chat WebSocket.
 
         Non-blocking WS send mirroring :meth:`render_chat_blocks`: returns True
         only when ``task_outcome_stage`` was written to a connected WebSocket so
-        callers can gate ``output_hint`` honestly.
+        callers can gate ``output_hint`` honestly. When ``expected_generation``
+        is supplied, the generation is re-checked after any pending-commit flush
+        so a chat reset during the flush aborts before sending ``task_outcome_stage``.
         """
         clean_id = str(delivery_id or "").strip()
         if not clean_id or not isinstance(block, dict) or block.get("type") != "task_outcome":
+            return False
+        if (
+            expected_generation is not None
+            and self._get_task_outcome_generation() != expected_generation
+        ):
             return False
         ws = getattr(self, "websocket", None)
         if not (
@@ -358,8 +367,21 @@ class ProactiveMixin:
             return False
         if getattr(self, "_pending_task_outcome_commits", None):
             await self.flush_pending_task_outcome_commits(exclude_delivery_id=clean_id)
+        if (
+            expected_generation is not None
+            and self._get_task_outcome_generation() != expected_generation
+        ):
+            return False
+        cur_ws = getattr(self, "websocket", None)
+        if not (
+            cur_ws
+            and hasattr(cur_ws, "client_state")
+            and cur_ws.client_state == cur_ws.client_state.CONNECTED
+            and ws_supports_capability(cur_ws, "task_outcome")
+        ):
+            return False
         try:
-            await ws.send_json(
+            await cur_ws.send_json(
                 {
                     "type": "task_outcome_stage",
                     "delivery_id": clean_id,
@@ -531,7 +553,11 @@ class ProactiveMixin:
                     staged_now = False
                     if not cb.get("_task_outcome_staged"):
                         failed_ws = getattr(self, "websocket", None)
-                        staged_now = await self.stage_task_outcome(delivery_id, block)
+                        staged_now = await self.stage_task_outcome(
+                            delivery_id,
+                            block,
+                            expected_generation=current_gen,
+                        )
                         if staged_now:
                             cb["_task_outcome_staged"] = True
                     # Re-validate after awaiting stage_task_outcome: a chat clear

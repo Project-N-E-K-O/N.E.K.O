@@ -2327,3 +2327,125 @@ async def test_start_session_prepare_runtime_new_true_drops_old_pending_cards_wh
     ]
     assert len(resume_commits) == 1
     assert getattr(mgr_resume, "_pending_task_outcome_commits", {}) == {}
+
+
+@pytest.mark.asyncio
+async def test_empty_text_passive_does_not_double_send_while_proactive_commits_standalone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Empty-text passive whose inline commit failed buffers directly without retrying on the same failing WS; empty-text proactive still commits standalone."""
+    # 1. Empty-text passive on a failing socket -> only 1 commit attempt (no duplicate retry), buffered for reconnect.
+    passive_attempts = 0
+
+    class _CountingFailEmptyWS(_ConnectedWS):
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            nonlocal passive_attempts
+            if payload.get("type") == "task_outcome_commit":
+                passive_attempts += 1
+                raise RuntimeError("ws dead")
+            await super().send_json(payload)
+
+    mgr_passive = _OutcomeManager(_CountingFailEmptyWS())
+    monkeypatch.setattr(
+        character_runtime,
+        "_get_session_manager",
+        lambda name: mgr_passive if name == "Neko" else None,
+    )
+    empty_passive_event: dict[str, Any] = {
+        "event_type": "task_result",
+        "lanlan_name": "Neko",
+        "task_id": "comm-empty-passive",
+        "channel": CHANNEL_TASK_AGENT,
+        "status": "completed",
+        "success": True,
+        "title": "Silent diff",
+        "source_kind": "task_agent",
+        "source_name": "Silent diff",
+        "text": "",
+        "summary": "",
+        "detail": "",
+        "has_diff": True,
+        "landed_files_count": 1,
+        "delivery_mode": "passive",
+        "commission_ref": {"page": "commission", "commission": "comm-empty-passive", "tab": "diff"},
+    }
+    await character_runtime._handle_agent_event(empty_passive_event)
+    await mgr_passive.flush_bg()
+    assert passive_attempts == 1
+    assert len(getattr(mgr_passive, "_pending_task_outcome_commits", {})) == 1
+
+    # Reconnecting flushes the buffered empty-text passive card once.
+    ws_reconnected = _ConnectedWS()
+    mgr_passive.websocket = ws_reconnected
+    await mgr_passive.flush_bg()
+    flushed = [
+        f
+        for f in ws_reconnected.sent
+        if f.get("type") == "task_outcome_commit"
+        and f.get("mode") == "standalone"
+        and f.get("block", {}).get("commissionId") == "comm-empty-passive"
+    ]
+    assert len(flushed) == 1
+
+    # 2. Empty-text proactive on a healthy socket still commits standalone after staging.
+    ws_pro = _ConnectedWS()
+    mgr_pro = _OutcomeManager(ws_pro)
+    monkeypatch.setattr(
+        character_runtime,
+        "_get_session_manager",
+        lambda name: mgr_pro if name == "Neko" else None,
+    )
+    empty_pro_event = {**empty_passive_event, "task_id": "comm-empty-pro", "delivery_mode": "proactive"}
+    await character_runtime._handle_agent_event(empty_pro_event)
+    pro_commits = [
+        f
+        for f in ws_pro.sent
+        if f.get("type") == "task_outcome_commit"
+        and f.get("mode") == "standalone"
+        and f.get("block", {}).get("commissionId") == "comm-empty-pro"
+    ]
+    assert len(pro_commits) == 1
+
+
+@pytest.mark.asyncio
+async def test_stage_task_outcome_aborts_if_generation_bumps_during_pending_flush() -> None:
+    """stage_task_outcome re-checks expected_generation after flushing pending cards and skips sending stage on reset."""
+    mgr = _OutcomeManager(ws=None)
+    mgr._remember_pending_task_outcome_commit(
+        "del-stage-flush-a", _sample_outcome_block("comm-stage-flush-a"), generation=0
+    )
+
+    class _ResetDuringStageFlushWS(_ConnectedWS):
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            await super().send_json(payload)
+            if payload.get("delivery_id") == "del-stage-flush-a":
+                mgr.invalidate_staged_task_outcomes_for_reset()
+
+    ws = _ResetDuringStageFlushWS()
+    mgr._websocket_slot = ws
+    staged = await mgr.stage_task_outcome(
+        "del-stage-b",
+        _sample_outcome_block("comm-stage-b"),
+        expected_generation=0,
+    )
+    assert staged is False
+    assert not any(f.get("type") == "task_outcome_stage" for f in ws.sent)
+    assert [f.get("delivery_id") for f in ws.sent] == ["del-stage-flush-a"]
+
+    # Without reset, pending card A flushes strictly before task_outcome_stage B is sent.
+    mgr_ok = _OutcomeManager(ws=None)
+    mgr_ok._remember_pending_task_outcome_commit(
+        "del-stage-ok-a", _sample_outcome_block("comm-stage-ok-a"), generation=0
+    )
+    ws_ok = _ConnectedWS()
+    mgr_ok._websocket_slot = ws_ok
+    staged_ok = await mgr_ok.stage_task_outcome(
+        "del-stage-ok-b",
+        _sample_outcome_block("comm-stage-ok-b"),
+        expected_generation=0,
+    )
+    assert staged_ok is True
+    assert [(f.get("type"), f.get("delivery_id")) for f in ws_ok.sent] == [
+        ("task_outcome_commit", "del-stage-ok-a"),
+        ("task_outcome_stage", "del-stage-ok-b"),
+    ]
