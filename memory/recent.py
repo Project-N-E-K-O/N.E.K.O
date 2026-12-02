@@ -305,16 +305,130 @@ async def _await_recent_mutation_to_completion(func, *args):
         raise
 
 
+_REVIEW_TRUNCATION_SEPARATOR = "…[省略中段]…"
+_OUTER_FENCE_OPEN_RE = re.compile(
+    r'^(?P<fence>`{3,})[ \t]*(?:[a-zA-Z][a-zA-Z0-9_-]*)?[ \t]*(?:\r?\n|[ \t]+)'
+)
+_FENCE_LINE_OPEN_RE = re.compile(
+    r'(?:^|\r?\n)[ \t]*(?P<fence>`{3,})[ \t]*(?:json)?[ \t]*\r?\n',
+    re.IGNORECASE,
+)
+
+
+def _is_non_retryable_client_error(exc: BaseException) -> bool:
+    """True for deterministic 4xx provider errors (excluding 408/429) that must fail fast."""
+    status = getattr(exc, 'status_code', None)
+    if status is None:
+        response = getattr(exc, 'response', None)
+        status = getattr(response, 'status_code', None) if response is not None else None
+    return (
+        isinstance(status, int)
+        and not isinstance(status, bool)
+        and 400 <= status < 500
+        and status not in (408, 429)
+    )
+
+
+def _parse_llm_json_response(response_content: str):
+    """Parse JSON from an LLM response without truncating embedded code blocks.
+
+    Tries parsing the raw text first so raw JSON whose string values contain
+    markdown fences is never sliced apart. When an outer fence wraps the JSON
+    (with or without surrounding prose), peels the outer fence up to its last
+    closing delimiter instead of a non-greedy ``.*?`` match so embedded
+    triple-backtick code blocks inside JSON string values remain intact.
+    """
+    text = str(response_content).strip()
+    if not text:
+        return robust_json_loads(text)
+    first_error = None
+    try:
+        return robust_json_loads(text)
+    except Exception as exc:
+        first_error = exc
+
+    candidates: list[str] = []
+    m_open = _OUTER_FENCE_OPEN_RE.match(text)
+    if m_open:
+        fence = m_open.group("fence")
+        rest = text[m_open.end():]
+        close_end_re = re.compile(rf'(?:\r?\n|[ \t])*{re.escape(fence)}[ \t]*$')
+        stripped = close_end_re.sub('', rest).strip()
+        if stripped:
+            candidates.append(stripped)
+        close_any = list(re.finditer(
+            rf'(?:^|\r?\n)[ \t]*{re.escape(fence)}[ \t]*(?=\r?\n|$)',
+            rest,
+        ))
+        for cm in reversed(close_any):
+            body = rest[:cm.start()].strip()
+            if body and body not in candidates:
+                candidates.append(body)
+
+    for m_line in _FENCE_LINE_OPEN_RE.finditer(text):
+        fence = m_line.group("fence")
+        rest = text[m_line.end():]
+        close_matches = list(re.finditer(
+            rf'(?:^|\r?\n)[ \t]*{re.escape(fence)}[ \t]*(?=\r?\n|$)',
+            rest,
+        ))
+        for cm in reversed(close_matches):
+            body = rest[:cm.start()].strip()
+            if body and body not in candidates:
+                candidates.append(body)
+
+    if text.startswith("```") and text.endswith("```"):
+        inline = re.sub(r'^`{3,}(?:json)?\s*', '', text, flags=re.IGNORECASE)
+        inline = re.sub(r'\s*`{3,}$', '', inline).strip()
+        if inline and inline not in candidates:
+            candidates.append(inline)
+
+    for cand in candidates:
+        try:
+            return robust_json_loads(cand)
+        except Exception:
+            continue
+    raise first_error
+
+
+def _render_review_message_content(message) -> tuple[str, bool]:
+    """Render one message for ``review_history`` within per-message token bounds.
+
+    Returns ``(rendered_text, was_truncated)``. Memo messages follow
+    ``RECENT_MEMO_INPUT_MAX_TOKENS`` so normal memos remain editable under
+    ``<Point3>``; ordinary messages follow ``RECENT_PER_MESSAGE_MAX_TOKENS``
+    (head+tail). Truncated rows are restored verbatim from ``snapshot`` on
+    commit so review never writes truncated content back to disk.
+    """
+    from utils.tokenize import truncate_head_tail_tokens
+
+    raw = _review_message_content(message)
+    if not raw:
+        return raw, False
+    if _is_memo_message(message):
+        rendered = _memo_for_refeed(raw)
+        return rendered, (rendered != raw)
+    half_cap = RECENT_PER_MESSAGE_MAX_TOKENS // 2
+    rendered = truncate_head_tail_tokens(
+        raw, half_cap, half_cap, separator=_REVIEW_TRUNCATION_SEPARATOR,
+    )
+    return rendered, (rendered != raw)
+
+
 async def review_context_token_count(messages: list) -> int:
     """Return a stable token-size metric without blocking the event loop."""
-    rows = []
-    for index, message in enumerate(messages):
-        role = getattr(message, 'type', '') or ''
-        content = _review_message_content(message)
-        if isinstance(message, dict):
-            role = message.get('type', message.get('role', role)) or ''
-        rows.append(f"[source_index={index}] {role}: {content}")
-    return await acount_tokens('\n\n'.join(rows))
+    def _build_text() -> str:
+        rows = []
+        for index, message in enumerate(messages):
+            role = getattr(message, 'type', '') or ''
+            content, _ = _render_review_message_content(message)
+            if isinstance(message, dict):
+                role = message.get('type', message.get('role', role)) or ''
+            rows.append(f"[source_index={index}] {role}: {content}")
+        return '\n\n'.join(rows)
+
+    rendered_text = await asyncio.to_thread(_build_text)
+    return await acount_tokens(rendered_text)
 
 
 def _msg_identity(m) -> tuple[str, str]:
@@ -466,16 +580,24 @@ def _compute_review_capacity(snapshot: list, current: list) -> tuple[int, int | 
 _MALFORMED_REVIEW_SOURCE = object()
 
 
-def _resolve_review_sources(snapshot, corrected_messages, source_indexes=None, *, strict=True):
+def _resolve_review_sources(
+    snapshot,
+    corrected_messages,
+    source_indexes=None,
+    *,
+    strict=True,
+    rendered_contents=None,
+):
     """Resolve edits to snapshot rows, never to their destination slots.
 
     ``strict`` rejects any malformed or invalid explicit index. Otherwise such a
     position stays unknown: it is never inferred and never borrows another row's source.
 
-    Text copied verbatim from a snapshot row proves that row, so an index naming a
-    different row is invalid too: accepting it would swap the two rows' sync identities.
-    Rewrites are unaffected unless their new text equals a row no output kept verbatim.
-    Elimination obeys the same rule, so an omitted index cannot reach that swap either.
+    Text copied verbatim from a snapshot row (or its bounded review preview) proves
+    that row, so an index naming a different row is invalid too: accepting it would
+    swap the two rows' sync identities. Rewrites are unaffected unless their new text
+    equals a row no output kept verbatim. Elimination obeys the same rule, so an
+    omitted index cannot reach that swap either.
     """
     if source_indexes is not None and len(source_indexes) != len(corrected_messages):
         if strict:
@@ -496,17 +618,24 @@ def _resolve_review_sources(snapshot, corrected_messages, source_indexes=None, *
             continue
         used.add(source)
     contents = [_review_message_content(original) for original in snapshot]
+    if rendered_contents is not None and len(rendered_contents) == len(snapshot):
+        content_variants = [
+            {contents[index], rendered_contents[index]}
+            for index in range(len(snapshot))
+        ]
+    else:
+        content_variants = [{contents[index]} for index in range(len(snapshot))]
     # An omitted index keeps a row only if no explicit index took it; invalid positions keep nothing.
     kept_verbatim = {index for position, message in enumerate(corrected_messages) if position not in unknown
                      for index, original in enumerate(snapshot)
                      if (sources[position] == index or (sources[position] is None and index not in used))
                      and original.type == message.type
-                     and contents[index] == _review_message_content(message)}
+                     and _review_message_content(message) in content_variants[index]}
 
     def names_another_row(message, source):
         content = _review_message_content(message)
-        return contents[source] != content and any(
-            index not in kept_verbatim and original.type == message.type and contents[index] == content
+        return content not in content_variants[source] and any(
+            index not in kept_verbatim and original.type == message.type and content in content_variants[index]
             for index, original in enumerate(snapshot))
 
     for position, source in enumerate(sources):
@@ -524,7 +653,7 @@ def _resolve_review_sources(snapshot, corrected_messages, source_indexes=None, *
             continue
         matches = [index for index, original in enumerate(snapshot) if index not in used
                    and original.type == message.type
-                   and _review_message_content(original) == _review_message_content(message)]
+                   and _review_message_content(message) in content_variants[index]]
         if len(matches) == 1:
             sources[position] = matches[0]
             used.add(matches[0])
@@ -2246,12 +2375,9 @@ class CompressedRecentHistoryManager:
                 finally:
                     await llm.aclose()
                 response_content = str(response_content).strip()
-                match = re.search(r'```(?:json)?\s*([\s\S]*?)```', response_content)
-                if match:
-                    response_content = match.group(1).strip()
-                summary_json = robust_json_loads(response_content)
+                summary_json = _parse_llm_json_response(response_content)
                 # Extract dialogue summary from JSON dict using key agreed in prompt template.
-                if 'summary' in summary_json:
+                if isinstance(summary_json, dict) and 'summary' in summary_json:
                     raw_summary = summary_json['summary']
                     # Qwen sometimes returns list/dict instead of string; coerce before use,
                     # or acount_tokens raises TypeError and crashes compression.
@@ -2280,6 +2406,8 @@ class CompressedRecentHistoryManager:
                 await asyncio.sleep(wait_time)
             except Exception as e:
                 _safe_print(f'❌ 摘要模型失败：{e}')
+                if _is_non_retryable_client_error(e):
+                    break
                 # Retry parsing failures.
                 retries += 1
         return None
@@ -2317,18 +2445,24 @@ class CompressedRecentHistoryManager:
             batches.append(cur)
         return batches
 
-    async def _segmented_compress(self, messages, lanlan_name, detailed):
+    async def _segmented_compress(self, messages, lanlan_name, detailed, *, locale_text=None):
         """Segmented map-reduce for oversized input: split messages, summarize each, repeatedly
         reduce until concatenation fits budget; return for compress_history's final summary.
         Any segment LLM failure returns None, prompting caller to skip compression."""
+        overall_locale = (
+            locale_text
+            if locale_text is not None
+            else self._summary_prompt_locale_text(messages)
+        )
         chunks = self._split_messages_by_budget(messages, lanlan_name)
         partials = []
         for chunk in chunks:
+            chunk_locale = self._summary_prompt_locale_text(chunk) or overall_locale
             s = await self._invoke_summary_llm(
                 self._build_summary_prompt(
                     self._render_messages_to_text(chunk, lanlan_name),
                     detailed,
-                    locale_text=self._summary_prompt_locale_text(chunk),
+                    locale_text=chunk_locale,
                 )
             )
             if s is None:
@@ -2350,7 +2484,11 @@ class CompressedRecentHistoryManager:
             new_partials = []
             for batch in batches:
                 s = await self._invoke_summary_llm(
-                    self._build_summary_prompt("\n\n".join(batch), detailed)
+                    self._build_summary_prompt(
+                        "\n\n".join(batch),
+                        detailed,
+                        locale_text=overall_locale,
+                    )
                 )
                 if s is None:
                     return None
@@ -2359,10 +2497,10 @@ class CompressedRecentHistoryManager:
             depth += 1
         merged = "\n\n".join(partials)
         # If reduction cannot shrink / depth exhausted, merged may remain oversized; truncate to budget,
-        # bounding final-summary input (best effort, dropping tail).
+        # keeping the newest tail so recent context and latest corrections survive.
         if await acount_tokens(merged) > RECENT_COMPRESS_INPUT_BUDGET_TOKENS:
-            from utils.tokenize import atruncate_to_tokens
-            merged = await atruncate_to_tokens(merged, RECENT_COMPRESS_INPUT_BUDGET_TOKENS)
+            from utils.tokenize import atruncate_tail_tokens
+            merged = await atruncate_tail_tokens(merged, RECENT_COMPRESS_INPUT_BUDGET_TOKENS)
         return merged
 
     # detailed: retain as much detail as possible.
@@ -2377,7 +2515,9 @@ class CompressedRecentHistoryManager:
         # Oversized input (growing uncompressible backlog) → segmented map-reduce first to reduce
         # per-call input and avoid timeout. Normal input bypasses this path.
         if await acount_tokens(messages_text) > RECENT_COMPRESS_INPUT_BUDGET_TOKENS:
-            reduced = await self._segmented_compress(messages, lanlan_name, detailed)
+            reduced = await self._segmented_compress(
+                messages, lanlan_name, detailed, locale_text=locale_text,
+            )
             if reduced is None:
                 logger.warning(f"[RecentHistory] {lanlan_name} 分段压缩失败，跳过本轮压缩")
                 return None
@@ -2424,13 +2564,13 @@ class CompressedRecentHistoryManager:
             # Time-decay hint is best effort; failure cannot block summary flow.
             logger.debug(f"[RecentHistory] {lanlan_name}: stale hint 注入失败: {e}")
 
-        # Joint Stage-1 + Stage-2 retries: previously further_compress failure retried entire
-        # stage-1 (random LLM output might produce summary ≤MAX next time,
-        # avoiding stage-2). Use bounded counter loop to reproduce behavior while avoiding original `continue`
-        # potentially looping forever without count increments.
+        # Bounded Stage-1 + Stage-2 retry budget: when Stage-1 returns an oversized
+        # summary and Stage-2 (further_compress) fails, give Stage-1 at most one
+        # fresh attempt to produce a summary within MAX_SUMMARY_TOKENS instead of
+        # nesting 3x(3+3)=18 calls across repeated Stage-2 failures.
         summary = None
         experience_ops = []
-        for _ in range(3):
+        for attempt in range(2):
             # One dict per attempt: the experiences kept are those of the
             # Stage-1 answer that ends up adopted, never of a discarded one.
             extras = {} if wants_experiences else None
@@ -2445,7 +2585,7 @@ class CompressedRecentHistoryManager:
                 return None
             if await acount_tokens(s) <= MAX_SUMMARY_TOKENS:
                 summary = s
-            else:
+            elif attempt == 0:
                 reduced = await self.further_compress(s)
                 if reduced is not None:
                     summary = reduced if isinstance(reduced, str) else json.dumps(reduced, ensure_ascii=False)
@@ -2456,7 +2596,7 @@ class CompressedRecentHistoryManager:
                         parse_experience_ops, extras.get(SUMMARY_EXPERIENCES_KEY),
                     )
                 break
-            # Stage-2 failure → retry stage-1 (up to 3 rounds).
+            # Stage-2 failed on attempt 0 → try Stage-1 once more hoping for ≤MAX summary.
         if summary is None:
             logger.warning(f"[RecentHistory] {lanlan_name} 二次压缩连续失败，跳过本轮压缩")
             return None
@@ -2786,7 +2926,7 @@ class CompressedRecentHistoryManager:
         from utils.tokenize import truncate_to_last_sentence_end
         stage2_cap = RECENT_SUMMARY_MAX_TOKENS + 100
         retries = 0
-        max_retries = 3
+        max_retries = 2
         while retries < max_retries:
             try:
                 # Try parsing response content as JSON.
@@ -2807,12 +2947,9 @@ class CompressedRecentHistoryManager:
                 finally:
                     await llm.aclose()
                 response_content = str(response_content).strip()
-                match = re.search(r'```(?:json)?\s*([\s\S]*?)```', response_content)
-                if match:
-                    response_content = match.group(1).strip()
-                summary_json = robust_json_loads(response_content)
+                summary_json = _parse_llm_json_response(response_content)
                 # Extract dialogue summary from JSON dict using key agreed in prompt template.
-                if 'summary' in summary_json:
+                if isinstance(summary_json, dict) and 'summary' in summary_json:
                     raw_summary = summary_json['summary']
                     # Normalize Stage-2 consistently with Stage-1 ([memory/recent.py:382](memory/recent.py:382)):
                     # use json.dumps(ensure_ascii=False) for nonstrings rather than
@@ -2847,6 +2984,8 @@ class CompressedRecentHistoryManager:
                 await asyncio.sleep(wait_time)
             except Exception as e:
                 _safe_print(f'❌ 第二轮摘要模型失败：{e}')
+                if _is_non_retryable_client_error(e):
+                    return None
                 retries += 1
         return None
 
@@ -2916,6 +3055,7 @@ class CompressedRecentHistoryManager:
     def _commit_review_locked(
         self, file_path, lanlan_name, snapshot, corrected_messages,
         expected_generation=None, source_indexes=None,
+        rendered_contents=None, truncated_source_indexes=None,
     ) -> tuple[str, list[dict] | None, str]:
         """Locate the review window, splice the corrected messages in and persist.
 
@@ -2925,6 +3065,9 @@ class CompressedRecentHistoryManager:
 
         Source indices refer to the original review snapshot. Identity metadata
         follows those sources, independently of the final splice positions.
+        Entries that were truncated in the review prompt (``truncated_source_indexes``)
+        are restored verbatim from ``snapshot`` so review never writes truncated
+        content back to disk.
 
         Returns ``(status, new_fingerprint, detail)`` where status is
         ``'patched'`` / ``'white'`` / ``'failed'`` and detail is a log fragment.
@@ -2964,8 +3107,13 @@ class CompressedRecentHistoryManager:
                                     for slot in review_slots)
             try:
                 # Unsynced windows keep a bad index as an unknown source instead of failing.
-                sources = _resolve_review_sources(snapshot, corrected_messages, source_indexes,
-                                                  strict=has_sync_identity)
+                sources = _resolve_review_sources(
+                    snapshot,
+                    corrected_messages,
+                    source_indexes,
+                    strict=has_sync_identity,
+                    rendered_contents=rendered_contents,
+                )
             except ValueError:
                 logger.warning(f"[RecentReview] {lanlan_name}: 模型返回的来源编号无效，同步消息无法对应，放弃本次审阅")
                 return ('failed', None, 'invalid_review_sources')
@@ -2976,6 +3124,14 @@ class CompressedRecentHistoryManager:
                 )
                 return ('failed', None, 'ambiguous_review_sources')
             first_source = len(snapshot) - capacity
+            truncated_set = set(truncated_source_indexes or ())
+            original_had_trunc_marker = (
+                bool(truncated_set)
+                and any(
+                    _REVIEW_TRUNCATION_SEPARATOR in _review_message_content(msg)
+                    for msg in snapshot
+                )
+            )
             # A visit diary is known by its idempotency key. The rewritten
             # message has to keep it: later compressions skip a span with a
             # diary when they ask for shared experiences, because a card
@@ -2998,6 +3154,11 @@ class CompressedRecentHistoryManager:
                     previous = message_metadata(snapshot[source_index])
                     if any(key in previous and previous[key] != source.get(key) for key in sync_keys):
                         return ('failed', None, 'review_source_changed')
+                    if source_index in truncated_set:
+                        # Oversized message was shown truncated to the review LLM: restore
+                        # original full content verbatim instead of writing back a preview.
+                        orig = snapshot[source_index]
+                        replacement = _copy_message_metadata(orig, message_metadata(orig))
                     sync_metadata = {key: source[key] for key in sync_keys if key in source}
                     diary_key = diary_keys.pop(source_slot, None)
                     if diary_key is not None:
@@ -3011,6 +3172,28 @@ class CompressedRecentHistoryManager:
             take_count = min(capacity, len(retained))
             if take_count == 0:
                 return ('white', None, 'review sources no longer present')
+            if truncated_set:
+                final_retained = retained[-take_count:]
+                final_sources = retained_sources[-take_count:]
+                unresolved_truncated_types = {
+                    snapshot[idx].type
+                    for idx in truncated_set
+                    if idx >= first_source and idx not in final_sources
+                }
+                if any(
+                    source is None and (
+                        msg.type in unresolved_truncated_types
+                        or (
+                            not original_had_trunc_marker
+                            and _REVIEW_TRUNCATION_SEPARATOR in _review_message_content(msg)
+                        )
+                    )
+                    for msg, source in zip(final_retained, final_sources, strict=True)
+                ):
+                    logger.warning(
+                        f"[RecentReview] {lanlan_name}: 审阅结果含来源不明的截断消息，放弃本次审阅以防原消息受损"
+                    )
+                    return ('failed', None, 'unresolved_truncated_review_message')
             if range_holds_a_diary and any(source is None for source in retained_sources[-take_count:]):
                 # Judged on what would actually be written, after the cut to
                 # capacity. A message of unknown source in a range that held a
@@ -3141,20 +3324,32 @@ class CompressedRecentHistoryManager:
             _safe_print(f"{lanlan_name} 的历史记录为空，无需审阅")
             return ('failed', None)
 
-        # Render snapshot into readable text for LLM.
+        # Render snapshot into readable text for LLM with per-message token bounds
+        # so a single pasted document cannot blow output limits and lock the breaker.
+        # Any truncated entry is restored verbatim from snapshot on commit.
         name_mapping = self.name_mapping.copy()
         name_mapping['ai'] = lanlan_name
 
-        history_text = ""
-        for index, msg in enumerate(snapshot):
-            if hasattr(msg, 'type') and msg.type in name_mapping:
-                role = name_mapping[msg.type]
-            else:
-                role = "unknown"
+        def _build_review_inputs():
+            parts = []
+            rendered_list = []
+            truncated_set: set[int] = set()
+            for index, msg in enumerate(snapshot):
+                if hasattr(msg, 'type') and msg.type in name_mapping:
+                    role = name_mapping[msg.type]
+                else:
+                    role = "unknown"
 
-            content = _review_message_content(msg)
+                content, was_truncated = _render_review_message_content(msg)
+                rendered_list.append(content)
+                if was_truncated:
+                    truncated_set.add(index)
+                parts.append(f"[source_index={index}] {role}: {content}\n\n")
+            return "".join(parts), rendered_list, truncated_set
 
-            history_text += f"[source_index={index}] {role}: {content}\n\n"
+        history_text, rendered_contents, truncated_indexes = await asyncio.to_thread(
+            _build_review_inputs
+        )
 
         # Check cancellation.
         if cancel_event and cancel_event.is_set():
@@ -3219,16 +3414,10 @@ class CompressedRecentHistoryManager:
                     )
                     return ('output_exhausted', None)
 
-                # Ensure response_content is a string.
+                # Ensure response_content is a string and parse safely without truncating
+                # embedded markdown code blocks inside JSON string values.
                 response_content = str(response.content).strip()
-
-                # Clean response content with safe regex extraction.
-                match = re.search(r'```(?:json)?\s*([\s\S]*?)```', response_content)
-                if match:
-                    response_content = match.group(1).strip()
-
-                # Parse JSON response.
-                review_result = robust_json_loads(response_content)
+                review_result = _parse_llm_json_response(response_content)
 
                 if not (
                     isinstance(review_result, dict)
@@ -3345,6 +3534,8 @@ class CompressedRecentHistoryManager:
                             corrected_messages,
                             admission_generation,
                             source_indexes,
+                            rendered_contents,
+                            truncated_indexes,
                         )
                     )
                 except recent_file.RecentFileDeletedError:

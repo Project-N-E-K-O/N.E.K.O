@@ -212,6 +212,43 @@ async def atruncate_to_tokens(
     return await asyncio.to_thread(truncate_to_tokens, text, max_tokens, encoding)
 
 
+def truncate_tail_tokens(
+    text: str,
+    max_tokens: int,
+    encoding: str = PERSONA_RENDER_ENCODING,
+) -> str:
+    """Return the trailing suffix of ``text`` within ``max_tokens`` tokens.
+
+    If ``text`` already fits, it is returned unchanged. Otherwise keeps the
+    newest trailing tokens rather than the oldest prefix — useful for
+    chronological summaries or logs where recent context carries the highest
+    weight. Heuristic fallback mirrors ``_truncate_to_tokens_heuristic`` in
+    reverse so it never over-admits past ``max_tokens``.
+    """
+    if not text or max_tokens <= 0:
+        return "" if max_tokens <= 0 else text
+    if len(text) <= max_tokens and len(text.encode("utf-8", errors="surrogatepass")) <= max_tokens:
+        return text
+    enc = _get_encoder(encoding)
+    if enc is None:
+        return _truncate_tail_to_tokens_heuristic(text, max_tokens)
+    tokens = enc.encode(text, disallowed_special=())
+    if len(tokens) <= max_tokens:
+        return text
+    return enc.decode(tokens[-max_tokens:])
+
+
+async def atruncate_tail_tokens(
+    text: str,
+    max_tokens: int,
+    encoding: str = PERSONA_RENDER_ENCODING,
+) -> str:
+    """Async twin of ``truncate_tail_tokens``."""
+    if not text or max_tokens <= 0:
+        return "" if max_tokens <= 0 else text
+    return await asyncio.to_thread(truncate_tail_tokens, text, max_tokens, encoding)
+
+
 def take_lines_within_token_budget(
     lines: list[str],
     max_tokens: int,
@@ -415,6 +452,17 @@ def _truncate_to_tokens_heuristic(text: str, max_tokens: int) -> str:
         weight = _heuristic_char_weight(c)
         if math.ceil(running + weight) > max_tokens:
             return text[:i]
+        running += weight
+    return text
+
+
+def _truncate_tail_to_tokens_heuristic(text: str, max_tokens: int) -> str:
+    """Heuristic suffix scan mirroring ``_truncate_to_tokens_heuristic`` from the end."""
+    running = 0.0
+    for i in range(len(text) - 1, -1, -1):
+        weight = _heuristic_char_weight(text[i])
+        if math.ceil(running + weight) > max_tokens:
+            return text[i + 1:]
         running += weight
     return text
 
