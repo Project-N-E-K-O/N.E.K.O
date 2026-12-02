@@ -83,6 +83,27 @@ from ._shared import logger
 class ToolCallingMixin:
     """Tool-calling surface methods (see module docstring)."""
 
+    def _self_settings_tool_name(self) -> str:
+        """Return the built-in self_settings tool name without requiring an eager import."""
+        try:
+            from main_logic.self_settings import service as self_settings_service
+
+            return str(getattr(self_settings_service, "TOOL_NAME", "self_settings") or "self_settings")
+        except ImportError:
+            return "self_settings"
+
+    def _defers_acted_mark(self, tool_name: str) -> bool:
+        """Whether a built-in tool decides ``_turn_acted_through_tools`` based on its own execution.
+
+        ``self_settings`` serves both read-only queries (``list`` / ``get``) and
+        state-changing actions (``set`` / ``undo`` / confirmation card emission).
+        Deferring the mark keeps pure lookups separate from actual mutations.
+        """
+        if tool_name != self._self_settings_tool_name():
+            return False
+        held = self.tool_registry.get(tool_name)
+        return held is None or (held.metadata or {}).get("source") == "builtin"
+
     def _only_looks_up(self, tool_name: str) -> bool:
         """Whether a tool is one of the built-in ones that only look something up.
 
@@ -208,7 +229,7 @@ class ToolCallingMixin:
         call. Forwards to the registry (process-global, outliving any
         single session), then routes any images the tool returned.
         """
-        if not self._only_looks_up(call.name):
+        if not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
             self._turn_acted_through_tools = True
         light_bubble = getattr(self, "_push_focus_thinking", None)
         if light_bubble is not None and not getattr(self, "_turn_has_spoken", False):
@@ -228,7 +249,7 @@ class ToolCallingMixin:
                 call.host_reply = reply_tail_registry.tool_context(
                     self, call.reply_owner, call.call_id, str(tool.metadata.get("source", "")),
                 )
-        if call.name == DISPATCH_TOOL_NAME:
+        if call.name in (DISPATCH_TOOL_NAME, self._self_settings_tool_name()):
             # The reply that emitted the call may finish after a new user input.
             # A provider without reply ownership has no attributable input here.
             owner_token = _reply_observation_owner.set(call.reply_owner)
@@ -345,7 +366,84 @@ class ToolCallingMixin:
         )
         self.tool_registry.register(recall_tool, replace=True)
         self._register_public_knowledge_tool()
+        self._register_self_settings_tool()
         self._register_task_tools()
+
+    # ------------------------------------------------------------------
+    # Built-in tool: self_settings (main_logic/self_settings/)
+    # ------------------------------------------------------------------
+    # Always offered regardless of whether NekoPower is switched on, so default
+    # installations can view, adjust, and undo her own settings through dialogue.
+
+    def _register_self_settings_tool(self) -> bool:
+        """Register the built-in 2-param ``self_settings`` tool in the current session language.
+
+        Returns whether the registry changed.
+        """
+        if os.environ.get("NEKO_DISABLE_BUILTIN_TOOLS", "").strip().lower() in ("1", "true", "yes"):
+            return False
+        try:
+            from main_logic.self_settings import service as self_settings_service
+        except ImportError:
+            return False
+        tool_name = str(getattr(self_settings_service, "TOOL_NAME", "self_settings") or "self_settings")
+        current = self.tool_registry.get(tool_name)
+        if current is not None and (current.metadata or {}).get("source") != "builtin":
+            return False
+        _lang = _normalize_memory_prompt_lang(self.user_language)
+        definition = self_settings_service.build_tool_definition(_lang)
+        metadata = dict(definition.metadata or {})
+        metadata.setdefault("source", "builtin")
+        bound = ToolDefinition(
+            name=definition.name,
+            description=definition.description,
+            parameters=definition.parameters,
+            handler=self._handle_self_settings_call,
+            metadata=metadata,
+        )
+        if (
+            current is not None
+            and current.description == bound.description
+            and current.parameters == bound.parameters
+        ):
+            return False
+        self.tool_registry.register(bound, replace=True)
+        return True
+
+    async def _handle_self_settings_call(self, arguments: dict) -> object:
+        """Execute ``self_settings`` in-process and set ``_turn_acted_through_tools`` only on writes/cards.
+
+        Card emission over ``self.websocket`` and ``CARD_SECONDS`` expiry withdrawal
+        are owned by ``main_logic.self_settings.service.execute_tool_call``.
+        """
+        try:
+            from main_logic.self_settings import service as self_settings_service
+        except ImportError:
+            return {"output": "self_settings service is unavailable", "is_error": True}
+
+        _lang = _normalize_memory_prompt_lang(self.user_language)
+        args_dict = arguments if isinstance(arguments, dict) else {}
+        owner = _reply_observation_owner.get()
+        current_turn = str(getattr(self, "current_speech_id", "") or "")
+        dispatch_turn = getattr(owner, "speech_id", None) or current_turn
+        user_text = getattr(self, "_latest_user_utterance", "") if dispatch_turn == current_turn else ""
+
+        raw_result = await self_settings_service.execute_tool_call(
+            lanlan_name=self.lanlan_name,
+            lang=_lang,
+            arguments=args_dict,
+            raw_user_text=user_text or "",
+            via="tool",
+            websocket=getattr(self, "websocket", None),
+            session_manager={self.lanlan_name: self},
+        )
+        if isinstance(raw_result, tuple) and len(raw_result) == 2:
+            text, acted = raw_result
+        else:
+            text, acted = raw_result, False
+        if acted:
+            self._turn_acted_through_tools = True
+        return text
 
     # ------------------------------------------------------------------
     # Built-in tools: dispatch_task / query_tasks
@@ -801,14 +899,20 @@ class ToolCallingMixin:
         """The tools holding the names of the builtins that yield to other sources, before a removal."""
         return {
             name: self.tool_registry.get(name)
-            for name in (public_knowledge.TOOL_NAME, DISPATCH_TOOL_NAME, QUERY_TOOL_NAME, ENABLE_NEKOPOWER_TOOL_NAME)
+            for name in (
+                public_knowledge.TOOL_NAME,
+                self._self_settings_tool_name(),
+                DISPATCH_TOOL_NAME,
+                QUERY_TOOL_NAME,
+                ENABLE_NEKOPOWER_TOOL_NAME,
+            )
         }
 
     def _refill_vacated_builtins(self, previous_holders: dict[str, ToolDefinition | None] | None) -> None:
         """Take a builtin's name back from another source's tool just removed.
 
         Only for builtins that yield to same-name tools of other sources
-        (``query_public_knowledge``, the two task tools and ``enable_nekopower``): when such a tool
+        (``query_public_knowledge``, ``self_settings``, the two task tools and ``enable_nekopower``): when such a tool
         goes away neither the availability flag nor a switch changes, so
         nothing else would restore the builtin. Removing the builtin itself
         (e.g. clearing the "builtin" source) is respected: nothing is put back.
@@ -827,6 +931,8 @@ class ToolCallingMixin:
 
         if vacated(public_knowledge.TOOL_NAME) and public_knowledge.tool_available():
             self._register_public_knowledge_tool()
+        if vacated(self._self_settings_tool_name()):
+            self._register_self_settings_tool()
         if vacated(DISPATCH_TOOL_NAME) or vacated(QUERY_TOOL_NAME) or vacated(ENABLE_NEKOPOWER_TOOL_NAME):
             # Registers what the switches call for and leaves the rest alone
             # (enable_nekopower is registered on the same path).

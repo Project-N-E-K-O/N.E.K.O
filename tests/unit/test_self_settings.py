@@ -1,0 +1,1866 @@
+# -*- coding: utf-8 -*-
+"""Comprehensive unit and integration tests for the v5.2 self-settings core engine."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+from pathlib import Path
+import threading
+from types import SimpleNamespace
+from typing import Any
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+import pytest
+
+from config.prompts import prompts_self_settings as pss
+from main_logic.self_settings import (
+    ConflictChecker,
+    ExtractedIntent,
+    PROACTIVE_PRESETS,
+    PROACTIVE_WRITABLE_FIELDS,
+    RiskTier,
+    SELF_SETTINGS_EXTRACTOR_INPUT_MAX_TOKENS,
+    SELF_SETTINGS_EXTRACTOR_OUTPUT_MAX_TOKENS,
+    SELF_SETTINGS_EXTRACTOR_TIMEOUT_SECONDS,
+    SETTING_SPECS,
+    SelfSettingsLedger,
+    WRITABLE_CONVERSATION_SETTING_KEYS,
+    build_tool_definition,
+    cards,
+    configure_host,
+    execute_tool_call,
+    extract_fast_path,
+    extract_intent_with_llm,
+    extract_self_settings_intent,
+    extractor,
+    ledger as ledger_mod,
+    parse_strict_seconds,
+    resolve_exact_canonical_key,
+    resolve_setting_spec,
+    rollback_change,
+    service,
+)
+from main_logic.self_settings.conflicts import (
+    CONFLICT_CONCURRENT_DRIFT,
+    CONFLICT_CUSTOM_PROMPT_PRESET,
+    CONFLICT_DENIED,
+    CONFLICT_GUIDED,
+    CONFLICT_INDEPENDENT_ASR_DISABLED,
+    CONFLICT_PRIVACY_MODE_BLOCKS_VISION,
+    CONFLICT_PROACTIVE_SWITCH_OFF,
+    CONFLICT_VOICE_INCOMPATIBLE_OR_STARTING,
+    ConflictSeverity,
+)
+from main_logic.self_settings.registry import validate_and_coerce_value, value_matches
+from main_routers import proactive_router
+from main_routers import self_settings_router
+from utils.tokenize import count_tokens
+
+pytestmark = pytest.mark.unit
+
+LANGUAGES = ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+class _FakeWebSocket:
+    """In-memory WebSocket double capturing JSON frames."""
+
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+
+    async def send_json(self, payload: dict[str, Any]) -> None:
+        self.sent.append(copy.deepcopy(payload))
+
+
+class _FakeManager:
+    """Minimal session manager double for service and card tests."""
+
+    def __init__(self, lanlan_name: str = "Lanlan", *, lang: str = "zh-CN") -> None:
+        self.lanlan_name = lanlan_name
+        self.user_language = lang
+        self.websocket = _FakeWebSocket()
+        self.is_active = False
+        self.is_starting = False
+        self.session: Any = None
+        self.callbacks: list[dict[str, Any]] = []
+        self.ended_calls: list[dict[str, Any]] = []
+        self._reload_pending = False
+
+    def submit_proactive_callback(self, payload: dict[str, Any]) -> None:
+        self.callbacks.append(copy.deepcopy(payload))
+
+    async def end_session(self, **kwargs: Any) -> None:
+        self.ended_calls.append(kwargs)
+        self.is_active = False
+        self.session = None
+
+    def set_user_language(self, lang: str) -> None:
+        self.user_language = lang
+
+
+class _FakeConfigManager:
+    """Isolated in-memory ConfigManager stub backed by a temporary directory."""
+
+    def __init__(self, root: Path) -> None:
+        self.app_docs_dir = root
+        self.memory_dir = root / "memory"
+        self.memory_dir.mkdir(parents=True, exist_ok=True)
+        self.characters: dict[str, Any] = {
+            "\u4e3b\u4eba": {"\u6863\u6848\u540d": "XiaoMing", "\u7231\u597d": "cats"},
+            "\u5f53\u524d\u732b\u5a18": "Lanlan",
+            "\u732b\u5a18": {
+                "Lanlan": {
+                    "\u6863\u6848\u540d": "Lanlan",
+                    "_reserved": {"voice_id": "voice-default"},
+                }
+            },
+        }
+        self.valid_voices: set[str] = {"voice-default", "voice-warm", "voice-gentle"}
+        self.voices_catalog: dict[str, dict[str, Any]] = {
+            "voice-default": {"name": "Default Voice"},
+            "voice-warm": {"name": "Warm Voice"},
+            "voice-gentle": {"name": "Gentle Voice"},
+        }
+        self.recognition_cfg: dict[str, Any] = {
+            "model": "test-rec-model",
+            "base_url": "https://example.invalid/v1",
+            "api_key": "sk-test",
+            "provider_type": "openai",
+        }
+
+    async def aload_characters(self) -> dict[str, Any]:
+        return copy.deepcopy(self.characters)
+
+    async def asave_characters(self, data: dict[str, Any]) -> None:
+        self.characters = copy.deepcopy(data)
+
+    def get_voices_for_current_api(self, *, for_listing: bool = False) -> dict[str, dict[str, Any]]:
+        del for_listing
+        return copy.deepcopy(self.voices_catalog)
+
+    def validate_voice_id(self, voice_id: str) -> bool:
+        return voice_id in self.valid_voices
+
+    def voice_id_to_storage_value(self, voice_id: str) -> str:
+        return voice_id
+
+    async def aget_core_config(self) -> dict[str, Any]:
+        return {"CORE_API_TYPE": "openai"}
+
+    async def aget_model_api_config(self, tier: str) -> dict[str, Any]:
+        assert tier == "recognition"
+        return dict(self.recognition_cfg)
+
+
+class _FakePrefsState:
+    """In-memory versioned conversation settings and UI language store."""
+
+    def __init__(self) -> None:
+        self.revision = 1
+        self.settings: dict[str, Any] = {
+            "proactiveChatEnabled": True,
+            "proactiveVisionEnabled": True,
+            "proactiveVisionChatEnabled": True,
+            "proactiveChatInterval": 15,
+            "proactiveVisionInterval": 10,
+            "subtitleEnabled": False,
+            "focusModeEnabled": False,
+            "noiseReductionEnabled": True,
+            "independentAsrEnabled": False,
+            "independentAsrProviderPreference": "auto",
+            "autoMemoryRecallEnabled": True,
+        }
+        self.audit_origins: list[str] = []
+        self.ui_language: str | None = None
+        self.screenshot_local_save = False
+
+    def snapshot(self) -> SimpleNamespace:
+        return SimpleNamespace(revision=self.revision, settings=dict(self.settings))
+
+    def save_versioned(
+        self,
+        fields: dict[str, Any],
+        *,
+        expected_revision: int | None = None,
+        audit_origin: str = "user",
+    ) -> SimpleNamespace:
+        if expected_revision is not None and expected_revision != self.revision:
+            return SimpleNamespace(
+                success=False,
+                conflict=True,
+                previous=self.snapshot(),
+                snapshot=self.snapshot(),
+            )
+        prev = self.snapshot()
+        self.settings.update(fields)
+        self.revision += 1
+        self.audit_origins.append(audit_origin)
+        return SimpleNamespace(
+            success=True,
+            conflict=False,
+            previous=prev,
+            snapshot=self.snapshot(),
+        )
+
+
+@pytest.fixture
+def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Provide an isolated self-settings runtime with fake prefs, ledger, manager, and hooks."""
+    cards.reset_for_tests()
+    service.reset_host_for_tests()
+    cm = _FakeConfigManager(tmp_path)
+    prefs = _FakePrefsState()
+    mgr = _FakeManager("Lanlan")
+    sm = {"Lanlan": mgr}
+    test_ledger = SelfSettingsLedger(tmp_path / "self_settings_ledger.db")
+    ledger_mod.set_default_ledger(test_ledger)
+
+    broadcasts: list[dict[str, Any]] = []
+    noise_calls: list[bool] = []
+    char_langs: dict[str, str] = {"Lanlan": "zh-CN"}
+    init_calls: list[tuple[str, dict[str, Any]]] = []
+    reload_data_calls: list[bool] = []
+    voice_refresh_calls: list[dict[str, Any]] = []
+    ui_lang_lock = asyncio.Lock()
+
+    async def _fake_aload_snap():
+        return prefs.snapshot()
+
+    async def _fake_aload_ui_lang():
+        return prefs.ui_language
+
+    async def _fake_asave_ui_lang(lang: str | None) -> bool:
+        prefs.ui_language = lang
+        return True
+
+    async def _fake_broadcast(
+        revision: int,
+        changed_keys: list[str],
+        ui_language: str | None = None,
+        ui_language_revision: int | None = None,
+    ) -> None:
+        broadcasts.append({
+            "revision": revision,
+            "changed_keys": list(changed_keys),
+            "ui_language": ui_language,
+            "ui_language_revision": ui_language_revision,
+        })
+
+    async def _fake_apply_nr(enabled: bool) -> None:
+        noise_calls.append(enabled)
+
+    async def _fake_apply_char_lang(name: str, language: str) -> dict[str, Any]:
+        prev = char_langs.get(name, "zh-CN")
+        char_langs[name] = language
+        return {"success": True, "language": language, "previous_language": prev}
+
+    async def _fake_read_char_lang(name: str) -> str | None:
+        return char_langs.get(name)
+
+    async def _fake_persist_ui_lang(normalized: str) -> dict[str, Any]:
+        prefs.ui_language = normalized
+        char_langs["Lanlan"] = normalized
+        return {"success": True, "language": normalized}
+
+    async def _fake_init_one(name: str, **kwargs: Any) -> None:
+        init_calls.append((name, dict(kwargs)))
+        new_mgr = _FakeManager(name)
+        if kwargs.get("reload_pending"):
+            new_mgr._reload_pending = True
+            new_mgr.websocket = None
+        sm[name] = new_mgr
+
+    async def _fake_init_char_data() -> None:
+        reload_data_calls.append(True)
+
+    async def _fake_refresh_voice(
+        name: str,
+        session_manager: dict[str, Any],
+        is_current: bool,
+        old_voice: str,
+        new_voice: str,
+        *,
+        cleared: bool = False,
+    ) -> dict[str, Any]:
+        del session_manager
+        voice_refresh_calls.append({
+            "name": name,
+            "is_current": is_current,
+            "old_voice": old_voice,
+            "new_voice": new_voice,
+            "cleared": cleared,
+        })
+        return {"success": True}
+
+    monkeypatch.setattr(service, "aload_global_conversation_settings_snapshot", _fake_aload_snap)
+    monkeypatch.setattr(service, "save_global_conversation_settings_versioned", prefs.save_versioned)
+    monkeypatch.setattr(service, "aload_ui_language_override", _fake_aload_ui_lang)
+    monkeypatch.setattr(service, "asave_ui_language_override", _fake_asave_ui_lang)
+    monkeypatch.setattr(service, "is_local_save_enabled", lambda: prefs.screenshot_local_save)
+    monkeypatch.setattr(
+        service,
+        "set_local_save_enabled",
+        lambda val: setattr(prefs, "screenshot_local_save", bool(val)),
+    )
+    monkeypatch.setattr(service, "is_remote_backend_deployment", lambda: False)
+    monkeypatch.setattr(service, "get_global_language_full", lambda: "zh-CN")
+
+    from utils import chat_avatar_connections
+
+    monkeypatch.setattr(
+        chat_avatar_connections,
+        "notify_conversation_settings_changed",
+        _fake_broadcast,
+        raising=False,
+    )
+
+    configure_host(
+        get_config_manager=lambda: cm,
+        get_session_manager=lambda: sm,
+        get_init_one_catgirl=lambda: _fake_init_one,
+        get_initialize_character_data=lambda: _fake_init_char_data,
+        apply_noise_reduction_if_current=_fake_apply_nr,
+        ui_language_sync_lock=lambda: ui_lang_lock,
+        persist_ui_language_and_sync=_fake_persist_ui_lang,
+        apply_character_language_preference=_fake_apply_char_lang,
+        read_character_language_preference=_fake_read_char_lang,
+        refresh_character_voice=_fake_refresh_voice,
+        is_voice_session_starting=lambda _n, _c, _sm: False,
+    )
+
+    yield {
+        "cm": cm,
+        "prefs": prefs,
+        "mgr": mgr,
+        "sm": sm,
+        "ledger": test_ledger,
+        "broadcasts": broadcasts,
+        "noise_calls": noise_calls,
+        "char_langs": char_langs,
+        "init_calls": init_calls,
+        "reload_data_calls": reload_data_calls,
+        "voice_refresh_calls": voice_refresh_calls,
+        "ui_lang_lock": ui_lang_lock,
+    }
+
+    cards.reset_for_tests()
+    service.reset_host_for_tests()
+    ledger_mod.set_default_ledger(None)
+
+
+def _mock_extractor(monkeypatch: pytest.MonkeyPatch, intent: ExtractedIntent | None) -> list[dict[str, Any]]:
+    """Patch extract_intent_with_llm so service tests stay deterministic while still testing fast paths."""
+    calls: list[dict[str, Any]] = []
+
+    async def _fake_llm(**kwargs: Any) -> ExtractedIntent | None:
+        calls.append(dict(kwargs))
+        return intent
+
+    monkeypatch.setattr(extractor, "extract_intent_with_llm", _fake_llm)
+    return calls
+
+
+# ---------------------------------------------------------------------------
+# 1. Architecture, prompts, and 2-param tool definition contracts
+# ---------------------------------------------------------------------------
+
+
+def test_v5_2_architecture_has_no_regex_parser_no_sidecar_and_no_proactive_controller():
+    """PR 2 must NOT ship parser.py, sidecar.py, or plugin/plugins/proactive_controller."""
+    pkg_dir = REPO_ROOT / "main_logic" / "self_settings"
+    assert not (pkg_dir / "parser.py").exists()
+    assert not (pkg_dir / "sidecar.py").exists()
+    assert (pkg_dir / "extractor.py").exists()
+    assert not (REPO_ROOT / "plugin" / "plugins" / "proactive_controller").exists()
+    assert not (REPO_ROOT / "plugin" / "tests" / "unit" / "plugins" / "test_proactive_controller.py").exists()
+
+
+def test_tool_definition_two_params_exact_budgets_and_no_forbidden_words():
+    """Compact 2-param tool schema stays <= 115 tokens in all 8 languages with zero forbidden terms."""
+    expected_ceilings = {
+        "en": 93,
+        "pt": 99,
+        "es": 100,
+        "ru": 103,
+        "zh": 106,
+        "ja": 108,
+        "ko": 110,
+        "zh-TW": 112,
+    }
+    for lang in LANGUAGES:
+        td = build_tool_definition(lang)
+        payload = td.to_openai_chat()
+        params = payload["function"]["parameters"]
+        assert set(params["properties"]) == {"action", "request"}
+        assert params["properties"]["action"]["enum"] == ["list", "get", "set", "undo"]
+        assert params["required"] == ["action"]
+        compact = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        assert "master" not in compact.lower(), (lang, compact)
+        toks = count_tokens(compact)
+        assert toks <= expected_ceilings[lang] <= 115, (lang, toks)
+
+
+def test_prompts_self_settings_eight_languages_no_forbidden_terms_and_visit_label():
+    """All localized prompt tables must cover all 8 languages cleanly without forbidden terms."""
+    prompt_source = Path(pss.__file__).read_text(encoding="utf-8")
+    assert "master" not in prompt_source.lower()
+    assert "SELF_SETTINGS_SIDECAR" not in prompt_source
+    assert "SELF_SETTINGS_TOOL_KEY_DESCRIPTION" not in prompt_source
+
+    tables = [
+        pss.SELF_SETTINGS_TOOL_DESCRIPTION,
+        pss.SELF_SETTINGS_TOOL_REQUEST_DESCRIPTION,
+        pss.SELF_SETTINGS_SOURCE_NAME,
+        pss.CARD_TITLE_TEXT,
+        pss.CARD_WARNING_SESSION_ENDS,
+        pss.CARD_WARNING_CLEARS_HISTORY,
+        pss.CARD_WARNING_CLEARS_HISTORY_AND_RELOAD,
+        pss.RELOAD_PERSONA_NOTICE,
+        pss.CONFLICT_PRIVACY_BLOCKS_VISION,
+        pss.CONFLICT_PROACTIVE_MAIN_SWITCH_OFF,
+        pss.CONFLICT_CUSTOM_PROMPT_WITH_PRESET,
+        pss.CONFLICT_VOICE_INCOMPATIBLE,
+        pss.CONFLICT_VOICE_STARTING,
+        pss.CONFLICT_INDEPENDENT_ASR_OFF,
+        pss.CONFLICT_DRIFT,
+        pss.RESULT_GUIDED,
+        pss.RESULT_DENIED,
+        pss.RESULT_REMOTE_ONLY_LOCAL,
+        pss.RESULT_APPLIED,
+        pss.RESULT_CARD_ASKED,
+        pss.RESULT_CARD_WAITING,
+        pss.RESULT_CARD_UNAVAILABLE,
+        pss.RESULT_INVALID_REQUEST,
+        pss.RESULT_NOTHING_TO_UNDO,
+        pss.RESULT_ROLLED_BACK,
+        pss.RESULT_UNDO_HISTORY_NOTE,
+        pss.RESULT_LIST_HEADER,
+        pss.RESULT_GET_VALUE,
+        pss.BOOL_ON_LABEL,
+        pss.BOOL_OFF_LABEL,
+        pss.DEFAULT_VALUE_LABEL,
+        pss.CARD_REPORT_ACCEPTED,
+        pss.CARD_REPORT_DECLINED,
+        pss.CARD_REPORT_WORDS,
+        pss.CARD_REPORT_EXPIRED,
+        pss.CARD_REPORT_FAILED,
+        pss.CARD_REPORT_NOTE,
+        pss.SETTING_FALLBACK_LABEL,
+    ]
+    for table in tables:
+        assert set(table.keys()) == set(LANGUAGES)
+        assert all(isinstance(v, str) and v.strip() for v in table.values())
+
+    for loc_id, table in pss.UI_LOCATION_LABELS.items():
+        assert set(table.keys()) == set(LANGUAGES), loc_id
+    for key, table in pss.SETTING_HUMAN_LABELS.items():
+        assert set(table.keys()) == set(LANGUAGES), key
+    assert "\u4e32\u95e8" in pss.UI_LOCATION_LABELS["visit"]["zh"]
+
+
+# ---------------------------------------------------------------------------
+# 2. Registry & strict validation (len > 12 int guard + unit rejection)
+# ---------------------------------------------------------------------------
+
+
+def test_registry_whitelist_counts_disjointness_and_proactive_parity():
+    """Registry covers 31 writable + 27 guided/denied keys and stays disjoint from user-owned fields."""
+    writable = [s for s in SETTING_SPECS.values() if s.is_writable]
+    low = [s for s in writable if s.risk == RiskTier.LOW]
+    medium = [s for s in writable if s.risk == RiskTier.MEDIUM]
+    persona = [s for s in writable if s.risk == RiskTier.PERSONA]
+    protected = [s for s in SETTING_SPECS.values() if not s.is_writable]
+
+    assert len(low) == 22
+    assert len(medium) == 6
+    assert len(persona) == 3
+    assert len(writable) == 31
+    assert len(protected) == 27
+    assert WRITABLE_CONVERSATION_SETTING_KEYS.isdisjoint(proactive_router._USER_OWNED_FIELDS)
+    assert PROACTIVE_WRITABLE_FIELDS == proactive_router._PROACTIVE_WRITABLE_FIELDS
+    assert "captureSelfUiMaskEnabled" not in WRITABLE_CONVERSATION_SETTING_KEYS
+
+
+def test_registry_strict_int_validation_oversized_guard_and_unit_rejection():
+    """Oversized digit strings (len > 12 and > 4300) and unsupported units must never parse as seconds."""
+    spec = SETTING_SPECS["proactiveChatInterval"]
+
+    # Oversized integer strings (both >12 and >4300 CPython limit, including leading zeros).
+    for oversized in ("9" * 13, "9" * 5000, "0" * 5000 + "5", "1234567890123"):
+        ok, val, err = validate_and_coerce_value(spec, oversized)
+        assert ok is False and val is None and err == "int_out_of_range", (oversized[:20], ok, val, err)
+
+    # Unsupported time units must NEVER backtrack or silently parse as seconds.
+    for bad_unit in (
+        "10\u5206\u949f",
+        "10\u5206\u9418",
+        "5 minutes",
+        "5 min",
+        "2\u5c0f\u65f6",
+        "2 hours",
+        "500ms",
+        "15m",
+        "30 \u043c\u0438\u043d",
+        "2 horas",
+        "30foo",
+        "10\u5206",
+    ):
+        parsed, unit_err = parse_strict_seconds(bad_unit)
+        assert parsed is None and unit_err == "unsupported_unit", (bad_unit, parsed, unit_err)
+        ok, val, err = validate_and_coerce_value(spec, bad_unit)
+        assert ok is False and val is None, (bad_unit, ok, val, err)
+
+    # Bare integers and explicit seconds units parse cleanly.
+    for good_val, expected in (
+        (30, 30),
+        ("30", 30),
+        ("30s", 30),
+        ("30 sec", 30),
+        ("30 seconds", 30),
+        ("45\u79d2", 45),
+        ("60\u79d2\u949f", 60),
+        ("120\ucd08", 120),
+        ("90 \u0441\u0435\u043a", 90),
+    ):
+        ok, val, err = validate_and_coerce_value(spec, good_val)
+        assert ok is True and val == expected and err == "", (good_val, ok, val, err)
+
+    # Booleans and floats are rejected for int settings.
+    assert validate_and_coerce_value(spec, True)[0] is False
+    assert validate_and_coerce_value(spec, 30.5)[0] is False
+    assert validate_and_coerce_value(spec, 0) == (False, None, "int_out_of_range")
+    assert validate_and_coerce_value(spec, 3601) == (False, None, "int_out_of_range")
+
+    # Strict type equality avoids Python's True == 1 / False == 0 trap.
+    assert value_matches(True, 1) is False
+    assert value_matches(False, 0) is False
+    assert value_matches(True, True) is True
+
+
+def test_registry_other_types_and_forbidden_profile_fields():
+    """Validate bool, enum, locale, user.rename, persona_preset, and user.profile constraints."""
+    assert validate_and_coerce_value(SETTING_SPECS["subtitleEnabled"], True) == (True, True, "")
+    assert validate_and_coerce_value(SETTING_SPECS["subtitleEnabled"], "off") == (True, False, "")
+    assert validate_and_coerce_value(SETTING_SPECS["subtitleEnabled"], "maybe")[0] is False
+    assert validate_and_coerce_value(SETTING_SPECS["proactive.mode"], "quiet") == (True, "off", "")
+    assert validate_and_coerce_value(SETTING_SPECS["ui.language"], "japanese") == (True, "ja", "")
+    assert validate_and_coerce_value(SETTING_SPECS["character.persona_preset"], "default") == (True, None, "")
+    assert validate_and_coerce_value(SETTING_SPECS["user.profile"], {"hobby": "tea"}) == (True, {"hobby": "tea"}, "")
+    assert validate_and_coerce_value(SETTING_SPECS["user.profile"], {"\u6863\u6848\u540d": "x"})[0] is False
+    assert validate_and_coerce_value(SETTING_SPECS["user.profile"], {"_reserved": "x"})[0] is False
+    assert resolve_exact_canonical_key("subtitleEnabled") is SETTING_SPECS["subtitleEnabled"]
+    assert resolve_exact_canonical_key("subtitles") is None
+    assert resolve_setting_spec("my_api_key") is SETTING_SPECS["api_keys"]
+    assert resolve_setting_spec("agent_flags") is SETTING_SPECS["permissions"]
+
+
+# ---------------------------------------------------------------------------
+# 3. Extractor: 0-LLM fast path, 4.0s timeout, truncation, hard code locks
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_extractor_zero_llm_fast_path_strict_boundaries(monkeypatch: pytest.MonkeyPatch):
+    """0-LLM fast path fires ONLY for list, empty-target undo, and exact canonical key get."""
+    llm_calls: list[dict[str, Any]] = []
+    hints_calls = 0
+
+    async def _spy_llm(**kwargs: Any) -> ExtractedIntent | None:
+        llm_calls.append(dict(kwargs))
+        return ExtractedIntent(
+            action=kwargs["action"],
+            key="subtitleEnabled",
+            value=True if kwargs["action"] == "set" else None,
+            user_requested_this_change=True,
+            used_llm=True,
+        )
+
+    async def _spy_hints() -> tuple[str, str]:
+        nonlocal hints_calls
+        hints_calls += 1
+        return "v1(Voice1)", "p1(Preset1)"
+
+    monkeypatch.setattr(extractor, "extract_intent_with_llm", _spy_llm)
+
+    # 1. action="list" -> 0-LLM, no hints.
+    r_list = await extract_self_settings_intent(
+        action="list",
+        request="",
+        raw_user_text="list settings",
+        hints_provider=_spy_hints,
+    )
+    assert r_list is not None and r_list.action == "list" and r_list.used_llm is False
+
+    # 2. empty-target action="undo" -> 0-LLM, no hints, user_requested_this_change=False.
+    r_undo_empty = await extract_self_settings_intent(
+        action="undo",
+        request="   ",
+        raw_user_text="undo last change",
+        hints_provider=_spy_hints,
+    )
+    assert r_undo_empty is not None
+    assert r_undo_empty.action == "undo"
+    assert r_undo_empty.key is None
+    assert r_undo_empty.used_llm is False
+    assert r_undo_empty.user_requested_this_change is False
+
+    # 3. exact canonical key action="get" -> 0-LLM, no hints.
+    r_get_exact = await extract_self_settings_intent(
+        action="get",
+        request="subtitleEnabled",
+        raw_user_text="is subtitle on?",
+        hints_provider=_spy_hints,
+    )
+    assert r_get_exact is not None
+    assert r_get_exact.action == "get"
+    assert r_get_exact.key == "subtitleEnabled"
+    assert r_get_exact.used_llm is False
+    assert llm_calls == []
+    assert hints_calls == 0
+
+    # 4. Natural-language / alias get MUST invoke LLM (not fast path).
+    r_get_nl = await extract_self_settings_intent(
+        action="get",
+        request="subtitles",
+        raw_user_text="are subtitles on?",
+        hints_provider=_spy_hints,
+    )
+    assert r_get_nl is not None and r_get_nl.used_llm is True
+    assert len(llm_calls) == 1
+    assert hints_calls == 1
+
+    # 5. ALL set requests (even canonical key names) MUST invoke LLM.
+    r_set = await extract_self_settings_intent(
+        action="set",
+        request="subtitleEnabled true",
+        raw_user_text="turn on subtitles",
+        hints_provider=_spy_hints,
+    )
+    assert r_set is not None and r_set.used_llm is True
+    assert len(llm_calls) == 2
+
+    # 6. Targeted undo (non-empty request) MUST invoke LLM.
+    r_undo_named = await extract_self_settings_intent(
+        action="undo",
+        request="subtitleEnabled",
+        raw_user_text="undo subtitle change",
+        hints_provider=_spy_hints,
+    )
+    assert r_undo_named is not None and r_undo_named.used_llm is True
+    assert len(llm_calls) == 3
+    assert extract_fast_path(action="invalid", request="x") is None
+
+
+@pytest.mark.asyncio
+async def test_extractor_llm_parameters_truncation_timeout_and_hard_locks(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    """Verify recognition tier, 180 max tokens, 4.0s timeout, zero temperature, 128-tok truncation, and hard locks."""
+    cm = _FakeConfigManager(tmp_path)
+    captured_factory_kwargs: list[dict[str, Any]] = []
+    captured_messages: list[list[Any]] = []
+    queued_responses: list[Any] = []
+
+    class _FakeLLM:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def ainvoke(self, messages: list[Any]):
+            captured_messages.append(messages)
+            nxt = queued_responses.pop(0)
+            if callable(nxt):
+                return await nxt()
+            return SimpleNamespace(content=nxt)
+
+    async def _fake_create_chat_llm_async(model, base_url, api_key, **kwargs):
+        captured_factory_kwargs.append({"model": model, "base_url": base_url, "api_key": api_key, **kwargs})
+        return _FakeLLM()
+
+    import utils.llm_client as llm_client
+
+    monkeypatch.setattr(llm_client, "create_chat_llm_async", _fake_create_chat_llm_async)
+
+    # Case 1: Normal set with long request + long raw_user_text verifies truncation, timeout=4.0, no temperature.
+    queued_responses.append(
+        '```json\n{"action":"set","key":"subtitleEnabled","value":true,"user_requested_this_change":true,"confidence":0.95}\n```'
+    )
+    long_req = " ".join(f"reqword{i}" for i in range(300))
+    long_user = " ".join(f"userword{i}" for i in range(300))
+    res = await extract_intent_with_llm(
+        action="set",
+        request=long_req,
+        raw_user_text=long_user,
+        config_manager=cm,
+    )
+    assert res is not None
+    assert res.action == "set" and res.key == "subtitleEnabled" and res.value is True
+    assert res.user_requested_this_change is True
+    assert captured_factory_kwargs[-1]["max_completion_tokens"] == SELF_SETTINGS_EXTRACTOR_OUTPUT_MAX_TOKENS == 180
+    assert captured_factory_kwargs[-1]["timeout"] == SELF_SETTINGS_EXTRACTOR_TIMEOUT_SECONDS == 4.0
+    assert "temperature" not in captured_factory_kwargs[-1]
+    human_content = captured_messages[-1][1].content
+    req_line = [ln for ln in human_content.splitlines() if ln.startswith("Request: ")][0][len("Request: "):]
+    user_line = [ln for ln in human_content.splitlines() if ln.startswith("User utterance: ")][0][len("User utterance: "):]
+    assert count_tokens(req_line) <= SELF_SETTINGS_EXTRACTOR_INPUT_MAX_TOKENS == 128
+    assert count_tokens(user_line) <= SELF_SETTINGS_EXTRACTOR_INPUT_MAX_TOKENS == 128
+
+    # Case 2: Hard lock on action="get" — model trying to rewrite to "set" is forced back to "get" with value=None.
+    queued_responses.append(
+        '{"action":"set","key":"subtitleEnabled","value":false,"user_requested_this_change":true,"confidence":0.99}'
+    )
+    res_get = await extract_intent_with_llm(
+        action="get",
+        request="check subtitles",
+        raw_user_text="are subtitles on",
+        config_manager=cm,
+    )
+    assert res_get is not None
+    assert res_get.action == "get"
+    assert res_get.key == "subtitleEnabled"
+    assert res_get.value is None
+    assert res_get.user_requested_this_change is False
+
+    # Case 3: Hard lock on action="undo" with unrecognized target -> returns None (NEVER key=None latest rollback).
+    queued_responses.append(
+        '{"action":"undo","key":null,"value":null,"user_requested_this_change":true,"confidence":0.2}'
+    )
+    res_undo_bad = await extract_intent_with_llm(
+        action="undo",
+        request="nonexistent setting xyz",
+        raw_user_text="undo nonexistent setting xyz",
+        config_manager=cm,
+    )
+    assert res_undo_bad is None
+
+    # Case 4: Strict user_requested_this_change — non-bool string "true" or empty raw_user_text forces False.
+    queued_responses.append(
+        '{"action":"set","key":"subtitleEnabled","value":true,"user_requested_this_change":"true","confidence":0.9}'
+    )
+    res_str_bool = await extract_intent_with_llm(
+        action="set",
+        request="enable subtitles",
+        raw_user_text="enable subtitles",
+        config_manager=cm,
+    )
+    assert res_str_bool is not None and res_str_bool.user_requested_this_change is False
+
+    queued_responses.append(
+        '{"action":"set","key":"subtitleEnabled","value":true,"user_requested_this_change":true,"confidence":0.9}'
+    )
+    res_empty_user = await extract_intent_with_llm(
+        action="set",
+        request="enable subtitles",
+        raw_user_text="   ",
+        config_manager=cm,
+    )
+    assert res_empty_user is not None and res_empty_user.user_requested_this_change is False
+
+    # Case 5: Enforces 4.0s timeout cleanly via asyncio.wait_for.
+    monkeypatch.setattr(extractor, "SELF_SETTINGS_EXTRACTOR_TIMEOUT_SECONDS", 0.05)
+
+    async def _hang():
+        await asyncio.sleep(1.0)
+        return SimpleNamespace(content="{}")
+
+    queued_responses.append(_hang)
+    res_timeout = await extract_intent_with_llm(
+        action="set",
+        request="enable subtitles",
+        raw_user_text="enable subtitles",
+        config_manager=cm,
+    )
+    assert res_timeout is None
+
+
+# ---------------------------------------------------------------------------
+# 4. Conflict checker C1-C8
+# ---------------------------------------------------------------------------
+
+
+def test_conflict_checker_c1_through_c8():
+    """Verify every conflict rule C1-C8 severity and behavior."""
+    checker = ConflictChecker()
+
+    # C1: Privacy mode blocks vision proactive chat -> NOTICE only.
+    r1 = checker.check(
+        SETTING_SPECS["proactiveVisionChatEnabled"],
+        True,
+        lang="zh",
+        conversation_settings={"proactiveVisionEnabled": False, "proactiveChatEnabled": True},
+    )
+    assert not r1.has_block and len(r1.notices) == 1
+    assert r1.notices[0].code == CONFLICT_PRIVACY_MODE_BLOCKS_VISION
+
+    # C2: Proactive main switch off -> NOTICE only.
+    r2 = checker.check(
+        SETTING_SPECS["proactiveNewsChatEnabled"],
+        True,
+        lang="zh",
+        conversation_settings={"proactiveChatEnabled": False},
+    )
+    assert not r2.has_block and r2.notices[0].code == CONFLICT_PROACTIVE_SWITCH_OFF
+
+    # C3: Custom system prompt + persona preset -> CONFIRM_CARD.
+    r3 = checker.check(
+        SETTING_SPECS["character.persona_preset"],
+        "gentle",
+        lang="zh",
+        character_payload={"_reserved": {"system_prompt": "Custom unique character prompt."}},
+    )
+    assert r3.requires_confirm_card
+    assert r3.confirm_warnings[0].code == CONFLICT_CUSTOM_PROMPT_PRESET
+
+    # C4: Incompatible voice or voice session starting -> BLOCK.
+    r4a = checker.check(SETTING_SPECS["character.voice_id"], "bad", lang="en", voice_valid=False)
+    assert r4a.has_block and r4a.blocks[0].code == CONFLICT_VOICE_INCOMPATIBLE_OR_STARTING
+    r4b = checker.check(SETTING_SPECS["character.voice_id"], "voice-warm", lang="en", voice_session_starting=True)
+    assert r4b.has_block and r4b.blocks[0].code == CONFLICT_VOICE_INCOMPATIBLE_OR_STARTING
+
+    # C5: Independent ASR off + provider preference -> NOTICE.
+    r5 = checker.check(
+        SETTING_SPECS["independentAsrProviderPreference"],
+        "faster_whisper",
+        lang="en",
+        conversation_settings={"independentAsrEnabled": False},
+    )
+    assert not r5.has_block and r5.notices[0].code == CONFLICT_INDEPENDENT_ASR_DISABLED
+
+    # C6/C7: GUIDED & DENIED -> BLOCK.
+    r6 = checker.check(SETTING_SPECS["visitEnabled"], True, lang="zh")
+    assert r6.has_block and r6.blocks[0].code == CONFLICT_DENIED
+    r7 = checker.check(SETTING_SPECS["character.persona_text"], "x", lang="zh")
+    assert r7.has_block and r7.blocks[0].code == CONFLICT_GUIDED
+
+    # C8: Drift check.
+    drift = checker.check_drift(expected_value=True, current_value=False, check_value=True, lang="en")
+    assert drift is not None and drift.severity == ConflictSeverity.BLOCK and drift.code == CONFLICT_CONCURRENT_DRIFT
+    assert checker.check_drift(expected_value=True, current_value=True, check_value=True) is None
+
+
+# ---------------------------------------------------------------------------
+# 5. Service flows: user_requested_this_change gating, cards, PR 2 summaries
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_low_tier_auto_applies_only_when_user_requested_this_change(isolated_env, monkeypatch):
+    """LOW setting auto-applies ONLY when user_requested_this_change is True; otherwise downgrades to card."""
+    prefs = isolated_env["prefs"]
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+    broadcasts = isolated_env["broadcasts"]
+    ledger = isolated_env["ledger"]
+
+    # (a) User said "I am tired today" -> assistant tries to turn off proactive chat on her own.
+    # Extractor sets user_requested_this_change=False -> MUST downgrade to confirmation card (not mutate!).
+    _mock_extractor(
+        monkeypatch,
+        ExtractedIntent(
+            action="set",
+            key="proactive.mode",
+            value="off",
+            user_requested_this_change=False,
+            used_llm=True,
+        ),
+    )
+    text_card, acted_card = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "request": "turn off proactive chat"},
+        raw_user_text="I am tired today",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted_card is True
+    assert prefs.settings["proactiveChatEnabled"] is True
+    assert len(mgr.websocket.sent) == 1
+    frame = mgr.websocket.sent[0]
+    assert frame["type"] == "nekopower_question"
+    assert frame["question"]["kind"] == "permission"
+    assert frame["question"]["options"] == ["once", "deny"]
+    assert "always" not in frame["question"]["options"]
+    assert text_card
+
+    cards.reset_for_tests()
+    mgr.websocket.sent.clear()
+
+    # (b) User explicitly requested turning on subtitles -> user_requested_this_change=True -> auto-applies!
+    _mock_extractor(
+        monkeypatch,
+        ExtractedIntent(
+            action="set",
+            key="subtitleEnabled",
+            value=True,
+            user_requested_this_change=True,
+            used_llm=True,
+        ),
+    )
+    text_ok, acted_ok = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "request": "turn on subtitles"},
+        raw_user_text="please turn on subtitles",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted_ok is True
+    assert prefs.settings["subtitleEnabled"] is True
+    assert prefs.audit_origins[-1] == "system"
+    assert broadcasts[-1]["changed_keys"] == ["subtitleEnabled"]
+    assert mgr.websocket.sent == []
+    rows = await ledger.list_changes(limit=5)
+    assert len(rows) == 1 and rows[0]["setting_key"] == "subtitleEnabled"
+    assert text_ok
+
+
+@pytest.mark.asyncio
+async def test_pr2_confirmation_card_text_summaries_include_diffs_and_history_warnings(isolated_env, monkeypatch):
+    """PR 2 hard requirement (§8.3 #2): persona diffs & history/reload warnings appear directly in card text."""
+    from utils.persona_presets import list_persona_presets
+
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+    cm = isolated_env["cm"]
+    preset_id = list_persona_presets()[0]["preset_id"]
+
+    # 1. user.profile multi-field diff renders EVERY changed field as "field: old -> new" in summary text.
+    _mock_extractor(
+        monkeypatch,
+        ExtractedIntent(
+            action="set",
+            key="user.profile",
+            value={"hobby": "music", "city": "Tokyo"},
+            user_requested_this_change=True,
+            used_llm=True,
+        ),
+    )
+    res_prof = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="set",
+        request="update hobby and city",
+        raw_user_text="update my hobby to music and city to Tokyo",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert res_prof["status"] == "card_sent"
+    q_prof = res_prof["card"].question
+    assert q_prof["kind"] == "permission"
+    assert q_prof["options"] == ["once", "deny"]
+    assert q_prof["category"] == "self_persona"
+    assert "hobby: - -> music" in q_prof["line"]
+    assert "city: - -> Tokyo" in q_prof["line"]
+    assert q_prof["question"] == q_prof["line"]
+
+    # 2. user.rename renders old -> new diff in summary text.
+    _mock_extractor(
+        monkeypatch,
+        ExtractedIntent(
+            action="set",
+            key="user.rename",
+            value="AMing",
+            user_requested_this_change=True,
+            used_llm=True,
+        ),
+    )
+    res_rename = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="zh",
+        action="set",
+        request="call me AMing",
+        raw_user_text="call me AMing",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert res_rename["status"] == "card_sent"
+    line_rename = res_rename["card"].question["line"]
+    assert "XiaoMing -> AMing" in line_rename
+    assert res_rename["card"].question["options"] == ["once", "deny"]
+
+    # 3. character.persona_preset with C3 custom prompt -> diff + history-clear + reload + C3 warning in summary!
+    cm.characters["\u732b\u5a18"]["Lanlan"]["_reserved"]["system_prompt"] = "Handwritten custom persona prompt."
+    _mock_extractor(
+        monkeypatch,
+        ExtractedIntent(
+            action="set",
+            key="character.persona_preset",
+            value=preset_id,
+            user_requested_this_change=True,
+            used_llm=True,
+        ),
+    )
+    res_preset = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="set",
+        request=f"switch preset to {preset_id}",
+        raw_user_text=f"switch persona preset to {preset_id}",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert res_preset["status"] == "card_sent"
+    line_preset = res_preset["card"].question["line"]
+    assert "->" in line_preset
+    assert "clear recent conversation history" in line_preset
+    assert "undoing cannot restore" in line_preset
+    assert "reload the page" in line_preset
+    assert "end the current session" in line_preset
+    assert "custom written settings" in line_preset
+
+    # 4. character.language_preference -> history-clear + undo warning in summary text!
+    _mock_extractor(
+        monkeypatch,
+        ExtractedIntent(
+            action="set",
+            key="character.language_preference",
+            value="ja",
+            user_requested_this_change=True,
+            used_llm=True,
+        ),
+    )
+    res_clang = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="zh",
+        action="set",
+        request="switch character language to ja",
+        raw_user_text="speak Japanese",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert res_clang["status"] == "card_sent"
+    line_clang = res_clang["card"].question["line"]
+    assert "zh-CN -> ja" in line_clang
+    assert "\u6e05\u7a7a\u8fd1\u671f\u5bf9\u8bdd" in line_clang
+    assert "\u64a4\u9500\u65e0\u6cd5\u6062\u590d" in line_clang
+
+    # 5. ui.language -> history-clear + reload + undo warning in summary text!
+    _mock_extractor(
+        monkeypatch,
+        ExtractedIntent(
+            action="set",
+            key="ui.language",
+            value="en",
+            user_requested_this_change=True,
+            used_llm=True,
+        ),
+    )
+    res_uilang = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="set",
+        request="switch UI language to English",
+        raw_user_text="switch UI language to English",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert res_uilang["status"] == "card_sent"
+    line_uilang = res_uilang["card"].question["line"]
+    assert "zh-CN -> en" in line_uilang
+    assert "clear recent conversation history" in line_uilang
+    assert "undoing cannot restore" in line_uilang
+    assert "reload the page" in line_uilang
+
+    # 6. character.voice_id -> ends current voice session warning!
+    _mock_extractor(
+        monkeypatch,
+        ExtractedIntent(
+            action="set",
+            key="character.voice_id",
+            value="voice-warm",
+            user_requested_this_change=True,
+            used_llm=True,
+        ),
+    )
+    res_voice = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="set",
+        request="switch voice to warm",
+        raw_user_text="switch voice to warm",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert res_voice["status"] == "card_sent"
+    assert "end the current voice session" in res_voice["card"].question["line"]
+    assert res_voice["card"].question["options"] == ["once", "deny"]
+
+    # Always choice must NEVER be accepted by answer_card.
+    always_res = await cards.answer_card(
+        res_voice["card"].task_id,
+        question_id=res_voice["card"].question_id,
+        choice="always",
+        session_manager=sm,
+    )
+    assert always_res["success"] is False and always_res["status_code"] == 409
+
+
+@pytest.mark.asyncio
+async def test_action_get_never_mutates_and_unrecognized_undo_never_degrades(isolated_env, monkeypatch):
+    """Hard code locks: get never mutates/opens cards; unrecognized targeted undo never reverts latest."""
+    prefs = isolated_env["prefs"]
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+
+    # Seed one applied change in ledger.
+    prefs.settings["subtitleEnabled"] = True
+    await ledger.record_change(
+        lanlan_name="Lanlan",
+        setting_key="subtitleEnabled",
+        target_scope="global",
+        risk="low",
+        via="tool",
+        old_value=False,
+        new_value=True,
+    )
+
+    # Exact-key get runs 0-LLM, returns current value, does not mutate or emit cards.
+    get_res = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="get",
+        request="subtitleEnabled",
+        raw_user_text="is subtitle on?",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert get_res["status"] == "got" and get_res["value"] is True and get_res["acted"] is False
+    assert mgr.websocket.sent == []
+
+    # Targeted undo with unrecognized target key returns invalid and leaves ledger untouched!
+    _mock_extractor(monkeypatch, None)
+    bad_undo = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="undo",
+        request="some nonexistent knob",
+        raw_user_text="undo some nonexistent knob",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert bad_undo["status"] == "invalid" and bad_undo["acted"] is False
+    assert prefs.settings["subtitleEnabled"] is True
+    assert (await ledger.list_changes(limit=5))[0]["status"] == "applied"
+
+    # Empty-target undo takes 0-LLM fast path and opens a confirmation card (not silent auto-apply).
+    empty_undo = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="undo",
+        request="",
+        raw_user_text="undo my last setting",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert empty_undo["status"] == "card_sent" and empty_undo["acted"] is True
+    assert prefs.settings["subtitleEnabled"] is True
+    assert empty_undo["card"].rollback_change_id is not None
+
+    # Approving that rollback card reverts subtitleEnabled and marks original reverted atomically!
+    ans = await cards.answer_card(
+        empty_undo["card"].task_id,
+        question_id=empty_undo["card"].question_id,
+        choice="once",
+        session_manager=sm,
+    )
+    assert ans["success"] is True and ans["outcome"] == cards.ACCEPTED
+    assert prefs.settings["subtitleEnabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_targeted_low_undo_with_user_requested_true_auto_reverts(isolated_env, monkeypatch):
+    """Named LOW-tier undo with verified user_requested_this_change=True reverts directly."""
+    prefs = isolated_env["prefs"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+
+    # Apply two changes: subtitleEnabled then focusModeEnabled.
+    prefs.settings["subtitleEnabled"] = True
+    c_sub = await ledger.record_change(
+        lanlan_name="Lanlan",
+        setting_key="subtitleEnabled",
+        target_scope="global",
+        risk="low",
+        via="tool",
+        old_value=False,
+        new_value=True,
+    )
+    prefs.settings["focusModeEnabled"] = True
+    c_focus = await ledger.record_change(
+        lanlan_name="Lanlan",
+        setting_key="focusModeEnabled",
+        target_scope="global",
+        risk="low",
+        via="tool",
+        old_value=False,
+        new_value=True,
+    )
+
+    _mock_extractor(
+        monkeypatch,
+        ExtractedIntent(
+            action="undo",
+            key="subtitleEnabled",
+            value=None,
+            user_requested_this_change=True,
+            used_llm=True,
+        ),
+    )
+    rb = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="undo",
+        request="undo subtitles",
+        raw_user_text="please undo subtitles",
+        session_manager=sm,
+    )
+    assert rb["status"] == "rolled_back" and rb["acted"] is True
+    assert prefs.settings["subtitleEnabled"] is False
+    assert prefs.settings["focusModeEnabled"] is True
+    assert (await ledger.get_change(c_sub["change_id"]))["status"] == "reverted"
+    assert (await ledger.get_change(c_focus["change_id"]))["status"] == "applied"
+
+
+# ---------------------------------------------------------------------------
+# 6. §4 Hard Invariants (cancellation shielding, lock order, settlement, CAS)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_invariant_1_cancellation_shielded_persist_and_ledger_unit(isolated_env, monkeypatch):
+    """Cancelling a task mid-write must still finish BOTH disk persistence AND SQLite ledger write."""
+    prefs = isolated_env["prefs"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    prefs.settings["subtitleEnabled"] = False
+
+    persist_entered = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    release_persist = threading.Event()
+    orig_save = prefs.save_versioned
+
+    def _slow_save(fields, *, expected_revision=None, audit_origin="system"):
+        loop.call_soon_threadsafe(persist_entered.set)
+        release_persist.wait(timeout=2.0)
+        return orig_save(fields, expected_revision=expected_revision, audit_origin=audit_origin)
+
+    monkeypatch.setattr(service, "save_global_conversation_settings_versioned", _slow_save)
+    spec = resolve_setting_spec("subtitleEnabled")
+    assert spec is not None
+
+    task = asyncio.create_task(
+        service._apply_setting_mutation(
+            spec,
+            True,
+            lanlan_name="Lanlan",
+            lang="zh",
+            via="tool",
+            session_manager=sm,
+            ledger=ledger,
+        )
+    )
+    await asyncio.wait_for(persist_entered.wait(), timeout=2.0)
+    task.cancel()
+    await asyncio.sleep(0)
+    release_persist.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=3.0)
+
+    assert prefs.settings["subtitleEnabled"] is True
+    rows = await ledger.list_changes(limit=10)
+    assert any(r["setting_key"] == "subtitleEnabled" and r["new_value"] is True for r in rows)
+
+
+@pytest.mark.asyncio
+async def test_invariant_1_broadcast_and_nr_hook_run_strictly_after_lock_release_and_ledger(
+    isolated_env,
+    monkeypatch,
+):
+    """WS broadcast and noise-reduction hook must execute AFTER lock release and SQLite ledger commit."""
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    observations: list[tuple[str, bool, int]] = []
+
+    async def _spy_nr(enabled: bool) -> None:
+        del enabled
+        rows = await ledger.list_changes(limit=20)
+        observations.append(("nr_hook", service._GLOBAL_CONVERSATION_SETTINGS_LOCK.locked(), len(rows)))
+
+    async def _spy_notify(
+        revision: int,
+        changed_keys: list[str],
+        *,
+        ui_language: str | None = None,
+        ui_language_revision: int | None = None,
+    ) -> None:
+        del revision, ui_language, ui_language_revision
+        rows = await ledger.list_changes(limit=20)
+        observations.append((
+            f"broadcast:{changed_keys[0]}",
+            service._GLOBAL_CONVERSATION_SETTINGS_LOCK.locked(),
+            len(rows),
+        ))
+
+    configure_host(apply_noise_reduction_if_current=_spy_nr)
+    monkeypatch.setattr(service, "_notify_settings_changed", _spy_notify)
+
+    res = await service._apply_setting_mutation(
+        SETTING_SPECS["noiseReductionEnabled"],
+        False,
+        lanlan_name="Lanlan",
+        lang="zh",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res["success"] is True
+    assert observations == [
+        ("nr_hook", False, 1),
+        ("broadcast:noiseReductionEnabled", False, 1),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_invariant_1_ledger_atomic_reverts_change_id_and_real_config_manager(tmp_path, monkeypatch):
+    """Atomic single-transaction rollback rejects duplicates, and real ConfigManager resolves app_docs_dir."""
+    from utils.config_manager import ConfigManager
+
+    # Part A: Atomic single-transaction reverts_change_id.
+    lgr = SelfSettingsLedger(tmp_path / "atomic.db")
+    orig = await lgr.record_change(
+        lanlan_name="Lanlan",
+        setting_key="subtitleEnabled",
+        target_scope="global",
+        risk="low",
+        via="tool",
+        old_value=False,
+        new_value=True,
+    )
+    rb = await lgr.record_change(
+        lanlan_name="Lanlan",
+        setting_key="subtitleEnabled",
+        target_scope="global",
+        risk="low",
+        via="rollback",
+        old_value=True,
+        new_value=False,
+        reverts_change_id=orig["change_id"],
+    )
+    assert (await lgr.get_change(orig["change_id"]))["status"] == "reverted"
+    assert (await lgr.get_change(orig["change_id"]))["reverted_by_change_id"] == rb["change_id"]
+
+    with pytest.raises(RuntimeError, match="revert_target_not_applied"):
+        await lgr.record_change(
+            lanlan_name="Lanlan",
+            setting_key="subtitleEnabled",
+            target_scope="global",
+            risk="low",
+            via="rollback",
+            old_value=True,
+            new_value=False,
+            reverts_change_id=orig["change_id"],
+        )
+    # Duplicate rollback must not leave an orphan row.
+    assert len(await lgr.list_changes(limit=20)) == 2
+
+    # Part B: Real ConfigManager integration test (genuine app_docs_dir attribute, no stub).
+    real_docs = tmp_path / "real_cm_docs"
+    real_docs.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", lambda self: real_docs)
+    real_cm = ConfigManager("TestAppSelfSettings")
+    monkeypatch.setattr(ledger_mod, "get_config_manager", lambda: real_cm)
+
+    real_ledger = SelfSettingsLedger()
+    expected_db = Path(real_cm.app_docs_dir) / ledger_mod.LEDGER_FILENAME
+    assert real_ledger.resolve_db_path() == expected_db
+    saved = await real_ledger.record_change(
+        lanlan_name="Lanlan",
+        setting_key="subtitleEnabled",
+        target_scope="global",
+        risk="low",
+        via="tool",
+        old_value=False,
+        new_value=True,
+    )
+    assert expected_db.exists()
+    assert (await real_ledger.get_change(saved["change_id"]))["new_value"] is True
+
+
+@pytest.mark.asyncio
+async def test_invariant_2_persona_preset_memory_settlement_active_idle_and_init_one_failure(isolated_env):
+    """Persona preset settles queued memory writes with expected_generation and preserves recent.json on init_one failure."""
+    from utils.persona_presets import list_persona_presets
+
+    valid_preset_id = list_persona_presets()[0]["preset_id"]
+    spec = resolve_setting_spec("character.persona_preset")
+    assert spec is not None
+    cm = isolated_env["cm"]
+    sm = isolated_env["sm"]
+
+    # (a) Active session: passes after_memory_settlement, clears with expected_generation, late callback re-clears.
+    clear_events: list[tuple[str, Any]] = []
+    captured_callbacks: list[Any] = []
+
+    class _ActiveMgr:
+        is_active = True
+        is_starting = False
+        session = object()
+        websocket = _FakeWebSocket()
+        _reload_pending = False
+
+        async def end_session(self, *, by_server=False, expected_session=None, after_memory_settlement=None):
+            del by_server, expected_session
+            captured_callbacks.append(after_memory_settlement)
+
+    async def _ok_init_one(_name, **_kwargs):
+        return None
+
+    async def _spy_clear(_cm, name, *, expected_generation=None):
+        clear_events.append((name, expected_generation))
+
+    sm["Lanlan"] = _ActiveMgr()
+    configure_host(
+        get_config_manager=lambda: cm,
+        get_session_manager=lambda: sm,
+        get_init_one_catgirl=lambda: _ok_init_one,
+        clear_character_recent_history=_spy_clear,
+    )
+    res_active = await service._apply_setting_mutation(
+        spec,
+        valid_preset_id,
+        lanlan_name="Lanlan",
+        lang="zh",
+        via="tool",
+        session_manager=sm,
+    )
+    assert res_active["success"] is True
+    assert len(captured_callbacks) == 1 and callable(captured_callbacks[0])
+    assert len(clear_events) == 1
+    assert clear_events[0][0] == "Lanlan"
+    assert isinstance(clear_events[0][1], tuple)
+    await captured_callbacks[0]()
+    assert len(clear_events) == 2
+
+    # (b) Idle manager: calls settle_session_memory_if_idle and clears once inside barrier.
+    clear_events.clear()
+    idle_settle_calls: list[bool] = []
+
+    class _IdleMgr:
+        is_active = False
+        is_starting = False
+        session = None
+        websocket = _FakeWebSocket()
+
+        async def settle_session_memory_if_idle(self, callback):
+            idle_settle_calls.append(True)
+            await callback()
+
+    sm["Lanlan"] = _IdleMgr()
+    res_idle = await service._apply_setting_mutation(
+        spec,
+        None,
+        lanlan_name="Lanlan",
+        lang="zh",
+        via="tool",
+        session_manager=sm,
+    )
+    assert res_idle["success"] is True
+    assert idle_settle_calls == [True]
+    assert len(clear_events) == 1
+
+    # (c) init_one failure: even if end_session already ran after_memory_settlement, recent.json is NEVER cleared.
+    clear_events.clear()
+
+    class _FastSettleActiveMgr:
+        is_active = True
+        is_starting = False
+        session = object()
+        websocket = _FakeWebSocket()
+        _reload_pending = False
+
+        async def end_session(self, *, by_server=False, expected_session=None, after_memory_settlement=None):
+            del by_server, expected_session
+            if callable(after_memory_settlement):
+                await after_memory_settlement()
+
+    async def _boom_init_one(_name, **_kwargs):
+        raise RuntimeError("init_one failed")
+
+    sm["Lanlan"] = _FastSettleActiveMgr()
+    configure_host(
+        get_config_manager=lambda: cm,
+        get_session_manager=lambda: sm,
+        get_init_one_catgirl=lambda: _boom_init_one,
+        clear_character_recent_history=_spy_clear,
+    )
+    res_fail = await service._apply_setting_mutation(
+        spec,
+        valid_preset_id,
+        lanlan_name="Lanlan",
+        lang="zh",
+        via="tool",
+        session_manager=sm,
+    )
+    assert res_fail["success"] is False
+    assert res_fail["error"] == "persona_preset_apply_failed"
+    assert clear_events == []
+
+
+@pytest.mark.asyncio
+async def test_invariant_3_ui_language_lock_order_compensation_raw_override_and_monotonic_revision(
+    isolated_env,
+):
+    """ui.language enforces lock order, compensates on rollback sync failure, checks raw_override, and bumps revision."""
+    prefs = isolated_env["prefs"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    broadcasts = isolated_env["broadcasts"]
+    ui_lang_lock = isolated_env["ui_lang_lock"]
+    spec = SETTING_SPECS["ui.language"]
+
+    lock_order_observed: list[bool] = []
+
+    async def _spy_persist_ui(normalized: str) -> dict[str, Any]:
+        # Outer _UI_LANGUAGE_SYNC_LOCK MUST already be held before inner character lock is taken.
+        lock_order_observed.append(ui_lang_lock.locked())
+        prefs.ui_language = normalized
+        return {"success": True, "language": normalized}
+
+    configure_host(persist_ui_language_and_sync=_spy_persist_ui)
+
+    r1 = await service._apply_setting_mutation(
+        spec,
+        "ja",
+        lanlan_name="Lanlan",
+        lang="zh",
+        via="tool",
+        session_manager=sm,
+    )
+    r2 = await service._apply_setting_mutation(
+        spec,
+        "es",
+        lanlan_name="Lanlan",
+        lang="zh",
+        via="tool",
+        session_manager=sm,
+    )
+    assert r1["success"] is True and r2["success"] is True
+    assert lock_order_observed == [True, True]
+
+    ui_bcasts = [b for b in broadcasts if "ui.language" in b["changed_keys"]]
+    assert len(ui_bcasts) >= 2
+    assert ui_bcasts[-1]["revision"] == ui_bcasts[-2]["revision"]
+    assert ui_bcasts[-1]["ui_language_revision"] > ui_bcasts[-2]["ui_language_revision"]
+
+    # Compensation restore when rolling back ui.language to None and character sync fails.
+    prefs.ui_language = "ja"
+    rec = await ledger.record_change(
+        lanlan_name="Lanlan",
+        setting_key="ui.language",
+        target_scope="global",
+        risk="medium",
+        via="tool",
+        old_value=None,
+        new_value="ja",
+    )
+
+    async def _failing_char_sync(_name: str, _lang: str) -> dict[str, Any]:
+        assert ui_lang_lock.locked()
+        return {"success": False, "error": "char_sync_boom"}
+
+    configure_host(apply_character_language_preference=_failing_char_sync)
+    rb_fail = await rollback_change(rec["change_id"], force=False, lang="zh", session_manager=sm, ledger=ledger)
+    assert rb_fail["success"] is False
+    # Previous override MUST be restored and ledger entry remains 'applied'!
+    assert prefs.ui_language == "ja"
+    assert (await ledger.get_change(rec["change_id"]))["status"] == "applied"
+
+    # Drift check for ui.language unconditionally compares raw_override (None != "zh-CN").
+    prefs.ui_language = None
+    rec_zh = await ledger.record_change(
+        lanlan_name="Lanlan",
+        setting_key="ui.language",
+        target_scope="global",
+        risk="medium",
+        via="tool",
+        old_value=None,
+        new_value="zh-CN",
+    )
+    rb_drift = await rollback_change(rec_zh["change_id"], force=False, lang="zh", session_manager=sm, ledger=ledger)
+    assert rb_drift["success"] is False
+    assert rb_drift["status_code"] == 409
+    assert rb_drift["code"] == "setting_drifted"
+    assert rb_drift["current_value"] is None
+    assert rb_drift["expected_value"] == "zh-CN"
+
+
+@pytest.mark.asyncio
+async def test_invariant_4_card_reuse_keys_and_cas_409_rereads_fresh_value(isolated_env, monkeypatch):
+    """Card reuse checks all 4 CAS/rollback keys; CAS 409 on rollback re-reads fresh current_value."""
+    prefs = isolated_env["prefs"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    cards.reset_for_tests()
+
+    # Card reuse requires matching (target_value, cas_revision, cas_hash, rollback_change_id).
+    base_kwargs = dict(
+        lanlan_name="Lanlan",
+        lang="en",
+        setting_key="autoMemoryRecallEnabled",
+        risk="medium",
+        via="tool",
+        target_name="",
+        target_value=False,
+        old_value=True,
+        restarts_session=False,
+        clears_recent_history=False,
+        conflict_warnings=[],
+        diffs=[{"field": "autoMemoryRecallEnabled", "before": "on", "after": "off"}],
+        short_summary="summary",
+        cas_revision=1,
+        cas_hash="h1",
+        rollback_change_id="sc-1",
+    )
+    o1, c1 = cards.create_card(**base_kwargs)
+    assert o1 == cards.ASKED
+    o2, c2 = cards.create_card(**base_kwargs)
+    assert o2 == cards.WAITING and c2.question_id == c1.question_id
+
+    for diff_field, diff_val in (
+        ("target_value", True),
+        ("cas_revision", 2),
+        ("cas_hash", "h2"),
+        ("rollback_change_id", "sc-2"),
+    ):
+        prev_qid = c2.question_id
+        o_next, c_next = cards.create_card(**{**base_kwargs, diff_field: diff_val})
+        assert o_next == cards.ASKED, diff_field
+        assert prev_qid in c_next.superseded_question_ids
+        c2 = c_next
+
+    # CAS 409 during rollback re-reads fresh current_value instead of returning stale initial read.
+    prefs.settings["subtitleEnabled"] = True
+    rec = await ledger.record_change(
+        lanlan_name="Lanlan",
+        setting_key="subtitleEnabled",
+        target_scope="global",
+        risk="low",
+        via="tool",
+        old_value=False,
+        new_value=True,
+    )
+    orig_save = prefs.save_versioned
+
+    def _raced_save(fields, *, expected_revision=None, audit_origin="system"):
+        # Simulate concurrent writer changing subtitleEnabled -> False and advancing revision before CAS commit.
+        prefs.settings["subtitleEnabled"] = False
+        prefs.revision += 1
+        return orig_save(fields, expected_revision=expected_revision, audit_origin=audit_origin)
+
+    monkeypatch.setattr(service, "save_global_conversation_settings_versioned", _raced_save)
+    rb = await rollback_change(rec["change_id"], force=False, lang="en", session_manager=sm, ledger=ledger)
+    assert rb["success"] is False
+    assert rb["status_code"] == 409
+    assert rb["code"] == "setting_drifted"
+    assert rb["current_value"] is False
+    assert rb["expected_value"] is True
+
+
+@pytest.mark.asyncio
+async def test_proactive_mode_custom_interval_rollback_and_screenshot_remote_guard(isolated_env, monkeypatch):
+    """Switching proactive.mode preserves custom intervals for rollback; screenshot is blocked in remote mode."""
+    prefs = isolated_env["prefs"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+
+    # Custom intervals before switching to off -> normal.
+    prefs.settings["proactiveChatInterval"] = 42
+    prefs.settings["proactiveVisionInterval"] = 27
+
+    r_normal = await service._apply_setting_mutation(
+        SETTING_SPECS["proactive.mode"],
+        "normal",
+        lanlan_name="Lanlan",
+        lang="zh",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert r_normal["success"] is True
+    assert prefs.settings["proactiveChatInterval"] == 15
+    assert prefs.settings["proactiveVisionInterval"] == 10
+
+    rb = await rollback_change(r_normal["change"]["change_id"], force=False, lang="zh", session_manager=sm, ledger=ledger)
+    assert rb["success"] is True
+    assert prefs.settings["proactiveChatInterval"] == 42
+    assert prefs.settings["proactiveVisionInterval"] == 27
+
+    # Remote backend blocks screenshot.local_save_enabled.
+    monkeypatch.setattr(service, "is_remote_backend_deployment", lambda: True)
+    _mock_extractor(
+        monkeypatch,
+        ExtractedIntent(
+            action="set",
+            key="screenshot.local_save_enabled",
+            value=True,
+            user_requested_this_change=True,
+            used_llm=True,
+        ),
+    )
+    r_remote = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="set",
+        request="enable local screenshot saving",
+        raw_user_text="enable local screenshot saving",
+        session_manager=sm,
+    )
+    assert r_remote["status"] == "guided"
+    assert r_remote["code"] == "remote_backend_unsupported"
+    assert prefs.screenshot_local_save is False
+
+
+@pytest.mark.asyncio
+async def test_persona_user_profile_read_merge_cas_and_user_rename_with_rest_router(isolated_env):
+    """user.profile preserves untouched fields with CAS; REST router lists changes and handles 409 drift + force."""
+    cm = isolated_env["cm"]
+    sm = isolated_env["sm"]
+    prefs = isolated_env["prefs"]
+    ledger = isolated_env["ledger"]
+
+    # Apply user.profile patch and verify untouched keys survive.
+    state = await service._read_current_setting_state(SETTING_SPECS["user.profile"], "Lanlan", session_manager=sm)
+    res_prof = await service._apply_setting_mutation(
+        SETTING_SPECS["user.profile"],
+        {"city": "Kyoto"},
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        cas_hash=state["cas_hash"],
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_prof["success"] is True
+    assert cm.characters["\u4e3b\u4eba"]["\u7231\u597d"] == "cats"
+    assert cm.characters["\u4e3b\u4eba"]["city"] == "Kyoto"
+
+    # Stale CAS hash detects concurrent drift.
+    res_stale = await service._apply_setting_mutation(
+        SETTING_SPECS["user.profile"],
+        {"city": "Osaka"},
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        cas_hash=state["cas_hash"],
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_stale["drifted"] is True
+
+    # Apply user.rename and verify rename event is recorded.
+    res_rename = await service._apply_setting_mutation(
+        SETTING_SPECS["user.rename"],
+        "AMing",
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_rename["success"] is True
+    assert cm.characters["\u4e3b\u4eba"]["\u6863\u6848\u540d"] == "AMing"
+    events = cm.characters["\u4e3b\u4eba"]["_reserved"]["ai_context"]["rename_events"]
+    assert events[-1]["old_name"] == "XiaoMing" and events[-1]["new_name"] == "AMing"
+
+    # Test REST router endpoints (no trailing slashes, 409 drift, force=True).
+    app = FastAPI()
+    app.include_router(self_settings_router.router)
+    client = TestClient(app)
+
+    res_sub = await service._apply_setting_mutation(
+        SETTING_SPECS["subtitleEnabled"],
+        True,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    cid = res_sub["change"]["change_id"]
+
+    r_list = client.get("/api/self-settings/changes?limit=10")
+    assert r_list.status_code == 200
+    assert any(c["change_id"] == cid for c in r_list.json()["changes"])
+
+    # Drift subtitleEnabled externally -> rollback returns 409 unless force=True.
+    prefs.settings["subtitleEnabled"] = False
+    r_409 = client.post(f"/api/self-settings/changes/{cid}/rollback", json={"force": False})
+    assert r_409.status_code == 409
+    assert r_409.json()["code"] == "setting_drifted"
+
+    r_force = client.post(f"/api/self-settings/changes/{cid}/rollback", json={"force": True})
+    assert r_force.status_code == 200
+    assert r_force.json()["reverted_change"]["status"] == "reverted"
+
+
+@pytest.mark.asyncio
+async def test_cards_persona_forbids_empty_diffs_and_answer_catches_unexpected_errors(isolated_env, monkeypatch):
+    """Persona cards require non-empty diffs, and unexpected apply exceptions return FAILED + callback."""
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+    cards.reset_for_tests()
+
+    with pytest.raises(ValueError, match="non-empty diffs"):
+        cards.create_card(
+            lanlan_name="Lanlan",
+            lang="en",
+            setting_key="user.profile",
+            risk="persona",
+            via="tool",
+            target_name="",
+            target_value={"hobby": "cats"},
+            old_value={"hobby": "cats"},
+            restarts_session=False,
+            clears_recent_history=False,
+            conflict_warnings=[],
+            diffs=[],
+            short_summary="empty diff",
+        )
+
+    _, card = cards.create_card(
+        lanlan_name="Lanlan",
+        lang="en",
+        setting_key="autoMemoryRecallEnabled",
+        risk="medium",
+        via="tool",
+        target_name="",
+        target_value=False,
+        old_value=True,
+        restarts_session=False,
+        clears_recent_history=False,
+        conflict_warnings=[],
+        diffs=[{"field": "autoMemoryRecallEnabled", "before": "on", "after": "off"}],
+        short_summary="automatic memory recall: on -> off",
+    )
+
+    async def _explode(*_a, **_kw):
+        raise RuntimeError("disk exploded")
+
+    monkeypatch.setattr(service, "apply_approved_card", _explode)
+    res = await cards.answer_card(
+        card.task_id,
+        question_id=card.question_id,
+        choice="once",
+        session_manager=sm,
+    )
+    assert res["success"] is True and res["outcome"] == cards.FAILED and res["error"] == "RuntimeError"
+    assert len(mgr.callbacks) == 1
+    assert "RuntimeError" in mgr.callbacks[0]["summary"]
+    cards.reset_for_tests()

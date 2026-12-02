@@ -1,0 +1,408 @@
+# -*- coding: utf-8 -*-
+"""Wiring and integration tests for PR 2: tool_calling, agent_router, self_settings_router, and web_app."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+import pytest
+
+from config import AUTOSTART_CSRF_TOKEN
+from main_logic import nekopower_enable
+from main_logic.core.tool_calling import ToolCallingMixin
+from main_logic.self_settings import (
+    ExtractedIntent,
+    SelfSettingsLedger,
+    cards,
+    configure_host,
+    extractor,
+    ledger as ledger_mod,
+    service,
+)
+from main_logic.tool_calling import ToolCall, ToolDefinition, ToolRegistry
+from main_routers import agent_router, self_settings_router
+
+pytestmark = pytest.mark.unit
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+class _FakeWebSocket:
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+
+    async def send_json(self, payload: dict[str, Any]) -> None:
+        self.sent.append(copy.deepcopy(payload))
+
+
+def _make_session_mixin(*, agent_enabled: bool = False, lang: str = "zh") -> ToolCallingMixin:
+    mgr = object.__new__(ToolCallingMixin)
+    mgr.lanlan_name = "Lan"
+    mgr.user_language = lang
+    mgr.tool_registry = ToolRegistry()
+    mgr.agent_flags = {"agent_enabled": agent_enabled}
+    mgr._is_agent_enabled = lambda: bool(mgr.agent_flags.get("agent_enabled"))
+    mgr._turn_acted_through_tools = False
+    mgr._turn_has_spoken = False
+    mgr._latest_user_utterance = ""
+    mgr.current_speech_id = "speech-1"
+    mgr.websocket = _FakeWebSocket()
+    mgr.callbacks = []
+    mgr.submit_proactive_callback = lambda payload: mgr.callbacks.append(copy.deepcopy(payload))
+    mgr._fire_task = lambda coro: coro.close() if hasattr(coro, "close") else None
+    return mgr
+
+
+def test_web_app_registers_self_settings_router_before_pages_router():
+    """app/main_server/web_app.py must import and mount self_settings_router before pages_router."""
+    source = (REPO_ROOT / "app" / "main_server" / "web_app.py").read_text(encoding="utf-8")
+    assert "from main_routers.self_settings_router import router as self_settings_router" in source
+    idx_self = source.index("app.include_router(self_settings_router)")
+    idx_pages = source.index("app.include_router(pages_router)")
+    assert idx_self < idx_pages
+
+
+def test_self_settings_router_installs_all_l3_host_hooks():
+    """Importing self_settings_router installs all required L3 host hooks including generation-aware clear."""
+    import inspect
+
+    self_settings_router._install_self_settings_host_hooks()
+    expected = {
+        "get_session_manager",
+        "get_config_manager",
+        "get_init_one_catgirl",
+        "get_initialize_character_data",
+        "apply_noise_reduction_if_current",
+        "ui_language_sync_lock",
+        "persist_ui_language_and_sync",
+        "apply_character_language_preference",
+        "read_character_language_preference",
+        "refresh_character_voice",
+        "is_voice_session_starting",
+        "send_reload_page_notice",
+        "clear_character_recent_history",
+        "append_profile_rename_event",
+        "ugc_sync_lock",
+    }
+    assert expected <= set(service._HOST_HOOKS)
+    clear_sig = inspect.signature(service._HOST_HOOKS["clear_character_recent_history"])
+    assert "expected_generation" in clear_sig.parameters
+
+
+@pytest.mark.asyncio
+async def test_tool_calling_registers_2param_self_settings_tracks_acted_and_passes_turn_utterance(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """ToolCallingMixin registers 2-param self_settings (ON & OFF), tracks acted only on writes, and guards stale speech_id."""
+    monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
+    for flag in (False, True):
+        mgr = _make_session_mixin(agent_enabled=flag, lang="en")
+        mgr._register_builtin_tools()
+        tool = mgr.tool_registry.get("self_settings")
+        assert tool is not None
+        assert tool.metadata.get("source") == "builtin"
+        assert set(tool.parameters["properties"]) == {"action", "request"}
+        assert tool.parameters["required"] == ["action"]
+
+    # Yields to external tool and refills when external tool is removed.
+    mgr = _make_session_mixin(agent_enabled=False, lang="zh")
+    ext = ToolDefinition(name="self_settings", description="ext", parameters={}, metadata={"source": "plugin"})
+    mgr.tool_registry.register(ext, replace=True)
+    assert mgr._register_self_settings_tool() is False
+    assert mgr.tool_registry.get("self_settings") is ext
+    mgr.unregister_tool("self_settings")
+    restored = mgr.tool_registry.get("self_settings")
+    assert restored is not None and restored.metadata.get("source") == "builtin"
+
+    # Tracks _turn_acted_through_tools only when service returns acted=True, and drops stale utterance.
+    captured_calls: list[dict[str, Any]] = []
+
+    async def _fake_exec(**kwargs: Any) -> tuple[str, bool]:
+        captured_calls.append(dict(kwargs))
+        action = kwargs["arguments"].get("action")
+        if action == "set":
+            return ("updated", True)
+        return ("listed", False)
+
+    monkeypatch.setattr(service, "execute_tool_call", _fake_exec)
+
+    mgr._latest_user_utterance = "list my settings"
+    mgr.current_speech_id = "speech-10"
+    mgr._turn_acted_through_tools = False
+    await mgr._on_tool_call(
+        ToolCall(
+            call_id="c1",
+            name="self_settings",
+            arguments={"action": "list"},
+            reply_owner=SimpleNamespace(speech_id="speech-10"),
+        )
+    )
+    assert mgr._turn_acted_through_tools is False
+    assert captured_calls[-1]["raw_user_text"] == "list my settings"
+
+    # Stale reply_owner.speech_id must NOT inherit the newer turn's user utterance.
+    mgr._latest_user_utterance = "turn on subtitles"
+    mgr.current_speech_id = "speech-11"
+    await mgr._on_tool_call(
+        ToolCall(
+            call_id="c2",
+            name="self_settings",
+            arguments={"action": "set", "request": "turn on subtitles"},
+            reply_owner=SimpleNamespace(speech_id="speech-10"),
+        )
+    )
+    assert captured_calls[-1]["raw_user_text"] == ""
+    assert mgr._turn_acted_through_tools is True
+
+
+@pytest.mark.asyncio
+async def test_agent_router_merges_questions_and_routes_self_settings_answers(monkeypatch: pytest.MonkeyPatch):
+    """GET /api/agent/questions merges self-settings cards (even when tool_server is down) and routes answers."""
+    cards.reset_for_tests()
+    nekopower_enable.reset_for_tests()
+    mgr = _make_session_mixin(agent_enabled=False, lang="en")
+    monkeypatch.setattr(agent_router, "get_session_manager", lambda: {"Lan": mgr})
+    monkeypatch.setattr(agent_router, "_remote_backend_block", lambda: None)
+
+    outcome, card = cards.create_card(
+        lanlan_name="Lan",
+        lang="en",
+        setting_key="autoMemoryRecallEnabled",
+        risk="medium",
+        via="tool",
+        target_name="",
+        target_value=False,
+        old_value=True,
+        restarts_session=False,
+        clears_recent_history=False,
+        conflict_warnings=[],
+        diffs=[{"field": "autoMemoryRecallEnabled", "before": "on", "after": "off"}],
+        short_summary="automatic memory recall: on -> off",
+    )
+    assert outcome == cards.ASKED
+
+    # local_only=True returns waiting self_settings cards without calling tool_server.
+    local_q = await agent_router.proxy_questions(local_only=True)
+    assert any(row["task_id"] == card.task_id for row in local_q["questions"])
+
+    # When tool_server fails while local self_settings cards wait, still returns them with agent_unreadable=True.
+    class _BrokenClient:
+        async def get(self, *_a, **_kw):
+            raise RuntimeError("tool server down")
+
+    monkeypatch.setattr(agent_router, "_get_http_client", lambda: _BrokenClient())
+    fallback_q = await agent_router.proxy_questions()
+    assert fallback_q["agent_unreadable"] is True
+    assert any(row["task_id"] == card.task_id for row in fallback_q["questions"])
+
+    # Answer via proxy_commission_answer (deny) resolves card in-process and delivers callback.
+    ans = await agent_router.proxy_commission_answer(
+        card.task_id,
+        {"question_id": card.question_id, "choice": "deny"},
+    )
+    assert ans["success"] is True and ans["outcome"] == cards.DECLINED
+    assert cards.get_card(card.task_id) is None
+    assert len(mgr.callbacks) == 1
+    cards.reset_for_tests()
+
+
+def test_agent_router_remote_501_exemption_only_for_self_settings_and_keeps_csrf_origin_json(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Under NEKO_ACTIVITY_TRACKER_REMOTE=1, only self-settings answers bypass 501 while retaining JSON/CSRF/Origin."""
+    cards.reset_for_tests()
+    nekopower_enable.reset_for_tests()
+    monkeypatch.setenv("NEKO_ACTIVITY_TRACKER_REMOTE", "1")
+
+    mgr = _make_session_mixin(agent_enabled=False, lang="en")
+    monkeypatch.setattr(agent_router, "get_session_manager", lambda: {"Lan": mgr})
+
+    _, card = cards.create_card(
+        lanlan_name="Lan",
+        lang="en",
+        setting_key="autoMemoryRecallEnabled",
+        risk="medium",
+        via="tool",
+        target_name="",
+        target_value=False,
+        old_value=True,
+        restarts_session=False,
+        clears_recent_history=False,
+        conflict_warnings=[],
+        diffs=[{"field": "autoMemoryRecallEnabled", "before": "on", "after": "off"}],
+        short_summary="automatic memory recall: on -> off",
+    )
+
+    app = FastAPI()
+    app.include_router(agent_router.router)
+    client = TestClient(app)
+    valid_headers = {
+        "Origin": "http://testserver",
+        "X-CSRF-Token": AUTOSTART_CSRF_TOKEN,
+        "Content-Type": "application/json",
+    }
+
+    # 1. Task agent commission answer MUST still return 501 in remote mode.
+    r_task = client.post(
+        "/api/agent/commissions/comm-123/answer",
+        headers=valid_headers,
+        json={"choice": "once", "question_id": "q1"},
+    )
+    assert r_task.status_code == 501
+
+    # 2. nekopower-enable card answer MUST still return 501 in remote mode.
+    r_enable = client.post(
+        "/api/agent/commissions/nekopower-enable:Lan/answer",
+        headers=valid_headers,
+        json={"choice": "yes", "question_id": "en-1"},
+    )
+    assert r_enable.status_code == 501
+
+    # 3. self-settings answer without application/json -> 415.
+    r_415 = client.post(
+        f"/api/agent/commissions/{card.task_id}/answer",
+        headers={"Origin": "http://testserver", "X-CSRF-Token": AUTOSTART_CSRF_TOKEN, "Content-Type": "text/plain"},
+        content="not json",
+    )
+    assert r_415.status_code == 415
+
+    # 4. self-settings answer with missing CSRF -> 403.
+    r_403_csrf = client.post(
+        f"/api/agent/commissions/{card.task_id}/answer",
+        headers={"Origin": "http://testserver", "Content-Type": "application/json"},
+        json={"question_id": card.question_id, "choice": "deny"},
+    )
+    assert r_403_csrf.status_code == 403
+
+    # 5. self-settings answer with untrusted Origin -> 403.
+    r_403_origin = client.post(
+        f"/api/agent/commissions/{card.task_id}/answer",
+        headers={"Origin": "https://evil.example", "X-CSRF-Token": AUTOSTART_CSRF_TOKEN, "Content-Type": "application/json"},
+        json={"question_id": card.question_id, "choice": "deny"},
+    )
+    assert r_403_origin.status_code == 403
+
+    # 6. self-settings answer with valid JSON + CSRF + Origin succeeds with 200 in remote mode!
+    r_ok = client.post(
+        f"/api/agent/commissions/{card.task_id}/answer",
+        headers=valid_headers,
+        json={"question_id": card.question_id, "choice": "deny"},
+    )
+    assert r_ok.status_code == 200
+    assert r_ok.json()["outcome"] == cards.DECLINED
+    cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_e2e_tool_calling_real_preferences_real_ledger_broadcast_and_rest_rollback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """End-to-end flow: ToolCallingMixin -> SelfSettingsService -> real utils.preferences -> real SQLite ledger -> REST rollback."""
+    from utils import chat_avatar_connections, preferences as real_prefs
+    from utils.config_manager import ConfigManager
+
+    cards.reset_for_tests()
+    service.reset_host_for_tests()
+
+    real_docs = tmp_path / "e2e_docs"
+    real_docs.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", lambda self: real_docs)
+    real_cm = ConfigManager("TestE2ESelfSettings")
+    real_root = Path(real_cm.app_docs_dir)
+    real_root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(real_prefs, "_config_manager", real_cm)
+
+    test_ledger = SelfSettingsLedger(real_root / "self_settings_ledger.db")
+    ledger_mod.set_default_ledger(test_ledger)
+
+    broadcasts: list[dict[str, Any]] = []
+
+    async def _fake_broadcast(
+        revision: int,
+        changed_keys: list[str],
+        ui_language: str | None = None,
+        ui_language_revision: int | None = None,
+    ) -> None:
+        broadcasts.append({
+            "revision": revision,
+            "changed_keys": list(changed_keys),
+            "ui_language": ui_language,
+            "ui_language_revision": ui_language_revision,
+        })
+
+    monkeypatch.setattr(
+        chat_avatar_connections,
+        "notify_conversation_settings_changed",
+        _fake_broadcast,
+        raising=False,
+    )
+
+    mgr = _make_session_mixin(agent_enabled=False, lang="zh")
+    mgr._register_builtin_tools()
+    configure_host(
+        get_config_manager=lambda: real_cm,
+        get_session_manager=lambda: {"Lan": mgr},
+    )
+
+    # Seed baseline state via real preferences module.
+    real_prefs.save_global_conversation_settings_versioned(
+        {"subtitleEnabled": False},
+        audit_origin="baseline",
+    )
+
+    async def _fake_llm(**kwargs: Any) -> ExtractedIntent:
+        del kwargs
+        return ExtractedIntent(
+            action="set",
+            key="subtitleEnabled",
+            value=True,
+            user_requested_this_change=True,
+            used_llm=True,
+        )
+
+    monkeypatch.setattr(extractor, "extract_intent_with_llm", _fake_llm)
+
+    # Execute through ToolCallingMixin._on_tool_call just like a real session turn.
+    mgr._latest_user_utterance = "please turn on subtitles"
+    mgr.current_speech_id = "turn-42"
+    result = await mgr._on_tool_call(
+        ToolCall(
+            call_id="tc-1",
+            name="self_settings",
+            arguments={"action": "set", "request": "turn on subtitles"},
+            reply_owner=SimpleNamespace(speech_id="turn-42"),
+        )
+    )
+    assert not result.is_error
+    assert mgr._turn_acted_through_tools is True
+
+    snap = await real_prefs.aload_global_conversation_settings_snapshot()
+    assert snap.settings["subtitleEnabled"] is True
+    assert broadcasts[-1]["changed_keys"] == ["subtitleEnabled"]
+
+    rows = await test_ledger.list_changes(limit=10)
+    assert len(rows) == 1
+    cid = rows[0]["change_id"]
+    assert rows[0]["old_value"] is False and rows[0]["new_value"] is True
+
+    # Roll back via real self_settings_router REST endpoint.
+    app = FastAPI()
+    app.include_router(self_settings_router.router)
+    client = TestClient(app)
+    resp = client.post(f"/api/self-settings/changes/{cid}/rollback", json={"force": False})
+    assert resp.status_code == 200
+    assert resp.json()["reverted_change"]["status"] == "reverted"
+
+    snap_after = await real_prefs.aload_global_conversation_settings_snapshot()
+    assert snap_after.settings["subtitleEnabled"] is False
+
+    cards.reset_for_tests()
+    service.reset_host_for_tests()
+    ledger_mod.set_default_ledger(None)
