@@ -433,11 +433,17 @@ class ToolCallingMixin:
         owner = _reply_observation_owner.get()
         current_turn = str(getattr(self, "current_speech_id", "") or "")
         owner_speech_id = str(getattr(owner, "speech_id", "") or "") if owner is not None else ""
+        origin_turn_id = owner_speech_id or current_turn
         user_text = (
             getattr(self, "_latest_user_utterance", "")
             if owner is not None and owner_speech_id and owner_speech_id == current_turn
             else ""
         )
+
+        def _is_turn_stale() -> bool:
+            if not origin_turn_id:
+                return False
+            return str(getattr(self, "current_speech_id", "") or "") != origin_turn_id
 
         raw_result = await self_settings_service.execute_tool_call(
             lanlan_name=self.lanlan_name,
@@ -447,12 +453,13 @@ class ToolCallingMixin:
             via="tool",
             websocket=getattr(self, "websocket", None),
             session_manager={self.lanlan_name: self},
+            abort_if_stale=_is_turn_stale,
         )
         if isinstance(raw_result, tuple) and len(raw_result) == 2:
             text, acted = raw_result
         else:
             text, acted = raw_result, False
-        if acted:
+        if acted and not _is_turn_stale():
             self._turn_acted_through_tools = True
         return text
 

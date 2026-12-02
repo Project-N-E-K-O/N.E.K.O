@@ -184,9 +184,24 @@ async def test_tool_calling_registers_2param_self_settings_tracks_acted_and_pass
     assert mgr._turn_acted_through_tools is False
     assert captured_calls[-1]["raw_user_text"] == "list my settings"
 
-    # Stale reply_owner.speech_id must NOT inherit the newer turn's user utterance.
+    # Matching active turn sets _turn_acted_through_tools=True and passes abort_if_stale() == False.
     mgr._latest_user_utterance = "turn on subtitles"
     mgr.current_speech_id = "speech-11"
+    mgr._turn_acted_through_tools = False
+    await mgr._on_tool_call(
+        ToolCall(
+            call_id="c2-active",
+            name="self_settings",
+            arguments={"action": "set", "request": "turn on subtitles"},
+            reply_owner=SimpleNamespace(speech_id="speech-11"),
+        )
+    )
+    assert captured_calls[-1]["raw_user_text"] == "turn on subtitles"
+    assert captured_calls[-1]["abort_if_stale"]() is False
+    assert mgr._turn_acted_through_tools is True
+
+    # Stale reply_owner.speech_id must NOT inherit newer utterance OR mark newer turn acted.
+    mgr._turn_acted_through_tools = False
     await mgr._on_tool_call(
         ToolCall(
             call_id="c2",
@@ -196,7 +211,8 @@ async def test_tool_calling_registers_2param_self_settings_tracks_acted_and_pass
         )
     )
     assert captured_calls[-1]["raw_user_text"] == ""
-    assert mgr._turn_acted_through_tools is True
+    assert captured_calls[-1]["abort_if_stale"]() is True
+    assert mgr._turn_acted_through_tools is False
 
     # Unowned call (reply_owner=None) and empty-speech_id owner must also pass raw_user_text="".
     await mgr._on_tool_call(
@@ -208,6 +224,8 @@ async def test_tool_calling_registers_2param_self_settings_tracks_acted_and_pass
         )
     )
     assert captured_calls[-1]["raw_user_text"] == ""
+    assert captured_calls[-1]["abort_if_stale"]() is False
+    assert mgr._turn_acted_through_tools is True
 
     await mgr._on_tool_call(
         ToolCall(
@@ -554,3 +572,85 @@ async def test_agent_router_is_any_agent_enabled_supports_role_state_field_view_
     monkeypatch.setattr(agent_router, "get_session_manager", _boom_sm)
     assert agent_router._is_any_agent_enabled() is True
     cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_tool_calling_aborts_stale_turn_before_writing_and_isolates_acted_flag(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """If a newer turn starts while self_settings awaits the recognition LLM, old turn aborts with zero write and leaves new turn's acted flag clean."""
+    import asyncio
+    from utils import preferences as real_prefs
+    from utils.config_manager import ConfigManager
+
+    cards.reset_for_tests()
+    service.reset_host_for_tests()
+
+    docs = tmp_path / "stale_turn_docs"
+    docs.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", lambda self: docs)
+    real_cm = ConfigManager("TestStaleTurnSelfSettings")
+    root = Path(real_cm.app_docs_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(real_prefs, "_config_manager", real_cm)
+
+    test_ledger = SelfSettingsLedger(root / "self_settings_ledger.db")
+    ledger_mod.set_default_ledger(test_ledger)
+    real_prefs.save_global_conversation_settings_versioned({"subtitleEnabled": False}, audit_origin="baseline")
+
+    mgr = _make_session_mixin(agent_enabled=False, lang="en")
+    mgr._register_builtin_tools()
+    configure_host(
+        get_config_manager=lambda: real_cm,
+        get_session_manager=lambda: {"Lan": mgr},
+    )
+
+    llm_started = asyncio.Event()
+    release_llm = asyncio.Event()
+
+    async def _slow_llm(**_kwargs: Any) -> ExtractedIntent:
+        llm_started.set()
+        await release_llm.wait()
+        return ExtractedIntent(
+            action="set",
+            key="subtitleEnabled",
+            value=True,
+            user_requested_this_change=True,
+            used_llm=True,
+        )
+
+    monkeypatch.setattr(extractor, "extract_intent_with_llm", _slow_llm)
+
+    mgr._latest_user_utterance = "turn on subtitles"
+    mgr.current_speech_id = "turn-A"
+    mgr._turn_acted_through_tools = False
+
+    old_turn_task = asyncio.create_task(
+        mgr._on_tool_call(
+            ToolCall(
+                call_id="tc-stale",
+                name="self_settings",
+                arguments={"action": "set", "request": "turn on subtitles"},
+                reply_owner=SimpleNamespace(speech_id="turn-A"),
+            )
+        )
+    )
+    try:
+        await asyncio.wait_for(llm_started.wait(), timeout=2.0)
+        # Turn B starts while Turn A is still waiting on recognition LLM!
+        mgr.current_speech_id = "turn-B"
+        mgr._latest_user_utterance = "hello new turn"
+        mgr._turn_acted_through_tools = False
+        release_llm.set()
+        res = await asyncio.wait_for(old_turn_task, timeout=2.0)
+        assert res.output == ""
+        assert mgr._turn_acted_through_tools is False
+        snap = await real_prefs.aload_global_conversation_settings_snapshot()
+        assert snap.settings["subtitleEnabled"] is False
+        assert await test_ledger.list_changes(limit=10) == []
+    finally:
+        release_llm.set()
+        cards.reset_for_tests()
+        service.reset_host_for_tests()
+        ledger_mod.set_default_ledger(None)

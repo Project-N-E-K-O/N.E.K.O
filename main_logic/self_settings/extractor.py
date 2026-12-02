@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import json
+import math
 from typing import Any, Awaitable, Callable
 
 from config.prompts.prompts_self_settings import (
@@ -219,7 +220,9 @@ async def extract_intent_with_llm(
 
     try:
         conf = float(parsed.get("confidence", 0.8))
-    except (TypeError, ValueError):
+        if not math.isfinite(conf):
+            conf = 0.5
+    except (TypeError, ValueError, OverflowError):
         conf = 0.5
 
     # Hard code lock 1: action="get" can NEVER mutate or open a confirmation card.

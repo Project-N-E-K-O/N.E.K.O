@@ -35,6 +35,7 @@ from config.prompts.prompts_self_settings import (
     CARD_REPORT_EXPIRED,
     CARD_REPORT_FAILED,
     CARD_REPORT_NOTE,
+    CARD_REPORT_RUNTIME_SYNC_WARNING,
     CARD_REPORT_WORDS,
     CARD_TITLE_TEXT,
     CONFLICT_DRIFT,
@@ -516,6 +517,34 @@ async def _send_closed_frame_bounded(websocket: Any, payload: dict[str, Any]) ->
         logger.debug("self_settings bounded closed-frame send failed: %s", type(exc).__name__)
 
 
+def _schedule_closed_frame(websocket: Any, lanlan_name: str, question_id: str) -> asyncio.Task[Any]:
+    """Start a tracked bounded background task sending a card closed frame."""
+    close_task = asyncio.create_task(
+        _send_closed_frame_bounded(websocket, closed_frame(lanlan_name, question_id))
+    )
+    _bg_close_tasks.add(close_task)
+    close_task.add_done_callback(_consume_bg_task_exception)
+    return close_task
+
+
+async def _await_close_frame_grace(close_task: asyncio.Task[Any], question_id: str) -> None:
+    """Wait briefly for a closed-frame send while allowing slow links to finish in background."""
+    if close_task.done():
+        return
+    try:
+        await asyncio.wait_for(
+            asyncio.shield(close_task),
+            timeout=_CLOSE_FRAME_INLINE_GRACE_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        logger.debug(
+            "self_settings closed-frame send continuing in background (question_id=%s)",
+            question_id,
+        )
+    except Exception as exc:
+        logger.debug("self_settings closed-frame await failed: %s", type(exc).__name__)
+
+
 async def _run_shielded_card_settlement(coro: Any) -> Any:
     """Shield claimed approval settlement so caller cancellation never drops an approved mutation."""
     task = asyncio.ensure_future(coro)
@@ -549,22 +578,7 @@ async def _settle_accepted_card(
     from main_logic.self_settings import service as _service
 
     async def _finish_close_frame_best_effort() -> None:
-        if close_task.done():
-            return
-        try:
-            await asyncio.wait_for(
-                asyncio.shield(close_task),
-                timeout=_CLOSE_FRAME_INLINE_GRACE_SECONDS,
-            )
-        except asyncio.TimeoutError:
-            # Allow slow WebSocket links to finish sending in the tracked background task
-            # up to ``_CLOSE_FRAME_SEND_TIMEOUT_SECONDS`` without blocking approval.
-            logger.debug(
-                "self_settings closed-frame send continuing in background (question_id=%s)",
-                claimed.question_id,
-            )
-        except Exception as exc:
-            logger.debug("self_settings closed-frame await failed: %s", type(exc).__name__)
+        await _await_close_frame_grace(close_task, claimed.question_id)
 
     try:
         apply_res = await _service.apply_approved_card(
@@ -638,8 +652,12 @@ async def _settle_accepted_card(
             "error": reason,
         }
 
+    runtime_sync_failed = bool(apply_res.get("runtime_sync_failed"))
     summary = str(apply_res.get("summary") or claimed.short_summary)
     notes = str(apply_res.get("notes") or "").strip()
+    if runtime_sync_failed:
+        sync_warn = loc_self_settings(CARD_REPORT_RUNTIME_SYNC_WARNING, claimed.lang)
+        notes = f"{notes} {sync_warn}".strip() if notes else sync_warn
     msg = loc_self_settings(CARD_REPORT_ACCEPTED, claimed.lang).format(
         label=label,
         summary=summary,
@@ -656,12 +674,15 @@ async def _settle_accepted_card(
         note=note_text,
     )
     await _finish_close_frame_best_effort()
-    return {
+    accepted_resp: dict[str, Any] = {
         "success": True,
         "status_code": 200,
         "outcome": ACCEPTED,
         "change": apply_res.get("change"),
     }
+    if runtime_sync_failed:
+        accepted_resp["runtime_sync_failed"] = True
+    return accepted_resp
 
 
 async def answer_card(
@@ -725,7 +746,8 @@ async def answer_card(
     label = setting_human_label(claimed.setting_key, claimed.lang)
 
     if outcome == DECLINED:
-        await _send_ws_frame(ws_before, closed_frame(claimed.lanlan_name, claimed.question_id))
+        # Deliver the claimed decline callback BEFORE awaiting WS closed frame so
+        # caller cancellation during WS send never loses the user's answer.
         msg = loc_self_settings(CARD_REPORT_DECLINED, claimed.lang).format(label=label)
         _deliver_callback(
             claimed.lanlan_name,
@@ -735,10 +757,13 @@ async def answer_card(
             session_manager=session_manager,
             note=note_text,
         )
+        close_task = _schedule_closed_frame(ws_before, claimed.lanlan_name, claimed.question_id)
+        await _await_close_frame_grace(close_task, claimed.question_id)
         return {"success": True, "status_code": 200, "outcome": DECLINED}
 
     if outcome == WORDS:
-        await _send_ws_frame(ws_before, closed_frame(claimed.lanlan_name, claimed.question_id))
+        # Deliver the claimed free-text reply BEFORE awaiting WS closed frame so
+        # caller cancellation during WS send never loses the user's text reply.
         msg = loc_self_settings(CARD_REPORT_WORDS, claimed.lang).format(
             label=label,
             text=note_text,
@@ -750,15 +775,13 @@ async def answer_card(
             task_id=claimed.task_id,
             session_manager=session_manager,
         )
+        close_task = _schedule_closed_frame(ws_before, claimed.lanlan_name, claimed.question_id)
+        await _await_close_frame_grace(close_task, claimed.question_id)
         return {"success": True, "status_code": 200, "outcome": WORDS}
 
     # Approved ("once" / "yes"): decouple best-effort closed-frame send from claimed
     # approval settlement so cancelling or failing during WS send never drops approval.
-    close_task = asyncio.create_task(
-        _send_closed_frame_bounded(ws_before, closed_frame(claimed.lanlan_name, claimed.question_id))
-    )
-    _bg_close_tasks.add(close_task)
-    close_task.add_done_callback(_consume_bg_task_exception)
+    close_task = _schedule_closed_frame(ws_before, claimed.lanlan_name, claimed.question_id)
     return await _run_shielded_card_settlement(
         _settle_accepted_card(
             claimed,

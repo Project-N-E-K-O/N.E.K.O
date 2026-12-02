@@ -1599,6 +1599,11 @@ async def test_invariant_3_ui_language_lock_order_compensation_raw_override_and_
         via="tool",
         old_value=None,
         new_value="ja",
+        metadata={
+            "synced_character_name": "Lanlan",
+            "synced_character_language_from": None,
+            "synced_character_language_to": "ja",
+        },
     )
 
     async def _failing_char_sync(_name: str, _lang: str) -> dict[str, Any]:
@@ -3575,22 +3580,39 @@ async def test_round2_user_rename_dual_lock_serializes_with_profile_and_avoids_a
     assert cm.characters["\u4e3b\u4eba"]["\u6863\u6848\u540d"] == "NewName"
     assert cm.characters["\u4e3b\u4eba"]["hobby"] == "stargazing"
 
-    # (b) Production alias ugc_sync_lock is character_config_mutation_lock -> must NOT self-deadlock.
+    # (b) Production alias ugc_sync_lock is character_config_mutation_lock -> fail-fast spy verifies single entry.
+    class _NonReentrantSpyLock:
+        def __init__(self) -> None:
+            self.held = False
+            self.enter_count = 0
+
+        async def __aenter__(self) -> "_NonReentrantSpyLock":
+            if self.held:
+                raise AssertionError("Re-entered aliased character_config_mutation_lock!")
+            self.held = True
+            self.enter_count += 1
+            return self
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+            self.held = False
+            return False
+
+    spy_lock = _NonReentrantSpyLock()
     monkeypatch.setattr(cm, "asave_characters", orig_asave)
-    configure_host(ugc_sync_lock=lambda: character_config_mutation_lock)
-    r_alias = await asyncio.wait_for(
-        service._apply_setting_mutation(
-            SETTING_SPECS["user.rename"],
-            "AliasSafeName",
-            lanlan_name="Lanlan",
-            lang="en",
-            via="tool",
-            session_manager=sm,
-            ledger=ledger,
-        ),
-        timeout=5.0,
+    monkeypatch.setattr(service, "character_config_mutation_lock", spy_lock)
+    configure_host(ugc_sync_lock=lambda: spy_lock)
+    r_alias = await service._apply_setting_mutation(
+        SETTING_SPECS["user.rename"],
+        "AliasSafeName",
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
     )
     assert r_alias["success"] is True
+    assert spy_lock.enter_count == 1
+    assert spy_lock.held is False
     assert cm.characters["\u4e3b\u4eba"]["\u6863\u6848\u540d"] == "AliasSafeName"
 
 
@@ -3951,43 +3973,53 @@ async def test_round2_character_language_unset_compensation_and_slow_close_frame
 
     # (b) Slow WS closed-frame send (> inline grace, < 5.0s ceiling) does not block approval and still finishes.
     monkeypatch.setattr(ledger, "record_change", orig_record)
+    close_started = asyncio.Event()
+    release_close = asyncio.Event()
     close_delivered = asyncio.Event()
 
     class _SlowValidWs:
         async def send_json(self, payload: dict[str, Any]) -> None:
             if payload.get("question") is None:
-                await asyncio.sleep(0.15)
+                close_started.set()
+                await release_close.wait()
                 close_delivered.set()
 
-    mgr.websocket = _SlowValidWs()
-    _, card_slow = cards.create_card(
-        lanlan_name="Lanlan",
-        lang="en",
-        setting_key="autoMemoryRecallEnabled",
-        risk="medium",
-        via="tool",
-        target_name="",
-        target_value=False,
-        old_value=True,
-        restarts_session=False,
-        clears_recent_history=False,
-        conflict_warnings=[],
-        diffs=[{"field": "autoMemoryRecallEnabled", "before": "on", "after": "off"}],
-        short_summary="automatic memory recall: on -> off",
-        cas_revision=prefs.revision,
-        ledger=ledger,
-    )
-    ans_slow = await cards.answer_card(
-        card_slow.task_id,
-        question_id=card_slow.question_id,
-        choice="once",
-        session_manager=sm,
-    )
-    assert ans_slow["success"] is True and ans_slow["outcome"] == cards.ACCEPTED
-    assert prefs.settings["autoMemoryRecallEnabled"] is False
-    # Slow WS send was NOT cancelled at 0.05s; it completes cleanly in the tracked background task.
-    await asyncio.wait_for(close_delivered.wait(), timeout=2.0)
-    cards.reset_for_tests()
+    try:
+        mgr.websocket = _SlowValidWs()
+        _, card_slow = cards.create_card(
+            lanlan_name="Lanlan",
+            lang="en",
+            setting_key="autoMemoryRecallEnabled",
+            risk="medium",
+            via="tool",
+            target_name="",
+            target_value=False,
+            old_value=True,
+            restarts_session=False,
+            clears_recent_history=False,
+            conflict_warnings=[],
+            diffs=[{"field": "autoMemoryRecallEnabled", "before": "on", "after": "off"}],
+            short_summary="automatic memory recall: on -> off",
+            cas_revision=prefs.revision,
+            ledger=ledger,
+        )
+        ans_slow = await cards.answer_card(
+            card_slow.task_id,
+            question_id=card_slow.question_id,
+            choice="once",
+            session_manager=sm,
+        )
+        assert ans_slow["success"] is True and ans_slow["outcome"] == cards.ACCEPTED
+        assert prefs.settings["autoMemoryRecallEnabled"] is False
+        # Approval MUST return BEFORE slow WS closed-frame finishes sending.
+        assert close_started.is_set()
+        assert not close_delivered.is_set()
+        # Releasing the WS gate lets the tracked background close task complete cleanly.
+        release_close.set()
+        await asyncio.wait_for(close_delivered.wait(), timeout=2.0)
+    finally:
+        release_close.set()
+        cards.reset_for_tests()
 
 
 @pytest.mark.asyncio
@@ -4139,3 +4171,515 @@ async def test_round3_ui_language_rollback_checks_synced_character_drift_and_all
     assert history_cleared == history_before_race
     row2 = await ledger.get_change(cid2)
     assert row2 is not None and row2["status"] == "applied"
+
+
+@pytest.mark.asyncio
+async def test_round3_persona_preset_preserves_recent_history_when_ledger_commit_fails(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """persona_preset MUST NOT clear recent.json (immediately or via settlement) if ledger commit fails."""
+    from utils.persona_presets import list_persona_presets
+
+    p1 = list_persona_presets()[0]["preset_id"]
+    spec = resolve_setting_spec("character.persona_preset")
+    assert spec is not None
+    cm = isolated_env["cm"]
+    sm = isolated_env["sm"]
+    mgr = isolated_env["mgr"]
+    ledger = isolated_env["ledger"]
+
+    clear_calls: list[str] = []
+    init_calls: list[str] = []
+    late_settlement_cbs: list[Any] = []
+
+    async def _fake_clear(_cm: Any, name: str, **_kw: Any) -> None:
+        clear_calls.append(name)
+
+    async def _fake_init_one(name: str, **_kw: Any) -> None:
+        init_calls.append(name)
+
+    async def _fake_end_session(**kwargs: Any) -> None:
+        cb = kwargs.get("after_memory_settlement")
+        if callable(cb):
+            late_settlement_cbs.append(cb)
+            # Invoke early BEFORE ledger commit to verify pre-commit guard!
+            await cb()
+
+    mgr.is_active = True
+    mgr.session = object()
+    mgr.end_session = _fake_end_session
+
+    async def _boom_record(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        raise RuntimeError("disk full on ledger")
+
+    configure_host(
+        clear_character_recent_history=_fake_clear,
+        get_init_one_catgirl=lambda: _fake_init_one,
+    )
+    monkeypatch.setattr(ledger, "record_change", _boom_record)
+
+    res = await service._apply_setting_mutation(
+        spec,
+        p1,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res == {"success": False, "error": "ledger_write_failed"}
+    # Disk rolled back + init_one re-invoked, and recent history was NEVER cleared!
+    assert init_calls == ["Lanlan", "Lanlan"]
+    assert clear_calls == []
+    # Even a late connector settlement callback firing after failure MUST NOT clear recent history!
+    assert len(late_settlement_cbs) == 1
+    await late_settlement_cbs[0]()
+    assert clear_calls == []
+
+
+@pytest.mark.asyncio
+async def test_round3_card_runtime_sync_failed_and_words_cancellation_safety(
+    isolated_env,
+):
+    """Approved cards propagate runtime_sync_failed in reply & callback; WORDS delivers text before WS close."""
+    from config.prompts.prompts_self_settings import CARD_REPORT_RUNTIME_SYNC_WARNING, loc_self_settings
+
+    sm = isolated_env["sm"]
+    mgr = isolated_env["mgr"]
+    ledger = isolated_env["ledger"]
+    cards.reset_for_tests()
+
+    async def _boom_voice_refresh(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        raise RuntimeError("voice runtime refresh failed")
+
+    configure_host(refresh_character_voice=_boom_voice_refresh)
+
+    # (a) runtime_sync_failed=True surfaced in HTTP reply + callback notice while preserving ACCEPTED.
+    mgr.callbacks.clear()
+    state_v = await service._read_current_setting_state(
+        SETTING_SPECS["character.voice_id"], "Lanlan", session_manager=sm
+    )
+    _, card_v = cards.create_card(
+        lanlan_name="Lanlan",
+        lang="en",
+        setting_key="character.voice_id",
+        risk="medium",
+        via="tool",
+        target_name="Lanlan",
+        target_value="voice-warm",
+        old_value=state_v["value"],
+        restarts_session=True,
+        clears_recent_history=False,
+        conflict_warnings=[],
+        diffs=[{"field": "character.voice_id", "before": state_v["value"], "after": "voice-warm"}],
+        short_summary="voice: voice-default -> voice-warm",
+        cas_hash=state_v["cas_hash"],
+        ledger=ledger,
+    )
+    ans_fail_sync = await cards.answer_card(
+        card_v.task_id,
+        question_id=card_v.question_id,
+        choice="once",
+        session_manager=sm,
+    )
+    assert ans_fail_sync["success"] is True and ans_fail_sync["outcome"] == cards.ACCEPTED
+    assert ans_fail_sync["runtime_sync_failed"] is True
+    assert ans_fail_sync["change"]["status"] == "applied"
+    assert loc_self_settings(CARD_REPORT_RUNTIME_SYNC_WARNING, "en") in mgr.callbacks[-1]["summary"]
+
+    # Clean runtime sync omits runtime_sync_failed and uses normal callback wording.
+    async def _ok_voice_refresh(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        return {"success": True}
+
+    configure_host(refresh_character_voice=_ok_voice_refresh)
+    mgr.callbacks.clear()
+    state_v2 = await service._read_current_setting_state(
+        SETTING_SPECS["character.voice_id"], "Lanlan", session_manager=sm
+    )
+    _, card_v2 = cards.create_card(
+        lanlan_name="Lanlan",
+        lang="en",
+        setting_key="character.voice_id",
+        risk="medium",
+        via="tool",
+        target_name="Lanlan",
+        target_value="voice-gentle",
+        old_value=state_v2["value"],
+        restarts_session=True,
+        clears_recent_history=False,
+        conflict_warnings=[],
+        diffs=[{"field": "character.voice_id", "before": state_v2["value"], "after": "voice-gentle"}],
+        short_summary="voice: voice-warm -> voice-gentle",
+        cas_hash=state_v2["cas_hash"],
+        ledger=ledger,
+    )
+    ans_ok_sync = await cards.answer_card(
+        card_v2.task_id,
+        question_id=card_v2.question_id,
+        choice="once",
+        session_manager=sm,
+    )
+    assert ans_ok_sync["success"] is True and ans_ok_sync["outcome"] == cards.ACCEPTED
+    assert "runtime_sync_failed" not in ans_ok_sync
+    assert loc_self_settings(CARD_REPORT_RUNTIME_SYNC_WARNING, "en") not in mgr.callbacks[-1]["summary"]
+
+    # (b) Free-text (WORDS) reply delivers user text BEFORE awaiting slow WS closed frame;
+    # cancelling during WS wait MUST NOT lose the callback or mutate the setting.
+    close_started = asyncio.Event()
+    release_close = asyncio.Event()
+
+    class _BlockingCloseWs:
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            if payload.get("question") is None:
+                close_started.set()
+                await release_close.wait()
+
+    try:
+        mgr.websocket = _BlockingCloseWs()
+        mgr.callbacks.clear()
+        _, card_w = cards.create_card(
+            lanlan_name="Lanlan",
+            lang="en",
+            setting_key="autoMemoryRecallEnabled",
+            risk="medium",
+            via="tool",
+            target_name="",
+            target_value=False,
+            old_value=True,
+            restarts_session=False,
+            clears_recent_history=False,
+            conflict_warnings=[],
+            diffs=[{"field": "autoMemoryRecallEnabled", "before": "on", "after": "off"}],
+            short_summary="automatic memory recall: on -> off",
+            ledger=ledger,
+        )
+        words_task = asyncio.create_task(
+            cards.answer_card(
+                card_w.task_id,
+                question_id=card_w.question_id,
+                text="wait, keep it on for now",
+                session_manager=sm,
+            )
+        )
+        await asyncio.wait_for(close_started.wait(), timeout=2.0)
+        words_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await words_task
+        # User text was already delivered before WS close wait, and setting was NOT mutated.
+        assert len(mgr.callbacks) == 1
+        assert "wait, keep it on for now" in mgr.callbacks[0]["summary"]
+        assert isolated_env["prefs"].settings["autoMemoryRecallEnabled"] is True
+    finally:
+        release_close.set()
+        cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_round3_extractor_confidence_overflow_and_ledger_connect_close_on_alter_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Huge integer confidence falls back to 0.5 without crashing; _connect_sync closes conn on init error."""
+    import sqlite3
+    from types import SimpleNamespace
+
+    # (a) 310-digit JSON integer confidence triggers float() OverflowError -> caught -> 0.5, intent intact.
+    huge_int = "1" + ("0" * 310)
+    raw_json = (
+        '{"action":"set","key":"subtitleEnabled","value":true,'
+        f'"user_requested_this_change":true,"confidence":{huge_int}'
+        "}"
+    )
+
+    class _FakeLlm:
+        async def __aenter__(self) -> "_FakeLlm":
+            return self
+
+        async def __aexit__(self, *_a: Any) -> bool:
+            return False
+
+        async def ainvoke(self, *_a: Any, **_kw: Any) -> Any:
+            return SimpleNamespace(content=raw_json)
+
+    class _FakeCm:
+        async def aget_model_api_config(self, _tier: str) -> dict[str, str]:
+            return {"model": "fake-small", "api_key": "k", "base_url": "http://127.0.0.1:9"}
+
+    async def _fake_create_llm(*_a: Any, **_kw: Any) -> _FakeLlm:
+        return _FakeLlm()
+
+    monkeypatch.setattr("utils.config_manager.get_config_manager", lambda: _FakeCm())
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", _fake_create_llm)
+
+    intent = await extractor.extract_intent_with_llm(
+        action="set",
+        request="turn on subtitles",
+        raw_user_text="please turn on subtitles",
+    )
+    assert intent is not None
+    assert intent.key == "subtitleEnabled" and intent.value is True
+    assert intent.user_requested_this_change is True
+    assert intent.confidence == 0.5
+
+    # (b) _connect_sync closes SQLite connection when ALTER TABLE raises a non-duplicate OperationalError.
+    db_path = tmp_path / "fail_alter_close.db"
+    # Pre-create legacy table without metadata_json.
+    raw_conn = sqlite3.connect(str(db_path))
+    raw_conn.execute(
+        """
+        CREATE TABLE setting_changes (
+            change_id TEXT PRIMARY KEY,
+            lanlan_name TEXT NOT NULL,
+            setting_key TEXT NOT NULL,
+            target_scope TEXT NOT NULL,
+            risk TEXT NOT NULL,
+            via TEXT NOT NULL,
+            old_value_json TEXT NOT NULL,
+            new_value_json TEXT NOT NULL,
+            restarts_session INTEGER NOT NULL DEFAULT 0,
+            clears_recent_history INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'applied',
+            reverted_by_change_id TEXT,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    raw_conn.commit()
+    raw_conn.close()
+
+    closed_flags: list[bool] = []
+    real_connect = sqlite3.connect
+
+    class _FailAlterProxy:
+        def __init__(self, inner: sqlite3.Connection) -> None:
+            object.__setattr__(self, "_inner", inner)
+
+        def execute(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+            if "ALTER TABLE setting_changes ADD COLUMN metadata_json" in sql:
+                raise sqlite3.OperationalError("database or disk is full")
+            return object.__getattribute__(self, "_inner").execute(sql, *args, **kwargs)
+
+        def close(self) -> None:
+            closed_flags.append(True)
+            object.__getattribute__(self, "_inner").close()
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(object.__getattribute__(self, "_inner"), name)
+
+        def __setattr__(self, name: str, value: Any) -> None:
+            setattr(object.__getattribute__(self, "_inner"), name, value)
+
+    monkeypatch.setattr(
+        ledger_mod.sqlite3,
+        "connect",
+        lambda *a, **kw: _FailAlterProxy(real_connect(*a, **kw)),
+    )
+    fresh_ledger = SelfSettingsLedger(db_path)
+    with pytest.raises(sqlite3.OperationalError, match="disk is full"):
+        fresh_ledger._connect_sync()
+    assert closed_flags == [True]
+
+
+@pytest.mark.asyncio
+async def test_round3_ui_language_missing_metadata_rollback_and_raw_override_noop(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Missing sync metadata rolls back UI only; ui.language no-op compares raw_override not fallback."""
+    prefs = isolated_env["prefs"]
+    cm = isolated_env["cm"]
+    sm = isolated_env["sm"]
+    mgr = isolated_env["mgr"]
+    ledger = isolated_env["ledger"]
+    cards.reset_for_tests()
+
+    # (a) Legacy ui.language record without synced_character_name metadata must NOT touch active CharB.
+    cm.characters["\u732b\u5a18"]["CharB"] = {"_reserved": {}}
+    cm.characters["\u5f53\u524d\u732b\u5a18"] = "CharB"
+    prefs.ui_language = "ja"
+
+    persist_calls: list[str] = []
+    char_apply_calls: list[tuple[str, str]] = []
+
+    async def _spy_persist(lang_code: str) -> dict[str, Any]:
+        persist_calls.append(lang_code)
+        return {"success": True, "language": lang_code}
+
+    async def _spy_char_apply(name: str, lang_code: str) -> dict[str, Any]:
+        char_apply_calls.append((name, lang_code))
+        return {"success": True, "language": lang_code}
+
+    configure_host(
+        persist_ui_language_and_sync=_spy_persist,
+        apply_character_language_preference=_spy_char_apply,
+    )
+    legacy_rec = await ledger.record_change(
+        lanlan_name="Lanlan",
+        setting_key="ui.language",
+        target_scope="global",
+        risk="medium",
+        via="tool",
+        old_value="en",
+        new_value="ja",
+    )
+    rb = await service.rollback_change(
+        legacy_rec["change_id"], force=False, lang="en", session_manager=sm, ledger=ledger
+    )
+    assert rb["success"] is True and rb["status_code"] == 200
+    assert prefs.ui_language == "en"
+    assert persist_calls == []
+    assert char_apply_calls == []
+
+    # (b) ui.language SET no-op compares normalized raw_override, not fallback default.
+    prefs.ui_language = None  # System fallback is "zh-CN"
+    monkeypatch.setattr(service, "get_global_language_full", lambda: "zh-CN")
+
+    async def _extract_ui(*, action: str, request: str, **_kw: Any) -> ExtractedIntent:
+        del action
+        val = None if request == "auto" else request
+        return ExtractedIntent(
+            action="set",
+            key="ui.language",
+            value=val,
+            user_requested_this_change=True,
+            used_llm=True,
+        )
+
+    monkeypatch.setattr(service, "extract_self_settings_intent", _extract_ui)
+
+    # Pinning explicit "zh-CN" when raw_override is None MUST proceed (emit confirmation card), not unchanged!
+    res_pin = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="set",
+        request="zh-CN",
+        raw_user_text="set ui language to zh-CN",
+        websocket=mgr.websocket,
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_pin["status"] == "card_sent"
+    cards.reset_for_tests()
+
+    # Setting "zh-CN" when raw_override is already "zh-CN" (or alias "zh") IS a no-op.
+    for existing_override in ("zh-CN", "zh"):
+        prefs.ui_language = existing_override
+        res_same_noop = await service.handle_self_settings_action(
+            lanlan_name="Lanlan",
+            lang="en",
+            action="set",
+            request="zh-CN",
+            raw_user_text="set ui language to zh-CN",
+            websocket=mgr.websocket,
+            session_manager=sm,
+            ledger=ledger,
+        )
+        assert res_same_noop["status"] == "unchanged" and res_same_noop["acted"] is False
+
+
+@pytest.mark.asyncio
+async def test_round3_superseded_card_does_not_send_stale_frame_over_successor(
+    isolated_env,
+):
+    """If card B is superseded by card C while B awaits closing card A, B MUST NOT push its stale card frame."""
+    prefs = isolated_env["prefs"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    spec = SETTING_SPECS["autoMemoryRecallEnabled"]
+    cards.reset_for_tests()
+
+    # Seed initial Card A.
+    _, card_a = cards.create_card(
+        lanlan_name="Lanlan",
+        lang="en",
+        setting_key=spec.key,
+        risk="medium",
+        via="tool",
+        target_name="",
+        target_value=False,
+        old_value=True,
+        restarts_session=False,
+        clears_recent_history=False,
+        conflict_warnings=[],
+        diffs=[{"field": spec.key, "before": "on", "after": "off"}],
+        short_summary="A",
+        cas_revision=prefs.revision,
+        ledger=ledger,
+    )
+
+    closing_a_entered = asyncio.Event()
+    release_close_a = asyncio.Event()
+    sent_frames: list[dict[str, Any]] = []
+
+    class _CoordinatedWs:
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            if payload.get("question") is None and payload.get("question_id") == card_a.question_id:
+                closing_a_entered.set()
+                await release_close_a.wait()
+            sent_frames.append(payload)
+
+    ws = _CoordinatedWs()
+    # Different cas_revision forces B to supersede A and C to supersede B (instead of reusing A).
+    state_b = {"value": True, "cas_revision": prefs.revision + 1, "cas_hash": None, "target_name": ""}
+    state_c = {"value": True, "cas_revision": prefs.revision + 2, "cas_hash": None, "target_name": ""}
+
+    def _current_pending_card() -> cards.PendingSettingCard | None:
+        for row in cards.waiting_rows():
+            found = cards.get_card(row["task_id"])
+            if found is not None and found.lanlan_name == "Lanlan" and found.setting_key == spec.key:
+                return found
+        return None
+
+    task_b = asyncio.create_task(
+        service._emit_confirmation_card(
+            spec=spec,
+            lanlan_name="Lanlan",
+            lang="en",
+            via="tool",
+            target_value=False,
+            state=state_b,
+            conflict_warnings=[],
+            websocket=ws,
+            session_manager=sm,
+            ledger=ledger,
+        )
+    )
+    try:
+        await asyncio.wait_for(closing_a_entered.wait(), timeout=2.0)
+        card_b = _current_pending_card()
+        assert card_b is not None and card_b.question_id != card_a.question_id
+
+        # Card C arrives while B is still awaiting closed_frame(A) and supersedes B in card store.
+        task_c = asyncio.create_task(
+            service._emit_confirmation_card(
+                spec=spec,
+                lanlan_name="Lanlan",
+                lang="en",
+                via="tool",
+                target_value=False,
+                state=state_c,
+                conflict_warnings=[],
+                websocket=ws,
+                session_manager=sm,
+                ledger=ledger,
+            )
+        )
+        await asyncio.sleep(0)
+        card_c = _current_pending_card()
+        assert card_c is not None and card_c.question_id != card_b.question_id
+
+        # Release B's close frame; B sees C replaced it and skips sending card_frame(B).
+        release_close_a.set()
+        res_b, res_c = await asyncio.wait_for(asyncio.gather(task_b, task_c), timeout=2.0)
+        assert res_b[1] is False  # B was superseded, NOT emitted
+        assert res_c[1] is True and res_c[2].question_id == card_c.question_id
+
+        # Verify card_frame(B) was NEVER sent and the final open card frame is C!
+        opened_qids = [f["question_id"] for f in sent_frames if f.get("question") is not None]
+        assert card_b.question_id not in opened_qids
+        assert opened_qids == [card_c.question_id]
+        assert _current_pending_card().question_id == card_c.question_id
+    finally:
+        release_close_a.set()
+        cards.reset_for_tests()

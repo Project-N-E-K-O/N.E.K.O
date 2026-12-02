@@ -122,24 +122,28 @@ class SelfSettingsLedger:
         path = self.resolve_db_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(path), timeout=5.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.execute("PRAGMA busy_timeout=5000;")
-        key = str(path.resolve())
-        if key not in self._initialized_paths:
-            with self._init_lock:
-                if key not in self._initialized_paths:
-                    conn.executescript(_SCHEMA_SQL)
-                    cols = {r["name"] for r in conn.execute("PRAGMA table_info(setting_changes)").fetchall()}
-                    if "metadata_json" not in cols:
-                        try:
-                            conn.execute("ALTER TABLE setting_changes ADD COLUMN metadata_json TEXT")
-                        except sqlite3.OperationalError as exc:
-                            if "duplicate column name" not in str(exc).lower():
-                                raise
-                    conn.commit()
-                    self._initialized_paths.add(key)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.execute("PRAGMA busy_timeout=5000;")
+            key = str(path.resolve())
+            if key not in self._initialized_paths:
+                with self._init_lock:
+                    if key not in self._initialized_paths:
+                        conn.executescript(_SCHEMA_SQL)
+                        cols = {r["name"] for r in conn.execute("PRAGMA table_info(setting_changes)").fetchall()}
+                        if "metadata_json" not in cols:
+                            try:
+                                conn.execute("ALTER TABLE setting_changes ADD COLUMN metadata_json TEXT")
+                            except sqlite3.OperationalError as exc:
+                                if "duplicate column name" not in str(exc).lower():
+                                    raise
+                        conn.commit()
+                        self._initialized_paths.add(key)
+        except BaseException:
+            conn.close()
+            raise
         return conn
 
     def _record_change_sync(

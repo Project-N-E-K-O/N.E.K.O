@@ -204,9 +204,13 @@ def configure_host(**hooks: Any) -> None:
             _HOST_HOOKS[name] = value
 
 
+_CARD_SEND_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+
+
 def reset_host_for_tests() -> None:
-    """Clear registered L3 hooks (intended for unit tests)."""
+    """Clear registered L3 hooks and per-slot card send locks (intended for unit tests)."""
     _HOST_HOOKS.clear()
+    _CARD_SEND_LOCKS.clear()
 
 
 def _get_config_manager() -> Any:
@@ -932,8 +936,11 @@ async def _apply_setting_mutation(
                 # Whenever rollback metadata names the character synced during forward apply,
                 # restore that recorded character directly instead of delegating to
                 # persist_ui_language_and_sync (which would overwrite a different current
-                # character if the user switched characters before rolling back).
-                use_recorded_rb_char_restore = bool(rollback_change_id and rb_char_name)
+                # character if the user switched characters before rolling back). When a
+                # rollback record lacks synced_character_name (legacy/corrupt metadata),
+                # restore ONLY the UI language override and never mutate the current character.
+                is_rollback = bool(rollback_change_id)
+                use_recorded_rb_char_restore = bool(is_rollback and rb_char_name)
                 check_rb_char_drift = bool(not force and use_recorded_rb_char_restore and rb_char_to)
 
                 synced_char_name: str | None = None
@@ -1015,11 +1022,11 @@ async def _apply_setting_mutation(
                         )
                     return True, sync_res, "", False
 
-                if target_value is None or use_recorded_rb_char_restore:
+                if target_value is None or is_rollback:
                     target_char = ""
                     target_char_lang = ""
                     prev_char_lang: str | None = None
-                    if callable(apply_hook):
+                    if callable(apply_hook) and (not is_rollback or use_recorded_rb_char_restore):
                         characters = await cm.aload_characters()
                         catgirls = characters.get(_CHARACTER_CATGIRL_KEY) or {}
                         candidate_char = (
@@ -1725,7 +1732,7 @@ async def _apply_setting_mutation(
                 # cross_server settlement callbacks taking character_config_mutation_lock can
                 # never deadlock against this coroutine waiting on the barrier.
                 recent_clear_lock = asyncio.Lock()
-                init_one_succeeded = False
+                ledger_committed = False
                 memory_settled = False
                 recent_cleared = False
 
@@ -1791,7 +1798,7 @@ async def _apply_setting_mutation(
                 async def _on_memory_settled() -> None:
                     nonlocal memory_settled
                     memory_settled = True
-                    if init_one_succeeded:
+                    if ledger_committed:
                         await _do_clear_recent()
 
                 async def _rollback_persona_override_surgically() -> bool:
@@ -1846,6 +1853,8 @@ async def _apply_setting_mutation(
                         return False
 
                 init_one: Any = None
+                mgr: Any = None
+                expected_session: Any = None
                 try:
                     mgr = sm.get(lanlan_name) if is_current else None
                     if mgr is not None:
@@ -1962,32 +1971,7 @@ async def _apply_setting_mutation(
                                         current_ws = None
                                     if current_ws is None:
                                         new_mgr._reload_pending = True
-
-                    init_one_succeeded = True
-
-                    # Clear recent history ONLY after init_one succeeds and queued memory writes
-                    # settle (or immediately as fallback if settlement timed out / no manager);
-                    # late connector settlement re-runs _on_memory_settled -> _do_clear_recent.
-                    if expected_session is None:
-                        settle_mgr = sm.get(lanlan_name) or mgr
-                        settle_idle = (
-                            getattr(settle_mgr, "settle_session_memory_if_idle", None)
-                            if settle_mgr is not None and not getattr(settle_mgr, "is_starting", False)
-                            else None
-                        )
-                        if callable(settle_idle):
-                            try:
-                                await settle_idle(_on_memory_settled)
-                            except Exception as exc:
-                                logger.warning("self_settings persona idle memory settle error: %s", exc)
-                            if not recent_cleared:
-                                await _do_clear_recent()
-                        else:
-                            await _do_clear_recent()
-                    else:
-                        await _do_clear_recent()
                 except (Exception, asyncio.CancelledError) as exc:
-                    init_one_succeeded = False
                     logger.warning("[%s] self_settings persona_preset apply failed: %s", lanlan_name, exc)
                     await _rollback_persona_override_surgically()
                     if isinstance(exc, Exception):
@@ -2019,7 +2003,41 @@ async def _apply_setting_mutation(
                                 reinit_exc,
                             )
                     return {"success": False, "error": ledger_err}
-                return {
+
+                ledger_committed = True
+                runtime_sync_failed = False
+                # Clear recent history ONLY after both init_one AND ledger commit succeed
+                # and queued memory writes settle (or immediately as fallback if settlement
+                # timed out / no manager); late connector settlement re-runs
+                # _on_memory_settled -> _do_clear_recent with ownership + generation checks.
+                try:
+                    if expected_session is None:
+                        settle_mgr = sm.get(lanlan_name) or mgr
+                        settle_idle = (
+                            getattr(settle_mgr, "settle_session_memory_if_idle", None)
+                            if settle_mgr is not None and not getattr(settle_mgr, "is_starting", False)
+                            else None
+                        )
+                        if callable(settle_idle):
+                            try:
+                                await settle_idle(_on_memory_settled)
+                            except Exception as exc:
+                                logger.warning("self_settings persona idle memory settle error: %s", exc)
+                            if not recent_cleared:
+                                await _do_clear_recent()
+                        else:
+                            await _do_clear_recent()
+                    else:
+                        await _do_clear_recent()
+                except Exception as clear_exc:
+                    runtime_sync_failed = True
+                    logger.warning(
+                        "[%s] self_settings persona_preset post-commit recent clear failed: %s",
+                        lanlan_name,
+                        clear_exc,
+                    )
+
+                persona_result: dict[str, Any] = {
                     "success": True,
                     "change": change,
                     "old_value": old_preset_id,
@@ -2029,6 +2047,9 @@ async def _apply_setting_mutation(
                         f"{_format_value_display(spec, target_value, lang)}"
                     ),
                 }
+                if runtime_sync_failed:
+                    persona_result["runtime_sync_failed"] = True
+                return persona_result
 
         return await _run_cancellation_shielded(_commit_persona_preset_unit())
 
@@ -2185,20 +2206,33 @@ async def _emit_confirmation_card(
         return loc_self_settings(RESULT_CARD_WAITING, lang).format(label=label), True, card
 
     sent = False
+    superseded_before_send = False
+    slot_lock = _CARD_SEND_LOCKS.setdefault((lanlan_name or "", spec.key), asyncio.Lock())
     try:
-        for old_qid in card.superseded_question_ids:
-            try:
-                await ws.send_json(cards.closed_frame(lanlan_name, old_qid))
-            except Exception as exc:
-                logger.debug("[%s] self_settings supersede close send failed: %s", lanlan_name, type(exc).__name__)
+        async with slot_lock:
+            for old_qid in card.superseded_question_ids:
+                try:
+                    await ws.send_json(cards.closed_frame(lanlan_name, old_qid))
+                except Exception as exc:
+                    logger.debug(
+                        "[%s] self_settings supersede close send failed: %s",
+                        lanlan_name,
+                        type(exc).__name__,
+                    )
 
-        try:
-            await ws.send_json(cards.card_frame(card))
-            sent = True
-        except Exception as exc:
-            logger.warning("[%s] self_settings card send failed: %s", lanlan_name, type(exc).__name__)
+            # Re-verify that ``card`` is still the active pending card for this slot
+            # before emitting its frame so a superseded card can never render over its successor.
+            active_card = cards.get_card(card.task_id)
+            if active_card is None or active_card.question_id != card.question_id:
+                superseded_before_send = True
+            else:
+                try:
+                    await ws.send_json(cards.card_frame(card))
+                    sent = True
+                except Exception as exc:
+                    logger.warning("[%s] self_settings card send failed: %s", lanlan_name, type(exc).__name__)
     finally:
-        if not sent:
+        if not sent and not superseded_before_send:
             cards.withdraw(lanlan_name, card.question_id)
 
     if not sent:
@@ -2653,10 +2687,16 @@ async def handle_self_settings_action(
     if spec.key == "user.profile":
         is_noop = not _build_diffs(spec, state.get("value"), target_value, norm_lang)
     elif spec.key == "ui.language":
+        raw_override = state.get("raw_override")
+        norm_override = (
+            normalize_language_code(raw_override, format="full")
+            if isinstance(raw_override, str) and is_supported_language_code(raw_override)
+            else raw_override
+        )
         is_noop = (
-            state.get("raw_override") is None
+            norm_override is None
             if target_value is None
-            else value_matches(state.get("value"), target_value)
+            else (norm_override is not None and value_matches(norm_override, target_value))
         )
     else:
         is_noop = value_matches(state.get("value"), target_value)
@@ -2778,6 +2818,7 @@ async def execute_tool_call(
     via: str = "tool",
     websocket: Any = None,
     session_manager: dict | None = None,
+    abort_if_stale: Callable[[], bool] | None = None,
 ) -> tuple[str, bool]:
     """Main-session 2-param tool entry point returning ``(text_for_llm, acted_write_or_card)``."""
     args = arguments if isinstance(arguments, dict) else {}
@@ -2793,5 +2834,6 @@ async def execute_tool_call(
         via=via,
         websocket=websocket,
         session_manager=session_manager,
+        abort_if_stale=abort_if_stale,
     )
     return str(res.get("text") or ""), bool(res.get("acted"))

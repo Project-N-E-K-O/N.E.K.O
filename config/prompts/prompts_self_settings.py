@@ -890,6 +890,17 @@ CARD_REPORT_NOTE = {
     "pt": "Também acrescentaram: \"{text}\".",
 }
 
+CARD_REPORT_RUNTIME_SYNC_WARNING = {
+    "zh": "不过当前会话的实时刷新未能完成，可能需要重连或重启会话后生效；请如实提醒对方。",
+    "zh-TW": "不過目前對話的即時重新整理未能完成，可能需要重新連線或重新啟動對話後生效；請如實提醒對方。",
+    "en": "However, refreshing the active session failed, so it may only take effect after reconnecting or restarting the session; let them know honestly.",
+    "ja": "ただし現在のセッションへの即時反映に失敗したため、再接続またはセッション再起動後に反映される可能性があります。正直に伝えてください。",
+    "ko": "다만 현재 세션의 실시간 반영에 실패해 재연결 또는 세션 재시작 후 적용될 수 있습니다. 솔직하게 안내해 주세요.",
+    "ru": "Однако обновить текущую сессию сразу не удалось, поэтому изменение может вступить в силу после переподключения или перезапуска; честно предупредите об этом.",
+    "es": "Sin embargo, falló la actualización en vivo de la sesión actual, así que puede aplicarse al reconectar o reiniciar la sesión; avísalo con claridad.",
+    "pt": "Porém, a atualização em tempo real da sessão atual falhou, então pode entrar em vigor após reconectar ou reiniciar a sessão; avise com clareza.",
+}
+
 # English-bodied small-model system prompt (recognition tier) for intent extraction
 # and current-turn user authorization check (v5.2 §8.1 #2).
 SELF_SETTINGS_EXTRACTOR_SYSTEM_PROMPT = (
