@@ -22,7 +22,8 @@ const deformationSource = fs.readFileSync(
 // cap) and runs the ORIGINAL collision pass after each substep. Nothing else
 // changed: masses, the mass-ratio yield, restitution, the 220px/s impulse and
 // the per-tick timing are all original, and these tests pin that:
-//   - no pointer event ends with the dragged body inside another body;
+//   - dragging a heavier or equal-mass body never leaves it overlapping another
+//     body at pointermove end, while a lighter dragged body still yields by mass ratio;
 //   - the contact impulse after a fast swing is the original smack;
 //   - the dragged body still tracks the pointer exactly;
 //   - each body publishes once per pointermove even during contact sweeps;
@@ -331,6 +332,101 @@ test('sustained drag pushing yarn triggers collision deformation once across poi
   pointerX = yarn.x - r.body.width + 48 + 30;
   movePointer(r, pointerX, pointerY);
   assert.equal(yarnDeformations, 2, 'a fresh hit after separating must trigger deformation again');
+});
+
+test('sustained drag pushing yarn across 2-3 RAF frames per pointermove triggers deformation once', async () => {
+  for (const [framesBetweenMoves, frameMs, stepPx, label] of [
+    [2, 8, 12, '120Hz+ high-refresh 2x8ms gap'],
+    [3, 8, 12, '120Hz+ high-refresh 3x8ms gap'],
+    [3, 16, 18, 'slow pointer stream 3x16ms gap'],
+  ]) {
+    const r = runtime();
+    settleCat(r, 240);
+    const yarn = settleYarn(r, 345);
+    r.body.mass = 2; r.body.inverseMass = 0.5;
+    yarn.mass = 0.65; yarn.inverseMass = 1 / 0.65;
+    yarn.collisionDeformationProfile = { strength: 0.5 };
+    yarn.collisionDeformationElement = yarn.element;
+    let yarnDeformations = 0;
+    r.window.NekoCollisionDeformation.beginCollisionDeformation = (element) => {
+      if (element === yarn.element) yarnDeformations += 1;
+      return true;
+    };
+    grab(r, r.body);
+    let pointerX = r.body.x + 48;
+    const pointerY = r.body.y + 48;
+    for (let i = 0; i < 10; i += 1) {
+      pointerX += stepPx;
+      movePointer(r, pointerX, pointerY);
+      for (let f = 0; f < framesBetweenMoves; f += 1) {
+        await r.frame(frameMs);
+      }
+    }
+    assert.equal(yarnDeformations, 1,
+      `${label}: sustained push across ${framesBetweenMoves}x${frameMs}ms RAF frames must trigger deformation once`);
+  }
+});
+
+test('a single long multi-substep drag push triggers collision deformation once', () => {
+  const r = runtime();
+  settleCat(r, 260);
+  const yarn = settleYarn(r, 400);
+  r.body.mass = 2; r.body.inverseMass = 0.5;
+  yarn.mass = 0.65; yarn.inverseMass = 1 / 0.65;
+  yarn.collisionDeformationProfile = { strength: 0.5 };
+  yarn.collisionDeformationElement = yarn.element;
+  let yarnDeformations = 0;
+  r.window.NekoCollisionDeformation.beginCollisionDeformation = (element) => {
+    if (element === yarn.element) yarnDeformations += 1;
+    return true;
+  };
+  grab(r, r.body);
+  // Single move spanning many 16px substeps: starts clearly separated, contacts
+  // the yarn mid-sweep, and keeps pushing it across multiple subsequent substeps.
+  assert.equal(movePointer(r, r.body.x + 48 + 260, r.body.y + 48), true);
+  assert.equal(yarnDeformations, 1,
+    'a single pointermove pushing the yarn across multiple substeps must trigger deformation once');
+  assertNotOverlapping(r.context, r.body, yarn, 'cat and yarn stay separated after multi-substep push');
+});
+
+test('a held drag clears pending contact once the pushed yarn rebounds off a wall and strikes again', async () => {
+  const r = runtime();
+  settleCat(r, 910);
+  const yarn = settleYarn(r, 1020);
+  r.body.mass = 2; r.body.inverseMass = 0.5;
+  yarn.mass = 0.65; yarn.inverseMass = 1 / 0.65;
+  yarn.collisionDeformationProfile = { strength: 0.5 };
+  yarn.collisionDeformationElement = yarn.element;
+  const catHitDirections = [];
+  let wallHits = 0;
+  r.window.NekoCollisionDeformation.beginCollisionDeformation = (element, payload) => {
+    if (element === yarn.element && payload) {
+      if (payload.direction === 'left') catHitDirections.push(payload.direction);
+      if (payload.direction === 'right') wallHits += 1;
+    }
+    return true;
+  };
+  grab(r, r.body);
+  // Strike the yarn toward the right wall, then hold the cat completely still
+  // without issuing another pointermove or pointerup.
+  assert.equal(movePointer(r, r.body.x + 48 + 40, r.body.y + 48), true);
+  assert.equal(catHitDirections.length, 1, 'initial push triggers left-side yarn deformation');
+  let maxGap = 0;
+  let clearedWhileSeparated = false;
+  for (let i = 0; i < 160 && catHitDirections.length < 2; i += 1) {
+    await r.frame(16);
+    const gap = -overlapOf(r.context, r.body, yarn).x;
+    if (gap > maxGap) maxGap = gap;
+    if (gap > 40 && r.state.pendingDragSweepContacts.size === 0) {
+      clearedWhileSeparated = true;
+    }
+  }
+  assert.ok(wallHits >= 1, 'yarn must reach and rebound off the right wall');
+  assert.ok(maxGap > 50, `yarn must separate clearly before rebounding off the right wall (maxGap=${maxGap.toFixed(1)})`);
+  assert.equal(clearedWhileSeparated, true,
+    'pending drag contact must prune once the pushed yarn separates well past the hysteresis gap');
+  assert.equal(catHitDirections.length, 2,
+    'holding the cat stationary must not swallow deformation when the yarn bounces off the wall and hits the cat again');
 });
 
 test('first drag impact from settled state stamps deformation with current time so next RAF keeps it active', async () => {

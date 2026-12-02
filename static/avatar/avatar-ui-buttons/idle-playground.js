@@ -1940,8 +1940,32 @@ function _resolveNekoIdleCat1PlaygroundBodyCollisions(state, options = {}) {
         contacts.forEach((contactKey) => state.bodyCollisionContacts.add(contactKey));
     } else {
         if (state.pendingDragSweepContacts && state.pendingDragSweepContacts.size > 0) {
-            state.pendingDragSweepContacts.forEach((contactKey) => contacts.add(contactKey));
-            state.pendingDragSweepContacts.clear();
+            const retainGapPx = typeof _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SWEEP_STEP_PX === 'number'
+                ? _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SWEEP_STEP_PX * 1.5
+                : 24;
+            state.pendingDragSweepContacts.forEach((contactKey) => {
+                const ids = String(contactKey || '').split('\u0000');
+                const first = ids.length === 2 ? state.bodies.get(ids[0]) : null;
+                const second = ids.length === 2 ? state.bodies.get(ids[1]) : null;
+                if (!first || !second || first.actionControl || second.actionControl ||
+                    (!first.dragging && !second.dragging)) {
+                    state.pendingDragSweepContacts.delete(contactKey);
+                    return;
+                }
+                const firstRect = _getNekoIdleCat1PlaygroundBodyCollisionRect(first);
+                const secondRect = _getNekoIdleCat1PlaygroundBodyCollisionRect(second);
+                if (!firstRect || !secondRect) {
+                    state.pendingDragSweepContacts.delete(contactKey);
+                    return;
+                }
+                const overlapX = Math.min(firstRect.right, secondRect.right) - Math.max(firstRect.left, secondRect.left);
+                const overlapY = Math.min(firstRect.bottom, secondRect.bottom) - Math.max(firstRect.top, secondRect.top);
+                if (overlapX >= -retainGapPx && overlapY >= -retainGapPx) {
+                    contacts.add(contactKey);
+                } else {
+                    state.pendingDragSweepContacts.delete(contactKey);
+                }
+            });
         }
         state.bodyCollisionContacts = contacts;
     }
@@ -2751,6 +2775,9 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
         }
         return resolved;
     };
+    const dragContactRetainGapPx = typeof _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SWEEP_STEP_PX === 'number'
+        ? _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SWEEP_STEP_PX * 1.5
+        : 24;
     const isContactStillTouching = (contactKey) => {
         const separator = String.fromCharCode(0);
         const ids = String(contactKey || '').split(separator);
@@ -2763,7 +2790,8 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
         if (!firstRect || !secondRect) return false;
         const overlapX = Math.min(firstRect.right, secondRect.right) - Math.max(firstRect.left, secondRect.left);
         const overlapY = Math.min(firstRect.bottom, secondRect.bottom) - Math.max(firstRect.top, secondRect.top);
-        return overlapX >= -1 && overlapY >= -1;
+        const gapPx = (first.dragging || second.dragging) ? dragContactRetainGapPx : 1;
+        return overlapX >= -gapPx && overlapY >= -gapPx;
     };
     if (hasOtherBodies) {
         const sweepFromX = body.x;
