@@ -28,7 +28,7 @@ from memory.facts import FactExtractionFailed, FactStore
 from memory.introspection import _build_prompt
 from memory.pinned_facts import PinnedFactStore
 from memory.scopes import MemorySubject
-from utils.prompt_fence import fence_safe, render_prompt_template
+from utils.prompt_fence import render_prompt_template
 
 ROOT = Path(__file__).resolve().parents[2]
 LANGS = ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
