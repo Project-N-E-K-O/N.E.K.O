@@ -1,4 +1,22 @@
 {
+    "themePackages": {
+        "title": "Pacotes de temas",
+        "current": "Temas instalados",
+        "default": "Tema padrão",
+        "apply": "Aplicar",
+        "import": "Importar um pacote de tema",
+        "author": "Autor",
+        "light": "Prévia clara",
+        "dark": "Prévia escura",
+        "install": "Instalar",
+        "installed": "Pacote de tema instalado.",
+        "applied": "Tema atualizado.",
+        "invalid": "O formato do pacote de tema é inválido.",
+        "tooLarge": "O pacote de tema excede o limite de tamanho.",
+        "newer": "Este pacote requer uma versão mais recente do N.E.K.O.",
+        "changed": "O arquivo foi alterado. Selecione-o novamente.",
+        "failed": "Não foi possível concluir a ação. Tente novamente."
+    },
     "chatAvatar": {
         "custom": {
             "upload": "Carregar imagem",

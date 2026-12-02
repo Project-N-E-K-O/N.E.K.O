@@ -1,4 +1,22 @@
 {
+    "themePackages": {
+        "title": "主題包",
+        "current": "已安裝的主題",
+        "default": "預設主題",
+        "apply": "套用",
+        "import": "匯入主題包",
+        "author": "作者",
+        "light": "亮色預覽",
+        "dark": "暗色預覽",
+        "install": "安裝",
+        "installed": "主題包已安裝。",
+        "applied": "主題已更新。",
+        "invalid": "主題包格式無效。",
+        "tooLarge": "主題包超過大小限制。",
+        "newer": "此主題包適用於較新版本的 N.E.K.O.。",
+        "changed": "檔案已變更，請重新選擇。",
+        "failed": "操作未完成，請重試。"
+    },
     "chatAvatar": {
         "custom": {
             "upload": "上傳圖片",

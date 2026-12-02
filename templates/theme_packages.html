@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title data-i18n="themePackages.title">Theme packages</title>
+    <script src="/static/i18n-i18next.js"></script>
+    <script src="/static/theme-manager.js"></script>
+    <script src="/static/js/theme-packages-settings.js" defer></script>
+    <style>
+        :root { color-scheme: light; font: 16px system-ui, sans-serif; }
+        :root[data-theme="dark"] { color-scheme: dark; }
+        body { background: Canvas; color: CanvasText; margin: auto; padding: 2rem 1rem; max-width: 42rem; }
+        main, fieldset, #theme-preview { display: grid; gap: 1rem; }
+        h1, p { margin: 0; }
+        fieldset, #theme-preview { border: 1px solid color-mix(in srgb, CanvasText 24%, transparent); border-radius: .65rem; padding: 1rem; }
+        [hidden] { display: none !important; }
+        button, select, input { font: inherit; max-width: 100%; }
+        button, select { min-height: 2.25rem; }
+        .theme-actions { display: flex; flex-wrap: wrap; gap: .75rem; }
+        .swatches { display: flex; gap: .5rem; }
+        .swatch { display: inline-block; width: 2rem; height: 2rem; border-radius: .35rem; border: 1px solid GrayText; }
+        #theme-preview-name, #theme-preview-author, #theme-preview-description { overflow-wrap: anywhere; }
+    </style>
+</head>
+<body>
+<main>
+    <h1 data-i18n="themePackages.title">Theme packages</h1>
+    <fieldset>
+        <label for="theme-selection" data-i18n="themePackages.current">Installed themes</label>
+        <select id="theme-selection"></select>
+        <div class="theme-actions">
+            <button type="button" id="theme-apply" data-i18n="themePackages.apply">Apply</button>
+        </div>
+    </fieldset>
+    <fieldset>
+        <label for="theme-file" data-i18n="themePackages.import">Import a theme package</label>
+        <input id="theme-file" type="file" accept=".zip,application/zip">
+        <section id="theme-preview" hidden>
+            <strong id="theme-preview-name"></strong>
+            <p><span data-i18n="themePackages.author">Author</span> <span id="theme-preview-author"></span></p>
+            <p id="theme-preview-description" hidden></p>
+            <div><p data-i18n="themePackages.light">Light preview</p><div id="theme-preview-light" class="swatches"></div></div>
+            <div><p data-i18n="themePackages.dark">Dark preview</p><div id="theme-preview-dark" class="swatches"></div></div>
+            <button type="button" id="theme-install" data-i18n="themePackages.install">Install</button>
+        </section>
+    </fieldset>
+    <p id="theme-status" role="status" aria-live="polite"></p>
+</main>
+</body>
+</html>

@@ -1,4 +1,22 @@
 {
+    "themePackages": {
+        "title": "Theme packages",
+        "current": "Installed themes",
+        "default": "Default theme",
+        "apply": "Apply",
+        "import": "Import a theme package",
+        "author": "Author",
+        "light": "Light preview",
+        "dark": "Dark preview",
+        "install": "Install",
+        "installed": "Theme package installed.",
+        "applied": "Theme updated.",
+        "invalid": "This theme package is invalid.",
+        "tooLarge": "The theme package exceeds the size limit.",
+        "newer": "This package was made for a newer version of N.E.K.O.",
+        "changed": "The file changed. Select it again.",
+        "failed": "Could not complete the action. Try again."
+    },
     "chatAvatar": {
         "custom": {
             "upload": "Upload image",

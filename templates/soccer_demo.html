@@ -8,6 +8,7 @@
 <script id="soccer-runtime-config" type="application/json">{{ {"vrm_defaults": vrm_defaults} | tojson }}</script>
 <link rel="stylesheet" href="/static/game/games/soccer/soccer-demo.css?v={{ static_asset_version }}">
 
+    {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
 <body>
 <canvas id="game"></canvas>

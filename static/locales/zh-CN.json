@@ -1,4 +1,22 @@
 {
+    "themePackages": {
+        "title": "主题包",
+        "current": "已安装主题",
+        "default": "默认主题",
+        "apply": "应用",
+        "import": "导入主题包",
+        "author": "作者",
+        "light": "亮色预览",
+        "dark": "暗色预览",
+        "install": "安装",
+        "installed": "主题包已安装。",
+        "applied": "主题已更新。",
+        "invalid": "主题包格式无效。",
+        "tooLarge": "主题包超过大小限制。",
+        "newer": "此主题包适用于更新版本的 N.E.K.O.。",
+        "changed": "文件已变化，请重新选择。",
+        "failed": "操作未完成，请重试。"
+    },
     "chatAvatar": {
         "custom": {
             "upload": "上传图片",

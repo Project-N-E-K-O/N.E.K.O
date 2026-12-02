@@ -1,0 +1,148 @@
+import hashlib
+import io
+import json
+import stat
+import zipfile
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from main_routers import theme_packages_router
+from main_routers.system_router._shared import AUTOSTART_CSRF_TOKEN
+from services.theme_packages import MAX_PACKAGE_BYTES, ThemePackageError, ThemePackageStore, parse_package
+
+
+def pack(*, light=None, dark=None, version=1, entries=()):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("manifest.json", json.dumps({
+            "format_version": version, "id": "test", "name": "Test theme",
+            "author": "Neko", "version": "1.0.0", "description": "",
+        }))
+        archive.writestr("theme.json", json.dumps({
+            "vars": light if light is not None else {"--nts-accent": "#123abc"},
+            "dark_vars": dark if dark is not None else {},
+        }))
+        for name, data in entries:
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+def test_package_is_data_only_and_falls_back_per_mode():
+    theme = parse_package(pack(light={
+        "--nts-accent": "#123abc", "--nts-new-key": "ignored",
+        "--nts-user-bubble-gradient": "linear-gradient(135deg, rgba(2, 3, 4, 0.8) 0%, #ffaabb 100%)",
+        "--nts-chat-blur": "blur(8px)",
+    }, dark={"--nts-ai-bubble-text": "#fff"}))
+    assert theme.light["--nts-accent"] == "#123abc"
+    assert "--nts-new-key" not in theme.stylesheet()
+    assert theme.dark == {"--nts-ai-bubble-text": "#fff"}
+    assert theme.stylesheet().endswith(':root[data-theme="dark"]{--nts-ai-bubble-text:#fff}')
+
+
+@pytest.mark.parametrize("value", ["#abc; color:red", "var(--x)", "rgb(255,0,1000)", "url(https://neko.test/a)"])
+def test_rejects_invalid_typed_tokens(value):
+    with pytest.raises(ThemePackageError, match="invalid"):
+        parse_package(pack(light={"--nts-accent": value}))
+
+
+@pytest.mark.parametrize("path", ["../outside.png", "images/../outside.png", "images\\outside.png", "page.js", "theme.css"])
+def test_rejects_unrecognized_archive_paths(path):
+    with pytest.raises(ThemePackageError, match="invalid"):
+        parse_package(pack(entries=[(path, b"")]))
+
+
+def test_rejects_links_case_collisions_and_wrong_image_type():
+    link = zipfile.ZipInfo("images/link.png")
+    link.create_system = 3
+    link.external_attr = (stat.S_IFLNK | 0o777) << 16
+    for entries in [
+        [(link, b"target")],
+        [("images/one.png", b"x"), ("images/ONE.png", b"x")],
+        [("images/one.png", b"<svg></svg>")],
+    ]:
+        with pytest.raises(ThemePackageError, match="invalid"):
+            parse_package(pack(entries=entries))
+
+
+def test_rejects_oversized_and_newer_packages():
+    for data in [
+        bytes(MAX_PACKAGE_BYTES + 1),
+        pack(entries=[("images/big.png", bytes(4 * 1024 * 1024 + 1))]),
+        pack(entries=[(f"images/img{i}.png", b"") for i in range(299)]),
+        pack(entries=[(f"images/img{i}.png", bytes(4 * 1024 * 1024)) for i in range(7)]),
+    ]:
+        with pytest.raises(ThemePackageError, match="tooLarge"):
+            parse_package(data)
+    with pytest.raises(ThemePackageError, match="newer"):
+        parse_package(pack(version=2))
+
+
+def test_image_is_rebound_to_package_and_must_exist():
+    picture = io.BytesIO()
+    Image.new("RGB", (1, 1), "#552244").save(picture, format="PNG")
+    light = {"--nts-chat-bg-image": 'url("images/a.png")'}
+    with pytest.raises(ThemePackageError, match="invalid"):
+        parse_package(pack(light=light))
+    theme = parse_package(pack(light=light, entries=[("images/a.png", picture.getvalue())]))
+    assert theme.images["a.png"][1] == "image/png"
+    assert f'/api/theme-packages/image/{theme.info["sha256"]}/a.png' in theme.stylesheet()
+    with pytest.raises(ThemePackageError, match="invalid"):
+        parse_package(pack(entries=[("images/a.jpg", picture.getvalue())]))
+
+
+def test_install_select_switch_reset_and_detect_bad_integrity(tmp_path):
+    store = ThemePackageStore(tmp_path)
+    first, second = pack(), pack(light={"--nts-accent": "#ffffff"})
+    first_id = hashlib.sha256(first).hexdigest()
+    second_id = hashlib.sha256(second).hexdigest()
+    with pytest.raises(ThemePackageError, match="changed"):
+        store.install(first, second_id)
+    store.install(first, first_id)
+    store.install(second, second_id)
+    assert store.active() is None
+    store.select(first_id)
+    assert ThemePackageStore(tmp_path).active().light == {"--nts-accent": "#123abc"}
+    store.select(second_id)
+    assert ThemePackageStore(tmp_path).active().light == {"--nts-accent": "#ffffff"}
+    (tmp_path / f"{second_id}.zip").write_bytes(first)
+    assert store.active() is None
+    store.select(None)
+    assert (tmp_path / "active").read_text() == ""
+
+
+def test_host_routes_require_local_same_origin_csrf_and_explicit_apply(tmp_path, monkeypatch):
+    monkeypatch.setattr(theme_packages_router, "_store", lambda: ThemePackageStore(tmp_path))
+    app = FastAPI()
+    app.include_router(theme_packages_router.router)
+    base = "/api/theme-packages"
+    data = pack()
+    digest = hashlib.sha256(data).hexdigest()
+    headers = {
+        "Origin": "http://127.0.0.1:48911",
+        "Sec-Fetch-Site": "same-origin",
+        "X-CSRF-Token": AUTOSTART_CSRF_TOKEN,
+    }
+    zip_headers = {**headers, "Content-Type": "application/zip"}
+    with TestClient(app, base_url="http://127.0.0.1:48911", client=("127.0.0.1", 12345)) as client:
+        assert client.post(base + "/preview", content=data).status_code == 403
+        assert client.post(base + "/preview", content=data, headers={
+            **zip_headers, "Origin": "http://127.0.0.1:48916", "Sec-Fetch-Site": "same-site",
+        }).status_code == 403
+        assert client.post(base + "/preview", content=data, headers={
+            **zip_headers, "X-CSRF-Token": "invalid",
+        }).status_code == 403
+        preview = client.post(base + "/preview", content=data, headers=zip_headers)
+        assert preview.status_code == 200
+        assert preview.json()["sha256"] == digest
+        assert client.get(base).json() == {"packages": [], "active": None}
+        assert client.post(base + "/install", params={"sha256": digest}, content=data, headers=zip_headers).status_code == 200
+        assert client.get(base + "/active.css").text == ""
+        assert client.put(base + "/active", json={"sha256": digest}, headers=headers).status_code == 204
+        assert "#123abc" in client.get(base + "/active.css").text
+        assert client.put(base + "/active", json={"sha256": None}, headers=headers).status_code == 204
+        assert client.get(base + "/active.css").text == ""
+    with TestClient(app, client=("203.0.113.10", 12345)) as remote:
+        assert remote.get(base + "/active.css").status_code == 404

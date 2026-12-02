@@ -35,6 +35,7 @@ function isAvatarFramedSettingsWindowUrl(finalUrl) {
             || finalUrl.startsWith('/voice_identity')
             || finalUrl.startsWith('/memory_browser')
             || finalUrl.startsWith('/emote_maker')
+            || finalUrl.startsWith('/settings/theme-packages')
         );
 }
 
@@ -3680,6 +3681,8 @@ const AvatarPopupMixin = {
                                 windowName = 'neko_memory_browser';
                             } else if (typeof finalUrl === 'string' && finalUrl.startsWith('/emote_maker')) {
                                 windowName = 'neko_emote_maker';
+                            } else if (typeof finalUrl === 'string' && finalUrl.startsWith('/settings/theme-packages')) {
+                                windowName = 'neko_theme_packages';
                             }
                             features = getAvatarNavigationWindowFeatures(finalUrl);
                         }
@@ -3925,6 +3928,9 @@ const AvatarPopupMixin = {
                 { id: 'memory', label: window.t ? window.t('settings.menu.memoryBrowser') : '记忆浏览', labelKey: 'settings.menu.memoryBrowser', icon: '/static/icons/memory_icon.png', action: 'navigate', url: '/memory_browser' },
             ];
 
+            if (document.getElementById('neko-theme-package')) {
+                settingsItems.push({ id: 'theme-packages', label: window.t ? window.t('themePackages.title') : '主题包', labelKey: 'themePackages.title', icon: '/static/favicon.ico', action: 'navigate', url: '/settings/theme-packages' });
+            }
             settingsItems.forEach(item => {
                 const menuItem = this._createMenuItem(item);
                 popup.appendChild(menuItem);

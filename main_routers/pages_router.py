@@ -35,7 +35,6 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-
 from .local_access import is_direct_loopback_request
 from .shared_state import get_templates
 from .visit_router.local_guard import require_visit_enabled
@@ -95,8 +94,8 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/css/index.css",
     _PROJECT_ROOT / "static/css/window_controls.css",
     _PROJECT_ROOT / "static/js/window_controls.js",
-    _PROJECT_ROOT / "static/js/host-appearance.js",
-    _PROJECT_ROOT / "static/css/dark-mode.css",
+    _PROJECT_ROOT / "static/js/theme-packages.js",
+    _PROJECT_ROOT / "static/js/theme-packages-settings.js",
     _PROJECT_ROOT / "static/tutorial/yui-guide/days/day1-home-guide.js",
     _PROJECT_ROOT / "static/tutorial/yui-guide/days/day2-screen-voice-guide.js",
     _PROJECT_ROOT / "static/tutorial/yui-guide/days/day3-interaction-guide.js",
@@ -236,12 +235,6 @@ def _static_assets_ctx() -> dict:
     return {"static_asset_version": cached_version}
 
 
-def _appearance_ctx(request: Request) -> dict[str, bool]:
-    return {
-        "private_appearance": is_direct_loopback_request(request),
-    }
-
-
 def _latest_asset_mtime(paths) -> int:
     latest_mtime = 0
     for path in paths:
@@ -285,7 +278,6 @@ async def get_default_index(request: Request):
         "request": request,
         **_vrm_defaults_ctx(),
         **_static_assets_ctx(),
-        **_appearance_ctx(request),
         **_react_chat_assets_ctx(),
     })
 
@@ -512,7 +504,6 @@ async def get_chat_page(request: Request):
         "initial_chat_host_kind": "compact",
         **_vrm_defaults_ctx(),
         **_static_assets_ctx(),
-        **_appearance_ctx(request),
         **_react_chat_assets_ctx(),
     })
 
@@ -548,7 +539,6 @@ async def get_chat_full_page(request: Request):
         "initial_chat_host_kind": "full",
         **_vrm_defaults_ctx(),
         **_static_assets_ctx(),
-        **_appearance_ctx(request),
         **_react_chat_assets_ctx(),
     })
 
@@ -573,7 +563,6 @@ async def get_web_chat_compact_page(request: Request):
         "initial_chat_surface_mode": "compact",
         **_vrm_defaults_ctx(),
         **_static_assets_ctx(),
-        **_appearance_ctx(request),
         **_react_chat_assets_ctx(),
     })
 
@@ -662,6 +651,5 @@ async def get_index(request: Request, lanlan_name: str):
         "request": request,
         **_vrm_defaults_ctx(),
         **_static_assets_ctx(),
-        **_appearance_ctx(request),
         **_react_chat_assets_ctx(),
     })

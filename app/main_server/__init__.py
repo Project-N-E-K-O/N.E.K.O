@@ -213,11 +213,13 @@ from main_routers.workshop_router import (
     sync_workshop_character_cards,
     warmup_ugc_cache,
 )  # noqa
+from main_routers.local_access import is_direct_loopback_request  # noqa
 
 # Resolve templates through _get_app_root.
 template_dir = _get_app_root()
 
 templates = Jinja2Templates(directory=template_dir)
+templates.env.globals["theme_packages_available"] = is_direct_loopback_request
 
 
 def initialize_steamworks(*, quiet: bool = False):

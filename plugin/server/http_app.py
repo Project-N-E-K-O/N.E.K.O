@@ -382,9 +382,6 @@ def build_plugin_server_app(
         return response
 
     app.include_router(health_router)
-    from plugin.server.messaging.handlers.appearance import router as appearance_router
-
-    app.include_router(appearance_router)
     app.include_router(documents_router)
     app.include_router(plugins_router)
     from plugin.server.routes.plugin_consent import (

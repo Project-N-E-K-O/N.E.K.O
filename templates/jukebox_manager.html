@@ -366,6 +366,7 @@
             box-shadow: 0 12px 30px rgba(2, 8, 23, 0.42) !important;
         }
     </style>
+    {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
 <body>
     <script>

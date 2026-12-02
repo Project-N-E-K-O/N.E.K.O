@@ -318,6 +318,7 @@
     <link rel="stylesheet" href="/static/css/edge-peek.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/dark-mode.css">
     <script src="/static/theme-manager.js"></script>
+    {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
 
 <body>

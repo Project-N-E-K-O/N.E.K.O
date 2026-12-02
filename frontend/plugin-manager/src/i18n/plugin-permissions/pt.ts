@@ -1,10 +1,6 @@
 import type { PermissionLabels } from './en-US'
 
 const labels: PermissionLabels = {
-  plugin_sdk_appearance_publish: {
-    title: 'Alterar a aparência do N.E.K.O',
-    description: 'Pode aplicar temas ao mascote e ao chat. Selecione «Sempre permitir» para manter o tema após fechar o painel do plugin.',
-  },
   plugin_sdk_models_invoke: {
     title: 'Usar modelos de IA (pode ter custo)',
     description: 'Pode chamar modelos de IA pelo gateway de modelos do N.E.K.O, o que pode gerar custos de uso.',

@@ -912,7 +912,7 @@ def test_every_issue_code_has_a_message_in_all_locales():
 
 def test_permission_ids_cover_the_legacy_capabilities():
     assert set(capability_analysis.LEGACY_CAPABILITY_PERMISSIONS.values()) <= set(PERMISSION_IDS)
-    assert len(PERMISSION_IDS) == len(set(PERMISSION_IDS))
+    assert len(PERMISSION_IDS) == len(set(PERMISSION_IDS)) == 10
 
 
 # --- consent comparison across names ----------------------------------------------

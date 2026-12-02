@@ -1,10 +1,6 @@
 import type { PermissionLabels } from './en-US'
 
 const labels: PermissionLabels = {
-  plugin_sdk_appearance_publish: {
-    title: '變更 N.E.K.O 外觀',
-    description: '可為桌寵和聊天套用主題。選擇「一律允許」後，關閉外掛面板也能保留主題。',
-  },
   plugin_sdk_models_invoke: {
     title: '呼叫 AI 模型（可能產生費用）',
     description: '可能透過 N.E.K.O 的模型閘道呼叫 AI 模型，可能產生用量費用。',

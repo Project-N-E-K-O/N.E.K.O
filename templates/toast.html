@@ -29,6 +29,7 @@
         }
     </style>
     {% endif %}
+    {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
 <body>
     {% if not is_avatar_drag_hint %}

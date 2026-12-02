@@ -1,10 +1,6 @@
 import type { Label } from './shared'
 
 const labels = {
-  plugin_sdk_appearance_publish: {
-    title: 'Change N.E.K.O.’s appearance',
-    description: 'May apply themes to the desktop pet and chat. Select “Always allow” to keep a theme active when the plugin panel is closed.',
-  },
   plugin_sdk_models_invoke: {
     title: 'Use AI models (may incur costs)',
     description: "May call AI models through N.E.K.O's model gateway, which can incur usage costs.",
