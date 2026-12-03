@@ -724,7 +724,34 @@ def admit(
             # queue card with the old socket, so show where it stands again.
             _send_control(terminal, "queue", state=_queue_state(roster))
         _ensure_reservation_timer(roster)
+        if holder is not None:
+            _resync_focus_soon(roster)
     return terminal
+
+
+def _resync_focus_soon(roster: _Roster) -> None:
+    """Re-send the current focus glow for a read-only page that just joined.
+
+    A single window gets it from ``greeting_check``, which a read-only page's
+    socket may not send; later changes already reach it through the copy hook.
+    The manager re-sends on the controller's socket, so the frames reach every
+    read-only page the same way (the controller sees its current state again).
+    """
+    manager = roster.manager()
+    resync = getattr(manager, "resync_focus_for_new_window", None)
+    if not callable(resync):
+        return
+
+    async def run() -> None:
+        try:
+            await resync()
+        except Exception:
+            logger.debug("[%s] focus resync for a read-only terminal failed", roster.lanlan_name, exc_info=True)
+
+    try:
+        _spawn(run())
+    except RuntimeError:
+        pass  # no running loop (synchronous caller): nothing to re-send on
 
 
 @dataclass(eq=False)

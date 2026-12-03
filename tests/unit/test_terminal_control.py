@@ -1829,3 +1829,40 @@ async def test_take_now_approved_during_the_previous_switch_callbacks_goes_throu
     await _until(lambda: c.control("role")[-1]["role"] == "controller")
     assert manager.websocket is c
     await _close((a, a_task), (b, b_task), (c, c_task))
+
+
+class _FocusManager(_Manager):
+    """Re-sends the focus glow on its websocket, like main_logic/core/focus.py."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.focus_resyncs = 0
+
+    async def resync_focus_for_new_window(self) -> None:
+        self.focus_resyncs += 1
+        if self.websocket is not None:
+            await self.websocket.send_json({"type": "focus_charge", "level": 0.7})
+            await self.websocket.send_json({"type": "focus_state", "active": True})
+
+
+@pytest.mark.asyncio
+async def test_reader_joining_mid_focus_gets_the_current_focus_glow(monkeypatch) -> None:
+    # A page that joins read-only while the character is already focusing sees
+    # the glow at once; later changes reach it through the copy hook anyway.
+    manager = _FocusManager()
+    _ids = _install(monkeypatch, manager)
+    a = _LiveSocket("tid-a", "pid-a")
+    a_task = _connect(a)
+    await _until(lambda: manager.websocket is a)
+    await _settle()
+    assert manager.focus_resyncs == 0  # a single terminal: nothing new
+
+    b = _LiveSocket("tid-b", "pid-b")
+    b_task = _connect(b)
+    await _until(lambda: [f for f in b.frames() if f.get("type") == "focus_state"])
+
+    assert manager.focus_resyncs == 1
+    glow = [f for f in b.frames() if f.get("type", "").startswith("focus_")]
+    assert glow == [{"type": "focus_charge", "level": 0.7}, {"type": "focus_state", "active": True}]
+    assert b.control("role")[-1]["role"] == "readonly"
+    await _close((a, a_task), (b, b_task))
