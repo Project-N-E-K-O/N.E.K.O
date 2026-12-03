@@ -207,6 +207,24 @@ def _topic_interest_too_short(interest: str) -> bool:
     return True
 
 
+def _one_line(value: object) -> str:
+    """``fence_safe`` text on a single line.
+
+    Placed inside a block it can then neither close the block nor start a
+    line of its own there (a turn nobody said, a signal nobody measured).
+    """
+    return " ".join(fence_safe("" if value is None else str(value)).split())
+
+
+def _drop_echoed_markers(raw: str) -> str:
+    """A reply without the block markers the model copied out of its prompt.
+
+    What these calls return is spliced into other prompts (or sent to a search
+    engine), where a copied marker line would read as the end of a block.
+    """
+    return _ECHOED_MARKER_RE.sub(" ", raw)
+
+
 def _format_conversation(
     user_msgs: list[tuple[float, str]],
     ai_msgs: list[tuple[float, str]],
@@ -215,9 +233,8 @@ def _format_conversation(
 
     Each side is capped to ``_MAX_CONV_TURNS_PER_SIDE`` (most recent),
     each text truncated to ``_MAX_CONV_TOKENS_PER_TURN`` tokens. Empty
-    input returns a placeholder so the prompt still parses. Each text goes
-    through ``fence_safe`` first, so a turn cannot close the block the
-    caller puts these lines in.
+    input returns a placeholder so the prompt still parses. Each text is
+    put on one line through ``_one_line`` first: one turn, one line.
     """
     items: list[tuple[float, str, str]] = []
     for ts, text in user_msgs[-_MAX_CONV_TURNS_PER_SIDE:]:
@@ -238,7 +255,7 @@ def _format_conversation(
             age_str = f'{int(age / 60)}min ago'
         else:
             age_str = f'{int(age / 3600)}h ago'
-        stripped = fence_safe(text).strip()
+        stripped = _one_line(text)
         clip = truncate_to_tokens(stripped, _MAX_CONV_TOKENS_PER_TURN)
         if clip != stripped:
             clip = clip + '…'
@@ -249,11 +266,10 @@ def _format_conversation(
 def _format_signals(snapshot_view: dict[str, Any]) -> str:
     """Render a structured-signals dict as compact ``key: value`` lines.
 
-    Values are window titles and the like, so each goes through ``fence_safe``
-    (as a string first: it reads a bare ``0`` or ``False`` as empty).
+    Values are window titles and the like, so each goes through ``_one_line``.
     """
     return '\n'.join(
-        f'{k}: {fence_safe(str(v))}' for k, v in snapshot_view.items() if v is not None
+        f'{k}: {_one_line(v)}' for k, v in snapshot_view.items() if v is not None
     )
 
 
@@ -308,6 +324,7 @@ async def call_activity_guess(
     raw = await _invoke_emotion_tier(prompt, timeout=timeout, label='activity_guess')
     if raw is None:
         return None
+    raw = _drop_echoed_markers(raw)
 
     parsed = _safe_parse_json(raw)
     if not isinstance(parsed, dict):
@@ -358,6 +375,7 @@ async def call_open_threads(
     raw = await _invoke_emotion_tier(prompt, timeout=timeout, label='open_threads')
     if raw is None:
         return None
+    raw = _drop_echoed_markers(raw)
 
     parsed = _safe_parse_json(raw)
     if not isinstance(parsed, dict):
@@ -400,6 +418,7 @@ async def call_topic_candidates(
     raw = await _invoke_emotion_tier(prompt, timeout=timeout, label='topic_candidates')
     if raw is None:
         return None
+    raw = _drop_echoed_markers(raw)
 
     parsed = _safe_parse_json(raw)
     if not isinstance(parsed, dict):
@@ -580,22 +599,21 @@ async def derive_deep_search_query(
     keyword-joined floor query.
     """
     # The three values come from a model's reading of the conversation and from
-    # a web search; fence_safe keeps them from closing the block they sit in.
-    interest = fence_safe(interest).strip()
+    # a web search; _one_line keeps them from closing the block they sit in.
+    interest = _one_line(interest)
     if not interest:
         return None
     lang_key = _normalize_lang(lang)
     template = _select_lang_template(DEEP_SEARCH_QUERY_PROMPTS, lang_key)
     prompt = template.format(
         interest=interest[:120],
-        keywords=fence_safe(", ".join(k for k in (keywords or []) if k)).strip()[:120] or "(none)",
-        floor_angle=fence_safe(floor_angle).strip()[:200] or "(none)",
+        keywords=_one_line(", ".join(k for k in (keywords or []) if k))[:120] or "(none)",
+        floor_angle=_one_line(floor_angle)[:200] or "(none)",
     )
     raw = await _invoke_capable_tier(prompt, timeout=timeout, label='topic_deep_query')
     if raw is None:
         return None
-    # A block marker copied out of the prompt is not part of the answer.
-    raw = _ECHOED_MARKER_RE.sub(" ", raw)
+    raw = _drop_echoed_markers(raw)
     parsed = _safe_parse_json(raw)
     query = ""
     if isinstance(parsed, dict):
