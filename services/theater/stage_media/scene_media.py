@@ -1020,11 +1020,25 @@ class SceneCGMixin(object):
         # ``cache_only`` asks for a cached illustration without starting generation (the page
         # uses it while images are off); it never spends an image or a chat-model call.
         if payload.get('cache_only'):
+            # Checked again in a fresh lock region: a same-key job may have finished since the
+            # check above, and the caller asked for that cached illustration.
+            with st['lock']:
+                cached = st['index'].get(key)
+                if cached and (cached.get('cg') or {}).get('url'):
+                    return 200, {'ok': True, 'cached': True, 'media_id': None, 'key': key,
+                                 'result': _public_media(cached)}
             return 409, {'ok': False, 'reason': 'source_disabled'}
         if not self.source_allows('image'):
             # 409, not 403: the page's transport re-sends a 403 POST once as a stale CSRF token.
             return 409, {'ok': False, 'reason': 'source_disabled'}
         with st['lock']:
+            # Checked again: the settings read above sits between the two lock regions, and a
+            # same-key job can finish and write its index entry in that gap. Starting a job then
+            # would generate, and bill, the same illustration twice (review round 17, B1R).
+            cached = st['index'].get(key)
+            if cached and (cached.get('cg') or {}).get('url'):
+                return 200, {'ok': True, 'cached': True, 'media_id': None, 'key': key,
+                             'result': _public_media(cached)}
             for j in st['jobs'].values():
                 if j['key'] == key and j['state'] in ('queued', 'card', 'cg'):
                     return 200, {'ok': True, 'cached': False, 'media_id': j['id'], 'key': key}

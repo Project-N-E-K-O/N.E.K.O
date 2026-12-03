@@ -277,6 +277,74 @@ def test_an_in_progress_illustration_is_still_shared(tmp_path, monkeypatch):
     assert status == 200 and body['cached'] is False and body['media_id'] == 'md-run'
 
 
+def test_an_illustration_indexed_between_the_two_locks_is_not_generated_again(tmp_path, monkeypatch):
+    """B1R: the source-settings read sits between the two lock regions, so a same-key job can
+    finish and write its index entry in that gap. The second region must see it, or the same
+    illustration is generated (and paid for) twice."""
+    svc = _service(tmp_path)
+    monkeypatch.setattr(GSM, 'threading', types.SimpleNamespace(
+        Thread=_NoThread, RLock=threading.RLock, Lock=threading.Lock,
+        BoundedSemaphore=threading.BoundedSemaphore))
+    key = 'cg_' + GSM.norm_key('|'.join(['classroom', 'hello', 'event', 'she waves', '']))
+    st = svc._media_state()
+    runs = []
+    monkeypatch.setattr(svc, '_cg_run', lambda *a, **k: runs.append(1))
+
+    def allows(what):
+        # Simulate the peer job finishing right here, between the cache check and the job start.
+        if what == 'image' and not st['index'].get(key):
+            st['index'][key] = {'key': key, 'kind': 'event', 'show': 's', 'because': 'b', 'line': 'l',
+                                'prompt': 'p', 'body': 'b', 'cg': {'url': '/u.png'}}
+        return True
+
+    svc.source_allows = allows
+    status, body = svc.cg_start(_cg_payload())
+    assert status == 200 and body['cached'] is True
+    assert body['result']['cg']['url'] == '/u.png'
+    assert 'prompt' not in body['result'] and 'body' not in body['result']
+    assert st['jobs'] == {}       # no new job for this key
+    assert runs == []             # the illustration was not generated a second time
+
+
+def test_an_illustration_indexed_between_the_two_locks_is_not_generated_again_cache_only(tmp_path, monkeypatch):
+    """The same gap matters for ``cache_only``: a job that finishes while we do not hold the
+    lock (here: right as the first check releases it) must be served, not refused as a miss."""
+    svc = _service(tmp_path)
+    monkeypatch.setattr(GSM, 'threading', types.SimpleNamespace(
+        Thread=_NoThread, RLock=threading.RLock, Lock=threading.Lock,
+        BoundedSemaphore=threading.BoundedSemaphore))
+    key = 'cg_' + GSM.norm_key('|'.join(['classroom', 'hello', 'event', 'she waves', '']))
+    st = svc._media_state()
+    entry = {'key': key, 'kind': 'event', 'show': 's', 'because': 'b', 'line': 'l',
+             'prompt': 'p', 'body': 'b', 'cg': {'url': '/u.png'}}
+
+    class _Lock:
+        """Writes the finished job's index entry as the first lock region is released."""
+
+        def __init__(self, inner, on_first_exit):
+            self._inner = inner
+            self._once = on_first_exit
+
+        def __enter__(self):
+            return self._inner.__enter__()
+
+        def __exit__(self, *exc):
+            result = self._inner.__exit__(*exc)
+            if self._once is not None:
+                action, self._once = self._once, None
+                action()
+            return result
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    st['lock'] = _Lock(st['lock'], lambda: dict.__setitem__(st['index'], key, entry))
+    status, body = svc.cg_start(_cg_payload(cache_only=True))
+    assert status == 200 and body['cached'] is True
+    assert body['result']['cg']['url'] == '/u.png'
+    assert st['jobs'] == {}
+
+
 # ---------------------------------------------------------------- L6: the state is created once
 
 def test_media_state_is_created_once_under_concurrency(tmp_path, monkeypatch):
