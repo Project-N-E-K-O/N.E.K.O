@@ -808,7 +808,11 @@ async def read_current_setting_value(
     *,
     session_manager: dict | None = None,
 ) -> tuple[bool, Any]:
-    """Read the current effective value for ``spec``; fail-soft returns ``(False, None)``."""
+    """Read the current value for ``spec``; fail-soft returns ``(False, None)``.
+
+    For ``ui.language``, returns the normalized ``raw_override`` (``None`` when
+    following system default) so reset-to-default checks match ledger ``new_value``.
+    """
     if spec is None or not spec.is_writable:
         return False, None
     try:
@@ -824,6 +828,11 @@ async def read_current_setting_value(
         return False, None
     if not isinstance(state, dict) or "value" not in state:
         return False, None
+    if spec.key == "ui.language" and "raw_override" in state:
+        raw_override = state.get("raw_override")
+        if isinstance(raw_override, str) and is_supported_language_code(raw_override):
+            return True, normalize_language_code(raw_override, format="full")
+        return True, raw_override
     return True, state.get("value")
 
 

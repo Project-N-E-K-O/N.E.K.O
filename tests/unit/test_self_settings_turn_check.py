@@ -3416,3 +3416,111 @@ async def test_r8_1_claimed_done_undo_requires_actual_rollback_record(env, monke
     assert out_real_undo.action == ""
     assert out_real_undo.reason == "recent_ledger_match"
     assert env.mgr.proactive_callbacks == []
+
+
+@pytest.mark.asyncio
+async def test_r9_1_claimed_done_ui_language_reset_checks_raw_override(env, monkeypatch) -> None:
+    # 1. Ledger has recent ui.language reset (new_value=None), panel override is "ja" -> MUST emit no_record!
+    await env.prefs.asave_ui_language_override("ja")
+    reset_rec = await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="ui.language",
+        target_scope="global",
+        risk="medium",
+        via="tool",
+        old_value="ja",
+        new_value=None,
+    )
+    reset_ts = datetime.fromisoformat(reset_rec["created_at"].replace("Z", "+00:00")).timestamp()
+
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "ui.language"})
+    env.mgr.proactive_callbacks.clear()
+    out_still_ja = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="把界面语言改成跟随系统默认",
+        user_text="帮我把界面语言设为跟随系统默认",
+        reply_text="已经改成跟随系统默认了",
+        lang="zh",
+        event_id="ev-r9-1-reset-but-ja",
+        conversation_id="conv-live-1",
+        clock=lambda: reset_ts + 5.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_still_ja.action == "corrected"
+    assert out_still_ja.reason == "no_record"
+    assert len(env.mgr.proactive_callbacks) == 1
+
+    # 2. Panel override is actually None -> matches ledger new_value=None silently!
+    await env.prefs.asave_ui_language_override(None)
+    env.mgr.proactive_callbacks.clear()
+    out_genuinely_reset = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="把界面语言改成跟随系统默认",
+        user_text="帮我把界面语言设为跟随系统默认",
+        reply_text="已经改成跟随系统默认了",
+        lang="zh",
+        event_id="ev-r9-1-reset-ok",
+        conversation_id="conv-live-1",
+        clock=lambda: reset_ts + 6.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_genuinely_reset.action == ""
+    assert out_genuinely_reset.reason == "recent_ledger_match"
+    assert env.mgr.proactive_callbacks == []
+
+    # 3. Ledger has recent ui.language explicit "ja" (new_value="ja"), panel override is None -> MUST emit no_record!
+    ja_rec = await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="ui.language",
+        target_scope="global",
+        risk="medium",
+        via="tool",
+        old_value=None,
+        new_value="ja",
+    )
+    ja_ts = datetime.fromisoformat(ja_rec["created_at"].replace("Z", "+00:00")).timestamp()
+
+    env.mgr.proactive_callbacks.clear()
+    out_explicit_but_none = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="把界面语言改成日语",
+        user_text="帮我把界面语言改成日语",
+        reply_text="已经把界面语言改成日语了",
+        lang="zh",
+        event_id="ev-r9-1-ja-but-none",
+        conversation_id="conv-live-1",
+        clock=lambda: ja_ts + 5.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_explicit_but_none.action == "corrected"
+    assert out_explicit_but_none.reason == "no_record"
+    assert len(env.mgr.proactive_callbacks) == 1
+
+    # 4. Boolean-only fallback ledger (no latest_recent_applied_change) fails closed for undo claims!
+    class _BoolOnlyLedger:
+        async def has_recent_applied_change(self, *_args: Any, **_kwargs: Any) -> bool:
+            return True
+
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled"})
+    env.mgr.proactive_callbacks.clear()
+    out_bool_undo = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="撤销字幕设置",
+        user_text="帮我撤销刚才的字幕设置",
+        reply_text="已经帮你撤销字幕设置了",
+        lang="zh",
+        event_id="ev-r9-1-bool-ledger-undo",
+        conversation_id="conv-live-1",
+        ledger=_BoolOnlyLedger(),  # type: ignore[arg-type]
+        config_manager=env.cm,
+    )
+    assert out_bool_undo.action == "corrected"
+    assert out_bool_undo.reason == "no_record"
+    assert len(env.mgr.proactive_callbacks) == 1

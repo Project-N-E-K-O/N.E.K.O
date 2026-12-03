@@ -380,9 +380,6 @@ def _setting_value_matches(spec: Any, current_val: Any, expected_val: Any) -> bo
     if spec.key == "proactive.mode" and isinstance(expected_val, dict) and isinstance(current_val, str):
         if "proactiveChatEnabled" in expected_val:
             return value_matches(current_val, infer_proactive_mode(expected_val))
-    if spec.key == "ui.language" and expected_val is None:
-        # Reset-to-system-default stores None while read_current_setting_value returns the effective locale.
-        return True
     return value_matches(current_val, expected_val)
 
 
@@ -965,7 +962,7 @@ async def handle_self_settings_turn_check(
                     if recent_matched and is_undo_claim:
                         if str(recent_record.get("via") or "").strip().lower() != "rollback":
                             recent_matched = False
-                else:
+                elif not is_undo_claim:
                     recent_matched = bool(
                         await active_ledger.has_recent_applied_change(
                             lanlan_name,
