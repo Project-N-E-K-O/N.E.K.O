@@ -1802,7 +1802,7 @@ async def test_outbox_sender_drops_expired_self_settings_turn_check_rows(server,
         sent_ids.append(item.payload["event_id"])
         return True
 
-    sender = OutboxSender(host.ledger, send=_send, clock=lambda: now + 1.0)
+    sender = OutboxSender(host.ledger, send=_send, clock=time.time)
     delivered = await sender.flush()
     assert delivered == 1
     assert sent_ids == ["ev-fresh"]
@@ -1854,3 +1854,85 @@ async def test_scope_both_rechecks_stop_generation_after_external_action_and_pre
     )
     assert second.raw_scope == ""
     assert second.scope == "external"
+
+
+async def test_scope_both_external_exception_still_hands_off_settings_and_forwards_write_generation(
+    server, hosts, tmp_path, monkeypatch
+):
+    _weather(server)
+    llm = FakeDecisionLLM(
+        turn=[
+            {"verdict": "promised", "scope": "both", "task": "打开字幕并查天气"},
+            {"verdict": "promised", "scope": "both", "task": "打开字幕并查天气"},
+        ],
+    )
+    host = _host(hosts, tmp_path, server, llm)
+
+    # 1. Ordinary Exception in external side must NOT block settings handoff (and preserves settings_write_generation).
+    async def _boom(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("transient external error")
+
+    monkeypatch.setattr(host.brain, "_run_external_turn_check_action", _boom)
+    res = await host.check_turn(
+        lanlan_name="Lan",
+        user_text="帮我打开悬浮字幕并查上海天气",
+        reply_text="好的，我马上都处理",
+        external_intent=0.9,
+        lang="zh",
+        event_id="ev-both-ext-err",
+        settings_write_generation=42,
+    )
+    assert res.scope == "both"
+    assert res.action == "handoff_settings"
+    rows = await outbox(host, "self_settings_turn_check")
+    assert len(rows) == 1
+    assert rows[0].payload["event_id"] == "ev-both-ext-err"
+    assert rows[0].payload["settings_write_generation"] == 42
+    assert rows[0].payload["allow_external_fallback"] is False
+
+    # 2. asyncio.CancelledError MUST still propagate (never swallowed by except Exception).
+    async def _cancel(*args: Any, **kwargs: Any) -> None:
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(host.brain, "_run_external_turn_check_action", _cancel)
+    with pytest.raises(asyncio.CancelledError):
+        await host.check_turn(
+            lanlan_name="Lan",
+            user_text="帮我打开悬浮字幕并查上海天气",
+            reply_text="好的，我马上都处理",
+            external_intent=0.9,
+            lang="zh",
+            event_id="ev-both-cancel",
+        )
+
+
+async def test_complete_external_turn_check_rechecks_ttl_after_request_await(
+    server, hosts, tmp_path, monkeypatch
+):
+    _weather(server)
+    now = [1000.0]
+    llm = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    host = _host(hosts, tmp_path, server, llm)
+    monkeypatch.setattr(host.ledger, "_clock", lambda: now[0])
+
+    orig_request = host.brain._request
+
+    async def _slow_request(*args: Any, **kwargs: Any):
+        req = await orig_request(*args, **kwargs)
+        # Advance wall clock past the 60s TTL while awaiting _request().
+        now[0] += 65.0
+        return req
+
+    monkeypatch.setattr(host.brain, "_request", _slow_request)
+    res = await host.complete_external_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="查上海天气",
+        user_text="帮我查上海天气",
+        lang="zh",
+        dispatch_generation=host.brain._dispatch_generation,
+        created_at=995.0,
+    )
+    assert res.skipped == "expired"
+    assert res.action == ""
+    assert llm.tiers() == []

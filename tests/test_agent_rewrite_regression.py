@@ -3482,7 +3482,9 @@ def test_pr4_unified_turn_check_server_wiring_contracts():
     agent_rt_src = Path("app/agent_server/api_runtime.py").read_text(encoding="utf-8")
     mount_src = Path("app/agent_server/nekopower_mount.py").read_text(encoding="utf-8")
 
+    assert "aclose_self_settings_turn_check_tasks" in main_init_src
     assert "aclose_turn_check_llm" in main_init_src
+    assert main_init_src.index("aclose_self_settings_turn_check_tasks") < main_init_src.index("aclose_turn_check_llm")
     assert 'event_type == "self_settings_turn_check"' in char_rt_src
     assert "agent_enabled_provider=" in char_rt_src
     assert "conversation_id_provider=" in char_rt_src

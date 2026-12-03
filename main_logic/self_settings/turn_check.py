@@ -438,8 +438,26 @@ async def handle_self_settings_turn_check(
         if initial_write_generation is not None
         else service.get_settings_write_generation()
     )
+    if initial_write_generation is not None and service.get_settings_write_generation() != gen0:
+        outcome = SelfSettingsTurnCheckOutcome(
+            verdict=verdict,
+            reason="stale",
+            aborted_stale=True,
+        )
+        _log_route(
+            path=path,
+            lanlan_name=lanlan_name,
+            verdict=verdict,
+            raw_scope=raw_scope,
+            effective_scope=effective_scope,
+            promoted_by_guard=promoted_by_guard,
+            outcome=outcome,
+        )
+        return outcome
 
     def _abort_if_stale() -> bool:
+        if float(clock()) - origin_created_at > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS:
+            return True
         if service.get_settings_write_generation() != gen0:
             return True
         return not _is_same_live_conversation(
@@ -454,6 +472,14 @@ async def handle_self_settings_turn_check(
     publisher = fallback_publisher or publish_turn_check_fallback_reliably
 
     async def _maybe_fallback() -> SelfSettingsTurnCheckOutcome:
+        if _abort_if_stale():
+            return SelfSettingsTurnCheckOutcome(
+                verdict=verdict,
+                action="",
+                reason="stale",
+                aborted_stale=True,
+                model_calls=1,
+            )
         if not should_allow_external_fallback(
             verdict,
             allow_external_fallback=allow_external_fallback,
@@ -633,6 +659,18 @@ async def handle_self_settings_turn_check(
                         verdict=verdict,
                         action="",
                         reason="superseded_conversation",
+                        setting_key=res_key,
+                        aborted_stale=True,
+                        model_calls=calls,
+                    )
+                elif (
+                    float(clock()) - origin_created_at > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS
+                    or service.get_settings_write_generation() != gen0
+                ):
+                    outcome = SelfSettingsTurnCheckOutcome(
+                        verdict=verdict,
+                        action="",
+                        reason="stale",
                         setting_key=res_key,
                         aborted_stale=True,
                         model_calls=calls,
@@ -873,6 +911,14 @@ async def handle_self_settings_turn_check_event(
         dispatch_generation = int(event.get("dispatch_generation") or 0)
     except (TypeError, ValueError):
         dispatch_generation = 0
+    raw_init_gen = event.get("settings_write_generation")
+    if raw_init_gen is None:
+        raw_init_gen = event.get("initial_write_generation")
+    initial_write_generation = (
+        raw_init_gen
+        if isinstance(raw_init_gen, int) and not isinstance(raw_init_gen, bool)
+        else None
+    )
 
     return await handle_self_settings_turn_check(
         lanlan_name=lanlan_name,
@@ -897,6 +943,7 @@ async def handle_self_settings_turn_check_event(
         config_manager=config_manager,
         fallback_publisher=fallback_publisher,
         clock=clock,
+        initial_write_generation=initial_write_generation,
     )
 
 

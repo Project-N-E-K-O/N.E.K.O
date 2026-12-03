@@ -141,6 +141,13 @@ async def _publish_turn_check_with_fallback(lanlan_name: str, trigger: str, mess
                 external_intent = gate_signal_for(lanlan_name, user_text)
             except Exception:
                 external_intent = None
+        settings_write_generation: int | None = None
+        try:
+            from main_logic.self_settings.service import get_settings_write_generation
+
+            settings_write_generation = int(get_settings_write_generation())
+        except Exception:
+            settings_write_generation = None
         sent = await publish_turn_check_reliably(
             lanlan_name=lanlan_name,
             user_text=user_text,
@@ -151,6 +158,7 @@ async def _publish_turn_check_with_fallback(lanlan_name: str, trigger: str, mess
             external_intent=external_intent,
             language=language,
             **({"source_message_ref": source_ref} if source_ref else {}),
+            **({"settings_write_generation": settings_write_generation} if settings_write_generation is not None else {}),
         )
         if sent:
             logger.debug("[%s] turn check forwarded with ack: trigger=%s", lanlan_name, trigger)
@@ -1078,11 +1086,13 @@ async def run_sync_connector(
         return cid.strip() if isinstance(cid, str) and cid.strip() else None
 
     local_turn_check_task: asyncio.Task[Any] | None = None
+    draining_local_turn_check_tasks: set[asyncio.Task[Any]] = set()
 
     def _cancel_local_turn_check() -> None:
         nonlocal local_turn_check_task
         task, local_turn_check_task = local_turn_check_task, None
         if task is not None and not task.done():
+            draining_local_turn_check_tasks.add(task)
             task.cancel()
 
     def _start_local_self_settings_turn_check(messages: list[dict], *, conversation_id: str | None, language: str | None) -> bool:
@@ -1119,6 +1129,7 @@ async def run_sync_connector(
 
         def _clear_slot(done_task: asyncio.Task[Any]) -> None:
             nonlocal local_turn_check_task
+            draining_local_turn_check_tasks.discard(done_task)
             if local_turn_check_task is done_task:
                 local_turn_check_task = None
             if done_task.cancelled():
@@ -1517,10 +1528,10 @@ async def run_sync_connector(
                                 user_input_live_frame_at, time.monotonic(),
                             ):
                                 user_input_live_vision = True
+                            _cancel_local_turn_check()
                             if user_input_cache == '':
                                 user_input_proof = message['data'].get('chat_original_source')
                                 await _try_send_json(sync_slot, {'type': 'user_activity'})  # Interrupt frontend audio playback.
-                            _cancel_local_turn_check()
                             user_input_cache += data
                             # Send user transcripts to monitor for secondary-terminal display.
                             if data:
@@ -1997,11 +2008,21 @@ async def run_sync_connector(
     except asyncio.CancelledError:
         raise
     finally:
-        # Cancel any in-flight NekoPower-OFF local turn check before tearing down.
-        pending_local = local_turn_check_task
+        # Cancel any in-flight NekoPower-OFF local turn checks (active and draining) before tearing down.
         _cancel_local_turn_check()
-        if pending_local is not None:
-            await asyncio.gather(pending_local, return_exceptions=True)
+        pending_local = [t for t in list(draining_local_turn_check_tasks) if not t.done()]
+        if pending_local:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*pending_local, return_exceptions=True),
+                    timeout=MEMORY_LANE_DRAIN_TIMEOUT_S,
+                )
+            except asyncio.TimeoutError:
+                logger.debug(
+                    "[%s] local self_settings turn check tasks did not finish within %.1fs drain budget",
+                    lanlan_name,
+                    MEMORY_LANE_DRAIN_TIMEOUT_S,
+                )
         # Give queued writes (a session-end settlement, say) a bounded chance to go out. The
         # character stop path waits 3 s for this task, so leave room for the cleanup below; what
         # is still queued after that is dropped, and a pending barrier falls back to its caller's

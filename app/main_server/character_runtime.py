@@ -1377,6 +1377,26 @@ def _spawn_self_settings_turn_check_task(coro) -> asyncio.Task:
     return task
 
 
+async def aclose_self_settings_turn_check_tasks(timeout: float = 2.0) -> None:
+    """Cancel and wait (bounded by ``timeout``) for in-flight self-settings turn-check tasks."""
+    pending = [t for t in list(_self_settings_turn_check_tasks) if not t.done()]
+    if not pending:
+        return
+    for task in pending:
+        task.cancel()
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(*pending, return_exceptions=True),
+            timeout=max(float(timeout), 0.05),
+        )
+    except asyncio.TimeoutError:
+        logger.debug(
+            "[EventBus] %d self_settings_turn_check task(s) did not finish within %.1fs shutdown budget",
+            sum(1 for t in pending if not t.done()),
+            timeout,
+        )
+
+
 try:
     from main_logic.topic.delivery import register_topic_session_manager_getter
 

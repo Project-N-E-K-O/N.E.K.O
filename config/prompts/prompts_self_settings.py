@@ -1132,7 +1132,7 @@ SELF_SETTINGS_TURN_CHECK_CUES = {
         r"\b(?:turn|switch)\s+(?:on|off)\s+(?:the\s+)?subtitles?\b",
         r"\b(?:enable|disable|show|hide)\s+(?:the\s+)?subtitles?\b",
         r"\bsubtitle\s+display\b",
-        r"\bmerge\s+messages\b",
+        r"(?<![A-Za-z0-9_])merge\s+(?:consecutive\s+)?messages(?![A-Za-z0-9_])",
         r"\b(?:avatar\s+)?reaction\s+bubbles?\b",
         r"\b(?:slop\s+filter|anti[-\s]?slop)\b",
         r"\bfocus\s+(?:mode|cognition)\b",
@@ -1450,7 +1450,7 @@ SELF_SETTINGS_EXTERNAL_SUBJECT_CUES = {
     "en": (
         r"(?<![A-Za-z0-9_])(?:windows|macos|linux|android|ios)(?![A-Za-z0-9_])",
         r"(?<![A-Za-z0-9_])(?:chrome|firefox|edge(?!\s+peek(?![A-Za-z0-9_]))|safari|browser)(?![A-Za-z0-9_])",
-        r"(?<![A-Za-z0-9_])(?:obs|vscode|vs\s*code|spotify|discord|wechat|qq|bilibili|youtube|netflix|vlc|ffmpeg|premiere|steam)(?![A-Za-z0-9_])",
+        r"(?<![A-Za-z0-9_])(?:obs|vscode|vs\s*code|spotify|discord|wechat|qq|bilibili|youtube|netflix|plex|emby|jellyfin|kodi|vlc|ffmpeg|premiere|steam)(?![A-Za-z0-9_])",
         r"(?<![A-Za-z0-9_])(?:system|computer|pc|laptop|phone|tv)\s+(?:volume|brightness|notifications?|settings?|language|audio)(?![A-Za-z0-9_])",
         r"(?<![A-Za-z0-9_])(?:video|movie|film|mp4|mkv|srt|ass)\s+(?:subtitles?|captions?|audio)(?![A-Za-z0-9_])",
         r"(?<![A-Za-z0-9_])(?:burn|embed|hardcode|export|download)\s+(?:the\s+)?subtitles?(?![A-Za-z0-9_])",

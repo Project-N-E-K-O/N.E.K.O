@@ -168,6 +168,22 @@ def _parse_confidence(parsed: dict[str, Any]) -> float:
         return 0.5
 
 
+def _parse_explicit_confidence(parsed: dict[str, Any]) -> float | None:
+    """Parse an explicitly provided finite numeric confidence in [0, 1], or None if missing/invalid."""
+    if "confidence" not in parsed:
+        return None
+    raw = parsed.get("confidence")
+    if isinstance(raw, bool) or raw is None or not isinstance(raw, (int, float, str)):
+        return None
+    try:
+        conf = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(conf):
+        return None
+    return max(0.0, min(1.0, conf))
+
+
 async def _call_extractor_llm(
     *,
     action_hint: str,
@@ -407,7 +423,13 @@ async def extract_turn_check_lookup_intent(
         )
 
     raw_key = parsed.get("key")
-    spec = resolve_setting_spec(raw_key if isinstance(raw_key, str) else None)
+    if raw_key is not None and not isinstance(raw_key, str):
+        return TurnCheckExtractionResult(
+            status=EXTRACTION_STATUS_UNAVAILABLE,
+            reason="invalid_key_type",
+            used_llm=True,
+        )
+    spec = resolve_setting_spec(raw_key)
     if spec is None:
         return TurnCheckExtractionResult(
             status=EXTRACTION_STATUS_NO_SETTING_MATCH,
@@ -478,11 +500,30 @@ async def extract_turn_check_promised_intent(
             used_llm=err_reason in ("llm_call_failed", "invalid_json"),
         )
 
-    raw_action = str(parsed.get("action") or "").strip().lower()
+    raw_action_val = parsed.get("action")
+    if raw_action_val is not None and not isinstance(raw_action_val, str):
+        return TurnCheckExtractionResult(
+            status=EXTRACTION_STATUS_UNAVAILABLE,
+            reason="invalid_action",
+            used_llm=True,
+        )
+    raw_action = (raw_action_val or "").strip().lower()
+    if raw_action not in ("", "set", "undo"):
+        return TurnCheckExtractionResult(
+            status=EXTRACTION_STATUS_UNAVAILABLE,
+            reason="invalid_action",
+            used_llm=True,
+        )
     chosen_action = "undo" if raw_action == "undo" else "set"
     raw_key = parsed.get("key")
+    if raw_key is not None and not isinstance(raw_key, str):
+        return TurnCheckExtractionResult(
+            status=EXTRACTION_STATUS_UNAVAILABLE,
+            reason="invalid_key_type",
+            used_llm=True,
+        )
     has_raw_key = isinstance(raw_key, str) and bool(raw_key.strip())
-    spec = resolve_setting_spec(raw_key if isinstance(raw_key, str) else None)
+    spec = resolve_setting_spec(raw_key)
     has_value_key = "value" in parsed
     out_value = parsed.get("value") if has_value_key else None
     conf = _parse_confidence(parsed)
@@ -517,10 +558,18 @@ async def extract_turn_check_promised_intent(
                 used_llm=True,
             )
         # Untargeted rollback ("restore the setting you just changed"): only matched
-        # when the model explicitly returned high-confidence undo with null key AND
-        # local cues confirm it is about app settings rather than an external app.
+        # when the model explicitly returned a valid finite numeric confidence >= 0.5
+        # with null key AND local cues confirm it is about app settings rather than
+        # an external app.
+        explicit_conf = _parse_explicit_confidence(parsed)
+        if explicit_conf is None:
+            return TurnCheckExtractionResult(
+                status=EXTRACTION_STATUS_UNAVAILABLE,
+                reason="missing_confidence",
+                used_llm=True,
+            )
         if (
-            conf >= 0.5
+            explicit_conf >= 0.5
             and looks_like_settings_request(raw_user_text, clean_req)
             and not has_external_subject_cue(raw_user_text, clean_req)
         ):
@@ -531,7 +580,7 @@ async def extract_turn_check_promised_intent(
                     key=None,
                     value=None,
                     user_requested_this_change=user_requested,
-                    confidence=conf,
+                    confidence=explicit_conf,
                     raw_request=clean_req,
                     used_llm=True,
                     value_provided=False,

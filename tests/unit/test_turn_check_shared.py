@@ -179,6 +179,8 @@ async def test_judge_turn_with_llm_defaults_template_echo_scope_to_external() ->
         ("帮我打开悬浮字幕", True, True),
         ("幫我把主動搭話模式調成專注模式", True, True),
         ("Please turn on floating subtitles", True, True),
+        ("Turn on subtitles", True, True),
+        ("Please merge consecutive messages", True, True),
         ("字幕表示をオンにして", True, True),
         ("능동 대화 모드를 켜줘", True, True),
         ("Включи субтитры пожалуйста", True, True),
@@ -234,6 +236,8 @@ async def test_judge_turn_with_llm_defaults_template_echo_scope_to_external() ->
         ("Chrome의 프라이버시 모드를 켜줘", True, False),
         ("YouTube의 자막을 켜줘", True, False),
         ("Turn on subtitles in YouTube browser", True, False),
+        ("Turn on subtitles in Plex", True, False),
+        ("Turn on subtitles in Jellyfin", True, False),
         ("把客厅的灯关掉", False, False),
         # Ordinary chitchat & non-setting requests MUST NOT fire pre-gate or strict guard.
         ("今天好累啊", False, False),

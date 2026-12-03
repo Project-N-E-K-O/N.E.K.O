@@ -596,6 +596,11 @@ async def test_claimed_done_checks_non_writable_waiting_cards_filtered_by_charac
     assert out_wait.action == "corrected" and out_wait.reason == "still_waiting"
 
     # (4) Recent applied ledger change -> silent (truthful claim).
+    save_sub = env.prefs.save_global_conversation_settings_versioned(
+        {"subtitleEnabled": True},
+        audit_origin="user",
+    )
+    assert save_sub.success is True
     await env.ledger.record_change(
         lanlan_name="Lan",
         setting_key="subtitleEnabled",
@@ -755,7 +760,10 @@ async def test_pending_card_drift_before_approve_regression(env, monkeypatch) ->
         choice="once",
         session_manager=env.managers,
     )
-    assert ans["success"] is False or ans.get("outcome") in ("failed", "drifted", "stale")
+    assert ans["success"] is False
+    assert ans["status_code"] == 409
+    assert ans["outcome"] == cards.DRIFTED
+    assert ans["detail"] == {"code": "setting_drifted"}
     snap = await env.prefs.aload_global_conversation_settings_snapshot()
     assert snap.settings["autoMemoryRecallEnabled"] is True
     assert snap.settings["subtitleEnabled"] is True
@@ -909,13 +917,17 @@ async def test_real_zmq_roundtrip_turn_check_settings_fallback_to_external(
         on_commission=nekopower_mount._on_commission_change,
     )
 
-    await main_bridge.start()
-    bus.set_main_bridge(main_bridge)
-    await agent_bridge.start()
-    # Allow TCP connect handshake on localhost before first PUSH.
-    await asyncio.sleep(0.05)
-
+    main_started = False
+    agent_started = False
     try:
+        await main_bridge.start()
+        main_started = True
+        bus.set_main_bridge(main_bridge)
+        await agent_bridge.start()
+        agent_started = True
+        # Allow TCP connect handshake on localhost before first PUSH.
+        await asyncio.sleep(0.05)
+
         acked = await bus.publish_turn_check_reliably(
             lanlan_name="Lan",
             user_text="帮我查一下上海明天的天气",
@@ -954,8 +966,10 @@ async def test_real_zmq_roundtrip_turn_check_settings_fallback_to_external(
         nekopower_mount.hud.clear()
         mount.reset_for_tests()
         bus.set_main_bridge(None)
-        await agent_bridge.stop()
-        await main_bridge.stop()
+        if agent_started:
+            await agent_bridge.stop()
+        if main_started:
+            await main_bridge.stop()
 
 
 @pytest.mark.asyncio
@@ -1122,3 +1136,215 @@ async def test_unable_no_setting_match_suppresses_external_fallback_for_neko_set
     assert out_raw_settings.action == ""
     assert out_raw_settings.fallback_sent is False
     assert fallback_calls == []
+
+
+@pytest.mark.asyncio
+async def test_cross_process_settings_write_generation_aborts_stale_handoff(env, monkeypatch) -> None:
+    # Capture baseline generation when the original turn_check_request was sent.
+    baseline_gen = service.get_settings_write_generation()
+
+    # Before the handoff returns from agent_server, a setting write succeeds in the same conversation.
+    apply_res = await service.handle_self_settings_action(
+        lanlan_name="Lan",
+        lang="zh",
+        action="set",
+        request="帮我打开字幕",
+        raw_user_text="帮我打开字幕",
+        via="tool",
+        session_manager=env.managers,
+        ledger=env.ledger,
+        pre_extracted=extractor.ExtractedIntent(
+            action="set",
+            key="subtitleEnabled",
+            value=True,
+            user_requested_this_change=True,
+            confidence=1.0,
+            raw_request="帮我打开字幕",
+            used_llm=False,
+            value_provided=True,
+        ),
+    )
+    assert apply_res["status"] == "applied"
+    assert service.get_settings_write_generation() > baseline_gen
+
+    extractor_called = False
+
+    async def _fail_if_called(**kwargs: Any):
+        nonlocal extractor_called
+        extractor_called = True
+        raise AssertionError("stale handoff must abort before calling extractor")
+
+    monkeypatch.setattr(ss_turn_check, "extract_turn_check_promised_intent", _fail_if_called)
+    out = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-stale-cross-proc-gen",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "关闭字幕",
+            "user_text": "帮我关闭字幕",
+            "reply_text": "好的我帮你关掉",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "allow_external_fallback": False,
+            "settings_write_generation": baseline_gen,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out is not None
+    assert out.aborted_stale is True
+    assert out.reason == "stale"
+    assert out.action == ""
+    assert extractor_called is False
+    # Setting must remain unchanged (subtitleEnabled=True).
+    snap = await env.prefs.aload_global_conversation_settings_snapshot()
+    assert snap.settings["subtitleEnabled"] is True
+
+
+@pytest.mark.asyncio
+async def test_aclose_self_settings_turn_check_tasks_drains_and_cancels_tracked_tasks() -> None:
+    from app.main_server import character_runtime as cr
+
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def _hang() -> None:
+        started.set()
+        try:
+            await asyncio.sleep(60.0)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    task = cr._spawn_self_settings_turn_check_task(_hang())
+    await started.wait()
+    assert task in cr._self_settings_turn_check_tasks
+
+    await cr.aclose_self_settings_turn_check_tasks(timeout=1.0)
+    assert cancelled.is_set()
+    assert task.done()
+    assert task not in cr._self_settings_turn_check_tasks
+
+
+@pytest.mark.asyncio
+async def test_extractor_rejects_invalid_action_non_str_key_and_missing_undo_confidence(monkeypatch) -> None:
+    # 1. Invalid action on promised ("get", "list", non-string) -> UNAVAILABLE (never coerced to "set").
+    for bad_action in ("get", "list", "delete", 123):
+        _mock_extractor_llm(
+            monkeypatch,
+            {"action": bad_action, "key": "subtitleEnabled", "value": True, "user_requested_this_change": True},
+        )
+        res = await extractor.extract_turn_check_promised_intent(
+            request="打开字幕",
+            raw_user_text="帮我打开字幕",
+        )
+        assert res.status == extractor.EXTRACTION_STATUS_UNAVAILABLE
+        assert res.reason == "invalid_action"
+
+    # 2. Non-string, non-None raw_key -> UNAVAILABLE in both promised and lookup extractors.
+    for bad_key in (["subtitleEnabled"], {"key": "subtitleEnabled"}, 42, True):
+        _mock_extractor_llm(
+            monkeypatch,
+            {"action": "undo", "key": bad_key, "user_requested_this_change": True, "confidence": 0.9},
+        )
+        res_p = await extractor.extract_turn_check_promised_intent(
+            request="撤销上次设置",
+            raw_user_text="帮我撤销刚才的设置",
+        )
+        assert res_p.status == extractor.EXTRACTION_STATUS_UNAVAILABLE
+        assert res_p.reason == "invalid_key_type"
+
+        _mock_extractor_llm(monkeypatch, {"action": "get", "key": bad_key})
+        res_l = await extractor.extract_turn_check_lookup_intent(
+            request="字幕",
+            raw_user_text="字幕开了吗",
+        )
+        assert res_l.status == extractor.EXTRACTION_STATUS_UNAVAILABLE
+        assert res_l.reason == "invalid_key_type"
+
+    # 3. Untargeted undo requires explicit valid finite numeric confidence (no default fallback).
+    for bad_conf_payload in (
+        {"action": "undo", "key": None, "user_requested_this_change": True},
+        {"action": "undo", "key": None, "user_requested_this_change": True, "confidence": None},
+        {"action": "undo", "key": None, "user_requested_this_change": True, "confidence": True},
+        {"action": "undo", "key": None, "user_requested_this_change": True, "confidence": "high"},
+        {"action": "undo", "key": None, "user_requested_this_change": True, "confidence": "nan"},
+        {"action": "undo", "key": None, "user_requested_this_change": True, "confidence": "inf"},
+    ):
+        _mock_extractor_llm(monkeypatch, bad_conf_payload)
+        res_u = await extractor.extract_turn_check_promised_intent(
+            request="撤销上次设置",
+            raw_user_text="帮我撤销刚才的设置",
+        )
+        assert res_u.status == extractor.EXTRACTION_STATUS_UNAVAILABLE
+        assert res_u.reason == "missing_confidence"
+
+    # Low explicit numeric confidence (< 0.5) is rejected (does not match untargeted undo).
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "undo", "key": None, "user_requested_this_change": True, "confidence": 0.3},
+    )
+    res_low = await extractor.extract_turn_check_promised_intent(
+        request="撤销上次设置",
+        raw_user_text="帮我撤销刚才的设置",
+    )
+    assert res_low.status == extractor.EXTRACTION_STATUS_NO_SETTING_MATCH
+
+    # Valid explicit numeric confidence >= 0.5 matches untargeted undo.
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "undo", "key": None, "user_requested_this_change": True, "confidence": 0.9},
+    )
+    res_ok = await extractor.extract_turn_check_promised_intent(
+        request="撤销上次设置",
+        raw_user_text="帮我撤销刚才的设置",
+    )
+    assert res_ok.status == extractor.EXTRACTION_STATUS_MATCHED
+    assert res_ok.intent is not None and res_ok.intent.action == "undo" and res_ok.intent.key is None
+
+
+@pytest.mark.asyncio
+async def test_abort_if_stale_rechecks_ttl_after_slow_extraction(env, monkeypatch) -> None:
+    now = [1000.0]
+
+    async def _slow_extract(**kwargs: Any):
+        # Extraction starts within TTL, but completes after the 60s wall-clock TTL expires.
+        now[0] += 65.0
+        return extractor.TurnCheckExtractionResult(
+            status=extractor.EXTRACTION_STATUS_MATCHED,
+            intent=extractor.ExtractedIntent(
+                action="set",
+                key="subtitleEnabled",
+                value=True,
+                user_requested_this_change=True,
+                confidence=0.95,
+                raw_request="打开字幕",
+                used_llm=True,
+                value_provided=True,
+            ),
+            setting_key="subtitleEnabled",
+            used_llm=True,
+        )
+
+    monkeypatch.setattr(ss_turn_check, "extract_turn_check_promised_intent", _slow_extract)
+    out = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="打开字幕",
+        user_text="帮我打开字幕",
+        reply_text="好的我帮你打开",
+        lang="zh",
+        event_id="ev-ttl-mid-extract",
+        conversation_id="conv-live-1",
+        created_at=995.0,
+        clock=lambda: now[0],
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out.aborted_stale is True
+    assert out.reason == "stale"
+    assert out.action == ""
+    snap = await env.prefs.aload_global_conversation_settings_snapshot()
+    assert snap.settings["subtitleEnabled"] is False
+    assert env.mgr.proactive_callbacks == []

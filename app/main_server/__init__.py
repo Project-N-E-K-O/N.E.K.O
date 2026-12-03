@@ -1792,6 +1792,20 @@ async def on_shutdown():
         except Exception as e:
             logger.debug(f"external_http_client 清理失败: {e}", exc_info=True)
 
+        # Drain tracked self-settings turn-check tasks before closing HTTP/LLM pools.
+        try:
+            from .character_runtime import aclose_self_settings_turn_check_tasks
+
+            shutdown_cancellation = await _run_shutdown_step(
+                aclose_self_settings_turn_check_tasks,
+                what="self_settings_turn_check_tasks 清理",
+                deadline_monotonic=time.monotonic() + 2.5,
+                pending_cancellation=shutdown_cancellation,
+                cancellation_budget=cancellation_budget,
+            )
+        except Exception as e:
+            logger.debug(f"self_settings_turn_check_tasks 清理失败: {e}", exc_info=True)
+
         # Close pooled LLM and decision httpx clients owned by this loop
         # unless a merged-mode host owns the shared loop and closes them after
         # Main, Memory, and Agent have all stopped.

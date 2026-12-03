@@ -654,57 +654,56 @@ async def _publish_analyze_reliably(
         with _ack_waiters_lock:
             _ack_waiters[event_id] = waiter
 
-        bridge = _main_bridge_ref
-        if bridge is None or bridge.owner_loop is None:
-            with _ack_waiters_lock:
-                _ack_waiters.pop(event_id, None)
-            return False
-
-        if threading.get_ident() == bridge.owner_thread_id:
-            sent = await bridge.publish_analyze_request(event)
-        else:
-            try:
-                if bridge.owner_loop.is_closed():
-                    logger.debug("[EventBus] owner_loop closed, skipping publish")
-                    sent = False
-                else:
-                    coro = bridge.publish_analyze_request(event)
-                    try:
-                        cf = asyncio.run_coroutine_threadsafe(coro, bridge.owner_loop)
-                        sent = await asyncio.wrap_future(cf)
-                    except Exception as e:
-                        coro.close()
-                        logger.debug("[EventBus] %s threadsafe publish failed: %s", label, e)
-                        sent = False
-            except Exception as e:
-                logger.debug("[EventBus] %s threadsafe publish failed: %s", label, e)
-                sent = False
-
-        if not sent:
-            with _ack_waiters_lock:
-                _ack_waiters.pop(event_id, None)
-            continue
-
         try:
-            await asyncio.wait_for(waiter, timeout=ack_timeout_s)
-            logger.debug(
-                "[EventBus] %s acked: event_id=%s lanlan=%s latency_ms=%.1f",
-                label,
-                event_id,
-                lanlan_name,
-                (time.perf_counter() - sent_at) * 1000.0,
-            )
-            return True
-        except asyncio.TimeoutError:
+            bridge = _main_bridge_ref
+            if bridge is None or bridge.owner_loop is None:
+                return False
+
+            if threading.get_ident() == bridge.owner_thread_id:
+                sent = await bridge.publish_analyze_request(event)
+            else:
+                try:
+                    if bridge.owner_loop.is_closed():
+                        logger.debug("[EventBus] owner_loop closed, skipping publish")
+                        sent = False
+                    else:
+                        coro = bridge.publish_analyze_request(event)
+                        try:
+                            cf = asyncio.run_coroutine_threadsafe(coro, bridge.owner_loop)
+                            sent = await asyncio.wrap_future(cf)
+                        except Exception as e:
+                            coro.close()
+                            logger.debug("[EventBus] %s threadsafe publish failed: %s", label, e)
+                            sent = False
+                except Exception as e:
+                    logger.debug("[EventBus] %s threadsafe publish failed: %s", label, e)
+                    sent = False
+
+            if not sent:
+                continue
+
+            try:
+                await asyncio.wait_for(waiter, timeout=ack_timeout_s)
+                logger.debug(
+                    "[EventBus] %s acked: event_id=%s lanlan=%s latency_ms=%.1f",
+                    label,
+                    event_id,
+                    lanlan_name,
+                    (time.perf_counter() - sent_at) * 1000.0,
+                )
+                return True
+            except asyncio.TimeoutError:
+                logger.info(
+                    "[EventBus] %s ack timeout (attempt %d): event_id=%s lanlan=%s",
+                    label,
+                    attempt + 1,
+                    event_id,
+                    lanlan_name,
+                )
+        finally:
             with _ack_waiters_lock:
-                _ack_waiters.pop(event_id, None)
-            logger.info(
-                "[EventBus] %s ack timeout (attempt %d): event_id=%s lanlan=%s",
-                label,
-                attempt + 1,
-                event_id,
-                lanlan_name,
-            )
+                if _ack_waiters.get(event_id) is waiter:
+                    _ack_waiters.pop(event_id, None)
 
     return False
 
@@ -720,6 +719,7 @@ async def publish_turn_check_reliably(
     external_intent: Optional[float] = None,
     language: Optional[str] = None,
     source_message_ref: Optional[str] = None,
+    settings_write_generation: Optional[int] = None,
 ) -> bool:
     """Reliably ask the agent process to check a finished turn: event_id + ack, with short retries.
 
@@ -760,6 +760,8 @@ async def publish_turn_check_reliably(
     # process-global fallback.
     if language:
         event["language"] = language
+    if isinstance(settings_write_generation, int) and not isinstance(settings_write_generation, bool):
+        event["settings_write_generation"] = settings_write_generation
 
     return await _publish_analyze_reliably(
         event_id,

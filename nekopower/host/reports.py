@@ -927,6 +927,7 @@ class Reporter:
         effective_scope: str = "settings",
         promoted_by_guard: bool = False,
         created_at: float | None = None,
+        settings_write_generation: int | None = None,
     ) -> int:
         """Queue a self-settings turn-check handoff for ``main_server`` via the durable outbox."""
         payload = {
@@ -947,4 +948,6 @@ class Reporter:
             "promoted_by_guard": bool(promoted_by_guard),
             "created_at": float(created_at if created_at is not None else self._ledger._clock()),
         }
+        if isinstance(settings_write_generation, int) and not isinstance(settings_write_generation, bool):
+            payload["settings_write_generation"] = settings_write_generation
         return await self._add(None, KIND_SELF_SETTINGS_TURN_CHECK, payload)

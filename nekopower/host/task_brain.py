@@ -2466,6 +2466,7 @@ class TaskBrain:
         lang: str = "en",
         external_intent: float | None = None,
         event_id: str | None = None,
+        settings_write_generation: int | None = None,
     ) -> TurnCheck:
         """Check a finished turn in which she called no task tool.
 
@@ -2574,6 +2575,7 @@ class TaskBrain:
                     effective_scope=effective_scope,
                     promoted_by_guard=promoted_by_guard,
                     created_at=self._ledger._clock(),
+                    settings_write_generation=settings_write_generation,
                 )
                 result.action = "handoff_settings"
         else:
@@ -2584,19 +2586,28 @@ class TaskBrain:
                 result.skipped = "stopped"
             else:
                 if has_external_cap:
-                    await self._run_external_turn_check_action(
-                        verdict_kind=verdict.kind,
-                        task=task,
-                        user_text=user_text,
-                        lanlan_name=lanlan_name,
-                        lang=lang,
-                        request=request,
-                        conversation_id=conversation_id,
-                        source_message_ref=source_message_ref,
-                        generation=generation,
-                        looked_up_status=looked_up_status,
-                        result=result,
-                    )
+                    try:
+                        await self._run_external_turn_check_action(
+                            verdict_kind=verdict.kind,
+                            task=task,
+                            user_text=user_text,
+                            lanlan_name=lanlan_name,
+                            lang=lang,
+                            request=request,
+                            conversation_id=conversation_id,
+                            source_message_ref=source_message_ref,
+                            generation=generation,
+                            looked_up_status=looked_up_status,
+                            result=result,
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "[TurnCheckRoute] external action failed in scope=both "
+                            "(lanlan=%s verdict=%s exc_type=%s); continuing settings handoff",
+                            lanlan_name,
+                            verdict.kind,
+                            type(exc).__name__,
+                        )
                 if (
                     result.skipped != "stopped"
                     and not (verdict.kind == "promised" and generation != self._dispatch_generation)
@@ -2618,6 +2629,7 @@ class TaskBrain:
                         effective_scope=effective_scope,
                         promoted_by_guard=promoted_by_guard,
                         created_at=self._ledger._clock(),
+                        settings_write_generation=settings_write_generation,
                     )
                     if not result.action:
                         result.action = "handoff_settings"
@@ -2693,6 +2705,11 @@ class TaskBrain:
             return TurnCheck("skipped", skipped="empty", scope="external")
 
         request = await self._request(bounded_user or bounded_task, "", lanlan_name, lang)
+        if created_at is not None:
+            if self._ledger._clock() - float(created_at) > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS:
+                return TurnCheck(verdict, skipped="expired", task=bounded_task, scope="external")
+        if dispatch_generation is not None and int(dispatch_generation) != self._dispatch_generation:
+            return TurnCheck(verdict, skipped="stopped", task=bounded_task, scope="external")
         if not request.plugins and not request.task_agent_available:
             return TurnCheck(verdict, skipped="no_capability", task=bounded_task, scope="external")
 

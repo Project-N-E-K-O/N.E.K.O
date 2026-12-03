@@ -1137,7 +1137,10 @@ async def test_dispatch_uses_the_emitting_reply_even_after_the_next_input(agent_
 
 @pytest.mark.asyncio
 async def test_a_turn_is_sent_once_with_both_sides_and_the_hint(published):
+    from main_logic.self_settings.service import get_settings_write_generation
+
     calls, _ = published
+    expected_gen = get_settings_write_generation()
 
     sent = await cross_server._publish_turn_check_with_fallback(
         "Lan", "turn_end", _EXCHANGE, conversation_id="conv-1", language="zh-TW"
@@ -1154,8 +1157,46 @@ async def test_a_turn_is_sent_once_with_both_sides_and_the_hint(published):
             "conversation_id": "conv-1",
             "external_intent": 0.42,
             "language": "zh-TW",
+            "settings_write_generation": expected_gen,
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_publish_analyze_reliably_cleans_up_ack_waiter_on_cancellation(monkeypatch):
+    import threading
+    from main_logic import agent_event_bus as bus
+
+    loop = asyncio.get_running_loop()
+    sent_event = asyncio.Event()
+
+    class _FakeBridge:
+        owner_loop = loop
+        owner_thread_id = threading.get_ident()
+
+        async def publish_analyze_request(self, event):
+            sent_event.set()
+            return True
+
+    monkeypatch.setattr(bus, "_main_bridge_ref", _FakeBridge())
+    event_id = "cancel-waiter-cleanup-id"
+    task = asyncio.create_task(
+        bus._publish_analyze_reliably(
+            event_id,
+            {"event_type": "turn_check_request", "event_id": event_id},
+            lanlan_name="Lan",
+            label="turn_check_request",
+            ack_timeout_s=5.0,
+            retries=1,
+        )
+    )
+    await sent_event.wait()
+    await asyncio.sleep(0)
+    assert event_id in bus._ack_waiters
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert event_id not in bus._ack_waiters
 
 
 @pytest.mark.asyncio
