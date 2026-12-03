@@ -7347,7 +7347,19 @@ class TaskAgentManager(
             def _ev_get(event: Any, field: str, default: Any = None) -> Any:
                 return event.get(field, default) if isinstance(event, dict) else getattr(event, field, default)
 
-            side_ask_primary_model = str(getattr(model_cfg, "model", "") or "task_agent")
+            override_model = ""
+            if model_override is not None:
+                for attr in ("model", "model_name"):
+                    cand = getattr(model_override, attr, None)
+                    if isinstance(cand, str) and cand.strip():
+                        override_model = cand.strip()
+                        break
+                if not override_model:
+                    cand_cfg = getattr(model_override, "config", None)
+                    cand_name = getattr(cand_cfg, "model", None) if cand_cfg is not None else None
+                    if isinstance(cand_name, str) and cand_name.strip():
+                        override_model = cand_name.strip()
+            side_ask_primary_model = override_model or str(getattr(model_cfg, "model", "") or "task_agent")
             fb_cfg = getattr(model_cfg, "fallback_model", None)
             side_ask_fallback_model = str(getattr(fb_cfg, "model", "") or "")
 

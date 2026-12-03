@@ -903,6 +903,7 @@ class StorageMixin:
             data = self._usage_in(usage_path, strict_io=True)
         except OSError:
             self._usage_tombstone.add((source_project, old_entry_id))
+            self._usage_tombstone.add((target_project, new_entry_id))
             logger.debug("migrating usage stats for moved entry %s failed", old_entry_id, exc_info=True)
             return
         self._purge_usage_tombstones(data)

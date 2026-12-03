@@ -50,7 +50,7 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
@@ -2100,7 +2100,7 @@ class TaskAgentSession(SessionInbox):
     # ------------------------------------------------------------------
 
     _PREFETCH_ENTRY_HEADING_RE = re.compile(
-        r"^- \[[^\n]*?\] \(([^\n]+?), updated [^\r\n)]*\):$",
+        r"^- \[[^\n]*?\] \(([^\n]+?), updated [^\r\n]*\):$",
         re.MULTILINE,
     )
     _REREAD_FILE_HEADING_RE = re.compile(r"^--- ([^\r\n]+?) ---\r?$", re.MULTILINE)
@@ -2642,6 +2642,7 @@ class TaskAgentSession(SessionInbox):
                                 placeholder,
                                 known_paths=known_paths,
                                 deleted_paths=deleted_paths,
+                                spans=spans,
                             )
                             if block_changed:
                                 msg_changed = True
@@ -4030,22 +4031,24 @@ class TaskAgentSession(SessionInbox):
                 decoded = raw.decode("utf-8", errors="replace").strip()
                 if not decoded:
                     continue
-                escaped = False
+                orig_decoded = decoded
+                # Escape outer envelope tags for every reread file so literal
+                # </post_compaction_reread> text (e.g. in this repository's own
+                # sources) cannot prematurely break out of the data boundary.
+                decoded = re.sub(
+                    r"<(/?)post_compaction_reread>",
+                    r"&lt;\1post_compaction_reread&gt;",
+                    decoded,
+                    flags=re.IGNORECASE,
+                )
                 if self._space_memory_note_path(str(path)) is not None:
-                    orig_decoded = decoded
-                    decoded = re.sub(
-                        r"<(/?)post_compaction_reread>",
-                        r"&lt;\1post_compaction_reread&gt;",
-                        decoded,
-                        flags=re.IGNORECASE,
-                    )
                     decoded = re.sub(r"(?m)^(?=--- [^\r\n]+ ---\r?$)", "  ", decoded)
                     decoded = re.sub(
                         r"(?m)^(?=- [^\r\n]+?: \[deleted on disk since last read\]\r?$)",
                         "  ",
                         decoded,
                     )
-                    escaped = decoded != orig_decoded
+                escaped = decoded != orig_decoded
                 header_prefix = f"--- {path} ---\n"
                 raw_tokens = count_tokens(decoded)
                 plain_cap = min(per_file_cap, available - used - count_tokens(header_prefix) - 2)
