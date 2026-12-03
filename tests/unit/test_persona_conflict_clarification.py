@@ -7,7 +7,8 @@ Covers:
    (scoped domains, non-private entities, speaker trust override, truncation,
    missing/suppressed old text, already-landed new text), and skipping in
    subsequent resolve_corrections batches.
-3. Read-only due selection, character-wide 24h cooldown (preserved across
+3. Read-only due selection, three-tier pacing (character-wide 6h ask cooldown,
+   per-item 24h re-ask cooldown, short 2h [PASS] cooldown, preserved across
    max-asks settlement), max 2 asks, TTL expiry, auto-skip on live resolution,
    and pruning.
 4. /followup_topics & /record_surfaced API contract and idle maintenance filter.
@@ -26,7 +27,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from config import (
+    PERSONA_CLARIFICATION_ITEM_COOLDOWN_HOURS,
     PERSONA_CLARIFICATION_MAX_ASKS,
+    PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS,
     PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS,
     PERSONA_CLARIFICATION_TEXT_MAX_TOKENS,
     PERSONA_CLARIFICATION_TTL_DAYS,
@@ -406,9 +409,16 @@ def test_clarification_character_cooldown_max_asks_and_pruning(tmp_path):
         },
     ])
 
-    cooldown = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * _HOUR
+    char_cooldown = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * _HOUR
+    item_cooldown = PERSONA_CLARIFICATION_ITEM_COOLDOWN_HOURS * _HOUR
+    assert PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS == 6
+    assert PERSONA_CLARIFICATION_ITEM_COOLDOWN_HOURS == 24
+    assert PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS == 2
+    assert PERSONA_CLARIFICATION_MAX_ASKS == 2
+
     # FIFO oldest first.
-    first = pm.get_due_clarification(_NAME, now=_T0 + 120)
+    t1 = _T0 + 120
+    first = pm.get_due_clarification(_NAME, now=t1)
     assert first == {
         "id": "clr_1",
         "old_text": "不喝咖啡",
@@ -416,23 +426,27 @@ def test_clarification_character_cooldown_max_asks_and_pruning(tmp_path):
         "entity": "master",
     }
 
-    # Ask #1 starts character-wide 24h cooldown (clr_2 is also held back).
-    assert asyncio.run(pm.amark_clarification_surfaced(_NAME, ["clr_1"], now=_T0 + 120)) == ["clr_1"]
-    assert pm.get_due_clarification(_NAME, now=_T0 + 120 + cooldown - 60) is None
+    # Ask #1 starts character-wide 6h cooldown (clr_2 is also held back).
+    assert asyncio.run(pm.amark_clarification_surfaced(_NAME, ["clr_1"], now=t1)) == ["clr_1"]
+    assert pm.get_due_clarification(_NAME, now=t1 + char_cooldown - 60) is None
 
-    # After 24h cooldown, clr_1 is still due for its 2nd (final) ask.
-    t2 = _T0 + 120 + cooldown + 60
+    # After 6h character cooldown, clr_1 is still inside its 24h per-item
+    # cooldown, so a *different* pending item (clr_2) can surface right away.
+    assert pm.get_due_clarification(_NAME, now=t1 + char_cooldown + 60)["id"] == "clr_2"
+
+    # After 24h per-item cooldown (with clr_2 still unasked), clr_1 (oldest FIFO)
+    # becomes due for its 2nd (final) ask.
+    t2 = t1 + item_cooldown + 60
     assert pm.get_due_clarification(_NAME, now=t2)["id"] == "clr_1"
     assert asyncio.run(pm.amark_clarification_surfaced(_NAME, ["clr_1"], now=t2)) == ["clr_1"]
-    assert PERSONA_CLARIFICATION_MAX_ASKS == 2
 
-    # Even though clr_1 reached max asks, it stays on disk during its final 24h
-    # cooldown so clr_2 is still paced by the character-wide 24h limit.
+    # Even though clr_1 reached max asks, it stays on disk during its final 6h
+    # character-wide cooldown so clr_2 is still paced by the character-wide limit.
     assert pm.get_due_clarification(_NAME, now=t2 + _HOUR) is None
     assert asyncio.run(pm.aprune_settled_clarifications(_NAME, now=t2 + _HOUR)) == 0
 
-    # Once the 24h cooldown ends, clr_2 becomes due and clr_1 can be pruned.
-    t3 = t2 + cooldown + 60
+    # Once the 6h character-wide cooldown ends, clr_2 becomes due and clr_1 can be pruned.
+    t3 = t2 + char_cooldown + 60
     assert pm.get_due_clarification(_NAME, now=t3)["id"] == "clr_2"
     assert asyncio.run(pm.aprune_settled_clarifications(_NAME, now=t3)) == 1
     assert [row["id"] for row in _read_corrections(tmp_path, _NAME)] == ["clr_2"]
@@ -845,8 +859,15 @@ def test_surfaced_record_retry_within_cooldown_preserves_ask_count(tmp_path):
     assert rows[0]["clarification_ask_count"] == 1
     assert rows[0]["clarification_last_surfaced_at"] == pytest.approx(_T0 + 10)
 
-    # After 24h cooldown, the second real offer is still eligible!
-    t2 = _T0 + 10 + PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * _HOUR + 60
+    # Even after the 6h character-wide cooldown elapses, the same item stays in
+    # its 24h per-item cooldown (not offered again, and retries remain idempotent).
+    t_after_char = _T0 + 10 + PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * _HOUR + 60
+    assert pm.get_due_clarification(_NAME, now=t_after_char) is None
+    assert asyncio.run(pm.amark_clarification_surfaced(_NAME, ["clr_retry"], now=t_after_char)) == ["clr_retry"]
+    assert _read_corrections(tmp_path, _NAME)[0]["clarification_ask_count"] == 1
+
+    # After 24h per-item cooldown, the second real offer is eligible!
+    t2 = _T0 + 10 + PERSONA_CLARIFICATION_ITEM_COOLDOWN_HOURS * _HOUR + 60
     assert pm.get_due_clarification(_NAME, now=t2)["id"] == "clr_retry"
 
 
@@ -1076,17 +1097,21 @@ def test_pass_cooldown_does_not_burn_ask_count_and_delivery_counts_idempotently(
         "clarification_last_surfaced_at": None,
     }])
 
-    cooldown = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * _HOUR
-    # 1. Model replied [PASS] -> cooldown starts, ask_count remains 0!
+    char_cooldown = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * _HOUR
+    item_cooldown = PERSONA_CLARIFICATION_ITEM_COOLDOWN_HOURS * _HOUR
+    pass_cooldown = PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS * _HOUR
+    # 1. Model replied [PASS] -> short 2h pass cooldown starts, ask_count remains 0!
     assert asyncio.run(
         pm.amark_clarification_surfaced(_NAME, ["clr_pass"], count_ask=False, now=_T0 + 60)
     ) == ["clr_pass"]
     row_after_pass = _read_corrections(tmp_path, _NAME)[0]
     assert row_after_pass["clarification_ask_count"] == 0
-    assert pm.get_due_clarification(_NAME, now=_T0 + 120) is None
+    assert pm.get_due_clarification(_NAME, now=_T0 + 60 + pass_cooldown - 60) is None
+    # After only 2h (without waiting 6h or 24h), the passed item is offerable again.
+    assert pm.get_due_clarification(_NAME, now=_T0 + 60 + pass_cooldown + 60)["id"] == "clr_pass"
 
     # 2. If the same turn actually committed delivery 5s later -> ask_count increments to 1,
-    # and a duplicate retry inside cooldown remains 1!
+    # and a duplicate retry inside item cooldown remains 1!
     assert asyncio.run(
         pm.amark_clarification_surfaced(_NAME, ["clr_pass"], count_ask=True, now=_T0 + 65)
     ) == ["clr_pass"]
@@ -1096,8 +1121,9 @@ def test_pass_cooldown_does_not_burn_ask_count_and_delivery_counts_idempotently(
     row_after_deliver = _read_corrections(tmp_path, _NAME)[0]
     assert row_after_deliver["clarification_ask_count"] == 1
 
-    # 3. After cooldown elapses, the item is still eligible for ask #2.
-    assert pm.get_due_clarification(_NAME, now=_T0 + 65 + cooldown + 60)["id"] == "clr_pass"
+    # 3. Same item stays held past 6h char cooldown until its 24h per-item cooldown elapses.
+    assert pm.get_due_clarification(_NAME, now=_T0 + 65 + char_cooldown + 60) is None
+    assert pm.get_due_clarification(_NAME, now=_T0 + 65 + item_cooldown + 60)["id"] == "clr_pass"
 
 
 def test_future_skewed_timestamp_does_not_lock_out_clarifications_and_reopen_race_keeps_cooldown(
@@ -1143,13 +1169,16 @@ def test_future_skewed_timestamp_does_not_lock_out_clarifications_and_reopen_rac
     due = pm.get_due_clarification(_NAME, now=_T0 + _HOUR)
     assert due is not None and due["id"] == "clr_skew"
 
-    # Race: clr_skew is reopened right before /record_surfaced arrives -> sidecar cooldown
-    # is still persisted so clr_other waits out 24h!
+    # Race: clr_skew is reopened right before /record_surfaced(count_ask=False)
+    # arrives -> sidecar pass cooldown is persisted so clr_other waits out 2h
+    # (and does not wait out the 6h asked cooldown).
+    pass_cooldown = PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS * _HOUR
     asyncio.run(pm._aqueue_correction(_NAME, "平时不喝咖啡", "最近每天喝美式", "master"))
     assert asyncio.run(
         pm.amark_clarification_surfaced(_NAME, ["clr_skew"], count_ask=False, now=_T0 + _HOUR + 10)
     ) == ["clr_skew"]
     assert pm.get_due_clarification(_NAME, now=_T0 + _HOUR + 60) is None
+    assert pm.get_due_clarification(_NAME, now=_T0 + _HOUR + 10 + pass_cooldown + 60)["id"] == "clr_other"
 
 
 def test_imprint_health_score_does_not_penalize_needs_confirm_clarifications(tmp_path, monkeypatch):
@@ -1253,7 +1282,7 @@ def test_same_reflection_retry_does_not_reopen_needs_confirm_but_fresh_evidence_
 
 def test_clarification_edge_guards_for_legacy_migration_skew_and_backfill(tmp_path):
     pm = _make_pm(tmp_path)
-    cooldown = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * _HOUR
+    item_cooldown = PERSONA_CLARIFICATION_ITEM_COOLDOWN_HOURS * _HOUR
     _write_persona(tmp_path, _NAME, {
         "master": {
             "facts": [
@@ -1263,11 +1292,11 @@ def test_clarification_edge_guards_for_legacy_migration_skew_and_backfill(tmp_pa
         },
     })
 
-    # 1. Legacy row (ask_count=1, no clarification_last_counted_at) after cooldown:
+    # 1. Legacy row (ask_count=1, no clarification_last_counted_at) after per-item cooldown:
     # count_ask=False migrates prior counted_at before writing new surfaced_at,
     # so committed delivery moments later increments ask_count from 1 to 2!
     t_old = _T0
-    t_round2 = _T0 + cooldown + 120
+    t_round2 = _T0 + item_cooldown + 120
     _write_corrections(tmp_path, _NAME, [{
         "correction_id": "clr_legacy",
         "entity": "master",
@@ -3145,6 +3174,287 @@ def test_concurrent_fresh_confirmation_during_initial_arbitration_is_not_parked(
     )) == 1
     assert _read_corrections(tmp_path, _NAME) == []
     assert [f["text"] for f in _read_persona(tmp_path, _NAME)["master"]["facts"]] == ["对花生严重过敏"]
+
+
+def test_c2_pass_cooldown_isolation_reopen_fallback_and_consume(tmp_path, monkeypatch):
+    """[PASS] uses a dedicated 2h clock independent of the 6h char / 24h item clocks.
+
+    Verifies:
+    1. count_ask=False writes last_pass_at (not last_surfaced_at) so another item
+       surfaces after 2h without waiting 6h.
+    2. Reopening a [PASS]-only row while sidecar writes fail falls back to
+       clarification_last_surfaced_at without stamping clarification_last_counted_at,
+       so a fresh process honors only the 2h pass cooldown.
+    3. Manual resolution and arbitration consumption of a [PASS]-only row persist
+       last_pass_at (2h) instead of last_surfaced_at (6h), while asked rows
+       persist last_surfaced_at (6h).
+    4. A row asked once (t0) and later [PASS]ed after 24h (t0 + 25h) preserves
+       its counted timestamp and only enters a 2h pass cooldown after the [PASS].
+    5. Reopened-race recording routes count_ask=True to 6h last_surfaced_at.
+    """
+    import memory.persona.corrections as corr_mod
+    from tests.fake_clock import patch_module_clock
+
+    char_cooldown = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * _HOUR
+    item_cooldown = PERSONA_CLARIFICATION_ITEM_COOLDOWN_HOURS * _HOUR
+    pass_cooldown = PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS * _HOUR
+    fixed_now = _T0 + 600.0
+    patch_module_clock(monkeypatch, corr_mod, time=lambda: fixed_now)
+
+    # 1. [PASS] writes only last_pass_at; another item surfaces after 2h (not 6h).
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {
+            "facts": [
+                {"id": "m1", "text": "平时不喝咖啡"},
+                {"id": "m2", "text": "养了一只蓝猫"},
+            ],
+        },
+    })
+    _write_corrections(tmp_path, _NAME, [
+        {
+            "correction_id": "clr_p1",
+            "entity": "master",
+            "old_text": "平时不喝咖啡",
+            "new_text": "最近每天喝美式",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": None,
+        },
+        {
+            "correction_id": "clr_p2",
+            "entity": "master",
+            "old_text": "养了一只蓝猫",
+            "new_text": "养了一只橘猫",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0 + 60,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": None,
+        },
+    ])
+    t_pass = fixed_now
+    assert asyncio.run(
+        pm.amark_clarification_surfaced(_NAME, ["clr_p1"], count_ask=False, now=t_pass)
+    ) == ["clr_p1"]
+    sidecar_path = tmp_path / _NAME / "clarification_state.json"
+    with open(sidecar_path, encoding="utf-8") as f:
+        sidecar_data = json.load(f)
+    assert sidecar_data.get("last_pass_at") == pytest.approx(t_pass)
+    assert "last_surfaced_at" not in sidecar_data
+    assert pm.get_due_clarification(_NAME, now=t_pass + pass_cooldown - 60) is None
+    assert pm.get_due_clarification(_NAME, now=t_pass + pass_cooldown + 60)["id"] == "clr_p1"
+
+    # 2. Reopening a [PASS]-only row when sidecar writes fail keeps 2h fallback (not 6h).
+    sidecar_path.unlink()
+    pm_fail = _make_pm(tmp_path)
+    _write_corrections(tmp_path, _NAME, [
+        {
+            "correction_id": "clr_pass_reopen",
+            "entity": "master",
+            "old_text": "平时不喝咖啡",
+            "new_text": "最近每天喝美式",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": t_pass,
+        },
+        {
+            "correction_id": "clr_waiter",
+            "entity": "master",
+            "old_text": "养了一只蓝猫",
+            "new_text": "养了一只橘猫",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0 + 60,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": None,
+        },
+    ])
+    real_write = corr_mod.atomic_write_json
+
+    def _fail_sidecar(path, data, **kwargs):
+        if str(path).endswith("clarification_state.json"):
+            raise OSError("disk full")
+        return real_write(path, data, **kwargs)
+
+    monkeypatch.setattr(corr_mod, "atomic_write_json", _fail_sidecar)
+    asyncio.run(pm_fail._aqueue_correction(_NAME, "平时不喝咖啡", "最近每天喝美式", "master"))
+    monkeypatch.setattr(corr_mod, "atomic_write_json", real_write)
+
+    reopened_row = next(
+        r for r in _read_corrections(tmp_path, _NAME) if r["correction_id"] == "clr_pass_reopen"
+    )
+    assert reopened_row.get("clarification_reopened") is True
+    assert reopened_row.get("clarification_last_surfaced_at") == pytest.approx(t_pass)
+    assert "clarification_last_counted_at" not in reopened_row
+
+    fresh_pm = _make_pm(tmp_path)
+    assert fresh_pm.get_due_clarification(_NAME, now=t_pass + pass_cooldown - 60) is None
+    assert fresh_pm.get_due_clarification(_NAME, now=t_pass + pass_cooldown + 60)["id"] == "clr_waiter"
+
+    # 3. Manual resolve of a [PASS]-only row writes last_pass_at (2h) rather than last_surfaced_at (6h).
+    if sidecar_path.exists():
+        sidecar_path.unlink()
+    pm_manual = _make_pm(tmp_path)
+    _write_corrections(tmp_path, _NAME, [
+        {
+            "correction_id": "clr_manual_pass",
+            "entity": "master",
+            "old_text": "平时不喝咖啡",
+            "new_text": "最近每天喝美式",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": t_pass,
+        },
+        {
+            "correction_id": "clr_manual_next",
+            "entity": "master",
+            "old_text": "养了一只蓝猫",
+            "new_text": "养了一只橘猫",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0 + 60,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": None,
+        },
+    ])
+    assert asyncio.run(pm_manual.aresolve_correction_manual(_NAME, 0, "keep_old"))["action"] == "keep_old"
+    with open(sidecar_path, encoding="utf-8") as f:
+        manual_sidecar = json.load(f)
+    assert manual_sidecar.get("last_pass_at") == pytest.approx(t_pass)
+    assert "last_surfaced_at" not in manual_sidecar
+    assert pm_manual.get_due_clarification(_NAME, now=t_pass + pass_cooldown - 60) is None
+    assert pm_manual.get_due_clarification(_NAME, now=t_pass + pass_cooldown + 60)["id"] == "clr_manual_next"
+
+    # 3b. Arbitration consumption of a [PASS]-only row also persists last_pass_at (2h), not 6h.
+    if sidecar_path.exists():
+        sidecar_path.unlink()
+    pm_consume = _make_pm(tmp_path)
+    _write_corrections(tmp_path, _NAME, [
+        {
+            "correction_id": "clr_consume_pass",
+            "entity": "master",
+            "old_text": "平时不喝咖啡",
+            "new_text": "最近每天喝美式",
+            "clarification_reopened": True,
+            "clarification_last_surfaced_at": t_pass,
+        },
+        {
+            "correction_id": "clr_consume_next",
+            "entity": "master",
+            "old_text": "养了一只蓝猫",
+            "new_text": "养了一只橘猫",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0 + 60,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": None,
+        },
+    ])
+    consume_rows = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(
+        pm_consume._apply_correction_results(_NAME, consume_rows, {0}, [{"index": 0, "action": "keep_old"}])
+    ) == 1
+    with open(sidecar_path, encoding="utf-8") as f:
+        consume_sidecar = json.load(f)
+    assert consume_sidecar.get("last_pass_at") == pytest.approx(t_pass)
+    assert "last_surfaced_at" not in consume_sidecar
+    assert pm_consume.get_due_clarification(_NAME, now=t_pass + pass_cooldown - 60) is None
+    assert pm_consume.get_due_clarification(_NAME, now=t_pass + pass_cooldown + 60)["id"] == "clr_consume_next"
+
+    # 4. Asked once at t_ask, then [PASS]ed after 24h at t_pass2 -> only 2h pass cooldown applies.
+    if sidecar_path.exists():
+        sidecar_path.unlink()
+    pm_mix = _make_pm(tmp_path)
+    t_ask = _T0
+    t_pass2 = t_ask + item_cooldown + _HOUR
+    _write_corrections(tmp_path, _NAME, [
+        {
+            "correction_id": "clr_mix",
+            "entity": "master",
+            "old_text": "平时不喝咖啡",
+            "new_text": "最近每天喝美式",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0 - 60,
+            "clarification_ask_count": 1,
+            "clarification_last_surfaced_at": t_ask,
+            "clarification_last_counted_at": t_ask,
+        },
+    ])
+    assert asyncio.run(
+        pm_mix.amark_clarification_surfaced(_NAME, ["clr_mix"], count_ask=False, now=t_pass2)
+    ) == ["clr_mix"]
+    row_mix = _read_corrections(tmp_path, _NAME)[0]
+    assert row_mix["clarification_last_counted_at"] == pytest.approx(t_ask)
+    assert row_mix["clarification_last_surfaced_at"] == pytest.approx(t_pass2)
+    assert pm_mix.get_due_clarification(_NAME, now=t_pass2 + pass_cooldown - 60) is None
+    assert pm_mix.get_due_clarification(_NAME, now=t_pass2 + pass_cooldown + 60)["id"] == "clr_mix"
+
+    # 5. Reopened-race delivery (count_ask=True) persists 6h last_surfaced_at.
+    if sidecar_path.exists():
+        sidecar_path.unlink()
+    pm_race = _make_pm(tmp_path)
+    t_race = fixed_now
+    _write_corrections(tmp_path, _NAME, [
+        {
+            "correction_id": "clr_race_asked",
+            "entity": "master",
+            "old_text": "平时不喝咖啡",
+            "new_text": "最近每天喝美式",
+            "clarification_reopened": True,
+        },
+        {
+            "correction_id": "clr_race_other",
+            "entity": "master",
+            "old_text": "养了一只蓝猫",
+            "new_text": "养了一只橘猫",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0 + 60,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": None,
+        },
+    ])
+    assert asyncio.run(
+        pm_race.amark_clarification_surfaced(_NAME, ["clr_race_asked"], count_ask=True, now=t_race)
+    ) == ["clr_race_asked"]
+    assert pm_race.get_due_clarification(_NAME, now=t_race + pass_cooldown + 60) is None
+    assert pm_race.get_due_clarification(_NAME, now=t_race + char_cooldown - 60) is None
+    assert pm_race.get_due_clarification(_NAME, now=t_race + char_cooldown + 60)["id"] == "clr_race_other"
+
+
+def test_clarification_sidecar_utf8_bom_and_unique_corrupt_quarantine(tmp_path, monkeypatch):
+    """Sidecar readers tolerate UTF-8 BOM without quarantining, and repeated
+    corrupt quarantines within the same wall-clock second get distinct filenames."""
+    import glob
+    import memory.persona.corrections as corr_mod
+    from tests.fake_clock import patch_module_clock
+
+    pm = _make_pm(tmp_path)
+    char_dir = tmp_path / _NAME
+    char_dir.mkdir(parents=True, exist_ok=True)
+    state_path = char_dir / "clarification_state.json"
+
+    # 1. UTF-8 with BOM reads cleanly across all sidecar readers without quarantining.
+    t_bom = _T0 + 300.0
+    payload = {"last_surfaced_at": t_bom, "last_pass_at": t_bom - 60.0, "settled_markers": {"k": {"v": 1}}}
+    state_path.write_text(json.dumps(payload), encoding="utf-8-sig")
+
+    assert pm._read_clarification_state_dict(_NAME) == payload
+    assert pm._read_clarification_state_dict_strict(_NAME) == payload
+    assert pm._read_clarification_last_surfaced_at(_NAME, now=t_bom + 10.0) == pytest.approx(t_bom)
+    assert pm._read_clarification_cooldown_at(_NAME, field="last_pass_at", now=t_bom + 10.0) == pytest.approx(t_bom - 60.0)
+    assert glob.glob(f"{state_path}.corrupt-*") == []
+
+    # 2. Two corrupt quarantines in the exact same second produce two distinct files.
+    patch_module_clock(monkeypatch, corr_mod, time=lambda: 1_750_000_000.0)
+    state_path.write_text("{corrupt-1", encoding="utf-8")
+    assert pm._read_clarification_state_dict_strict(_NAME) == {}
+    state_path.write_text("{corrupt-2", encoding="utf-8")
+    assert pm._read_clarification_state_dict_strict(_NAME) == {}
+
+    quarantined = sorted(glob.glob(f"{state_path}.corrupt-1750000000-*"))
+    assert len(quarantined) == 2
+    assert {open(p, encoding="utf-8").read() for p in quarantined} == {"{corrupt-1", "{corrupt-2"}
+
 
 
 

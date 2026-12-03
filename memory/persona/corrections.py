@@ -65,6 +65,7 @@ from ._shared import (
 _CORRECTION_STATUS_NEEDS_CONFIRM = 'needs_confirm'
 _CORRECTION_STATUS_PENDING_SETTLE_SYNC = 'pending_settle_sync'
 _CLARIFICATION_ALLOWED_ENTITIES = frozenset({'master', 'relationship'})
+_CLARIFICATION_COOLDOWN_FIELDS = frozenset({'last_surfaced_at', 'last_pass_at'})
 
 _VALID_CORRECTION_ACTIONS = frozenset({
     'merge', 'keep_new', 'keep_old', 'keep_both', 'needs_confirm',
@@ -121,6 +122,86 @@ def _parse_clarification_ts(raw: object) -> float | None:
         except ValueError:
             return None
     return None
+
+
+def _row_clarification_counted_at(item: object) -> float | None:
+    """Return the last actual-ask timestamp recorded on a correction row."""
+    if not isinstance(item, dict):
+        return None
+    counted_ts = _parse_clarification_ts(item.get('clarification_last_counted_at'))
+    if counted_ts is not None:
+        return counted_ts
+    # Backward compatibility for rows written before clarification_last_counted_at existed.
+    if safe_int_field(item, 'clarification_ask_count') > 0:
+        return _parse_clarification_ts(item.get('clarification_last_surfaced_at'))
+    return None
+
+
+def _row_clarification_pass_at(
+    item: object, *, max_valid: float | None = None,
+) -> float | None:
+    """Return the last ``[PASS]`` offer timestamp on a row when not superseded by an ask."""
+    if not isinstance(item, dict):
+        return None
+    surfaced_ts = _parse_clarification_ts(item.get('clarification_last_surfaced_at'))
+    if surfaced_ts is None:
+        return None
+    if max_valid is not None and surfaced_ts > max_valid:
+        return None
+    counted_ts = _row_clarification_counted_at(item)
+    if counted_ts is not None and (max_valid is None or counted_ts <= max_valid):
+        if surfaced_ts <= counted_ts:
+            return None
+    return surfaced_ts
+
+
+def _collect_prior_clarification_cooldowns(
+    corrections: list, *, max_valid: float,
+) -> tuple[float | None, float | None]:
+    """Extract the latest valid asked and ``[PASS]`` timestamps across queue rows."""
+    prior_asked: list[float] = []
+    prior_pass: list[float] = []
+    for item in corrections:
+        if not isinstance(item, dict):
+            continue
+        asked_ts = _row_clarification_counted_at(item)
+        if asked_ts is not None and asked_ts <= max_valid:
+            prior_asked.append(asked_ts)
+        pass_ts = _row_clarification_pass_at(item, max_valid=max_valid)
+        if pass_ts is not None:
+            prior_pass.append(pass_ts)
+    return (
+        max(prior_asked) if prior_asked else None,
+        max(prior_pass) if prior_pass else None,
+    )
+
+
+def _apply_reopen_cooldown_fallback(
+    updated: list[dict],
+    *,
+    latest_asked: float | None,
+    latest_pass: float | None,
+) -> None:
+    """Stamp prior cooldown timestamps onto reopened rows when sidecar persistence fails."""
+    if latest_asked is None and latest_pass is None:
+        return
+    for row in updated:
+        if not isinstance(row, dict) or not row.get('clarification_reopened'):
+            continue
+        if latest_asked is not None:
+            if _parse_clarification_ts(row.get('clarification_last_counted_at')) is None:
+                row['clarification_last_counted_at'] = latest_asked
+            existing_surfaced = _parse_clarification_ts(
+                row.get('clarification_last_surfaced_at')
+            )
+            if existing_surfaced is None or existing_surfaced < latest_asked:
+                row['clarification_last_surfaced_at'] = latest_asked
+        if latest_pass is not None:
+            existing_surfaced = _parse_clarification_ts(
+                row.get('clarification_last_surfaced_at')
+            )
+            if existing_surfaced is None or existing_surfaced < latest_pass:
+                row['clarification_last_surfaced_at'] = latest_pass
 
 
 def _is_legacy_private_clarification_row(item: dict) -> bool:
@@ -1096,13 +1177,9 @@ class CorrectionsMixin:
         if settled_state == 'skip':
             return
         corrections = self.load_pending_corrections(name)
-        max_valid_prior = time.time() + 60.0
-        prior_surfaced = [
-            ts for c in corrections
-            if isinstance(c, dict)
-            and (ts := _parse_clarification_ts(c.get('clarification_last_surfaced_at'))) is not None
-            and ts <= max_valid_prior
-        ]
+        latest_prior_asked, latest_prior_pass = _collect_prior_clarification_cooldowns(
+            corrections, max_valid=time.time() + 60.0,
+        )
         updated = self._build_correction_list(
             corrections, old_text, new_text, entity, subject_fields,
             old_speaker_provenance, new_speaker_provenance,
@@ -1132,15 +1209,19 @@ class CorrectionsMixin:
                 ):
                     row['clarification_reopened'] = True
                     row['reopened_at'] = datetime.now().isoformat()
-        if prior_surfaced:
-            latest_prior = max(prior_surfaced)
-            if not self._write_clarification_last_surfaced_at_sync(name, latest_prior):
-                for row in updated:
-                    if (
-                        row.get('clarification_reopened')
-                        and _parse_clarification_ts(row.get('clarification_last_surfaced_at')) is None
-                    ):
-                        row['clarification_last_surfaced_at'] = latest_prior
+        fallback_asked: float | None = None
+        if latest_prior_asked is not None and not self._write_clarification_cooldown_at_sync(
+            name, latest_prior_asked, field='last_surfaced_at',
+        ):
+            fallback_asked = latest_prior_asked
+        fallback_pass: float | None = None
+        if latest_prior_pass is not None and not self._write_clarification_cooldown_at_sync(
+            name, latest_prior_pass, field='last_pass_at',
+        ):
+            fallback_pass = latest_prior_pass
+        _apply_reopen_cooldown_fallback(
+            updated, latest_asked=fallback_asked, latest_pass=fallback_pass,
+        )
         assert_cloudsave_writable(
             self._config_manager,
             operation="save",
@@ -1209,13 +1290,9 @@ class CorrectionsMixin:
         if settled_state == 'skip':
             return
         corrections = await self.aload_pending_corrections(name)
-        max_valid_prior = time.time() + 60.0
-        prior_surfaced = [
-            ts for c in corrections
-            if isinstance(c, dict)
-            and (ts := _parse_clarification_ts(c.get('clarification_last_surfaced_at'))) is not None
-            and ts <= max_valid_prior
-        ]
+        latest_prior_asked, latest_prior_pass = _collect_prior_clarification_cooldowns(
+            corrections, max_valid=time.time() + 60.0,
+        )
         updated = self._build_correction_list(
             corrections, old_text, new_text, entity, subject_fields,
             old_speaker_provenance, new_speaker_provenance,
@@ -1245,15 +1322,19 @@ class CorrectionsMixin:
                 ):
                     row['clarification_reopened'] = True
                     row['reopened_at'] = datetime.now().isoformat()
-        if prior_surfaced:
-            latest_prior = max(prior_surfaced)
-            if not await self._awrite_clarification_last_surfaced_at(name, latest_prior):
-                for row in updated:
-                    if (
-                        row.get('clarification_reopened')
-                        and _parse_clarification_ts(row.get('clarification_last_surfaced_at')) is None
-                    ):
-                        row['clarification_last_surfaced_at'] = latest_prior
+        fallback_asked: float | None = None
+        if latest_prior_asked is not None and not await self._awrite_clarification_cooldown_at(
+            name, latest_prior_asked, field='last_surfaced_at',
+        ):
+            fallback_asked = latest_prior_asked
+        fallback_pass: float | None = None
+        if latest_prior_pass is not None and not await self._awrite_clarification_cooldown_at(
+            name, latest_prior_pass, field='last_pass_at',
+        ):
+            fallback_pass = latest_prior_pass
+        _apply_reopen_cooldown_fallback(
+            updated, latest_asked=fallback_asked, latest_pass=fallback_pass,
+        )
         assert_cloudsave_writable(
             self._config_manager,
             operation="save",
@@ -2529,7 +2610,9 @@ class CorrectionsMixin:
             # (prevents concurrent _aqueue_correction additions from being overwritten and lost)
             current = await self.aload_pending_corrections(name)
             remaining = list(current)
-            consumed_surfaced: list[float] = []
+            max_valid_consumed = time.time() + 60.0
+            consumed_asked: list[float] = []
+            consumed_pass: list[float] = []
             consumed_reopened: list[dict] = []
             for identity in consumed_identities:
                 if identity is None:
@@ -2544,11 +2627,14 @@ class CorrectionsMixin:
                             reopened_copy = dict(popped)
                             reopened_copy['clarification_reopened'] = True
                             consumed_reopened.append(reopened_copy)
-                        popped_ts = _parse_clarification_ts(
-                            popped.get('clarification_last_surfaced_at')
+                        popped_asked = _row_clarification_counted_at(popped)
+                        if popped_asked is not None and popped_asked <= max_valid_consumed:
+                            consumed_asked.append(popped_asked)
+                        popped_pass = _row_clarification_pass_at(
+                            popped, max_valid=max_valid_consumed,
                         )
-                        if popped_ts is not None:
-                            consumed_surfaced.append(popped_ts)
+                        if popped_pass is not None:
+                            consumed_pass.append(popped_pass)
                         break
             if consumed_reopened:
                 synced_reopened = await asyncio.to_thread(
@@ -2569,9 +2655,13 @@ class CorrectionsMixin:
                         retry_row = dict(row)
                         retry_row['status'] = _CORRECTION_STATUS_PENDING_SETTLE_SYNC
                         remaining.append(retry_row)
-            if consumed_surfaced:
-                await self._awrite_clarification_last_surfaced_at(
-                    name, max(consumed_surfaced),
+            if consumed_asked:
+                await self._awrite_clarification_cooldown_at(
+                    name, max(consumed_asked), field='last_surfaced_at',
+                )
+            if consumed_pass:
+                await self._awrite_clarification_cooldown_at(
+                    name, max(consumed_pass), field='last_pass_at',
                 )
             if clarification_entries:
                 marked_ts = time.time()
@@ -2595,6 +2685,7 @@ class CorrectionsMixin:
                             updated_row['clarification_marked_at'] = marked_ts
                             updated_row['clarification_ask_count'] = 0
                             updated_row['clarification_last_surfaced_at'] = None
+                            updated_row.pop('clarification_last_counted_at', None)
                             remaining[position] = updated_row
                             break
             assert_cloudsave_writable(
@@ -2999,8 +3090,9 @@ class CorrectionsMixin:
                     c for i, c in enumerate(corrections) if i != correction_index
                 ]
                 removed_item = corrections[correction_index]
-                removed_ts = _parse_clarification_ts(
-                    removed_item.get("clarification_last_surfaced_at")
+                removed_asked = _row_clarification_counted_at(removed_item)
+                removed_pass = _row_clarification_pass_at(
+                    removed_item, max_valid=time.time() + 60.0,
                 )
                 assert_cloudsave_writable(
                     self._config_manager,
@@ -3020,8 +3112,14 @@ class CorrectionsMixin:
                     )
                     if not synced:
                         raise OSError("Failed to persist settled clarification watermark")
-                if removed_ts is not None:
-                    await self._awrite_clarification_last_surfaced_at(name, removed_ts)
+                if removed_asked is not None:
+                    await self._awrite_clarification_cooldown_at(
+                        name, removed_asked, field='last_surfaced_at',
+                    )
+                if removed_pass is not None:
+                    await self._awrite_clarification_cooldown_at(
+                        name, removed_pass, field='last_pass_at',
+                    )
                 await atomic_write_json_async(
                     self._corrections_path(name),
                     remaining,
@@ -3148,7 +3246,7 @@ class CorrectionsMixin:
         if not path or not os.path.exists(path):
             return {}
         try:
-            with open(path, encoding='utf-8') as f:
+            with open(path, encoding='utf-8-sig') as f:
                 data = json.load(f)
             return data if isinstance(data, dict) else {}
         except (json.JSONDecodeError, OSError, UnicodeDecodeError):
@@ -3160,9 +3258,9 @@ class CorrectionsMixin:
         - Transient ``OSError`` returns ``None`` so callers defer writing and
           never clobber an unreadable/locked sidecar.
         - Confirmed corrupt content (invalid UTF-8, invalid JSON, or non-dict
-          top-level payload) is quarantined to ``clarification_state.json.corrupt-<ts>``
-          and reset to ``{}`` so clarification pruning and watermark syncing
-          cannot get permanently wedged.
+          top-level payload) is quarantined to
+          ``clarification_state.json.corrupt-<ts>-<hex>`` and reset to ``{}`` so
+          clarification pruning and watermark syncing cannot get permanently wedged.
         """
         path = self._clarification_state_path_readonly(name)
         if not path:
@@ -3171,7 +3269,7 @@ class CorrectionsMixin:
             return {}
         corrupt_reason: str | None = None
         try:
-            with open(path, encoding='utf-8') as f:
+            with open(path, encoding='utf-8-sig') as f:
                 data = json.load(f)
             if isinstance(data, dict):
                 return data
@@ -3183,7 +3281,7 @@ class CorrectionsMixin:
 
         # Confirmed corrupt content: quarantine and reset to {} so writers can
         # self-heal instead of wedging pending_settle_sync / TTL pruning forever.
-        quarantine = f"{path}.corrupt-{int(time.time())}"
+        quarantine = f"{path}.corrupt-{int(time.time())}-{uuid.uuid4().hex[:8]}"
         try:
             assert_cloudsave_writable(
                 self._config_manager,
@@ -3627,10 +3725,10 @@ class CorrectionsMixin:
             self._clarification_last_surfaced_mem = cache
         return cache
 
-    def _read_clarification_last_surfaced_at(
+    def _read_clarification_cooldowns(
         self, name: str, *, now: float | None = None,
-    ) -> float | None:
-        """Read character-wide last clarification offer timestamp without creating directories.
+    ) -> tuple[float | None, float | None]:
+        """Read character-wide asked and ``[PASS]`` cooldown timestamps without creating directories.
 
         Filters out future-skewed timestamps (> ``now + 60s``) independently for
         the in-memory fallback and on-disk sidecar before taking ``max`` so an
@@ -3638,35 +3736,61 @@ class CorrectionsMixin:
         """
         path = self._clarification_state_path_readonly(name)
         if not path:
-            return None
-        cache_key = os.path.normcase(os.path.abspath(path))
-        mem_ts = self._clarification_mem_cache().get(cache_key)
-        disk_ts: float | None = None
+            return (None, None)
+        cache_base = os.path.normcase(os.path.abspath(path))
+        mem_cache = self._clarification_mem_cache()
+        disk_data: dict = {}
         if os.path.exists(path):
             try:
-                with open(path, encoding='utf-8') as f:
-                    data = json.load(f)
-                if isinstance(data, dict):
-                    disk_ts = _parse_clarification_ts(data.get('last_surfaced_at'))
+                with open(path, encoding='utf-8-sig') as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    disk_data = loaded
             except (json.JSONDecodeError, OSError, UnicodeDecodeError):
-                disk_ts = None
+                disk_data = {}
         max_valid = (float(now) if now is not None else time.time()) + 60.0
-        valid_candidates = [
-            v for v in (mem_ts, disk_ts)
-            if v is not None and v <= max_valid
-        ]
-        return max(valid_candidates) if valid_candidates else None
 
-    def _write_clarification_last_surfaced_at_sync(
-        self, name: str, ts: float, *, now: float | None = None,
+        def _resolve(field: str) -> float | None:
+            mem_ts = mem_cache.get(f"{cache_base}:{field}")
+            disk_ts = _parse_clarification_ts(disk_data.get(field))
+            valid_candidates = [
+                v for v in (mem_ts, disk_ts)
+                if v is not None and v <= max_valid
+            ]
+            return max(valid_candidates) if valid_candidates else None
+
+        return (_resolve('last_surfaced_at'), _resolve('last_pass_at'))
+
+    def _read_clarification_cooldown_at(
+        self,
+        name: str,
+        *,
+        field: str = 'last_surfaced_at',
+        now: float | None = None,
+    ) -> float | None:
+        """Read a single character-wide clarification cooldown field."""
+        if field not in _CLARIFICATION_COOLDOWN_FIELDS:
+            raise ValueError(f"Unsupported clarification cooldown field: {field!r}")
+        latest_asked, latest_pass = self._read_clarification_cooldowns(name, now=now)
+        return latest_asked if field == 'last_surfaced_at' else latest_pass
+
+    def _write_clarification_cooldown_at_sync(
+        self,
+        name: str,
+        ts: float,
+        *,
+        field: str = 'last_surfaced_at',
+        now: float | None = None,
     ) -> bool:
-        """Synchronously persist character-wide last clarification offer timestamp."""
+        """Synchronously persist a character-wide clarification cooldown timestamp."""
+        if field not in _CLARIFICATION_COOLDOWN_FIELDS:
+            raise ValueError(f"Unsupported clarification cooldown field: {field!r}")
         path = self._clarification_state_path_readonly(name)
         if not path:
             return False
         ref_now = float(now) if now is not None else time.time()
         max_valid = ref_now + 60.0
-        existing = self._read_clarification_last_surfaced_at(name, now=ref_now)
+        existing = self._read_clarification_cooldown_at(name, field=field, now=ref_now)
         # Filter both existing and incoming timestamps against current clock
         # rather than incoming ts, so historical backfills never mistake a newer
         # valid cooldown for future skew and shorten it.
@@ -3677,8 +3801,8 @@ class CorrectionsMixin:
         if not valid_values:
             return False
         effective_ts = max(valid_values)
-        cache_key = os.path.normcase(os.path.abspath(path))
-        self._clarification_mem_cache()[cache_key] = effective_ts
+        cache_base = os.path.normcase(os.path.abspath(path))
+        self._clarification_mem_cache()[f"{cache_base}:{field}"] = effective_ts
         try:
             assert_cloudsave_writable(
                 self._config_manager,
@@ -3692,7 +3816,7 @@ class CorrectionsMixin:
                     name,
                 )
                 return False
-            state['last_surfaced_at'] = effective_ts
+            state[field] = effective_ts
             atomic_write_json(
                 path, state, indent=2, ensure_ascii=False,
             )
@@ -3704,18 +3828,51 @@ class CorrectionsMixin:
             )
             return False
 
-    async def _awrite_clarification_last_surfaced_at(
-        self, name: str, ts: float, *, now: float | None = None,
+    async def _awrite_clarification_cooldown_at(
+        self,
+        name: str,
+        ts: float,
+        *,
+        field: str = 'last_surfaced_at',
+        now: float | None = None,
     ) -> bool:
-        """Persist character-wide last clarification offer timestamp independently of queue rows.
+        """Persist a character-wide clarification cooldown timestamp independently of queue rows.
 
         Stored in ``memory/{name}/clarification_state.json`` (non-cloudsave
         sidecar, moves/deletes with the character directory) with an in-memory
         fallback so reopening or consuming an offered clarification row never
-        resets the 24h pacing cap even when the sidecar write raises ``OSError``.
+        resets the pacing cap even when the sidecar write raises ``OSError``.
         """
         return await asyncio.to_thread(
-            self._write_clarification_last_surfaced_at_sync, name, ts, now=now,
+            self._write_clarification_cooldown_at_sync,
+            name,
+            ts,
+            field=field,
+            now=now,
+        )
+
+    def _read_clarification_last_surfaced_at(
+        self, name: str, *, now: float | None = None,
+    ) -> float | None:
+        """Read character-wide last actual clarification ask timestamp."""
+        return self._read_clarification_cooldown_at(
+            name, field='last_surfaced_at', now=now,
+        )
+
+    def _write_clarification_last_surfaced_at_sync(
+        self, name: str, ts: float, *, now: float | None = None,
+    ) -> bool:
+        """Synchronously persist character-wide last actual clarification ask timestamp."""
+        return self._write_clarification_cooldown_at_sync(
+            name, ts, field='last_surfaced_at', now=now,
+        )
+
+    async def _awrite_clarification_last_surfaced_at(
+        self, name: str, ts: float, *, now: float | None = None,
+    ) -> bool:
+        """Persist character-wide last actual clarification ask timestamp."""
+        return await self._awrite_clarification_cooldown_at(
+            name, ts, field='last_surfaced_at', now=now,
         )
 
     def get_due_clarification(
@@ -3724,12 +3881,15 @@ class CorrectionsMixin:
         """Return at most one private-chat ``needs_confirm`` conflict for proactive chat.
 
         Read-only: never creates character directories or mutates disk state.
-        Enforces character-wide surfacing cooldown, per-item max asks, TTL
-        expiry, snapshot recovery fence, and live-persona freshness so resolved
-        or retired entries are never asked about.
+        Enforces three-tier pacing (character-wide ask cooldown, character-wide
+        short ``[PASS]`` cooldown, and per-item re-ask cooldown), per-item max
+        asks, TTL expiry, snapshot recovery fence, and live-persona freshness so
+        resolved or retired entries are never asked about.
         """
         from config import (
+            PERSONA_CLARIFICATION_ITEM_COOLDOWN_HOURS,
             PERSONA_CLARIFICATION_MAX_ASKS,
+            PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS,
             PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS,
             PERSONA_CLARIFICATION_TTL_DAYS,
         )
@@ -3739,30 +3899,35 @@ class CorrectionsMixin:
             return None
 
         ts = float(now if now is not None else time.time())
-        cooldown_seconds = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * 3600.0
+        char_cooldown_seconds = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * 3600.0
+        item_cooldown_seconds = PERSONA_CLARIFICATION_ITEM_COOLDOWN_HOURS * 3600.0
+        pass_cooldown_seconds = PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS * 3600.0
         ttl_seconds = PERSONA_CLARIFICATION_TTL_DAYS * 86400.0
 
-        # Character-wide cooldown across the independent sidecar timestamp AND
+        # Character-wide cooldowns across the independent sidecar timestamps AND
         # all queue rows (including reopened rows if a sidecar write failed),
         # ignoring future-skewed timestamps (> now + 60s) so clock rollback or
         # cross-device skew never permanently suppresses clarifications.
         max_valid_ts = ts + 60.0
-        latest_surfaced: float | None = self._read_clarification_last_surfaced_at(
+        latest_asked, latest_pass = self._read_clarification_cooldowns(
             name, now=ts,
         )
         for item in corrections:
             if not isinstance(item, dict):
                 continue
-            surfaced_ts = _parse_clarification_ts(
-                item.get('clarification_last_surfaced_at')
-            )
+            asked_ts = _row_clarification_counted_at(item)
             if (
-                surfaced_ts is not None
-                and surfaced_ts <= max_valid_ts
-                and (latest_surfaced is None or surfaced_ts > latest_surfaced)
+                asked_ts is not None
+                and asked_ts <= max_valid_ts
+                and (latest_asked is None or asked_ts > latest_asked)
             ):
-                latest_surfaced = surfaced_ts
-        if latest_surfaced is not None and ts - latest_surfaced < cooldown_seconds:
+                latest_asked = asked_ts
+            pass_ts = _row_clarification_pass_at(item, max_valid=max_valid_ts)
+            if pass_ts is not None and (latest_pass is None or pass_ts > latest_pass):
+                latest_pass = pass_ts
+        if latest_asked is not None and ts - latest_asked < char_cooldown_seconds:
+            return None
+        if latest_pass is not None and ts - latest_pass < pass_cooldown_seconds:
             return None
 
         persona = self._read_persona_readonly(name)
@@ -3782,6 +3947,13 @@ class CorrectionsMixin:
                 ts,
                 max_asks=PERSONA_CLARIFICATION_MAX_ASKS,
                 ttl_seconds=ttl_seconds,
+            ):
+                continue
+            counted_ts = _row_clarification_counted_at(item)
+            if (
+                counted_ts is not None
+                and counted_ts <= max_valid_ts
+                and ts - counted_ts < item_cooldown_seconds
             ):
                 continue
             marked_ts = _parse_clarification_ts(
@@ -3824,18 +3996,24 @@ class CorrectionsMixin:
     ) -> list[str]:
         """Record that proactive chat offered or delivered these clarifications.
 
-        ``count_ask=False`` starts the 24h character-wide cooldown without
-        consuming one of the ``PERSONA_CLARIFICATION_MAX_ASKS`` attempts (used
-        when the proactive model replied ``[PASS]`` or before delivery commits).
+        ``count_ask=False`` starts the short character-wide ``[PASS]`` cooldown
+        (``PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS``) without consuming one of
+        the ``PERSONA_CLARIFICATION_MAX_ASKS`` attempts (used when the proactive
+        model replied ``[PASS]`` or before delivery commits).
         ``count_ask=True`` (default, called when a proactive message is
-        delivered) increments ``clarification_ask_count`` at most once per
-        cooldown window using ``clarification_last_counted_at`` for retry
-        idempotency. Rows reaching max asks stay on disk until their cooldown
+        delivered) starts both the character-wide ask cooldown
+        (``PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS``) and the per-item
+        re-ask cooldown (``PERSONA_CLARIFICATION_ITEM_COOLDOWN_HOURS``),
+        incrementing ``clarification_ask_count`` at most once per item cooldown
+        window using ``clarification_last_counted_at`` for retry idempotency.
+        Rows reaching max asks stay on disk until their character-wide cooldown
         elapses, and rows reopened between ``/followup_topics`` and
-        ``/record_surfaced`` still persist the sidecar cooldown timestamp.
+        ``/record_surfaced`` still persist the corresponding sidecar cooldown.
         """
         from config import (
+            PERSONA_CLARIFICATION_ITEM_COOLDOWN_HOURS,
             PERSONA_CLARIFICATION_MAX_ASKS,
+            PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS,
             PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS,
             PERSONA_CLARIFICATION_TTL_DAYS,
         )
@@ -3847,8 +4025,11 @@ class CorrectionsMixin:
         if not name or not wanted:
             return []
         ts = float(now if now is not None else time.time())
-        cooldown_seconds = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * 3600.0
+        char_cooldown_seconds = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * 3600.0
+        item_cooldown_seconds = PERSONA_CLARIFICATION_ITEM_COOLDOWN_HOURS * 3600.0
+        pass_cooldown_seconds = PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS * 3600.0
         ttl_seconds = PERSONA_CLARIFICATION_TTL_DAYS * 86400.0
+        cooldown_field = 'last_surfaced_at' if count_ask else 'last_pass_at'
 
         async with self._get_alock(name):
             path = self._corrections_path_readonly(name)
@@ -3878,26 +4059,29 @@ class CorrectionsMixin:
                 surfaced_ts = _parse_clarification_ts(
                     item.get('clarification_last_surfaced_at')
                 )
-                counted_ts = _parse_clarification_ts(
-                    item.get('clarification_last_counted_at')
-                )
-                # Backward compatibility for rows written before
-                # clarification_last_counted_at existed.
-                if counted_ts is None and ask_count > 0:
-                    counted_ts = surfaced_ts
-                in_cooldown = (
+                counted_ts = _row_clarification_counted_at(item)
+                pass_ts = _row_clarification_pass_at(item, max_valid=ts + 60.0)
+                pass_in_cooldown = (
                     surfaced_ts is not None
                     and surfaced_ts <= ts + 60.0
-                    and ts - surfaced_ts < cooldown_seconds
+                    and ts - surfaced_ts < pass_cooldown_seconds
                 )
-                counted_in_cooldown = (
+                asked_in_char_cooldown = (
                     counted_ts is not None
                     and counted_ts <= ts + 60.0
-                    and ts - counted_ts < cooldown_seconds
+                    and ts - counted_ts < char_cooldown_seconds
+                )
+                counted_in_item_cooldown = (
+                    counted_ts is not None
+                    and counted_ts <= ts + 60.0
+                    and ts - counted_ts < item_cooldown_seconds
+                )
+                in_prune_hold = asked_in_char_cooldown or (
+                    pass_ts is not None and ts - pass_ts < pass_cooldown_seconds
                 )
                 if cid in wanted:
                     if not count_ask:
-                        if in_cooldown:
+                        if pass_in_cooldown or counted_in_item_cooldown:
                             already_recorded_ids.append(cid)
                             updated.append(item)
                             continue
@@ -3916,9 +4100,9 @@ class CorrectionsMixin:
                         matched_ids.append(cid)
                         updated.append(row)
                         continue
-                    if counted_in_cooldown:
+                    if counted_in_item_cooldown:
                         # Retry of an already-counted delivery inside the active
-                        # cooldown window: acknowledge without double-counting.
+                        # per-item cooldown window: acknowledge without double-counting.
                         already_recorded_ids.append(cid)
                         updated.append(item)
                         continue
@@ -3934,7 +4118,7 @@ class CorrectionsMixin:
                 # snapshot is readable (never prune during snapshot recovery).
                 if (
                     persona is not None
-                    and not in_cooldown
+                    and not in_prune_hold
                     and _is_clarification_row_settled(
                         item,
                         persona,
@@ -3949,7 +4133,9 @@ class CorrectionsMixin:
 
             if not matched_ids:
                 if reopened_race_ids:
-                    await self._awrite_clarification_last_surfaced_at(name, ts, now=ts)
+                    await self._awrite_clarification_cooldown_at(
+                        name, ts, field=cooldown_field, now=ts,
+                    )
                 return already_recorded_ids + reopened_race_ids
             if pruned_settled_rows:
                 saved_settled = await asyncio.to_thread(
@@ -3976,7 +4162,9 @@ class CorrectionsMixin:
                     name, type(exc).__name__,
                 )
                 return already_recorded_ids
-            await self._awrite_clarification_last_surfaced_at(name, ts, now=ts)
+            await self._awrite_clarification_cooldown_at(
+                name, ts, field=cooldown_field, now=ts,
+            )
             logger.info(
                 "[Persona] %s: recorded clarification surfaced count=%d count_ask=%s ids=%s",
                 name, len(matched_ids), count_ask, matched_ids,
@@ -3986,9 +4174,10 @@ class CorrectionsMixin:
     async def aprune_settled_clarifications(
         self, name: str, *, now: float | None = None,
     ) -> int:
-        """Prune settled ``needs_confirm`` rows whose cooldown window has elapsed."""
+        """Prune settled ``needs_confirm`` rows whose character-wide cooldown has elapsed."""
         from config import (
             PERSONA_CLARIFICATION_MAX_ASKS,
+            PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS,
             PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS,
             PERSONA_CLARIFICATION_TTL_DAYS,
         )
@@ -3996,7 +4185,8 @@ class CorrectionsMixin:
         if not name:
             return 0
         ts = float(now if now is not None else time.time())
-        cooldown_seconds = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * 3600.0
+        char_cooldown_seconds = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * 3600.0
+        pass_cooldown_seconds = PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS * 3600.0
         ttl_seconds = PERSONA_CLARIFICATION_TTL_DAYS * 86400.0
 
         async with self._get_alock(name):
@@ -4022,15 +4212,17 @@ class CorrectionsMixin:
                     continue
                 if not is_clarification_pending(item):
                     continue
-                surfaced_ts = _parse_clarification_ts(
-                    item.get('clarification_last_surfaced_at')
+                counted_ts = _row_clarification_counted_at(item)
+                pass_ts = _row_clarification_pass_at(item, max_valid=ts + 60.0)
+                in_prune_hold = (
+                    (
+                        counted_ts is not None
+                        and counted_ts <= ts + 60.0
+                        and ts - counted_ts < char_cooldown_seconds
+                    )
+                    or (pass_ts is not None and ts - pass_ts < pass_cooldown_seconds)
                 )
-                in_cooldown = (
-                    surfaced_ts is not None
-                    and surfaced_ts <= ts + 60.0
-                    and ts - surfaced_ts < cooldown_seconds
-                )
-                if not in_cooldown and _is_clarification_row_settled(
+                if not in_prune_hold and _is_clarification_row_settled(
                     item,
                     persona,
                     ts,
