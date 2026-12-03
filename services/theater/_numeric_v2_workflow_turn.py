@@ -2155,21 +2155,6 @@ async def _execute_numeric_v2_turn_impl(
                     actor_publishes_transition_offer = reviewed_transition_offered = False
                     performance, remaining_problems = await checked_delivery(recovered)
                     diagnostics["cited_dialogue_recoveries"] = int(not remaining_problems)
-        if (remaining_problems and not route_changed and _wf._PLAYER_AUTHORITY_RULE in remaining_problems
-                and set(remaining_problems) <= {_wf._PLAYER_AUTHORITY_RULE, *(rule for rule in remaining_problems
-                                                 if rule.startswith("本轮未授权换幕"))}
-                and not module_options.get("review") and not current.session.transition_offered
-                and not outcome.ledger_event.get("fact_operations")
-                and authored_recovery_receipt is None and reviewed_transition_source is None
-                and not deferred_delivery_claims and not approved_delivery_claims and adopted_completion_facts is None
-                and not cited_dialogue_recovered and not diagnostics.get("player_authority_crops")):
-            cropped = _wf._cited_player_authority_crop(performance, contract_findings.get(contract_key(performance), []),
-                rules=set(remaining_problems), dialogue_policy=outcome.session.dialogue_policy)
-            if cropped is not None:
-                diagnostics["player_authority_crops"] = 1
-                actor_publishes_transition_offer = reviewed_transition_offered = False
-                _wf.trace_event("contract.player_authority_cropped", candidate=cropped)
-                performance, remaining_problems = await checked_delivery(cropped)
         if remaining_problems:
             recovered = recover_authored_transition("contract_rewrite_exhausted")
             if recovered is None:

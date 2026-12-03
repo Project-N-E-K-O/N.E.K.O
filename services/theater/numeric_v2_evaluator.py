@@ -117,11 +117,6 @@ NUMERIC_V2_DISPUTE_JUDGE_MAX_OUTPUT_TOKENS = 4096
 NUMERIC_V2_TRANSITION_FAILURE_REASON_MAX_TOKENS = 80
 # Narrow transition-only checks inspect author prohibitions with small input/output and a short deadline.
 NUMERIC_V2_CONTRACT_CHECK_TIMEOUT_SECONDS = 8.0
-# The single-pass final audit may run past the reserved 8 s into whatever is left
-# of the turn deadline (the caller still bounds it by the remaining time), so the
-# generation reserve is unchanged. deepseek-flash p90 ~6 s with a tail at 8+ s;
-# at a hard 8 s about 1 in 12 audits was cut off and the turn fell back.
-NUMERIC_V2_SINGLE_PASS_CONTRACT_TIMEOUT_SECONDS = 15.0
 NUMERIC_V2_CONTRACT_CHECK_MAX_OUTPUT_TOKENS = 160
 NUMERIC_V2_FIXED_NARRATION_EVIDENCE_MAX_TOKENS = 80
 logger = logging.getLogger(__name__)
