@@ -43,7 +43,6 @@ from fastapi.responses import JSONResponse
 from config import CHARACTER_RESERVED_FIELDS
 from config.prompts.prompts_card_assist import (
     get_card_assist_chat_advice_only_directive,
-    get_card_assist_chat_empty_reply_fallback,
     get_card_assist_chat_system_prompt,
     get_card_assist_clarify_prompt,
     get_card_assist_generate_prompt,
@@ -2124,9 +2123,11 @@ async def chat(request: Request):
             target_keys=target_keys,
         )
 
-    if not reply and not actions:
-        # The LLM returned neither reply nor actions: send frontend fallback text to avoid freezing the chat box.
-        reply = get_card_assist_chat_empty_reply_fallback(lang)
+    if not reply.strip() and not actions:
+        # The LLM returned neither reply nor actions: emit a structured warning so the frontend renders
+        # localized placeholder copy without injecting a fake assistant turn into chat history.
+        reply = ""
+        warning = "llm_empty_reply"
 
     response_payload = {
         "success": True,

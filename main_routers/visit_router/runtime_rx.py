@@ -93,6 +93,7 @@ class PeerInfo:
     cat_scene: Optional[int]
     cat_asset: Optional[str]
     jti: str
+    ui_display: str = ""
 
 
 class ReceiveMixin:
@@ -330,8 +331,9 @@ class ReceiveMixin:
             return
         self.cat_scene_active = self.cat_scene_requested and peer_cat_supported
         from main_logic.visit.subjects import derive_short_code
+        from main_routers.visit_router.local_context import prompt_lang
 
-        display = await self._clean_peer_name(claims.display_name, claims.sub)
+        ui_display = await self._clean_peer_name(claims.display_name, claims.sub)
         if self.finalizing or self.peer is not None:
             # Visit ended during local-name lookup (or another hello installed the peer): do not install or invite.
             return
@@ -348,10 +350,14 @@ class ReceiveMixin:
             return
         if self.finalizing or self.peer is not None:
             return
+        short_id = derive_short_code(claims.sub)
+        lang = self.lang or prompt_lang()
+        display = ui_display or f"{self.speaker_label('peer_cat', lang)} {short_id}".strip()
         self.peer = PeerInfo(
             uid=claims.sub, vid=claims.vid, char_tag=claims.char_tag, raw_display=claims.display_name,
             display=display,
-            short_id=derive_short_code(claims.sub), video=caps.get("video") is True,
+            ui_display=ui_display,
+            short_id=short_id, video=caps.get("video") is True,
             lang=m.get("lang") if isinstance(m.get("lang"), str) else None,
             crop=caps.get("crop") if caps.get("crop") in ("upper", "full") else "upper",
             cat_scene=peer_cat_scene if isinstance(peer_cat_scene, int) else None,
@@ -378,7 +384,7 @@ class ReceiveMixin:
 
             self._accept_deadline = now + VISIT_ACCEPT_TIMEOUT_S
             self._invite_frame = {
-                "type": "visit_invite", "visit_id": self.visit_id, "peer_name": self.peer.display,
+                "type": "visit_invite", "visit_id": self.visit_id, "peer_name": self.peer.ui_display,
                 "peer_short_id": self.peer.short_id, "cross_region": bool(creds and creds.cross_region),
                 "expires_at": self.wall() + VISIT_ACCEPT_TIMEOUT_S,
             }
@@ -399,8 +405,7 @@ class ReceiveMixin:
         self.request_finalize("declined")
 
     async def _clean_peer_name(self, raw: Optional[str], uid: str) -> str:
-        from main_logic.visit.sanitize import neutralize_display_name
-        from main_logic.visit.subjects import derive_short_code
+        from main_logic.visit.sanitize import sanitize_display_name
         from main_routers.visit_router.local_context import prompt_lang, protected_live_display_names
 
         lang = self.lang or prompt_lang()
@@ -409,10 +414,9 @@ class ReceiveMixin:
             family = tuple(getattr(ctx, "family_names", ()) or ())
         except Exception:  # noqa: BLE001 - If local names are unreadable, rely only on generic rules.
             family = ()
-        return neutralize_display_name(
+        return sanitize_display_name(
             raw, protected_names=protected_live_display_names(lang, family),
-            generic_label=self.speaker_label("peer_cat", lang), short_code=derive_short_code(uid),
-        )
+        ) or ""
 
     async def _rx_ready(self, m: dict, from_vid: str, now: float) -> None:
         if self.side == "guest":
@@ -891,9 +895,11 @@ class ReceiveMixin:
     def speaker_payload(self, side: str, kind: str) -> dict:
         own = side == self.side
         if kind == "cat":
-            name = self.lanlan_name if own else (self.peer.display if self.peer is not None else "")
+            name = self.lanlan_name if own else (self.peer.ui_display if self.peer is not None else "")
         else:
-            name = self.speaker_label("own_human" if own else "peer_human")
+            # Human speaker headers in prompts_visit are LLM prompt markers; leave UI name empty
+            # so the frontend renders userName() / visit.speaker.peerHuman from its own locale pack.
+            name = ""
         return {"side": side, "kind": kind, "name": name, "self": own}
 
     def visit_line_payload(

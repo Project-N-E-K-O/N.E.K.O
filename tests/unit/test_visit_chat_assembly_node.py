@@ -2383,6 +2383,69 @@ const report = {};
     report.invite_real_timeout = await pending;
     report.invite_real_timeout_cleanup = h.fetches.filter((entry) => entry.url === '/api/visit/route/end').length;
   }
+  // Empty human speaker.name and neutralized peer cat name localize via frontend keys and clear typing properly.
+  {
+    const translations = {
+      'visit.speaker.peerHuman': 'Their family',
+      'visit.speaker.peerCat': 'Their neko',
+      'visit.bar.typing': '{{name}} is typing…',
+      'visit.bar.hosting': '{{name}} is visiting',
+      'visit.invite.body': '{{name}} ({{code}}) has come to visit. Let them in?',
+      'visit.join.confirmBody': 'Let {{cat}} visit {{host}} ({{code}})?',
+      'visit.ended.bodyWith': 'The visit with {{name}} has ended',
+    };
+    const translate = (key, params) => {
+      let text = translations[key] || '';
+      if (text && params) {
+        Object.keys(params).forEach((k) => { text = text.split('{{' + k + '}}').join(String(params[k])); });
+      }
+      return text;
+    };
+    const h = createHarness();
+    h.win.t = translate;
+    h.frame({ type: 'visit_invite', visit_id: VID, peer_name: '', peer_short_id: 'ABC123', cross_region: false, expires_at: 1700000000 + 60 });
+    const inviteDialogText = (h.dialogs()[0] && h.dialogs()[0].textContent) || '';
+    h.state('started', { side: 'host', peer_name: '', peer_short_id: 'ABC123' });
+    const hostingBadge = h.I.getVisitChatView().bar.badge;
+    const peerHuman = { side: 'guest', kind: 'human', name: '', self: false };
+    const peerCat = { side: 'guest', kind: 'cat', name: '', self: false };
+    h.frame({ type: 'visit_typing', visit_id: VID, speaker: peerHuman, on: true });
+    const typingBeforeLine = h.I.getVisitChatView().bar.detail || '';
+    h.frame({ type: 'visit_line', visit_id: VID, line_id: 'g:h1', lp: 1, text: 'Hello from peer family', final: true, truncated: false, speaker: peerHuman });
+    const typingAfterLine = h.I.getVisitChatView().bar.detail || '';
+    h.frame({ type: 'visit_line', visit_id: VID, line_id: 'g:c1', lp: 2, text: 'Meow!', final: true, truncated: false, speaker: peerCat });
+    const peerHumanAuthor = h.lineMessage('g:h1').author;
+    const peerCatAuthor = h.lineMessage('g:c1').author;
+    h.state('ended', { side: 'host', reason: 'user_end' });
+    const endedMsg = h.messages.find((m) => m.id === 'visit-ended-' + VID);
+    const endedText = endedMsg && endedMsg.blocks && endedMsg.blocks[0] ? endedMsg.blocks[0].text : '';
+
+    // Join preview dialog with neutralized host_display_name: ""
+    const h2 = createHarness({ routes: {
+      '/api/visit/invites/*': async () => ({
+        status: 200,
+        body: { visit_id: VID2, host_display_name: '', host_short_code: 'DEF456', cross_region: false, expires_at: 9e9, locally_blocked: false },
+      }),
+    } });
+    h2.win.t = translate;
+    const joinPending = h2.chat.joinWithCode('ABCDEFGHIJ');
+    await h2.settle();
+    const confirmDialogText = (h2.dialogs()[0] && h2.dialogs()[0].textContent) || '';
+    const cancelBtn = h2.dialogs()[0] && h2.buttonsOf(h2.dialogs()[0])[0];
+    if (cancelBtn) cancelBtn.click();
+    await joinPending;
+
+    report.localized_empty_speakers = {
+      inviteDialogText,
+      confirmDialogText,
+      hostingBadge,
+      typingBeforeLine,
+      typingAfterLine,
+      peerHumanAuthor,
+      peerCatAuthor,
+      endedText,
+    };
+  }
   process.stdout.write(JSON.stringify(report));
 })().catch((err) => { console.error(err && err.stack || err); process.exit(1); });
 """
@@ -3197,3 +3260,17 @@ def test_pending_direct_invite_regenerates_after_character_switch(report):
         "/api/visit/direct/AAAAAAAAAAAAAAAAAAAAAA/question?catgirl=%E5%92%AA%E5%92%AA",
         "/api/visit/direct/AAAAAAAAAAAAAAAAAAAAAA/question?catgirl=%E5%B0%8F%E6%A9%98",
     ]
+
+
+def test_empty_human_and_neutralized_peer_names_localize_via_frontend_keys_and_clear_typing(report):
+    res = report["localized_empty_speakers"]
+    assert "Their neko (ABC123) has come to visit. Let them in?" in res["inviteDialogText"]
+    assert "ABC123 (ABC123)" not in res["inviteDialogText"]
+    assert "Let 咪咪 visit Their neko (DEF456)?" in res["confirmDialogText"]
+    assert "DEF456 (DEF456)" not in res["confirmDialogText"]
+    assert res["hostingBadge"] == "Their neko ABC123 is visiting"
+    assert res["typingBeforeLine"] == "Their family is typing…"
+    assert res["typingAfterLine"] == ""
+    assert res["peerHumanAuthor"] == "Their family"
+    assert res["peerCatAuthor"] == "Their neko ABC123"
+    assert res["endedText"] == "The visit with Their neko ABC123 has ended"
