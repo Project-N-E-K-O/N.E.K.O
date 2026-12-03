@@ -107,7 +107,6 @@ _PERMISSION_WORKER_RUNNING = False
 _PERMISSION_READ_RETRY_SECONDS = 5.0
 _permission_read_lock = threading.Lock()
 _permission_read_failed_at = -_PERMISSION_READ_RETRY_SECONDS
-_permission_known_good_plugins: set[str] = set()
 
 
 def _service_prefix(plugin_id: str) -> str:
@@ -117,7 +116,7 @@ def _service_prefix(plugin_id: str) -> str:
 def _is_listen_permission_denied(plugin_id: str) -> bool:
     global _permission_read_failed_at
     from plugin.core.capability_policy import checks_disabled
-    from plugin.server.application.plugins.permission_service import resolved_states
+    from plugin.server.application.plugins.permission_service import has_cached_record, resolved_states
 
     if checks_disabled():
         return False
@@ -127,14 +126,12 @@ def _is_listen_permission_denied(plugin_id: str) -> bool:
         _, states, read_failed = resolved_states(plugin_id, read=not backing_off)
     except TypeError:
         _, states, read_failed = resolved_states(plugin_id)
-    with _permission_read_lock:
-        if not read_failed:
-            _permission_known_good_plugins.add(plugin_id)
-        else:
-            if not backing_off:
+    if read_failed:
+        if not backing_off:
+            with _permission_read_lock:
                 _permission_read_failed_at = time.monotonic()
-            if plugin_id not in _permission_known_good_plugins:
-                return True
+        if not has_cached_record(plugin_id):
+            return True
     state = states.get(LISTEN_PERMISSION)
     return getattr(state, "status", None) == "denied"
 

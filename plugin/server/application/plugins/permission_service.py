@@ -1010,6 +1010,13 @@ def resolved_states(
     return revision, states, read_failed
 
 
+def has_cached_record(plugin_id: str) -> bool:
+    """Return whether ``plugin_id`` has a remembered record for read-failure fallback."""
+    with _snapshot_lock:
+        entry = _last_records.get(plugin_id)
+        return entry is not None and entry[1] is not None
+
+
 def permission_snapshot(plugin_id: str) -> dict:
     """The plugin's resolved permission states, in the shape the plugin
     process takes (see ``plugin.sdk.shared.permissions.runtime``). Never

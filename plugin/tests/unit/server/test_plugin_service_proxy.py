@@ -180,7 +180,6 @@ def live_service(monkeypatch: pytest.MonkeyPatch):
             False,
         ),
     )
-    proxy_module._permission_known_good_plugins.clear()
     proxy_module._permission_read_failed_at = -proxy_module._PERMISSION_READ_RETRY_SECONDS
 
     try:
@@ -191,7 +190,6 @@ def live_service(monkeypatch: pytest.MonkeyPatch):
             "permission_state": permission_state,
         }
     finally:
-        proxy_module._permission_known_good_plugins.clear()
         proxy_module._permission_read_failed_at = -proxy_module._PERMISSION_READ_RETRY_SECONDS
         plugin_service_registry.revoke(token)
         server.stop()
@@ -821,10 +819,13 @@ def test_permission_read_fallback_backoff_and_remote_bare_read_guard(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from types import SimpleNamespace
+    from plugin.server.application.plugins import permission_service
 
-    proxy_module._permission_known_good_plugins.clear()
     proxy_module._permission_read_failed_at = -proxy_module._PERMISSION_READ_RETRY_SECONDS
     monkeypatch.setattr("plugin.core.capability_policy.checks_disabled", lambda: False)
+    permission_service.forget_remembered_permissions("cold_plug")
+    permission_service.forget_remembered_permissions("warm_plug")
+    permission_service.forget_remembered_permissions("denied_plug")
 
     calls: list[tuple[str, bool]] = []
     mode = {"failed": True, "status": "undecided"}
@@ -837,35 +838,51 @@ def test_permission_read_fallback_backoff_and_remote_bare_read_guard(
             mode["failed"],
         )
 
-    monkeypatch.setattr("plugin.server.application.plugins.permission_service.resolved_states", _fake_resolved)
+    monkeypatch.setattr(permission_service, "resolved_states", _fake_resolved)
     try:
-        # Cold-start read failure remains fail-closed.
+        # 1. Cold-start read failure remains fail-closed when no path has cached a record.
+        assert permission_service.has_cached_record("cold_plug") is False
         assert proxy_module._is_listen_permission_denied("cold_plug") is True
         # Immediate repeat backs off (`read=False`).
         assert proxy_module._is_listen_permission_denied("cold_plug") is True
         assert calls[-1] == ("cold_plug", False)
 
-        # Reset backoff and simulate one good read followed by transient read failure.
+        # 2. Record populated by another host path (e.g. capability_gate) allows fallback even on 1st proxy hit.
         proxy_module._permission_read_failed_at = -proxy_module._PERMISSION_READ_RETRY_SECONDS
-        mode["failed"] = False
-        mode["status"] = "granted"
-        assert proxy_module._is_listen_permission_denied("warm_plug") is False
-
+        with permission_service._snapshot_lock:
+            permission_service._remember(
+                "warm_plug",
+                1,
+                {"permissions": {LISTEN_PERMISSION: {"state": "granted"}}},
+            )
+        assert permission_service.has_cached_record("warm_plug") is True
         mode["failed"] = True
+        mode["status"] = "granted"
         assert proxy_module._is_listen_permission_denied("warm_plug") is False
         calls.clear()
         assert proxy_module._is_listen_permission_denied("warm_plug") is False
         assert calls == [("warm_plug", False)]
 
-        # Cached denied state stays denied during transient read failure.
+        # 3. Invalidating the remembered record drops back to fail-closed on read failure.
+        permission_service.forget_remembered_permissions("warm_plug")
+        assert permission_service.has_cached_record("warm_plug") is False
+        assert proxy_module._is_listen_permission_denied("warm_plug") is True
+
+        # 4. Cached denied state stays denied during transient read failure.
         proxy_module._permission_read_failed_at = -proxy_module._PERMISSION_READ_RETRY_SECONDS
-        mode["failed"] = False
+        with permission_service._snapshot_lock:
+            permission_service._remember(
+                "denied_plug",
+                1,
+                {"permissions": {LISTEN_PERMISSION: {"state": "denied"}}},
+            )
+        mode["failed"] = True
         mode["status"] = "denied"
         assert proxy_module._is_listen_permission_denied("denied_plug") is True
-        mode["failed"] = True
-        assert proxy_module._is_listen_permission_denied("denied_plug") is True
     finally:
-        proxy_module._permission_known_good_plugins.clear()
+        permission_service.forget_remembered_permissions("cold_plug")
+        permission_service.forget_remembered_permissions("warm_plug")
+        permission_service.forget_remembered_permissions("denied_plug")
         proxy_module._permission_read_failed_at = -proxy_module._PERMISSION_READ_RETRY_SECONDS
 
     # Remote non-local read without Origin/Sec-Fetch-Site/Referer/instance_identity is rejected (403).
