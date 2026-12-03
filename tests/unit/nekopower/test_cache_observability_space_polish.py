@@ -46,6 +46,7 @@ from nekopower.runtime.context import (
     ContextPolicy,
     Row,
     Transcript,
+    prune_rows,
 )
 from nekopower.runtime.host import HostCallbacks
 from nekopower.runtime.loop.messages import (
@@ -918,11 +919,9 @@ async def test_fit_preserve_cache_falls_back_to_pruning_after_partial_compaction
         # Simulate second compaction attempt unable to shrink further while still over threshold.
         return None
 
-    import nekopower.runtime.context as ctx_mod
-
     with (
         patch.object(ContextManager, "_compact", fake_compact),
-        patch.object(ctx_mod, "prune_rows", wraps=ctx_mod.prune_rows) as spy_prune,
+        patch("nekopower.runtime.context.prune_rows", wraps=prune_rows) as spy_prune,
     ):
         compactions = await mgr.fit(transcript, force=False, or_drop=True, preserve_cache=True)
 
