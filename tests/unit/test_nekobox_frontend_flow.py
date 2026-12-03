@@ -330,25 +330,43 @@ async def test_a_window_the_user_closes_is_not_blamed_on_the_server():
 
 
 class _WoundDownSocket:
-    """A socket as it looks once closed: who closed it is in the protocol's record of the close frames."""
+    """A socket around the moment the window closes.
 
-    def __init__(self, *, server_first: bool | None) -> None:
-        self.close_code = 1000
-        self.close_reason = "going away"
+    ``code_before`` is its close code when the close begins (None: still
+    open). ``server_first`` is the protocol's record of whose close frame came
+    first, None when there were not two close frames.
+    """
+
+    def __init__(self, *, code_before: int | None, code_after: int, server_first: bool | None) -> None:
+        self.close_code = code_before
+        self.close_reason = "going away" if code_after == 1000 else ""
+        self._code_after = code_after
         self.protocol = type("Protocol", (), {"close_rcvd_then_sent": server_first})()
 
     async def close(self) -> None:
-        return None
+        if self.close_code is None:
+            self.close_code = self._code_after
 
 
-async def test_a_server_close_that_crossed_ours_is_still_the_servers():
-    # Both sides close in the same breath: the reader is cancelled before it
-    # can note the server's close, and only the order of the close frames tells.
-    for server_first, expected in ((True, "1000 going away"), (False, ""), (None, "")):
+async def test_who_closed_the_socket_is_told_apart_also_when_the_reader_never_saw_it():
+    # The reader is cancelled when the window closes. A disconnect it had not
+    # got round to handling has to be recognised some other way, and a close
+    # of our own must never be mistaken for one.
+    cases = (
+        # The connection was cut (no close frame) and the reader had not noticed yet.
+        ({"code_before": 1006, "code_after": 1006, "server_first": None}, "1006"),
+        # The server's close frame and ours crossed; the server's came first.
+        ({"code_before": None, "code_after": 1000, "server_first": True}, "1000 going away"),
+        # We closed, the server answered: an ordinary closing of the window.
+        ({"code_before": None, "code_after": 1000, "server_first": False}, ""),
+        # We closed and the server never answered the handshake: 1006 afterwards, but ours.
+        ({"code_before": None, "code_after": 1006, "server_first": None}, ""),
+    )
+    for socket, expected in cases:
         page = HeadlessFrontend("http://127.0.0.1:1", CHARACTER)
         try:
-            page._ws = _WoundDownSocket(server_first=server_first)
+            page._ws = _WoundDownSocket(**socket)
             assert await page.close() == []
-            assert page.closed_by_server == expected, server_first
+            assert page.closed_by_server == expected, socket
         finally:
             await page.aclose()

@@ -127,6 +127,8 @@ class Engine:
         self.dialogue: list[dict[str, Any]] = []
         self._shift = 0.0
         self._conversation_seq = 0
+        #: The session whose window is open right now, if any.
+        self._page_session: PlannedSession | None = None
         self._neko_call_cursor = 0
         self._wake_cursor = 0
         self._wake_log: dict[str, Any] = {"origins": [], "wakes": []}
@@ -484,6 +486,7 @@ class Engine:
         )
         self._event("session_start", session=session.to_dict())
         was_open = self.front.connected
+        self._page_session = session
         try:
             await self._open_page(session)
         except (FrontendError, httpx.HTTPError, OSError) as exc:
@@ -523,6 +526,7 @@ class Engine:
         server_close = self.front.closed_by_server
         for turn in leftover:
             self._record_unsolicited(turn, session, kind=unsolicited_kind, taken_at="close")
+        self._page_session = None
         if was_open:
             self._event(
                 "page_closed", session_id=session.session_id, ending=ending, ok=ok,
@@ -562,6 +566,11 @@ class Engine:
                     # A transport error, an answer that is not JSON, one with a key missing.
                     self._wind_down_problem("collecting from the child", exc)
             try:
+                if self._page_session is not None:
+                    # The run stopped in the middle of a session: its window is
+                    # still open and may hold messages nobody has taken. They
+                    # are filed under that session like at any other close.
+                    await self._close_page(self._page_session, ok=False, ending="run_stopped")
                 await self.front.aclose()
             except Exception as exc:  # noqa: BLE001 - a page that will not close must not cost the summary
                 self._wind_down_problem("closing the page", exc)

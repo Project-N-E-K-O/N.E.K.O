@@ -170,6 +170,11 @@ class HeadlessFrontend:
         streaming when the window closed. Nothing of this page is left behind
         for the next one to find and mistake for its greeting.
         """
+        # A socket that is already gone before this close was not closed by this
+        # close. Noted now, while that can still be told: once the reader below
+        # is cancelled it never gets to report a disconnect it had not handled
+        # yet, and after our own close every socket has a close code.
+        ended_before_this_close = getattr(self._ws, "close_code", None) is not None
         for task in (self._pinger, self._reader):
             if task is not None:
                 task.cancel()
@@ -182,11 +187,10 @@ class HeadlessFrontend:
         for task in (self._pinger, self._reader):
             if task is not None:
                 await asyncio.gather(task, return_exceptions=True)
-        # The server's close frame can arrive in the same breath as this close:
-        # the reader is then cancelled before it gets to note it. The protocol
-        # still knows whose close frame came first.
+        # The server's close frame can also arrive in the same breath as this
+        # close; the protocol knows whose close frame came first.
         protocol = getattr(self._ws, "protocol", None)
-        if not self.closed_by_server and getattr(protocol, "close_rcvd_then_sent", None):
+        if not self.closed_by_server and (ended_before_this_close or getattr(protocol, "close_rcvd_then_sent", None)):
             self.closed_by_server = self._close_description() or "closed"
         self._ws = None
         self._reader = None

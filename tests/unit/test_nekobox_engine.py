@@ -14,7 +14,7 @@ import httpx
 import pytest
 
 from tests.nekobox.config import load_run_config
-from tests.nekobox.engine import Engine
+from tests.nekobox.engine import Engine, EngineError
 from tests.nekobox.frontend.headless import FrontendError, Turn
 from tests.nekobox.recorder import RunRecorder
 from tests.nekobox.schedule import PlannedSession
@@ -438,3 +438,49 @@ async def test_a_socket_the_server_dropped_is_recorded_as_the_servers_doing(tmp_
     # proactive message, taken while the conversation was still going.
     assert [(event["event"], event["kind"], event.get("taken_at")) for event in cut] == [("turn_cut_by_server", "proactive", None)]
     assert engine._counts["turns_cut_by_server"] == 1 and engine._counts["turns_cut_by_close"] == 0
+
+
+async def test_a_run_that_stops_mid_session_still_files_what_the_window_held(tmp_path):
+    # Fast-forward gives up while the window lingers. The run is over, but a
+    # message that had arrived by then, and one cut off by the closing, are
+    # part of what happened: they are filed under the session like at any close.
+    page = FakePage()
+    engine = _engine(tmp_path, page=page, max_requests=0)
+    session = _session("close", turns=1)
+
+    async def linger(_session) -> None:
+        page._pushed.append(Turn(kind="unsolicited", text="still there?", end_marker="turn end"))
+        page._pushed.append(Turn(kind="unsolicited", text="I was go", error="connection closed mid-turn"))
+        raise EngineError("fast-forward made no progress")
+
+    engine._linger = linger
+    with pytest.raises(EngineError):
+        await engine._run_session(session)
+    assert page.connected is True and engine._page_session is session
+
+    assert (await engine._wind_down())[0] == 0
+    assert page.connected is False and engine._page_session is None and engine.stack.stopped == 1
+    rows = engine.recorder.read_stream("conversation")
+    assert [(row["session_id"], row["kind"], row["taken_at"]) for row in rows if row["text"] == "still there?"] == [
+        ("d01-morning", "proactive", "close")
+    ]
+    events = engine.recorder.read_stream("events")
+    assert [(event["event"], event["turn"]["text"]) for event in events if event["event"].startswith("turn_cut")] == [
+        ("turn_cut_by_close", "I was go")
+    ]
+    assert [(event["ending"], event["ok"]) for event in events if event["event"] == "page_closed"] == [("run_stopped", False)]
+    # (The stand-in stack has no server behind it, so the last figures cannot
+    # be fetched; closing the page itself went without a hitch.)
+    assert "closing the page" not in [event.get("step") for event in events if event["event"] == "wind_down_failed"]
+
+
+async def test_winding_down_after_a_session_closed_normally_records_nothing_twice(tmp_path):
+    page = FakePage()
+    engine = _engine(tmp_path, page=page, max_requests=0)
+    assert await engine._run_session(_session("close", turns=1)) is True
+    assert engine._page_session is None
+    conversation_before = len(engine.recorder.read_stream("conversation"))
+    await engine._wind_down()
+    events = engine.recorder.read_stream("events")
+    assert len([event for event in events if event["event"] == "page_closed"]) == 1
+    assert len(engine.recorder.read_stream("conversation")) == conversation_before
