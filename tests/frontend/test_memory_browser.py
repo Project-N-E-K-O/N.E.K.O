@@ -42,9 +42,9 @@ def test_recent_sync_deferred_refresh_skips_after_editing_inside_debounce_window
     rows = mock_page.locator('#memory-chat-edit .chat-item')
     expect(rows).to_have_count(3)
     memo = mock_page.locator('#memory-chat-edit .memo-textarea').first
-    current = json.loads(seed_memory_file.read_text())
+    current = json.loads(seed_memory_file.read_text(encoding='utf-8'))
     current.append({'type': 'human', 'data': {'content': 'remote chat during debounce'}})
-    seed_memory_file.write_text(json.dumps(current, ensure_ascii=False))
+    seed_memory_file.write_text(json.dumps(current, ensure_ascii=False), encoding='utf-8')
 
     # Hold the real debounce callback as soon as the page schedules it.
     mock_page.evaluate("""() => {
