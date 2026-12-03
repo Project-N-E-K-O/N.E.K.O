@@ -719,7 +719,7 @@ class CorrectionsMixin:
                     # not bounce it straight back into needs_confirm.
                     if incoming_token is not None:
                         seen_tokens.append(incoming_token)
-                        existing['seen_evidence_tokens'] = seen_tokens[-8:]
+                        existing['seen_evidence_tokens'] = seen_tokens
                         existing['new_evidence_token'] = incoming_token
                     for clr_key in (
                         'status',
@@ -741,7 +741,7 @@ class CorrectionsMixin:
                     ] if isinstance(raw_seen, list) else []
                     if incoming_token not in seen_tokens:
                         seen_tokens.append(incoming_token)
-                        existing['seen_evidence_tokens'] = seen_tokens[-8:]
+                        existing['seen_evidence_tokens'] = seen_tokens
                         existing['new_evidence_token'] = incoming_token
                         changed = True
                 return corrections if changed else None

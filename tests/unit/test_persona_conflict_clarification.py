@@ -1279,6 +1279,43 @@ def test_clarification_edge_guards_for_legacy_migration_skew_and_backfill(tmp_pa
     assert _read_corrections(tmp_path, _NAME) == []
 
 
+def test_seen_evidence_tokens_not_truncated_after_nine_sources(tmp_path):
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "住在北京"}]},
+    })
+
+    # Queue 9 distinct sources for the same pair before parking as needs_confirm.
+    for i in range(1, 10):
+        asyncio.run(pm._aqueue_correction(
+            _NAME, "住在北京", "住在上海", "master",
+            new_source="reflection",
+            new_source_id=f"ref_{i}",
+            new_initial_evidence={"id": f"ref_{i}", "text": "住在上海", "reinforcement": float(i)},
+        ))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert len(rows) == 1
+    assert len(rows[0]["seen_evidence_tokens"]) == 9
+
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+    assert _read_corrections(tmp_path, _NAME)[0]["status"] == "needs_confirm"
+
+    # Retrying the very first source (ref_1) MUST stay idempotent (still needs_confirm,
+    # NOT reopened as "fresh" evidence due to an 8-element cap!).
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_1",
+        new_initial_evidence={"id": "ref_1", "text": "住在上海", "reinforcement": 1.0},
+    ))
+    after = _read_corrections(tmp_path, _NAME)
+    assert after[0]["status"] == "needs_confirm"
+    assert not after[0].get("clarification_reopened")
+
+
+
 
 
 
