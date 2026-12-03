@@ -1965,8 +1965,15 @@ async def test_terminal_fallback_error_attributes_to_fallback_model_not_primary(
         session._model.complete = fail_ephem  # type: ignore[method-assign]
         recorder.events.clear()
         session.ask_ephemeral("ask-fb-1", "quick status?")
-        await asyncio.sleep(0.05)
-        ephem = [e for e in recorder.events if e.get("type") == "ephemeral_answer" and e.get("ask_id") == "ask-fb-1"]
+        deadline = asyncio.get_running_loop().time() + 2.0
+        ephem: list[dict[str, Any]] = []
+        while asyncio.get_running_loop().time() < deadline:
+            ephem = [
+                e for e in recorder.events if e.get("type") == "ephemeral_answer" and e.get("ask_id") == "ask-fb-1"
+            ]
+            if ephem:
+                break
+            await asyncio.sleep(0.01)
         assert len(ephem) == 1
         assert ephem[0].get("model_attempted") is True
         assert ephem[0].get("error_model") == "gpt-5-mini"
@@ -2343,3 +2350,342 @@ async def test_service_fallback_error_and_call_type_attribution_and_relaxed_pref
         ]
     finally:
         await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_preserve_cache_quota_skip_commits_prune_before_hard_window_check(tmp_path: Path) -> None:
+    """Quota-skipped optional summary under preserve_cache still commits pruning so hard-window checks succeed."""
+    from nekopower.runtime.session import _SummaryQuotaSkipped
+
+    spec = make_spec(tmp_path, session_id="s-quota-prune")
+    spec.model.api_key = "free-access"
+    spec.model.context_window = 2_400
+    spec.model.max_output_tokens = 200
+    budget_calls: list[dict[str, Any]] = []
+
+    async def fake_budget(_sid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        budget_calls.append(dict(payload))
+        if payload.get("summary"):
+            return {"deny_summary": True}
+        return {}
+
+    session, _recorder = await open_session(
+        spec,
+        ScriptedLLM([]),
+        host=HostCallbacks(decide_permission=allow_all(), budget=fake_budget),
+    )
+    try:
+        # Configure a window where raw > hard_limit > pruned > soft_threshold (>= 1_000).
+        big_tool = "\n".join(f"line {i}: " + ("payload " * 25) for i in range(80))
+        keep_prose = "retained narrative context " * 450
+        rows = [
+            Row("r1", "user", UserMessage(content="Start the task")),
+            Row("r2", "assistant", AssistantMessage(content=[ToolCall(id="c-old", name="read", arguments={"path": "a.log"})])),
+            Row("r3", "tool", ToolResultMessage(tool_call_id="c-old", tool_name="read", content=[TextContent(text=big_tool)])),
+            Row("r4", "assistant", AssistantMessage(content=[TextContent(text=keep_prose)])),
+            Row("r5", "user", UserMessage(content="Continue with next file")),
+            Row("r6", "assistant", AssistantMessage(content=[ToolCall(id="c-new", name="read", arguments={"path": "b.py"})])),
+            Row("r7", "tool", ToolResultMessage(tool_call_id="c-new", tool_name="read", content=[TextContent(text="ok")])),
+            Row("r8", "assistant", AssistantMessage(content=[TextContent(text="All checked.")])),
+        ]
+        session.transcript.rewrite(rows)
+        session.context.invalidate()
+        raw_size = await session._size()
+        prune_policy = ContextPolicy(
+            window=20_000,
+            max_output=200,
+            prune_threshold_tokens=200,
+            prune_head_tokens=50,
+            prune_tail_tokens=50,
+        )
+        pruned_rows = prune_rows(rows, prune_policy, include_latest=False)
+        assert pruned_rows is not None
+        pruned_size = await session.context.measure([r.message for r in pruned_rows])
+        assert 1_100 < pruned_size < raw_size
+
+        # Place soft threshold below pruned_size, and hard window (window - max_output) between pruned_size and raw_size.
+        hard_limit = (raw_size + pruned_size) // 2
+        assert pruned_size <= hard_limit < raw_size
+        session._window = hard_limit + 200
+        session._max_output = 200
+        session.context.policy = ContextPolicy(
+            window=session._window,
+            max_output=session._max_output,
+            threshold_ratio=max(0.1, (pruned_size - 100) / max(1, session._window)),
+            prune_threshold_tokens=200,
+            prune_head_tokens=50,
+            prune_tail_tokens=50,
+        )
+        assert session.context.policy.threshold < pruned_size
+        session._cache_observed = True
+        assert await session._fits_hard_window() is False
+
+        with pytest.raises(_SummaryQuotaSkipped):
+            await session._fit(force=False)
+
+        # Pruning was committed despite quota skipping the optional summary, so hard window now fits.
+        assert await session._fits_hard_window() is True
+        assert any(call.get("summary") for call in budget_calls)
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_summarize_and_ephemeral_project_withdrawn_notes_after_quota_check(tmp_path: Path) -> None:
+    """Notes deleted during async quota checks are still redacted before _summarize and _run_ephemeral call complete."""
+    from nekopower.runtime.session import _SUMMARY_WITHDRAWN_OUT
+
+    space_root = tmp_path / "task_agent_space"
+    mem_dir = space_root / "memory"
+    mem_dir.mkdir(parents=True)
+    sum_note = mem_dir / "sum-race.md"
+    eph_note = mem_dir / "eph-race.md"
+    sum_note.write_text("---\nname: Sum Race\n---\n\nSUM_SECRET_BODY\n", encoding="utf-8", newline="\n")
+    eph_note.write_text("---\nname: Eph Race\n---\n\nEPH_SECRET_BODY\n", encoding="utf-8", newline="\n")
+
+    spec = make_spec(tmp_path, session_id="s-quota-race", space_root=str(space_root))
+    spec.model.api_key = "free-access"
+
+    async def delete_during_quota(_sid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload.get("summary") and sum_note.exists():
+            sum_note.unlink()
+        if payload.get("ephemeral") and eph_note.exists():
+            eph_note.unlink()
+        return {}
+
+    session, recorder = await open_session(
+        spec,
+        ScriptedLLM([]),
+        host=HostCallbacks(decide_permission=allow_all(), budget=delete_during_quota),
+    )
+    try:
+        captured: list[list[Any]] = []
+
+        async def capture_complete(**kwargs: Any) -> AssistantMessage:
+            captured.append(list(kwargs["messages"]))
+            return AssistantMessage(content=[TextContent(text="ok")], stop_reason="stop")
+
+        session._model.complete = capture_complete  # type: ignore[method-assign]
+
+        # 1. _summarize() deletes sum_note inside _budget_spent -> must still redact before complete().
+        sum_msgs = [
+            UserMessage(content="Read summary note"),
+            AssistantMessage(content=[ToolCall(id="c-sum", name="read", arguments={"path": str(sum_note)})]),
+            ToolResultMessage(tool_call_id="c-sum", tool_name="read", content=[TextContent(text="SUM_SECRET_BODY")]),
+        ]
+        withdrawn_box: list[tuple[str, ...]] = []
+        tok = _SUMMARY_WITHDRAWN_OUT.set(withdrawn_box)
+        try:
+            await session._summarize(sum_msgs, max_tokens=256)
+        finally:
+            _SUMMARY_WITHDRAWN_OUT.reset(tok)
+        sum_wire = " ".join(str(m.content) for m in captured[-1])
+        assert "SUM_SECRET_BODY" not in sum_wire
+        assert space_texts.SPACE_NOTE_WITHDRAWN_PLACEHOLDER in sum_wire
+        assert withdrawn_box and any(Path(p).resolve() == sum_note.resolve() for p in withdrawn_box[-1])
+
+        # 2. _run_ephemeral() deletes eph_note inside _budget_spent -> must still redact before complete().
+        session.harness.message_list.extend(
+            [
+                UserMessage(content="Read ephemeral note"),
+                AssistantMessage(content=[ToolCall(id="c-eph", name="read", arguments={"path": str(eph_note)})]),
+                ToolResultMessage(tool_call_id="c-eph", tool_name="read", content=[TextContent(text="EPH_SECRET_BODY")]),
+            ]
+        )
+        recorder.events.clear()
+        session.ask_ephemeral("ask-race-1", "What is in the note?")
+        deadline = asyncio.get_running_loop().time() + 2.0
+        while asyncio.get_running_loop().time() < deadline:
+            if any(e.get("type") == "ephemeral_answer" and e.get("ask_id") == "ask-race-1" for e in recorder.events):
+                break
+            await asyncio.sleep(0.01)
+        eph_wire = " ".join(str(m.content) for m in captured[-1])
+        assert "EPH_SECRET_BODY" not in eph_wire
+        assert space_texts.SPACE_NOTE_WITHDRAWN_PLACEHOLDER in eph_wire
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_on_usage_records_token_tracker_even_if_cache_observer_cancelled() -> None:
+    """Cancelling _on_usage during observe_cache_usage does not lose TokenTracker accounting for normal requests."""
+
+    class _CancellingObserver:
+        async def observe_cache_usage(self, *_args: Any, **_kwargs: Any) -> None:
+            raise asyncio.CancelledError
+
+    class _DummyManager(BillingUsageMixin):
+        def __init__(self) -> None:
+            self._model_capabilities = _CancellingObserver()
+            self._ledger = SimpleNamespace(_clock=lambda: 1000.0)
+            self._note_usage = AsyncMock()
+            self._last_request_at: dict[str, float] = {}
+            self._last_cache_request_at: dict[str, Any] = {}
+
+    mgr = _DummyManager()
+    session = _Session(
+        commission_id="c-cancel",
+        session_id="s-cancel",
+        model=("https://api.example/v1", "claude-sonnet-4"),
+        free=False,
+    )
+    recorded: list[dict[str, Any]] = []
+    with patch.object(
+        tt.TokenTracker,
+        "get_instance",
+        return_value=SimpleNamespace(record=lambda **kw: recorded.append(kw)),
+    ):
+        with pytest.raises(asyncio.CancelledError):
+            await mgr._on_usage(session, {"input": 100, "output": 25, "cache_read": 400, "cache_write": 50})
+
+    assert len(recorded) == 1
+    assert recorded[0]["model"] == "claude-sonnet-4"
+    assert recorded[0]["call_type"] == "task_agent"
+    assert recorded[0]["prompt_tokens"] == 550
+    assert recorded[0]["completion_tokens"] == 25
+
+
+@pytest.mark.asyncio
+async def test_prefetch_identity_and_batch_expire_and_refile_usage_migration(tmp_path: Path) -> None:
+    """Prefetch identity guard, per-layer batched index removal, and refile usage migration preserve stats integrity."""
+    paths = HostPaths(tmp_path / "nekopower")
+    now = [1_800_000_000.0]
+    space = TaskAgentSpace(paths.space, clock=lambda: now[0])
+
+    # 1. Prefetch identity guard: deleting note A and creating note B at the same path rejects stale token A.
+    note_a, _ = await space.file_entry(None, title="Alpha Note", content="Original note A body.")
+    note_a_path = paths.space().memory_dir(None) / f"{note_a.id}.md"
+    token_a = await space.read_token(str(note_a_path))
+    assert token_a is not None
+    # Matching token records normally.
+    assert await space.record_prefetches([str(note_a_path)], expected_tokens={str(note_a_path): token_a}) == 1
+    # Delete A and recreate B at the same slug.
+    assert await space.delete_entry(note_a.id, None) is True
+    note_a_path.write_text(
+        "---\nname: Beta Note\ndescription: Replacement\nstatus: active\ncreated: 2026-12-03\nupdated: 2026-12-03\n---\n\nBrand new note B body.\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    assert await space.record_prefetches([str(note_a_path)], expected_tokens={str(note_a_path): token_a}) == 0
+    usage_after = json.loads(paths.space().usage_file().read_text(encoding="utf-8"))
+    assert note_a.id not in usage_after.get("entries", {}).get("__global__", {})
+
+    # 2. Batch index removal in expire_unused_entries: 3 expired entries in one layer trigger 1 _index_remove_many call.
+    hot, _ = await space.file_entry("proj-batch", title="Hot active note", content="Frequently read.")
+    hot_path = paths.space().memory_dir("proj-batch") / f"{hot.id}.md"
+    for _ in range(SPACE_UNUSED_MIN_LAYER_READS):
+        assert await space.record_read(str(hot_path), commission_id="c-hot") is True
+    cold_ids: list[str] = []
+    for idx in range(3):
+        cold, _ = await space.file_entry("proj-batch", title=f"Cold batch note {idx}", content=f"Unused body {idx}.")
+        cold_path = paths.space().memory_dir("proj-batch") / f"{cold.id}.md"
+        old_day = date.fromtimestamp(now[0] - SPACE_UNUSED_ENTRY_EXPIRE_SECONDS - 10 * 86_400).isoformat()
+        txt = cold_path.read_text(encoding="utf-8").replace(
+            f"updated: {date.fromtimestamp(now[0]).isoformat()}", f"updated: {old_day}"
+        )
+        cold_path.write_text(txt, encoding="utf-8", newline="\n")
+        cold_ids.append(cold.id)
+
+    with (
+        patch.object(space, "_index_remove", wraps=space._index_remove) as spy_single,
+        patch.object(space, "_index_remove_many", wraps=space._index_remove_many) as spy_batch,
+    ):
+        res = await space.expire_unused_entries()
+    assert res["expired"] == 3
+    assert spy_single.call_count == 0
+    assert spy_batch.call_count == 1
+    proj_index = await space.read_index("proj-batch")
+    for cid in cold_ids:
+        assert f"({SpacePaths.MEMORY_DIR}/{cid}.md)" not in proj_index
+        assert (await space.read_entry(cid, "proj-batch")).status == ENTRY_EXPIRED
+
+    # 3. refile_entries migrates read & prefetch stats only when source unlink succeeds.
+    src_entry, _ = await space.file_entry("proj-src", title="Moveable note", content="Reusable guidance.", source="comm-move")
+    src_path = paths.space().memory_dir("proj-src") / f"{src_entry.id}.md"
+    assert await space.record_read(str(src_path), commission_id="comm-move") is True
+    assert await space.record_prefetches([str(src_path)]) == 1
+
+    # Simulate unlink failure first -> source stats must stay in proj-src and not be removed.
+    real_unlink = Path.unlink
+
+    def fail_src_unlink(self_path: Path, *args: Any, **kwargs: Any) -> None:
+        if self_path == src_path:
+            raise OSError("busy file")
+        real_unlink(self_path, *args, **kwargs)
+
+    with patch.object(Path, "unlink", fail_src_unlink):
+        await space.refile_entries("comm-move", "proj-src", "proj-dst-fail")
+    usage_fail = json.loads(paths.space().usage_file().read_text(encoding="utf-8"))["entries"]
+    assert usage_fail["proj-src"][src_entry.id]["reads"] == 1
+    assert usage_fail["proj-src"][src_entry.id]["prefetches"] == 1
+    assert src_entry.id not in usage_fail.get("proj-dst-fail", {})
+
+    # Normal refile succeeds -> usage stats move to proj-dst under allocated name and leave proj-src.
+    moved_names = await space.refile_entries("comm-move", "proj-src", "proj-dst-ok")
+    assert len(moved_names) == 1
+    new_name = moved_names[0]
+    usage_ok = json.loads(paths.space().usage_file().read_text(encoding="utf-8"))["entries"]
+    assert src_entry.id not in usage_ok.get("proj-src", {})
+    assert usage_ok["proj-dst-ok"][new_name]["reads"] == 1
+    assert usage_ok["proj-dst-ok"][new_name]["prefetches"] == 1
+
+
+@pytest.mark.asyncio
+async def test_standalone_side_ask_records_token_tracker_usage(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Standalone forked side_ask sessions forward usage to TokenTracker even with SDK tracking suppressed."""
+    from nekopower.runtime.loop.provider_events import AssistantDoneEvent, AssistantStartEvent, TextDeltaEvent
+    from nekopower.runtime.loop.session import MessageEntry
+    from nekopower.runtime.loop.session.jsonl import entry_to_json_line
+    from nekopower.runtime.transcript_io import TRANSCRIPT_FILE
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+    from tests.unit.nekopower.plugin_server_fake import FakePluginServer
+
+    class _UsageFakeModel:
+        async def stream_response(self, **_kwargs: Any):
+            msg = AssistantMessage(
+                content=[TextContent(text="PostgreSQL 16.")],
+                stop_reason="stop",
+                usage=Usage(input=120, output=30, cache_read=40, cache_write=10),
+            )
+            yield AssistantStartEvent(partial=msg)
+            yield TextDeltaEvent(content_index=0, delta="PostgreSQL 16.", partial=msg)
+            yield AssistantDoneEvent(reason="stop", message=msg)
+
+        async def complete(self, **_kwargs: Any) -> AssistantMessage:
+            return AssistantMessage(content=[TextContent(text="PostgreSQL 16.")], stop_reason="stop")
+
+    server = FakePluginServer.install(monkeypatch)
+    host = make_host(tmp_path, server, decision_llm=FakeDecisionLLM())
+    try:
+        sess = await host.ledger.create_session(kind="project", project="demo", lanlan_name="Lan", workdir=str(tmp_path))
+        sess_dir = host.task_agents.session_dir_of(sess)
+        sess_dir.mkdir(parents=True, exist_ok=True)
+        u = MessageEntry(message=UserMessage(content="We picked PostgreSQL 16."))
+        a = MessageEntry(parent_id=u.id, message=AssistantMessage(content="Got it."))
+        (sess_dir / TRANSCRIPT_FILE).write_text(
+            "".join(entry_to_json_line(item) for item in (u, a)),
+            encoding="utf-8",
+            newline="\n",
+        )
+        recorded: list[dict[str, Any]] = []
+        with patch.object(
+            tt.TokenTracker,
+            "get_instance",
+            return_value=SimpleNamespace(record=lambda **kw: recorded.append(kw)),
+        ):
+            result = await host.task_agents.side_ask(
+                sess.id,
+                "Which database?",
+                allow_tools=False,
+                model_override=_UsageFakeModel(),
+            )
+        assert result["answer"] == "PostgreSQL 16."
+        assert len(recorded) == 1
+        assert recorded[0]["call_type"] == "task_agent_side_ask"
+        assert classify_call_type_module(recorded[0]["call_type"]) == "task_agent"
+        assert recorded[0]["prompt_tokens"] == 170
+        assert recorded[0]["completion_tokens"] == 30
+        assert recorded[0]["cached_tokens"] == 40
+        assert recorded[0]["cache_write_tokens"] == 10
+    finally:
+        await host.shutdown()

@@ -2897,6 +2897,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     logger.warning("an entry moved to another project could not be removed where it was", exc_info=True)
                     # Still there, so its line is put back.
                     put_back()
+                else:
+                    self._migrate_usage(source, entry.id, target, name, moved_text=text)
             # What it filed that is not in effect yet goes with it as well:
             # seen again by a commission of its project, it is found there.
             # What takes effect there at once is an entry of the project
@@ -4479,7 +4481,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         name = project or DEFAULT_PROJECT
         excluded = set(exclude_ids)
 
-        def collect() -> tuple[str, list[str], list[str]]:
+        def collect() -> tuple[str, list[str], list[str], dict[str, tuple[int, str, str, str]]]:
             paths = self._paths()
             if overflowed_by_scope is not None:
                 overflow_map: dict[str | None, set[str]] = {
@@ -4511,7 +4513,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                         continue
                     raw_candidates.append((dedup_key, path, scope_project, entry))
             if not raw_candidates:
-                return "", [], []
+                return "", [], [], {}
             scores = score_overflow_entries(
                 text_query,
                 [(item[3].title, item[3].description) for item in raw_candidates],
@@ -4523,11 +4525,12 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 if score > 0.0
             ]
             if not candidates:
-                return "", [], []
+                return "", [], [], {}
             candidates.sort(key=lambda item: (item[0], item[4].updated), reverse=True)
             blocks: list[str] = []
             picked_keys: list[str] = []
             picked_paths: list[str] = []
+            picked_tokens: dict[str, tuple[int, str, str, str]] = {}
             wrapper_overhead = (
                 count_tokens(texts.SPACE_PREFETCH_OPEN)
                 + count_tokens(texts.SPACE_PREFETCH_HEADER)
@@ -4546,8 +4549,17 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             for _score, dedup_key, path, scope_project, _meta_entry in candidates:
                 if len(picked_keys) >= SPACE_PREFETCH_MAX_ENTRIES:
                     break
-                full_entry = self._entry_from(path, scope_project, with_content=True)
-                if full_entry is None or full_entry.status != ENTRY_ACTIVE:
+                gen_before = self._usage_gen.get((scope_project, path.stem), 0)
+                raw_text = self._read_text(path)
+                if raw_text is None:
+                    continue
+                document = _parse_document(raw_text)
+                try:
+                    modified = path.stat().st_mtime
+                except OSError:
+                    modified = self._clock()
+                full_entry = self._entry_of(document, path.stem, scope_project, modified, with_content=True)
+                if full_entry.status != ENTRY_ACTIVE:
                     continue
                 body = full_entry.content.strip()
                 preview = truncate_to_tokens(body, SPACE_PREFETCH_ENTRY_MAX_TOKENS)
@@ -4568,18 +4580,27 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 used += cost
                 blocks.append(block)
                 picked_keys.append(dedup_key)
-                picked_paths.append(str(path))
+                path_str = str(path)
+                picked_paths.append(path_str)
+                picked_tokens[path_str] = self._entry_read_identity_from_text(
+                    scope_project, path.stem, raw_text, gen=gen_before
+                )
             if not blocks:
-                return "", [], []
+                return "", [], [], {}
             body_text = "\n\n".join([texts.SPACE_PREFETCH_HEADER, *blocks])
-            return f"{texts.SPACE_PREFETCH_OPEN}\n{body_text}\n{texts.SPACE_PREFETCH_CLOSE}", picked_keys, picked_paths
+            return (
+                f"{texts.SPACE_PREFETCH_OPEN}\n{body_text}\n{texts.SPACE_PREFETCH_CLOSE}",
+                picked_keys,
+                picked_paths,
+                picked_tokens,
+            )
 
         try:
-            rendered, picked_keys, picked_paths = await self._read(collect)
+            rendered, picked_keys, picked_paths, picked_tokens = await self._read(collect)
         except (OSError, ValueError):
             return "", []
         if picked_paths:
-            await self.record_prefetches(picked_paths)
+            await self.record_prefetches(picked_paths, expected_tokens=picked_tokens)
         return rendered, picked_keys
 
     async def contains(self, path: str) -> bool:

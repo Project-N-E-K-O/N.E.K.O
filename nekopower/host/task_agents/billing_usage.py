@@ -1063,6 +1063,24 @@ class BillingUsageMixin:
         """
         is_ephemeral = bool(event.get("ephemeral"))
         is_fallback = bool(event.get("fallback"))
+        if event.get("summary"):
+            tracker_call_type = "task_agent_compact"
+        elif is_ephemeral:
+            tracker_call_type = "task_agent_ephemeral"
+        elif is_fallback:
+            tracker_call_type = "task_agent_fallback"
+        else:
+            tracker_call_type = "task_agent"
+        tracker_model = ""
+        if is_fallback:
+            tracker_model = str(getattr(session, "fallback_model", None) or "")
+        if not tracker_model and session.model is not None and len(session.model) >= 2:
+            tracker_model = str(session.model[1] or "")
+        self._record_token_tracker_usage(
+            event,
+            model=tracker_model or "task_agent",
+            call_type=tracker_call_type,
+        )
         if not event.get("summary") and not is_ephemeral and not is_fallback:
             # A copy begins its requests as the session it was copied from
             # does: what a provider keeps of the one is the other's too.
@@ -1132,24 +1150,6 @@ class BillingUsageMixin:
                     raise
                 except Exception:  # noqa: BLE001 - TTL observation is best effort
                     logger.debug("observing prompt-cache TTL usage failed", exc_info=True)
-        if event.get("summary"):
-            tracker_call_type = "task_agent_compact"
-        elif is_ephemeral:
-            tracker_call_type = "task_agent_ephemeral"
-        elif is_fallback:
-            tracker_call_type = "task_agent_fallback"
-        else:
-            tracker_call_type = "task_agent"
-        tracker_model = ""
-        if is_fallback:
-            tracker_model = str(getattr(session, "fallback_model", None) or "")
-        if not tracker_model and session.model is not None and len(session.model) >= 2:
-            tracker_model = str(session.model[1] or "")
-        self._record_token_tracker_usage(
-            event,
-            model=tracker_model or "task_agent",
-            call_type=tracker_call_type,
-        )
         await self._note_usage(session.session_id, session.commission_id, event)
         uses_free_key = bool(getattr(session, "fallback_free", False)) if is_fallback else bool(session.free)
         if not uses_free_key:

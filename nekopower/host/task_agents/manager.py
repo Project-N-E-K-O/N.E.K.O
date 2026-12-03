@@ -7309,6 +7309,10 @@ class TaskAgentManager(
             def _ev_get(event: Any, field: str, default: Any = None) -> Any:
                 return event.get(field, default) if isinstance(event, dict) else getattr(event, field, default)
 
+            side_ask_primary_model = str(getattr(model_cfg, "model", "") or "task_agent")
+            fb_cfg = getattr(model_cfg, "fallback_model", None)
+            side_ask_fallback_model = str(getattr(fb_cfg, "model", "") or "")
+
             def _emit(event: Any) -> None:
                 kind = _ev_get(event, "type")
                 if kind == "text":
@@ -7319,6 +7323,8 @@ class TaskAgentManager(
                     # Omit context_tokens (0) so the ephemeral fork never overwrites
                     # the parent session's recorded context length while still billing
                     # all tokens/requests to the ledger and free quota.
+                    is_summary = bool(_ev_get(event, "summary", False))
+                    is_fallback = bool(_ev_get(event, "fallback", False))
                     usage_ev = {
                         "type": "usage",
                         "input": _ev_get(event, "input", 0) or 0,
@@ -7326,17 +7332,35 @@ class TaskAgentManager(
                         "cache_read": _ev_get(event, "cache_read", 0) or 0,
                         "cache_write": _ev_get(event, "cache_write", 0) or 0,
                         "context_tokens": 0,
-                        "fallback": bool(_ev_get(event, "fallback", False)),
+                        "summary": is_summary,
+                        "fallback": is_fallback,
                     }
-                    usage_tasks.append(loop.create_task(_account_usage(usage_ev)))
-                elif kind == "ended" and not done.done():
-                    done.set_result(
-                        {
-                            "reason": _ev_get(event, "reason", "completed"),
-                            "text": _ev_get(event, "text", ""),
-                            "error": _ev_get(event, "error"),
-                        }
+                    tracker_model = (
+                        side_ask_fallback_model if is_fallback and side_ask_fallback_model else side_ask_primary_model
                     )
+                    tracker_call_type = "task_agent_compact" if is_summary else "task_agent_side_ask"
+                    self._record_token_tracker_usage(
+                        usage_ev,
+                        model=tracker_model,
+                        call_type=tracker_call_type,
+                    )
+                    usage_tasks.append(loop.create_task(_account_usage(usage_ev)))
+                elif kind == "model_fallback":
+                    from_model = str(_ev_get(event, "from_model", "") or "") or side_ask_primary_model
+                    fb_call_type = "task_agent_compact" if bool(_ev_get(event, "summary", False)) else "task_agent_side_ask"
+                    self._record_token_tracker_error(model=from_model, call_type=fb_call_type)
+                elif kind == "ended":
+                    if bool(_ev_get(event, "model_error", False)):
+                        failed_model = str(_ev_get(event, "error_model", "") or "") or side_ask_primary_model
+                        self._record_token_tracker_error(model=failed_model, call_type="task_agent_side_ask")
+                    if not done.done():
+                        done.set_result(
+                            {
+                                "reason": _ev_get(event, "reason", "completed"),
+                                "text": _ev_get(event, "text", ""),
+                                "error": _ev_get(event, "error"),
+                            }
+                        )
 
             session_obj = await TaskAgentSession.open(
                 spec,

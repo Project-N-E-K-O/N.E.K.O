@@ -25,7 +25,7 @@ import json
 import math
 import time
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 from nekopower.host.paths import DEFAULT_PROJECT, SpacePaths
@@ -448,6 +448,23 @@ class StorageMixin:
             self._edit_text(index, change)
         return removed[-1] if removed else None
 
+    def _index_remove_many(self, index: Path, targets: Iterable[str]) -> None:
+        """Remove all lines pointing at any of ``targets`` from ``index`` in a single pass."""
+        mark_pairs = [_index_marks(target) for target in targets if target]
+        if not mark_pairs or not index.exists():
+            return
+
+        def change(text: str) -> str:
+            if not text:
+                return text
+            lines = text.split("\n")
+            kept = [item for item in lines if not any(_points_at(item, marks) for marks in mark_pairs)]
+            if len(kept) == len(lines):
+                return text
+            return "\n".join(kept)
+
+        self._edit_text(index, change)
+
     # -- scopes and rules --------------------------------------------------
 
     def _scope(self, project: str | None, archive_year: str | None = None) -> Path:
@@ -681,14 +698,19 @@ class StorageMixin:
         return None
 
     def _entry_read_identity_from_text(
-        self, project: str | None, entry_id: str, text: str
+        self,
+        project: str | None,
+        entry_id: str,
+        text: str,
+        *,
+        gen: int | None = None,
     ) -> tuple[int, str, str, str]:
         """Derive a stable identity token from an already-read entry text snapshot."""
         doc = _parse_document(text)
         texts_list = _listed(doc, "texts")
         body_id = texts_list[0] if texts_list else _text_mark(text)
-        gen = self._usage_gen.get((project, entry_id), 0)
-        return (gen, str(doc.get("created") or ""), str(doc.get("name") or ""), body_id)
+        effective_gen = self._usage_gen.get((project, entry_id), 0) if gen is None else gen
+        return (effective_gen, str(doc.get("created") or ""), str(doc.get("name") or ""), body_id)
 
     def _entry_read_identity(self, raw_path: str) -> tuple[int, str, str, str] | None:
         """Return a stable identity token for an existing space entry file, or None if missing. Blocking."""
@@ -769,13 +791,22 @@ class StorageMixin:
             logger.debug("recording space entry read failed", exc_info=True)
             return False
 
-    async def record_prefetches(self, raw_paths: Iterable[str]) -> int:
+    async def record_prefetches(
+        self,
+        raw_paths: Iterable[str],
+        *,
+        expected_tokens: Mapping[str, tuple[int, str, str, str]] | None = None,
+    ) -> int:
         """Record that overflow entries were delivered via ``prefetch_overflow``, updating ``usage.json`` only.
 
         Never touches entry ``.md`` files and never inflates ``reads`` (so UI read
         counters and active-layer read thresholds stay strictly grounded in tool
         reads), while giving ``expire_unused_entries`` a reliable signal that a
-        prefetched overflow note is actively being used. Best-effort.
+        prefetched overflow note is actively being used. When ``expected_tokens``
+        is provided, verifies each path under the write lock against the entry
+        identity and deletion generation captured at render time so a newly
+        created note at the same slug never inherits a prior note's prefetch
+        stats. Best-effort.
         """
         from utils.file_utils import atomic_write_json
 
@@ -797,6 +828,11 @@ class StorageMixin:
                 raw_text = self._read_text(Path(raw_path))
                 if raw_text is None:
                     continue
+                expected_token = expected_tokens.get(raw_path) if expected_tokens is not None else None
+                if expected_token is not None:
+                    current_identity = self._entry_read_identity_from_text(project, entry_id, raw_text)
+                    if current_identity != expected_token:
+                        continue
                 current_tag = self._entry_usage_tag(raw_text)
                 scope_key = self._usage_key(project)
                 bucket = data.setdefault(scope_key, {})
@@ -845,6 +881,54 @@ class StorageMixin:
             self._usage_tombstone.clear()
         except OSError:
             logger.debug("persisting cleared usage stats for deleted entry %s failed", entry_id, exc_info=True)
+
+    def _migrate_usage(
+        self,
+        source_project: str | None,
+        old_entry_id: str,
+        target_project: str | None,
+        new_entry_id: str,
+        *,
+        moved_text: str | None = None,
+    ) -> None:
+        """Move persisted read and prefetch stats when an entry is refiled to another project. Blocking, best-effort."""
+        from utils.file_utils import atomic_write_json
+
+        if source_project == target_project and old_entry_id == new_entry_id:
+            return
+        self._usage_gen[(source_project, old_entry_id)] = self._usage_gen.get((source_project, old_entry_id), 0) + 1
+        self._usage_gen[(target_project, new_entry_id)] = self._usage_gen.get((target_project, new_entry_id), 0) + 1
+        usage_path = self._paths().usage_file()
+        try:
+            data = self._usage_in(usage_path, strict_io=True)
+        except OSError:
+            self._usage_tombstone.add((source_project, old_entry_id))
+            logger.debug("migrating usage stats for moved entry %s failed", old_entry_id, exc_info=True)
+            return
+        self._purge_usage_tombstones(data)
+        src_key = self._usage_key(source_project)
+        src_bucket = data.get(src_key)
+        if not isinstance(src_bucket, dict) or old_entry_id not in src_bucket:
+            return
+        old_stats = src_bucket.pop(old_entry_id)
+        if not src_bucket:
+            data.pop(src_key, None)
+        migrated = False
+        if isinstance(old_stats, dict):
+            expected_id = old_stats.get("identity")
+            moved_tag = self._entry_usage_tag(moved_text) if moved_text is not None else None
+            if not expected_id or moved_tag is None or expected_id == moved_tag:
+                target_bucket = data.setdefault(self._usage_key(target_project), {})
+                target_bucket[new_entry_id] = dict(old_stats)
+                migrated = True
+        try:
+            if migrated or usage_path.exists():
+                usage_path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_json(usage_path, {"version": 1, "entries": data}, ensure_ascii=False, indent=2)
+            self._usage_tombstone.clear()
+        except OSError:
+            self._usage_tombstone.add((source_project, old_entry_id))
+            logger.debug("persisting migrated usage stats for moved entry %s failed", old_entry_id, exc_info=True)
 
     @staticmethod
     def _fingerprint_from_texts(

@@ -1116,6 +1116,7 @@ class TidyMixin:
                 return False
 
             expired_count = 0
+            removed_by_scope: dict[str | None, list[str]] = {}
             for scope, entry_id, expected_mark in stale:
                 if not is_scope_active(scope):
                     continue
@@ -1154,11 +1155,17 @@ class TidyMixin:
                     self._edit_as_shown(path, expected_mark, mark_expired)
                 except (_NotMade, OSError):
                     continue
-                try:
-                    self._index_remove(paths.index(scope), f"{paths.MEMORY_DIR}/{entry_id}.md")
-                except OSError:
-                    logger.warning("removing index line for unused expired entry %s failed", entry_id, exc_info=True)
+                removed_by_scope.setdefault(scope, []).append(f"{paths.MEMORY_DIR}/{entry_id}.md")
                 expired_count += 1
+            for scope, targets in removed_by_scope.items():
+                try:
+                    self._index_remove_many(paths.index(scope), targets)
+                except OSError:
+                    logger.warning(
+                        "removing index lines for %d unused expired entries failed",
+                        len(targets),
+                        exc_info=True,
+                    )
             return expired_count
 
         expired_count = await self._write(apply_all)

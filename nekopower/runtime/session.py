@@ -3487,6 +3487,26 @@ class TaskAgentSession(SessionInbox):
                 summarize=self._compacting or not self._compaction_breaker_tripped or allow_overflow_once,
                 preserve_cache=self._cache_observed,
             )
+        except _SummaryQuotaSkipped:
+            # When preserve_cache deferred tool-result pruning so an optional
+            # summary could reuse the warm KV cache, quota skipping that summary
+            # leaves the unpruned transcript intact. Commit the allowed
+            # non-summary prune now so callers re-checking _fits_hard_window()
+            # do not falsely escalate to a mandatory summary (and abort) when
+            # pruning alone fits the hard context window.
+            if or_drop and not force and self._cache_observed:
+                await self.context.fit(
+                    self.transcript,
+                    force=False,
+                    tight=tight,
+                    on_compaction=self._persist_compaction,
+                    pinned=self._pinned(),
+                    or_drop=True,
+                    reserve_tokens=reserve_tokens,
+                    summarize=False,
+                    preserve_cache=False,
+                )
+            raise
         finally:
             if self._compactions > before:
                 self._cancel_precompute()
@@ -4089,7 +4109,6 @@ class TaskAgentSession(SessionInbox):
         )
         request = [*messages, UserMessage(content=instruction)]
         repaired = list(repair_tool_history(tuple(request)).messages)
-        repaired, actual_withdrawn = await self._project_withdrawn_space_notes(repaired)
         signal = self.harness.current_signal
         if "budget" in self._host.capabilities and self._has_free_model_slot(
             fallback_only=self._summarize_with_fallback
@@ -4116,6 +4135,7 @@ class TaskAgentSession(SessionInbox):
                 if required_now or self._summarize_with_fallback:
                     raise _SummaryQuotaStopped
                 raise _SummaryQuotaSkipped
+        repaired, actual_withdrawn = await self._project_withdrawn_space_notes(repaired)
         fallback_flag: list[bool] = []
         complete_extra: dict[str, Any] = {}
         if self._summarize_with_fallback:
@@ -5422,11 +5442,14 @@ class TaskAgentSession(SessionInbox):
                             )
             ephemeral_prompt = f"{question}\n\n{wrap_system_reminder(texts.EPHEMERAL_SIDE_QUESTION_REMINDER)}"
             snapshot.append(UserMessage(content=ephemeral_prompt))
-            repaired, _withdrawn = await self._project_withdrawn_space_notes(_provider_context(snapshot))
             if "budget" in self._host.capabilities and self._has_free_model_slot():
                 if await self._budget_spent(token, quota_only=True, ephemeral_ask_id=ask_id):
                     error = "stopped: free agent daily quota exceeded"
                 elif token.is_cancelled():
+                    cancelled = True
+            if error is None and not cancelled:
+                repaired, _withdrawn = await self._project_withdrawn_space_notes(_provider_context(snapshot))
+                if token.is_cancelled():
                     cancelled = True
             if error is None and not cancelled:
                 ephem_started_at = time.time()
