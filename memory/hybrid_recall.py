@@ -1084,37 +1084,34 @@ async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
             return cached_pool[1]
 
     def _make_reader(file_path: str):
-        def _read_one() -> list[dict]:
+        def _read_one() -> list[tuple[object, dict | None]]:
             with open(file_path, encoding='utf-8') as f:
                 data = json.load(f)
             if not isinstance(data, list):
                 return []
-            # Rows archived by subject time (subject_archived_at) stay outside recall:
-            # absorbed archives intentionally remain for BM25 long tail, but subject archives mean
-            # this group/member's entire memory leaves candidates. This is both recall paths'
-            # (hybrid_recall / recall_by_time) sole archive-pool assembly point,
-            # so one filter covers both. Restoration strips marker and naturally returns rows.
-            rows = [
-                row for row in data
-                if not (
-                    isinstance(row, dict)
-                    and (
-                        row.get('subject_archived_at')
-                        or row.get('arbitration_archived_at')
-                    )
-                )
-            ]
-            # Project to fields recall actually reads (_ARCHIVE_RECALL_KEYS), also dropping vectors:
-            # archives explicitly bypass vector pool (module-top Pool composition); vector column occupies
-            # ~12/13 of file, otherwise parsed only to be ignored and retained in cache above.
-            # Disk remains unchanged: restoring rows to active needs cached vectors and
-            # all write-side fields, so strip only upon entering memory.
-            return [
-                _project_archive_row(row) if isinstance(row, dict) else row
-                for row in rows
-            ]
+            # Rows archived by subject time (subject_archived_at) or arbitration/manual
+            # retirement (arbitration_archived_at) stay outside recall:
+            # emit lightweight ``(identity, None)`` tombstones here instead of dropping
+            # them before cross-shard identity deduplication, so a newer retired shard
+            # copy reliably shadows an older unmarked legacy/shard copy (matching
+            # ``load_facts_strict``) while still shedding heavy vectors and body text.
+            # Project surviving rows to fields recall actually reads (_ARCHIVE_RECALL_KEYS):
+            # archives explicitly bypass vector pool (module-top Pool composition); vector
+            # column occupies ~12/13 of file. Disk remains unchanged.
+            out: list[tuple[object, dict | None]] = []
+            for row in data:
+                if not isinstance(row, dict):
+                    out.append((None, row))
+                    continue
+                row_ident = _fact_scoped_identity(row)
+                if row.get('subject_archived_at') or row.get('arbitration_archived_at'):
+                    if row_ident is not None:
+                        out.append((row_ident, None))
+                    continue
+                out.append((row_ident, _project_archive_row(row)))
+            return out
 
-        async def _aread_one() -> list[dict]:
+        async def _aread_one() -> list[tuple[object, dict | None]]:
             return await asyncio.to_thread(_read_one)
 
         return _aread_one
@@ -1126,7 +1123,7 @@ async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
             if stale_key not in live_paths:
                 shard_map.pop(stale_key, None)
 
-    chunks: list[list[dict]] = []
+    chunks: list[list[tuple[object, dict | None]]] = []
     for file_path, ident in file_identities:
         if cache_key is not None and ident is not None:
             cached_shard = shard_map.get(file_path)
@@ -1138,7 +1135,7 @@ async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
         except FileNotFoundError:
             shard_map.pop(file_path, None)
             continue
-        except (json.JSONDecodeError, OSError) as exc:
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError, RecursionError) as exc:
             logger.warning(
                 "[hybrid_recall] %s: 加载 facts_archive 分片失败 (%s): %s",
                 lanlan_name, os.path.basename(file_path), exc,
@@ -1149,23 +1146,17 @@ async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
             shard_map[file_path] = (ident, chunk)
         chunks.append(chunk)
 
-    if len(chunks) == 1:
-        combined = chunks[0]
-    else:
-        combined = []
-        positions: dict[object, int] = {}
-        for chunk in chunks:
-            for row in chunk:
-                if not isinstance(row, dict):
-                    combined.append(row)
-                    continue
-                ident = _fact_scoped_identity(row)
-                if ident is not None and ident in positions:
-                    combined[positions[ident]] = row
-                    continue
-                if ident is not None:
-                    positions[ident] = len(combined)
-                combined.append(row)
+    merged: list[dict | None] = []
+    positions: dict[object, int] = {}
+    for chunk in chunks:
+        for row_ident, projected in chunk:
+            if row_ident is not None and row_ident in positions:
+                merged[positions[row_ident]] = projected
+                continue
+            if row_ident is not None:
+                positions[row_ident] = len(merged)
+            merged.append(projected)
+    combined = [row for row in merged if row is not None]
 
     if cache_key is not None and composite_identity:
         _POOL_CACHE[cache_key] = (composite_identity, combined)

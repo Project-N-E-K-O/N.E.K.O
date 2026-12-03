@@ -401,6 +401,27 @@ async def test_side_ask_relocated_workdir_and_deferred_free_quota_charge(monkeyp
             await host.task_agents.side_ask(empty_sess.id, "Anything yet?", allow_tools=False)
         assert meter_calls == []
 
+        # 1b) Even with a readable transcript, if fork_record itself fails (ForkError), free meter is NOT charged.
+        from nekopower.runtime import fork as fork_mod
+        from nekopower.runtime.fork import ForkError
+
+        fork_fail_sess = await host.ledger.create_session(
+            kind="project", project="fork-fail-proj", lanlan_name="Lan", workdir=str(tmp_path)
+        )
+        fork_fail_dir = host.task_agents.session_dir_of(fork_fail_sess)
+        fork_fail_dir.mkdir(parents=True, exist_ok=True)
+        u0 = MessageEntry(message=UserMessage(content="Seed turn."))
+        (fork_fail_dir / TRANSCRIPT_NAME).write_text(entry_to_json_line(u0), encoding="utf-8")
+
+        def _boom_fork(_src, _dst):
+            raise ForkError("simulated disk full during fork")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(fork_mod, "fork_record", _boom_fork)
+            with pytest.raises(LookupError, match="simulated disk full during fork"):
+                await host.task_agents.side_ask(fork_fail_sess.id, "Will this charge?", allow_tools=False)
+        assert meter_calls == []
+
         # 2) Relocated data folder: kept.workdir points to an old stale path inside old workspace,
         # while session_dir_of points to the new relocated directory.
         old_data = tmp_path / "old-data-root"

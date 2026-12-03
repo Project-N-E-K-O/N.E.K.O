@@ -566,3 +566,64 @@ async def test_speaker_trust_reraises_maintenance_mode_error_verbatim(tmp_path, 
                 }
             ],
         )
+
+
+@pytest.mark.asyncio
+async def test_hybrid_recall_newer_retired_shard_shadows_older_unmarked_copy(tmp_path):
+    """A newer shard with ``arbitration_archived_at`` / ``subject_archived_at`` hides an older unmarked copy in recall."""
+    from memory import hybrid_recall
+
+    fs, _cm = _make_fact_store(tmp_path)
+    name = "RetireShadow"
+    char_dir = Path(fs._character_dir(name))
+    char_dir.mkdir(parents=True, exist_ok=True)
+    # Earlier shard has unmarked archived copies of f1 and f2, plus surviving f3.
+    append_fact_archive_sync(
+        str(char_dir),
+        [
+            _fact("f1", "old forgotten fact"),
+            _fact("f2", "old subject-archived fact"),
+            _fact("f3", "still recallable fact"),
+        ],
+        today=datetime(2026, 11, 1, 9, 0, 0),
+        identity_fn=_fact_scoped_identity,
+    )
+    # Later shard retires f1 (manual forget/merge) and f2 (subject archive).
+    append_fact_archive_sync(
+        str(char_dir),
+        [
+            _fact("f1", "old forgotten fact", arbitration_archived_at="2026-12-01T10:00:00"),
+            _fact("f2", "old subject-archived fact", subject_archived_at="2026-12-01T10:00:00"),
+        ],
+        today=datetime(2026, 12, 1, 10, 0, 0),
+        identity_fn=_fact_scoped_identity,
+    )
+
+    hybrid_recall._POOL_CACHE.clear()
+    hybrid_recall._ARCHIVE_SHARD_CACHE.clear()
+    loaded = await hybrid_recall._aload_archive_facts(fs, name)
+    assert [row["id"] for row in loaded] == ["f3"]
+
+
+@pytest.mark.asyncio
+async def test_hybrid_recall_skips_corrupt_utf8_shard_while_loading_valid_shards(tmp_path):
+    """A shard containing invalid UTF-8 bytes is skipped gracefully so healthy shards still participate in recall."""
+    from memory import hybrid_recall
+
+    fs, _cm = _make_fact_store(tmp_path)
+    name = "CorruptUtf8"
+    char_dir = Path(fs._character_dir(name))
+    char_dir.mkdir(parents=True, exist_ok=True)
+    append_fact_archive_sync(
+        str(char_dir),
+        [_fact("ok1", "healthy archived memory")],
+        today=datetime(2026, 11, 2, 9, 0, 0),
+        identity_fn=_fact_scoped_identity,
+    )
+    bad_shard = char_dir / "fact_archive" / "2026-11-03_deadbeef.json"
+    bad_shard.write_bytes(b"\xff\xfe\xfdnot valid utf-8")
+
+    hybrid_recall._POOL_CACHE.clear()
+    hybrid_recall._ARCHIVE_SHARD_CACHE.clear()
+    loaded = await hybrid_recall._aload_archive_facts(fs, name)
+    assert [row["id"] for row in loaded] == ["ok1"]

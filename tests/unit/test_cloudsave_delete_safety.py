@@ -384,3 +384,91 @@ def test_cloudsave_router_upload_maps_quota_exceeded_409_and_allow_bulk_delete(m
     )
     assert ok.status_code == 200
     assert captured["allow_bulk_delete"] is True
+
+
+@pytest.mark.unit
+def test_cloudsave_grace_window_retains_character_recovery_entry_and_cleans_up_after_expiry(tmp_path):
+    """When 1 of 3 untombstoned characters disappears locally, its cloud recovery entry stays restorable during grace."""
+    from utils.config_manager.reserved_schema import assign_new_character_uid
+
+    cm = _make_config_manager(tmp_path)
+    _write_runtime_state(cm, character_name="Alice")
+    chars = cm.load_characters()
+    for extra in ("Bob", "Cara"):
+        chars["猫娘"][extra] = {"昵称": extra, "档案": f"profile {extra}"}
+        assign_new_character_uid(chars["猫娘"][extra])
+        mem = Path(cm.memory_dir) / extra
+        mem.mkdir(parents=True, exist_ok=True)
+        (mem / "facts.json").write_text(json.dumps([{"id": f"f-{extra}", "text": extra}]), encoding="utf-8")
+    assign_new_character_uid(chars["猫娘"]["Alice"])
+    cm.save_characters(chars, bypass_write_fence=True)
+
+    now = [8000.0]
+    cloudsave_runtime.export_local_cloudsave_snapshot(cm, now_fn=lambda: now[0])
+    assert (cm.cloudsave_dir / "characters" / "Cara" / "profile.json").is_file()
+
+    # Cara vanishes locally without a tombstone (1/3 < 0.5 character ratio breaker).
+    chars2 = cm.load_characters()
+    chars2["猫娘"].pop("Cara")
+    cm.save_characters(chars2, bypass_write_fence=True)
+    (Path(cm.memory_dir) / "Cara" / "facts.json").unlink()
+
+    # During 30s grace window, Cara's descriptors + catalog entry + memory stay discoverable and loadable.
+    now[0] = 8010.0
+    res_grace = cloudsave_runtime.export_local_cloudsave_snapshot(cm, now_fn=lambda: now[0])
+    assert "characters/Cara/profile.json" in res_grace["deferred_deletions"]
+    assert (cm.cloudsave_dir / "characters" / "Cara" / "profile.json").is_file()
+    detail = cloudsave_runtime.build_cloudsave_character_detail(cm, "Cara")
+    assert detail is not None
+    assert detail["item"]["relation_state"] == "cloud_only"
+    assert "download" in detail["item"]["available_actions"]
+
+    # After 30s grace expires, Cara's descriptors and memory files are cleaned up together.
+    now[0] = 8050.0
+    res_expired = cloudsave_runtime.export_local_cloudsave_snapshot(cm, now_fn=lambda: now[0])
+    assert res_expired["deferred_deletions"] == []
+    assert not (cm.cloudsave_dir / "characters" / "Cara" / "profile.json").exists()
+    assert not (cm.cloudsave_dir / "memory" / "Cara" / "facts.json").exists()
+    assert cloudsave_runtime.build_cloudsave_character_detail(cm, "Cara") is None
+
+
+@pytest.mark.unit
+def test_cloudsave_rename_does_not_exempt_missing_memory_file(tmp_path):
+    """Renaming a character only exempts cloud memory files that exist under the new name; missing ones stay in grace."""
+    import shutil
+    from utils.config_manager.reserved_schema import assign_new_character_uid
+
+    cm = _make_config_manager(tmp_path)
+    _write_runtime_state(cm, character_name="Alice")
+    chars = cm.load_characters()
+    chars["猫娘"]["Bob"] = {"昵称": "Bob", "档案": "friend"}
+    assign_new_character_uid(chars["猫娘"]["Alice"])
+    assign_new_character_uid(chars["猫娘"]["Bob"])
+    cm.save_characters(chars, bypass_write_fence=True)
+
+    bob_mem = Path(cm.memory_dir) / "Bob"
+    bob_mem.mkdir(parents=True, exist_ok=True)
+    (bob_mem / "facts.json").write_text(json.dumps([{"id": "f1", "text": "precious"}]), encoding="utf-8")
+    (bob_mem / "persona.json").write_text(json.dumps({"master": {"facts": []}}), encoding="utf-8")
+
+    now = [9000.0]
+    cloudsave_runtime.export_local_cloudsave_snapshot(cm, now_fn=lambda: now[0])
+
+    # Locally Bob's facts.json goes missing BEFORE renaming Bob -> Bobby.
+    (bob_mem / "facts.json").unlink()
+    chars2 = cm.load_characters()
+    bob_payload = chars2["猫娘"].pop("Bob")
+    bob_payload["昵称"] = "Bobby"
+    chars2["猫娘"]["Bobby"] = bob_payload
+    cm.save_characters(chars2, bypass_write_fence=True)
+    shutil.move(str(bob_mem), str(Path(cm.memory_dir) / "Bobby"))
+
+    now[0] = 9005.0
+    res = cloudsave_runtime.export_local_cloudsave_snapshot(cm, now_fn=lambda: now[0])
+    # persona.json moved cleanly to Bobby -> Bob's old persona.json is deleted immediately.
+    assert not (cm.cloudsave_dir / "memory" / "Bob" / "persona.json").exists()
+    assert (cm.cloudsave_dir / "memory" / "Bobby" / "persona.json").is_file()
+    # facts.json was missing under Bobby -> Bob's cloud copy + recovery entry stay protected for 30s grace.
+    assert "memory/Bob/facts.json" in res["deferred_deletions"]
+    assert (cm.cloudsave_dir / "memory" / "Bob" / "facts.json").is_file()
+    assert (cm.cloudsave_dir / "characters" / "Bob" / "profile.json").is_file()

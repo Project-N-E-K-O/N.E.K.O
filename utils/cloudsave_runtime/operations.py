@@ -103,6 +103,7 @@ from .fence import cloud_apply_fence
 from .snapshots import (
     _build_local_character_snapshot,
     _collect_cloudsave_binding_payloads,
+    _collect_cloudsave_catalog_entries,
     _load_cloudsave_character_payloads,
     _load_cloudsave_character_unit,
     _stage_single_character_cloudsave_entries,
@@ -529,6 +530,19 @@ def _logical_managed_memory_delete_key(relative_path: str) -> tuple[str, str] | 
     return None
 
 
+_CHARACTER_DESCRIPTOR_FILENAMES = frozenset({"profile.json", "binding.json", "meta.json"})
+
+
+def _character_descriptor_owner(relative_path: str) -> str | None:
+    """Return the character name when ``relative_path`` is a character-level cloud descriptor."""
+    parts = relative_path.split("/")
+    if len(parts) == 3 and parts[0] == "characters" and parts[2] in _CHARACTER_DESCRIPTOR_FILENAMES:
+        return parts[1]
+    if len(parts) == 2 and parts[0] == "bindings" and parts[1].endswith(".json"):
+        return parts[1][:-5]
+    return None
+
+
 def _persist_pending_deletions_only(
     config_manager,
     cloud_state: dict[str, Any],
@@ -548,7 +562,7 @@ def _evaluate_delete_safety_net(
     stale_relative_paths: set[str],
     staged_relative_paths: set[str],
     tombstone_names: set[str],
-    renamed_names: set[str] | None = None,
+    renamed_name_map: dict[str, str] | None = None,
     cloud_state: dict[str, Any],
     existing_cloud_characters: set[str] | None = None,
     live_character_names: set[str] | None = None,
@@ -563,11 +577,19 @@ def _evaluate_delete_safety_net(
 ) -> tuple[set[str], set[str], dict[str, float]]:
     """Apply the local-deletion grace buffer and batch-deletion quota circuit breaker.
 
-    Characters listed in ``tombstone_names`` (explicitly deleted) or
-    ``renamed_names`` (matched by ``character_uid`` under a new live name) are
-    exempted from both the mass-drop character ratio breaker and per-file grace /
-    quota limits. When ``scoped_character_name`` is set (single-character upload),
-    pending deletion timers belonging to other characters are preserved verbatim.
+    Characters listed in ``tombstone_names`` (explicitly deleted) are fully
+    exempted. Characters in ``renamed_name_map`` (``old_name -> new_name``
+    matched by ``character_uid``) are exempted from the mass-drop character
+    ratio breaker, and each individual managed memory file is exempted only when
+    the corresponding file is actually staged under ``new_name`` (otherwise the
+    missing file still goes through the grace buffer and deletion quota). While
+    any managed memory file of a character is deferred in the grace window, its
+    cloud recovery descriptors (``profile.json``, ``binding.json``, ``meta.json``,
+    ``bindings/<name>.json``) are deferred alongside it so the user can still
+    discover and restore the character until the grace window expires.
+
+    When ``scoped_character_name`` is set (single-character upload), pending
+    deletion timers belonging to other characters are preserved verbatim.
 
     Returns ``(paths_to_delete, deferred_paths, updated_pending_deletions)``.
     Raises ``CloudsaveOperationError("CLOUDSAVE_DELETE_QUOTA_EXCEEDED", ...)``
@@ -577,7 +599,26 @@ def _evaluate_delete_safety_net(
     unexecuted expired deletions keep their expired timestamps.
     """
     current_ts = float(time.time() if now_ts is None else now_ts)
-    exempt_names = set(tombstone_names) | set(renamed_names or ())
+    tombstones = set(tombstone_names)
+    rename_map = dict(renamed_name_map or {})
+    character_exempt_names = tombstones | set(rename_map)
+
+    def _is_renamed_file_staged(char_name: str, logical_key: str) -> bool:
+        new_name = rename_map.get(char_name)
+        if not new_name:
+            return False
+        parts = logical_key.split("/", 2)
+        if len(parts) != 3:
+            return False
+        filename = parts[2]
+        return (
+            f"memory/{new_name}/{filename}" in staged_relative_paths
+            or f"characters/{new_name}/memory/{filename}" in staged_relative_paths
+        )
+
+    def _is_managed_file_exempt(char_name: str, logical_key: str) -> bool:
+        return char_name in tombstones or _is_renamed_file_staged(char_name, logical_key)
+
     raw_pending = cloud_state.get("pending_local_deletions")
     pending: dict[str, float] = {}
     if isinstance(raw_pending, dict):
@@ -596,15 +637,16 @@ def _evaluate_delete_safety_net(
         if parsed is not None:
             pending.pop(parsed[1], None)
 
-    # Clear stale timers for tombstoned/renamed characters or files no longer in cloud.
-    # For single-character uploads, never prune other characters' timers.
+    # Clear stale timers for tombstoned characters, renamed files present under the
+    # new name, or files no longer in cloud. Never prune other characters' timers
+    # during a single-character upload.
     scope_prefix = f"memory/{scoped_character_name}/" if scoped_character_name is not None else None
     active_stale_keys: set[str] = set()
     for rel in stale_relative_paths:
         parsed = _logical_managed_memory_delete_key(rel)
         if parsed is not None:
             char_name, logical_key = parsed
-            if char_name not in exempt_names:
+            if not _is_managed_file_exempt(char_name, logical_key):
                 active_stale_keys.add(logical_key)
     for key in list(pending):
         if scope_prefix is not None and not key.startswith(scope_prefix):
@@ -614,7 +656,7 @@ def _evaluate_delete_safety_net(
 
     if not allow_bulk_delete and existing_cloud_characters is not None and live_character_names is not None:
         dropped_untombstoned = sorted(
-            existing_cloud_characters - live_character_names - exempt_names
+            existing_cloud_characters - live_character_names - character_exempt_names
         )
         if (
             len(existing_cloud_characters) >= 2
@@ -648,7 +690,7 @@ def _evaluate_delete_safety_net(
             paths_to_delete.add(rel)
             continue
         char_name, logical_key = parsed
-        if allow_bulk_delete or char_name in exempt_names:
+        if allow_bulk_delete or _is_managed_file_exempt(char_name, logical_key):
             paths_to_delete.add(rel)
             pending.pop(logical_key, None)
             continue
@@ -682,6 +724,21 @@ def _evaluate_delete_safety_net(
 
     for logical_key in expired_logical_keys:
         pending.pop(logical_key, None)
+
+    # Keep recovery descriptors intact for any character that still has deferred
+    # memory files in the grace window so cloudsave UI/import can still find and
+    # restore it until the grace window expires.
+    deferred_characters = {
+        parsed[0]
+        for rel in deferred_paths
+        if (parsed := _logical_managed_memory_delete_key(rel)) is not None
+    }
+    if deferred_characters:
+        for rel in list(paths_to_delete):
+            owner = _character_descriptor_owner(rel)
+            if owner is not None and owner in deferred_characters:
+                paths_to_delete.discard(rel)
+                deferred_paths.add(rel)
 
     return paths_to_delete, deferred_paths, pending
 
@@ -1922,18 +1979,18 @@ def export_local_cloudsave_snapshot(
         from utils.config_manager import get_character_uid
 
         live_character_map = characters_payload.get("猫娘") or {}
-        live_uids = {
-            uid
-            for data in live_character_map.values()
+        live_uid_to_name = {
+            uid: live_name
+            for live_name, data in live_character_map.items()
             if isinstance(data, dict) and (uid := get_character_uid(data))
         }
-        renamed_old_names = {
-            cloud_name
+        renamed_name_map = {
+            cloud_name: live_uid_to_name[cloud_uid]
             for cloud_name, cloud_payload in existing_cloud_character_map.items()
             if cloud_name not in live_character_map
             and isinstance(cloud_payload, dict)
             and (cloud_uid := get_character_uid(cloud_payload))
-            and cloud_uid in live_uids
+            and cloud_uid in live_uid_to_name
         }
         stale_candidates = existing_cloud_files - set(staged_entries)
         effective_grace = (
@@ -1950,7 +2007,7 @@ def export_local_cloudsave_snapshot(
             stale_relative_paths=stale_candidates,
             staged_relative_paths=set(staged_entries),
             tombstone_names=set(tombstone_names),
-            renamed_names=renamed_old_names,
+            renamed_name_map=renamed_name_map,
             cloud_state=cloud_state,
             existing_cloud_characters=set(existing_cloud_character_map),
             live_character_names=set(character_names),
@@ -1961,6 +2018,35 @@ def export_local_cloudsave_snapshot(
             operation="export",
             on_block_pending=lambda p: _persist_pending_deletions_only(config_manager, cloud_state, p),
         )
+        deferred_characters = {
+            parsed[0]
+            for rel in deferred_deletions
+            if (parsed := _logical_managed_memory_delete_key(rel)) is not None
+        }
+        if deferred_characters:
+            existing_catalog_entries = _collect_cloudsave_catalog_entries(config_manager)
+            retained_catalog_names = sorted(
+                name
+                for name in deferred_characters
+                if name not in set(character_names) and name in existing_catalog_entries
+            )
+            if retained_catalog_names:
+                catalog_payload = _load_json_if_exists(staged_entries["catalog/catgirls_index.json"])
+                if isinstance(catalog_payload, dict) and isinstance(catalog_payload.get("characters"), list):
+                    existing_names = {
+                        str(item.get("character_name") or "")
+                        for item in catalog_payload["characters"]
+                        if isinstance(item, dict)
+                    }
+                    for retained_name in retained_catalog_names:
+                        if retained_name not in existing_names:
+                            catalog_payload["characters"].append(deepcopy(existing_catalog_entries[retained_name]))
+                    catalog_payload["characters"].sort(key=lambda item: str(item.get("character_name") or ""))
+                    staged_entries["catalog/catgirls_index.json"] = _stage_json_file(
+                        stage_root,
+                        "catalog/catgirls_index.json",
+                        catalog_payload,
+                    )
         if deferred_deletions:
             logger.warning(
                 "cloudsave export: deferring %d local memory deletion(s) during %.0fs grace window",
