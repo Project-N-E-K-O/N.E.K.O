@@ -2267,7 +2267,6 @@ class StorageManager:
                     ad_hoc_work_bytes += stats.bytes
 
                     matched_sids = sorted(ad_hoc_sess_index.matching_workdir(task_path))
-                    in_ledger = bool(matched_sids)
                     primary_sid: str | None = (
                         max(matched_sids, key=lambda s: (all_sessions_meta[s][1], s))
                         if matched_sids
