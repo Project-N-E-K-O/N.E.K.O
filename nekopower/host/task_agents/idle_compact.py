@@ -457,6 +457,7 @@ class IdleCompactMixin:
         free_compact = False
         fallback_free_compact = False
         compact_model_name = ""
+        compact_fallback_model = ""
         usage_key = session_id
         # Set when the timer brought this here a moment early: how long to wait still.
         too_early: float | None = None
@@ -1051,6 +1052,7 @@ class IdleCompactMixin:
         free_compact = bool(prev_choice.free)
         fallback_free_compact = False
         compact_model_name = str(getattr(prev_model, "model", "") or "")
+        compact_fallback_model = str(getattr(getattr(prev_model, "fallback_model", None), "model", "") or "")
         usage_key = commission.id
         try:
             gateway_spec = None

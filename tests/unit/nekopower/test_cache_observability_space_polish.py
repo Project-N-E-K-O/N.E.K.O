@@ -861,6 +861,8 @@ async def test_fit_preserve_cache_falls_back_to_pruning_after_partial_compaction
         AssistantMessage(content=[TextContent(text=extra_prose)]),
         AssistantMessage(content=[ToolCall(id="call-tail", name="read", arguments={"path": "tail.log"})]),
         ToolResultMessage(tool_call_id="call-tail", tool_name="read", content=[TextContent(text=big_tail_output)]),
+        AssistantMessage(content=[ToolCall(id="call-tail-new", name="read", arguments={"path": "tiny.py"})]),
+        ToolResultMessage(tool_call_id="call-tail-new", tool_name="read", content=[TextContent(text="ok")]),
         UserMessage(content="Final follow-up turn."),
     ]
     counter = [200]
@@ -888,13 +890,24 @@ async def test_fit_preserve_cache_falls_back_to_pruning_after_partial_compaction
         summarize=partial_summarize,
         new_entry_id=next_id,
     )
-    orig_compact = ContextManager._compact
+    from nekopower.runtime.context import Compaction, Row, summary_message
+
     calls = {"n": 0}
 
-    async def fake_compact(ctx_self: ContextManager, *args: Any, **kwargs: Any) -> Any:
+    async def fake_compact(ctx_self: ContextManager, rows: list[Row], *args: Any, **kwargs: Any) -> Any:
         calls["n"] += 1
         if calls["n"] == 1:
-            return await orig_compact(ctx_self, *args, **kwargs)
+            # Partially compact only the earliest 4 rows, leaving call-tail intact and oversized.
+            sum_row = Row(next_id(), "summary", summary_message("Partial summary of earlier prefix."))
+            return Compaction(
+                rows=[sum_row, *rows[4:]],
+                summary_row=sum_row,
+                stored_summary="Partial summary of earlier prefix.",
+                replaced_entry_ids=[r.entry_id for r in rows[:4]],
+                tokens_before=4000,
+                usage=Usage(input=50, output=10, cache_read=40),
+                complete=True,
+            )
         # Simulate second compaction attempt unable to shrink further while still over threshold.
         return None
 
@@ -907,7 +920,12 @@ async def test_fit_preserve_cache_falls_back_to_pruning_after_partial_compaction
         compactions = await mgr.fit(transcript, force=False, or_drop=True, preserve_cache=True)
 
     assert len(compactions) == 1
-    assert spy_prune.call_count >= 1
+    # Call 1 is pre-compaction dry-run (discarded); call 2 is the real post-compaction fallback prune.
+    assert spy_prune.call_count == 2
+    tail_tool_after = next(
+        m for m in transcript.messages if isinstance(m, ToolResultMessage) and m.tool_call_id == "call-tail"
+    )
+    assert len(tail_tool_after.text) < len(big_tail_output)
 
 
 @pytest.mark.asyncio
@@ -1413,5 +1431,18 @@ async def test_expire_unused_entries_protects_prefetched_corroborated_and_stale_
         assert (await space.read_entry(cold_vacation.id, None)).status == ENTRY_EXPIRED
         assert (await space.read_entry(prefetched_note.id, None)).status == ENTRY_ACTIVE
         assert (await space.read_entry(corroborated_note.id, None)).status == ENTRY_ACTIVE
+
+        # Verify batch record_prefetches purges tombstones once before the loop so entry A is not
+        # wiped when processing entry B in the same batch.
+        entry_a, _ = await space.file_entry(None, title="Tombstone batch A", content="Body A.")
+        entry_b, _ = await space.file_entry(None, title="Tombstone batch B", content="Body B.")
+        path_a = paths.space().memory_dir(None) / f"{entry_a.id}.md"
+        path_b = paths.space().memory_dir(None) / f"{entry_b.id}.md"
+        space._usage_tombstone.add((None, entry_a.id))
+        assert await space.record_prefetches([str(path_a), str(path_b)]) == 2
+        batch_usage = await space.read_usage(None)
+        assert batch_usage[entry_a.id]["prefetches"] == 1
+        assert batch_usage[entry_b.id]["prefetches"] == 1
+        assert space._usage_tombstone == set()
     finally:
         await ledger.close()

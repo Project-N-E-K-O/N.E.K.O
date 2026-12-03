@@ -786,6 +786,7 @@ class StorageMixin:
         def work() -> int:
             usage_path = self._paths().usage_file()
             data = self._usage_in(usage_path, strict_io=True)
+            self._purge_usage_tombstones(data)
             now = float(self._clock())
             recorded = 0
             for raw_path in targets:
@@ -798,10 +799,8 @@ class StorageMixin:
                     continue
                 current_tag = self._entry_usage_tag(raw_text)
                 scope_key = self._usage_key(project)
-                was_tombstoned = (project, entry_id) in self._usage_tombstone
-                self._purge_usage_tombstones(data)
                 bucket = data.setdefault(scope_key, {})
-                prev = {} if was_tombstoned else (bucket.get(entry_id) or {})
+                prev = bucket.get(entry_id) or {}
                 prev_identity = prev.get("identity")
                 if prev_identity and prev_identity != current_tag:
                     prev = {}
