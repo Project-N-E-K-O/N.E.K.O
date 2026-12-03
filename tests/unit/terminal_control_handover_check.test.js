@@ -1,8 +1,8 @@
 'use strict';
 
-// The controller's pre-handover check (static/app/app-terminal-control.js):
-// unsaved child windows are asked about one by one, and a window that is busy
-// (a memory import running) is never closed.
+// static/app/app-terminal-control.js: the controller's pre-handover check
+// (unsaved child windows are asked about one by one, and a window that is busy
+// with a memory import is never closed) and the model check on promotion.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -37,7 +37,18 @@ function memoryWindow() {
   return win;
 }
 
-function loadModule(childWindows) {
+function documentStub() {
+  return {
+    body: null,
+    head: { appendChild() {} },
+    documentElement: {},
+    getElementById: () => null,
+    querySelectorAll: () => [],
+    createElement: () => ({ setAttribute() {}, appendChild() {}, addEventListener() {}, querySelector: () => null }),
+  };
+}
+
+function loadModule(childWindows, extra = {}) {
   const sent = [];
   const intervals = new Set();
   const storage = new Map();
@@ -53,6 +64,7 @@ function loadModule(childWindows) {
       socket: { readyState: 1, send: (text) => sent.push(JSON.parse(text)) },
     },
     _openedWindows: childWindows,
+    ...(extra.window || {}),
   };
   const context = {
     window,
@@ -71,6 +83,8 @@ function loadModule(childWindows) {
     Promise,
     URL,
     console,
+    document: documentStub(),
+    ...(extra.globals || {}),
   };
   vm.createContext(context);
   vm.runInContext(SOURCE, context, { filename: 'app-terminal-control.js' });
@@ -116,3 +130,79 @@ async function runScenario(control, sent, first, second) {
   assert.equal(second.closeCalls, 0);
   assert.equal(second.closed, false);
 }
+
+// ---- Model check on promotion ------------------------------------------------
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
+function pageConfig(modelPath) {
+  return { json: async () => ({ success: modelPath !== null, model_type: 'live2d', model_path: modelPath }) };
+}
+
+function loadModelHost(responses) {
+  const fetches = [];
+  const reloads = [];
+  const env = loadModule({}, {
+    window: {
+      lanlan_config: { lanlan_name: 'Lan' },
+      handleModelReload: async (name) => { reloads.push(name); },
+    },
+    globals: {
+      fetch: (url) => {
+        fetches.push(url);
+        const next = responses.shift();
+        return next && next.promise ? next.promise : Promise.resolve(next);
+      },
+    },
+  });
+  return { ...env, fetches, reloads };
+}
+
+function setRole(control, role) {
+  control.receive({ type: 'terminal_control', event: 'role', role });
+}
+
+test('promotion before the lock-time model snapshot returns still compares and reloads', async () => {
+  const snapshot = deferred();
+  const { control, fetches, reloads, stop } = loadModelHost([snapshot, pageConfig('new-model')]);
+  try {
+    setRole(control, 'readonly');
+    assert.equal(fetches.length, 1);
+    // Control comes back while the snapshot request is still in flight.
+    setRole(control, 'controller');
+    snapshot.resolve(pageConfig('old-model'));
+    await until(() => reloads.length === 1);
+    assert.deepEqual(reloads, ['Lan']);
+  } finally {
+    stop();
+  }
+});
+
+test('an unchanged model is not reloaded on promotion', async () => {
+  const { control, fetches, reloads, stop } = loadModelHost([pageConfig('same'), pageConfig('same')]);
+  try {
+    setRole(control, 'readonly');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    setRole(control, 'controller');
+    await until(() => fetches.length === 2);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(reloads, []);
+  } finally {
+    stop();
+  }
+});
+
+test('an unknown lock-time model is resynced once on promotion', async () => {
+  const { control, reloads, stop } = loadModelHost([pageConfig(null), pageConfig('current')]);
+  try {
+    setRole(control, 'readonly');
+    setRole(control, 'controller');
+    await until(() => reloads.length === 1);
+  } finally {
+    stop();
+  }
+});

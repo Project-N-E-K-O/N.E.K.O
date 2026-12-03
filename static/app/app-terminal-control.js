@@ -81,7 +81,7 @@
     var requestResetTimer = 0;
     var activeCheck = null;
     var syncPending = false;
-    var modelSnapshot = null;
+    var modelSnapshot = null; // Promise of the model key read when this page was locked
 
     function tr(key, fallback) {
         if (typeof window.t === 'function') {
@@ -724,22 +724,30 @@
 
     // The model manager on the controller only notifies its own main page;
     // remember the model when locking and reload on promotion only if it changed.
+    // The snapshot belongs to this read-only period: a promotion that comes
+    // before its request returns waits for it instead of skipping the check.
     function snapshotModel() {
         if (!hasModelHost()) return;
-        modelSnapshot = null;
-        fetchModelKey().then(function (key) { if (role === 'readonly') modelSnapshot = key; });
+        modelSnapshot = fetchModelKey();
     }
 
     async function reloadModelIfChanged() {
-        var before = modelSnapshot;
+        var pending = modelSnapshot;
         modelSnapshot = null;
-        if (!before || !hasModelHost()) return;
-        var now = await fetchModelKey();
-        if (now && now !== before && role === 'controller') {
-            var name = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
-            try { await window.handleModelReload(name); } catch (error) {
-                console.warn('[terminal-control] model reload after gaining control failed:', error);
-            }
+        if (!pending || !hasModelHost()) return;
+        var before = await pending;
+        var now = role === 'controller' ? await fetchModelKey() : null;
+        if (role !== 'controller') {
+            // Locked again before the check ran: the page still shows the
+            // model of this snapshot, so it is the one to compare next time.
+            modelSnapshot = pending;
+            return;
+        }
+        if (!now || now === before) return;
+        // Changed, or the old model is unknown (its request failed): reload once.
+        var name = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+        try { await window.handleModelReload(name); } catch (error) {
+            console.warn('[terminal-control] model reload after gaining control failed:', error);
         }
     }
 
