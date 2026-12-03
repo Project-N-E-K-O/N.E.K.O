@@ -237,22 +237,30 @@ async def _owe_until_confirmed(
 
 def _next_backup_prune_due(directory: Path, finished_at: str | None) -> datetime | None:
     """Return earliest timestamp when remaining cleanup backups become eligible for pruning."""
-    backup_root = directory / legacy_ingame_cleanup.BACKUP_DIR
-    if not backup_root.is_dir():
-        return None
-    has_backups = any(
-        entry.is_dir()
-        and entry.name.startswith(legacy_ingame_cleanup.BACKUP_PREFIX)
-        and not entry.name.endswith(".partial")
-        for entry in backup_root.iterdir()
-    )
-    if not has_backups or not finished_at:
+    if not finished_at:
         return None
     finished_dt = legacy_ingame_cleanup._parse_local_datetime(finished_at)
     if finished_dt is None:
         return None
+    backup_root = directory / legacy_ingame_cleanup.BACKUP_DIR
+    if not backup_root.is_dir():
+        return None
+    backup_dts: list[datetime] = []
+    for entry in backup_root.iterdir():
+        if (
+            not entry.is_dir()
+            or not entry.name.startswith(legacy_ingame_cleanup.BACKUP_PREFIX)
+            or entry.name.endswith(".partial")
+        ):
+            continue
+        try:
+            backup_dts.append(legacy_ingame_cleanup.backup_entry_timestamp(entry))
+        except OSError:
+            continue
+    if not backup_dts:
+        return None
     retention = max(0, int(LEGACY_INGAME_BACKUP_RETENTION_DAYS))
-    return finished_dt + timedelta(days=retention)
+    return max(min(backup_dts), finished_dt) + timedelta(days=retention)
 
 
 def _detect_prompt_lang(sample_text: str) -> str:
@@ -511,12 +519,18 @@ async def _partition_lines_by_tokens(lines: list[str], budget: int) -> list[str]
 def _validate_merge_payload(raw: object) -> dict[str, str] | None:
     if not isinstance(raw, dict):
         return None
-    summary = " ".join(str(raw.get("summary") or "").split()).strip()
+    raw_summary = raw.get("summary")
+    if not isinstance(raw_summary, str):
+        return None
+    summary = " ".join(raw_summary.split()).strip()
     if not summary:
         return None
-    progress = " ".join(str(raw.get("progress") or "").split()).strip()
-    outcome = " ".join(str(raw.get("outcome") or "").split()).strip()
-    reaction = " ".join(str(raw.get("user_reaction") or "").split()).strip()
+    raw_progress = raw.get("progress")
+    raw_outcome = raw.get("outcome")
+    raw_reaction = raw.get("user_reaction")
+    progress = " ".join(raw_progress.split()).strip() if isinstance(raw_progress, str) else ""
+    outcome = " ".join(raw_outcome.split()).strip() if isinstance(raw_outcome, str) else ""
+    reaction = " ".join(raw_reaction.split()).strip() if isinstance(raw_reaction, str) else ""
     summary, reaction = legacy_ingame_cleanup.dedupe_card_fields(summary, reaction)
     return {
         "summary": summary,
@@ -721,6 +735,7 @@ async def _archive_game_facts(
         expected_losers[ident] = row
         live_archived_candidates.append(fid)
 
+    live_archived_identities: set[tuple[str, str, str, str]] = set()
     if live_specs:
         await store.aarchive_arbitrated_facts(
             name,
@@ -730,51 +745,64 @@ async def _archive_game_facts(
             _persist_lock_held=_persist_lock_held,
         )
         archived_ids.extend(live_archived_candidates)
+        live_archived_identities = set(live_specs.keys())
 
-    if remaining_ids:
+    if remaining_ids or live_archived_identities:
         archive_path = _facts_archive_legacy_path(name, directory)
         demoted_from_archive: list[str] = []
 
         def _mark_archive_rows() -> None:
             with store._get_lock(name):
-                with cloudsave_writable_transaction(runtime._config_manager, operation="archive", target=archive_path):
-                    archive_rows = _read_archive(name)
-                    demoted = [
-                        row
+                archive_rows = _read_archive(name)
+                demoted = [
+                    row
+                    for row in archive_rows
+                    if remaining_ids
+                    and isinstance(row, dict)
+                    and row.get("id") in remaining_ids
+                    and is_legacy_private_entry(row)
+                    and not row.get("arbitration_archived_at")
+                    and not row.get("subject_archived_at")
+                    and legacy_ingame_cleanup.fingerprint(row) == expected_fps.get(row.get("id"))
+                ]
+                has_live_archive_dups = bool(
+                    live_archived_identities
+                    and any(
+                        isinstance(row, dict)
+                        and _fact_scoped_identity(row) in live_archived_identities
                         for row in archive_rows
-                        if isinstance(row, dict)
-                        and row.get("id") in remaining_ids
-                        and is_legacy_private_entry(row)
-                        and not row.get("arbitration_archived_at")
-                        and not row.get("subject_archived_at")
-                        and legacy_ingame_cleanup.fingerprint(row) == expected_fps.get(row.get("id"))
-                    ]
-                    if not demoted:
-                        return
+                    )
+                )
+                if not demoted and not has_live_archive_dups:
+                    return
+                with cloudsave_writable_transaction(runtime._config_manager, operation="archive", target=archive_path):
                     demoted_identities = {
                         ident
                         for row in demoted
                         if (ident := _fact_scoped_identity(row)) is not None
                     }
-                    # Cold storage first: a crash in between leaves both copies, read as cold.
-                    cold_store.append(
-                        str(directory),
-                        [
-                            {
-                                **row,
-                                "arbitration_archived_at": stamp,
-                                "arbitration_reason": legacy_ingame_cleanup.ARCHIVE_REASON,
-                            }
-                            for row in demoted
-                        ],
-                        identity=_fact_scoped_identity,
-                    )
+                    if demoted:
+                        # Cold storage first: a crash in between leaves both copies, read as cold.
+                        cold_store.append(
+                            str(directory),
+                            [
+                                {
+                                    **row,
+                                    "arbitration_archived_at": stamp,
+                                    "arbitration_reason": legacy_ingame_cleanup.ARCHIVE_REASON,
+                                }
+                                for row in demoted
+                            ],
+                            identity=_fact_scoped_identity,
+                        )
+
+                    drop_identities = demoted_identities | live_archived_identities
 
                     def _drop_demoted(shard_rows: list[dict]) -> tuple[list[dict], bool]:
                         kept = [
                             row
                             for row in shard_rows
-                            if not (isinstance(row, dict) and _fact_scoped_identity(row) in demoted_identities)
+                            if not (isinstance(row, dict) and _fact_scoped_identity(row) in drop_identities)
                         ]
                         return kept, len(kept) != len(shard_rows)
 

@@ -3042,3 +3042,96 @@ async def test_missing_existing_retry_revalidates_before_sending_to_model(env):
     assert "刷出黄金遗物" not in merge_prompts[1]
     assert "2020年遗忘神殿开荒" not in merge_prompts[1]
     assert "建成太空电梯" in merge_prompts[1]
+
+
+@pytest.mark.asyncio
+async def test_archive_game_facts_removes_duplicate_searchable_archive_copy_for_live_archived_fact(env):
+    from memory import cold_store
+    from memory.archive_shards import append_fact_archive_sync
+    from memory.facts._shared import _fact_scoped_identity
+
+    f_dup = _fact("f_dup", "旅人在《Terraria》击败了克苏鲁之眼", created="2025-01-01T10:00:00")
+    f_keep = _fact("f_keep", "旅人喜欢吃草莓蛋糕", created="2025-01-02T10:00:00")
+    env.facts._facts[NAME] = [dict(f_dup)]
+    await env.facts.asave_facts(NAME)
+
+    append_fact_archive_sync(
+        str(env.directory),
+        [dict(f_dup), dict(f_keep)],
+        identity_fn=_fact_scoped_identity,
+    )
+
+    archived = await env.runner._archive_game_facts(
+        NAME,
+        env.directory,
+        [f_dup],
+        {f_dup["id"]: legacy_ingame_cleanup.fingerprint(f_dup)},
+        "2026-02-01T10:00:00",
+    )
+    assert archived == ["f_dup"]
+    assert await env.facts.aload_facts(NAME) == []
+    assert {row["id"] for row in cold_store.read_full(str(env.directory))} == {"f_dup"}
+    assert [row["id"] for row in env.runner._read_archive(NAME)] == ["f_keep"]
+
+
+def test_next_backup_prune_due_uses_remaining_backup_timestamps_after_incremental_backup(env, monkeypatch):
+    import os
+    import shutil
+
+    monkeypatch.setattr(env.runner, "LEGACY_INGAME_BACKUP_RETENTION_DAYS", 30)
+    backup_root = env.directory / legacy_ingame_cleanup.BACKUP_DIR
+    backup_root.mkdir(parents=True, exist_ok=True)
+
+    now = datetime.now().replace(microsecond=0)
+    one_day_ago = now - timedelta(days=1)
+    dir_1d = backup_root / f"{legacy_ingame_cleanup.BACKUP_PREFIX}{one_day_ago.strftime('%Y%m%d-%H%M%S')}"
+    dir_now = backup_root / f"{legacy_ingame_cleanup.BACKUP_PREFIX}{now.strftime('%Y%m%d-%H%M%S')}"
+    dir_1d.mkdir()
+    dir_now.mkdir()
+
+    finished_40d = (now - timedelta(days=40)).isoformat()
+    due = env.runner._next_backup_prune_due(env.directory, finished_40d)
+    assert due == one_day_ago + timedelta(days=30)
+    assert due > datetime.now()
+
+    forty_days_ago = now - timedelta(days=40)
+    dir_40d = backup_root / f"{legacy_ingame_cleanup.BACKUP_PREFIX}{forty_days_ago.strftime('%Y%m%d-%H%M%S')}"
+    dir_40d.mkdir()
+    due_recent_finish = env.runner._next_backup_prune_due(env.directory, one_day_ago.isoformat())
+    assert due_recent_finish == one_day_ago + timedelta(days=30)
+
+    shutil.rmtree(backup_root)
+    backup_root.mkdir()
+    manual_dir = backup_root / f"{legacy_ingame_cleanup.BACKUP_PREFIX}manual"
+    manual_dir.mkdir()
+    mtime_dt = (now - timedelta(days=2)).replace(microsecond=0)
+    ts = mtime_dt.timestamp()
+    os.utime(manual_dir, (ts, ts))
+    due_mtime = env.runner._next_backup_prune_due(env.directory, finished_40d)
+    assert due_mtime == mtime_dt + timedelta(days=30)
+
+
+def test_validate_merge_payload_rejects_non_string_summary_and_coerces_non_string_optionals(env):
+    for bad in (
+        {"summary": True},
+        {"summary": 123},
+        {"summary": ["ok"]},
+        {"summary": {"text": "x"}},
+        {"summary": "   "},
+        None,
+        [],
+    ):
+        assert env.runner._validate_merge_payload(bad) is None
+
+    ok = env.runner._validate_merge_payload({
+        "summary": "  2025年通关《Terraria》。 ",
+        "progress": True,
+        "outcome": 123,
+        "user_reaction": ["开心"],
+    })
+    assert ok == {
+        "summary": "2025年通关《Terraria》。",
+        "progress": "",
+        "outcome": "",
+        "user_reaction": "",
+    }

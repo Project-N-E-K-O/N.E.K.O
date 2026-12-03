@@ -1015,6 +1015,15 @@ def backup(directory: str | os.PathLike[str], stamp: str) -> Path:
     return target
 
 
+def backup_entry_timestamp(entry: Path) -> datetime:
+    """Resolve a cleanup backup directory's local timestamp matching prune semantics."""
+    stamp_part = entry.name[len(BACKUP_PREFIX):]
+    try:
+        return datetime.strptime(stamp_part, "%Y%m%d-%H%M%S")
+    except ValueError:
+        return datetime.fromtimestamp(entry.stat().st_mtime)
+
+
 def prune_expired_backups(
     directory: str | os.PathLike[str],
     *,
@@ -1045,12 +1054,10 @@ def prune_expired_backups(
             continue
         if entry.name.endswith(".partial"):
             continue
-        stamp_part = entry.name[len(BACKUP_PREFIX):]
-        dir_dt = None
         try:
-            dir_dt = datetime.strptime(stamp_part, "%Y%m%d-%H%M%S")
-        except ValueError:
-            dir_dt = datetime.fromtimestamp(entry.stat().st_mtime)
+            dir_dt = backup_entry_timestamp(entry)
+        except OSError:
+            continue
         if dir_dt <= cutoff:
             shutil.rmtree(entry, ignore_errors=True)
             if not entry.exists():
