@@ -2420,6 +2420,8 @@ def test_split_clauses_handles_nul_bytes_and_extract_ignores_game_words_inside_q
         ("g1_ach_en3", 'unlocked a hidden achievement in "Hades"'),
         ("g1_ach_en4", 'I unlocked the "No Escape" achievement in Hades.'),
         ("g1_ach_en5", 'I unlocked the "No Escape" achievement in "Hades".'),
+        ("g1_ach_en6", "I unlocked an achievement in A Short Hike."),
+        ("g1_ach_en7", 'I unlocked a "Hades" achievement.'),
     ):
         batch_game_quote = [
             _fact("g0", "在 Terraria 里建了传送塔", created=day_quoted),
@@ -2452,15 +2454,31 @@ def test_split_clauses_handles_nul_bytes_and_extract_ignores_game_words_inside_q
         {"action": "keep", "title": ""},
     ) == ["Terraria"]
     assert legacy_ingame_cleanup._extract_keep_row_game_titles(
-        {"text": 'I unlocked the "No Escape" achievement in Steam.'},
+        {"text": "I unlocked an achievement in A Short Hike."},
+        {"action": "keep", "title": ""},
+    ) == ["A Short Hike"]
+    assert legacy_ingame_cleanup._extract_keep_row_game_titles(
+        {"text": 'I unlocked the "No Escape" achievement in A Short Hike.'},
+        {"action": "keep", "title": ""},
+    ) == ["A Short Hike"]
+    assert legacy_ingame_cleanup._extract_keep_row_game_titles(
+        {"text": 'I unlocked a "Hades" achievement.'},
+        {"action": "keep", "title": ""},
+    ) == ["Hades"]
+    assert legacy_ingame_cleanup._extract_keep_row_game_titles(
+        {"text": 'I unlocked a "Hades" achievement on Steam.'},
+        {"action": "keep", "title": ""},
+    ) == ["Hades"]
+    assert legacy_ingame_cleanup._extract_keep_row_game_titles(
+        {"text": "I unlocked an achievement in Steam."},
         {"action": "keep", "title": ""},
     ) == []
 
     batch_terraria_ach = [
         _fact("t0", "在 Terraria 里建了传送塔", created=day_quoted),
         _fact("t1", 'I unlocked the "No Escape" achievement in Terraria.', created=day_quoted),
-        _fact("t2", 'I unlocked the "No Escape" achievement on Steam.', created=day_quoted),
-        _fact("t3", 'I unlocked the "No Escape" achievement in Steam.', created=day_quoted),
+        _fact("t2", 'I unlocked the "No Escape" achievement in Terraria on Steam.', created=day_quoted),
+        _fact("t3", "I unlocked an achievement in Steam.", created=day_quoted),
         _fact("t4", "在《Terraria》解锁了「无路可逃」成就", created=day_quoted),
         _fact("t5", "在游戏里击败了地下城 Boss", created=day_quoted),
     ]
