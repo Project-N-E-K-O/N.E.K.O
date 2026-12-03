@@ -29,8 +29,6 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import pytest
-
 from config import (
     USER_PROFILE_COLD_START_MIN_EVIDENCE,
     USER_PROFILE_CONCERN_MAX_TTL_DAYS,
@@ -879,12 +877,11 @@ def test_failed_incremental_and_weekly_calls_enter_cooldown_without_retry_storm(
         },
     })
     store = _make_store(tmp_path)
-    inc_calls = 0
+    inc_calls: list[str] = []
 
     class _BadLLM:
         async def ainvoke(self, prompt):
-            nonlocal inc_calls
-            inc_calls += 1
+            inc_calls.append(prompt)
             return SimpleNamespace(content="not valid json at all")
 
         async def aclose(self):
@@ -897,12 +894,12 @@ def test_failed_incremental_and_weekly_calls_enter_cooldown_without_retry_storm(
 
     res1 = asyncio.run(store.amaintain_incremental(now=_T0))
     assert res1["failed"] is True
-    assert inc_calls == 1
+    assert len(inc_calls) == 1
 
     # Next idle tick 40s later MUST hit cooldown (0 extra paid LLM calls).
     res2 = asyncio.run(store.amaintain_incremental(now=_T0 + 40))
     assert res2["skipped"] == "cooldown"
-    assert inc_calls == 1
+    assert len(inc_calls) == 1
 
     # Seed a non-empty profile with expired weekly clock, then fail weekly calibration.
     profile = store.load_profile(now=_T0 + 40)
@@ -917,23 +914,22 @@ def test_failed_incremental_and_weekly_calls_enter_cooldown_without_retry_storm(
     with open(store.profile_path, "w", encoding="utf-8") as f:
         json.dump(profile, f, ensure_ascii=False)
 
-    weekly_calls = 0
+    weekly_calls: list[str] = []
 
     async def failing_thinking(api_config, prompt, **kwargs):
-        nonlocal weekly_calls
-        weekly_calls += 1
+        weekly_calls.append(prompt)
         raise RuntimeError("upstream 500")
 
     monkeypatch.setattr("memory.thinking_llm.ainvoke_thinking", failing_thinking)
 
     w1 = asyncio.run(store.amaintain_weekly(now=_T0 + 80))
     assert w1["failed"] is True
-    assert weekly_calls == 1
+    assert len(weekly_calls) == 1
 
     # 40 seconds later -> hits cooldown instead of hammering thinking model.
     w2 = asyncio.run(store.amaintain_weekly(now=_T0 + 120))
     assert w2["skipped"] == "cooldown"
-    assert weekly_calls == 1
+    assert len(weekly_calls) == 1
 
     # After 24h backoff, weekly calibration is allowed to retry.
     w3 = asyncio.run(
@@ -942,7 +938,7 @@ def test_failed_incremental_and_weekly_calls_enter_cooldown_without_retry_storm(
         )
     )
     assert w3["failed"] is True
-    assert weekly_calls == 2
+    assert len(weekly_calls) == 2
 
 
 def test_idle_loop_throttles_repeated_user_profile_disk_scans(monkeypatch):
@@ -1602,6 +1598,62 @@ def test_clinical_label_filter_blocks_multilingual_diagnoses_and_corrupted_inter
     )
     assert counts["rejected"] == 1
     assert counts["added"] == 1
+
+
+def test_transient_unreadable_persona_or_facts_defers_purge_instead_of_deleting_profile(
+    tmp_path, monkeypatch,
+):
+    chars = {"主人": {"档案名": "阿明"}, "猫娘": {"小天": {}, "小雪": {}}}
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "a1", "text": "喜欢手冲浅烘咖啡"},
+                {"id": "a2", "text": "平时喜欢写图形工具"},
+                {"id": "a3", "text": "周末常去城东旧书店"},
+                {"id": "a4", "text": "习惯早起散步"},
+            ],
+        },
+    })
+    store = _make_store(tmp_path, characters=chars)
+    ev, _ = store.collect_private_user_evidence()
+    ev_coffee = next(it["id"] for it in ev if it["text"] == "喜欢手冲浅烘咖啡")
+
+    class _LLM:
+        async def ainvoke(self, prompt):
+            return SimpleNamespace(content=json.dumps([
+                {"section": "identity", "op": "add", "text": "爱喝手冲浅烘咖啡", "evidence_ids": [ev_coffee]},
+            ], ensure_ascii=False))
+
+        async def aclose(self):
+            return None
+
+    async def fake_create(*args, **kwargs):
+        return _LLM()
+
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", fake_create)
+    assert asyncio.run(store.amaintain_incremental(now=_T0))["saved"] is True
+    assert "爱喝手冲浅烘咖啡" in store.render_for_dialog("zh", character_name="小雪", now=_T0 + 10)
+
+    # Corrupt/unreadable existing persona.json (JSONDecodeError): MUST defer purge,
+    # NOT treat read failure as confirmed retirement!
+    persona_path = os.path.join(str(tmp_path), "小天", "persona.json")
+    with open(persona_path, "w", encoding="utf-8") as f:
+        f.write("{corrupted partial json")
+
+    res_bad = asyncio.run(store.amaintain_incremental(now=_T0 + 60))
+    assert res_bad["purged"] == 0
+    persisted = store.load_profile(now=_T0 + 60)
+    assert len(persisted["identity"]) == 1
+    assert "爱喝手冲浅烘咖啡" in store.render_for_dialog("zh", character_name="小雪", now=_T0 + 60)
+
+    # However, if 小天 explicitly opts out even while persona.json is unreadable,
+    # opt-out STILL immediately hides and purges 小天's entries!
+    chars["猫娘"]["小天"]["_reserved"] = {"share_user_profile": False}
+    assert "爱喝手冲浅烘咖啡" not in store.render_for_dialog("zh", character_name="小雪", now=_T0 + 90)
+    res_optout = asyncio.run(store.amaintain_incremental(now=_T0 + 90))
+    assert res_optout["purged"] == 1
+    assert store.load_profile(now=_T0 + 90)["identity"] == []
+
 
 
 

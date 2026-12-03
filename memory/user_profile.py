@@ -847,6 +847,7 @@ class UserProfileStore:
             staged: list[tuple[str, str, str, str, tuple[str, str]]] = []
             persona_path = os.path.join(char_dir, "persona.json")
             facts_path = os.path.join(char_dir, "facts.json")
+            unreadable = False
             try:
                 with consistent_view_read(persona_path):
                     # 1. Private persona entries (master only; relationship entries stay
@@ -856,9 +857,16 @@ class UserProfileStore:
                         try:
                             with open(persona_path, encoding="utf-8") as f:
                                 persona = json.load(f)
-                        except (json.JSONDecodeError, OSError):
+                        except FileNotFoundError:
                             persona = None
-                        if isinstance(persona, dict):
+                        except (json.JSONDecodeError, OSError):
+                            unreadable = True
+                            persona = None
+                        else:
+                            if not isinstance(persona, dict):
+                                unreadable = True
+                                persona = None
+                        if not unreadable and isinstance(persona, dict):
                             section = persona.get("master")
                             facts = section.get("facts", []) if isinstance(section, dict) else []
                             if isinstance(facts, list):
@@ -883,34 +891,48 @@ class UserProfileStore:
                                         )
 
                     # 2. Private user-side facts (excluding ai_disclosure & archived).
-                    require_consistent_views(char_dir)
-                    if os.path.exists(facts_path):
-                        try:
-                            with open(facts_path, encoding="utf-8") as f:
-                                facts_data = json.load(f)
-                        except (json.JSONDecodeError, OSError):
-                            facts_data = None
-                        if isinstance(facts_data, list):
-                            for fact in facts_data:
-                                if not isinstance(fact, dict):
-                                    continue
-                                if not is_legacy_private_entry(fact):
-                                    continue
-                                if fact.get("archived") or is_permanently_suppressed(fact):
-                                    continue
-                                if str(fact.get("source") or "").strip().lower() == "ai_disclosure":
-                                    continue
-                                entity = str(fact.get("entity") or "master").strip()
-                                if entity not in _PRIVATE_EVIDENCE_ENTITIES:
-                                    continue
-                                text = _clean_item_text(fact.get("text"), max_tokens=60)
-                                entry_id = str(fact.get("id") or "").strip()
-                                timing, timing_key = _extract_entry_timing(fact)
-                                if text:
-                                    staged.append(
-                                        (f"fact:{entity}", entry_id, text, timing, timing_key)
-                                    )
+                    if not unreadable:
+                        require_consistent_views(char_dir)
+                        if os.path.exists(facts_path):
+                            try:
+                                with open(facts_path, encoding="utf-8") as f:
+                                    facts_data = json.load(f)
+                            except FileNotFoundError:
+                                facts_data = None
+                            except (json.JSONDecodeError, OSError):
+                                unreadable = True
+                                facts_data = None
+                            else:
+                                if not isinstance(facts_data, list):
+                                    unreadable = True
+                                    facts_data = None
+                            if not unreadable and isinstance(facts_data, list):
+                                for fact in facts_data:
+                                    if not isinstance(fact, dict):
+                                        continue
+                                    if not is_legacy_private_entry(fact):
+                                        continue
+                                    if fact.get("archived") or is_permanently_suppressed(fact):
+                                        continue
+                                    if str(fact.get("source") or "").strip().lower() == "ai_disclosure":
+                                        continue
+                                    entity = str(fact.get("entity") or "master").strip()
+                                    if entity not in _PRIVATE_EVIDENCE_ENTITIES:
+                                        continue
+                                    text = _clean_item_text(fact.get("text"), max_tokens=60)
+                                    entry_id = str(fact.get("id") or "").strip()
+                                    timing, timing_key = _extract_entry_timing(fact)
+                                    if text:
+                                        staged.append(
+                                            (f"fact:{entity}", entry_id, text, timing, timing_key)
+                                        )
             except LongTermMemoryRecoveryRequired:
+                recovering_chars.add(char_name)
+                continue
+            if unreadable:
+                # Defer destructive provenance pruning for characters whose
+                # existing evidence files transiently failed to read/decode,
+                # rather than treating an I/O error as confirmed retirement.
                 recovering_chars.add(char_name)
                 continue
 
