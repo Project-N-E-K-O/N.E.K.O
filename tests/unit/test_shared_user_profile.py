@@ -2147,7 +2147,8 @@ def test_partial_source_key_trim_persists_and_unblocks_incremental_progress(
     assert inc_calls[0] == 1
     saved = store.load_profile(now=_T0 + 25 * _HOUR + 10)
     assert len(saved["interests"]) == 1
-    assert all(sk.startswith("小天|") for sk in saved["interests"][0]["source_keys"])
+    expected_a_key = next(sk for sk in coffee_item["source_keys"] if sk.startswith("小天|"))
+    assert saved["interests"][0]["source_keys"] == [expected_a_key]
 
 
 def test_pre_send_opt_out_and_real_idle_loop_gate_block_llm_dispatch(
@@ -2229,6 +2230,69 @@ def test_pre_send_opt_out_and_real_idle_loop_gate_block_llm_dispatch(
     asyncio.run(evidence_loops._maintain_shared_user_profile())
     assert llm_invoked[0] == 1
     assert llm_closed[0] == 2
+
+
+def test_stale_processed_keys_cleanup_mid_config_opt_out_and_cancel_aclose_error(
+    tmp_path, monkeypatch,
+):
+    chars = {"主人": {"档案名": "阿明"}, "猫娘": {"小天": {}, "小雪": {}}}
+    store = _make_store(tmp_path, characters=chars)
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "a1", "text": "在深圳工作"},
+                {"id": "a2", "text": "喜欢听爵士乐"},
+                {"id": "a3", "text": "周末去骑车"},
+            ],
+        },
+    })
+    _write_char_json(tmp_path, "小雪", "persona.json", {
+        "master": {"facts": [{"id": "b1", "text": "只跟小雪提过的私聊点"}]},
+    })
+    ev, _ = store.collect_private_user_evidence()
+    b_key = next(it["source_key"] for it in ev if it["source_key"].startswith("小雪|"))
+
+    # 1. Opted-out character's key only lives in processed_source_keys (no profile entries) ->
+    # stale_processed still triggers persistence so later re-opt-in can re-synthesize it!
+    prof = store.load_profile(now=_T0)
+    prof["meta"]["processed_source_keys"] = [b_key]
+    prof["meta"]["last_incremental_at"] = _T0
+    with open(store.profile_path, "w", encoding="utf-8") as f:
+        json.dump(prof, f, ensure_ascii=False)
+    chars["猫娘"]["小雪"] = {"_reserved": {"share_user_profile": False}}
+    asyncio.run(store.amaintain_incremental(now=_T0 + 60))
+    assert b_key not in store.load_profile(now=_T0 + 70)["meta"]["processed_source_keys"]
+
+    # 2. Opt-out during aget_model_api_config + aclose() raising on cancel path ->
+    # LLM is never invoked, skip reason is sources_changed, and failure cooldown stays None.
+    chars["猫娘"]["小雪"] = {}
+    llm_invoked = [0]
+
+    class _FailingCloseLLM:
+        async def ainvoke(self, prompt):
+            llm_invoked[0] += 1
+            return SimpleNamespace(content="[]")
+
+        async def aclose(self):
+            raise RuntimeError("boom on close")
+
+    async def fake_create(*args, **kwargs):
+        return _FailingCloseLLM()
+
+    orig_get_cfg = store._config_manager.aget_model_api_config
+
+    async def _cfg_then_opt_out(tier):
+        cfg = await orig_get_cfg(tier)
+        chars["猫娘"]["小雪"] = {"_reserved": {"share_user_profile": False}}
+        return cfg
+
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", fake_create)
+    monkeypatch.setattr(store._config_manager, "aget_model_api_config", _cfg_then_opt_out)
+    res = asyncio.run(store.amaintain_incremental(now=_T0 + 25 * _HOUR))
+    assert res["skipped"] == "sources_changed"
+    assert llm_invoked[0] == 0
+    assert store.load_profile(now=_T0 + 25 * _HOUR + 10)["meta"]["last_incremental_attempt_at"] is None
+
 
 
 

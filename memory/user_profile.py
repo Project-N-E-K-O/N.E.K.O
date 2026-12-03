@@ -1664,7 +1664,11 @@ class UserProfileStore:
                 active_source_keys=active_skeys,
                 recovering_chars=recovering_chars,
             )
-            profile_changed = purged > 0 or pruned_profile != profile
+            stale_processed = any(
+                sk not in active_skeys and _source_key_character(sk) not in recovering_chars
+                for sk in (profile["meta"].get("processed_source_keys") or [])
+            )
+            profile_changed = purged > 0 or pruned_profile != profile or stale_processed
             if profile_changed:
                 def _persist_purge() -> None:
                     with _file_lock_for(self.profile_path):
@@ -1742,21 +1746,30 @@ class UserProfileStore:
                 sk for skeys in shown_ev_map.values() for sk in skeys
             } | shown_profile_skeys
 
-            pre_send_skip = await self._areverify_prompt_sources(
-                prompt_skeys, characters_data=characters_data,
-            )
-            if pre_send_skip is not None:
-                return {"skipped": pre_send_skip, "purged": purged}
-            if should_call_model is not None and not await should_call_model():
-                return {"skipped": "precondition_cancelled", "purged": purged}
+            cancel_reason: list[str] = ["precondition_cancelled"]
+
+            async def _dispatch_gate() -> bool:
+                skip_reason = await self._areverify_prompt_sources(
+                    prompt_skeys, characters_data=characters_data,
+                )
+                if skip_reason is not None:
+                    cancel_reason[0] = skip_reason
+                    return False
+                if should_call_model is not None and not await should_call_model():
+                    cancel_reason[0] = "precondition_cancelled"
+                    return False
+                return True
+
+            if not await _dispatch_gate():
+                return {"skipped": cancel_reason[0], "purged": purged}
 
             ops = await self._invoke_model_wrapper(
                 self._acall_incremental_model,
                 prompt,
-                should_call_model=should_call_model,
+                should_call_model=_dispatch_gate,
             )
             if ops is _PRECONDITION_CANCELLED:
-                return {"skipped": "precondition_cancelled", "purged": purged}
+                return {"skipped": cancel_reason[0], "purged": purged}
             if ops is None:
                 def _record_inc_attempt() -> None:
                     with _file_lock_for(self.profile_path):
@@ -1917,7 +1930,11 @@ class UserProfileStore:
                 active_source_keys=active_skeys,
                 recovering_chars=recovering_chars,
             )
-            profile_changed = purged > 0 or pruned_profile != profile
+            stale_processed = any(
+                sk not in active_skeys and _source_key_character(sk) not in recovering_chars
+                for sk in (profile["meta"].get("processed_source_keys") or [])
+            )
+            profile_changed = purged > 0 or pruned_profile != profile or stale_processed
             profile = pruned_profile
             has_items = any(profile.get(sec) for sec in _VALID_SECTIONS)
             if not has_items:
@@ -1969,21 +1986,30 @@ class UserProfileStore:
                 sk for skeys in shown_ev_map.values() for sk in skeys
             } | shown_profile_skeys
 
-            pre_send_skip = await self._areverify_prompt_sources(
-                prompt_skeys, characters_data=characters_data,
-            )
-            if pre_send_skip is not None:
-                return {"skipped": pre_send_skip, "purged": purged}
-            if should_call_model is not None and not await should_call_model():
-                return {"skipped": "precondition_cancelled", "purged": purged}
+            cancel_reason: list[str] = ["precondition_cancelled"]
+
+            async def _dispatch_gate() -> bool:
+                skip_reason = await self._areverify_prompt_sources(
+                    prompt_skeys, characters_data=characters_data,
+                )
+                if skip_reason is not None:
+                    cancel_reason[0] = skip_reason
+                    return False
+                if should_call_model is not None and not await should_call_model():
+                    cancel_reason[0] = "precondition_cancelled"
+                    return False
+                return True
+
+            if not await _dispatch_gate():
+                return {"skipped": cancel_reason[0], "purged": purged}
 
             ops = await self._invoke_model_wrapper(
                 self._acall_weekly_model,
                 prompt,
-                should_call_model=should_call_model,
+                should_call_model=_dispatch_gate,
             )
             if ops is _PRECONDITION_CANCELLED:
-                return {"skipped": "precondition_cancelled", "purged": purged}
+                return {"skipped": cancel_reason[0], "purged": purged}
             if ops is None:
                 def _record_weekly_attempt() -> None:
                     with _file_lock_for(self.profile_path):
@@ -2089,12 +2115,22 @@ class UserProfileStore:
                 max_completion_tokens=USER_PROFILE_INCREMENTAL_MAX_OUTPUT_TOKENS,
                 provider_type=api_config.get("provider_type"),
             )
+            cancelled = False
             try:
                 if should_call_model is not None and not await should_call_model():
+                    cancelled = True
                     return _PRECONDITION_CANCELLED
                 resp = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # current profile capped at USER_PROFILE_SYNTHESIS_CURRENT_MAX_TOKENS and evidence at USER_PROFILE_SYNTHESIS_EVIDENCE_MAX_TOKENS.
             finally:
-                await llm.aclose()
+                if cancelled:
+                    try:
+                        await llm.aclose()
+                    except Exception:
+                        logger.debug(
+                            "[UserProfile] ignored client close error on cancelled incremental call"
+                        )
+                else:
+                    await llm.aclose()
             return _parse_ops_json(resp)
         except Exception as exc:
             logger.warning(
