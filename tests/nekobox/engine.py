@@ -127,8 +127,10 @@ class Engine:
         self.dialogue: list[dict[str, Any]] = []
         self._shift = 0.0
         self._conversation_seq = 0
-        #: The session whose window is open right now, if any.
+        #: The session whose window is open right now, if any, and whether that
+        #: window is still loading (what it pushes then is the greeting).
         self._page_session: PlannedSession | None = None
+        self._page_opening = False
         self._neko_call_cursor = 0
         self._wake_cursor = 0
         self._wake_log: dict[str, Any] = {"origins": [], "wakes": []}
@@ -487,8 +489,10 @@ class Engine:
         self._event("session_start", session=session.to_dict())
         was_open = self.front.connected
         self._page_session = session
+        self._page_opening = True
         try:
             await self._open_page(session)
+            self._page_opening = False
         except (FrontendError, httpx.HTTPError, OSError) as exc:
             self._event("open_failed", session_id=session.session_id, error=f"{type(exc).__name__}: {exc}"[:300])
             # Opening can fail after the socket is up (the wait for the greeting
@@ -527,32 +531,50 @@ class Engine:
         for turn in leftover:
             self._record_unsolicited(turn, session, kind=unsolicited_kind, taken_at="close")
         self._page_session = None
+        self._page_opening = False
         if was_open:
             self._event(
                 "page_closed", session_id=session.session_id, ending=ending, ok=ok,
                 closed_by="server" if server_close else "client", server_close=server_close,
             )
+        if self.stack is None or not self.stack.alive():
+            return  # nothing to ask a child that is gone
         try:
             await self._collect_from_child()
-        except (httpx.HTTPError, OSError, ValueError) as exc:
-            # Bookkeeping only, and the cursors have not moved: the next close,
-            # or the end of the run, picks up what this one could not fetch.
+        except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError) as exc:
+            # A transport error or an answer of the wrong shape. Bookkeeping
+            # only, and the cursors have not moved: the next close, or the end
+            # of the run, picks up what this one could not fetch.
             self._event("collect_failed", session_id=session.session_id, error=f"{type(exc).__name__}: {exc}"[:300])
 
     # ----------------------------------------------------------------------- run
 
     async def _wind_down(self) -> tuple[int | None, dict[str, Any], dict[str, Any], dict[str, Any]]:
-        """The end of a run: last figures from the child, close the page, stop the stack.
+        """The end of a run: close a window still open, last figures from the child, stop the stack.
 
-        The stack is stopped whatever the steps before it do. A child left
-        running would keep its ports and go on calling models with nobody
-        recording it.
+        The window comes first: closing it can make the product end the
+        session and call a model once more, and that belongs in the figures
+        collected after it. The page's HTTP client is closed and the stack is
+        stopped whatever the steps before them do. A child left running would
+        keep its ports and go on calling models with nobody recording it.
         """
         assert self.stack is not None and self.front is not None
         token_usage: dict[str, Any] = {}
         net: dict[str, Any] = {}
         child_totals: dict[str, Any] = {}
         try:
+            if self._page_session is not None:
+                # The run stopped in the middle of a session: its window is
+                # still open and may hold messages nobody has taken. They are
+                # filed under that session like at any other close -- as its
+                # greeting if the window had not finished loading.
+                try:
+                    await self._close_page(
+                        self._page_session, ok=False, ending="run_stopped",
+                        unsolicited_kind="greeting" if self._page_opening else "proactive",
+                    )
+                except Exception as exc:  # noqa: BLE001 - a window that will not close must not cost the summary
+                    self._wind_down_problem("closing the window", exc)
             if self.stack.alive():
                 try:
                     await self._collect_from_child()
@@ -565,24 +587,21 @@ class Engine:
                 except Exception as exc:  # noqa: BLE001 - figures are lost, the run's record and summary are not
                     # A transport error, an answer that is not JSON, one with a key missing.
                     self._wind_down_problem("collecting from the child", exc)
+        finally:
             try:
-                if self._page_session is not None:
-                    # The run stopped in the middle of a session: its window is
-                    # still open and may hold messages nobody has taken. They
-                    # are filed under that session like at any other close.
-                    await self._close_page(self._page_session, ok=False, ending="run_stopped")
                 await self.front.aclose()
             except Exception as exc:  # noqa: BLE001 - a page that will not close must not cost the summary
                 self._wind_down_problem("closing the page", exc)
-        finally:
-            exit_code = await self.stack.stop()
+            finally:
+                exit_code = await self.stack.stop()
         return exit_code, token_usage, net, child_totals
 
     def _wind_down_problem(self, step: str, exc: BaseException) -> None:
         problem = f"{type(exc).__name__}: {exc}"[:300]
         self.log(f"[nekobox] {step} failed: {problem}")
         if self.recorder is not None:
-            self.recorder.append("events", {"event": "wind_down_failed", "step": step, "error": problem})
+            # Through _event like every other event, so it carries the simulated time.
+            self._event("wind_down_failed", step=step, error=problem)
 
     async def run(self) -> dict[str, Any]:
         guard = stack_process.arm_write_guard()

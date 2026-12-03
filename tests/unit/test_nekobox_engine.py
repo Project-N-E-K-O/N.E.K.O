@@ -410,6 +410,8 @@ async def test_the_stack_is_stopped_whatever_the_wind_down_trips_over(tmp_path):
     problems = [(event["step"], event["error"]) for event in engine.recorder.read_stream("events") if event["event"] == "wind_down_failed"]
     assert [step for step, _error in problems] == ["collecting from the child", "closing the page"]
     assert problems[0][1].startswith("KeyError") and "will not close" in problems[1][1]
+    # Recorded like any other event, with the simulated time it happened at.
+    assert all(event["sim_time"].startswith("2027-03-01T") for event in engine.recorder.read_stream("events") if event["event"] == "wind_down_failed")
 
 
 async def test_a_socket_the_server_dropped_is_recorded_as_the_servers_doing(tmp_path):
@@ -484,3 +486,99 @@ async def test_winding_down_after_a_session_closed_normally_records_nothing_twic
     events = engine.recorder.read_stream("events")
     assert len([event for event in events if event["event"] == "page_closed"]) == 1
     assert len(engine.recorder.read_stream("conversation")) == conversation_before
+
+
+async def test_a_run_that_stops_while_the_window_loads_files_the_greeting_as_a_greeting(tmp_path):
+    # The greeting has been asked for and is arriving when the run stops (here:
+    # the wait for it fails in a way opening a page does not expect). What the
+    # window holds at that point is the greeting, not proactive chat.
+    page = FakePage(greeting="morning!")
+    engine = _engine(tmp_path, page=page, max_requests=0)
+
+    async def wait_quiet(max_real_seconds=30.0) -> dict:
+        raise EngineError("the stack stopped answering")
+
+    engine.stack.wait_quiet = wait_quiet
+    session = _session("close", turns=1)
+    with pytest.raises(EngineError):
+        await engine._run_session(session)
+    assert page.connected is True and engine._page_session is session and engine._page_opening is True
+
+    await engine._wind_down()
+    rows = engine.recorder.read_stream("conversation")
+    assert [(row["session_id"], row["kind"], row["text"], row["taken_at"]) for row in rows] == [
+        ("d01-morning", "greeting", "morning!", "close")
+    ]
+    assert engine._page_session is None and engine._page_opening is False
+
+
+async def test_winding_down_closes_the_window_before_it_takes_the_last_figures(tmp_path):
+    # Closing the window can make the product end the session and call a model
+    # once more; the figures taken afterwards include that.
+    page = FakePage()
+    engine = _engine(tmp_path, page=page, max_requests=0)
+    session = _session("close", turns=1)
+    real_net = engine.stack.net
+
+    async def net() -> dict:
+        page.log.append("figures")
+        return await real_net()
+
+    engine.stack.net = net
+
+    async def linger(_session) -> None:
+        raise EngineError("fast-forward made no progress")
+
+    engine._linger = linger
+    with pytest.raises(EngineError):
+        await engine._run_session(session)
+    await engine._wind_down()
+    assert page.log.index("close") < page.log.index("figures")
+
+
+async def test_winding_down_asks_nothing_of_a_child_that_is_gone(tmp_path):
+    page = FakePage()
+    engine = _engine(tmp_path, page=page, max_requests=0)
+    session = _session("close", turns=1)
+    asked: list[str] = []
+
+    async def calls(since=0) -> dict:
+        asked.append("calls")
+        raise httpx.ConnectError("the child is gone")
+
+    async def linger(_session) -> None:
+        page._pushed.append(Turn(kind="unsolicited", text="still there?", end_marker="turn end"))
+        engine.stack.alive = lambda: False  # the child dies while the window lingers
+        engine.stack.calls = calls
+        raise EngineError("the stack exited")
+
+    engine._linger = linger
+    with pytest.raises(EngineError):
+        await engine._run_session(session)
+    await engine._wind_down()
+    events = [event["event"] for event in engine.recorder.read_stream("events")]
+    assert asked == [] and "collect_failed" not in events and "wind_down_failed" not in events
+    # The window is still closed and what it held is still filed.
+    assert "page_closed" in events and page.connected is False and engine.stack.stopped == 1
+    assert "still there?" in [row["text"] for row in engine.recorder.read_stream("conversation")]
+
+
+async def test_a_window_that_will_not_close_still_gets_its_client_closed_and_the_stack_stopped(tmp_path):
+    class StuckWindowPage(FakePage):
+        async def close(self) -> list[Turn]:
+            if "aclose" not in self.log:
+                raise RuntimeError("the window will not close")
+            return await super().close()
+
+        async def aclose(self) -> None:
+            self.log.append("aclose")
+            await self.close()
+
+    page = StuckWindowPage()
+    engine = _engine(tmp_path, page=page, max_requests=0)
+    await page.open()
+    engine._page_session = _session("close", turns=1)
+    assert (await engine._wind_down())[0] == 0
+    assert "aclose" in page.log and page.connected is False and engine.stack.stopped == 1
+    problems = [event["step"] for event in engine.recorder.read_stream("events") if event["event"] == "wind_down_failed"]
+    assert "closing the window" in problems and "closing the page" not in problems
