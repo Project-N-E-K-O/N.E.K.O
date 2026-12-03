@@ -927,11 +927,18 @@ jobs:
 # ---------------------------------------------------------------------------
 
 def render_ruff_config() -> str:
-    """Render the blocking Ruff policy for first-party plugin source."""
+    """Render the blocking Ruff policy for first-party plugin source.
+
+    ``src = []`` keeps this directory from making the plugin's top-level
+    modules first-party: Market CI runs ruff from a workspace root holding
+    none of them, so they sort as third-party there.
+    """
     return MARKET_ACTIONS_MANAGED_HEADER + '''target-version = "py311"
 line-length = 120
 extend-exclude = ["vendor"]
 respect-gitignore = false
+# Sort imports as Market CI does: this directory's modules are not first-party.
+src = []
 
 [lint]
 select = ["E4", "E7", "E9", "F", "I"]
