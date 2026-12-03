@@ -176,8 +176,8 @@ async def test_service_facade_bind_port_and_permission_gate() -> None:
     plugin_ok = FakePlugin(ctx_ok)
     assert plugin_ok.service.enabled is True
     assert plugin_ok.service.websocket_enabled is True
-    assert plugin_ok.service.public_path == "/plugin/demo/service"
-    assert plugin_ok.service.url == "http://127.0.0.1:48916/plugin/demo/service"
+    assert plugin_ok.service.public_path == "/plugin/demo/service/"
+    assert plugin_ok.service.url == "http://127.0.0.1:48916/plugin/demo/service/"
     with pytest.raises(ValueError):
         plugin_ok.service.bind_port(0)
     plugin_ok.service.bind_port(18080)
@@ -399,3 +399,51 @@ async def test_facade_bind_port_stops_superseded_managed_server_race(
     assert slow_plugin.service.local_port == 29456
     assert len(created_servers) == 1
     assert not created_servers[0].is_alive()
+
+
+@pytest.mark.asyncio
+async def test_find_asgi_provider_skips_cached_property_and_sync_respects_startup_ok() -> None:
+    from functools import cached_property
+    from plugin.sdk.plugin.service import PluginServiceFacade, find_asgi_provider
+
+    evaluated = {"count": 0}
+
+    class _PluginWithCachedProp:
+        plugin_id = "cached_demo"
+
+        def __init__(self) -> None:
+            self.ctx = SimpleNamespace(
+                _service_enabled=True,
+                _service_token="tok-cached",
+                _service_startup_ok=False,
+                _service_permission_checks_disabled=False,
+                permissions=SimpleNamespace(get=lambda _p: SimpleNamespace(status="granted")),
+            )
+            self.logger = SimpleNamespace(info=lambda *a, **kw: None)
+            self.service = PluginServiceFacade(self)
+
+        @cached_property
+        def expensive_resource(self) -> str:
+            evaluated["count"] += 1
+            return "opened"
+
+        @sdk_service.asgi()
+        def make_app(self):
+            return _make_demo_app()
+
+    plug = _PluginWithCachedProp()
+    provider = find_asgi_provider(plug)
+    assert provider is not None
+    assert evaluated["count"] == 0
+
+    # Failed startup (_service_startup_ok=False) must NOT start ASGI on subsequent PERMISSIONS_UPDATE.
+    await plug.service._sync_permission_state()
+    assert plug.service.local_port is None
+
+    # Once startup succeeded (_service_startup_ok=True), _sync_permission_state starts the service cleanly.
+    plug.ctx._service_startup_ok = True
+    await plug.service._sync_permission_state()
+    try:
+        assert plug.service.local_port is not None
+    finally:
+        plug.service._stop_managed_asgi()

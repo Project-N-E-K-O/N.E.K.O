@@ -1047,19 +1047,6 @@ async function handleHostedRequest(data: any) {
 }
 
 async function refreshContext() {
-  if (props.surface.mode === 'service') {
-    if (!componentMounted || !shouldRenderExternalIframe.value) return
-    hostedRequestGeneration += 1
-    abortAllHostedRequests('service-reload')
-    display.invalidateDocument()
-    staticSurfaceReady.value = false
-    pendingStaticSurfaceMessages.length = 0
-    error.value = ''
-    runtimeError.value = ''
-    runtimeErrorFatal.value = false
-    iframeKey.value += 1
-    return
-  }
   if (props.surface.mode !== 'hosted-tsx' || !componentMounted || !hostedDocument.value) return
   const requestGeneration = hostedRequestGeneration
   const context = await readContextInOrder()

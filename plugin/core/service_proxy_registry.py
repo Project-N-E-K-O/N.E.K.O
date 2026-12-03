@@ -4,7 +4,8 @@ Each running plugin with ``[plugin.service] enabled = true`` receives a
 per-instance token injected on forwarded requests as ``X-Neko-Plugin-Token``
 and binds an isolated ``httpx.AsyncClient`` connection pool keyed by the
 running instance. Restarting, stopping, or denying ``system.network:listen``
-immediately tears down active streams and prevents stale-instance forwarding.
+immediately cancels active long-lived streams (SSE/WebSocket), tears down or
+blocks the pool on stop/restart, and prevents stale-instance forwarding.
 """
 
 from __future__ import annotations

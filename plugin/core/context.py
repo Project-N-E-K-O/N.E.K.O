@@ -385,6 +385,7 @@ class PluginContext:
     _service_host_base_url: str = field(default="", repr=False)
     _service_public_path: str = field(default="", repr=False)
     _service_permission_checks_disabled: bool = field(default=False, repr=False)
+    _service_startup_ok: bool = field(default=False, init=False, repr=False)
     _image_uploads_blocked: bool = False
     _entry_map: Optional[Dict[str, Any]] = None  # Entry-point mapping (for handling commands)
     _entry_meta_map: Optional[Dict[str, Any]] = None  # entry_id -> EventMeta

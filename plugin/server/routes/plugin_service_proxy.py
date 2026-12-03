@@ -12,12 +12,13 @@ import asyncio
 import contextlib
 import os
 import threading
+import time
 from collections.abc import AsyncIterator, Mapping
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import RedirectResponse, Response, StreamingResponse
 from starlette.requests import ClientDisconnect
 from utils.host_origin_guard import _canonicalize_hostname
 
@@ -103,6 +104,10 @@ _LISTENER_LOCK = threading.Lock()
 _PENDING_PERMISSION_CHECK_ALL = False
 _PENDING_PERMISSION_PLUGINS: set[str] = set()
 _PERMISSION_WORKER_RUNNING = False
+_PERMISSION_READ_RETRY_SECONDS = 5.0
+_permission_read_lock = threading.Lock()
+_permission_read_failed_at = -_PERMISSION_READ_RETRY_SECONDS
+_permission_known_good_plugins: set[str] = set()
 
 
 def _service_prefix(plugin_id: str) -> str:
@@ -110,14 +115,26 @@ def _service_prefix(plugin_id: str) -> str:
 
 
 def _is_listen_permission_denied(plugin_id: str) -> bool:
+    global _permission_read_failed_at
     from plugin.core.capability_policy import checks_disabled
     from plugin.server.application.plugins.permission_service import resolved_states
 
     if checks_disabled():
         return False
-    _, states, read_failed = resolved_states(plugin_id)
-    if read_failed:
-        return True
+    with _permission_read_lock:
+        backing_off = time.monotonic() - _permission_read_failed_at < _PERMISSION_READ_RETRY_SECONDS
+    try:
+        _, states, read_failed = resolved_states(plugin_id, read=not backing_off)
+    except TypeError:
+        _, states, read_failed = resolved_states(plugin_id)
+    with _permission_read_lock:
+        if not read_failed:
+            _permission_known_good_plugins.add(plugin_id)
+        else:
+            if not backing_off:
+                _permission_read_failed_at = time.monotonic()
+            if plugin_id not in _permission_known_good_plugins:
+                return True
     state = states.get(LISTEN_PERMISSION)
     return getattr(state, "status", None) == "denied"
 
@@ -221,6 +238,8 @@ def _require_service_read_access(request: Request) -> None:
         return
 
     sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    if sec_fetch_site in {"same-origin", "none"}:
+        return
     if sec_fetch_site == "cross-site":
         raise HTTPException(
             status_code=403,
@@ -241,6 +260,41 @@ def _require_service_read_access(request: Request) -> None:
                 },
                 headers={"X-Error-Code": "origin_not_allowed"},
             )
+        return
+    if sec_fetch_site:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error_code": "origin_not_allowed",
+                "detail": "Untrusted Sec-Fetch-Site request is not allowed",
+            },
+            headers={"X-Error-Code": "origin_not_allowed"},
+        )
+
+    referer = request.headers.get("referer")
+    if referer is not None:
+        ref_origin = _origin_from_referer(referer)
+        if not ref_origin or not _trusted_origin(request, ref_origin):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error_code": "origin_not_allowed",
+                    "detail": "Untrusted referer read is not allowed",
+                },
+                headers={"X-Error-Code": "origin_not_allowed"},
+            )
+        return
+
+    if _local_request(request) or request.scope.get("neko.instance_identity"):
+        return
+    raise HTTPException(
+        status_code=403,
+        detail={
+            "error_code": "origin_not_allowed",
+            "detail": "Untrusted remote read without origin metadata is not allowed",
+        },
+        headers={"X-Error-Code": "origin_not_allowed"},
+    )
 
 
 def _has_ws_browser_metadata(websocket: WebSocket) -> bool:
@@ -838,6 +892,13 @@ def _clamp_ws_close_reason(reason: str | None) -> str:
 
 @router.api_route("/plugin/{plugin_id}/service", methods=["GET", "HEAD", "OPTIONS"])
 async def proxy_plugin_service_root_read(request: Request, plugin_id: str) -> Response:
+    if request.method.upper() in {"GET", "HEAD"}:
+        _require_service_read_access(request)
+        query_suffix = f"?{request.url.query}" if request.url.query else ""
+        return RedirectResponse(
+            url=f"{_service_prefix(plugin_id)}/{query_suffix}",
+            status_code=307,
+        )
     return await _proxy_http_request(request, plugin_id, "")
 
 
@@ -961,10 +1022,16 @@ async def _proxy_websocket(websocket: WebSocket, plugin_id: str, path: str) -> N
                 if msg_type == "websocket.receive":
                     text_data = msg.get("text")
                     bytes_data = msg.get("bytes")
-                    if text_data is not None:
-                        await upstream_ws.send(text_data)
-                    elif bytes_data is not None:
-                        await upstream_ws.send(bytes_data)
+                    try:
+                        if text_data is not None:
+                            await upstream_ws.send(text_data)
+                        elif bytes_data is not None:
+                            await upstream_ws.send(bytes_data)
+                    except ws_exc.ConnectionClosed as exc:
+                        frame = exc.rcvd or exc.sent
+                        code = frame.code if frame is not None else 1000
+                        reason = frame.reason if frame is not None else ""
+                        return ("upstream", _clamp_ws_close_code(code), _clamp_ws_close_reason(reason))
 
         async def _upstream_to_client() -> tuple[str, int, str]:
             try:

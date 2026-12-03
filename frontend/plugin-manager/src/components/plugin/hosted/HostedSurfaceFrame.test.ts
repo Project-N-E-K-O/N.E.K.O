@@ -2158,7 +2158,7 @@ describe('HostedSurfaceFrame service mode', () => {
     expect(remountedIframe).not.toBe(firstIframe)
   })
 
-  it('recreates the service iframe on refreshContext while running', async () => {
+  it('preserves the service iframe across refreshContext while running', async () => {
     pluginStatusRef.value = 'running'
     const surface: PluginUiSurface = {
       id: 'service_panel',
@@ -2166,7 +2166,7 @@ describe('HostedSurfaceFrame service mode', () => {
       mode: 'service',
       title: 'Web Service Panel',
       available: true,
-      url: 'data:text/html,<html><body>reloadable</body></html>',
+      url: 'data:text/html,<html><body>keep-state</body></html>',
     } as PluginUiSurface
 
     const frame = await mountFrame(surface, { requireIframe: true })
@@ -2177,7 +2177,7 @@ describe('HostedSurfaceFrame service mode', () => {
     await flushPromises()
     const reloadedIframe = frame.iframe()
     expect(reloadedIframe).not.toBeNull()
-    expect(reloadedIframe).not.toBe(initialIframe)
+    expect(reloadedIframe).toBe(initialIframe)
   })
 
   it('handles startWithReview rejection gracefully and notifies the user', async () => {

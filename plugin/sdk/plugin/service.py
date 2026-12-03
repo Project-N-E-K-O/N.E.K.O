@@ -53,22 +53,31 @@ def asgi() -> Callable[[F], F]:
 
 def find_asgi_provider(instance: object) -> Callable[..., object] | None:
     """Return the bound ``@service.asgi()`` method on ``instance``, if any."""
-    for name in dir(instance):
+    cls = type(instance)
+    inst_dict = getattr(instance, "__dict__", {})
+    for name in dir(cls):
         if name.startswith("__") and name.endswith("__"):
             continue
-        cls_attr = getattr(type(instance), name, None)
-        if isinstance(cls_attr, property):
+        static_attr = inspect.getattr_static(cls, name, None)
+        raw_static = getattr(static_attr, "__func__", static_attr)
+        has_meta = (
+            getattr(static_attr, SERVICE_ASGI_META_ATTR, None) is not None
+            or getattr(raw_static, SERVICE_ASGI_META_ATTR, None) is not None
+        )
+        if not has_meta and name in inst_dict:
+            inst_val = inst_dict[name]
+            raw_inst = getattr(inst_val, "__func__", inst_val)
+            has_meta = (
+                getattr(inst_val, SERVICE_ASGI_META_ATTR, None) is not None
+                or getattr(raw_inst, SERVICE_ASGI_META_ATTR, None) is not None
+            )
+        if not has_meta:
             continue
         try:
             member = getattr(instance, name)
         except Exception:
             continue
-        if not callable(member):
-            continue
-        raw = getattr(member, "__func__", member)
-        if getattr(raw, SERVICE_ASGI_META_ATTR, None) is not None or getattr(
-            member, SERVICE_ASGI_META_ATTR, None
-        ) is not None:
+        if callable(member):
             return member
     return None
 
@@ -362,9 +371,9 @@ class PluginServiceFacade:
         ctx = self._ctx
         explicit = getattr(ctx, "_service_public_path", "")
         if isinstance(explicit, str) and explicit:
-            return explicit
+            return explicit if explicit.endswith("/") else f"{explicit}/"
         plugin_id = str(getattr(self._plugin, "plugin_id", "plugin"))
-        return f"/plugin/{quote(plugin_id, safe='')}/service"
+        return f"/plugin/{quote(plugin_id, safe='')}/service/"
 
     @property
     def url(self) -> str:
@@ -546,6 +555,8 @@ class PluginServiceFacade:
             if has_managed:
                 await asyncio.to_thread(self._stop_managed_asgi)
                 self._publish_current_port()
+            return
+        if not bool(getattr(self._ctx, "_service_startup_ok", True)):
             return
         await self._start_managed_asgi_if_declared()
 

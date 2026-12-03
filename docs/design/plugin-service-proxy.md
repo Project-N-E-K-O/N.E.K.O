@@ -100,8 +100,8 @@ class MyPlugin(NekoPluginBase):
 
 - `self.service.enabled`：是否启用了 `[plugin.service]`。
 - `self.service.websocket_enabled`：是否开启了 WebSocket。
-- `self.service.public_path`：`"/plugin/{plugin_id}/service"`。
-- `self.service.url`：`f"{host_base_url}/plugin/{plugin_id}/service"`（宿主端口冲突回退后的真实反代基址）。
+- `self.service.public_path`：`"/plugin/{plugin_id}/service/"`（带尾部斜杠，便于浏览器按目录解析 `./assets/...` 等相对路径资源）。
+- `self.service.url`：`f"{host_base_url}/plugin/{plugin_id}/service/"`（宿主端口冲突回退后的真实反代基址）。
 - `self.service.local_port`：当前绑定的内部环回端口（诊断/内部使用）。
 - `self.service.token`：本次实例专属内层校验令牌 `X-Neko-Plugin-Token`。
 - `self.service.bind_port(port: int)`：供 `startup` 或运行期启动外部 HTTP 子进程/框架后手动登记端口（仅允许 `1..65535`，支持启动后动态上报）。
@@ -111,17 +111,18 @@ class MyPlugin(NekoPluginBase):
 ## 5. 协议、性能与连接池隔离
 
 - **HTTP/1.1 全双工流式**：
-  - 上行大请求体经 `request.stream()` 流式转发，不在宿主整包缓冲；
-  - 下行经 `client.send(req, stream=True)` + `StreamingResponse` 分块透传，无损保留 `Range` / `206 Partial Content`、`ETag` / `304`、`HEAD`（只传响应头并立即关闭上游）。
+  - `GET/HEAD /plugin/{plugin_id}/service` 无尾部斜杠时返回相对 `307` 重定向至 `/plugin/{plugin_id}/service/`（保留 query string），使相对资源路径固定按 `/plugin/{plugin_id}/service/` 目录解析；
+  - 上行大请求体经 `request.stream()` 流式转发，不在宿主整包缓冲（并对分块间停滞施加空闲超时）；
+  - 下行经 `client.send(req, stream=True)` + `StreamingResponse` 分块透传（非 SSE 流式响应分块读取受 60s `DEFAULT_READ_TIMEOUT` 空闲超时保护），无损保留 `Range` / `206 Partial Content`、`ETag` / `304`、`HEAD`（只传响应头并立即关闭上游）。
 - **SSE (`text/event-stream`)**：
-  - 识别请求 `Accept` 或响应 `Content-Type` 为 `text/event-stream` 后，自动取消单次 `read` 超时（`read=None`），附加 `X-Accel-Buffering: no`，并在客户端断开连接时立即取消并关闭上游流。
+  - 根据上游响应 `Content-Type: text/event-stream`（`200`）识别为 SSE 后，自动取消单次分块 `read` 超时，附加 `X-Accel-Buffering: no`，并在客户端断开连接或权限被吊销时立即取消并关闭上游流。
 - **WebSocket**：
   - 仅在 `[plugin.service] websocket = true` 时开放，使用 `websockets` 与 Starlette `WebSocket` 进行文本/二进制帧双向转发；透传子协议协商与规范关闭码（将 1005/1006/1015 映射为 `1000`）。
 - **按 `plugin_id` 隔离配额**：
   - 每个启用服务的插件拥有独立的 `httpx.AsyncClient(trust_env=False, follow_redirects=False)` 连接池：`max_connections = 32`、`max_keepalive_connections = 16`；
   - 默认超时：`connect = 2.0s`、`read = 60.0s`、`write = 60.0s`、`pool = 5.0s`；
   - 单插件活跃长连接（SSE + WebSocket）上限：`16`；
-  - 插件 `stop` / `reload` / 进程死亡 / 权限吊销时，宿主立即取消活跃流并销毁该插件专属连接池。
+  - 插件 `stop` / `reload` / 进程死亡时，宿主立即取消活跃流并销毁该插件专属连接池；权限吊销时立即拒绝新请求并取消活跃 SSE/WebSocket 长连接。
 
 ---
 
@@ -140,7 +141,7 @@ class MyPlugin(NekoPluginBase):
    - **请求侧剥离**：RFC 9110 hop-by-hop 头、`Host`、`Accept-Encoding`（环回明文免除二次解压错位）、以及宿主/外置网关凭据头（`Cookie`、`Authorization`、`X-CSRF-Token`、`Forwarded`、`X-Real-IP`、`X-Forwarded-*`、`X-Neko-Plugin-Token`）。同时注入内层 `X-Neko-Plugin-Token` 与 `X-Forwarded-Proto/Host/Prefix`。
    - **响应侧剥离**：hop-by-hop 头与 `Set-Cookie`（防止覆盖同源宿主 Cookie）；补 `X-Content-Type-Options: nosniff`。
 3. **重定向 `Location` 重写**：
-   - 仅当响应头 `Location` 指向 `http://127.0.0.1:<port>` 或 `http://localhost:<port>` 时重写为 `/plugin/{plugin_id}/service...`，**相对路径与外部重定向（如 OAuth 登录跳转）原样透传**。
+   - 将指向 `http://127.0.0.1:<port>`、`http://localhost:<port>` 的本地地址及插件相对重定向（含仅 `#fragment` 保留原 query）映射为 `/plugin/{plugin_id}/service...`；**外部重定向（如 OAuth 登录跳转）原样透传**。
 4. **内层实例隔离**：
    - 每次启动签发 32 字节随机 `service_token`；子进程 `@service.asgi()` 默认校验 `X-Neko-Plugin-Token`，未携带或错误一律 `403` / WS `4403`，避免同机其他页面/进程绕过宿主直连内部端口。
 

@@ -2002,6 +2002,7 @@ def _plugin_process_runner(
                     logger.exception(error_msg)
                     startup_error = error_msg
 
+        ctx._service_startup_ok = startup_error is None
         _send_startup_result(startup_error)
         if startup_error is not None and startup_failure_policy == "fail":
             logger.info("[Plugin Process] Startup failed with policy='fail'; skipping auto-start work")
@@ -2678,7 +2679,7 @@ class PluginHost:
                     "websocket": self._service_websocket,
                     "token": self._service_token,
                     "host_base_url": resolve_user_plugin_base(),
-                    "public_path": f"/plugin/{quote(self.plugin_id, safe='')}/service",
+                    "public_path": f"/plugin/{quote(self.plugin_id, safe='')}/service/",
                     "permission_checks_disabled": bool(_permission_checks_disabled()),
                 })
             _refresh_child_storage_layout_env(self.logger)

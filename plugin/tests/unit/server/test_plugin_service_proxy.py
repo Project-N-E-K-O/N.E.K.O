@@ -174,12 +174,14 @@ def live_service(monkeypatch: pytest.MonkeyPatch):
     )
     monkeypatch.setattr(
         "plugin.server.application.plugins.permission_service.resolved_states",
-        lambda pid: (
+        lambda pid, *, read=True: (
             1,
             {LISTEN_PERMISSION: PermissionState(permission_state["status"], background=False, enforced=False)},
             False,
         ),
     )
+    proxy_module._permission_known_good_plugins.clear()
+    proxy_module._permission_read_failed_at = -proxy_module._PERMISSION_READ_RETRY_SECONDS
 
     try:
         yield {
@@ -189,6 +191,8 @@ def live_service(monkeypatch: pytest.MonkeyPatch):
             "permission_state": permission_state,
         }
     finally:
+        proxy_module._permission_known_good_plugins.clear()
+        proxy_module._permission_read_failed_at = -proxy_module._PERMISSION_READ_RETRY_SECONDS
         plugin_service_registry.revoke(token)
         server.stop()
 
@@ -234,7 +238,15 @@ def test_http_forwarding_streaming_range_etag_head_headers_and_redirects(live_se
         assert unauth_head.content == b""
 
     with TestClient(app, base_url=origin, client=("127.0.0.1", 50000)) as client:
-        # Both /service and /service/ answer 200 directly (no 307 redirect); inner app does NOT see internal token.
+        # Un-slashed GET/HEAD return a relative 307 to /service/ preserving query; inner app stays protected.
+        r_no_slash_get = client.get("/plugin/demo/service?x=1", headers=headers, follow_redirects=False)
+        assert r_no_slash_get.status_code == 307
+        assert r_no_slash_get.headers.get("location") == "/plugin/demo/service/?x=1"
+        r_no_slash_head = client.head("/plugin/demo/service?x=1", headers=headers, follow_redirects=False)
+        assert r_no_slash_head.status_code == 307
+        assert r_no_slash_head.headers.get("location") == "/plugin/demo/service/?x=1"
+
+        # Following redirect or calling /service/ hits upstream cleanly; inner app does NOT see internal token.
         r_root = client.get("/plugin/demo/service?foo=bar", headers=headers)
         assert r_root.status_code == 200
         assert r_root.json() == {
@@ -803,3 +815,66 @@ async def test_trailing_empty_segment_redirect_base_query_port_and_stalled_uploa
         assert exc_info.value.headers["X-Error-Code"] == "PLUGIN_SERVICE_TIMEOUT"
     finally:
         plugin_service_registry.revoke(tok_stall)
+
+
+def test_permission_read_fallback_backoff_and_remote_bare_read_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    proxy_module._permission_known_good_plugins.clear()
+    proxy_module._permission_read_failed_at = -proxy_module._PERMISSION_READ_RETRY_SECONDS
+    monkeypatch.setattr("plugin.core.capability_policy.checks_disabled", lambda: False)
+
+    calls: list[tuple[str, bool]] = []
+    mode = {"failed": True, "status": "undecided"}
+
+    def _fake_resolved(pid: str, *, read: bool = True):
+        calls.append((pid, read))
+        return (
+            1,
+            {LISTEN_PERMISSION: PermissionState(mode["status"], background=False, enforced=False)},
+            mode["failed"],
+        )
+
+    monkeypatch.setattr("plugin.server.application.plugins.permission_service.resolved_states", _fake_resolved)
+    try:
+        # Cold-start read failure remains fail-closed.
+        assert proxy_module._is_listen_permission_denied("cold_plug") is True
+        # Immediate repeat backs off (`read=False`).
+        assert proxy_module._is_listen_permission_denied("cold_plug") is True
+        assert calls[-1] == ("cold_plug", False)
+
+        # Reset backoff and simulate one good read followed by transient read failure.
+        proxy_module._permission_read_failed_at = -proxy_module._PERMISSION_READ_RETRY_SECONDS
+        mode["failed"] = False
+        mode["status"] = "granted"
+        assert proxy_module._is_listen_permission_denied("warm_plug") is False
+
+        mode["failed"] = True
+        assert proxy_module._is_listen_permission_denied("warm_plug") is False
+        calls.clear()
+        assert proxy_module._is_listen_permission_denied("warm_plug") is False
+        assert calls == [("warm_plug", False)]
+
+        # Cached denied state stays denied during transient read failure.
+        proxy_module._permission_read_failed_at = -proxy_module._PERMISSION_READ_RETRY_SECONDS
+        mode["failed"] = False
+        mode["status"] = "denied"
+        assert proxy_module._is_listen_permission_denied("denied_plug") is True
+        mode["failed"] = True
+        assert proxy_module._is_listen_permission_denied("denied_plug") is True
+    finally:
+        proxy_module._permission_known_good_plugins.clear()
+        proxy_module._permission_read_failed_at = -proxy_module._PERMISSION_READ_RETRY_SECONDS
+
+    # Remote non-local read without Origin/Sec-Fetch-Site/Referer/instance_identity is rejected (403).
+    remote_req = SimpleNamespace(
+        headers={},
+        scope={"client": ("203.0.113.10", 54321)},
+        client=SimpleNamespace(host="203.0.113.10", port=54321),
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        proxy_module._require_service_read_access(remote_req)  # type: ignore[arg-type]
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.headers["X-Error-Code"] == "origin_not_allowed"
