@@ -1088,7 +1088,11 @@ class ChannelService:
                         from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
 
                         ended_reason = str(ev.get("reason") or "completed")
-                        if ended_reason == "error" and ev.get("error") != PROCESS_EXITED_ERROR:
+                        if (
+                            ended_reason == "error"
+                            and ev.get("error") != PROCESS_EXITED_ERROR
+                            and (ev.get("model_error") is True or ev.get("stop_reason") == "error")
+                        ):
                             record_err = getattr(self._task_agents, "record_dialogue_error", None)
                             if callable(record_err):
                                 record_err(model=str(getattr(model_cfg, "model", "") or ""))

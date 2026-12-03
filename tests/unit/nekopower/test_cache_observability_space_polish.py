@@ -1330,6 +1330,7 @@ async def test_service_event_pump_forwards_primary_and_fallback_models_to_token_
                     "model_attempted": False,
                 }
             )
+            assert len(recorded) == 3
             await mgr._handle(
                 {
                     "type": "ephemeral_answer",
@@ -1341,8 +1342,32 @@ async def test_service_event_pump_forwards_primary_and_fallback_models_to_token_
                     "model_attempted": True,
                 }
             )
+            assert len(recorded) == 4
+            # Non-model runtime error (e.g. _refresh_tasks failure before model call) must not
+            # record a model error, while an actual model failure (model_error=True) must.
+            mgr._looked = AsyncMock(return_value=SimpleNamespace(id="c-eph", status="working"))  # type: ignore[method-assign]
+            mgr._run_over = AsyncMock()  # type: ignore[method-assign]
+            mgr._fail = AsyncMock()  # type: ignore[method-assign]
+            mgr._end_what_it_started = AsyncMock()  # type: ignore[method-assign]
+            mgr._close_session = AsyncMock()  # type: ignore[method-assign]
+            mgr._keep_unsent = MagicMock()  # type: ignore[method-assign]
+            await mgr._act_on_end(
+                mgr._sessions["c-eph"],
+                {"type": "ended", "reason": "error", "error": "OSError: task board unreadable", "model_error": False},
+            )
+            assert len(recorded) == 4
+            await mgr._act_on_end(
+                mgr._sessions["c-eph"],
+                {
+                    "type": "ended",
+                    "reason": "error",
+                    "stop_reason": "error",
+                    "error": "HTTP 401 unauthorized",
+                    "model_error": True,
+                },
+            )
 
-        assert len(recorded) == 4
+        assert len(recorded) == 5
         assert recorded[0]["model"] == "claude-sonnet-4"
         assert recorded[0]["call_type"] == "task_agent_precompact"
         assert recorded[1]["model"] == "gpt-5-mini"
@@ -1352,6 +1377,9 @@ async def test_service_event_pump_forwards_primary_and_fallback_models_to_token_
         assert recorded[3]["success"] is False
         assert recorded[3]["model"] == "claude-sonnet-4"
         assert recorded[3]["call_type"] == "task_agent_ephemeral"
+        assert recorded[4]["success"] is False
+        assert recorded[4]["model"] == "claude-sonnet-4"
+        assert recorded[4]["call_type"] == "task_agent"
     finally:
         await ledger.close()
 

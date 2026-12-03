@@ -740,6 +740,9 @@ class EndedEvent(_SessionEvent):
     # True when an ``aborted`` run ended specifically to hand off immediately
     # to a soft ``redirect`` turn in the same hot session (LOOP-16).
     redirected: bool = False
+    # True when ``reason == "error"`` was caused by a failed model request
+    # (distinguishing upstream model failures from local runtime errors).
+    model_error: bool = False
 
 
 class ErrorEvent(_SessionEvent):

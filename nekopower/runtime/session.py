@@ -5626,6 +5626,7 @@ class TaskAgentSession(SessionInbox):
         reason: protocol.EndReason = "completed"
         error: str | None = None
         error_kind: ErrorKind | None = None
+        model_error = False
         self._last_assistant = None
         # Model requests made since something from outside set this off: the
         # text or notice the run began with, or a notice that came in as it
@@ -5669,6 +5670,7 @@ class TaskAgentSession(SessionInbox):
                     break
                 if last is not None and last.stop_reason == "error":
                     reason = "error"
+                    model_error = True
                     error = last.error_message
                     error_kind = (
                         self._last_error_kind
@@ -5821,6 +5823,7 @@ class TaskAgentSession(SessionInbox):
                 jobs=len(self.jobs.running()) + len(self.monitors.active_monitors()),
                 waking_jobs=len(self.jobs.waking()) + len(self.monitors.waking()),
                 redirected=will_redirect,
+                model_error=model_error,
             )
         )
         if will_redirect and pending_redirect is not None:

@@ -5141,7 +5141,9 @@ class TaskAgentManager(
                 # down as stuck before its run was stopped: it stays so.)
                 await self._end(commission_id, "cancelled", reason="the run was stopped", text="")
         elif reason == "error":
-            if event.get("error") != PROCESS_EXITED_ERROR:
+            if event.get("error") != PROCESS_EXITED_ERROR and (
+                event.get("model_error") is True or event.get("stop_reason") == "error"
+            ):
                 err_model = ""
                 if session.model is not None and len(session.model) >= 2:
                     err_model = str(session.model[1] or "")
