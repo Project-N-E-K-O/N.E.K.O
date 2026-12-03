@@ -142,6 +142,12 @@
     }
 
     const MODAL_FOCUSABLE_TAGS = { A: true, BUTTON: true, INPUT: true, SELECT: true, TEXTAREA: true };
+    const modalFocusReturns = new WeakMap();
+
+    function topModalOverlay() {
+        const overlays = document.querySelectorAll('.modal-overlay');
+        return overlays[overlays.length - 1] || null;
+    }
 
     function readModalAttribute(element, name) {
         if (!element) {
@@ -199,6 +205,24 @@
             }
         }
         return true;
+    }
+
+    function restoreModalFocus(returnFocus) {
+        const topOverlay = topModalOverlay();
+        for (let entry = returnFocus; entry; entry = entry.fallback) {
+            const target = entry.target;
+            if (!target || target.isConnected === false || target.disabled === true
+                || typeof target.focus !== 'function' || !isModalControlVisible(target)
+                || (topOverlay && !topOverlay.contains(target))) {
+                continue;
+            }
+            try {
+                target.focus({ preventScroll: true });
+                if (document.activeElement === target) return;
+            } catch (error) {
+                // 焦点目标失效时继续沿打开链查找。
+            }
+        }
     }
 
     function renderMiniMarkdown(text) {
@@ -1172,7 +1196,9 @@
         let createdOverlay = null;
         const modalPromise = new Promise((resolve) => {
             const modalConfig = config || {};
-            const returnFocus = document.activeElement;
+            const focusTarget = document.activeElement;
+            const focusOwner = focusTarget?.closest?.('.modal-overlay') || topModalOverlay();
+            const returnFocus = { target: focusTarget, fallback: modalFocusReturns.get(focusOwner) };
             const isAutostartRetentionSkin = modalConfig.skin === 'autostart-retention';
             const isTheaterSkin = modalConfig.skin === 'theater';
             const isDecisionPrompt = modalConfig.type === 'decision';
@@ -1187,6 +1213,7 @@
 
             // 创建遮罩层
             const overlay = document.createElement('div');
+            modalFocusReturns.set(overlay, returnFocus);
             createdOverlay = overlay;
             overlay.className = 'modal-overlay';
             if (isAutostartRetentionSkin) {
@@ -1412,9 +1439,11 @@
                     let shouldRestoreFocus = false;
                     try {
                         const active = document.activeElement;
-                        shouldRestoreFocus = !active || active === document.body
-                            || (typeof dialog.contains === 'function' && dialog.contains(active))
-                            || modalFocusables().includes(active);
+                        const topOverlay = topModalOverlay();
+                        shouldRestoreFocus = (!topOverlay || topOverlay === overlay)
+                            && (!active || active === document.body
+                                || (typeof dialog.contains === 'function' && dialog.contains(active))
+                                || modalFocusables().includes(active));
                         if (overlay.parentNode) {
                             overlay.parentNode.removeChild(overlay);
                         }
@@ -1432,14 +1461,7 @@
                         // 清理阶段任何一步抛错都不能漏减：否则滚动锁计数会永久偏移，后续弹窗再也解不开背景。
                         unlockBodyScrollForModal();
                         restoreModalBackground();
-                        if (shouldRestoreFocus && returnFocus && typeof returnFocus.focus === 'function'
-                            && (returnFocus.isConnected === undefined || returnFocus.isConnected)) {
-                            try {
-                                returnFocus.focus({ preventScroll: true });
-                            } catch (error) {
-                                // The opener may have been removed while the modal was open.
-                            }
-                        }
+                        if (shouldRestoreFocus) restoreModalFocus(returnFocus);
                         resolve(value);
                     }
                 }, 200);
@@ -1611,8 +1633,8 @@
 
             // ESC 键关闭
             const escHandler = (e) => {
-                const openOverlays = document.querySelectorAll('.modal-overlay');
-                if (openOverlays.length > 0 && openOverlays[openOverlays.length - 1] !== overlay) return;
+                const topOverlay = topModalOverlay();
+                if (topOverlay && topOverlay !== overlay) return;
                 if (e.key === 'Tab') {
                     const focusable = modalFocusables();
                     const first = focusable[0];
@@ -1649,17 +1671,11 @@
                 dialog.addEventListener('animationend', refreshCompactInteractionGeometry, { once: true });
                 window.setTimeout(refreshCompactInteractionGeometry, 320);
             }
-            if (isDecisionPrompt) {
-                emitDecisionPromptLifecycleEvent('neko:decision-prompt-opened', {
-                    skin: modalConfig.skin || '',
-                    type: modalConfig.type || ''
-                });
-            }
-
             if (typeof modalConfig.onShown === 'function') {
                 const notifyShown = function () {
                     Promise.resolve()
                         .then(function () {
+                            if (settled) return;
                             return modalConfig.onShown({
                                 overlay: overlay,
                                 dialog: dialog,
@@ -1679,6 +1695,7 @@
 
             // 自动聚焦
             setTimeout(() => {
+                if (settled || topModalOverlay() !== overlay) return;
                 if (input) {
                     input.focus();
                     input.select();
@@ -1838,9 +1855,11 @@
         const nextPrompt = _decisionPromptQueue.shift();
         _decisionPromptActive = true;
         _activeDecisionPromptEntry = nextPrompt;
+        let modalConfig;
         let activeModal = null;
         try {
-            activeModal = createModal(Object.assign({}, nextPrompt.config, { type: 'decision' }));
+            modalConfig = Object.assign({}, nextPrompt.config, { type: 'decision' });
+            activeModal = createModal(modalConfig);
         } catch (error) {
             // 构造弹窗本身失败时也要释放队列，否则后续 decision prompt 永远排不上。
             _activeDecisionPromptEntry = null;
@@ -1868,6 +1887,13 @@
                 _decisionPromptActive = false;
                 drainDecisionPromptQueue();
             });
+        if (_activeDecisionPromptOverlay?.parentNode) {
+            // 监听器可以在打开事件中同步关闭已激活的排队项。
+            emitDecisionPromptLifecycleEvent('neko:decision-prompt-opened', {
+                skin: modalConfig.skin || '',
+                type: modalConfig.type,
+            });
+        }
     }
 
     window.showDecisionPrompt = function(config = {}) {

@@ -13,7 +13,7 @@ from utils.storage_policy import save_storage_policy
 
 def test_recent_sync_notification_refreshes_saved_view_and_preserves_dirty_draft(mock_page, running_server, seed_memory_file):
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
-    mock_page.goto(f'{running_server}/memory_browser')
+    mock_page.goto(f'{running_server}/memory_browser?tab=recent')
     rows = mock_page.locator('#memory-chat-edit .chat-item')
     expect(rows).to_have_count(3)
     current = json.loads(seed_memory_file.read_text())
@@ -31,6 +31,69 @@ def test_recent_sync_notification_refreshes_saved_view_and_preserves_dirty_draft
     mock_page.wait_for_timeout(150)
     expect(rows).to_have_count(4)
     expect(memo).to_have_value('unsaved local draft')
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize(
+    'switch_to',
+    [(), ('备用猫娘',), ('备用猫娘', '测试猫娘')],
+    ids=['same-file', 'other-file', 'back-to-file'],
+)
+def test_recent_sync_restores_scroll_only_for_its_own_selection(
+    mock_page: Page,
+    running_server: str,
+    seed_memory_file: Path,
+    switch_to: tuple[str, ...],
+):
+    rows = [{'type': 'human', 'data': {'content': f'message {index}'}} for index in range(50)]
+    seed_memory_file.write_text(json.dumps(rows), encoding='utf-8')
+    _install_ready_memory_browser_routes(
+        mock_page,
+        seed_memory_file,
+        recent_files=['recent_测试猫娘.json', 'recent_备用猫娘.json'],
+    )
+    mock_page.goto(f'{running_server}/memory_browser?tab=recent')
+    editor = mock_page.locator('#memory-chat-edit')
+    rendered_rows = editor.locator('.chat-item')
+    expect(rendered_rows).to_have_count(len(rows))
+    old_top, old_height = editor.evaluate("""element => {
+        element.scrollTop = 120;
+        return [element.scrollTop, element.scrollHeight];
+    }""")
+    assert old_top == 120
+
+    rows.extend({'type': 'human', 'data': {'content': f'new message {index}'}} for index in range(4))
+    seed_memory_file.write_text(json.dumps(rows), encoding='utf-8')
+    mock_page.evaluate("""() => {
+        const nativeFetch = window.fetch.bind(window);
+        window.fetch = async (input, options) => {
+            const url = new URL(input instanceof Request ? input.url : input, location.href);
+            if (url.pathname !== '/api/memory/recent_file') return nativeFetch(input, options);
+            window.fetch = nativeFetch;
+            const response = await nativeFetch(input, options);
+            await new Promise(resolve => { window.__releaseRecentMemoryRefresh = resolve; });
+            return response;
+        };
+        const channel = new BroadcastChannel('neko_page_channel');
+        channel.postMessage({action:'recent_memory_changed',catgirl_name:'测试猫娘'});
+        channel.close();
+    }""")
+    mock_page.wait_for_function("typeof window.__releaseRecentMemoryRefresh === 'function'")
+
+    for name in switch_to:
+        mock_page.locator('#memory-file-list .cat-btn', has_text=name).click()
+        expect(rendered_rows).to_have_count(len(rows))
+    if switch_to:
+        editor.evaluate('(element) => { element.scrollTop = 620; }')
+
+    mock_page.evaluate("""async () => {
+        window.__releaseRecentMemoryRefresh();
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }""")
+    expect(rendered_rows).to_have_count(len(rows))
+    new_top, new_height = editor.evaluate('(element) => [element.scrollTop, element.scrollHeight]')
+    assert new_height > old_height
+    assert new_top == (620 if switch_to else old_top + new_height - old_height)
 
 
 def _request_json(route):

@@ -37,6 +37,7 @@ from services.theater.numeric_v2_identity import (
     numeric_v2_character_ids,
 )
 from services.theater.numeric_v2_maintenance import (
+    bundled_numeric_v2_install_pending,
     delete_numeric_v2_story_transactionally,
     install_bundled_numeric_v2_packages,
     maintain_numeric_v2_storage_once,
@@ -268,7 +269,7 @@ async def _registry(config_manager: Any) -> NumericV2PackageRegistry:
     # Character maintenance may already have run; first-use story installation
     # has its own durable marker and always shares the normal storage fence.
     bundled_root = config_manager.project_root / "assets" / "theater"
-    if bundled_root.is_dir() and not (registry.root.parent / "bundled_stories.json").exists():
+    if bundled_root.is_dir() and bundled_numeric_v2_install_pending(registry):
         await run_storage_mutation(
             _numeric_write_transaction(config_manager, numeric_root),
             install_bundled_numeric_v2_packages,

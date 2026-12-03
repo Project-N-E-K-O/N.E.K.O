@@ -401,6 +401,30 @@ function initializeVRMManager() {
     }
 }
 
+window.ensureVRMRuntimeReady = async function ensureVRMRuntimeReady() {
+    if (!window.THREE && typeof window.__nekoLoadThreeModule === 'function') {
+        await window.__nekoLoadThreeModule();
+    }
+    if (!window.vrmModuleLoaded) {
+        await new Promise((resolve, reject) => {
+            const finish = (error) => {
+                clearTimeout(timer);
+                window.removeEventListener('vrm-modules-ready', onReady);
+                window.removeEventListener('vrm-modules-failed', onFailed);
+                if (error) reject(error);
+                else resolve();
+            };
+            const onReady = () => finish();
+            const onFailed = () => finish(new Error('VRM modules failed to load'));
+            const timer = setTimeout(() => finish(new Error('VRM module load timed out')), 5000);
+            window.addEventListener('vrm-modules-ready', onReady);
+            window.addEventListener('vrm-modules-failed', onFailed);
+        });
+    }
+    initializeVRMManager();
+    if (!window.vrmManager) throw new Error('VRM manager failed to initialize');
+};
+
 /**
  * 清理 Live2D 的 UI 元素（浮动按钮、锁图标、返回按钮）
  * 提取为公共函数，避免代码重复
@@ -422,7 +446,7 @@ window.addEventListener('vrm-modules-ready', () => {
     initializeVRMManager();
 
     // 如果不是管理页面或角色卡导出页，尝试自动加载模型
-    if (!isModelManagerPage() && !window._cardExportPage) {
+    if (!isModelManagerPage() && !window._cardExportPage && !window._modelReloadInFlight) {
         initVRMModel();
     }
 });

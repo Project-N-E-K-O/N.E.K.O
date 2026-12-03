@@ -978,6 +978,9 @@ window._mmdConvertPath = function (modelPath, options = {}) {
  * 全局初始化函数：初始化 MMD 模型
  */
 async function initMMDModel() {
+    if (!window.THREE && typeof window.__nekoLoadThreeModule === 'function') {
+        await window.__nekoLoadThreeModule();
+    }
     // 如果模块还没加载完，等待
     if (!window.mmdModuleLoaded) {
         await window._waitForMMDModules(10000);

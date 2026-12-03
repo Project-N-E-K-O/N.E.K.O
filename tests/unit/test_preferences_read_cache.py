@@ -4,7 +4,7 @@ A single conversation turn reads ``user_preferences.json`` three to five times
 (privacy gate, tracker, slop filter, conversation settings). Each read used to
 resolve the active path, ``stat`` for existence, open, read and ``json.load``.
 The payload only changes when the file does, so it is cached behind its
-``(mtime_ns, size)`` stamp; these tests pin the two properties that make that
+file identity and metadata; these tests pin the two properties that make that
 safe: an unchanged file is not re-parsed, and a changed one is never served
 from the stale payload.
 """
@@ -12,6 +12,7 @@ from the stale payload.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -74,6 +75,19 @@ def test_rewritten_file_is_read_again(preferences_file: Path, parse_counter: lis
 
     assert preferences.load_user_preferences()[0]["model_path"] == "after-rewrite"
     assert len(parse_counter) == 2
+
+
+@pytest.mark.unit
+def test_atomic_replacement_is_read_even_with_the_same_mtime_and_size(preferences_file: Path) -> None:
+    preferences.atomic_write_json(str(preferences_file), [{"model_path": "m1"}])
+    original_stat = preferences_file.stat()
+    assert preferences.load_user_preferences()[0]["model_path"] == "m1"
+
+    preferences.atomic_write_json(str(preferences_file), [{"model_path": "m2"}])
+    os.utime(preferences_file, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+    replacement = preferences_file.stat()
+    assert (replacement.st_mtime_ns, replacement.st_size) == (original_stat.st_mtime_ns, original_stat.st_size)
+    assert preferences.load_user_preferences()[0]["model_path"] == "m2"
 
 
 @pytest.mark.unit

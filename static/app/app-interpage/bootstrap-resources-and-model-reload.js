@@ -975,6 +975,13 @@ I.mod = window.appInterpage;
                 var newModelType = (data.model_type || 'live2d').toLowerCase();
                 var live3dSubType = (data.live3d_sub_type || '').toLowerCase();
                 var oldModelType = window.lanlan_config?.model_type || 'live2d';
+                var reloadsVRM = newModelType === 'vrm' || (newModelType === 'live3d' && live3dSubType === 'vrm');
+                if (reloadsVRM && !window.vrmManager && typeof window.ensureVRMRuntimeReady === 'function') {
+                    await window.ensureVRMRuntimeReady();
+                    if (window.appState?.isSwitchingCatgirl ||
+                        (window.appState?._switchAttemptCounter || 0) !== currentSwitchAttempt ||
+                        (window.lanlan_config?.lanlan_name || '') !== currentLanlanName) throw new Error('model_role_changed');
+                }
                 if (reloadOptions.preservePreviousUntilLoaded && newModelType === 'live2d' && newModelPath) {
                     if (!window.Live2DModel || typeof window.Live2DModel.from !== 'function') throw new Error('live2d_loader_unavailable');
                     preparedLive2DModel = await window.Live2DModel.from(newModelPath, { autoFocus: false });
@@ -999,7 +1006,7 @@ I.mod = window.appInterpage;
 
                 // Empty model path -> fall back to default for VRM/Live3D-VRM
                 if (!newModelPath) {
-                    if (newModelType === 'vrm' || (newModelType === 'live3d' && live3dSubType === 'vrm')) {
+                    if (reloadsVRM) {
                         newModelPath = '/static/vrm/sister1.0.vrm';
                         console.info('[Model] VRM模型路径为空，使用默认模型:', newModelPath);
                     } else {
@@ -1041,7 +1048,7 @@ I.mod = window.appInterpage;
                 }
 
                 // 3. Switch based on model type
-                if (newModelType === 'vrm' || (newModelType === 'live3d' && live3dSubType === 'vrm')) {
+                if (reloadsVRM) {
                     window.vrmModel = newModelPath;
                     window.cubism4Model = '';
 
@@ -1185,7 +1192,7 @@ I.mod = window.appInterpage;
                     } else {
                         console.error('[Model] VRM 管理器初始化失败');
                     }
-                } else if (newModelType === 'live3d' && live3dSubType === 'mmd') {
+                } else if (newModelType === 'mmd' || (newModelType === 'live3d' && live3dSubType === 'mmd')) {
                     // MMD mode (Live3D sub-type)
                     window.cubism4Model = '';
                     window.vrmModel = '';

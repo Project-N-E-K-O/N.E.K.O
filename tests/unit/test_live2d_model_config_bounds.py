@@ -616,7 +616,7 @@ def test_one_walk_answers_the_motion_and_expression_listings(monkeypatch, model_
     ])
 
 
-def test_only_links_are_checked_against_the_model_root(monkeypatch, model_dir, outside):
+def test_only_linked_files_are_checked_individually(monkeypatch, model_dir, outside):
     """Plain entries cannot leave an already-verified folder, so they skip the real-path call."""
     (model_dir / "a.motion3.json").write_text("{}", encoding="utf-8")
     (model_dir / "b.exp3.json").write_text("{}", encoding="utf-8")
@@ -643,6 +643,26 @@ def test_only_links_are_checked_against_the_model_root(monkeypatch, model_dir, o
         str(model_dir / "escape.motion3.json"),
         str(model_dir / "escape.exp3.json"),
     ])
+
+
+def test_model_scan_does_not_enter_directories_that_resolve_outside(monkeypatch, model_dir, outside):
+    directory = model_dir / "motions"
+    directory.mkdir()
+    realpath = os.path.realpath
+    outside_real = realpath(outside)
+    monkeypatch.setattr(live2d_router.os.path, "realpath", lambda path: (
+        outside_real if os.fspath(path) == str(directory) else realpath(path)
+    ))
+    scandir = os.scandir
+    visited = []
+
+    def track_scan(path):
+        visited.append(os.fspath(path))
+        return scandir(path)
+
+    monkeypatch.setattr(live2d_router.os, "scandir", track_scan)
+    assert live2d_router._search_model_files(realpath(model_dir), str(model_dir), ".motion3.json") == []
+    assert visited == [str(model_dir)]
 
 
 # --- GET -> edit -> POST round trip of emotion_mapping -----------------------------

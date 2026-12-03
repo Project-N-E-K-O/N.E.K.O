@@ -79,23 +79,32 @@ describe('message-schema', () => {
       id: 'settled', role: 'assistant', author: 'Neko', time: '10:00',
       status: 'sent', blocks: [{ type: 'text', text: 'Hi' }],
     };
-    const chunkOne = {
+    const streaming = {
       ...settled, id: 'streaming', status: 'streaming',
       blocks: [{ type: 'text', text: 'a' }],
     };
-    const first = parseChatWindowProps({ messages: [settled, chunkOne] });
-    const chunkTwo = { ...chunkOne, blocks: [{ type: 'text', text: 'ab' }] };
+    const rawMessages = [settled, streaming];
+    const first = parseChatWindowProps({ messages: rawMessages });
+    streaming.blocks[0].text = 'ab';
+    const second = parseChatWindowProps({ messages: rawMessages });
 
-    const second = parseChatWindowProps({ messages: [settled, chunkOne, chunkTwo] });
-
-    // The streaming message bypasses the parse cache, so identity here proves
-    // the unchanged prefix was reused instead of being re-validated.
     expect(second.messages?.[0]).toBe(first.messages?.[0]);
-    expect(second.messages?.[1]).toBe(first.messages?.[1]);
-    expect(second.messages).toHaveLength(3);
+    expect(second.messages?.[1]).toMatchObject({ status: 'streaming', blocks: [{ text: 'ab' }] });
+    expect(first.messages?.[1]).toMatchObject({ blocks: [{ text: 'a' }] });
 
-    const unchanged = parseChatWindowProps({ messages: [settled, chunkOne, chunkTwo] });
-    expect(unchanged.messages).toBe(second.messages);
+    streaming.status = 'sent';
+    streaming.blocks[0].text = 'abc';
+    const finished = parseChatWindowProps({ messages: rawMessages });
+    expect(finished.messages?.[1]).toMatchObject({ status: 'sent', blocks: [{ text: 'abc' }] });
+    expect(parseChatWindowProps({ messages: rawMessages }).messages).toBe(finished.messages);
+
+    streaming.status = 'streaming';
+    streaming.blocks[0].text = 'abcd';
+    expect(parseChatWindowProps({ messages: rawMessages }).messages?.[1])
+      .toMatchObject({ status: 'streaming', blocks: [{ text: 'abcd' }] });
+    streaming.status = 'sent';
+    expect(parseChatWindowProps({ messages: rawMessages }).messages?.[1])
+      .toMatchObject({ status: 'sent', blocks: [{ text: 'abcd' }] });
   });
 
   it('keeps reusing the prefix when the window contains an invalid message', () => {
@@ -114,16 +123,16 @@ describe('message-schema', () => {
         blocks: [{ type: 'text', text: 'a' }],
       };
       const first = parseChatWindowProps({ messages: [settled, bad, chunkOne] });
-      const chunkTwo = { ...chunkOne, blocks: [{ type: 'text', text: 'ab' }] };
       warn.mockClear();
 
-      const second = parseChatWindowProps({ messages: [settled, bad, chunkOne, chunkTwo] });
+      chunkOne.blocks[0].text = 'ab';
+      const second = parseChatWindowProps({ messages: [settled, bad, chunkOne] });
 
       // The invalid entry stays dropped, but the settled messages around it keep
       // their identity instead of being re-validated on every streamed token.
-      expect(second.messages?.map(message => message.id)).toEqual(['settled-2', 'streaming-2', 'streaming-2']);
+      expect(second.messages?.map(message => message.id)).toEqual(['settled-2', 'streaming-2']);
       expect(second.messages?.[0]).toBe(first.messages?.[0]);
-      expect(second.messages?.[1]).toBe(first.messages?.[1]);
+      expect(second.messages?.[1]).toMatchObject({ blocks: [{ text: 'ab' }] });
       // A reused invalid entry is not reported again, so streaming cannot spam.
       expect(warn).not.toHaveBeenCalled();
     } finally {

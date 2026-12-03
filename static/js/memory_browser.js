@@ -4801,13 +4801,14 @@
 
     async function refreshImportedMemoryView(characterName) {
         if (!characterName || characterName !== currentCatName) return;
+        const previousSelectionId = memoryFileRequestId;
         // Re-rendering replaces the whole row list; keep the reader anchored to
         // the same distance from the bottom instead of jumping back to the top.
         const chatEditor = document.getElementById('memory-chat-edit');
         const previousScrollTop = chatEditor ? chatEditor.scrollTop : 0;
         const previousScrollHeight = chatEditor ? chatEditor.scrollHeight : 0;
         await loadMemoryFileList();
-        if (characterName !== currentCatName) return;
+        if (previousSelectionId !== memoryFileRequestId || characterName !== currentCatName) return;
         const button = Array.from(document.querySelectorAll('#memory-file-list .cat-btn')).find(
             item => item.dataset.catname === characterName
         );
@@ -4820,13 +4821,15 @@
             window.dispatchEvent(new CustomEvent('neko:memory-refresh-overview'));
             return;
         }
-        await selectMemoryFile(
-            button.dataset.filename,
+        const filename = button.dataset.filename;
+        const refreshedSelectionId = await selectMemoryFile(
+            filename,
             listItem,
             characterName,
             { allowDuringImport: true }
         );
-        if (chatEditor) {
+        if (chatEditor && refreshedSelectionId === memoryFileRequestId
+                && filename === currentMemoryFile && characterName === currentCatName) {
             const appended = chatEditor.scrollHeight - previousScrollHeight;
             const nextScrollTop = appended > 0 ? previousScrollTop + appended : previousScrollTop;
             chatEditor.scrollTop = Math.max(0, Math.min(nextScrollTop, chatEditor.scrollHeight - chatEditor.clientHeight));
@@ -5839,6 +5842,7 @@
                 chatData = [];
                 renderMemoryEmptyState(editDiv);
             }
+            return requestId;
         } catch (e) {
             if (requestId !== memoryFileRequestId) {
                 return;

@@ -9,7 +9,16 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 BOOTSTRAP_SCRIPT = PROJECT_ROOT / "static" / "app" / "app-interpage" / "bootstrap-resources-and-model-reload.js"
 RELAY_SCRIPT = PROJECT_ROOT / "static" / "app" / "app-interpage" / "guide-message-relay.js"
 CHARACTER_SCRIPT = PROJECT_ROOT / "static" / "app" / "app-character.js"
+LIVE2D_INIT_SCRIPT = PROJECT_ROOT / "static" / "live2d" / "live2d-init.js"
 INDEX_TEMPLATE = PROJECT_ROOT / "templates" / "index.html"
+
+
+def _three_loader_script() -> str:
+    return next(
+        script
+        for script in re.findall(r'<script type="module">(.*?)</script>', INDEX_TEMPLATE.read_text(encoding="utf-8"), re.S)
+        if "window.__nekoLoadThreeModule = " in script
+    )
 
 
 def _open_same_origin_blank(page: Page, running_server: str) -> None:
@@ -148,13 +157,47 @@ def test_initial_page_revision_rejects_delayed_older_switch_in_real_browser(
 
 
 @pytest.mark.frontend
+def test_deferred_live2d_boot_subscribes_to_later_page_config(page: Page):
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route(
+        "http://neko.test/live2d-init.js",
+        lambda route: route.fulfill(content_type="text/javascript", path=LIVE2D_INIT_SCRIPT),
+    )
+    page.route(
+        "http://neko.test/index.js",
+        lambda route: route.fulfill(content_type="text/javascript", body="""
+            const boot = window.testLive2DBoot = { state: document.readyState, starts: [] };
+            window.startInitialLive2DModel = ready => boot.starts.push(ready);
+            window.pageConfigReady = new Promise(resolve => { boot.resolve = resolve; });
+        """),
+    )
+    page.route(
+        "http://neko.test/",
+        lambda route: route.fulfill(content_type="text/html", body="""
+            <!doctype html>
+            <script>window.Live2DManager = class {};</script>
+            <script defer src="/live2d-init.js"></script>
+            <script defer src="/index.js"></script>
+        """),
+    )
+
+    page.goto("http://neko.test/", wait_until="domcontentloaded")
+    result = page.evaluate("""async () => {
+        const boot = window.testLive2DBoot;
+        boot.resolve(true);
+        await window.pageConfigReady;
+        return { state: boot.state, starts: boot.starts };
+    }""")
+
+    assert errors == []
+    assert result == {"state": "interactive", "starts": [True]}
+
+
+@pytest.mark.frontend
 @pytest.mark.parametrize("initial_model", ["live2d", "pngtuber"])
 def test_cold_2d_start_loads_three_only_when_switching_to_vrm(page: Page, initial_model: str):
-    three_loader = next(
-        script
-        for script in re.findall(r'<script type="module">(.*?)</script>', INDEX_TEMPLATE.read_text(encoding="utf-8"), re.S)
-        if "window.__nekoLoadThreeModule = " in script
-    )
+    three_loader = _three_loader_script()
     three_requests = []
 
     def serve_three(route):
@@ -202,3 +245,69 @@ def test_cold_2d_start_loads_three_only_when_switching_to_vrm(page: Page, initia
     assert page.evaluate("window.handleCatgirlSwitch('B', 'A')") is True, page.evaluate("window.lastToast")
     assert three_requests == ["http://neko.test/three.js"]
     assert page.evaluate("window.vrmManager.currentModel.url") == "/user_vrm/B.vrm"
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize(("entry", "target"), [("switch", "mmd"), ("reload", "mmd"), ("reload", "vrm")])
+def test_cold_2d_host_loads_three_for_mmd_switch_or_3d_reload(page: Page, entry: str, target: str):
+    requests = []
+    model_path = "/user_mmd/B.pmx" if target == "mmd" else "/user_vrm/B.vrm"
+    manager = "MMDManager" if target == "mmd" else "VRMManager"
+    init_script = PROJECT_ROOT / "static" / target / f"{target}-init.js"
+
+    def serve_three(route):
+        requests.append(route.request.url)
+        route.fulfill(content_type="text/javascript", body="export const REVISION = 'test';")
+
+    def serve_runtime(route):
+        body = ""
+        if f"/{target}-manager.js?" in route.request.url:
+            body = f"""
+                window.{manager} = class {{
+                    async init() {{}}
+                    async initThreeJS() {{}}
+                    async waitForRenderFrame() {{}}
+                    async loadModel(url) {{
+                        if (!window.THREE) throw new Error('Three.js has not loaded');
+                        this.currentModel = {{ url, mesh: {{}}, vrm: {{}} }};
+                    }}
+                }};
+            """
+        route.fulfill(content_type="text/javascript", body=body)
+
+    page.route("**/three.js", serve_three)
+    page.route("**/static/**", serve_runtime)
+    page.route("**/api/**", lambda route: route.fulfill(json={}))
+    page.route("**/api/characters", lambda route: route.fulfill(json={"猫娘": {
+        "B": {"model_type": "live3d", "live3d_sub_type": target, target: model_path},
+    }}))
+    page.route("http://neko.test/", lambda route: route.fulfill(content_type="text/html", body=f"""
+        <!doctype html>
+        <script type="importmap">{{"imports": {{"three": "/three.js"}}}}</script>
+        <script>
+            window.appState = {{}};
+            window.lanlan_config = {{ lanlan_name: 'A', model_type: 'live2d' }};
+            window.showStatusToast = message => {{ window.lastToast = message; }};
+            window.invalidatePendingMusicSearch = () => {{}};
+        </script>
+        <script type="module">{_three_loader_script()}</script>
+        <div id="live2d-container"></div><div id="vrm-container"></div><div id="mmd-container"></div>
+    """))
+
+    page.goto("http://neko.test/", wait_until="load")
+    page.add_script_tag(path=str(init_script))
+    page.add_script_tag(path=str(CHARACTER_SCRIPT if entry == "switch" else BOOTSTRAP_SCRIPT))
+    assert requests == []
+
+    if entry == "switch":
+        assert page.evaluate("window.handleCatgirlSwitch('B', 'A')") is True, page.evaluate("window.lastToast")
+    else:
+        assert page.evaluate("""async config => {
+            await window.__appInterpageParts.handleModelReload('A', {
+                temporaryConfig: config, throwOnError: true,
+            });
+            return window._lastModelReloadResult;
+        }""", {"model_type": "live3d", "live3d_sub_type": target, "model_path": model_path}) is True
+
+    assert requests == ["http://neko.test/three.js"]
+    assert page.evaluate(f"window.{target}Manager.currentModel.url") == model_path

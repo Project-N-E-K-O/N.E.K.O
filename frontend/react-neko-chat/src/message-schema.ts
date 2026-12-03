@@ -529,15 +529,23 @@ const parsedWindowMessageCache = new WeakMap<object, ChatMessage>();
 // message, and without this the repair pass and its warning repeat on each shift.
 const droppedWindowMessageCache = new WeakSet<object>();
 
-function parseWindowMessage(raw: unknown, index: number): ChatMessage | null {
+function isStreamingWindowMessage(raw: unknown): boolean {
+  return typeof raw === 'object' && raw !== null && (raw as { status?: unknown }).status === 'streaming';
+}
+
+function parseWindowMessage(raw: unknown, index: number, streaming: boolean): ChatMessage | null {
   const isObject = typeof raw === 'object' && raw !== null && !Array.isArray(raw);
   // A streaming message object is expected to change in place between chunks,
   // so it must be re-parsed instead of served from the identity cache.
-  const cacheable = isObject && (raw as { status?: unknown }).status !== 'streaming';
+  const cacheable = isObject && !streaming;
   if (cacheable) {
     if (droppedWindowMessageCache.has(raw as object)) return null;
     const cached = parsedWindowMessageCache.get(raw as object);
     if (cached) return cached;
+  } else if (isObject) {
+    // Discard any cached result from before the message started streaming.
+    parsedWindowMessageCache.delete(raw as object);
+    droppedWindowMessageCache.delete(raw as object);
   }
 
   const result = chatMessageSchema.safeParse(raw);
@@ -572,15 +580,14 @@ function parseWindowMessage(raw: unknown, index: number): ChatMessage | null {
   return null;
 }
 
-// The host rebuilds the `messages` array on every streamed token (`concat`), but
-// only the message being streamed is a new object. Remember the previous window
-// so an update can reuse the unchanged prefix: one reference comparison per
-// message instead of a zod validation per message.
+// Reuse the unchanged prefix of settled messages instead of validating every
+// message on each token. A streaming slot must be parsed again, including when
+// the same object has just transitioned into or out of streaming.
 //
 // Slots stay aligned with the raw array (`message: null` marks a dropped entry),
 // so a window that contains a permanently invalid message still reuses its
 // prefix instead of re-validating every message on every streamed token.
-type ParsedWindowSlot = { raw: unknown; message: ChatMessage | null };
+type ParsedWindowSlot = { raw: unknown; message: ChatMessage | null; streaming: boolean };
 let previousWindowSlots: ParsedWindowSlot[] | null = null;
 let previousWindowMessages: ChatMessage[] | null = null;
 
@@ -588,7 +595,11 @@ function parseChatWindowMessages(rawMessages: unknown[]): ChatMessage[] {
   const previousSlots = previousWindowSlots;
   const sharedLength = previousSlots ? Math.min(previousSlots.length, rawMessages.length) : 0;
   let start = 0;
-  while (start < sharedLength && previousSlots![start].raw === rawMessages[start]) start += 1;
+  while (start < sharedLength) {
+    const slot = previousSlots![start];
+    if (slot.raw !== rawMessages[start] || slot.streaming || isStreamingWindowMessage(slot.raw)) break;
+    start += 1;
+  }
 
   if (
     previousWindowMessages
@@ -606,10 +617,13 @@ function parseChatWindowMessages(rawMessages: unknown[]): ChatMessage[] {
   let dropped = 0;
   for (let index = start; index < rawMessages.length; index += 1) {
     const raw = rawMessages[index];
-    const wasKnownDropped = typeof raw === 'object' && raw !== null && droppedWindowMessageCache.has(raw as object);
-    const message = parseWindowMessage(raw, index);
+    const streaming = isStreamingWindowMessage(raw);
+    const previous = previousSlots?.[index];
+    const wasKnownDropped = (previous?.raw === raw && previous?.message === null)
+      || (typeof raw === 'object' && raw !== null && droppedWindowMessageCache.has(raw));
+    const message = parseWindowMessage(raw, index, streaming);
     if (!message && !wasKnownDropped) dropped += 1;
-    slots[index] = { raw, message };
+    slots[index] = { raw, message, streaming };
   }
 
   const parsedMessages: ChatMessage[] = [];

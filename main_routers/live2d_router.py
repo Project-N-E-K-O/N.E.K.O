@@ -644,9 +644,8 @@ def _search_model_file_lists(
     The motion and expression listings used to be two independent full walks of the
     same tree, each resolving the real path of every entry it saw; on a model folder
     holding a few thousand texture files that was most of the ~50 ms this endpoint
-    spent. One walk answers both lists, and only entries that are actually links need
-    their real path resolved: a plain entry below an already-verified directory cannot
-    leave the model folder.
+    spent. One walk answers both lists. Resolve directories once for containment and
+    cycle checks, and resolve linked files before including them.
     """
     wanted = tuple(target_exts)
     result: dict[str, list[str]] = {ext: [] for ext in wanted}
@@ -654,10 +653,14 @@ def _search_model_file_lists(
 
     def walk(directory: str, ancestors: tuple[str, ...]) -> None:
         nonlocal visited
-        if len(ancestors) > _MODEL_SCAN_MAX_DEPTH:
-            raise _ModelScanLimitExceeded(f"depth > {_MODEL_SCAN_MAX_DEPTH}")
         try:
-            chain = ancestors + (os.path.normcase(os.path.realpath(directory)),)
+            directory_real = os.path.realpath(directory)
+            directory_key = os.path.normcase(directory_real)
+            if directory_key in ancestors or not _is_within(model_root_real, directory_real):
+                return
+            if len(ancestors) > _MODEL_SCAN_MAX_DEPTH:
+                raise _ModelScanLimitExceeded(f"depth > {_MODEL_SCAN_MAX_DEPTH}")
+            chain = ancestors + (directory_key,)
             # scandir streams names, so the entry limit also bounds what is read from a huge folder.
             with os.scandir(directory) as entries:
                 for entry in entries:
@@ -666,9 +669,9 @@ def _search_model_file_lists(
                         raise _ModelScanLimitExceeded(f"entries > {_MODEL_SCAN_MAX_ENTRIES}")
                     item = entry.name
                     item_path = os.path.join(directory, item)
-                    if entry.is_symlink() and not _is_inside_model_dir(model_root_real, item_path):
-                        continue
                     if os.path.isfile(item_path):
+                        if entry.is_symlink() and not _is_inside_model_dir(model_root_real, item_path):
+                            continue
                         for target_ext in wanted:
                             if item.endswith(target_ext):
                                 # Normalize forward slashes across platforms.
@@ -677,8 +680,6 @@ def _search_model_file_lists(
                                 )
                                 break
                     elif os.path.isdir(item_path):
-                        if os.path.normcase(os.path.realpath(item_path)) in chain:
-                            continue
                         walk(item_path, chain)
         except _ModelScanLimitExceeded:
             raise

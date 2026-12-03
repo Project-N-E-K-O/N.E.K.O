@@ -622,6 +622,42 @@ def test_confirm_traps_tab_and_restores_the_opening_control():
     }
 
 
+@pytest.mark.parametrize("close_lower_first", [True, False])
+def test_nested_modal_restores_focus_in_either_close_order(close_lower_first):
+    result = _run_common_dialogs_node_scenario(
+        """
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    opener.focus();
+    const lower = window.showDecisionPrompt({ title: 'Lower' });
+    const lowerOpener = document.querySelector('.modal-overlay').querySelector('.modal-btn');
+    lowerOpener.focus();
+    const upper = window.showConfirm('Upper');
+    const upperButton = upper.overlay.querySelector('.modal-btn-primary');
+    upperButton.focus();
+
+    let retainedNestedFocus;
+    if (CLOSE_LOWER_FIRST) {
+      lower.close();
+      await lower;
+      retainedNestedFocus = document.activeElement === upperButton;
+      upper.close();
+      await upper;
+    } else {
+      upper.close();
+      await upper;
+      retainedNestedFocus = document.activeElement === lowerOpener;
+      lower.close();
+      await lower;
+    }
+
+    return { retainedNestedFocus, restoredToOpener: document.activeElement === opener };
+        """.replace("CLOSE_LOWER_FIRST", json.dumps(close_lower_first))
+    )
+
+    assert result == {"retainedNestedFocus": True, "restoredToOpener": True}
+
+
 @pytest.mark.unit
 def test_theater_confirm_registers_compact_hit_island_and_refreshes_geometry():
     result = _run_common_dialogs_node_scenario(
@@ -840,6 +876,50 @@ def test_show_decision_prompt_serializes_concurrent_prompts():
             {"name": "first", "value": "first-ok"},
             {"name": "second", "value": "second-ok"},
         ],
+    }
+
+
+@pytest.mark.unit
+def test_queued_decision_prompt_can_close_from_its_opened_event():
+    result = _run_common_dialogs_node_scenario(
+        """
+    const first = window.showDecisionPrompt({ title: 'First' });
+    const second = window.showDecisionPrompt({
+      title: 'Second',
+      onShown() { shown++; },
+    });
+    const removedFromQueue = window.showDecisionPrompt({ title: 'Removed from queue' });
+    const third = window.showDecisionPrompt({ title: 'Third' });
+    let shown = 0;
+    let cancelled;
+    window.addEventListener('neko:decision-prompt-opened', () => {
+      const dialog = document.querySelector('.modal-dialog');
+      if (dialog.attributes['aria-label'] === 'Second') {
+        cancelled = second.close('cancelled while opening');
+      }
+    });
+    assert.equal(removedFromQueue.close(), true);
+    assert.equal(await removedFromQueue, null);
+    first.close();
+    await first;
+    // The queue advances on the previous promise's finally callback.
+    await wait(0);
+    assert.equal(cancelled, true);
+    const secondValue = await second;
+    await wait(0);
+    const thirdOpened = document.querySelector('.modal-dialog').attributes['aria-label'] === 'Third';
+    third.close('finished');
+    const thirdValue = await third;
+    return { secondValue, thirdValue, thirdOpened, shown, remaining: overlayCount() };
+        """
+    )
+
+    assert result == {
+        "secondValue": "cancelled while opening",
+        "thirdValue": "finished",
+        "thirdOpened": True,
+        "shown": 0,
+        "remaining": 0,
     }
 
 

@@ -478,6 +478,39 @@ def test_bundled_install_keeps_same_id_imports_and_respects_deletion_after_resta
 
 
 
+def test_partial_bundled_install_retries_only_failed_sources(tmp_path, monkeypatch):
+    manager = _ConfigManager(tmp_path)
+    manager.project_root = tmp_path / "project"
+    bundled_root = manager.project_root / "assets" / "theater"
+    bundled_root.mkdir(parents=True)
+    sources = Path(__file__).resolve().parents[2] / "assets" / "theater"
+    installed_id = "story_a400cd1c2783"
+    retry_id = "story_ccc0763441e3"
+    installed_source = f"{installed_id}.json"
+    retry_source = f"{retry_id}.json"
+    (bundled_root / installed_source).write_bytes((sources / installed_source).read_bytes())
+    (bundled_root / retry_source).write_text("{}", encoding="utf-8")
+    marker = tmp_path / "theater" / "numeric_v2" / "bundled_stories.json"
+
+    with _client(tmp_path, monkeypatch, manager) as client:
+        def story_ids():
+            response = client.get("/api/theater-numeric/stories")
+            assert response.status_code == 200, response.text
+            return {story["story_id"] for story in response.json()["stories"]}
+
+        assert installed_id in story_ids()
+        assert json.loads(marker.read_text(encoding="utf-8")) == {
+            "story_ids": [installed_id], "skipped": [retry_source],
+        }
+        assert client.delete(f"/api/theater-numeric/packages/{installed_id}").status_code == 200
+        assert installed_id not in story_ids()
+
+        (bundled_root / retry_source).write_bytes((sources / retry_source).read_bytes())
+        ids = story_ids()
+        assert retry_id in ids and installed_id not in ids
+        assert json.loads(marker.read_text(encoding="utf-8"))["skipped"] == []
+
+
 def test_first_bundled_install_obeys_write_fence_after_maintenance_was_cached(tmp_path, monkeypatch):
     from contextlib import contextmanager
 

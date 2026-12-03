@@ -1035,9 +1035,10 @@ function scheduleInitialLive2DModel() {
     }
 }
 
-// index.html loads this script before index.js. Observe the original readiness
-// promise after scripts finish, not a separate 1s/5s boot that can exit early.
-if (!window.pageConfigReady && document.readyState === 'loading') {
+// index.html defers this script ahead of index.js. The document is already
+// interactive then, and DOMContentLoaded runs after index.js installs the promise.
+if (!window.pageConfigReady && (document.readyState === 'loading'
+    || (document.readyState === 'interactive' && document.currentScript?.defer))) {
     document.addEventListener('DOMContentLoaded', scheduleInitialLive2DModel, { once: true });
 } else {
     scheduleInitialLive2DModel();

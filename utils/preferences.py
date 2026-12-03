@@ -101,7 +101,7 @@ PREFERENCES_FILE = _get_active_preferences_path()
 # A single conversation turn reads the preferences file three to five times
 # (privacy gate, tracker, slop filter, conversation settings). The decoded
 # payload only changes when the file does, so cache it behind its
-# ``(mtime_ns, size)`` stamp: a warm read is a stat plus a projection instead of
+# file identity and metadata: a warm read is a stat plus a projection instead of
 # an open, a read and a JSON parse. Every consumer projects into fresh objects
 # (``_without_settings_journal`` deep-copies), so the cached payload is never
 # handed out directly.
@@ -114,7 +114,7 @@ def _preferences_file_stamp(path: str):
         stat = os.stat(path)
     except OSError:
         return None
-    return (stat.st_mtime_ns, stat.st_size)
+    return (stat.st_dev, stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size)
 
 
 def _read_preferences_json(path: str):
