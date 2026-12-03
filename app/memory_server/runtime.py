@@ -1266,8 +1266,9 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
             character_data = await _config_manager.aload_characters()
             catgirl_names = list(character_data.get('猫娘', {}).keys())
             if catgirl_names:
-                # A Memory Browser restore interrupted by a crash is finished
-                # before the persona check below can rewrite persona.json
+                # A Memory Browser restore interrupted by a crash is finished,
+                # where it is still in effect, before the persona check below
+                # can rewrite persona.json
                 # (card sync, cold-copy drop); its replay handler would then
                 # see a third version and leave memories from two points in
                 # time. The full reconcile further down replays it again as a
@@ -1289,8 +1290,11 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
                 finished = await asyncio.gather(
                     *(_finish_pending_restore(n) for n in catgirl_names),
                 )
-                # Best effort: a character whose restore could not be finished
-                # skips this check, so it does not rewrite persona.json now.
+                # Best effort: a character whose restore raised skips this
+                # check, so it does not rewrite persona.json now. A False
+                # return is not a failure: no record was in effect (for
+                # instance a partly applied restore whose snapshot is gone,
+                # which is skipped rather than finished), and the check runs.
                 # Later steps (reconcile, migrations, card sync on first use)
                 # may still write it before the next start retries.
                 checked = [n for n, ok in zip(catgirl_names, finished) if ok]
