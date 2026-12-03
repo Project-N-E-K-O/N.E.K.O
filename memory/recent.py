@@ -44,6 +44,7 @@ from utils.llm_client import (
     messages_to_dict,
     openai_retry_error_types,
 )
+from bisect import bisect_right
 import copy
 import re
 import json
@@ -455,17 +456,16 @@ def _parse_llm_json_response(response_content: str):
                 )
                 open_block = None
 
+    block_open_starts = [b_open_start for b_open_start, *_ in top_level_blocks]
+    block_body_starts = [b_end for _bs, b_end, *_ in top_level_blocks]
+
     def _inside_top_level_body(pos: int) -> bool:
-        return any(
-            b_end <= pos < b_close
-            for _bs, b_end, _bf, _bi, b_close, _be in top_level_blocks
-        )
+        idx = bisect_right(block_body_starts, pos) - 1
+        return idx >= 0 and pos < top_level_blocks[idx][4]
 
     def _inside_top_level_block(pos: int) -> bool:
-        return any(
-            b_open_start <= pos < b_close_end
-            for b_open_start, _b_end, _bf, _bi, _bc, b_close_end in top_level_blocks
-        )
+        idx = bisect_right(block_open_starts, pos) - 1
+        return idx >= 0 and pos < top_level_blocks[idx][5]
 
     line_open_matches = list(_FENCE_LINE_OPEN_RE.finditer(text))
     inline_fences: list[tuple[int, str]] = [
@@ -474,6 +474,20 @@ def _parse_llm_json_response(response_content: str):
     ]
     max_inline_fence_len = max((len(f) for _, f in inline_fences), default=0)
     inline_open_matches = list(_INLINE_FENCE_OPEN_RE.finditer(text))
+
+    # Pre-filter outside-block inline JSON object/array openers once in O(N log B)
+    # so large responses with many prior code blocks never scan quadratically.
+    text_len = len(text)
+    enclosing_inline_openers: list[tuple[int, int, str]] = []
+    for m_enc in inline_open_matches:
+        enc_pos = m_enc.start("fence")
+        if _inside_top_level_block(enc_pos):
+            continue
+        pos = m_enc.end()
+        while pos < text_len and text[pos].isspace():
+            pos += 1
+        if pos < text_len and text[pos] in "{[":
+            enclosing_inline_openers.append((enc_pos, m_enc.end(), m_enc.group("fence")))
 
     # 1. Explicit top-level ```json blocks (outermost closer first so embedded
     #    code blocks inside JSON strings stay intact).
@@ -504,17 +518,12 @@ def _parse_llm_json_response(response_content: str):
         inline_pos = m_inline.start("fence")
         if not m_inline.group("lang") or _inside_top_level_block(inline_pos):
             continue
-        for m_enc in inline_open_matches:
-            enc_pos = m_enc.start("fence")
+        for enc_pos, enc_end, enc_fence in enclosing_inline_openers:
             if enc_pos >= inline_pos:
                 break
-            if _inside_top_level_block(enc_pos):
-                continue
-            if not text[m_enc.end():].lstrip().startswith(("{", "[")):
-                continue
             parsed = _try_closing_spans(
-                m_enc.end(),
-                m_enc.group("fence"),
+                enc_end,
+                enc_fence,
                 inline_fences,
                 max_inline_fence_len,
                 min_close_start=m_inline.end(),
