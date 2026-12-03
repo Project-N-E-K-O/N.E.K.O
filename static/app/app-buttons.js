@@ -2338,9 +2338,9 @@
 
     // 只有当前线路能离线转写时才把目标角色交给聊天窗（聊天窗据此显示麦克风按钮）
     // 每次 alt-tab 回前台都会走这里，而服务端一次状态查询要读偏好文件并探测
-    // 离线转写器（线程池跳转 + 磁盘读）。请求在途或刚查过就跳过，避免切窗口
-    // 抖动时堆叠请求；2s 内的结果与当前麦克风按钮状态等价。
+    // 离线转写器（线程池跳转 + 磁盘读）。在途及冷却期间的刷新合并成一次补查。
     var _audioAvailabilityInFlight = false;
+    var _audioAvailabilityRefreshPending = false;
     var _audioAvailabilityLastTarget = '';
     var _audioAvailabilityLastAt = 0;
     // vm-based node tests evaluate this file in a sandbox without the
@@ -2350,13 +2350,19 @@
             ? performance.now()
             : Date.now();
     }
+    function isAudioAvailabilityThrottled(target) {
+        return _audioAvailabilityInFlight || (target === _audioAvailabilityLastTarget
+            && audioAvailabilityNow() - _audioAvailabilityLastAt < 2000);
+    }
     async function refreshAudioMessageAvailability() {
         var host = window.reactChatWindowHost;
         if (!host || typeof host.setAudioMessageTarget !== 'function') return;
         var target = currentAudioMessageTarget();
-        if (_audioAvailabilityInFlight) return;
-        if (target === _audioAvailabilityLastTarget
-                && audioAvailabilityNow() - _audioAvailabilityLastAt < 2000) return;
+        if (isAudioAvailabilityThrottled(target)) {
+            _audioAvailabilityRefreshPending = true;
+            return;
+        }
+        _audioAvailabilityRefreshPending = false;
         var seq = ++audioMessageAvailabilitySeq;
         audioMessageCheckedTarget = target;
         var supported = false;
@@ -2395,7 +2401,9 @@
         // 回到窗口时也查一次，覆盖在设置页刚填好 key 的情况
         // 句柄存到 mod 上，避免出现无法定位、无法取消的匿名 interval。
         mod._audioMessageWatchTimerId = window.setInterval(function () {
-            if (currentAudioMessageTarget() !== audioMessageCheckedTarget) {
+            var target = currentAudioMessageTarget();
+            if (target !== audioMessageCheckedTarget
+                    || (_audioAvailabilityRefreshPending && !isAudioAvailabilityThrottled(target))) {
                 refreshAudioMessageAvailability();
             } else if (isRealtimeVoiceBusy() !== audioMessageRealtimeBusy) {
                 // 实时语音开始：停掉正在进行的录音并收起；结束：恢复麦克风

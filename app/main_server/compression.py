@@ -250,27 +250,10 @@ class StaticCompressionMiddleware:
 
 
 class StaticCachePolicyMiddleware:
-    """Keep versioned static files without revalidating, and keep documents fresh.
+    """Revalidate HTML on navigation while CustomStaticFiles owns asset caching."""
 
-    Static files are served with an ETag but no ``Cache-Control``, so a reload
-    re-asks for every one of the ~370 requests even when nothing changed. Files
-    the templates request with a ``?v=`` token are content-versioned by the app
-    itself, so they can be marked immutable; everything else is left alone, which
-    keeps unversioned art free to refresh as soon as it changes on disk.
-
-    HTML documents get the opposite treatment. They name those versioned URLs,
-    and they carry no validator either (they are rendered per request), so a
-    browser was free to reuse a cached copy heuristically: an edited page kept
-    loading the previous asset versions until a hard refresh. ``no-cache`` makes
-    every navigation revalidate while still allowing a cached copy to be used
-    when the reload is a back/forward trip.
-    """
-
-    def __init__(self, app, *, prefixes=("/static/",), max_age: int = 31536000, version_params=("v",)) -> None:
+    def __init__(self, app) -> None:
         self.app = app
-        self.prefixes = prefixes
-        self.max_age = max_age
-        self.version_params = version_params
 
     async def __call__(self, scope, receive, send):
         if scope.get("type") != "http" or scope.get("method") not in ("GET", "HEAD"):
@@ -279,7 +262,7 @@ class StaticCachePolicyMiddleware:
 
         async def send_wrapper(message):
             if message["type"] == "http.response.start":
-                policy = self._decide(scope, message["status"], Headers(raw=message["headers"]))
+                policy = self._decide(message["status"], Headers(raw=message["headers"]))
                 if policy:
                     mutable = MutableHeaders(raw=list(message["headers"]))
                     mutable["cache-control"] = policy
@@ -288,7 +271,7 @@ class StaticCachePolicyMiddleware:
 
         await self.app(scope, receive, send_wrapper)
 
-    def _decide(self, scope, status: int, headers: Headers) -> str | None:
+    def _decide(self, status: int, headers: Headers) -> str | None:
         if status != 200:
             return None
         if headers.get("cache-control"):
@@ -296,21 +279,7 @@ class StaticCachePolicyMiddleware:
         content_type = (headers.get("content-type") or "").lower()
         if content_type.startswith("text/html"):
             return "no-cache"
-        path = str(scope.get("path", ""))
-        if not any(path.startswith(prefix) for prefix in self.prefixes):
-            return None
-        if not self._is_versioned(scope.get("query_string") or b""):
-            return None
-        return f"public, max-age={self.max_age}, immutable"
-
-    def _is_versioned(self, query_string: bytes) -> bool:
-        if not query_string:
-            return False
-        for pair in query_string.decode("latin-1").split("&"):
-            name, _, value = pair.partition("=")
-            if name in self.version_params and value.strip():
-                return True
-        return False
+        return None
 
 
 def _accepts_encoding(accept_encoding: str, coding: str) -> bool:

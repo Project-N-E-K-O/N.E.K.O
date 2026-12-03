@@ -87,12 +87,6 @@
         return window.appChatAvatar.getCurrentAvatarDataUrl() || '';
     }
 
-    function getAssistantAvatarLabel() {
-        var name = getCurrentAssistantName();
-        var first = Array.from(name || '')[0] || '';
-        return first ? first.toUpperCase() : undefined;
-    }
-
     function nextReactMessageId(prefix) {
         _reactMessageSeq += 1;
         return (prefix || 'msg') + '-' + Date.now() + '-' + _reactMessageSeq;
@@ -2329,34 +2323,6 @@
         return true;
     }
 
-    // ======================== refreshReactAssistantAvatars ========================
-
-    function refreshReactAssistantAvatars() {
-        var host = getHost();
-        if (!host || typeof host.getState !== 'function' || typeof host.updateMessage !== 'function') return;
-        var avatarUrl = getAssistantAvatarUrl();
-        var author = getCurrentAssistantName();
-        var avatarLabel = getAssistantAvatarLabel();
-        var snapshot = host.getState();
-        if (!snapshot || !Array.isArray(snapshot.messages)) return;
-        // 每次窗口聚焦都会走到这里。过去对每条 assistant 消息无条件 updateMessage，
-        // 会让聊天窗每次整窗重解析状态并重渲染整张列表；头像是随角色变的全局值，
-        // 已经一致的消息直接跳过，只有真的换角色时才逐条提交。
-        snapshot.messages.forEach(function (message) {
-            if (!message || message.role !== 'assistant') return;
-            if (message.author === author
-                    && message.avatarLabel === avatarLabel
-                    && (message.avatarUrl || '') === (avatarUrl || '')) {
-                return;
-            }
-            host.updateMessage(message.id, {
-                author: author,
-                avatarLabel: avatarLabel,
-                avatarUrl: avatarUrl || undefined
-            });
-        });
-    }
-
     // ======================== 覆盖全局函数 ========================
 
     window.appendMessage = appendMessage;
@@ -2396,13 +2362,8 @@
     }
 
     // 头像更新事件
-    window.addEventListener('chat-avatar-display-updated', refreshReactAssistantAvatars);
-    window.addEventListener('chat-avatar-preview-updated', refreshReactAssistantAvatars);
-    window.addEventListener('chat-avatar-preview-cleared', refreshReactAssistantAvatars);
-    window.addEventListener('neko:tutorial-chat-identity-changed', refreshReactAssistantAvatars);
     // init() 的 chat-avatar-preview-updated 事件可能在本脚本或 reactChatWindowHost 就绪前触发，
     // 延迟到所有同步脚本加载完成后主动刷新一次
-    setTimeout(refreshReactAssistantAvatars, 0);
     // 同时尝试重放 host 未就绪期间缓存的消息并绑定使魔详文深链回调
     setTimeout(function () {
         var host = getHost();

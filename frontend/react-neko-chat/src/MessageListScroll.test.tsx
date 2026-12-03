@@ -110,8 +110,8 @@ describe('MessageList tail following', () => {
     expect(listElement().scrollTop).toBe(400);
   });
 
-  it('keeps the reader in place when Neko answers', async () => {
-    const messages = makeMessages(6);
+  it.each([6, 50])('keeps the reader in place when Neko answers with %i messages', async (count) => {
+    const messages = makeMessages(count);
     const { rerender } = render(<App chatSurfaceMode="full" messages={messages} />);
     await flushFrame();
 
@@ -134,8 +134,8 @@ describe('MessageList tail following', () => {
     expect(listElement().scrollTop).toBe(400);
   });
 
-  it('returns to the tail when the reader sends a message', async () => {
-    const messages = makeMessages(6);
+  it.each([6, 50])('returns to the tail when the reader sends a message with %i messages', async (count) => {
+    const messages = makeMessages(count);
     const { rerender } = render(<App chatSurfaceMode="full" messages={messages} />);
     await flushFrame();
 
@@ -156,6 +156,23 @@ describe('MessageList tail following', () => {
     await flushFrame();
 
     expect(listElement().scrollTop).toBe(SCROLL_HEIGHT);
+  });
+
+  it('follows a replacement history that has the same number of messages', async () => {
+    const messages = makeMessages(50);
+    const { rerender } = render(<App chatSurfaceMode="full" messages={messages} />);
+    await flushFrame();
+
+    const list = listElement();
+    list.scrollTop = 400;
+    fireEvent.scroll(list);
+    await flushFrame();
+
+    const replacement = makeMessages(50, 'replacement row')
+      .map(message => ({ ...message, id: `replacement-${message.id}` }));
+    rerender(<App chatSurfaceMode="full" messages={replacement} />);
+    await flushFrame();
+    expect(list.scrollTop).toBe(SCROLL_HEIGHT);
   });
 
   it('keeps following when the list grows between the scroll and its event', async () => {

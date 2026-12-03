@@ -604,6 +604,33 @@ async def test_stream_text_flushes_short_pretool_prefix_buffer_consistently():
     assert assistant_tool_msgs[0]["content"] == "我来"
 
 
+async def test_stream_text_recounts_pretool_text_flushed_between_tool_rounds(monkeypatch):
+    from main_logic.omni_offline_client import _streaming
+
+    client = _seeded(_client(handler=_recording_handler([])))
+    client._prefix_buffer_size = 4
+    client.enable_response_guard = True
+    client.max_response_length = 32
+    client.script = [
+        [_text("先查第一项。"), _tool_calls("c1")],
+        [_text("再查"), _tool_calls("c2")],
+        [_text("全部查到了。"), _text("", "stop")],
+    ]
+    monkeypatch.setattr(_streaming, "count_tokens", len)
+    original_guard = _streaming._guard_token_length
+    observed = []
+
+    def track_guard(prev_est, prev_exact, base_text, chunk_text, *args, **kwargs):
+        observed.append((prev_est, prev_exact, base_text, chunk_text))
+        return original_guard(prev_est, prev_exact, base_text, chunk_text, *args, **kwargs)
+
+    monkeypatch.setattr(_streaming, "_guard_token_length", track_guard)
+    await client.stream_text("帮我查一下")
+
+    assert _emitted(client) == ["先查第一项。", "再查", "全部查到了。"]
+    assert (None, False, "先查第一项。再查", "全部查到了。") in observed
+
+
 async def test_stream_text_think_stripper_pretool_residual_goes_through_prefix_and_guard():
     """F0166: think_stripper pre-tool residual must pass through prefix stripping and guard checks."""
     client = _seeded(_client(handler=_recording_handler([])))

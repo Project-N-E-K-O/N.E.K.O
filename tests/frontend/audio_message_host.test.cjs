@@ -23,6 +23,7 @@ const glue = section(
 function harness({ responses = [], sendResult = true, target = 'Neko' } = {}) {
   const calls = { fetch: [], sent: [], toasts: [], targets: [], keepDraft: [], stopCapture: [], handlers: [], intervals: [], refreshedToken: 0 };
   const queue = responses.slice();
+  let now = 0;
   const host = {
     setOnComposerAudioMessage(handler) { calls.handlers.push(handler); },
     draftOpen: false,
@@ -60,6 +61,7 @@ function harness({ responses = [], sendResult = true, target = 'Neko' } = {}) {
   async function fetch(url, init) {
     calls.fetch.push({ url, init });
     const next = queue.shift() || { status: 200, body: { supported: true } };
+    if (next.ready) await next.ready;
     return {
       ok: next.status >= 200 && next.status < 300,
       status: next.status,
@@ -68,12 +70,44 @@ function harness({ responses = [], sendResult = true, target = 'Neko' } = {}) {
   }
   const context = vm.createContext({
     window, mod, fetch, console: { warn() {} }, encodeURIComponent, JSON, Object, String, Error, Promise,
+    performance: { now: () => now },
   });
   vm.runInContext(`${glue}\nthis.api = { sendAudioMessagePayload, refreshAudioMessageAvailability, bindAudioMessageHost };`, context);
-  return { api: context.api, calls, host, window };
+  return { api: context.api, calls, host, window, setNow(value) { now = value; } };
 }
 
 const payload = { requestId: '1764-abc', target: 'Neko', audio: 'AAAA', sampleRateHz: 16000 };
+
+for (const duringRequest of [false, true]) {
+  test(`a refresh during ${duringRequest ? 'an in-flight query' : 'cooldown'} is replayed once`, async () => {
+    let finish;
+    const ready = duringRequest ? new Promise(resolve => { finish = resolve; }) : undefined;
+    const h = harness({ responses: [
+      { status: 200, body: { supported: false }, ready },
+      { status: 200, body: { supported: true } },
+    ] });
+    h.api.bindAudioMessageHost(h.host);
+    if (!duringRequest) await new Promise(setImmediate);
+
+    await h.api.refreshAudioMessageAvailability();
+    await h.api.refreshAudioMessageAvailability();
+    assert.equal(h.calls.fetch.length, 1);
+    if (finish) finish();
+    await new Promise(setImmediate);
+    assert.deepEqual(h.calls.targets, ['']);
+
+    h.setNow(1000);
+    h.calls.intervals[0]();
+    assert.equal(h.calls.fetch.length, 1);
+    h.setNow(2000);
+    h.calls.intervals[0]();
+    await new Promise(setImmediate);
+    assert.deepEqual(h.calls.targets, ['', 'Neko']);
+    h.setNow(4000);
+    h.calls.intervals[0]();
+    assert.equal(h.calls.fetch.length, 2);
+  });
+}
 
 async function rejection(promise) {
   try {

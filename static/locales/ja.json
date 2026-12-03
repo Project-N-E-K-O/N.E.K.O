@@ -3523,6 +3523,10 @@
         "cardMakerPopupBlocked": "カード作成ページを自動的に開けませんでした。ブラウザのポップアップを許可して再試行するか、カードエリアをクリックして手動で開いてください。"
     },
     "app": {
+        "storageGatePaused": "保存先の準備ができていないため、起動を中断しました。保存先の設定を確認するか、再読み込みしてもう一度お試しください。",
+        "storageGateStartupFailed": "起動に失敗しました。保存先の設定を確認し、再読み込みしてもう一度お試しください。",
+        "storageGateRetryNotice": "保存先の準備ができていません。画面の案内に従ってから、もう一度お試しください。",
+        "storageGateReload": "再読み込み",
         "socialOpenFailed": "ソーシャルウィンドウを開けませんでした：{{error}}",
         "socialUnavailable": "ソーシャルサービスを利用できません",
         "socialDisabled": "ソーシャルサービスは無効です",

@@ -3523,6 +3523,10 @@
         "cardMakerPopupBlocked": "The card maker page could not open automatically. Please allow popups and retry, or click the card area to open it manually."
     },
     "app": {
+        "storageGatePaused": "Startup paused because storage is not ready. Check Storage Location settings, or reload to try again.",
+        "storageGateStartupFailed": "Startup failed. Check Storage Location settings, then reload to try again.",
+        "storageGateRetryNotice": "Storage is not ready. Follow the instructions on this page, then try again.",
+        "storageGateReload": "Reload",
         "socialOpenFailed": "Failed to open social window: {{error}}",
         "socialUnavailable": "Social service unavailable",
         "socialDisabled": "Social service is disabled",

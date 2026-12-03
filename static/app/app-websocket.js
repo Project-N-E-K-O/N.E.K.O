@@ -2307,6 +2307,7 @@
 
     function stopAssistantTextOutputOnSessionEnd(source) {
         S.suppressAssistantStreamUntilNextSession = true;
+        window.invalidatePendingMusicSearch?.();
         window._realisticGeminiVersion = (window._realisticGeminiVersion || 0) + 1;
         window._realisticGeminiQueue = [];
         window._realisticGeminiBuffer = '';
@@ -2944,7 +2945,7 @@
                 if (timer) { clearTimeout(timer); timer = null; }
                 if (lanlanWaitTimer) { clearTimeout(lanlanWaitTimer); lanlanWaitTimer = null; }
                 if (socketPollTimer) { clearTimeout(socketPollTimer); socketPollTimer = null; }
-                clearAutoReconnectTimer();
+                if (fn === resolve) clearAutoReconnectTimer();
                 // 这次 ensureWebSocketOpen 已结束，归零退避状态，避免下次调用继承旧 attempts
                 // 让退避一上来又是 ~2s 的 stale 节奏。
                 _lanlanNameWaitAttempts = 0;

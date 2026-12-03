@@ -1,11 +1,4 @@
-"""Token counting for the streaming length guard: incremental per chunk, exact once near the budget.
-
-The old implementation ran ``count_tokens(full reply)`` for every chunk, and a BPE
-count grows linearly with the reply length, making the whole reply quadratic; long
-replies (summary mode has no 300-token cap) feel this the most. This test pins
-three things: the estimate-vs-exact bias stays within the slack, the over-budget
-decision point does not drift, and the whole-segment count happens at most once.
-"""
+"""Exercise incremental counting, exact overflow checks, and summary cutover."""
 
 from __future__ import annotations
 
@@ -35,15 +28,19 @@ def tokenizer(monkeypatch):
     return fake
 
 
-def _run_chunks(chunks, limit, tokenizer):
+def _run_chunks(chunks, limit, tokenizer, *, summary=False):
     est = None
     exact = False
-    base = ""
+    verify_overflow = True
     full = ""
     lengths = []
     for chunk in chunks:
         full_text = full + chunk
-        est, exact = streaming._guard_token_length(est, exact, base, chunk, full_text, limit)
+        est, exact = streaming._guard_token_length(
+            est, exact, full, chunk, full_text, limit, verify_overflow=verify_overflow
+        )
+        if summary and est > limit:
+            verify_overflow = False
         full = full_text
         lengths.append(est)
     return lengths, exact, tokenizer
@@ -60,20 +57,19 @@ def test_incremental_estimate_stays_within_slack_of_the_exact_count(tokenizer):
     assert max(len(text) for text in fake.calls) <= max(len(chunk) for chunk in chunks)
 
 
-def test_exact_count_runs_once_when_the_estimate_approaches_the_budget(tokenizer):
+def test_summary_counts_exactly_near_budget_and_at_first_overflow(tokenizer):
     chunks = ["a" * 10 for _ in range(20)]
-    lengths, exact, fake = _run_chunks(chunks, limit=120, tokenizer=tokenizer)
+    lengths, exact, fake = _run_chunks(chunks, limit=120, tokenizer=tokenizer, summary=True)
 
     assert exact is True
-    # 进入余量窗口后只做一次整段精确计数（其余都是 10 字符的 chunk），之后继续增量累加
-    assert fake.full_calls(shorter_than=11) == 1
+    assert fake.full_calls(shorter_than=11) == 2
     # 越界判定点与整段计数一致：第 12 块（120 token）时正好到达上限，第 13 块越界
     assert lengths[11] == 120
     assert lengths[12] == 130
 
 
 def test_zero_length_limit_still_reports_the_first_chunk(tokenizer):
-    lengths, exact, fake = _run_chunks(["hello", "world"], limit=0, tokenizer=tokenizer)
+    lengths, exact, fake = _run_chunks(["hello", "world"], limit=0, tokenizer=tokenizer, summary=True)
 
     assert lengths == [5, 10]
     assert exact is True
@@ -81,6 +77,15 @@ def test_zero_length_limit_still_reports_the_first_chunk(tokenizer):
     # （既有 chunk 计数的一次，也有整段计数的一次），之后不再重复整段计数。
     assert fake.calls.count("hello") == 2
     assert "helloworld" not in fake.calls
+
+
+def test_overflow_after_calibration_accounts_for_tokens_merged_across_chunks(monkeypatch):
+    counts = {"world": 1, "hello world": 2}
+    monkeypatch.setattr(streaming, "count_tokens", counts.__getitem__)
+
+    est, exact = streaming._guard_token_length(2, True, "hello ", "world", "hello world", 2)
+
+    assert (est, exact) == (2, True)
 
 
 def test_estimate_continues_from_the_previous_value_after_a_reset(tokenizer):

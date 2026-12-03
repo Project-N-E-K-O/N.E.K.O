@@ -21,7 +21,7 @@ from utils.image_history import image_count, replace_history_text
 
 # 长度守卫的 token 估算余量：BPE 合并会跨 chunk 边界改变计数，增量估算与实际
 # 整段计数通常只差几个 token；留 32 个 token 的余量后，估算一旦进入余量窗口
-# 就换成整段精确计数，于是"是否越界"的判定点不会因为估算误差而漂移。
+# 先做一次整段校正；估算越界时再精确判断是否需要截断。
 _GUARD_TOKEN_SLACK = 32
 
 
@@ -32,15 +32,18 @@ def _guard_token_length(
     chunk_text: str,
     full_text: str,
     limit: int,
+    *,
+    verify_overflow: bool = True,
 ) -> "tuple[int, bool]":
-    """Token count for the streaming length guard: incremental per chunk, exact once near the budget.
+    """Estimate per chunk and confirm overflow before enforcing the limit.
 
     ``prev_est``/``prev_exact`` are the previous return values (``None`` means the
     whole-segment count has not been computed yet). Returns
     ``(estimated token count, whole-segment exact count done)``: a full BPE count
     grows quadratically with the reply length, so per-chunk counting only counts the
-    new fragment, and the few-token bias from cross-chunk merges is absorbed by the
-    slack window.
+    new fragment. The slack window triggers an early calibration. Once summary
+    cutover begins, callers can skip further overflow checks until the next tool
+    round because that branch no longer uses the limit to make a decision.
     """
     if prev_est is None:
         est = count_tokens(base_text)
@@ -48,7 +51,7 @@ def _guard_token_length(
         est = prev_est
     est += count_tokens(chunk_text)
     exact = prev_exact
-    if not exact and est + _GUARD_TOKEN_SLACK >= limit:
+    if (not exact and est + _GUARD_TOKEN_SLACK >= limit) or (verify_overflow and est > limit):
         est = count_tokens(full_text)
         exact = True
     return est, exact
@@ -1934,6 +1937,9 @@ class _StreamingMixin:
                                         prefix_checked = False
                                 if not _round_cancelled:
                                     await _flush_prefix_buffer()
+                                    # The flush may have emitted text outside the incremental guard.
+                                    assistant_message_tokens_est = None
+                                    assistant_message_tokens_exact = False
                                 # Always align the persisted tool-round message
                                 # with what actually reached UI/TTS (stripped,
                                 # fenced, guarded, or empty on cancellation).
@@ -2053,6 +2059,7 @@ class _StreamingMixin:
                                             truncated_content,
                                             candidate_total,
                                             self.max_response_length,
+                                            verify_overflow=summary_state == 'idle',
                                         )
                                         current_length = assistant_message_tokens_est
                                         if current_length > self.max_response_length:

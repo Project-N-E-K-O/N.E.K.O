@@ -3523,6 +3523,10 @@
         "cardMakerPopupBlocked": "卡面制作页面未能自动打开，请允许浏览器弹窗后重试，或点击卡面区域手动打开。"
     },
     "app": {
+        "storageGatePaused": "存储位置尚未就绪，启动已暂停。请检查存储位置设置，或重新加载后再试。",
+        "storageGateStartupFailed": "页面启动失败。请检查存储位置设置，然后重新加载后再试。",
+        "storageGateRetryNotice": "存储位置尚未就绪。请按页面提示处理后再试。",
+        "storageGateReload": "重新加载",
         "socialOpenFailed": "社交窗口打开失败：{{error}}",
         "socialUnavailable": "社交服务不可用",
         "socialDisabled": "社交服务已禁用",

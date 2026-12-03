@@ -22,6 +22,9 @@ function loadWebsocket() {
     const logs = [];
     const appended = [];
     const sockets = [];
+    const timeouts = new Map();
+    let nextTimeout = 0;
+    let musicInvalidations = 0;
     const window = {
         appConst: {}, appUtils: {},
         addEventListener(type, listener) {
@@ -33,6 +36,7 @@ function loadWebsocket() {
         location: { protocol: 'http:', host: 'localhost:48911' },
         lanlan_config: { lanlan_name: 'Alpha' },
         t: key => key,
+        invalidatePendingMusicSearch() { musicInvalidations++; },
         appendMessage(text, sender) { appended.push({ text, sender }); return true; },
     };
     class FakeWebSocket {
@@ -66,9 +70,12 @@ function loadWebsocket() {
             hidden: false,
         },
         fetch: () => new Promise(() => {}),
-        // Timers never fire: the latch transitions under test are synchronous.
-        setTimeout: () => 0,
-        clearTimeout() {},
+        setTimeout(fn, delay) {
+            const id = ++nextTimeout;
+            timeouts.set(id, { fn, delay });
+            return id;
+        },
+        clearTimeout(id) { timeouts.delete(id); },
         setInterval: () => 0,
         clearInterval() {},
     };
@@ -92,7 +99,8 @@ function loadWebsocket() {
         return socket;
     }
     return {
-        window, S, logs, appended, sockets, connect, open, deliver,
+        window, S, logs, appended, sockets, connect, open, deliver, timeouts,
+        musicInvalidations: () => musicInvalidations,
         discardCount: () => logs.filter(line => line.includes(DISCARD_LOG)).length,
     };
 }
@@ -106,11 +114,27 @@ test('session_ended_by_server keeps dropping late chunks on the same socket', ()
 
     env.deliver(socket, { type: 'session_ended_by_server', input_mode: 'text' });
     assert.equal(env.S.suppressAssistantStreamUntilNextSession, true);
+    assert.equal(env.musicInvalidations(), 1, 'text session end retires the in-flight music search immediately');
 
     env.deliver(socket, chunk('late tail of the ended session'));
     assert.equal(env.discardCount(), 1);
     assert.deepEqual(env.appended, []);
     assert.equal(env.S.suppressAssistantStreamUntilNextSession, true);
+});
+
+test('a caller timing out leaves the background reconnect scheduled', async () => {
+    const env = loadWebsocket();
+    const waiting = env.window.appWebSocket.ensureWebSocketOpen(5000);
+    const waiterTimeout = [...env.timeouts.values()].find(timeout => timeout.delay === 5000);
+    assert.ok(waiterTimeout);
+    const backoffId = 12345;
+    env.timeouts.set(backoffId, { delay: 8000 });
+    env.S.autoReconnectTimeoutId = backoffId;
+
+    waiterTimeout.fn();
+    await assert.rejects(waiting, /websocketNotConnectedError/);
+    assert.equal(env.S.autoReconnectTimeoutId, backoffId);
+    assert.ok(env.timeouts.has(backoffId));
 });
 
 test('reconnect clears the latch so a reused session greeting is shown', () => {

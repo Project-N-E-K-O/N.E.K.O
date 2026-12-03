@@ -239,12 +239,16 @@ function showReadyGateNotice(reason) {
         + 'padding:12px 16px;border-radius:12px;background:rgba(28,28,32,0.94);color:#fff;'
         + 'font-size:13px;line-height:1.5;box-shadow:0 8px 24px rgba(0,0,0,0.35);';
     var text = document.createElement('span');
-    text.textContent = reason === 'canContinue_false'
-        ? '初始化未完成：存储位置尚未就绪。请在存储位置设置中处理，或点击右侧按钮重新加载后重试。'
-        : '初始化未完成：页面启动失败。请检查存储位置设置，点击右侧按钮重新加载后重试。';
+    var storageNotReady = reason === 'canContinue_false';
+    var noticeKey = storageNotReady ? 'app.storageGatePaused' : 'app.storageGateStartupFailed';
+    text.setAttribute('data-i18n', noticeKey);
+    text.textContent = window.safeT(noticeKey, storageNotReady
+        ? 'Startup paused because storage is not ready. Check Storage Location settings, or reload to try again.'
+        : 'Startup failed. Check Storage Location settings, then reload to try again.');
     var button = document.createElement('button');
     button.type = 'button';
-    button.textContent = '重新加载';
+    button.setAttribute('data-i18n', 'app.storageGateReload');
+    button.textContent = window.safeT('app.storageGateReload', 'Reload');
     button.style.cssText = 'flex:0 0 auto;padding:6px 12px;border-radius:8px;'
         + 'border:1px solid rgba(255,255,255,0.35);background:transparent;color:inherit;'
         + 'font-size:13px;cursor:pointer;';
@@ -266,7 +270,10 @@ function scheduleReadyRetry(reason, maxAttempts) {
     if (attempt >= limit) {
         console.warn('[Init] storage location gate still blocking startup:', reason);
         if (typeof window.showStatusToast === 'function') {
-            window.showStatusToast('初始化未完成：存储位置尚未就绪，请按页面提示处理后再试', 6000);
+            window.showStatusToast(window.safeT(
+                'app.storageGateRetryNotice',
+                'Storage is not ready. Follow the instructions on this page, then try again.'
+            ), 6000);
         }
         showReadyGateNotice(reason);
         return;

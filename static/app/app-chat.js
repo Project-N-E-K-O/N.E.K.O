@@ -189,12 +189,6 @@
         return window.appChatAvatar.getCurrentAvatarDataUrl() || '';
     }
 
-    function getAssistantAvatarLabel() {
-        var name = getCurrentAssistantName();
-        var first = Array.from(name || '')[0] || '';
-        return first ? first.toUpperCase() : undefined;
-    }
-
     function nextReactMessageId(prefix) {
         _reactMessageSeq += 1;
         return (prefix || 'msg') + '-' + Date.now() + '-' + _reactMessageSeq;
@@ -323,33 +317,6 @@
         var messageId = getOrAssignReactMessageId(element, role);
         host.updateMessage(messageId, {
             status: status
-        });
-    }
-
-    function refreshReactAssistantAvatars() {
-        var host = getReactChatHost();
-        if (!host || typeof host.getState !== 'function' || typeof host.updateMessage !== 'function') return;
-
-        var avatarUrl = getAssistantAvatarUrl();
-        var author = getCurrentAssistantName();
-        var avatarLabel = getAssistantAvatarLabel();
-        var snapshot = host.getState();
-        if (!snapshot || !Array.isArray(snapshot.messages)) return;
-
-        // 与 app-chat-adapter.js 保持一致：头像/昵称没变的消息不发 update，
-        // 否则每次窗口聚焦都会让聊天窗整窗重解析并重渲染全部消息。
-        snapshot.messages.forEach(function (message) {
-            if (!message || message.role !== 'assistant') return;
-            if (message.author === author
-                    && message.avatarLabel === avatarLabel
-                    && (message.avatarUrl || '') === (avatarUrl || '')) {
-                return;
-            }
-            host.updateMessage(message.id, {
-                author: author,
-                avatarLabel: avatarLabel,
-                avatarUrl: avatarUrl || undefined
-            });
         });
     }
 
@@ -1234,9 +1201,6 @@
     window.getCurrentTimeString = getCurrentTimeString;
     window.setReactMessageStatus = setReactMessageStatus;
 
-    window.addEventListener('chat-avatar-preview-updated', refreshReactAssistantAvatars);
-    window.addEventListener('chat-avatar-preview-cleared', refreshReactAssistantAvatars);
-    window.addEventListener('neko:tutorial-chat-identity-changed', refreshReactAssistantAvatars);
 
     // 音乐搜索纪元：向后兼容全局变量（原来定义在 app.js IIFE 外部的 currentMusicSearchEpoch）
     if (typeof window._musicSearchEpoch === 'undefined') {

@@ -3523,6 +3523,10 @@
         "cardMakerPopupBlocked": "A página do criador de cartões não pôde ser aberta automaticamente. Permita pop-ups e tente novamente, ou clique na área do cartão para abri-la manualmente."
     },
     "app": {
+        "storageGatePaused": "A inicialização foi pausada porque o armazenamento não está pronto. Verifique as configurações do local de armazenamento ou recarregue a página para tentar novamente.",
+        "storageGateStartupFailed": "Falha na inicialização. Verifique as configurações do local de armazenamento e recarregue a página para tentar novamente.",
+        "storageGateRetryNotice": "O armazenamento não está pronto. Siga as instruções da página e tente novamente.",
+        "storageGateReload": "Recarregar",
         "socialOpenFailed": "Falha ao abrir a janela social: {{error}}",
         "socialUnavailable": "Serviço social indisponível",
         "socialDisabled": "O serviço social está desativado",

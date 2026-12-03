@@ -3523,6 +3523,10 @@
         "cardMakerPopupBlocked": "La página del creador de tarjetas no se pudo abrir automáticamente. Permite las ventanas emergentes y vuelve a intentarlo, o haz clic en el área de la tarjeta para abrirla manualmente."
     },
     "app": {
+        "storageGatePaused": "El inicio se ha pausado porque el almacenamiento no está listo. Revisa la configuración de la ubicación de almacenamiento o recarga la página para volver a intentarlo.",
+        "storageGateStartupFailed": "No se pudo iniciar la aplicación. Revisa la configuración de la ubicación de almacenamiento y recarga la página para volver a intentarlo.",
+        "storageGateRetryNotice": "El almacenamiento no está listo. Sigue las instrucciones de la página y vuelve a intentarlo.",
+        "storageGateReload": "Recargar",
         "socialOpenFailed": "No se pudo abrir la ventana social: {{error}}",
         "socialUnavailable": "Servicio social no disponible",
         "socialDisabled": "El servicio social está deshabilitado",

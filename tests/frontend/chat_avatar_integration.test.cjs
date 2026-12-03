@@ -689,28 +689,47 @@ test('character-card switch producer republishes the backend switch revision to 
     assert.match(source, /message\.switch_revision = switchRevision/);
 });
 
-test('display update refreshes existing assistant avatars without changing user messages', () => {
-    const h = harness(); const updates = [];
+function attachAssistantAvatarRefresh(h) {
+    const renders = [];
+    const I = h.window.__appReactChatWindowParts = {
+        state: { messages: [] },
+        renderWindow() { renders.push(I.state.messages); }
+    };
+    h.load('static/app/app-react-chat-window/geometry-and-messages.js');
+    for (const event of ['chat-avatar-display-updated', 'chat-avatar-preview-updated', 'chat-avatar-preview-cleared']) {
+        h.window.addEventListener(event, I.refreshAssistantAvatarUrls);
+    }
+    return { I, renders };
+}
+
+test('display update refreshes a long assistant history with one render and leaves user messages alone', () => {
+    const h = harness();
+    const { I, renders } = attachAssistantAvatarRefresh(h);
+    const user = { id: 'user', role: 'user' };
+    const assistants = Array.from({ length: 1000 }, (_, index) => ({
+        id: `assistant-${index}`, role: 'assistant', author: 'Previous', avatarLabel: 'P'
+    }));
+    I.state.messages = [...assistants, user];
     let current = 'data:image/png;base64,CUSTOM';
     h.window.appChatAvatar = { getCurrentAvatarDataUrl: () => current };
-    h.window.reactChatWindowHost = {
-        getState: () => ({ messages: [{ id: 'assistant', role: 'assistant' }, { id: 'user', role: 'user' }] }),
-        updateMessage: (id, patch) => updates.push([id, { ...patch }])
-    };
-    h.load('static/app/app-chat-adapter.js');
+    h.window.appChatAvatarState = { isCustomDataUrl: url => url === 'data:image/png;base64,CUSTOM' };
     h.window.dispatchEvent({ type: 'chat-avatar-display-updated' });
-    assert.equal(updates.length, 1);
-    assert.equal(updates[0][0], 'assistant');
-    assert.equal(updates[0][1].avatarUrl, current);
+    assert.equal(renders.length, 1);
+    assert.equal(I.state.messages.at(-1), user);
+    assert.ok(I.state.messages.slice(0, -1).every(message =>
+        message.avatarUrl === current && message.author === 'A' && message.avatarLabel === 'A'));
+    h.window.dispatchEvent({ type: 'chat-avatar-preview-updated' });
+    assert.equal(renders.length, 1);
     current = '';
     h.window.dispatchEvent({ type: 'chat-avatar-display-updated' });
-    assert.equal(updates[1][1].avatarUrl, undefined);
+    assert.equal(renders.length, 2);
+    assert.equal(I.state.messages[0].avatarUrl, undefined);
 });
 
 for (const pathname of ['/chat', '/chat_full']) {
     for (const scenario of ['matching portrait', 'different model', 'custom avatar']) {
         test(pathname + ': late named model lookup updates an existing reply only for a newly visible portrait (' + scenario + ')', async () => {
-            const h = harness(); const config = deferred(); const writes = []; const updates = [];
+            const h = harness(); const config = deferred(); const writes = [];
             h.window.location.pathname = pathname;
             h.window.__NEKO_MULTI_WINDOW__ = true;
             h.window.lanlan_config.switch_revision = 90;
@@ -732,26 +751,21 @@ for (const pathname of ['/chat', '/chat_full']) {
             };
             h.load('static/app/app-chat-avatar.js');
             const avatar = h.window.appChatAvatar;
-            h.load('static/app/app-chat-adapter.js');
-            const messages = [];
-            h.window.reactChatWindowHost = {
-                getState: () => ({ messages }),
-                updateMessage(id, patch) {
-                    updates.push(id);
-                    Object.assign(messages.find(message => message.id === id), patch);
-                }
-            };
+            const { I, renders } = attachAssistantAvatarRefresh(h);
             const resolution = avatar.onCharacterScopeCommitted('A', 90, true);
-            messages.push({ id: 'reply', role: 'assistant', avatarUrl: avatar.getCurrentAvatarDataUrl() || undefined });
-            messages.push({ id: 'user', role: 'user', avatarUrl: custom || undefined });
-            assert.equal(messages[0].avatarUrl, custom || undefined);
+            I.state.messages = [
+                { id: 'reply', role: 'assistant', author: 'A', avatarLabel: 'A', baseAvatarUrl: '',
+                    avatarUrl: avatar.getCurrentAvatarDataUrl() || undefined },
+                { id: 'user', role: 'user', avatarUrl: custom || undefined }
+            ];
+            assert.equal(I.state.messages[0].avatarUrl, custom || undefined);
             assert.equal(avatar.hasCurrentModelAvatar(), false);
             config.resolve({ success: true, lanlan_name: 'A', model_type: 'live2d', model_path: '/current.json' });
             await resolution;
             assert.equal(avatar.hasCurrentModelAvatar(), scenario !== 'different model');
-            assert.deepEqual(updates, scenario === 'matching portrait' ? ['reply'] : []);
-            assert.equal(messages[0].avatarUrl, scenario === 'matching portrait' ? stored : (custom || undefined));
-            assert.equal(messages[1].avatarUrl, custom || undefined);
+            assert.equal(renders.length, scenario === 'matching portrait' ? 1 : 0);
+            assert.equal(I.state.messages[0].avatarUrl, scenario === 'matching portrait' ? stored : (custom || undefined));
+            assert.equal(I.state.messages[1].avatarUrl, custom || undefined);
             assert.deepEqual(writes, []);
         });
     }

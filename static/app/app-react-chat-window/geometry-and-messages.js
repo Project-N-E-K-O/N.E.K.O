@@ -1579,20 +1579,29 @@
         return baseAvatarUrl || undefined;
     }
 
-    I.refreshAssistantAvatarUrls = function refreshAssistantAvatarUrls(event) {
+    I.refreshAssistantAvatarUrls = function refreshAssistantAvatarUrls() {
+        var author = getCurrentAssistantName();
+        var first = Array.from(author)[0];
+        var avatarLabel = first ? first.toUpperCase() : undefined;
         var changed = false;
-        I.state.messages = I.state.messages.map(function (message) {
+        var messages = I.state.messages.map(function (message) {
             if (!message || message.role !== 'assistant') return message;
             var baseAvatarUrl = fallbackAvatarUrl('assistant', message.baseAvatarUrl || message.avatarUrl || '');
             var avatarUrl = resolveCurrentAssistantAvatarUrl('assistant', baseAvatarUrl);
-            if (message.avatarUrl === avatarUrl && message.baseAvatarUrl === baseAvatarUrl) return message;
+            if (message.author === author && message.avatarLabel === avatarLabel
+                    && message.avatarUrl === avatarUrl && message.baseAvatarUrl === baseAvatarUrl) return message;
             changed = true;
             return Object.assign({}, message, {
+                author: author,
+                avatarLabel: avatarLabel,
                 baseAvatarUrl: baseAvatarUrl,
                 avatarUrl: avatarUrl
             });
         });
-        if (changed) I.renderWindow();
+        if (changed) {
+            I.state.messages = messages;
+            I.renderWindow();
+        }
     }
 
     I.sortMessages = function sortMessages(messages) {

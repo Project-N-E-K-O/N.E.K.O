@@ -717,8 +717,8 @@ app.add_middleware(
 from .compression import StaticCachePolicyMiddleware, StaticCompressionMiddleware
 app.add_middleware(StaticCompressionMiddleware)
 
-# Versioned static URLs (`?v=` tokens the templates already emit) are marked
-# immutable so a reload revalidates only the handful of unversioned files.
+# Revalidate HTML so it carries current asset URLs. CustomStaticFiles owns the
+# immutable caching policy for content-versioned assets.
 app.add_middleware(StaticCachePolicyMiddleware)
 
 # Registered after the body guard so it is the outermost ASGI middleware and

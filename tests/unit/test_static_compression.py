@@ -260,9 +260,10 @@ def _cache_policy_client() -> TestClient:
     return TestClient(app)
 
 
-def test_versioned_static_asset_is_immutable():
-    response = _cache_policy_client().get("/static/app.js?v=20261203-abc")
-    assert response.headers["cache-control"] == "public, max-age=31536000, immutable"
+@pytest.mark.parametrize("version", ["1", "20260618b", "0.9.1-1760000000"])
+def test_document_cache_policy_leaves_static_asset_versions_to_static_handler(version):
+    response = _cache_policy_client().get(f"/static/app.js?v={version}")
+    assert "cache-control" not in response.headers
 
 
 def test_unversioned_static_asset_keeps_server_policy():

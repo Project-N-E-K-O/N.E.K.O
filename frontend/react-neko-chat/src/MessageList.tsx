@@ -120,15 +120,18 @@ function MessageList({
       shouldScrollRef.current = true;
       return;
     }
-    const appendedOne = displayMessages.length === previous.count + 1
+    const appendedOne = (displayMessages.length === previous.count + 1
+      || displayMessages.length === previous.count)
       && displayMessages.length >= 2
       && displayMessages[displayMessages.length - 2].id === previous.lastId;
     if (appendedOne) {
       if (lastMessage?.role === 'user') shouldScrollRef.current = true;
       return;
     }
-    // The same length means a streamed patch of a bubble already on screen.
-    if (displayMessages.length !== previous.count) shouldScrollRef.current = true;
+    // A rewritten history can have the same length as the previous window.
+    if (displayMessages.length !== previous.count || lastMessage?.id !== previous.lastId) {
+      shouldScrollRef.current = true;
+    }
   }, [displayMessages]);
 
   const scheduleScrollToBottom = useCallback(() => {
