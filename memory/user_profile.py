@@ -1310,6 +1310,26 @@ class UserProfileStore:
                 if applied_source_keys_out is not None and _skeys:
                     applied_source_keys_out.update(_skeys)
 
+            def _record_target_sources(
+                target_row: Mapping[str, Any],
+                *,
+                deleted: bool = False,
+                _skeys: list[str] = resolved_skeys,
+            ) -> None:
+                tid = str(target_row.get("id") or "")
+                if tid and tid in added_item_sources:
+                    sec, prev_skeys = added_item_sources[tid]
+                    if deleted:
+                        added_item_sources.pop(tid, None)
+                        if applied_source_keys_out is not None:
+                            applied_source_keys_out.update(prev_skeys)
+                            if _skeys:
+                                applied_source_keys_out.update(_skeys)
+                    else:
+                        added_item_sources[tid] = (sec, prev_skeys + list(_skeys))
+                    return
+                _record_applied_sources(_skeys)
+
             items: list[dict[str, Any]] = profile[section]
             target_id = str(raw.get("target_id") or "").strip()
 
@@ -1329,16 +1349,18 @@ class UserProfileStore:
                 if op == "expire":
                     items.pop(target_idx)
                     counts["expired"] += 1
-                    _record_applied_sources()
+                    _record_target_sources(target, deleted=True)
                     continue
 
                 if op == "weaken":
                     score_key = "heat" if section == "interests" else "confidence"
+                    deleted_target = False
                     if section == "active_concerns":
                         remaining = max(0.0, float(target.get("expires_at", now)) - now)
                         if remaining <= _DAY_SECONDS:
                             items.pop(target_idx)
                             counts["expired"] += 1
+                            deleted_target = True
                         else:
                             target["expires_at"] = now + remaining * 0.5
                             target["updated_at"] = now
@@ -1352,6 +1374,7 @@ class UserProfileStore:
                         if new_val < 0.25:
                             items.pop(target_idx)
                             counts["expired"] += 1
+                            deleted_target = True
                         else:
                             target[score_key] = new_val
                             target["updated_at"] = now
@@ -1360,7 +1383,7 @@ class UserProfileStore:
                                     list(target.get("evidence_ids") or []) + ev_ids, limit=6,
                                 )
                             counts["weakened"] += 1
-                    _record_applied_sources()
+                    _record_target_sources(target, deleted=deleted_target)
                     continue
 
                 # op == "refine"
@@ -1406,7 +1429,7 @@ class UserProfileStore:
                 if resolved_skeys:
                     target["source_keys"] = _normalize_str_list(resolved_skeys, limit=12)
                 counts["refined"] += 1
-                _record_applied_sources()
+                _record_target_sources(target)
                 continue
 
             # op == "add"
@@ -1453,7 +1476,7 @@ class UserProfileStore:
                         )
                     existing["updated_at"] = now
                     counts["refined"] += 1
-                    _record_applied_sources()
+                    _record_target_sources(existing)
                 else:
                     new_id = f"{prefix}_{secrets.token_hex(4)}"
                     items.append({
@@ -1501,7 +1524,7 @@ class UserProfileStore:
                         existing["ttl_days"] = ttl_days
                         existing["expires_at"] = now + ttl_days * _DAY_SECONDS
                     counts["refined"] += 1
-                    _record_applied_sources()
+                    _record_target_sources(existing)
                 elif section == "active_concerns":
                     ttl_days = int(
                         _clamp(
@@ -2075,7 +2098,8 @@ class UserProfileStore:
                         else (shown_skeys - deferred_skeys)
                     )
                     merged_processed = (
-                        set(fresh["meta"].get("processed_source_keys") or []) | newly_processed
+                        (set(fresh["meta"].get("processed_source_keys") or []) | newly_processed)
+                        - deferred_skeys
                     )
                     # Drop keys whose source vanished (except recovering characters)
                     # without imposing an arbitrary truncation cap below the live

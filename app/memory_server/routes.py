@@ -2034,17 +2034,32 @@ async def new_dialog(
     language: str | None = None,
     render_language: str | None = None,
     preempt_summary: bool = False,
+    include_user_profile: bool = True,
 ):
     """``preempt_summary``: the caller is starting a conversation and waits for this response
     (#3601), so a summary LLM call holding the settle lock is abandoned to background
     compression instead of being waited for. Hot-swap preparation leaves it off: the old
-    session is still serving, and the new one should start from the finished summary."""
+    session is still serving, and the new one should start from the finished summary.
+
+    ``include_user_profile``: defaults to True for ordinary dialogue starts; proactive
+    chat passes False so Phase 2 can fetch and revalidate both the shared dialog slice
+    and rhythm slice right before dispatch without stale traits baked into ``inner_thoughts``."""
     request_language = language if is_supported_language_code(language) else render_language
     with language_context(_activate_request_language(request_language)):
         if not preempt_summary:
-            return await _new_dialog(lanlan_name, language, render_language)
+            return await _new_dialog(
+                lanlan_name,
+                language,
+                render_language,
+                include_user_profile=include_user_profile,
+            )
         with runtime._preempting_summaries(validate_lanlan_name(lanlan_name)):
-            return await _new_dialog(lanlan_name, language, render_language)
+            return await _new_dialog(
+                lanlan_name,
+                language,
+                render_language,
+                include_user_profile=include_user_profile,
+            )
 
 
 async def _write_new_dialog_locale(
@@ -2179,6 +2194,8 @@ async def _new_dialog(
     lanlan_name: str,
     language: str | None = None,
     render_language: str | None = None,
+    *,
+    include_user_profile: bool = True,
 ):
     lanlan_name = validate_lanlan_name(lanlan_name)
     from .long_term_sync import consume_for_name
@@ -2335,7 +2352,7 @@ async def _new_dialog(
             )
         result += injected.pinned_prefix
         user_profile_store = getattr(runtime, "user_profile_store", None)
-        if user_profile_store is not None:
+        if include_user_profile and user_profile_store is not None:
             try:
                 shared_profile_block = await user_profile_store.arender_for_dialog(
                     _lang, character_name=lanlan_name,

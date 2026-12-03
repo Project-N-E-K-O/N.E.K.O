@@ -2980,6 +2980,7 @@ def test_thinking_before_invoke_bounded_by_remaining_timeout_and_retry_floor(mon
         status_code = 503
 
     monkeypatch.setattr(thinking_mod, "_compute_transient_backoff", lambda exc: 1.0)
+    _real_sleep = asyncio.sleep
 
     async def fake_sleep(delay: float) -> None:
         clock[0] += delay
@@ -3022,18 +3023,31 @@ def test_thinking_before_invoke_bounded_by_remaining_timeout_and_retry_floor(mon
     assert dispatches[0] == 1
     assert retry_closed[0] == 2
 
-    # 3. If retry before_invoke times out via asyncio.wait_for, original 503 is preserved.
+    # 3a. When the retry post-client gate genuinely hangs until asyncio.timeout
+    # expires, the created retry client is closed, no second dispatch occurs,
+    # and the original 503 is preserved.
+    import time as _real_time
+
+    monkeypatch.setattr(thinking_mod, "time", _real_time)
+    monkeypatch.setattr(thinking_mod, "_MIN_RETRY_REMAINING_SECONDS", 0.02)
+    monkeypatch.setattr(thinking_mod, "_compute_transient_backoff", lambda exc: 0.0)
+    monkeypatch.setattr(thinking_mod.asyncio, "sleep", _real_sleep)
+
     retry_to_calls = [0]
     retry_to_closed = [0]
+    retry_to_dispatches = [0]
 
-    async def hang_on_retry_gate() -> bool:
+    async def hang_on_retry_second_gate() -> bool:
         retry_to_calls[0] += 1
-        if retry_to_calls[0] >= 3:
-            raise TimeoutError("simulated wait_for expiry during retry gate")
+        # Calls 1-2: attempt 1. Call 3: retry pre-client gate.
+        # Call 4: retry post-client gate hangs past the short budget.
+        if retry_to_calls[0] == 4:
+            await asyncio.sleep(5.0)
         return True
 
     class _FlakyLLM2:
         async def ainvoke(self, prompt):
+            retry_to_dispatches[0] += 1
             raise _Transient503("upstream busy 2")
 
         async def aclose(self):
@@ -3047,11 +3061,44 @@ def test_thinking_before_invoke_bounded_by_remaining_timeout_and_retry_floor(mon
         asyncio.run(thinking_mod.ainvoke_thinking(
             {"model": "m", "base_url": "http://localhost", "api_key": "k"},
             "hello",
-            timeout=20.0,
-            call_label="test_retry_gate_timeout_preserves_503",
-            before_invoke=hang_on_retry_gate,
+            timeout=0.08,
+            call_label="test_retry_gate_real_timeout_preserves_503",
+            before_invoke=hang_on_retry_second_gate,
         ))
-    assert retry_to_closed[0] == 1
+    assert retry_to_dispatches[0] == 1
+    assert retry_to_closed[0] == 2
+
+    # 3b. When before_invoke itself actively raises TimeoutError while budget
+    # remains, that callback error propagates unchanged instead of being masked as 503.
+    own_to_calls = [0]
+    own_to_closed = [0]
+
+    async def callback_raises_own_timeout() -> bool:
+        own_to_calls[0] += 1
+        if own_to_calls[0] == 4:
+            raise TimeoutError("gate internal timeout")
+        return True
+
+    class _FlakyLLM3:
+        async def ainvoke(self, prompt):
+            raise _Transient503("upstream busy 3")
+
+        async def aclose(self):
+            own_to_closed[0] += 1
+
+    async def fake_acreate_retry3(api_config, *, timeout, output_cap):
+        return _FlakyLLM3()
+
+    monkeypatch.setattr(thinking_mod, "_acreate", fake_acreate_retry3)
+    with pytest.raises(TimeoutError, match="gate internal timeout"):
+        asyncio.run(thinking_mod.ainvoke_thinking(
+            {"model": "m", "base_url": "http://localhost", "api_key": "k"},
+            "hello",
+            timeout=5.0,
+            call_label="test_retry_gate_own_timeout_propagates",
+            before_invoke=callback_raises_own_timeout,
+        ))
+    assert own_to_closed[0] == 2
 
 
 def test_incremental_twelve_op_cap_keeps_uncovered_evidence_pending_while_empty_advances(
@@ -3229,7 +3276,9 @@ def test_section_cap_preserves_recovering_character_entries(tmp_path, monkeypatc
     assert after["meta"]["last_evidence_fingerprint"] == ""
 
     # Also verify: when identity is 100% full of recovering entries, a healthy add
-    # dropped by recovery-narrowed truncation is deferred from processed_source_keys.
+    # AND a same-batch follow-up mutation on that newly added item dropped by
+    # recovery-narrowed truncation are BOTH deferred and removed even if one of
+    # their source keys was already present in processed_source_keys.
     prof_full = store.load_profile(now=_T0 + 200)
     prof_full["identity"] = [
         {
@@ -3242,21 +3291,41 @@ def test_section_cap_preserves_recovering_character_entries(tmp_path, monkeypatc
         }
         for idx in range(cap)
     ]
-    prof_full["meta"]["processed_source_keys"] = [rec_skey]
+    # Pre-seed ev[0] as already processed from a prior pass to verify explicit
+    # deferral also removes it from the merged watermark.
+    prof_full["meta"]["processed_source_keys"] = [rec_skey, ev[0]["source_key"]]
     prof_full["meta"]["last_incremental_at"] = None
     prof_full["meta"]["last_incremental_attempt_at"] = None
     with open(store.profile_path, "w", encoding="utf-8") as f:
         json.dump(prof_full, f, ensure_ascii=False)
 
     async def fake_inc_blocked(prompt: str, *, should_call_model=None):
+        # Extract the exact ev_ids for ev[0] (pre-processed) and ev[1] (unprocessed)
+        # so we reference both an already-processed source and a fresh same-batch
+        # follow-up source regardless of serialization ordering.
+        import re as _re
+        ev0_match = _re.search(rf"\[(ev_\d+)\][^\n]*{_re.escape(ev[0]['text'])}", prompt)
+        ev1_match = _re.search(rf"\[(ev_\d+)\][^\n]*{_re.escape(ev[1]['text'])}", prompt)
+        assert ev0_match and ev1_match
+        ev0_id = ev0_match.group(1)
+        ev1_id = ev1_match.group(1)
         return (
-            [{
-                "op": "add",
-                "section": "identity",
-                "text": "被恢复占位暂缓的新身份",
-                "confidence": 0.9,
-                "evidence_ids": ["ev_1"],
-            }],
+            [
+                {
+                    "op": "add",
+                    "section": "identity",
+                    "text": "被恢复占位暂缓的新身份",
+                    "confidence": 0.9,
+                    "evidence_ids": [ev0_id],
+                },
+                {
+                    "op": "add",
+                    "section": "identity",
+                    "text": "被恢复占位暂缓的新身份",
+                    "confidence": 0.95,
+                    "evidence_ids": [ev1_id],
+                },
+            ],
             False,
         )
 
@@ -3266,7 +3335,9 @@ def test_section_cap_preserves_recovering_character_entries(tmp_path, monkeypatc
     after_blocked = store.load_profile(now=_T0 + 300)
     assert len(after_blocked["identity"]) == cap
     assert all(row["id"].startswith("id_rec_full_") for row in after_blocked["identity"])
+    # Both ev[0] (pre-existing watermark!) and ev[1] (same-batch follow-up add!) are absent.
     assert ev[0]["source_key"] not in after_blocked["meta"]["processed_source_keys"]
+    assert ev[1]["source_key"] not in after_blocked["meta"]["processed_source_keys"]
     assert after_blocked["meta"]["last_evidence_fingerprint"] == ""
 
 
@@ -3403,4 +3474,93 @@ def test_idle_maintenance_dispatch_gate_rechecks_fence_after_powerful_memory(mon
     monkeypatch.setattr(evidence_loops, "_last_user_profile_idle_check_mono", None)
     asyncio.run(evidence_loops._maintain_shared_user_profile())
     assert gate_results == [False]
+
+
+def test_proactive_new_dialog_omits_shared_profile_and_phase2_revalidates_both_slices(
+    tmp_path, monkeypatch,
+):
+    import inspect
+    from app.memory_server import routes, runtime
+    from main_logic.proactive_chat import service as proactive_service
+
+    chars = {"主人": {"档案名": "阿明"}, "猫娘": {"小天": {"share_user_profile": True}}}
+    store = _make_store(tmp_path, characters=chars)
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {"facts": [{"id": "p1", "text": "在北京做后端研发"}]},
+    })
+    ev, _, _, _ = store._collect_private_evidence_with_state(characters_data=chars)
+    skey = ev[0]["source_key"]
+    prof = store.load_profile(now=_T0)
+    prof["identity"].append({
+        "id": "id_1",
+        "text": "后端研发工程师",
+        "confidence": 0.9,
+        "evidence_ids": ["ev_1"],
+        "source_keys": [skey],
+        "updated_at": _T0,
+    })
+    prof["activity_rhythm"] = {
+        "weekday_hours": [0] * 20 + [5, 5, 2, 0],
+        "weekend_hours": [0] * 24,
+        "total_samples": 12,
+        "last_recorded_at": _T0,
+    }
+    with open(store.profile_path, "w", encoding="utf-8") as f:
+        json.dump(prof, f, ensure_ascii=False)
+
+    monkeypatch.setattr(runtime, "user_profile_store", store)
+
+    # 1. Phase 2 helper requests include_dialog=1 and returns BOTH dialog and rhythm slices.
+    seen_params: list[dict] = []
+
+    async def fake_get(url, params=None, timeout=None):
+        seen_params.append(dict(params or {}))
+        include_dialog = (params or {}).get("include_dialog", "1") != "0"
+        body = await routes.api_user_profile(
+            "小天",
+            lang=(params or {}).get("lang"),
+            include_dialog=include_dialog,
+        )
+        return SimpleNamespace(status_code=200, json=lambda: body)
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client",
+        lambda: SimpleNamespace(get=fake_get),
+    )
+
+    dialog_on, p2_on = asyncio.run(
+        proactive_service._fetch_proactive_phase2_user_profile_slices("小天", "zh")
+    )
+    assert seen_params[-1]["include_dialog"] == "1"
+    assert "后端研发工程师" in dialog_on
+    assert "晚间 (18:00-24:00)" in p2_on
+
+    # 2. If character opts out during Phase 1, Phase 2 revalidation clears BOTH slices.
+    chars["猫娘"]["小天"]["share_user_profile"] = False
+    dialog_off, p2_off = asyncio.run(
+        proactive_service._fetch_proactive_phase2_user_profile_slices("小天", "zh")
+    )
+    assert dialog_off == ""
+    assert p2_off == ""
+
+    # 3. /new_dialog endpoint forwards include_user_profile cleanly (default True, False for proactive).
+    forwarded: list[bool] = []
+
+    async def fake_inner_new_dialog(
+        lanlan_name, language=None, render_language=None, *, include_user_profile=True,
+    ):
+        forwarded.append(include_user_profile)
+        return "ok"
+
+    monkeypatch.setattr(routes, "_new_dialog", fake_inner_new_dialog)
+    asyncio.run(routes.new_dialog("小天"))
+    asyncio.run(routes.new_dialog("小天", include_user_profile=False))
+    assert forwarded == [True, False]
+
+    # 4. handle_proactive_chat passes include_user_profile=0 to /new_dialog and refreshes Phase 2.
+    src = inspect.getsource(proactive_service.handle_proactive_chat)
+    assert '"include_user_profile": "0"' in src
+    assert "_fetch_proactive_phase2_user_profile_slices(" in src
+    assert "inner_thoughts=phase2_inner_thoughts" in src
+
 

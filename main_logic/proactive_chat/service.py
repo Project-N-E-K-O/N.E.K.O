@@ -323,6 +323,41 @@ def _open_threads_for_activity_state(
     return list(fresh_open_threads or [])
 
 
+async def _fetch_user_profile_payload(
+    lanlan_name: str,
+    lang: str,
+    *,
+    include_dialog: bool,
+    memory_server_port: int = MEMORY_SERVER_PORT,
+) -> dict[str, Any] | None:
+    """Fetch raw ``/user_profile/{lanlan_name}`` JSON payload, failing closed to None."""
+    try:
+        from utils.internal_http_client import get_internal_http_client
+
+        client = get_internal_http_client()
+        query_params: dict[str, str] = {
+            "include_dialog": "1" if include_dialog else "0",
+        }
+        if lang:
+            query_params["lang"] = lang
+        resp = await client.get(
+            f"http://127.0.0.1:{memory_server_port}/user_profile/{lanlan_name}",
+            params=query_params,
+            timeout=2.0,
+        )
+        if resp.status_code != 200:
+            return None
+        payload = resp.json()
+        if not isinstance(payload, dict) or not payload.get("enabled"):
+            return None
+        return payload
+    except Exception as exc:
+        logger.debug(
+            f"[{lanlan_name}] 共享用户画像切片获取失败（不影响主流程）: {type(exc).__name__}"
+        )
+        return None
+
+
 async def _fetch_proactive_user_profile_slices(
     lanlan_name: str,
     lang: str,
@@ -335,31 +370,43 @@ async def _fetch_proactive_user_profile_slices(
     Fails open to ``("", "")`` on any transport or schema error so proactive chat
     never stalls or fails.
     """
-    try:
-        from utils.internal_http_client import get_internal_http_client
-
-        client = get_internal_http_client()
-        query_params: dict[str, str] = {"include_dialog": "0"}
-        if lang:
-            query_params["lang"] = lang
-        resp = await client.get(
-            f"http://127.0.0.1:{memory_server_port}/user_profile/{lanlan_name}",
-            params=query_params,
-            timeout=2.0,
-        )
-        if resp.status_code != 200:
-            return "", ""
-        payload = resp.json()
-        if not isinstance(payload, dict) or not payload.get("enabled"):
-            return "", ""
-        p1 = str(payload.get("proactive_p1") or "").strip()
-        p2 = str(payload.get("proactive_p2") or "").strip()
-        return p1, p2
-    except Exception as exc:
-        logger.debug(
-            f"[{lanlan_name}] 共享用户画像切片获取失败（不影响主流程）: {type(exc).__name__}"
-        )
+    payload = await _fetch_user_profile_payload(
+        lanlan_name,
+        lang,
+        include_dialog=False,
+        memory_server_port=memory_server_port,
+    )
+    if payload is None:
         return "", ""
+    p1 = str(payload.get("proactive_p1") or "").strip()
+    p2 = str(payload.get("proactive_p2") or "").strip()
+    return p1, p2
+
+
+async def _fetch_proactive_phase2_user_profile_slices(
+    lanlan_name: str,
+    lang: str,
+    *,
+    memory_server_port: int = MEMORY_SERVER_PORT,
+) -> tuple[str, str]:
+    """Fetch freshly revalidated ``(dialog, proactive_p2)`` slices for Phase 2 prompt assembly.
+
+    Keeping cross-character dialog traits out of ``/new_dialog`` for proactive turns
+    and fetching both ``dialog`` and ``proactive_p2`` here in one request ensures
+    that opting out of ``share_user_profile`` during Phase 1 removes both slices
+    from Phase 2 while preserving the character's own ``inner_thoughts``.
+    """
+    payload = await _fetch_user_profile_payload(
+        lanlan_name,
+        lang,
+        include_dialog=True,
+        memory_server_port=memory_server_port,
+    )
+    if payload is None:
+        return "", ""
+    dialog = str(payload.get("dialog") or "").strip()
+    p2 = str(payload.get("proactive_p2") or "").strip()
+    return dialog, p2
 
 
 def _offered_commitment_ids(commitment: dict[str, Any] | None) -> list[Any]:
@@ -1685,7 +1732,10 @@ async def handle_proactive_chat(
             _pt_client = get_internal_http_client()
             resp = await _pt_client.get(
                 f"http://127.0.0.1:{MEMORY_SERVER_PORT}/new_dialog/{lanlan_name}",
-                params=_new_dialog_locale_params(command, mgr),
+                params={
+                    **_new_dialog_locale_params(command, mgr),
+                    "include_user_profile": "0",
+                },
                 timeout=5.0,
             )
             resp.raise_for_status()  # Check for HTTP errors explicitly
@@ -1821,12 +1871,13 @@ async def handle_proactive_chat(
                 )
             )
 
-        # Shared cross-character user profile slices (Phase 1: interests/fatigue,
-        # gated by _allow_reminiscence during restricted_screen_only; Phase 2 /
-        # Messenger Cat: 0-LLM activity rhythm only, since dialog traits already
-        # arrive via /new_dialog). Derived purely from private dialogue, so
+        # Shared cross-character user profile Phase 1 slice (interests/fatigue,
+        # gated by _allow_reminiscence during restricted_screen_only). Phase 2
+        # fetches both dialog traits and 0-LLM activity rhythm freshly right
+        # before Phase 2 prompt assembly (while /new_dialog passed
+        # include_user_profile=0). Derived purely from private dialogue, so
         # intentionally independent of privacy mode.
-        user_profile_p1_section, user_profile_p2_section = (
+        user_profile_p1_section, _ = (
             await _fetch_proactive_user_profile_slices(
                 lanlan_name,
                 topic_hook_lang,
@@ -2654,27 +2705,35 @@ async def handle_proactive_chat(
         # Use enriched_memory_context with reminiscence cues, not raw memory_context.
         # Keep open_threads in activity state section above, outside memory_context.
         phase2_memory_context = memory_context
-        if user_profile_p2_section:
-            if _round_preempted():
-                return await _end_proactive(
-                    ProactiveChatResult(
-                        body=_proactive_preempted_json("phase1_pre_prepare")
-                    )
+        if _round_preempted():
+            return await _end_proactive(
+                ProactiveChatResult(
+                    body=_proactive_preempted_json("phase1_pre_prepare")
                 )
-            # Re-fetch Phase 2 slice right before prompt assembly so toggling
-            # share_user_profile off during Phase 1 immediately withholds
-            # rhythm context from Phase 2 without relying on _round_preempted().
-            _, user_profile_p2_section = await _fetch_proactive_user_profile_slices(
+            )
+        # Re-fetch both Phase 2 shared-profile slices (dialog traits + 0-LLM rhythm)
+        # right before Phase 2 prompt assembly (while /new_dialog above passed
+        # include_user_profile=0) so toggling share_user_profile off during Phase 1
+        # withholds BOTH cross-character dialog traits and rhythm from Phase 2 while
+        # preserving the character's own inner_thoughts.
+        user_profile_dialog_section, user_profile_p2_section = (
+            await _fetch_proactive_phase2_user_profile_slices(
                 lanlan_name,
                 proactive_lang,
                 memory_server_port=MEMORY_SERVER_PORT,
             )
-            if user_profile_p2_section:
-                phase2_memory_context = (
-                    phase2_memory_context + "\n" + user_profile_p2_section
-                    if phase2_memory_context
-                    else user_profile_p2_section
-                )
+        )
+        phase2_inner_thoughts = (
+            f"{user_profile_dialog_section}\n\n{inner_thoughts}"
+            if user_profile_dialog_section and inner_thoughts
+            else (user_profile_dialog_section or inner_thoughts)
+        )
+        if user_profile_p2_section:
+            phase2_memory_context = (
+                phase2_memory_context + "\n" + user_profile_p2_section
+                if phase2_memory_context
+                else user_profile_p2_section
+            )
         if followup_topics_prompt:
             phase2_memory_context = phase2_memory_context + "\n" + followup_topics_prompt
 
@@ -2692,7 +2751,7 @@ async def handle_proactive_chat(
         phase2_prompt_context = Phase2PromptContext(
             music_playing_hint=music_playing_hint,
             character_prompt=character_prompt,
-            inner_thoughts=inner_thoughts,
+            inner_thoughts=phase2_inner_thoughts,
             state_section=state_section,
             memory_context=phase2_memory_context,
             recent_chats_section=proactive_chat_history_prompt,

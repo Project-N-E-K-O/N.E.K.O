@@ -267,9 +267,10 @@ async def ainvoke_thinking(
             raise TimeoutError(f"{call_label}: timeout budget exhausted before before_invoke")
         assert before_invoke is not None
         try:
-            allowed = await asyncio.wait_for(before_invoke(), timeout=remaining)
+            async with asyncio.timeout(remaining) as gate_timeout:
+                allowed = await before_invoke()
         except TimeoutError:
-            if pending_transient_exc is not None:
+            if gate_timeout.expired() and pending_transient_exc is not None:
                 raise pending_transient_exc from None
             raise
         if not allowed:
