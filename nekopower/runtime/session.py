@@ -3805,6 +3805,11 @@ class TaskAgentSession(SessionInbox):
                     flags=re.IGNORECASE,
                 )
                 decoded = re.sub(r"(?m)^(?=--- [^\r\n]+ ---\r?$)", "  ", decoded)
+                decoded = re.sub(
+                    r"(?m)^(?=- [^\r\n]+?: \[deleted on disk since last read\]\r?$)",
+                    "  ",
+                    decoded,
+                )
                 header_prefix = f"--- {path} ---\n"
                 raw_tokens = count_tokens(decoded)
                 plain_cap = min(per_file_cap, available - used - count_tokens(header_prefix) - 2)
@@ -5205,6 +5210,7 @@ class TaskAgentSession(SessionInbox):
         needs_disk = False
         cancelled = False
         error: str | None = None
+        model_attempted = False
         try:
             # Snapshot current in-memory transcript without mutating or persisting anything.
             snapshot: list[AgentMessage] = list(self.harness.message_list)
@@ -5246,6 +5252,7 @@ class TaskAgentSession(SessionInbox):
                 ephem_extra: dict[str, Any] = {}
                 if isinstance(self._model, LLMClientProvider):
                     ephem_extra["used_fallback_out"] = ephem_fallback_flag
+                model_attempted = True
                 reply = await self._model.complete(
                     system=self._system,
                     messages=repaired,
@@ -5298,6 +5305,7 @@ class TaskAgentSession(SessionInbox):
                 needs_disk=needs_disk,
                 cancelled=cancelled,
                 error=error,
+                model_attempted=model_attempted,
             )
         )
 

@@ -1081,13 +1081,55 @@ class TidyMixin:
 
         def apply_all() -> int:
             paths = self._paths()
+            tombstones = frozenset(self._usage_tombstone)
+            usage_data = self._usage_in(paths.usage_file())
+            window_start = now - SPACE_UNUSED_ENTRY_EXPIRE_SECONDS
+            scope_active: dict[str | None, bool] = {}
+
+            def is_scope_active(target_scope: str | None) -> bool:
+                cached = scope_active.get(target_scope)
+                if cached is not None:
+                    return cached
+                scope_bucket = usage_data.get(self._usage_key(target_scope), {})
+                if not scope_bucket:
+                    scope_active[target_scope] = False
+                    return False
+                mem_dir = paths.memory_dir(target_scope)
+                live_reads = 0
+                for eid, stats in scope_bucket.items():
+                    if (target_scope, eid) in tombstones:
+                        continue
+                    reads_val = max(0, int(stats.get("reads") or 0))
+                    if reads_val <= 0 or float(stats.get("last_read_at") or 0.0) < window_start:
+                        continue
+                    raw_text = self._read_text(mem_dir / f"{eid}.md")
+                    if raw_text is None:
+                        continue
+                    expected_id = stats.get("identity")
+                    if expected_id and self._entry_usage_tag(raw_text) != expected_id:
+                        continue
+                    live_reads += reads_val
+                    if live_reads >= SPACE_UNUSED_MIN_LAYER_READS:
+                        scope_active[target_scope] = True
+                        return True
+                scope_active[target_scope] = False
+                return False
+
             expired_count = 0
             for scope, entry_id, expected_mark in stale:
+                if not is_scope_active(scope):
+                    continue
                 path = paths.memory_dir(scope) / f"{entry_id}.md"
                 current_text = self._read_text(path)
                 if current_text is None:
                     continue
-                live_stats = self._usage_for_entry(scope, entry_id, current_text).get(entry_id)
+                live_stats: dict[str, Any] | None = None
+                if (scope, entry_id) not in tombstones:
+                    candidate_stats = usage_data.get(self._usage_key(scope), {}).get(entry_id)
+                    if candidate_stats:
+                        expected_id = candidate_stats.get("identity")
+                        if not expected_id or self._entry_usage_tag(current_text) == expected_id:
+                            live_stats = candidate_stats
                 if live_stats and (
                     int(live_stats.get("reads") or 0) > 0
                     or int(live_stats.get("prefetches") or 0) > 0

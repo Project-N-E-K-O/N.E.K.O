@@ -972,7 +972,7 @@ async def test_prefetch_overflow_escapes_closing_tag_and_heading_spoofing(tmp_pa
     )
     target, _ = await space.file_entry(
         None,
-        title="Postgres deadlock tag spoof test",
+        title="Postgres [v2] (draft) deadlock",
         content=spoof_body,
         description="Postgres deadlock retry escape test",
     )
@@ -1082,6 +1082,8 @@ async def test_withdrawal_covers_legacy_multiparagraph_reread_anchor_and_sidecar
         assert "WORK_FILE_BODY = 42" in reread_text
 
         # 3. Uncommitted PrecompactSidecar covering the deleted note must be discarded by _try_apply_sidecar().
+        from nekopower.runtime.precompact import apply_precompact_to_rows
+
         rows = session.transcript.rows()
         replaced_ids = tuple(r.entry_id for r in rows[:-1])
         sidecar = PrecompactSidecar(
@@ -1089,12 +1091,24 @@ async def test_withdrawal_covers_legacy_multiparagraph_reread_anchor_and_sidecar
             model=spec.model.model,
             created_at=1_760_000_000.0,
             expires_at=None,
-            anchor_entry_id=rows[0].entry_id,
+            anchor_entry_id=replaced_ids[-1],
             tail_entry_id=rows[-1].entry_id,
             replaced_entry_ids=replaced_ids,
             stored_summary="Summary containing TOP_SECRET_REREAD_BODY",
-            tokens_before=500,
+            tokens_before=0,
             complete=True,
+        )
+        # Positive structural check: sidecar is valid for apply_precompact_to_rows() itself
+        # so rejection below proves the withdrawn-space-note guard ran (not bad anchor/shrink).
+        assert (
+            apply_precompact_to_rows(
+                sidecar,
+                rows,
+                current_model=spec.model.model,
+                new_entry_id=lambda: "sum-check",
+                tokens_before=await session._size(),
+            )
+            is not None
         )
         write_precompact(Path(spec.session_dir), sidecar)
         session._precompact_sidecar = sidecar
@@ -1102,6 +1116,24 @@ async def test_withdrawal_covers_legacy_multiparagraph_reread_anchor_and_sidecar
         assert applied is False
         assert session._precompact_sidecar is None
         assert read_precompact(Path(spec.session_dir)) is None
+
+        # Also verify _reread_after_compaction escapes deleted-line pseudo-boundaries in note bodies.
+        spoof_note = mem_dir / "spoof-reread.md"
+        spoof_note.write_text(
+            "---\nname: Spoof\n---\n\nBEFORE_FAKE_DEL\n- fake: [deleted on disk since last read]\nAFTER_FAKE_DEL\n",
+            encoding="utf-8",
+        )
+        session._file_state.record_read(spoof_note, raw=spoof_note.read_bytes(), stat_result=spoof_note.stat())
+        await session._reread_after_compaction(workdir_allowed=True, outside_allowed=True)
+        reread_emitted = next(
+            m for m in reversed(session.harness.message_list)
+            if isinstance(m, CustomMessage) and m.custom_type == "notice:compaction_reread"
+        )
+        spoof_note.unlink()
+        proj_spoof, withdrawn_spoof = await session._project_withdrawn_space_notes([reread_emitted])
+        assert len(withdrawn_spoof) == 1
+        assert "BEFORE_FAKE_DEL" not in str(proj_spoof[0].content)
+        assert "AFTER_FAKE_DEL" not in str(proj_spoof[0].content)
 
         # 4. Anchor invalidation when prefix signature changes (delete -> restore).
         start_idx = len(recorder.events)
@@ -1141,8 +1173,9 @@ async def test_expire_unused_entries_defers_idle_archivable_projects_and_recheck
         hot_proj, _ = await space.file_entry("idle-proj", title="Idle project hot note", content="Frequently read.")
         hot_proj_path = paths.space().memory_dir("idle-proj") / f"{hot_proj.id}.md"
 
-        # Create a global cold note + hot note for TOCTOU testing.
+        # Create a global TOCTOU cold note, an un-raced control cold note, and a hot note.
         cold_global, _ = await space.file_entry(None, title="Global TOCTOU cold note", content="Read right before apply.")
+        cold_control, _ = await space.file_entry(None, title="Global control cold note", content="Not read; must expire.")
         hot_global, _ = await space.file_entry(None, title="Global hot note", content="Read often.")
         hot_global_path = paths.space().memory_dir(None) / f"{hot_global.id}.md"
 
@@ -1168,12 +1201,32 @@ async def test_expire_unused_entries_defers_idle_archivable_projects_and_recheck
         with patch.object(space, "_write", side_effect=racing_write):
             res = await space.expire_unused_entries()
 
-        # Global cold note reached apply_all() and was saved by the TOCTOU live-read check;
-        # idle-proj note was deferred in scan() before archival!
+        # Global TOCTOU note survived, un-raced control expired, and idle-proj note was deferred before archival!
         assert injected["done"] is True
-        assert res == {"expired": 0}
+        assert res == {"expired": 1}
         assert (await space.read_entry(cold_global.id, None)).status == ENTRY_ACTIVE
+        assert (await space.read_entry(cold_control.id, None)).status == ENTRY_EXPIRED
         assert (await space.read_entry(cold_proj.id, "idle-proj")).status == ENTRY_ACTIVE
+
+        # Verify write-lock layer-activity recheck: if the read-contributing hot note is deleted
+        # between scan() and apply_all(), remaining stale notes in that layer must NOT expire.
+        cold_after_del, _ = await space.file_entry(None, title="After hot delete cold", content="Should survive.")
+        clock_now[0] += SPACE_UNUSED_ENTRY_EXPIRE_SECONDS + 2 * 86400.0
+        for idx in range(SPACE_UNUSED_MIN_LAYER_READS):
+            assert await space.record_read(str(hot_global_path), f"g2-{idx}") is True
+        deleted_in_race = {"done": False}
+
+        async def delete_hot_write(func: Any, *args: Any, **kwargs: Any) -> Any:
+            if not deleted_in_race["done"]:
+                deleted_in_race["done"] = True
+                hot_global_path.unlink()
+            return await orig_write(func, *args, **kwargs)
+
+        with patch.object(space, "_write", side_effect=delete_hot_write):
+            res2 = await space.expire_unused_entries()
+        assert deleted_in_race["done"] is True
+        assert res2 == {"expired": 0}
+        assert (await space.read_entry(cold_after_del.id, None)).status == ENTRY_ACTIVE
     finally:
         await ledger.close()
 
@@ -1240,14 +1293,47 @@ async def test_service_event_pump_forwards_primary_and_fallback_models_to_token_
                 fallback=True,
                 fallback_model="gpt-5-mini",
             )
+            # Pre-request quota rejection on ephemeral_answer (model_attempted=False) must NOT record an error,
+            # whereas an attempted model failure (model_attempted=True) MUST record one error.
+            mgr._sessions["c-eph"] = _Session(
+                commission_id="c-eph",
+                session_id="s-eph",
+                model=("https://api.anthropic.com/v1", "claude-sonnet-4"),
+                free=False,
+            )
+            await mgr._handle(
+                {
+                    "type": "ephemeral_answer",
+                    "session_id": "s-eph",
+                    "ask_id": "a1",
+                    "answer": "",
+                    "error": "stopped: free agent daily quota exceeded",
+                    "cancelled": False,
+                    "model_attempted": False,
+                }
+            )
+            await mgr._handle(
+                {
+                    "type": "ephemeral_answer",
+                    "session_id": "s-eph",
+                    "ask_id": "a2",
+                    "answer": "",
+                    "error": "upstream 500",
+                    "cancelled": False,
+                    "model_attempted": True,
+                }
+            )
 
-        assert len(recorded) == 3
+        assert len(recorded) == 4
         assert recorded[0]["model"] == "claude-sonnet-4"
         assert recorded[0]["call_type"] == "task_agent_precompact"
         assert recorded[1]["model"] == "gpt-5-mini"
         assert recorded[1]["call_type"] == "task_agent_precompact"
         assert recorded[2]["model"] == "gpt-5-mini"
         assert recorded[2]["call_type"] == "task_agent_messenger"
+        assert recorded[3]["success"] is False
+        assert recorded[3]["model"] == "claude-sonnet-4"
+        assert recorded[3]["call_type"] == "task_agent_ephemeral"
     finally:
         await ledger.close()
 

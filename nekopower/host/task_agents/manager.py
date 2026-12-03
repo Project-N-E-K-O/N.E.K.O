@@ -4009,7 +4009,7 @@ class TaskAgentManager(
         spoken_of = str(event.get("session_id") or "")
         if kind == "ephemeral_answer":
             ask_id = str(event.get("ask_id") or "")
-            if event.get("error") and not event.get("cancelled"):
+            if event.get("error") and not event.get("cancelled") and event.get("model_attempted"):
                 eph_session = next(
                     (item for item in self._sessions.values() if item.session_id == spoken_of),
                     None,

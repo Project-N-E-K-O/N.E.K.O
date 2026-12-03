@@ -618,6 +618,7 @@ class EphemeralAnswerEvent(_SessionEvent):
     error: str | None = None
     cancelled: bool = False
     needs_disk: bool = False
+    model_attempted: bool = False
 
 
 class ForkedEvent(_SessionEvent):

@@ -879,6 +879,15 @@ class IdleCompactMixin:
                     elif kind == "error" and event.get("command") in ("close", "start"):
                         # It was never there, or is gone already.
                         return
+                    elif (
+                        kind == "ended"
+                        and event.get("reason") == "error"
+                        and event.get("error") != PROCESS_EXITED_ERROR
+                    ):
+                        self._record_token_tracker_error(
+                            model=model_name or "task_agent",
+                            call_type=call_type,
+                        )
                     elif kind == "ended" and event.get("error") == PROCESS_EXITED_ERROR:
                         # The runtime process went away, and the session with it.
                         return
