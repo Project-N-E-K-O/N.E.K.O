@@ -777,6 +777,8 @@ def _build_task_outcome_block(
     validated_artifacts: list[dict[str, Any]],
     *,
     cb_status: str,
+    lanlan_name: str = "",
+    master_name: str = "",
 ) -> dict[str, Any] | None:
     """Construct a structured ``task_outcome`` companion block when substantive output exists."""
     commission_id = str(event.get("task_id") or "").strip()
@@ -793,6 +795,7 @@ def _build_task_outcome_block(
         landed_count = 0
     has_diff = bool(event.get("has_diff")) or landed_count > 0
     has_plan = bool(event.get("has_plan"))
+    raw_ui_notice = event.get("ui_notice") if isinstance(event.get("ui_notice"), dict) and event.get("ui_notice") else None
     raw_error = str(event.get("error_message") or "").strip()
     is_failure_like = (
         not bool(event.get("success", True))
@@ -818,6 +821,7 @@ def _build_task_outcome_block(
         or is_failure_like
         or raw_highlights
         or has_substantive_text_ref
+        or raw_ui_notice is not None
     ):
         return None
 
@@ -860,10 +864,20 @@ def _build_task_outcome_block(
     if highlights:
         block["highlights"] = highlights[:3]
 
+    if raw_ui_notice is not None:
+        block["uiNotice"] = _apply_role_placeholders_to_ui_notice(
+            raw_ui_notice,
+            lanlan_name=lanlan_name,
+            master_name=master_name,
+        )
+
     if is_failure_like or raw_error:
         from nekopower.host.commission_archive import extract_error_preview
 
-        err_source = raw_error or str(event.get("summary") or event.get("text") or "").strip()
+        if raw_ui_notice is not None:
+            err_source = raw_error or str(event.get("text") or event.get("summary") or "").strip()
+        else:
+            err_source = raw_error or str(event.get("summary") or event.get("text") or "").strip()
         err_preview = extract_error_preview(err_source)
         if err_preview:
             block["errorPreview"] = err_preview
@@ -976,7 +990,13 @@ async def _stage_task_outcome_for_event(
     image_blocks, validated_artifacts, validated_digests = await _collect_validated_task_agent_media(event)
     if not _task_outcome_generation_matches(mgr, expected_generation):
         return None, False, False, False, None
-    outcome_block = _build_task_outcome_block(event, validated_artifacts, cb_status=cb_status)
+    outcome_block = _build_task_outcome_block(
+        event,
+        validated_artifacts,
+        cb_status=cb_status,
+        lanlan_name=getattr(mgr, "lanlan_name", "") or "",
+        master_name=getattr(mgr, "master_name", "") or "",
+    )
 
     from main_logic.core.callback_render import ws_supports_capability
 
@@ -2582,6 +2602,8 @@ async def _handle_agent_event(event: dict):
                             "source": "brain",
                             "status": cb_status,
                         }
+                        if event.get("task_id"):
+                            notif["task_id"] = str(event["task_id"])
                         if isinstance(event.get("ui_notice"), dict) and event["ui_notice"]:
                             notif["ui_notice"] = _apply_role_placeholders_to_ui_notice(
                                 event["ui_notice"],
@@ -2701,6 +2723,8 @@ async def _handle_agent_event(event: dict):
                         "source": event.get("source", "brain"),
                         "status": event.get("status", "error"),
                     }
+                    if event.get("task_id"):
+                        notif["task_id"] = str(event["task_id"])
                     if isinstance(event.get("ui_notice"), dict) and event["ui_notice"]:
                         notif["ui_notice"] = _apply_role_placeholders_to_ui_notice(
                             event["ui_notice"],

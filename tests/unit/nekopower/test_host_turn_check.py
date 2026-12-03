@@ -1046,7 +1046,10 @@ async def test_what_a_restart_cut_off_is_reported_with_her_next_turn(server, tmp
 
     second = make_host(tmp_path, server, decision_llm=FakeDecisionLLM())
     try:
+        from config.prompts.prompts_nekopower_brain import TASK_AGENT_FAILED_FALLBACK_EN
+
         reports = {item.payload["task_id"]: item.payload for item in await outbox(second, "task_result")}
+        expected_fallback = TASK_AGENT_FAILED_FALLBACK_EN["hostRestart"]
 
         # Her own tasks that are not silent; never a task agent's own task agent.
         assert set(reports) == {plugin_task.id, agent_task.id}
@@ -1057,6 +1060,12 @@ async def test_what_a_restart_cut_off_is_reported_with_her_next_turn(server, tmp
             assert (payload["status"], payload["success"], payload["channel"]) == ("failed", False, channel)
             # With her next turn: no model call of its own is spent on it.
             assert payload["delivery_mode"] == "passive"
+            # HUD receives structured ui_notice + single-language English fallback regardless of commission.lang.
+            assert payload["text"] == expected_fallback
+            assert payload["error_message"] == expected_fallback
+            assert payload["ui_notice"] == {
+                "parts": [{"key": "agent.hudNotice.taskFailed.hostRestart", "fallback": expected_fallback}]
+            }
         for commission in (plugin_task, agent_task, child, quiet):
             assert (await second.ledger.get(commission.id)).status == "failed"
     finally:

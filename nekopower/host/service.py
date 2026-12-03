@@ -426,21 +426,33 @@ class NekoPowerHost:
 
         It was failed when the ledger was opened. She is told along with her
         next turn (``passive``): nothing wakes her for it, so it costs no
-        model call of its own. Runs on the ledger thread.
+        model call of its own. The HUD renders localized copy via ``ui_notice``
+        with a single-language English fallback. Runs on the ledger thread.
         """
-        from config.prompts.prompts_nekopower_brain import HOST_RESTART_FAILED_TEXT
+        from config.prompts.prompts_nekopower_brain import HOST_RESTART_FAILED_TEXT, TASK_AGENT_FAILED_FALLBACK_EN
         from nekopower.host.task_brain import _texts
 
         if commission.delivery == "silent":
             return None
-        text = _texts(HOST_RESTART_FAILED_TEXT, commission.lang or "en")
+        llm_text = _texts(HOST_RESTART_FAILED_TEXT, commission.lang or "en")
+        shown = TASK_AGENT_FAILED_FALLBACK_EN["hostRestart"]
+        ui_notice = {
+            "parts": [
+                {
+                    "key": "agent.hudNotice.taskFailed.hostRestart",
+                    "fallback": shown,
+                }
+            ]
+        }
         return self.reporter.task_result_report(
             commission,
             channel=CHANNEL_PLUGIN if commission.route == "plugin" else CHANNEL_TASK_AGENT,
             success=False,
-            summary=text,
-            detail=text,
-            error_message=text,
+            summary=llm_text,
+            shown=shown,
+            ui_notice=ui_notice,
+            detail=llm_text,
+            error_message=shown,
             status="failed",
             source_kind=commission.route or "",
             source_name=commission.title,

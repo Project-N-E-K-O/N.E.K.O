@@ -1538,7 +1538,9 @@ PERMISSION_CONSTRAINT_PREFIXES = (
 )
 
 # What she is told, along with her next turn, about a commission that was
-# under way when the host process ended.
+# under way when the host process ended. LLM-side only (``summary`` / ``detail``);
+# the HUD renders localized copy via ``ui_notice`` (``agent.hudNotice.taskFailed.hostRestart``)
+# with ``TASK_AGENT_FAILED_FALLBACK_EN["hostRestart"]`` as single-language English fallback.
 HOST_RESTART_FAILED_TEXT = {
     'zh': "喵能力中途重启了，这件事没有办完。",
     'zh-TW': "喵能力中途重新啟動了，這件事沒有辦完。",
@@ -1628,11 +1630,22 @@ TASK_AGENT_FAILED_NOTE_AGAIN = (
 # sentences. The ledger keeps the English reason.
 # English fallback for the HUD toast; localized strings live in static/locales/*.json
 # under agent.hudNotice.taskFailed.* and are selected via ui_notice on agent_notification.
-TASK_AGENT_FAILED_FALLBACK_EN: dict[str, str] = {'start': 'The familiar could not start on it.', 'run': 'The familiar stopped on an error partway through.', 'model_key': "The provider refused the API key of the model the familiar used: it may be wrong, expired, or not allowed to use this model. Check that model's key in the API settings.", 'model_quota': 'The provider of the model the familiar used says the quota or balance is used up. Top it up or switch to another API, then try again.', 'error': ' Error: {detail}', 'again': ' The note it was started for will be tried again later by itself; to stop that, say "stop everything".'}
+TASK_AGENT_FAILED_FALLBACK_EN: dict[str, str] = {
+    'start': 'The familiar could not start on it.',
+    'run': 'The familiar stopped on an error partway through.',
+    'hostRestart': 'NekoPower restarted in the middle of this, so it was not finished.',
+    'model_key': "The provider refused the API key of the model the familiar used: it may be wrong, expired, or not allowed to use this model. Check that model's key in the API settings.",
+    'model_quota': 'The provider of the model the familiar used says the quota or balance is used up. Top it up or switch to another API, then try again.',
+    'error': ' Error: {detail}',
+    'again': ' The note it was started for will be tried again later by itself; to stop that, say "stop everything".',
+}
 
 # What she is told came of a commission that used as much as one commission
 # may, was not allowed more by the user, and did not hand anything over in the
 # few requests it was given for that. Rendered with str.format (used).
+# LLM-side only (``summary`` / ``detail``); the HUD renders localized copy via
+# ``ui_notice`` (``agent.hudNotice.usageLimitStopped``) with
+# ``USAGE_LIMIT_STOPPED_FALLBACK_EN`` as single-language English fallback.
 USAGE_LIMIT_STOPPED_TEXT = {
     'zh': "这件事用到了一件事的用量上限（已用 {used} token），用户没有同意继续，已经停下。使魔没有在留给它的几步里把结果交回来；它做到哪一步可以看它之前的汇报和留下的文件。",
     'zh-TW': "這件事用到了一件事的用量上限（已用 {used} token），使用者沒有同意繼續，已經停下。使魔沒有在留給它的幾步裡把結果交回來；它做到哪一步可以看它之前的匯報和留下的檔案。",
@@ -1643,6 +1656,14 @@ USAGE_LIMIT_STOPPED_TEXT = {
     'es': "Esta tarea llegó al límite de gasto fijado para una tarea ({used} tokens gastados) y el usuario no permitió seguir, así que se detuvo. El familiar no entregó un resultado en los pocos pasos que se le dejaron para ello; hasta dónde llegó puede verse en sus informes anteriores y en los archivos que dejó.",
     'pt': "Esta tarefa chegou ao limite de gasto definido para uma tarefa ({used} tokens gastos) e o usuário não permitiu continuar, por isso foi parada. O familiar não entregou um resultado nos poucos passos que lhe restaram para isso; até onde chegou pode ser visto nos relatórios anteriores e nos arquivos que deixou.",
 }
+
+# English fallback for the HUD toast; localized strings live in static/locales/*.json
+# under agent.hudNotice.usageLimitStopped and are selected via ui_notice on agent_notification.
+USAGE_LIMIT_STOPPED_FALLBACK_EN: str = (
+    "This task reached the usage limit set for one task ({used} tokens used) and the user did not allow more, "
+    "so it was stopped. The familiar did not hand a result over in the few steps it was left for that; "
+    "how far it got is in its earlier reports and in the files it left."
+)
 
 # What the user is shown on the HUD, once for each model, when a model turned
 # out to take less context than its sessions were managed for and NekoPower went
@@ -1839,160 +1860,225 @@ QUESTION_TEXTS = {
         "ask": "「{title}」有问题要问用户：{question} 请转告用户；用户回答后，用任务派发工具把回答交回来。",
         "confirm": "「{title}」需要用户确认：{question} 请转告用户；用户回答后，用任务派发工具把回答交回来。",
         "options": "（选项：{items}）",
+        "plan_approval": "「{title}」的方案已拟好，等待用户审批（可在卡片中审阅后批准并保留上下文、批准并清空上下文，或要求修改）。请转告用户；如果用户口头回答，用任务派发工具把回答交回来（同意并保留上下文交回 approve_keep，同意并清空上下文交回 approve_clear，要求修改交回 revise 及用户意见）。",
+        "plan_approval_steps": "「{title}」的方案已拟好（共 {steps} 步），等待用户审批（可在卡片中审阅后批准并保留上下文、批准并清空上下文，或要求修改）。请转告用户；如果用户口头回答，用任务派发工具把回答交回来（同意并保留上下文交回 approve_keep，同意并清空上下文交回 approve_clear，要求修改交回 revise 及用户意见）。",
     },
     'zh-TW': {
         "permission": "「{title}」要先得到使用者批准才能繼續：{what}。請轉告使用者，可以回答：{options}。使用者回答後，用任務派發工具把回答交回來。",
         "ask": "「{title}」有問題要問使用者：{question} 請轉告使用者；使用者回答後，用任務派發工具把回答交回來。",
         "confirm": "「{title}」需要使用者確認：{question} 請轉告使用者；使用者回答後，用任務派發工具把回答交回來。",
         "options": "（選項：{items}）",
+        "plan_approval": "「{title}」的方案已擬好，等待使用者審批（可在卡片中審閱後批准並保留上下文、批准並清空上下文，或要求修改）。請轉告使用者；如果使用者口頭回答，用任務派發工具把回答交回來（同意並保留上下文交回 approve_keep，同意並清空上下文交回 approve_clear，要求修改交回 revise 及使用者意見）。",
+        "plan_approval_steps": "「{title}」的方案已擬好（共 {steps} 步），等待使用者審批（可在卡片中審閱後批准並保留上下文、批准並清空上下文，或要求修改）。請轉告使用者；如果使用者口頭回答，用任務派發工具把回答交回來（同意並保留上下文交回 approve_keep，同意並清空上下文交回 approve_clear，要求修改交回 revise 及使用者意見）。",
     },
     'en': {
         "permission": "\"{title}\" needs the user's approval before it can go on: {what}. Pass this on to the user; possible answers: {options}. Once the user has answered, hand the answer back with the task dispatch tool.",
         "ask": "\"{title}\" has a question for the user: {question} Pass it on to the user; once the user has answered, hand the answer back with the task dispatch tool.",
         "confirm": "\"{title}\" needs the user to confirm: {question} Pass it on to the user; once the user has answered, hand the answer back with the task dispatch tool.",
         "options": " (options: {items})",
+        "plan_approval": "A plan for \"{title}\" is ready for the user's approval (they can review it on the card and approve keeping context, approve clearing context, or request revisions). Tell the user; if they answer verbally, hand the answer back with the task dispatch tool (send approve_keep to approve keeping context, approve_clear to approve clearing context, or revise with their feedback).",
+        "plan_approval_steps": "A plan for \"{title}\" ({steps} steps) is ready for the user's approval (they can review it on the card and approve keeping context, approve clearing context, or request revisions). Tell the user; if they answer verbally, hand the answer back with the task dispatch tool (send approve_keep to approve keeping context, approve_clear to approve clearing context, or revise with their feedback).",
     },
     'ja': {
         "permission": "「{title}」は続ける前にユーザーの許可が必要です：{what}。ユーザーに伝えてください。答え方：{options}。ユーザーが答えたら、タスク依頼ツールでその答えを渡してください。",
         "ask": "「{title}」からユーザーへの質問があります：{question} ユーザーに伝え、答えが出たらタスク依頼ツールで渡してください。",
         "confirm": "「{title}」はユーザーの確認が必要です：{question} ユーザーに伝え、答えが出たらタスク依頼ツールで渡してください。",
         "options": "（選択肢：{items}）",
+        "plan_approval": "「{title}」の計画がまとまり、ユーザーの承認待ちです（カードで全文を確認のうえ、コンテキスト維持で承認・コンテキスト消去で承認・修正依頼から選べます）。ユーザーに伝え、口頭で答えが出たらタスク依頼ツールで渡してください（維持承認は approve_keep、消去承認は approve_clear、修正依頼は revise と要望を返してください）。",
+        "plan_approval_steps": "「{title}」の計画（全 {steps} ステップ）がまとまり、ユーザーの承認待ちです（カードで全文を確認のうえ、コンテキスト維持で承認・コンテキスト消去で承認・修正依頼から選べます）。ユーザーに伝え、口頭で答えが出たらタスク依頼ツールで渡してください（維持承認は approve_keep、消去承認は approve_clear、修正依頼は revise と要望を返してください）。",
     },
     'ko': {
         "permission": "\"{title}\"은(는) 계속하려면 사용자의 허락이 필요합니다: {what}. 사용자에게 전해 주세요. 가능한 답: {options}. 사용자가 답하면 작업 의뢰 도구로 그 답을 넘겨 주세요.",
         "ask": "\"{title}\"이(가) 사용자에게 물어볼 것이 있습니다: {question} 사용자에게 전하고, 답을 받으면 작업 의뢰 도구로 넘겨 주세요.",
         "confirm": "\"{title}\"은(는) 사용자의 확인이 필요합니다: {question} 사용자에게 전하고, 답을 받으면 작업 의뢰 도구로 넘겨 주세요.",
         "options": " (선택지: {items})",
+        "plan_approval": "\"{title}\"의 계획이 준비되어 사용자의 승인을 기다리고 있습니다(카드에서 전체 계획을 검토한 뒤 컨텍스트 유지 승인, 컨텍스트 비우기 승인, 또는 수정 요청을 선택할 수 있습니다). 사용자에게 전해 주고, 말로 답하면 작업 의뢰 도구로 넘겨 주세요(컨텍스트 유지 승인은 approve_keep, 컨텍스트 비우기 승인은 approve_clear, 수정 요청은 revise와 피드백으로 전달).",
+        "plan_approval_steps": "\"{title}\"의 계획(총 {steps}단계)이 준비되어 사용자의 승인을 기다리고 있습니다(카드에서 전체 계획을 검토한 뒤 컨텍스트 유지 승인, 컨텍스트 비우기 승인, 또는 수정 요청을 선택할 수 있습니다). 사용자에게 전해 주고, 말로 답하면 작업 의뢰 도구로 넘겨 주세요(컨텍스트 유지 승인은 approve_keep, 컨텍스트 비우기 승인은 approve_clear, 수정 요청은 revise와 피드백으로 전달).",
     },
     'ru': {
         "permission": "Задаче «{title}» нужно разрешение пользователя, чтобы продолжить: {what}. Передайте это пользователю; возможные ответы: {options}. Когда пользователь ответит, передайте ответ через инструмент поручения задач.",
         "ask": "У задачи «{title}» есть вопрос к пользователю: {question} Передайте его пользователю; когда он ответит, передайте ответ через инструмент поручения задач.",
         "confirm": "Задаче «{title}» нужно подтверждение пользователя: {question} Передайте это пользователю; когда он ответит, передайте ответ через инструмент поручения задач.",
         "options": " (варианты: {items})",
+        "plan_approval": "План для задачи «{title}» готов и ждёт согласования пользователя (он может просмотреть его на карточке и одобрить с сохранением контекста, одобрить с очисткой контекста или запросить правки). Передайте это пользователю; если он ответит устно, передайте ответ через инструмент поручения задач (approve_keep — одобрить с сохранением контекста, approve_clear — одобрить с очисткой контекста, revise и замечания — запросить правки).",
+        "plan_approval_steps": "План для задачи «{title}» (шагов: {steps}) готов и ждёт согласования пользователя (он может просмотреть его на карточке и одобрить с сохранением контекста, одобрить с очисткой контекста или запросить правки). Передайте это пользователю; если он ответит устно, передайте ответ через инструмент поручения задач (approve_keep — одобрить с сохранением контекста, approve_clear — одобрить с очисткой контекста, revise и замечания — запросить правки).",
     },
     'es': {
         "permission": "«{title}» necesita la aprobación del usuario para seguir: {what}. Transmíteselo al usuario; respuestas posibles: {options}. Cuando el usuario responda, entrega la respuesta con la herramienta de encargo de tareas.",
         "ask": "«{title}» tiene una pregunta para el usuario: {question} Transmítesela al usuario; cuando responda, entrega la respuesta con la herramienta de encargo de tareas.",
         "confirm": "«{title}» necesita que el usuario confirme: {question} Transmíteselo al usuario; cuando responda, entrega la respuesta con la herramienta de encargo de tareas.",
         "options": " (opciones: {items})",
+        "plan_approval": "El plan de «{title}» está listo para la aprobación del usuario (puede revisarlo en la tarjeta y aprobar manteniendo el contexto, aprobar limpiando el contexto o pedir cambios). Transmíteselo al usuario; si responde de palabra, entrega la respuesta con la herramienta de encargo de tareas (envía approve_keep para aprobar manteniendo el contexto, approve_clear para aprobar limpiando el contexto o revise con sus comentarios).",
+        "plan_approval_steps": "El plan de «{title}» ({steps} pasos) está listo para la aprobación del usuario (puede revisarlo en la tarjeta y aprobar manteniendo el contexto, aprobar limpiando el contexto o pedir cambios). Transmíteselo al usuario; si responde de palabra, entrega la respuesta con la herramienta de encargo de tareas (envía approve_keep para aprobar manteniendo el contexto, approve_clear para aprobar limpiando el contexto o revise con sus comentarios).",
     },
     'pt': {
         "permission": "«{title}» precisa da aprovação do usuário para continuar: {what}. Repasse isso ao usuário; respostas possíveis: {options}. Quando o usuário responder, entregue a resposta com a ferramenta de encargo de tarefas.",
         "ask": "«{title}» tem uma pergunta para o usuário: {question} Repasse ao usuário; quando ele responder, entregue a resposta com a ferramenta de encargo de tarefas.",
         "confirm": "«{title}» precisa que o usuário confirme: {question} Repasse isso ao usuário; quando ele responder, entregue a resposta com a ferramenta de encargo de tarefas.",
         "options": " (opções: {items})",
+        "plan_approval": "O plano de «{title}» está pronto para a aprovação do usuário (ele pode revisá-lo no cartão e aprovar mantendo o contexto, aprovar limpando o contexto ou pedir revisões). Repasse isso ao usuário; se ele responder verbalmente, entregue a resposta com a ferramenta de encargo de tarefas (envie approve_keep para aprovar mantendo o contexto, approve_clear para aprovar limpando o contexto ou revise com os comentários dele).",
+        "plan_approval_steps": "O plano de «{title}» ({steps} etapas) está pronto para a aprovação do usuário (ele pode revisá-lo no cartão e aprovar mantendo o contexto, aprovar limpando o contexto ou pedir revisões). Repasse isso ao usuário; se ele responder verbalmente, entregue a resposta com a ferramenta de encargo de tarefas (envie approve_keep para aprovar mantendo o contexto, approve_clear para aprovar limpando o contexto ou revise com os comentários dele).",
     },
 }
 
-PLAN_APPROVAL_TEXTS = {
-    'zh': {
-        "header": "方案审批",
-        "title_with_steps": "{header}：{title}（共 {steps} 步）",
-        "title_only": "{header}：{title}",
-        "steps_only": "{header}（共 {steps} 步）",
-        "fallback_question": "请审阅方案文件：{path}",
-        "approve_keep_label": "批准并保留上下文（推荐）",
-        "approve_keep_desc": "解除只读写入锁，保留当前探索上下文并按此方案开始实施。",
-        "approve_clear_label": "批准并清空探索上下文",
-        "approve_clear_desc": "解除只读写入锁，清空探索阶段的冗长记录，基于批准方案干净地开始实施。",
-        "revise_label": "要求修改方案",
-        "revise_desc": "保持方案模式不解锁，请使魔先按你的反馈修订方案。",
+# Single-language English fallback for interactive plan-approval cards;
+# localized UI strings live in static/locales/*.json under agent.ask.planApproval.*
+# and frontend/plugin-manager/src/i18n/power/*.ts under power.ask.planApproval.*.
+PLAN_APPROVAL_FALLBACK_EN: dict[str, str] = {
+    "header": "Plan Approval",
+    "title_with_steps": "Plan Approval: {title} ({steps} steps)",
+    "title_only": "Plan Approval: {title}",
+    "steps_only": "Plan Approval ({steps} steps)",
+    "fallback_question": "Review plan at {path}",
+    "approve_keep_label": "Approve and keep context (Recommended)",
+    "approve_keep_desc": "Lift the write lock and implement this plan keeping current exploration context.",
+    "approve_clear_label": "Approve and clear exploration context",
+    "approve_clear_desc": "Lift the write lock, clear noisy exploration history, and start implementation cleanly from the approved plan.",
+    "revise_label": "Request revisions",
+    "revise_desc": "Keep plan mode active so the familiar revises the plan before editing.",
+}
+
+# Strictly for backend parsing of verbal / LLM-relayed plan approval answers (never sent to frontend UI).
+# Covers exact unambiguous affirmative oral replies and localized option labels across all 8 locales.
+PLAN_APPROVAL_INPUT_SYNONYMS: dict[str, dict[str, tuple[str, ...]]] = {
+    "zh": {
+        "approve_keep": (
+            "同意",
+            "批准",
+            "通过",
+            "批准并保留上下文",
+            "批准并保留上下文（推荐）",
+        ),
+        "approve_clear": (
+            "同意并清空上下文",
+            "批准并清空上下文",
+            "批准并清空探索上下文",
+        ),
+        "revise": ("要求修改方案", "要求修改"),
     },
-    'zh-TW': {
-        "header": "方案審批",
-        "title_with_steps": "{header}：{title}（共 {steps} 步）",
-        "title_only": "{header}：{title}",
-        "steps_only": "{header}（共 {steps} 步）",
-        "fallback_question": "請審閱方案檔案：{path}",
-        "approve_keep_label": "批准並保留上下文（建議）",
-        "approve_keep_desc": "解除唯讀寫入鎖，保留目前探索上下文並依此方案開始實作。",
-        "approve_clear_label": "批准並清空探索上下文",
-        "approve_clear_desc": "解除唯讀寫入鎖，清空探索階段的冗長紀錄，基於批准方案乾淨地開始實作。",
-        "revise_label": "要求修改方案",
-        "revise_desc": "維持方案模式不解鎖，請使魔先依你的回饋修訂方案。",
+    "zh-TW": {
+        "approve_keep": (
+            "同意",
+            "批准",
+            "通過",
+            "批准並保留上下文",
+            "批准並保留上下文（建議）",
+        ),
+        "approve_clear": (
+            "同意並清空上下文",
+            "批准並清空上下文",
+            "批准並清空探索上下文",
+        ),
+        "revise": ("要求修改方案", "要求修改"),
     },
-    'en': {
-        "header": "Plan Approval",
-        "title_with_steps": "{header}: {title} ({steps} steps)",
-        "title_only": "{header}: {title}",
-        "steps_only": "{header} ({steps} steps)",
-        "fallback_question": "Review plan at {path}",
-        "approve_keep_label": "Approve and keep context (Recommended)",
-        "approve_keep_desc": "Lift the write lock and implement this plan keeping current exploration context.",
-        "approve_clear_label": "Approve and clear exploration context",
-        "approve_clear_desc": "Lift the write lock, clear noisy exploration history, and start implementation cleanly from the approved plan.",
-        "revise_label": "Request revisions",
-        "revise_desc": "Keep plan mode active so the task agent revises the plan before editing.",
+    "en": {
+        "approve_keep": (
+            "approve",
+            "approved",
+            "approve and keep context",
+            "approve and keep context (recommended)",
+            "lgtm",
+            "yes",
+            "ok",
+        ),
+        "approve_clear": (
+            "approve and clear",
+            "approve clear",
+            "approve and clear exploration context",
+        ),
+        "revise": ("request revisions",),
     },
-    'ja': {
-        "header": "計画の承認",
-        "title_with_steps": "{header}：{title}（全 {steps} ステップ）",
-        "title_only": "{header}：{title}",
-        "steps_only": "{header}（全 {steps} ステップ）",
-        "fallback_question": "計画ファイルを確認してください：{path}",
-        "approve_keep_label": "承認してコンテキストを維持（推奨）",
-        "approve_keep_desc": "書き込みロックを解除し、現在の探索コンテキストを保ったままこの計画を実行します。",
-        "approve_clear_label": "承認して探索コンテキストをクリア",
-        "approve_clear_desc": "書き込みロックを解除し、探索中の履歴を整理してから承認済み計画をきれいに実行します。",
-        "revise_label": "修正を求める",
-        "revise_desc": "計画モードを継続し、編集前に計画を修正させます。",
+    "ja": {
+        "approve_keep": (
+            "承認",
+            "承認する",
+            "承認して",
+            "了解",
+            "はい",
+            "コンテキスト維持で承認",
+            "承認してコンテキストを維持",
+            "承認してコンテキストを維持（推奨）",
+        ),
+        "approve_clear": (
+            "コンテキスト消去で承認",
+            "コンテキストをクリアして承認",
+            "承認して探索コンテキストをクリア",
+        ),
+        "revise": ("修正を求める", "修正依頼"),
     },
-    'ko': {
-        "header": "계획 승인",
-        "title_with_steps": "{header}: {title} (총 {steps}단계)",
-        "title_only": "{header}: {title}",
-        "steps_only": "{header} (총 {steps}단계)",
-        "fallback_question": "계획 파일을 검토해 주세요: {path}",
-        "approve_keep_label": "승인하고 컨텍스트 유지 (권장)",
-        "approve_keep_desc": "쓰기 잠금을 해제하고 현재 탐색 컨텍스트를 유지한 채 이 계획을 실행합니다.",
-        "approve_clear_label": "승인하고 탐색 컨텍스트 비우기",
-        "approve_clear_desc": "쓰기 잠금을 해제하고 탐색 기록을 정리한 뒤 승인된 계획부터 깔끔하게 실행합니다.",
-        "revise_label": "수정 요청",
-        "revise_desc": "계획 모드를 유지하여 편집 전에 계획을 먼저 수정하도록 합니다.",
+    "ko": {
+        "approve_keep": (
+            "승인",
+            "동의",
+            "네",
+            "컨텍스트 유지 승인",
+            "승인하고 컨텍스트 유지",
+            "승인하고 컨텍스트 유지 (권장)",
+        ),
+        "approve_clear": (
+            "컨텍스트 비우기 승인",
+            "승인하고 탐색 컨텍스트 비우기",
+        ),
+        "revise": ("수정 요청",),
     },
-    'ru': {
-        "header": "Согласование плана",
-        "title_with_steps": "{header}: {title} (шагов: {steps})",
-        "title_only": "{header}: {title}",
-        "steps_only": "{header} (шагов: {steps})",
-        "fallback_question": "Проверьте план: {path}",
-        "approve_keep_label": "Одобрить и сохранить контекст (рекомендуется)",
-        "approve_keep_desc": "Снять блокировку записи и выполнить план, сохранив текущий контекст исследования.",
-        "approve_clear_label": "Одобрить и очистить контекст исследования",
-        "approve_clear_desc": "Снять блокировку записи, очистить лишнюю историю исследования и начать реализацию начисто по плану.",
-        "revise_label": "Запросить правки",
-        "revise_desc": "Оставить режим планирования активным, чтобы доработать план перед правками.",
+    "ru": {
+        "approve_keep": (
+            "одобрить",
+            "одобряю",
+            "согласен",
+            "согласна",
+            "да",
+            "ок",
+            "одобрить с сохранением контекста",
+            "одобрить и сохранить контекст",
+            "одобрить и сохранить контекст (рекомендуется)",
+        ),
+        "approve_clear": (
+            "одобрить с очисткой контекста",
+            "одобрить и очистить контекст исследования",
+        ),
+        "revise": ("запросить правки",),
     },
-    'es': {
-        "header": "Aprobación del plan",
-        "title_with_steps": "{header}: {title} ({steps} pasos)",
-        "title_only": "{header}: {title}",
-        "steps_only": "{header} ({steps} pasos)",
-        "fallback_question": "Revisa el plan en {path}",
-        "approve_keep_label": "Aprobar y mantener el contexto (Recomendado)",
-        "approve_keep_desc": "Levanta el bloqueo de escritura e implementa este plan conservando el contexto actual.",
-        "approve_clear_label": "Aprobar y limpiar el contexto de exploración",
-        "approve_clear_desc": "Levanta el bloqueo de escritura, limpia el historial de exploración y empieza la implementación desde el plan aprobado.",
-        "revise_label": "Pedir cambios",
-        "revise_desc": "Mantén activo el modo de plan para revisar el plan antes de editar.",
+    "es": {
+        "approve_keep": (
+            "aprobar",
+            "aprobado",
+            "de acuerdo",
+            "sí",
+            "si",
+            "aprobar manteniendo el contexto",
+            "aprobar y mantener el contexto",
+            "aprobar y mantener el contexto (recomendado)",
+        ),
+        "approve_clear": (
+            "aprobar limpiando el contexto",
+            "aprobar y limpiar el contexto de exploración",
+        ),
+        "revise": ("pedir cambios",),
     },
-    'pt': {
-        "header": "Aprovação do plano",
-        "title_with_steps": "{header}: {title} ({steps} etapas)",
-        "title_only": "{header}: {title}",
-        "steps_only": "{header} ({steps} etapas)",
-        "fallback_question": "Revise o plano em {path}",
-        "approve_keep_label": "Aprovar e manter o contexto (Recomendado)",
-        "approve_keep_desc": "Libera o bloqueio de escrita e implementa este plano mantendo o contexto atual.",
-        "approve_clear_label": "Aprovar e limpar o contexto de exploração",
-        "approve_clear_desc": "Libera o bloqueio de escrita, limpa o histórico de exploração e começa a implementação de forma limpa pelo plano aprovado.",
-        "revise_label": "Pedir revisões",
-        "revise_desc": "Mantém o modo de plano ativo para revisar o plano antes de editar.",
+    "pt": {
+        "approve_keep": (
+            "aprovar",
+            "aprovado",
+            "concordo",
+            "sim",
+            "aprovar mantendo o contexto",
+            "aprovar e manter o contexto",
+            "aprovar e manter o contexto (recomendado)",
+        ),
+        "approve_clear": (
+            "aprovar limpando o contexto",
+            "aprovar e limpar o contexto de exploração",
+        ),
+        "revise": ("pedir revisões",),
     },
 }
 
 # Stands where the middle of a long command or path was left out of a
 # permission question, so the user is told that it is not shown in full.
+# LLM-side only (``render_question`` / ``describe_permission``); ``page_question()``
+# uses only ``["en"]`` for the single-language fallback and sends ``subject_parts``
+# so frontends insert their own localized cut mark (``agent.ask.permissions.cutMark``).
 PERMISSION_DETAIL_CUT_MARK = {
     'zh': " …[中间省略，未完整显示]… ",
     'zh-TW': " …[中間省略，未完整顯示]… ",
@@ -2039,6 +2125,9 @@ PERMISSION_DETAIL_CUT_HINT = {
 # ``{role}`` (what the user calls the preset, ``ROLE_NAMES``), ``{member}`` and
 # ``{into}`` (whom it is about). None says whether a task agent can change files, or
 # where it works: that is the host's business, and no part of what the user decides.
+# LLM-side only (``render_question`` / ``describe_permission`` / ``permission_kind``);
+# ``page_question()`` uses only ``["en"]`` for the single-language fallback and emits
+# structured ``wording`` / ``subject`` fields instead of pre-translating 8 UI locales.
 PERMISSION_CATEGORY_TEXTS = {
     'zh': {"run_command": "运行命令 {detail}", "outside_write": "在工作目录以外写文件 {detail}",
            "outside_read": "读取工作目录以外的文件 {detail}", "workdir_files": "读写工作目录里的文件 {detail}",
@@ -2605,9 +2694,13 @@ UNDER_WAY_QUESTION_KINDS = {
     "question": "asks the user",
 }
 
-# What the user calls a familiar of each preset, in every language, as the
-# interface names them (``frontend/plugin-manager/src/i18n/power/*.ts``): the
-# request names the familiar on each item by these, as the user would.
+# What the user calls a familiar of each preset, in every language, matching the
+# frontend locale packs (``static/locales/*.json`` ``agent.taskHud.roles.*`` and
+# ``frontend/plugin-manager/src/i18n/power/*.ts`` ``power.home.presets.*``).
+# LLM-side only (``task_brain._familiars``, ``reports.level_up_line``,
+# ``reports.render_question`` / ``describe_permission`` / ``permission_kind``) so
+# models refer to familiars by the names the user uses; ``page_question()`` uses
+# only ``["en"]`` as single-language fallback and never sends translated UI role names.
 ROLE_NAMES = {
     'zh': {"boss": "猫老大", "worker": "猫小弟", "scout": "侦察猫", "inspector": "监工猫", "planner": "军师猫",
            "general": "打工猫", "messenger": "信使猫", "shadow": "副本"},

@@ -264,7 +264,39 @@ def test_chat_action_only_json_does_not_echo_raw_json(monkeypatch):
     body = resp.json()
     assert body["success"] is True
     assert body["reply"] == ""
+    assert "warning" not in body
     assert body["actions"][0]["field_key"] == "招牌台词"
+
+
+@pytest.mark.parametrize("raw_content", ['{"reply":"","actions":[]}', "", "   "])
+def test_chat_empty_reply_and_no_actions_returns_structured_warning(monkeypatch, raw_content):
+    monkeypatch.setattr(car, "_reject_untrusted_card_assist", lambda *_args, **_kwargs: None)
+
+    async def fake_invoke_detailed(_prompt):
+        return raw_content, None
+
+    monkeypatch.setattr(car, "_invoke_assist_detailed", fake_invoke_detailed)
+
+    app = FastAPI()
+    app.include_router(car.router)
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/card-assist/chat",
+            json={
+                "messages": [{"role": "user", "content": "hi"}],
+                "current_card": {"Nickname": "Mimi"},
+                "target_field_keys": ["Nickname"],
+                "locale": "ja",
+            },
+        )
+
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "success": True,
+        "reply": "",
+        "actions": [],
+        "warning": "llm_empty_reply",
+    }
 
 
 def test_chat_advice_only_discards_actions_and_skips_recovery(monkeypatch):

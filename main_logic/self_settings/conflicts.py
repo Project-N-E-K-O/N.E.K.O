@@ -120,7 +120,7 @@ class ConflictReport:
         return [item.to_card_warning() for item in self.confirm_warnings]
 
     def summary_notes(self) -> str:
-        """Join character-facing notices for tool output or card text summaries."""
+        """Join character-facing notices for LLM tool output."""
         return " ".join(item.summary_for_character for item in self.items if item.summary_for_character)
 
 

@@ -240,36 +240,93 @@ def _permission_subject_cut(question: dict[str, Any], lang: str, max_tokens: int
     return action, cut
 
 
-def page_question(question: dict[str, Any] | None, lang: str) -> dict[str, Any] | None:
+def _cut_permission_piece(raw: str, max_tokens: int, mark: str) -> tuple[str, bool, tuple[str, str] | None]:
+    """Truncate one permission subject piece around its middle, returning ``(rendered, cut, parts)``."""
+    from utils.tokenize import count_tokens, truncate_tail_tokens, truncate_to_tokens
+
+    if not raw:
+        return "", False, None
+    mark_tokens = count_tokens(mark)
+    kept = max(max_tokens - mark_tokens, 0)
+    total = kept + mark_tokens
+    if count_tokens(raw) <= total:
+        return raw, False, None
+    head_alloc = kept - kept // 2
+    tail_alloc = kept // 2
+    head = truncate_to_tokens(raw, head_alloc) if head_alloc > 0 else ""
+    tail = truncate_tail_tokens(raw, tail_alloc) if tail_alloc > 0 else ""
+    return f"{head}{mark}{tail}", True, (head, tail)
+
+
+def page_question(question: dict[str, Any] | None, lang: str = "en") -> dict[str, Any] | None:
     """Return a pending question as a page shows it on a card with the ways to answer; None for none.
 
-    The question as the ledger has it, and for a request for approval
-    what is to be allowed in one line of the commission's language
-    (``line``: the words ``render_question`` has for her, without the
-    answers on offer, which the card shows as buttons). ``line_cut`` says
-    the command or path in it is not whole: the card then shows it whole
-    (``detail``) before an approval that holds for more than this once is
-    offered.
-
-    ``lines`` has the same line in each language of the interface, by the
-    code a page names its language with (``zh-CN``, ``en``, ...), each with
-    its own ``line_cut``: a page shows the one of its language, the words
-    of its buttons, and ``line`` where it has none. The two go together, so
-    that what a page says of the line being cut is said of the line it
-    shows (the mark that says so in the line is in its language too).
+    For a request for approval (``kind == "permission"``), adds structured
+    fields (``wording``, ``subject``, ``subject_cut``, and ``subject_parts``
+    when truncated; plus ``content_to`` / ``content_to_cut`` / ``content_to_parts``
+    when present) together with a single-language English fallback (``line`` /
+    ``line_cut``) so frontends render the prompt in the active UI language from
+    their own locale packs without backend 8-locale pre-translation.
     """
+    del lang
     if not isinstance(question, dict):
         return None
     if question.get("kind") != "permission":
         return dict(question)
     from config.nekopower_settings import PERMISSION_SUBJECT_MAX_TOKENS
-    from config.prompts._locale import NEKO_CORE_LOCALES, normalize_prompt_locale
+    from config.prompts.prompts_nekopower_brain import (
+        PERMISSION_CATEGORY_TEXTS,
+        PERMISSION_DETAIL_CUT_MARK,
+        ROLE_NAMES,
+    )
 
-    def said(language: str) -> dict[str, Any]:
-        line, cut = _permission_subject_cut(question, normalize_prompt_locale(language), PERMISSION_SUBJECT_MAX_TOKENS)
-        return {"line": line, "line_cut": cut}
-
-    return {**question, **said(lang), "lines": {code: said(code) for code in NEKO_CORE_LOCALES}}
+    categories = PERMISSION_CATEGORY_TEXTS["en"]
+    mark_en = PERMISSION_DETAIL_CUT_MARK["en"]
+    detail = question.get("detail") if isinstance(question.get("detail"), dict) else {}
+    wording = _wording(question)
+    specific = str(
+        detail.get("command")
+        or detail.get("path")
+        or question.get("key")
+        or detail.get("title")
+        or detail.get("tool")
+        or ""
+    )
+    subject_en, subject_cut, subject_parts = _cut_permission_piece(
+        specific, PERMISSION_SUBJECT_MAX_TOKENS, mark_en
+    )
+    amounts = {name: str(detail.get(name) or "") for name in ("used", "more", "count")}
+    preset = str(detail.get("preset") or "")
+    names = {name: " ".join(str(detail.get(name) or "").split()) for name in ("by", "member", "into")}
+    names["role"] = ROLE_NAMES["en"].get(preset, preset)
+    line_en = categories.get(wording, categories["other"]).format(detail=subject_en, **amounts, **names).strip()
+    content_to_raw = str(detail.get("content_to") or "")
+    content_to_en = ""
+    content_to_cut = False
+    content_to_parts: tuple[str, str] | None = None
+    if content_to_raw:
+        content_to_en, content_to_cut, content_to_parts = _cut_permission_piece(
+            content_to_raw, PERMISSION_SUBJECT_MAX_TOKENS // 2, mark_en
+        )
+        destination = categories["managed_delivery_content"].format(detail=content_to_en)
+        line_en = f"{line_en} · {destination}"
+    line_cut = subject_cut or content_to_cut
+    card: dict[str, Any] = {
+        **question,
+        "wording": wording,
+        "line": line_en,
+        "line_cut": line_cut,
+        "subject": subject_en,
+        "subject_cut": subject_cut,
+    }
+    if subject_parts is not None:
+        card["subject_parts"] = list(subject_parts)
+    if content_to_raw:
+        card["content_to"] = content_to_en
+        card["content_to_cut"] = content_to_cut
+        if content_to_parts is not None:
+            card["content_to_parts"] = list(content_to_parts)
+    return card
 
 
 def tokens_text(tokens: int) -> str:
@@ -294,7 +351,19 @@ def render_question(title: str, question: dict[str, Any], lang: str) -> str:
     lang = normalize_prompt_locale(lang)
     words = _loc(QUESTION_TEXTS, lang)
     kind = question.get("kind")
-    if kind == "permission":
+    if question.get("plan_approval"):
+        plan_title = str(question.get("plan_title") or title or question.get("plan_path") or "").strip()
+        raw_steps = question.get("plan_steps")
+        steps = (
+            int(raw_steps)
+            if isinstance(raw_steps, int) and not isinstance(raw_steps, bool) and raw_steps > 0
+            else 0
+        )
+        if steps > 0:
+            text = words["plan_approval_steps"].format(title=plan_title, steps=steps)
+        else:
+            text = words["plan_approval"].format(title=plan_title)
+    elif kind == "permission":
         names = _loc(PERMISSION_OPTION_NAMES, lang)
         # Bounded here, on its own: the cut at the end of this function would
         # otherwise take the answers on offer and the instruction to hand the
