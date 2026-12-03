@@ -161,6 +161,23 @@ def _live_private_section_state(
     return is_live, is_suppressed
 
 
+def _renderable_clarification_pair(item: dict) -> tuple[str, str] | None:
+    """Return token-capped ``(old_text, new_text)`` when they render distinctly."""
+    from config import PERSONA_CLARIFICATION_TEXT_MAX_TOKENS
+
+    old_text = truncate_to_tokens(
+        " ".join(str(item.get('old_text') or '').split()),
+        PERSONA_CLARIFICATION_TEXT_MAX_TOKENS,
+    )
+    new_text = truncate_to_tokens(
+        " ".join(str(item.get('new_text') or '').split()),
+        PERSONA_CLARIFICATION_TEXT_MAX_TOKENS,
+    )
+    if not old_text or not new_text or old_text == new_text:
+        return None
+    return old_text, new_text
+
+
 def _is_clarification_row_settled(
     item: dict,
     persona: dict | None,
@@ -175,6 +192,8 @@ def _is_clarification_row_settled(
     old_text = str(item.get('old_text') or '').strip()
     new_text = str(item.get('new_text') or '').strip()
     if not old_text or not new_text or old_text == new_text:
+        return True
+    if _renderable_clarification_pair(item) is None:
         return True
     ask_count = safe_int_field(item, 'clarification_ask_count')
     if ask_count >= max_asks:
@@ -616,6 +635,22 @@ class CorrectionsMixin:
                         if conservative != current_trust:
                             existing[f'{prefix}_speaker_trust'] = conservative
                             changed = True
+                if is_clarification_pending(existing):
+                    # Fresh confirming evidence arrived for this queued pair:
+                    # reopen it for arbitration so the user's answer can apply,
+                    # and flag it so arbitration does not bounce it straight
+                    # back into needs_confirm.
+                    for clr_key in (
+                        'status',
+                        'clarification_marked_at',
+                        'clarification_ask_count',
+                        'clarification_last_surfaced_at',
+                    ):
+                        existing.pop(clr_key, None)
+                    existing['resolve_attempts'] = 0
+                    existing['clarification_reopened'] = True
+                    existing['reopened_at'] = datetime.now().isoformat()
+                    changed = True
                 return corrections if changed else None
         item = {
             'old_text': old_text,
@@ -1458,10 +1493,9 @@ class CorrectionsMixin:
             elif action == 'needs_confirm':
                 can_clarify = (
                     item_subject is None
+                    and not item.get('clarification_reopened')
                     and _is_legacy_private_clarification_row(item)
-                    and bool(old_text.strip())
-                    and bool(new_text.strip())
-                    and old_text.strip() != new_text.strip()
+                    and _renderable_clarification_pair(item) is not None
                     and not _is_blocked_by_retirement(old_text)
                     and _find_live_entry(old_text) is not None
                     and _find_live_entry(new_text) is None
@@ -2347,15 +2381,34 @@ class CorrectionsMixin:
                 }
 
     def _read_persona_readonly(self, name: str) -> dict | None:
-        """Read ``persona.json`` without creating directories or mutating caches."""
+        """Read ``persona.json`` without creating directories or mutating caches.
+
+        Honors the long-term snapshot consistency fence: returns None whenever
+        recovery is pending so clarification selection and pruning never act on
+        a partially applied persona view.
+        """
+        from memory.long_term_sync import (
+            LongTermMemoryRecoveryRequired,
+            consistent_view_read,
+            require_consistent_views,
+        )
+
         path = self._persona_path_readonly(name)
-        if path and os.path.exists(path):
+        if not path:
+            return None
+        char_dir = os.path.dirname(path)
+        try:
+            require_consistent_views(char_dir)
+        except LongTermMemoryRecoveryRequired:
+            return None
+        if os.path.exists(path):
             try:
-                with open(path, encoding='utf-8') as f:
-                    data = json.load(f)
+                with consistent_view_read(path):
+                    with open(path, encoding='utf-8') as f:
+                        data = json.load(f)
                 if isinstance(data, dict):
                     return data
-            except (json.JSONDecodeError, OSError):
+            except (LongTermMemoryRecoveryRequired, json.JSONDecodeError, OSError):
                 return None
             return None
         cached = self._personas.get(name)
@@ -2363,15 +2416,28 @@ class CorrectionsMixin:
 
     def _read_corrections_readonly(self, name: str) -> list[dict] | None:
         """Read ``persona_corrections.json`` without creating directories."""
+        from memory.long_term_sync import (
+            LongTermMemoryRecoveryRequired,
+            consistent_view_read,
+            require_consistent_views,
+        )
+
         path = self._corrections_path_readonly(name)
-        if not path or not os.path.exists(path):
+        if not path:
             return None
         try:
-            with open(path, encoding='utf-8') as f:
-                data = json.load(f)
+            require_consistent_views(os.path.dirname(path))
+        except LongTermMemoryRecoveryRequired:
+            return None
+        if not os.path.exists(path):
+            return None
+        try:
+            with consistent_view_read(path):
+                with open(path, encoding='utf-8') as f:
+                    data = json.load(f)
             if isinstance(data, list):
                 return data
-        except (json.JSONDecodeError, OSError):
+        except (LongTermMemoryRecoveryRequired, json.JSONDecodeError, OSError):
             return None
         return None
 
@@ -2382,13 +2448,12 @@ class CorrectionsMixin:
 
         Read-only: never creates character directories or mutates disk state.
         Enforces character-wide surfacing cooldown, per-item max asks, TTL
-        expiry, and live-persona freshness so resolved or retired entries are
-        never asked about.
+        expiry, snapshot recovery fence, and live-persona freshness so resolved
+        or retired entries are never asked about.
         """
         from config import (
             PERSONA_CLARIFICATION_MAX_ASKS,
             PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS,
-            PERSONA_CLARIFICATION_TEXT_MAX_TOKENS,
             PERSONA_CLARIFICATION_TTL_DAYS,
         )
 
@@ -2446,23 +2511,18 @@ class CorrectionsMixin:
             return None
 
         candidates.sort(key=lambda entry: (entry[0], entry[1]))
-        chosen = candidates[0][2]
-        old_text = truncate_to_tokens(
-            " ".join(str(chosen.get('old_text') or '').split()),
-            PERSONA_CLARIFICATION_TEXT_MAX_TOKENS,
-        )
-        new_text = truncate_to_tokens(
-            " ".join(str(chosen.get('new_text') or '').split()),
-            PERSONA_CLARIFICATION_TEXT_MAX_TOKENS,
-        )
-        if not old_text or not new_text or old_text == new_text:
-            return None
-        return {
-            "id": _clarification_id(chosen),
-            "old_text": old_text,
-            "new_text": new_text,
-            "entity": str(chosen.get('entity') or '').strip(),
-        }
+        for _, _, chosen in candidates:
+            rendered = _renderable_clarification_pair(chosen)
+            if rendered is None:
+                continue
+            old_text, new_text = rendered
+            return {
+                "id": _clarification_id(chosen),
+                "old_text": old_text,
+                "new_text": new_text,
+                "entity": str(chosen.get('entity') or '').strip(),
+            }
+        return None
 
     async def aget_due_clarification(
         self, name: str, *, now: float | None = None,
@@ -2479,10 +2539,12 @@ class CorrectionsMixin:
     ) -> list[str]:
         """Record that proactive chat offered these clarifications; return written ids.
 
-        Increments ``clarification_ask_count`` and stamps
-        ``clarification_last_surfaced_at``. Rows reaching max asks stay on disk
-        until their cooldown window elapses so the character-wide cooldown
-        survives across restarts before pruning removes them.
+        Idempotent for retries within the active cooldown window: if an initial
+        request landed on disk but its response was lost, a delivery retry for
+        the same offer returns success without incrementing
+        ``clarification_ask_count`` a second time. Rows reaching max asks stay
+        on disk until their cooldown window elapses so the character-wide
+        cooldown survives across restarts before pruning removes them.
         """
         from config import (
             PERSONA_CLARIFICATION_MAX_ASKS,
@@ -2512,6 +2574,7 @@ class CorrectionsMixin:
                 return []
 
             matched_ids: list[str] = []
+            already_recorded_ids: list[str] = []
             updated: list[dict] = []
             persona = await asyncio.to_thread(self._read_persona_readonly, name)
             for item in raw:
@@ -2520,13 +2583,6 @@ class CorrectionsMixin:
                     continue
                 cid = _clarification_id(item)
                 ask_count = safe_int_field(item, 'clarification_ask_count')
-                if cid in wanted and ask_count < PERSONA_CLARIFICATION_MAX_ASKS:
-                    row = dict(item)
-                    row['clarification_ask_count'] = ask_count + 1
-                    row['clarification_last_surfaced_at'] = ts
-                    matched_ids.append(cid)
-                    updated.append(row)
-                    continue
                 surfaced_ts = _parse_clarification_ts(
                     item.get('clarification_last_surfaced_at')
                 )
@@ -2534,18 +2590,38 @@ class CorrectionsMixin:
                     surfaced_ts is not None
                     and ts - surfaced_ts < cooldown_seconds
                 )
-                if not in_cooldown and _is_clarification_row_settled(
-                    item,
-                    persona,
-                    ts,
-                    max_asks=PERSONA_CLARIFICATION_MAX_ASKS,
-                    ttl_seconds=ttl_seconds,
+                if cid in wanted:
+                    if in_cooldown:
+                        # Retry of an already-persisted offer inside the active
+                        # cooldown window: acknowledge without double-counting.
+                        already_recorded_ids.append(cid)
+                        updated.append(item)
+                        continue
+                    if ask_count < PERSONA_CLARIFICATION_MAX_ASKS:
+                        row = dict(item)
+                        row['clarification_ask_count'] = ask_count + 1
+                        row['clarification_last_surfaced_at'] = ts
+                        matched_ids.append(cid)
+                        updated.append(row)
+                        continue
+                # Only prune unrelated settled rows when a consistent persona
+                # snapshot is readable (never prune during snapshot recovery).
+                if (
+                    persona is not None
+                    and not in_cooldown
+                    and _is_clarification_row_settled(
+                        item,
+                        persona,
+                        ts,
+                        max_asks=PERSONA_CLARIFICATION_MAX_ASKS,
+                        ttl_seconds=ttl_seconds,
+                    )
                 ):
                     continue
                 updated.append(item)
 
             if not matched_ids:
-                return []
+                return already_recorded_ids
             try:
                 assert_cloudsave_writable(
                     self._config_manager,
@@ -2560,12 +2636,12 @@ class CorrectionsMixin:
                     "[Persona] %s: clarification surfaced write failed: %s",
                     name, type(exc).__name__,
                 )
-                return []
+                return already_recorded_ids
             logger.info(
                 "[Persona] %s: recorded clarification surfaced count=%d ids=%s",
                 name, len(matched_ids), matched_ids,
             )
-            return matched_ids
+            return matched_ids + already_recorded_ids
 
     async def aprune_settled_clarifications(
         self, name: str, *, now: float | None = None,
@@ -2587,15 +2663,16 @@ class CorrectionsMixin:
             path = self._corrections_path_readonly(name)
             if not path or not await asyncio.to_thread(os.path.exists, path):
                 return 0
-            try:
-                raw = await read_json_async(path)
-            except (json.JSONDecodeError, OSError):
+            # Honor the snapshot recovery fence: abort pruning whenever a
+            # consistent persona view cannot be read.
+            persona = await asyncio.to_thread(self._read_persona_readonly, name)
+            if persona is None:
                 return 0
+            raw = await asyncio.to_thread(self._read_corrections_readonly, name)
             if not isinstance(raw, list) or not any(
                 is_clarification_pending(item) for item in raw
             ):
                 return 0
-            persona = await asyncio.to_thread(self._read_persona_readonly, name)
             kept: list[dict] = []
             pruned = 0
             for item in raw:

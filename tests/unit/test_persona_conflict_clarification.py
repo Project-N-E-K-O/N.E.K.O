@@ -719,3 +719,137 @@ def test_messenger_prompt_includes_clarification_cue_via_memory_context():
     )
     assert "不喝咖啡" in rendered and "最近每天喝美式" in rendered
 
+
+# ── 6. Codex review regressions ──────────────────────────────────────
+
+
+def test_requeueing_same_pair_reopens_needs_confirm_row_and_prevents_loop(tmp_path):
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "平时不喝咖啡"}]},
+    })
+    _write_corrections(tmp_path, _NAME, [{
+        "correction_id": "clr_reopen",
+        "entity": "master",
+        "old_text": "平时不喝咖啡",
+        "new_text": "最近每天喝美式",
+        "status": "needs_confirm",
+        "clarification_marked_at": _T0,
+        "clarification_ask_count": 1,
+        "clarification_last_surfaced_at": _T0 + _HOUR,
+    }])
+
+    # Fresh confirming evidence re-enqueues the same pair -> row reopens.
+    asyncio.run(pm._aqueue_correction(_NAME, "平时不喝咖啡", "最近每天喝美式", "master"))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert len(rows) == 1
+    assert not is_clarification_pending(rows[0])
+    assert rows[0]["clarification_reopened"] is True
+    assert "clarification_ask_count" not in rows[0]
+
+    # Even if arbitration hesitates and returns needs_confirm again, a reopened
+    # row never loops back into clarification.
+    resolved = asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    ))
+    assert resolved == 1
+    assert _read_corrections(tmp_path, _NAME) == []
+
+
+def test_surfaced_record_retry_within_cooldown_preserves_ask_count(tmp_path):
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "平时不喝咖啡"}]},
+    })
+    _write_corrections(tmp_path, _NAME, [{
+        "correction_id": "clr_retry",
+        "entity": "master",
+        "old_text": "平时不喝咖啡",
+        "new_text": "最近每天喝美式",
+        "status": "needs_confirm",
+        "clarification_marked_at": _T0,
+        "clarification_ask_count": 0,
+        "clarification_last_surfaced_at": None,
+    }])
+
+    # First offer records ask #1.
+    assert asyncio.run(pm.amark_clarification_surfaced(_NAME, ["clr_retry"], now=_T0 + 10)) == ["clr_retry"]
+    # Delivery retry 5 seconds later (simulated lost response) is idempotent.
+    assert asyncio.run(pm.amark_clarification_surfaced(_NAME, ["clr_retry"], now=_T0 + 15)) == ["clr_retry"]
+    rows = _read_corrections(tmp_path, _NAME)
+    assert rows[0]["clarification_ask_count"] == 1
+    assert rows[0]["clarification_last_surfaced_at"] == pytest.approx(_T0 + 10)
+
+    # After 24h cooldown, the second real offer is still eligible!
+    t2 = _T0 + 10 + PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * _HOUR + 60
+    assert pm.get_due_clarification(_NAME, now=t2)["id"] == "clr_retry"
+
+
+def test_unrenderable_long_prefix_pair_does_not_block_next_clarification(tmp_path):
+    pm = _make_pm(tmp_path)
+    shared_prefix = "平时非常喜欢在周末上午去城东那家安静的旧书店里一边看杂志一边喝手冲咖啡" * 5
+    long_old = shared_prefix + "并且习惯带笔记本写日记"
+    long_new = shared_prefix + "并且习惯听古典黑胶唱片"
+    _write_persona(tmp_path, _NAME, {
+        "master": {
+            "facts": [
+                {"id": "m1", "text": long_old},
+                {"id": "m2", "text": "养了一只蓝猫"},
+            ],
+        },
+    })
+    _write_corrections(tmp_path, _NAME, [
+        {
+            "correction_id": "clr_long_same_prefix",
+            "entity": "master",
+            "old_text": long_old,
+            "new_text": long_new,
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": None,
+        },
+        {
+            "correction_id": "clr_next_ok",
+            "entity": "master",
+            "old_text": "养了一只蓝猫",
+            "new_text": "养了一只橘猫",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0 + 60,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": None,
+        },
+    ])
+
+    due = pm.get_due_clarification(_NAME, now=_T0 + _HOUR)
+    assert due is not None and due["id"] == "clr_next_ok"
+    assert asyncio.run(pm.aprune_settled_clarifications(_NAME, now=_T0 + _HOUR)) == 1
+    assert [row["correction_id"] for row in _read_corrections(tmp_path, _NAME)] == ["clr_next_ok"]
+
+
+def test_snapshot_recovery_fence_aborts_clarification_selection_and_pruning(tmp_path):
+    from memory.long_term_sync import JOURNAL
+
+    pm = _make_pm(tmp_path)
+    # Temporary partially applied persona lacks old_text while recovery journal exists.
+    _write_persona(tmp_path, _NAME, {"master": {"facts": []}})
+    _write_corrections(tmp_path, _NAME, [{
+        "correction_id": "clr_recovery",
+        "entity": "master",
+        "old_text": "平时不喝咖啡",
+        "new_text": "最近每天喝美式",
+        "status": "needs_confirm",
+        "clarification_marked_at": _T0,
+        "clarification_ask_count": 0,
+        "clarification_last_surfaced_at": None,
+    }])
+    journal_path = os.path.join(str(tmp_path), _NAME, JOURNAL)
+    with open(journal_path, "w", encoding="utf-8") as f:
+        json.dump({"state": "pending"}, f)
+
+    # Both selection and pruning must abort without deleting the correction row.
+    assert pm.get_due_clarification(_NAME, now=_T0 + _HOUR) is None
+    assert asyncio.run(pm.aprune_settled_clarifications(_NAME, now=_T0 + _HOUR)) == 0
+    assert [row["correction_id"] for row in _read_corrections(tmp_path, _NAME)] == ["clr_recovery"]
+
+
