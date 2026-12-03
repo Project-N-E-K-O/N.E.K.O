@@ -731,9 +731,7 @@ async def test_coderabbit_round2_space_and_call_audit_regressions(
     assert recent_entry.call_verified_at == expected_call_day
 
     # 2. Untold (unchecked) file path + call-audit retains call_audit markers and expires after TTL.
-    import nekopower.host.space as space_pkg
-
-    monkeypatch.setattr(space_pkg, "_stood", lambda paths: {p: None for p in paths})
+    monkeypatch.setattr("nekopower.host.space._stood", lambda paths: {p: None for p in paths})
     untold_path = str(root / "unchecked_hint.txt")
     await space.submit(
         _commission(id="c-untold"),
@@ -926,7 +924,7 @@ async def test_coderabbit_round2_space_and_call_audit_regressions(
     )
     pend_before = await space.read_entry("pending-untold-file", stray_scope("pend-t"))
     assert pend_before is not None and pend_before.status == ENTRY_PENDING and len(pend_before.evidence) == 1
-    monkeypatch.setattr(space_pkg, "_stood", lambda paths: {p: None for p in paths})
+    monkeypatch.setattr("nekopower.host.space._stood", lambda paths: {p: None for p in paths})
     await space.submit(
         _commission(id="c-pend-untold", workdir=str(root)),
         _lesson(

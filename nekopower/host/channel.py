@@ -1193,7 +1193,6 @@ class ChannelService:
                             release_turn = getattr(self._task_agents, "release_dialogue_turn", None)
                             if callable(release_turn):
                                 release_turn(session.id)
-                            turn_claimed = False
                         raise
                     except Exception:  # noqa: BLE001 - best-effort status settle
                         pass
@@ -1201,7 +1200,6 @@ class ChannelService:
                         release_turn = getattr(self._task_agents, "release_dialogue_turn", None)
                         if callable(release_turn):
                             release_turn(session.id)
-                        turn_claimed = False
                     schedule_idle = getattr(self._task_agents, "schedule_dialogue_idle_compact", None)
                     if callable(schedule_idle) and not self._closing and not self._closed:
                         try:
@@ -1218,7 +1216,6 @@ class ChannelService:
                     release_turn = getattr(self._task_agents, "release_dialogue_turn", None)
                     if callable(release_turn):
                         release_turn(session.id)
-                    turn_claimed = False
 
         if quota_exhausted or bool(budget_state.get("quota_exhausted")):
             return DialogueTurnResult(
