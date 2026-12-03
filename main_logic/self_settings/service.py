@@ -95,14 +95,21 @@ from utils.preferences import (
     aload_global_conversation_settings_snapshot,
     aload_ui_language_override,
     asave_ui_language_override,
+    get_preferences_write_generation,
     save_global_conversation_settings_versioned,
+    suppress_preferences_write_generation_bump,
 )
 from utils.recent_file import (
     RecentFileDeletedError,
     capture_recent_generation,
     write_recent_payload,
 )
-from utils.screenshot_store import is_local_save_enabled, set_local_save_enabled
+from utils.screenshot_store import (
+    get_screenshot_write_generation,
+    is_local_save_enabled,
+    set_local_save_enabled,
+    suppress_screenshot_write_generation_bump,
+)
 from utils.voice_config import read_legacy_voice_id
 
 logger = get_module_logger(__name__, "Main")
@@ -197,10 +204,15 @@ async def _record_ledger_change_shielded(
 
 def get_settings_write_generation(lanlan_name: str | None = None) -> int:
     """Return the monotonic settings-write generation for ``lanlan_name`` (or global aggregate)."""
+    base = (
+        _settings_global_write_generation
+        + get_preferences_write_generation()
+        + get_screenshot_write_generation()
+    )
     name = lanlan_name.strip() if isinstance(lanlan_name, str) else ""
     if name:
-        return _settings_global_write_generation + _settings_char_write_generations.get(name, 0)
-    return _settings_global_write_generation + sum(_settings_char_write_generations.values())
+        return base + _settings_char_write_generations.get(name, 0)
+    return base + sum(_settings_char_write_generations.values())
 
 
 def _noop_watermark_bucket(lanlan_name: str | None, *, scope: str = "global") -> str:
@@ -1062,12 +1074,13 @@ async def _apply_setting_mutation(
                     return {"success": False, "error": rb_err}
                 if callable(abort_if_stale) and abort_if_stale():
                     return {"success": False, "stale": True, "error": "stale"}
-                write_result = await asyncio.to_thread(
-                    save_global_conversation_settings_versioned,
-                    fields_payload,
-                    expected_revision=cas_revision,
-                    audit_origin="system",
-                )
+                with suppress_preferences_write_generation_bump():
+                    write_result = await asyncio.to_thread(
+                        save_global_conversation_settings_versioned,
+                        fields_payload,
+                        expected_revision=cas_revision,
+                        audit_origin="system",
+                    )
                 if write_result.conflict:
                     return {"success": False, "drifted": True}
                 if not write_result.success:
@@ -1110,12 +1123,13 @@ async def _apply_setting_mutation(
                         for k in fields_payload
                     }
                     try:
-                        comp_res = await asyncio.to_thread(
-                            save_global_conversation_settings_versioned,
-                            restore_payload,
-                            expected_revision=write_result.snapshot.revision,
-                            audit_origin="system",
-                        )
+                        with suppress_preferences_write_generation_bump():
+                            comp_res = await asyncio.to_thread(
+                                save_global_conversation_settings_versioned,
+                                restore_payload,
+                                expected_revision=write_result.snapshot.revision,
+                                audit_origin="system",
+                            )
                         if comp_res.conflict or not comp_res.success:
                             logger.error(
                                 "self_settings conversation ledger-failure compensation incomplete "
@@ -1200,7 +1214,8 @@ async def _apply_setting_mutation(
                     return {"success": False, "drifted": True}
                 if callable(abort_if_stale) and abort_if_stale():
                     return {"success": False, "stale": True, "error": "stale"}
-                await asyncio.to_thread(set_local_save_enabled, new_bool)
+                with suppress_screenshot_write_generation_bump():
+                    await asyncio.to_thread(set_local_save_enabled, new_bool)
                 change, ledger_err = await _record_ledger_change_shielded(
                     active_ledger,
                     lanlan_name=lanlan_name,
@@ -1215,7 +1230,8 @@ async def _apply_setting_mutation(
                 if ledger_err:
                     try:
                         if await asyncio.to_thread(is_local_save_enabled) == new_bool:
-                            await asyncio.to_thread(set_local_save_enabled, current_enabled)
+                            with suppress_screenshot_write_generation_bump():
+                                await asyncio.to_thread(set_local_save_enabled, current_enabled)
                     except Exception as comp_exc:
                         logger.error(
                             "self_settings screenshot ledger-failure compensation failed: %s",
@@ -1320,7 +1336,8 @@ async def _apply_setting_mutation(
                     )
                     if not sync_ok:
                         try:
-                            restored = await asave_ui_language_override(prev_override)
+                            with suppress_preferences_write_generation_bump():
+                                restored = await asave_ui_language_override(prev_override)
                         except Exception as restore_exc:
                             restored = False
                             logger.error(
@@ -1424,7 +1441,8 @@ async def _apply_setting_mutation(
                                     apply_hook, "expected_language"
                                 ):
                                     return {"success": False, "error": "character_language_read_failed"}
-                    saved = await asave_ui_language_override(target_value)
+                    with suppress_preferences_write_generation_bump():
+                        saved = await asave_ui_language_override(target_value)
                     if not saved:
                         return {"success": False, "error": "ui_language_save_failed"}
                     if callable(apply_hook) and target_char and target_char_lang:
@@ -1493,7 +1511,8 @@ async def _apply_setting_mutation(
                                     type(read_exc).__name__,
                                 )
                                 char_lang_before = None
-                        res = await persist_hook(target_value)
+                        with suppress_preferences_write_generation_bump():
+                            res = await persist_hook(target_value)
                         status_code = getattr(res, "status_code", 200)
                         if isinstance(res, dict):
                             ok = res.get("success") is True
@@ -1542,7 +1561,8 @@ async def _apply_setting_mutation(
                             elif resolved_char in catgirls:
                                 synced_char_uid = _read_character_uid(catgirls.get(resolved_char))
                     else:
-                        saved = await asave_ui_language_override(target_value)
+                        with suppress_preferences_write_generation_bump():
+                            saved = await asave_ui_language_override(target_value)
                         if not saved:
                             return {"success": False, "error": "ui_language_save_failed"}
 
@@ -1573,7 +1593,8 @@ async def _apply_setting_mutation(
                 if ledger_err:
                     try:
                         if await aload_ui_language_override() == target_value:
-                            restored_ui = await asave_ui_language_override(prev_override)
+                            with suppress_preferences_write_generation_bump():
+                                restored_ui = await asave_ui_language_override(prev_override)
                             if not restored_ui:
                                 logger.error(
                                     "self_settings ui_language ledger-failure compensation failed to restore override %r",

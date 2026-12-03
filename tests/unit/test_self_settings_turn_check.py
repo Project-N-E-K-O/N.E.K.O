@@ -3948,3 +3948,216 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
         assert out_token.action == "corrected"
         assert out_token.reason == "no_record"
         assert len(env.mgr.proactive_callbacks) == 1
+
+
+@pytest.mark.asyncio
+async def test_r11_1_panel_save_invalidates_pending_turn_check_sidecar(env, monkeypatch) -> None:
+    import utils.config_manager as cm_mod
+    from utils import screenshot_store
+    from utils.turn_check import TurnVerdict
+
+    monkeypatch.setattr(cm_mod, "get_config_manager", lambda: env.cm)
+
+    # 1. Codex scenario: disk starts at proactiveChatInterval=120; in-flight promised sidecar
+    #    (planning to set 60) is extracting while the panel saves 30 -> sidecar MUST abort as
+    #    stale with 0 notices, and disk MUST remain 30!
+    assert env.prefs.save_global_conversation_settings_versioned(
+        {"proactiveChatInterval": 120},
+        audit_origin="user",
+    ).success is True
+
+    async def _extract_while_panel_saves_30(**kwargs: Any):
+        res = env.prefs.save_global_conversation_settings_versioned(
+            {"proactiveChatInterval": 30},
+            audit_origin="user",
+        )
+        assert res.success is True
+        return (
+            {"action": "set", "key": "proactiveChatInterval", "value": 60, "user_requested_this_change": True},
+            "",
+            False,
+            str(kwargs.get("raw_user_text") or "").strip(),
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(extractor, "_call_extractor_llm", _extract_while_panel_saves_30)
+        env.mgr.passive_callbacks.clear()
+        env.mgr.proactive_callbacks.clear()
+        out_panel = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="promised",
+            task="把主动搭话间隔改成60分钟",
+            user_text="帮我把主动搭话间隔改成60分钟",
+            reply_text="好，这就改成60分钟",
+            lang="zh",
+            event_id="ev-r11-1-panel-30",
+            conversation_id="conv-live-1",
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+    assert out_panel.aborted_stale is True
+    assert out_panel.reason == "stale"
+    assert env.mgr.passive_callbacks == []
+    assert env.mgr.proactive_callbacks == []
+    snap1 = await env.prefs.aload_global_conversation_settings_snapshot()
+    assert snap1.settings["proactiveChatInterval"] == 30
+
+    # 2. Same scenario on NekoPower-OFF run_local_self_settings_turn_check: panel saves 30
+    #    during Stage-1 judge_turn_with_llm -> MUST abort as stale and keep 30!
+    assert env.prefs.save_global_conversation_settings_versioned(
+        {"proactiveChatInterval": 120},
+        audit_origin="user",
+    ).success is True
+
+    async def _judge_while_panel_saves_30(*_args: Any, **_kwargs: Any) -> TurnVerdict:
+        res = env.prefs.save_global_conversation_settings_versioned(
+            {"proactiveChatInterval": 30},
+            audit_origin="user",
+        )
+        assert res.success is True
+        return TurnVerdict(
+            kind="promised",
+            task="把主动搭话间隔改成60分钟",
+            model_calls=1,
+            scope="settings",
+            raw_scope="settings",
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ss_turn_check, "judge_turn_with_llm", _judge_while_panel_saves_30)
+        _mock_extractor_llm(
+            patch,
+            {"action": "set", "key": "proactiveChatInterval", "value": 60, "user_requested_this_change": True},
+        )
+        out_local = await ss_turn_check.run_local_self_settings_turn_check(
+            lanlan_name="Lan",
+            user_text="帮我把主动搭话间隔改成60分钟",
+            reply_text="好，这就改成60分钟",
+            lang="zh",
+            conversation_id="conv-live-1",
+            llm=object(),
+            session_manager_getter=lambda name: env.managers.get(name),
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+    assert out_local.aborted_stale is True
+    assert out_local.reason == "stale"
+    snap2 = await env.prefs.aload_global_conversation_settings_snapshot()
+    assert snap2.settings["proactiveChatInterval"] == 30
+
+    # 3. Panel explicitly re-saves the SAME value (30 -> 30, changed=False, audit_origin="user"):
+    #    still bumps generation and aborts older in-flight sidecar (60), keeping 30!
+    async def _extract_while_panel_resaves_30(**kwargs: Any):
+        res = env.prefs.save_global_conversation_settings_versioned(
+            {"proactiveChatInterval": 30},
+            audit_origin="user",
+        )
+        assert res.success is True
+        return (
+            {"action": "set", "key": "proactiveChatInterval", "value": 60, "user_requested_this_change": True},
+            "",
+            False,
+            str(kwargs.get("raw_user_text") or "").strip(),
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(extractor, "_call_extractor_llm", _extract_while_panel_resaves_30)
+        out_resave = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="promised",
+            task="把主动搭话间隔改成60分钟",
+            user_text="帮我把主动搭话间隔改成60分钟",
+            reply_text="好，这就改成60分钟",
+            lang="zh",
+            event_id="ev-r11-1-panel-resave-30",
+            conversation_id="conv-live-1",
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+    assert out_resave.aborted_stale is True
+    assert out_resave.reason == "stale"
+    snap3 = await env.prefs.aload_global_conversation_settings_snapshot()
+    assert snap3.settings["proactiveChatInterval"] == 30
+
+    # 4a. Panel saves ui.language ("ja") during extraction -> old promised ui.language="en" aborts
+    #     as stale WITHOUT emitting a stale confirmation card!
+    await env.prefs.asave_ui_language_override(None)
+
+    async def _extract_while_panel_saves_ui_lang(**kwargs: Any):
+        assert await env.prefs.asave_ui_language_override("ja") is True
+        return (
+            {"action": "set", "key": "ui.language", "value": "en", "user_requested_this_change": True},
+            "",
+            False,
+            str(kwargs.get("raw_user_text") or "").strip(),
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(extractor, "_call_extractor_llm", _extract_while_panel_saves_ui_lang)
+        out_ui = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="promised",
+            task="把界面语言改成英文",
+            user_text="帮我把界面语言改成英文",
+            reply_text="好，这就改英文",
+            lang="zh",
+            event_id="ev-r11-1-panel-ui-lang",
+            conversation_id="conv-live-1",
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+    assert out_ui.aborted_stale is True
+    assert out_ui.reason == "stale"
+    assert cards.waiting_rows() == []
+    assert await env.prefs.aload_ui_language_override() == "ja"
+
+    # 4b. Panel toggles screenshot.local_save_enabled (True) during extraction -> old promised
+    #     toggle (False) aborts as stale and does NOT overwrite the panel toggle!
+    screenshot_store.set_local_save_enabled(False)
+
+    async def _extract_while_panel_toggles_screenshot(**kwargs: Any):
+        screenshot_store.set_local_save_enabled(True)
+        return (
+            {"action": "set", "key": "screenshot.local_save_enabled", "value": False, "user_requested_this_change": True},
+            "",
+            False,
+            str(kwargs.get("raw_user_text") or "").strip(),
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(extractor, "_call_extractor_llm", _extract_while_panel_toggles_screenshot)
+        out_shot = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="promised",
+            task="关闭截图本地保存",
+            user_text="帮我关掉截图本地保存",
+            reply_text="好的这就关",
+            lang="zh",
+            event_id="ev-r11-1-panel-screenshot",
+            conversation_id="conv-live-1",
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+    assert out_shot.aborted_stale is True
+    assert out_shot.reason == "stale"
+    assert screenshot_store.is_local_save_enabled() is True
+
+    # 5. Negative check: conflicted/failed save (wrong expected_revision) MUST NOT bump generation;
+    #    and system no-op save (changed=False, audit_origin="system") MUST NOT bump generation!
+    snap_now = await env.prefs.aload_global_conversation_settings_snapshot()
+    gen_before_conflict = service.get_settings_write_generation("Lan")
+    conflict_res = env.prefs.save_global_conversation_settings_versioned(
+        {"proactiveChatInterval": 45},
+        expected_revision=snap_now.revision + 999,
+        audit_origin="user",
+    )
+    assert conflict_res.success is False
+    assert conflict_res.conflict is True
+    assert service.get_settings_write_generation("Lan") == gen_before_conflict
+
+    sys_noop_res = env.prefs.save_global_conversation_settings_versioned(
+        {"proactiveChatInterval": 30},
+        audit_origin="system",
+    )
+    assert sys_noop_res.success is True
+    assert service.get_settings_write_generation("Lan") == gen_before_conflict
