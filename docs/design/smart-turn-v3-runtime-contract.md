@@ -51,7 +51,7 @@ Smart Turn 原始音频证据（`main_logic/asr_client/endpointing/smart_turn_au
 
 - POSIX 上证据目录权限为 `0700`、文件为 `0600`；Windows 不做 chmod。
 - 每次写入新一轮前先清理过期证据：超过最大保留时长的非活动 run 目录和当前 run 中的旧 WAV 被删除，索引随之压缩。默认 7 天，可用 `NEKO_SMART_TURN_AUDIO_EVIDENCE_MAX_AGE_SECONDS` 覆盖。
-- 受管理证据文件（证据根目录下各 run 目录里的 `turn-*.wav` 和 `index.jsonl`）有总字节上限，根目录里的其他文件不计入；默认 64 MiB，可用 `NEKO_SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES` 覆盖。超限时先按最近修改时间从旧到新淘汰非活动的其他 run，仍超限再删当前 run 中较旧的 WAV，必要时撤回本轮刚写的 WAV。淘汰其他 run 时会跳过最近修改时间不早于当前 run 启动时间的 run（上次删除失败待重试的除外），所以当前 run 启动后才写入并关闭的 run 不会先被淘汰，此时可能转而删当前 run 的旧 WAV。
+- 受管理证据文件（证据根目录下各 run 目录里的 `turn-*.wav` 和 `index.jsonl`）有总字节上限，根目录里的其他文件不计入；默认 64 MiB，可用 `NEKO_SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES` 覆盖。超限时先按最近修改时间从旧到新淘汰非活动的其他 run，仍超限再删当前 run 中较旧的 WAV，必要时撤回本轮刚写的 WAV。若单轮 WAV 加索引行本身就超过上限，写入线程在创建 WAV 前直接跳过该轮，即使证据目录为空也不写。淘汰其他 run 时会跳过最近修改时间不早于当前 run 启动时间的 run（上次删除失败待重试的除外），所以当前 run 启动后才写入并关闭的 run 不会先被淘汰，此时可能转而删当前 run 的旧 WAV。
 - 这两个环境变量的值非法或非正数时回退默认值。
 
 这些是安全和状态一致性契约，不是性能优化。回归测试覆盖 accepted final 的背压保留、DRAINING sealed turn、strict retry 与 semantic timeout、旧 epoch completion、Soniox 无时间戳回退，以及 route/identity 的一次性消费。
