@@ -34,7 +34,7 @@
 
 处理函数调用智能体服务器的 `POST /nekopower/dispatch` 和 `POST /nekopower/query`，整个请求最多等 2.5 秒；连不上智能体服务器、或者请求没被处理就被拒掉（4xx）时，工具结果会写明这件事没有交出去；请求发出去了却没等到回应、或者智能体服务器自己出错（5xx）时，写明不确定有没有交出去（智能体服务器可能照样在办），并让模型稍后用查询确认，不要重新派发。主动搭话的请求不带这两个工具。
 
-总开关关着时，这两个工具会被撤下，主对话模型改为拿到 `enable_nekopower`（无参数；`main_logic/nekopower_enable.py`）。调用后聊天里出现一张喵能力提问卡片，工具立刻返回（远程部署的后端、或会话没有聊天连接时，工具直接失败，不出卡片）；用户的回答之后以汇报的形式送到角色那里。用户点「同意」时，主服务器像面板开关那样打开喵能力并重建会话，新会话带着任务工具开场。只有点「不同意」才算拒绝：连续两次拒绝后 5 分钟内工具直接失败；没人回答的卡片 2 分钟后撤下；卡片还在等的时候再调用会直接失败。这些状态按角色存在内存里，重启后清空。
+总开关关着时，这两个工具会被撤下，主对话模型改为拿到 `enable_nekopower`（无参数；`main_logic/nekopower_enable.py`）。调用后聊天里出现一张喵能力提问卡片，工具立刻返回（远程部署的后端、或会话没有聊天连接时，工具直接失败，不出卡片）；用户的回答之后以汇报的形式送到角色那里。用户点「同意」时，主服务器像面板开关那样尝试打开喵能力；打开失败时，角色会收到失败及原因。打开后主服务器尝试重建会话（最多等 90 秒），好让新会话带着任务工具开场；重建失败或没按时完成时，角色会被提醒先确认再行动：工具照样会送进正在进行的会话，只有 Gemini Live 例外，它只在连接时接收工具。只有点「不同意」才算拒绝：连续两次拒绝后 5 分钟内工具直接失败；没人回答的卡片 2 分钟后撤下；卡片还在等的时候再调用会直接失败。这些状态按角色存在内存里，重启后清空。
 
 ## 宿主内部
 
@@ -285,7 +285,7 @@ Manager 和智能体服务器构造时这些开关均为关闭。首次真实 `g
 - **汇报里带图片**（#4291）。顶层 `report` 工具多了可选的 `artifacts`。位于委托的 `outputs/` 或工作目录内的本地 PNG、JPEG、WebP、GIF，先在 `nekopower/host/media_artifacts.py` 校验（路径、文件类型、大小、哈希），主服务器再核一次，经只读的 `GET /api/agent/media/{artifact_id}`（`main_routers/agent_media_router.py`）提供，并在使魔的 `task_result` 汇报里以图片块显示在聊天中。
 - **运行时**（#4293）。可选的备用模型槽（`TASK_AGENT_FALLBACK_MODEL_SLOT`，默认空）：主模型在还没有任何输出前的重试因 429（不含账单或额度耗尽）、529 或 500/502/503/504 用尽时，换备用槽试一次。`read`、`glob`、`grep`、`read_image` 可以在回复还在流式输出时就开始执行。`more_tools` 新增 `tasks` 分组（`task_create`、`task_update`、`task_list`、`task_get`；`nekopower/runtime/tools/tasks.py`），任务图存在会话或团队目录里。命令、Monitor 和 dsh 的子进程拿到的环境变量会去掉 N.E.K.O. 内部令牌（`nekopower/runtime/tools/procs.py` 的 `env_for_task_agent_subprocess`；可用 `NEKO_TASK_AGENT_ENV_SCRUB_EXTRA` 追加名字）；Windows 上用 job object 把活跃进程数限制在 `TASK_AGENT_JOB_MAX_ACTIVE_PROCESSES`（256，设 0 关闭）。
 - **控制台与 Cron**（#4296）。控制台新增 Cron 页签。使魔在 `more_tools` 的 `sessions` 分组里有按需加载的 `cron` 工具（`list`、`create`、`update`、`delete`），权限类别单独是 `cron_schedule`。计划审批提问改用八语模板，并带上计划全文和路径。日常浏览器轨可以使用 Electron 桌面壳按需拉起的隔离兜底浏览器，前提是壳提供了回环控制地址（`NEKO_ELECTRON_FALLBACK_BROWSER_URL`、`NEKO_ELECTRON_FALLBACK_BROWSER_TOKEN`；`nekopower/builtin/browser/fallback.py`）。
-- **上限与任务大脑**（#4303）。使魔一次回复最多执行 100 个工具调用（`TASK_AGENT_MAX_TOOL_CALLS_PER_TURN`），超出的调用不执行、直接返回错误结果。`query_tasks` 多了可选 `id`，事后检查区分「还在办」和「没办成」（见上文）。用户回答一个等待中的提问、同一句里又交代了无关的新事时，新事作为另一件委托派发（`also_new`）；但如果新事和一件在办的委托重复、回答没送达，或者新事没法从回答里干净地分出来，就不会另立新委托；没有能接手的能力时也不会立（`no_capability`：插件和使魔都接不了、插件没装／没开／被禁止，或者 NekoPower 已关闭、用户刚停掉了全部事情）。
+- **上限与任务大脑**（#4303）。使魔一次回复最多执行 100 个工具调用（`TASK_AGENT_MAX_TOOL_CALLS_PER_TURN`），超出的调用不执行、直接返回错误结果。`query_tasks` 多了可选 `id`，事后检查区分「还在办」和「没办成」（见上文）。用户回答一个等待中的提问、同一句里又交代了无关的新事时，新事作为另一件委托派发（`also_new`）；但如果新事和一件在办的委托重复、回答没送达，或者新事没法从回答里干净地分出来，就不会另立新委托；没有能接手的能力时也不会立（`no_capability`）：没有合适的插件、也起不了使魔（这时给出的原因是插件被禁止、没装、没开，或者没有匹配的；只要有使魔能接，插件不可用本身不会让请求被拒），或者 NekoPower 已关闭，或者派发进行中用户停掉了全部事情。
 - **在对话里打开喵能力**（#4155）：`enable_nekopower`，见「两个任务工具」一节。
 
 主会话的 `self_settings` 工具（#4390）不属于智能体系统，本页不展开。
