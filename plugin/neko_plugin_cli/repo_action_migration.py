@@ -37,14 +37,15 @@ _LEGACY_TEMPLATE_FINGERPRINTS = {
     ),
     Path("ruff.toml"): frozenset(
         {
-            # The ruff.toml body emitted before it set ``src = []``.
+            # The ruff.toml body emitted before the Market CI import-sorting settings.
             "d759a821ccce9e33711c5c6011519a3d546fdcf8c796b67466fb316233c20119",
         }
     ),
 }
 # Earlier managed contents, header included, that still count as current, so
 # repositories generated with them are left as they are. The ruff.toml from
-# before ``src = []`` only changes how the plugin's own top-level modules sort.
+# before the import-sorting settings (``src = []``, ``detect-same-package``)
+# differs only in how the plugin's own modules and ``plugin.*`` sort.
 _PREVIOUS_CURRENT_FINGERPRINTS = {
     Path("ruff.toml"): frozenset(
         {
