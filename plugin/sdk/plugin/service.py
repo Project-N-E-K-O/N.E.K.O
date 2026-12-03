@@ -187,14 +187,17 @@ class ManagedAsgiServer:
         self._ready = threading.Event()
         self._startup_error: BaseException | None = None
         self._stopping = False
+        self._state_lock = threading.Lock()
 
     def start(self, *, timeout: float = _STARTUP_WAIT_TIMEOUT_SECONDS) -> int:
-        if self._thread is not None and self._thread.is_alive():
-            return self.port
+        with self._state_lock:
+            if self._thread is not None and self._thread.is_alive():
+                return self.port
+            if self._stopping:
+                return 0
 
         import uvicorn
 
-        self._stopping = False
         self._ready.clear()
         self._startup_error = None
 
@@ -247,7 +250,6 @@ class ManagedAsgiServer:
             timeout_graceful_shutdown=1.0,
         )
         server = _PluginUvicornServer(config)
-        self._server = server
 
         def _serve() -> None:
             try:
@@ -280,7 +282,17 @@ class ManagedAsgiServer:
             name=f"plugin-service-{self._plugin_id}",
             daemon=True,
         )
-        self._thread = thread
+        with self._state_lock:
+            if self._stopping:
+                self._sock = None
+                self._server = None
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+                return 0
+            self._server = server
+            self._thread = thread
         thread.start()
 
         if not ready.wait(timeout=max(0.1, float(timeout))):
@@ -295,9 +307,10 @@ class ManagedAsgiServer:
         return self.port
 
     def stop(self, *, timeout: float = _SHUTDOWN_WAIT_TIMEOUT_SECONDS) -> bool:
-        self._stopping = True
-        server = self._server
-        thread = self._thread
+        with self._state_lock:
+            self._stopping = True
+            server = self._server
+            thread = self._thread
         if server is not None:
             server.should_exit = True
         if thread is not None and thread.is_alive():
@@ -500,10 +513,14 @@ class PluginServiceFacade:
 
         committed = False
         with self._lock:
-            if self._managed_server is server and not exit_state["exited"]:
+            if self._managed_server is server and not exit_state["exited"] and port > 0:
                 self._bound_port = port
                 committed = True
         if not committed:
+            stopped = await asyncio.to_thread(server.stop, timeout=_SHUTDOWN_WAIT_TIMEOUT_SECONDS)
+            if not stopped and server.is_alive():
+                with self._lock:
+                    self._unstopped_server = server
             return None
         self._publish_current_port()
         return port

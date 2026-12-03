@@ -698,3 +698,108 @@ async def test_sse_live_cancellation_midstream_error_and_master_switch(
 
 async def _collect_lines(lines) -> list[str]:
     return [line async for line in lines]
+
+
+@pytest.mark.asyncio
+async def test_trailing_empty_segment_redirect_base_query_port_and_stalled_upload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. Preserve trailing empty segment (`a//` -> `/a//`, distinct from `/a/`).
+    assert proxy_module._build_upstream_path("a//", "/plugin/demo/service/a//") == "/a//"
+    assert proxy_module._build_upstream_path("a/", "/plugin/demo/service/a/") == "/a/"
+    assert proxy_module._build_upstream_path("", "/plugin/demo/service") == "/"
+
+    # 2. Fragment-only redirect preserves original query; explicit query overrides it.
+    assert (
+        proxy_module._rewrite_location_header(
+            "#summary",
+            plugin_id="demo",
+            upstream_port=18080,
+            upstream_path="/report",
+            upstream_query="view=print",
+        )
+        == "/plugin/demo/service/report?view=print#summary"
+    )
+    assert (
+        proxy_module._rewrite_location_header(
+            "?view=web#summary",
+            plugin_id="demo",
+            upstream_port=18080,
+            upstream_path="/report",
+            upstream_query="view=print",
+        )
+        == "/plugin/demo/service/report?view=web#summary"
+    )
+
+    # 3. _build_response_headers uses per-request upstream_port even if grant.port changes mid-flight.
+    tok = plugin_service_registry.issue("port_race", lambda: True)
+    try:
+        plugin_service_registry.bind_port("port_race", tok, 18111)
+        grant = plugin_service_registry.resolve("port_race")
+        assert grant is not None
+        fake_upstream = httpx.Response(
+            302,
+            headers={"Location": "http://127.0.0.1:18111/next?ok=1"},
+        )
+        plugin_service_registry.bind_port("port_race", tok, 18222)
+        built = proxy_module._build_response_headers(
+            fake_upstream,
+            plugin_id="port_race",
+            grant=grant,
+            is_sse=False,
+            method="GET",
+            upstream_port=18111,
+            upstream_path="/start",
+        )
+        assert dict((k.lower(), v) for k, v in built)["location"] == "/plugin/port_race/service/next?ok=1"
+    finally:
+        plugin_service_registry.revoke(tok)
+
+    # 4. Stalled upload triggers _UPLOAD_CHUNK_IDLE_TIMEOUT and returns 504 cleanly.
+    tok_stall = plugin_service_registry.issue("stall_demo", lambda: True)
+    try:
+        plugin_service_registry.bind_port("stall_demo", tok_stall, 18333)
+        monkeypatch.setattr(proxy_module, "_UPLOAD_CHUNK_IDLE_TIMEOUT", 0.05)
+        monkeypatch.setattr(proxy_module, "_is_listen_permission_denied", lambda _pid: False)
+
+        class _FakeHeaders(dict):
+            def getlist(self, key: str):
+                return []
+
+        class _FakeUrl:
+            path = "/plugin/stall_demo/service/upload"
+            query = ""
+            scheme = "http"
+
+        class _StalledRequest:
+            method = "POST"
+            headers = _FakeHeaders({"host": "127.0.0.1:48916", "transfer-encoding": "chunked"})
+            url = _FakeUrl()
+            scope = {"client": ("127.0.0.1", 50000)}
+
+            async def stream(self):
+                yield b"part-1"
+                await asyncio.sleep(5.0)
+
+        class _StallAwareClient:
+            is_closed = False
+
+            def build_request(self, *, method, url, headers, content, timeout):
+                return {"method": method, "url": url, "headers": headers, "content": content, "timeout": timeout}
+
+            async def send(self, req, stream=False):
+                async for _chunk in req["content"]:
+                    pass
+                return httpx.Response(200)
+
+        monkeypatch.setattr(
+            plugin_service_registry,
+            "get_http_client",
+            lambda _grant: _StallAwareClient(),
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            await proxy_module._proxy_http_request(_StalledRequest(), "stall_demo", "upload")  # type: ignore[arg-type]
+        assert exc_info.value.status_code == 504
+        assert exc_info.value.headers["X-Error-Code"] == "PLUGIN_SERVICE_TIMEOUT"
+    finally:
+        plugin_service_registry.revoke(tok_stall)

@@ -109,10 +109,10 @@ class PluginCommunicationResourceManager:
     # shutdown has cancelled only to wake them; see _poll_transport.
     _polling_tasks: set = field(default_factory=set, init=False, repr=False)
     _poll_wakeups: set = field(default_factory=set, init=False, repr=False)
-    _service_port_tokens_seen: set[str] = field(default_factory=set, init=False, repr=False)
+    _last_service_port_update_token: str | None = field(default=None, init=False, repr=False)
 
     def has_service_port_update(self, token: str) -> bool:
-        return bool(token) and token in self._service_port_tokens_seen
+        return bool(token) and self._last_service_port_update_token == token
 
     # ── lifecycle ────────────────────────────────────────────────
 
@@ -1092,10 +1092,10 @@ class PluginCommunicationResourceManager:
                     plugin_id,
                 )
                 return
-            self._service_port_tokens_seen.add(token)
             port = msg.get("port")
             if port is None:
                 if plugin_service_registry.unbind_port(plugin_id, token):
+                    self._last_service_port_update_token = token
                     self.logger.info("Unbound local service port for plugin {}", plugin_id)
                 return
             if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
@@ -1106,6 +1106,7 @@ class PluginCommunicationResourceManager:
                 )
                 return
             if plugin_service_registry.bind_port(plugin_id, token, port):
+                self._last_service_port_update_token = token
                 self.logger.info("Bound local service port {} for plugin {}", port, plugin_id)
             else:
                 self.logger.debug(

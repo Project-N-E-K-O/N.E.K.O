@@ -213,3 +213,43 @@ def test_plugin_process_runner_import_crash_does_not_raise_unbound_local_and_reg
         service_config=_extract_plugin_service_config(conf, conf["plugin"]),
     )
     assert getattr(meta, "service", None) == {"enabled": True, "websocket": True}
+
+
+@pytest.mark.asyncio
+async def test_close_all_awaits_cross_loop_closing_tasks() -> None:
+    import asyncio
+    import threading
+    from plugin.core.service_proxy_registry import PluginServiceRegistry
+
+    reg = PluginServiceRegistry()
+    tok = reg.issue("cross_loop_svc", lambda: True)
+    other_loop_ready = threading.Event()
+    other_loop_holder: list[asyncio.AbstractEventLoop] = []
+
+    def _run_loop() -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        other_loop_holder.append(loop)
+        other_loop_ready.set()
+        loop.run_forever()
+        loop.close()
+
+    thread = threading.Thread(target=_run_loop, daemon=True)
+    thread.start()
+    assert other_loop_ready.wait(timeout=3.0)
+    other_loop = other_loop_holder[0]
+    try:
+        grant = reg._grants[tok]
+
+        async def _create_on_other_loop():
+            return reg.get_http_client(grant)
+
+        client = asyncio.run_coroutine_threadsafe(_create_on_other_loop(), other_loop).result(timeout=3.0)
+        assert not client.is_closed
+        # Revoke schedules closure onto other_loop and puts task in _CLOSING_TASKS.
+        reg.revoke(tok)
+        await reg.close_all()
+        assert client.is_closed
+    finally:
+        other_loop.call_soon_threadsafe(other_loop.stop)
+        thread.join(timeout=3.0)

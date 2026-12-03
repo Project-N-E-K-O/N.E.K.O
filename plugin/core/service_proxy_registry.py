@@ -16,9 +16,13 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.cookiejar import CookieJar
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-import httpx
+if TYPE_CHECKING:
+    import concurrent.futures
+
+    import httpx
 
 SERVICE_TOKEN_HEADER = "X-Neko-Plugin-Token"
 LISTEN_PERMISSION = "system.network:listen"
@@ -31,6 +35,7 @@ DEFAULT_WRITE_TIMEOUT = 60.0
 DEFAULT_POOL_TIMEOUT = 5.0
 
 _CLOSING_TASKS: set[asyncio.Task] = set()
+_CLOSING_FUTURES: set[concurrent.futures.Future] = set()
 
 
 class _NullCookieJar(CookieJar):
@@ -95,6 +100,11 @@ def _track_close_task(task: asyncio.Task) -> None:
     task.add_done_callback(_CLOSING_TASKS.discard)
 
 
+def _track_close_future(fut: concurrent.futures.Future) -> None:
+    _CLOSING_FUTURES.add(fut)
+    fut.add_done_callback(_CLOSING_FUTURES.discard)
+
+
 def _schedule_client_close(
     client: httpx.AsyncClient | None,
     loop: asyncio.AbstractEventLoop | None,
@@ -110,15 +120,13 @@ def _schedule_client_close(
             _track_close_task(loop.create_task(client.aclose()))
             return
 
-        def _start_close() -> None:
-            if client.is_closed:
-                return
-            _track_close_task(loop.create_task(client.aclose()))
-
+        coro = client.aclose()
         try:
-            loop.call_soon_threadsafe(_start_close)
+            fut = asyncio.run_coroutine_threadsafe(coro, loop)
         except RuntimeError:
-            pass
+            coro.close()
+            return
+        _track_close_future(fut)
         return
     if loop is None:
         try:
@@ -266,6 +274,8 @@ class PluginServiceRegistry:
 
     def get_http_client(self, grant: ServiceGrant) -> httpx.AsyncClient:
         """Return this grant's isolated loopback ``httpx.AsyncClient`` on the current event loop."""
+        import httpx
+
         loop = asyncio.get_running_loop()
         stale_client: httpx.AsyncClient | None = None
         stale_loop: asyncio.AbstractEventLoop | None = None
@@ -350,17 +360,26 @@ class PluginServiceRegistry:
         if same_loop_closes:
             await asyncio.wait(same_loop_closes, timeout=2.0)
         other_loop_closes = [t for t in pending_closes if t.get_loop() is not running and not t.done()]
-        if other_loop_closes:
+        pending_futures = [f for f in tuple(_CLOSING_FUTURES) if not f.done()]
+        if other_loop_closes or pending_futures:
             import concurrent.futures
+
+            async def _wait_remote_task(target: asyncio.Task) -> None:
+                await asyncio.shield(target)
 
             for task in other_loop_closes:
                 loop = task.get_loop()
                 if loop.is_closed() or not loop.is_running():
                     continue
                 try:
-                    fut = asyncio.run_coroutine_threadsafe(asyncio.shield(task), loop)
-                    await asyncio.wrap_future(fut)
-                except (RuntimeError, concurrent.futures.CancelledError, Exception):
+                    fut = asyncio.run_coroutine_threadsafe(_wait_remote_task(task), loop)
+                    await asyncio.wait_for(asyncio.wrap_future(fut), timeout=2.0)
+                except (TimeoutError, RuntimeError, concurrent.futures.CancelledError, Exception):
+                    pass
+            for fut in pending_futures:
+                try:
+                    await asyncio.wait_for(asyncio.wrap_future(fut), timeout=2.0)
+                except (TimeoutError, RuntimeError, concurrent.futures.CancelledError, Exception):
                     pass
 
     @staticmethod

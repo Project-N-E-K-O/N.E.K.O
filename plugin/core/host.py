@@ -2327,15 +2327,16 @@ def _plugin_process_runner(
                 if msg_type == PERMISSIONS_UPDATE:
                     try:
                         with ctx._handler_scope("lifecycle.permissions_update"):
-                            ctx.permissions.apply(msg)
-                        checks_off = msg.get("checks_disabled")
-                        if isinstance(checks_off, bool):
-                            ctx._service_permission_checks_disabled = checks_off
-                        if ctx._service_enabled:
-                            svc = getattr(instance, "service", None)
-                            sync_fn = getattr(svc, "_sync_permission_state", None)
-                            if callable(sync_fn):
-                                await _run_with_downlink(sync_fn())
+                            accepted = ctx.permissions.apply(msg)
+                        if accepted:
+                            checks_off = msg.get("checks_disabled")
+                            if isinstance(checks_off, bool):
+                                ctx._service_permission_checks_disabled = checks_off
+                            if ctx._service_enabled:
+                                svc = getattr(instance, "service", None)
+                                sync_fn = getattr(svc, "_sync_permission_state", None)
+                                if callable(sync_fn):
+                                    await _run_with_downlink(sync_fn())
                     except Exception:
                         logger.exception("[Plugin Process] failed to apply permission update")
                     continue

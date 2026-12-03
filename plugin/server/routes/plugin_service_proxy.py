@@ -13,14 +13,16 @@ import contextlib
 import os
 import threading
 from collections.abc import AsyncIterator, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit
 
-import httpx
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response, StreamingResponse
 from starlette.requests import ClientDisconnect
 from utils.host_origin_guard import _canonicalize_hostname
+
+if TYPE_CHECKING:
+    import httpx
 
 from plugin.core.service_proxy_registry import (
     DEFAULT_CONNECT_TIMEOUT,
@@ -91,6 +93,7 @@ _WS_HANDSHAKE_STRIP_HEADERS = _REQUEST_STRIP_HEADERS | frozenset({
 })
 _LOCALHOST_HOSTS = frozenset({"127.0.0.1", "localhost"})
 _SSE_DISCONNECT_POLL_SECONDS = 0.25
+_UPLOAD_CHUNK_IDLE_TIMEOUT = DEFAULT_WRITE_TIMEOUT
 _WS_MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 _WS_CLOSE_TIMEOUT_SECONDS = 2.0
 _WS_CANCEL_CLOSE_TIMEOUT_SECONDS = 1.5
@@ -305,13 +308,12 @@ def _websocket_origin_allowed(websocket: WebSocket) -> bool:
 
 
 def _build_upstream_path(raw_path: str, request_path: str) -> str | None:
-    """Validate and encode a relative subpath, preserving interior empty segments and trailing slash."""
+    """Validate and encode a relative subpath, preserving all empty segments and trailing slash."""
     if not raw_path or raw_path == "/":
         return "/"
-    has_trailing_slash = request_path.endswith("/") or raw_path.endswith("/")
     rel = raw_path[1:] if raw_path.startswith("/") else raw_path
-    if has_trailing_slash and rel.endswith("/"):
-        rel = rel[:-1]
+    if request_path.endswith("/") and not rel.endswith("/"):
+        rel += "/"
     segments = rel.split("/")
     if any(
         seg in (".", "..")
@@ -320,10 +322,7 @@ def _build_upstream_path(raw_path: str, request_path: str) -> str | None:
         for seg in segments
     ):
         return None
-    encoded = "/" + "/".join(quote(seg, safe="-._~!$&'()*+,;=:@") for seg in segments)
-    if has_trailing_slash and not encoded.endswith("/"):
-        encoded += "/"
-    return encoded
+    return "/" + "/".join(quote(seg, safe="-._~!$&'()*+,;=:@") for seg in segments)
 
 
 def _connection_header_tokens(headers: Mapping[str, str] | Any) -> set[str]:
@@ -377,6 +376,7 @@ def _rewrite_location_header(
     plugin_id: str,
     upstream_port: int,
     upstream_path: str = "/",
+    upstream_query: str = "",
 ) -> str:
     raw = value.strip()
     try:
@@ -388,7 +388,10 @@ def _rewrite_location_header(
         from urllib.parse import urljoin
 
         base_path = upstream_path if upstream_path.startswith("/") else f"/{upstream_path}"
-        resolved = urlsplit(urljoin(f"http://127.0.0.1:{upstream_port}{base_path}", raw))
+        base_url = f"http://127.0.0.1:{upstream_port}{base_path}"
+        if upstream_query:
+            base_url += f"?{upstream_query}"
+        resolved = urlsplit(urljoin(base_url, raw))
         target_path = resolved.path or "/"
         prefix = _service_prefix(plugin_id)
         if target_path == prefix or target_path.startswith(prefix + "/"):
@@ -433,11 +436,14 @@ def _build_response_headers(
     grant: ServiceGrant,
     is_sse: bool,
     method: str,
+    upstream_port: int | None = None,
     upstream_path: str = "/",
+    upstream_query: str = "",
 ) -> list[tuple[str, str]]:
     dynamic_hop = _connection_header_tokens(upstream.headers)
     is_redirect = 300 <= upstream.status_code < 400
     strip_content_length = is_sse or upstream.status_code < 200 or upstream.status_code == 204
+    target_port = upstream_port if upstream_port is not None else grant.port
     headers: list[tuple[str, str]] = []
     has_xcto = False
     has_xfo = False
@@ -450,12 +456,13 @@ def _build_response_headers(
         if strip_content_length and lowered == "content-length":
             continue
         value = raw_value
-        if is_redirect and lowered == "location" and grant.port is not None:
+        if is_redirect and lowered == "location" and target_port is not None:
             value = _rewrite_location_header(
                 value,
                 plugin_id=plugin_id,
-                upstream_port=grant.port,
+                upstream_port=target_port,
                 upstream_path=upstream_path,
+                upstream_query=upstream_query,
             )
         if lowered == "x-content-type-options":
             has_xcto = True
@@ -503,6 +510,8 @@ class _ManagedProxyStreamingResponse(StreamingResponse):
 
 
 async def _proxy_http_request(request: Request, plugin_id: str, path: str) -> Response:
+    import httpx
+
     method = request.method.upper()
     if method in {"GET", "HEAD", "OPTIONS"}:
         _require_service_read_access(request)
@@ -520,6 +529,7 @@ async def _proxy_http_request(request: Request, plugin_id: str, path: str) -> Re
             },
             headers={"X-Error-Code": "PLUGIN_SERVICE_UNAVAILABLE"},
         )
+    upstream_port = grant.port
 
     upstream_path = _build_upstream_path(path, request.url.path)
     if upstream_path is None:
@@ -533,7 +543,7 @@ async def _proxy_http_request(request: Request, plugin_id: str, path: str) -> Re
         )
 
     query_suffix = f"?{request.url.query}" if request.url.query else ""
-    upstream_url = f"http://127.0.0.1:{grant.port}{upstream_path}{query_suffix}"
+    upstream_url = f"http://127.0.0.1:{upstream_port}{upstream_path}{query_suffix}"
     forwarded_headers = _filter_request_headers(
         request.headers,
         plugin_id=plugin_id,
@@ -547,11 +557,23 @@ async def _proxy_http_request(request: Request, plugin_id: str, path: str) -> Re
     upload_done = asyncio.Event()
 
     async def _tracked_upload_stream() -> AsyncIterator[bytes]:
+        stream_iter = request.stream()
         try:
-            async for chunk in request.stream():
+            while True:
+                try:
+                    chunk = await asyncio.wait_for(
+                        stream_iter.__anext__(),
+                        timeout=_UPLOAD_CHUNK_IDLE_TIMEOUT,
+                    )
+                except StopAsyncIteration:
+                    break
                 yield chunk
         finally:
             upload_done.set()
+            aclose = getattr(stream_iter, "aclose", None)
+            if callable(aclose):
+                with contextlib.suppress(BaseException):
+                    await aclose()
 
     try:
         client = plugin_service_registry.get_http_client(grant)
@@ -661,7 +683,9 @@ async def _proxy_http_request(request: Request, plugin_id: str, path: str) -> Re
             grant=grant,
             is_sse=is_sse and method != "HEAD",
             method=method,
+            upstream_port=upstream_port,
             upstream_path=upstream_path,
+            upstream_query=request.url.query,
         )
 
         if method == "HEAD" or upstream.status_code == 204 or upstream.status_code == 304:

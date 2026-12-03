@@ -326,7 +326,7 @@ async def test_managed_asgi_server_raw_lifespan_double_start_failure_and_force_e
                 assert resp.status_code == 200
                 chunk = await resp.aiter_bytes().__anext__()
                 assert chunk == b"start\n"
-                assert isinstance(server.stop(timeout=2.0), bool)
+                assert server.stop(timeout=2.0) is True
     finally:
         server.stop()
 
@@ -348,3 +348,54 @@ async def test_managed_asgi_server_raw_lifespan_double_start_failure_and_force_e
 
     with pytest.raises(RuntimeError):
         await _FacadePlugin().service._start_managed_asgi_if_declared()
+
+
+@pytest.mark.asyncio
+async def test_facade_bind_port_stops_superseded_managed_server_race(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import threading
+    from plugin.sdk.plugin.service import ManagedAsgiServer, PluginServiceFacade
+
+    # If bind_port() replaces the pending managed server before start() finishes,
+    # the superseded server must be stopped and the external port preserved.
+    class _SlowReplacePlugin:
+        plugin_id = "replace_demo"
+
+        def __init__(self) -> None:
+            self.ctx = SimpleNamespace(_service_enabled=True, _service_token="tok-replace")
+            self.logger = SimpleNamespace(info=lambda *a, **kw: None)
+            self.service = PluginServiceFacade(self)
+            self.emitted: list[dict] = []
+
+        def _notify_host_comm(self, msg: dict) -> None:
+            self.emitted.append(msg)
+
+        @sdk_service.asgi()
+        def slow_factory(self):
+            return _make_demo_app()
+
+    slow_plugin = _SlowReplacePlugin()
+    entered_start = threading.Event()
+    allow_start_finish = threading.Event()
+    created_servers: list[ManagedAsgiServer] = []
+    orig_start = ManagedAsgiServer.start
+
+    def _wrapped_start(self_srv: ManagedAsgiServer, *, timeout: float = 10.0) -> int:
+        if self_srv._plugin_id == "replace_demo":
+            created_servers.append(self_srv)
+            entered_start.set()
+            allow_start_finish.wait(timeout=3.0)
+        return orig_start(self_srv, timeout=timeout)
+
+    monkeypatch.setattr(ManagedAsgiServer, "start", _wrapped_start)
+    start_task = asyncio.create_task(slow_plugin.service._start_managed_asgi_if_declared())
+    assert await asyncio.to_thread(entered_start.wait, 3.0)
+    slow_plugin.service.bind_port(29456)
+    allow_start_finish.set()
+    res_port = await start_task
+    assert res_port is None
+    assert slow_plugin.service.local_port == 29456
+    assert len(created_servers) == 1
+    assert not created_servers[0].is_alive()
