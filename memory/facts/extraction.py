@@ -255,15 +255,17 @@ class ExtractionMixin:
             isinstance(extracted, dict)
             and set(extracted.keys()) == {"facts"}
             and isinstance(extracted["facts"], list)
-            and extracted["facts"]
             and all(isinstance(item, dict) for item in extracted["facts"])
         ):
-            valid_facts = [
-                item for item in extracted["facts"]
-                if isinstance(item.get("text"), str) and bool(item["text"].strip())
-            ]
-            if valid_facts:
-                extracted = valid_facts
+            if not extracted["facts"]:
+                extracted = []
+            else:
+                valid_facts = [
+                    item for item in extracted["facts"]
+                    if isinstance(item.get("text"), str) and bool(item["text"].strip())
+                ]
+                if valid_facts:
+                    extracted = valid_facts
         if not isinstance(extracted, list):
             if treat_malformed_as_failure:
                 _facts_facade.logger.warning(

@@ -777,6 +777,21 @@ def test_parse_llm_json_response_prioritizes_json_tagged_fences_after_many_code_
         f"{py_blocks}Final output: ```json {target} ``` done."
     ) == {"summary": "found after many blocks"}
 
+    # Enclosing untagged outer/top-level fence with trailing commentary must beat
+    # an inline ```json example embedded inside its JSON string value.
+    embedded_obj = {"summary": "We discussed ```json [1, 2] ``` and agreed to ship."}
+    embedded_json = json.dumps(embedded_obj, ensure_ascii=False)
+    assert _parse_llm_json_response(
+        f"```\n{embedded_json}\n```\nTrailing commentary."
+    ) == embedded_obj
+    assert _parse_llm_json_response(
+        f"Here is the summary:\n```\n{embedded_json}\n```\nTrailing commentary."
+    ) == embedded_obj
+    scalar_embedded = {"summary": "示例 ```json 123 ``` 结束"}
+    assert _parse_llm_json_response(
+        f"说明：\n```\n{json.dumps(scalar_embedded, ensure_ascii=False)}\n```"
+    ) == scalar_embedded
+
 
 @pytest.mark.asyncio
 async def test_review_history_preserves_additional_kwargs_on_ordinary_messages_and_drops_length_on_edit(
@@ -804,18 +819,27 @@ async def test_review_history_preserves_additional_kwargs_on_ordinary_messages_a
                 "anti_repeat_visible_text_length": "9",
             },
         ),
-        HumanMessage(content="好的明白"),
+        HumanMessage(
+            content="旧消息甲",
+            additional_kwargs={"memory_line_context": "screen_a"},
+        ),
+        HumanMessage(
+            content="旧消息乙",
+            additional_kwargs={"memory_line_context": "screen_b"},
+        ),
     ]
     _write_recent(mgr.log_file_path[name], snapshot)
 
     class _OrdinaryKwargsReviewLLM:
         async def ainvoke(self, _prompt: str, **_kwargs: Any):
             payload = {
-                "explanation": "polish first two rows, keep third verbatim, add unattributed row",
+                "explanation": "polish first two rows, keep third verbatim, synthesize one unattributed human row",
                 "corrected_dialogue": [
                     {"source_index": 0, "role": "Alex", "content": "我在共享屏幕给你看这个报错"},
                     {"source_index": 1, "role": name, "content": "看到报错了，先查配置"},
                     {"source_index": 2, "role": name, "content": "原封不动保留的回复"},
+                    # Two unmatched human snapshot rows (3 & 4) remain with distinct additional_kwargs,
+                    # so _resolve_review_sources genuinely resolves this row to source=None.
                     {"role": "Alex", "content": "补充一句全新总结"},
                 ],
             }
