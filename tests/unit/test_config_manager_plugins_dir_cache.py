@@ -739,13 +739,44 @@ def test_get_config_manager_serializes_concurrent_migrations_without_blocking_no
     migration_entered = threading.Event()
     release_migration = threading.Event()
     migration_finished = threading.Event()
+    t2_contending = threading.Event()
+    t2_done = threading.Event()
     calls = 0
+
+    class ContendingMigrationLock:
+        """RLock wrapper signaling once a second thread attempts to acquire the migration lock."""
+
+        def __init__(self) -> None:
+            self._lock = threading.RLock()
+            self._entries = 0
+            self._count_lock = threading.Lock()
+
+        def __enter__(self):
+            with self._count_lock:
+                self._entries += 1
+                entry_no = self._entries
+            if entry_no >= 2:
+                t2_contending.set()
+            self._lock.__enter__()
+            return self
+
+        def __exit__(self, *exc_info):
+            return self._lock.__exit__(*exc_info)
+
+    monkeypatch.setattr(
+        config_manager_module,
+        "_config_manager_migration_lock",
+        ContendingMigrationLock(),
+    )
 
     def slow_migrate(self) -> None:
         nonlocal calls
         calls += 1
         migration_entered.set()
         assert release_migration.wait(timeout=10)
+
+    def finish_migrate(self) -> None:
+        migration_finished.set()
 
     monkeypatch.setattr(ConfigManager, "migrate_config_files", slow_migrate)
     for name in (
@@ -754,9 +785,9 @@ def test_get_config_manager_serializes_concurrent_migrations_without_blocking_no
         "migrate_openclaw_url_port",
         "migrate_renamed_tiers",
         "migrate_retired_model_ids",
-        "migrate_legacy_documents_memory",
     ):
         monkeypatch.setattr(ConfigManager, name, lambda self: None)
+    monkeypatch.setattr(ConfigManager, "migrate_legacy_documents_memory", finish_migrate)
 
     t1_out: list[object] = []
     t2_out: list[object] = []
@@ -765,9 +796,7 @@ def test_get_config_manager_serializes_concurrent_migrations_without_blocking_no
 
     def run_t1() -> None:
         try:
-            res = get_config_manager(migrate=True)
-            migration_finished.set()
-            t1_out.append(res)
+            t1_out.append(get_config_manager(migrate=True))
         except BaseException as exc:  # pragma: no cover - surfaced by assertion
             errors.append(exc)
 
@@ -778,13 +807,17 @@ def test_get_config_manager_serializes_concurrent_migrations_without_blocking_no
             t2_out.append(res)
         except BaseException as exc:  # pragma: no cover - surfaced by assertion
             errors.append(exc)
+        finally:
+            t2_done.set()
 
     thread1 = threading.Thread(target=run_t1, daemon=True)
     thread2 = threading.Thread(target=run_t2, daemon=True)
+    t2_started = False
     thread1.start()
     try:
         assert migration_entered.wait(timeout=10)
         thread2.start()
+        t2_started = True
 
         # Non-migrating callers must not wait behind the migration lock.
         fast_cm: list[object] = []
@@ -800,10 +833,15 @@ def test_get_config_manager_serializes_concurrent_migrations_without_blocking_no
         assert not fast_thread.is_alive(), "migrate=False / get_plugins_directory() blocked on migration"
         assert len(fast_cm) == 1
         assert len(fast_plugins) == 1
+
+        # Confirm thread2 actually entered contention on the migration lock and stayed blocked.
+        assert t2_contending.wait(timeout=10)
+        assert not t2_done.is_set()
     finally:
         release_migration.set()
         thread1.join(timeout=10)
-        thread2.join(timeout=10)
+        if t2_started:
+            thread2.join(timeout=10)
 
     assert not errors
     assert calls == 1
