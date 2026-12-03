@@ -190,6 +190,94 @@ describe('task_outcome schema and TaskOutcomeBlock', () => {
       tab: 'artifacts',
     });
   });
+
+  it('preserves uiNotice through Zod schema and localizes highlights, errorPreview, and compact preview in active UI language', () => {
+    const dict: Record<string, string> = {
+      'agent.hudNotice.taskFailed.hostRestart': '喵能力中途重启了，这件事没有办完。',
+      'agent.hudNotice.usageLimitStopped': '已达单件用量上限（已用 {{used}} token），任务已停止。',
+    };
+    vi.stubGlobal('t', (key: string) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key));
+    try {
+      const usageBlock = makeOutcomeBlock({
+        commissionId: 'c-usage-limit',
+        status: 'blocked',
+        title: 'Refactor billing',
+        highlights: ['This task reached the usage limit set for one...'],
+        errorPreview: 'This task reached the usage limit set for one task (5M tokens used).',
+        uiNotice: {
+          parts: [{
+            key: 'agent.hudNotice.usageLimitStopped',
+            params: { used: '5M' },
+            fallback: 'This task reached the usage limit set for one task (5M tokens used).',
+          }],
+        },
+      });
+      const parsedMsg = makeMessage([usageBlock]);
+      const parsedBlock = parsedMsg.blocks[0] as TaskOutcomeBlock;
+      expect(parsedBlock.uiNotice?.parts).toHaveLength(1);
+
+      const { container } = render(
+        <MessageBlockView block={parsedBlock} message={parsedMsg} presentation="card" />,
+      );
+      expect(container.querySelector('.task-outcome-chip')?.textContent).toBe('已达单件用量上限（已用 5M token），任务已停止。');
+      expect(container.textContent).not.toContain('This task reached the usage limit');
+
+      // Single independent highlight is preserved alongside localized uiNotice.
+      const independentHighlightMsg = makeMessage([makeOutcomeBlock({
+        commissionId: 'c-usage-checkpoint',
+        status: 'blocked',
+        title: 'Refactor billing',
+        highlights: ['已保存检查点'],
+        uiNotice: usageBlock.uiNotice,
+      })]);
+      const checkpointView = render(
+        <MessageBlockView block={independentHighlightMsg.blocks[0]} message={independentHighlightMsg} presentation="card" />,
+      );
+      const checkpointChips = Array.from(checkpointView.container.querySelectorAll('.task-outcome-chip')).map((n) => n.textContent);
+      expect(checkpointChips).toEqual(['已达单件用量上限（已用 5M token），任务已停止。', '已保存检查点']);
+      checkpointView.unmount();
+
+      fireEvent.click(container.querySelector('[data-task-outcome-error-toggle]') as HTMLButtonElement);
+      expect(container.querySelector('[data-task-outcome-error-body]')?.textContent).toBe('已达单件用量上限（已用 5M token），任务已停止。');
+
+      // Compact capsule / minimized preview also prefers localized uiNotice over English fallback highlight.
+      const preview = getCompactMessagePreview([parsedMsg]);
+      expect(preview?.text).toBe('Refactor billing · 已达单件用量上限（已用 5M token），任务已停止。');
+
+      // Host restart uiNotice with no highlights still surfaces localized chip and error preview.
+      const restartMsg = makeMessage([makeOutcomeBlock({
+        commissionId: 'c-host-restart',
+        status: 'failed',
+        title: 'Deploy site',
+        highlights: undefined,
+        errorPreview: 'NekoPower restarted in the middle of this, so it was not finished.',
+        uiNotice: {
+          parts: [{
+            key: 'agent.hudNotice.taskFailed.hostRestart',
+            fallback: 'NekoPower restarted in the middle of this, so it was not finished.',
+          }],
+        },
+      })]);
+      const restartView = render(
+        <MessageBlockView block={restartMsg.blocks[0]} message={restartMsg} presentation="card" />,
+      );
+      expect(restartView.container.querySelector('.task-outcome-chip')?.textContent).toBe('喵能力中途重启了，这件事没有办完。');
+      fireEvent.click(restartView.container.querySelector('[data-task-outcome-error-toggle]') as HTMLButtonElement);
+      expect(restartView.container.querySelector('[data-task-outcome-error-body]')?.textContent).toBe('喵能力中途重启了，这件事没有办完。');
+      restartView.unmount();
+
+      // Missing locale key smoothly falls back to embedded English fallback.
+      vi.stubGlobal('t', (key: string) => key);
+      const fallbackView = render(
+        <MessageBlockView block={parsedBlock} message={parsedMsg} presentation="card" />,
+      );
+      expect(fallbackView.container.querySelector('.task-outcome-chip')?.textContent)
+        .toBe('This task reached the usage limit set for one task (5M tokens used).');
+      fallbackView.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('NekoPowerAskBlock deep link upgrades', () => {
@@ -654,5 +742,85 @@ describe('MinimizedChatMessageReport & Compact caption blind-spot fixes', () => 
       blocks: [{ type: 'text', text: 'Muted body only' }],
     });
     expect(getCompactMessagePreview([mutedTextOnly])).toBeNull();
+  });
+
+  it('omits uiNotice prefix_text from highlights/preview and keeps distinct errorPreview alongside localized uiNotice', () => {
+    const dict: Record<string, string> = {
+      'agent.hudNotice.treeLanded.files': '已将 {{count}} 个文件落地到工作目录。',
+      'agent.hudNotice.treeNotLanded.conflicts': '改动未能落地到项目目录。',
+    };
+    vi.stubGlobal('t', (key: string) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key));
+    try {
+      const landedMsg = makeMessage([makeOutcomeBlock({
+        commissionId: 'c-tree-outcome',
+        status: 'completed',
+        title: 'Refactor auth',
+        highlights: ['Fixed token refresh', 'Added unit tests'],
+        uiNotice: {
+          prefix_text: '# Detailed Markdown Report\n\nLong raw body that must not become a highlight chip.',
+          joiner: '\n\n',
+          parts: [{
+            key: 'agent.hudNotice.treeLanded.files',
+            params: { count: 2 },
+            fallback: 'Landed 2 files.',
+          }],
+        },
+      })]);
+      const landedView = render(
+        <MessageBlockView block={landedMsg.blocks[0]} message={landedMsg} presentation="card" />,
+      );
+      const landedChips = Array.from(landedView.container.querySelectorAll('.task-outcome-chip')).map((n) => n.textContent);
+      expect(landedChips).toEqual(['Fixed token refresh', 'Added unit tests', '已将 2 个文件落地到工作目录。']);
+      expect(landedView.container.textContent).not.toContain('# Detailed Markdown Report');
+      expect(getCompactMessagePreview([landedMsg])?.text).toBe('Refactor auth · Fixed token refresh');
+      landedView.unmount();
+
+      // When has_prefix completed highlights only duplicate the English fallback of uiNotice,
+      // compact preview deduplicates them just like the card and shows the localized notice.
+      const dedupedPreviewMsg = makeMessage([makeOutcomeBlock({
+        commissionId: 'c-tree-dedup-preview',
+        status: 'completed',
+        title: 'Refactor auth',
+        highlights: ['Landed 2 files.'],
+        uiNotice: {
+          has_prefix: true,
+          parts: [{
+            key: 'agent.hudNotice.treeLanded.files',
+            params: { count: 2 },
+            fallback: 'Landed 2 files.',
+          }],
+        },
+      })]);
+      expect(getCompactMessagePreview([dedupedPreviewMsg])?.text).toBe('Refactor auth · 已将 2 个文件落地到工作目录。');
+
+      const blockedMsg = makeMessage([makeOutcomeBlock({
+        commissionId: 'c-tree-blocked',
+        status: 'blocked',
+        title: 'Apply patch',
+        highlights: ['Updated config'],
+        errorPreview: 'Merge conflict in config/settings.py',
+        uiNotice: {
+          prefix_text: '# Report\n\nRaw report body',
+          joiner: '\n\n',
+          parts: [{
+            key: 'agent.hudNotice.treeNotLanded.conflicts',
+            fallback: 'Changes were not landed.',
+          }],
+        },
+      })]);
+      const blockedView = render(
+        <MessageBlockView block={blockedMsg.blocks[0]} message={blockedMsg} presentation="card" />,
+      );
+      const blockedChips = Array.from(blockedView.container.querySelectorAll('.task-outcome-chip')).map((n) => n.textContent);
+      expect(blockedChips).toEqual(['改动未能落地到项目目录。', 'Updated config']);
+      fireEvent.click(blockedView.container.querySelector('[data-task-outcome-error-toggle]') as HTMLButtonElement);
+      const errBody = blockedView.container.querySelector('[data-task-outcome-error-body]')?.textContent;
+      expect(errBody).toContain('改动未能落地到项目目录。');
+      expect(errBody).toContain('Merge conflict in config/settings.py');
+      expect(errBody).not.toContain('# Report');
+      blockedView.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

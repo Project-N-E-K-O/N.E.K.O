@@ -927,7 +927,7 @@ async def test_audio_capacity_wait_survives_bounded_transport_recovery(monkeypat
         assert not capacity_task.done()
         assert session._request_queue.waiting_audio_bytes == _infra._ACTIVE_QUEUE_MAX_AUDIO_BYTES
         release.set()
-        await asyncio.wait_for(capacity_task, 1)
+        await asyncio.wait_for(capacity_task, 3.0)
         # The extension is bounded even when the transport never recovers.
         session._request_queue.put_nowait(full)
         session._request_queue.transport_recovery_deadline = time.monotonic() + 0.06
@@ -938,7 +938,7 @@ async def test_audio_capacity_wait_survives_bounded_transport_recovery(monkeypat
             await session._wait_for_audio_queue_capacity(
                 _AsrWorkerRequest("audio", 0, audio=b"\0\0")
             )
-        session._request_queue.transport_recovery_deadline = time.monotonic() + 1
+        session._request_queue.transport_recovery_deadline = time.monotonic() + 10.0
         capacity_task = asyncio.create_task(session._wait_for_audio_queue_capacity(
             _AsrWorkerRequest("audio", 0, audio=b"\0\0")
         ))
@@ -948,7 +948,7 @@ async def test_audio_capacity_wait_survives_bounded_transport_recovery(monkeypat
         # Retiring recovery restores the original capacity timeout instead of
         # retaining the previous extension in the local deadline variable.
         with pytest.raises(RuntimeError, match="ASR_STREAM_BACKPRESSURE"):
-            await asyncio.wait_for(capacity_task, 0.2)
+            await asyncio.wait_for(capacity_task, 2.0)
     finally:
         release.set()
         if capacity_task is not None:

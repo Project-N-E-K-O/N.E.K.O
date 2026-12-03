@@ -15,6 +15,10 @@ import json
 import pytest
 
 from config.prompts.prompts_nekopower_enable import ENABLE_NEKOPOWER_TOOL_DESCRIPTION, ENABLE_NEKOPOWER_TOOL_NAME
+from config.prompts.prompts_self_settings import (
+    SELF_SETTINGS_TOOL_DESCRIPTION,
+    SELF_SETTINGS_TOOL_REQUEST_DESCRIPTION,
+)
 from config.prompts.prompts_sys import SESSION_INIT_NO_NEKOPOWER, SESSION_INIT_PROMPT, SESSION_INIT_PROMPT_AGENT
 from config.prompts.prompts_task_tools import (
     DISPATCH_TOOL_DESCRIPTION,
@@ -55,6 +59,18 @@ OFF_LIMIT = {"zh": 34, "zh-TW": 36, "en": 30, "ja": 52, "ko": 43, "ru": 40, "es"
 # Since the owner gave her the enable_nekopower tool (2026-11-27) its definition rides
 # along and is counted here too: Chinese 122 for the opening and note, 52 for the tool.
 OFF_WITH_NOTE_LIMIT = {"zh": 176, "zh-TW": 200, "en": 186, "ja": 278, "ko": 232, "ru": 215, "es": 209, "pt": 203}
+# Exact per-language ceilings for the always-on 2-param ``self_settings`` built-in tool
+# (compact OpenAI chat JSON; v5.2 measured 91-110 tokens across all 8 languages, <= 115 delta).
+SELF_SETTINGS_TOOL_LIMIT = {
+    "zh": 106,
+    "zh-TW": 112,
+    "en": 93,
+    "ja": 108,
+    "ko": 110,
+    "ru": 103,
+    "es": 100,
+    "pt": 99,
+}
 
 
 def _registered_tools(lang: str) -> list[dict]:
@@ -111,6 +127,31 @@ def test_opening_with_the_master_switch_off_stays_within_its_limit(lang):
     assert opening + definition <= OFF_WITH_NOTE_LIMIT[lang], (lang, opening, definition)
 
 
+def _self_settings_tool_definition(lang: str) -> dict:
+    """self_settings as a session registers and sends it (whether NekoPower is on or off)."""
+    manager = object.__new__(ToolCallingMixin)
+    manager.user_language = lang
+    manager.tool_registry = ToolRegistry()
+    manager._is_agent_enabled = lambda: False
+    assert manager._register_self_settings_tool() is True
+    tool = manager.tool_registry.get(manager._self_settings_tool_name())
+    assert tool is not None
+    return tool.to_openai_chat()
+
+
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_self_settings_tool_definition_stays_within_the_limit(lang):
+    definition = _self_settings_tool_definition(lang)
+    serialized = _compact(definition)
+    params = definition["function"]["parameters"]
+
+    assert set(params["properties"]) == {"action", "request"}
+    assert params["required"] == ["action"]
+    assert "master" not in serialized.lower(), (lang, serialized)
+    assert SELF_SETTINGS_TOOL_LIMIT[lang] <= 115
+    assert count_tokens(serialized) <= SELF_SETTINGS_TOOL_LIMIT[lang], (lang, count_tokens(serialized))
+
+
 @pytest.mark.parametrize("lang", LANGUAGES)
 def test_both_opening_sentences_end_with_the_same_sentence_about_speaking_first(lang):
     plain, agent = SESSION_INIT_PROMPT[lang], SESSION_INIT_PROMPT_AGENT[lang]
@@ -134,6 +175,8 @@ def test_both_opening_sentences_end_with_the_same_sentence_about_speaking_first(
         SESSION_INIT_PROMPT_AGENT,
         SESSION_INIT_NO_NEKOPOWER,
         ENABLE_NEKOPOWER_TOOL_DESCRIPTION,
+        SELF_SETTINGS_TOOL_DESCRIPTION,
+        SELF_SETTINGS_TOOL_REQUEST_DESCRIPTION,
         DISPATCH_TOOL_DESCRIPTION,
         DISPATCH_TOOL_TASK_DESCRIPTION,
         QUERY_TOOL_DESCRIPTION,

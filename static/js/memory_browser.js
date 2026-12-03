@@ -348,7 +348,7 @@
     function visitPeerLabel(peer) {
         const rawName = peer && typeof peer.display_name === 'string' ? peer.display_name.trim() : '';
         const code = peer && typeof peer.short_id === 'string' ? peer.short_id : '';
-        return { name: rawName || visitText('unnamed', '未命名'), code: code };
+        return { name: rawName || visitText('speakerPeerCat', '对方猫娘'), code: code };
     }
 
     function visitPeerCatGroups(peer) {
@@ -822,12 +822,15 @@
         const li = createVisitElement('li', 'memory-visit-item');
         const row = createVisitElement('div', 'memory-visit-row');
         const label = createVisitElement('span', 'memory-visit-row-label');
-        const name = typeof item.peer_display_name === 'string' && item.peer_display_name.trim()
-            ? item.peer_display_name.trim()
-            : visitText('unnamed', '未命名');
+        const rawName = typeof item.peer_display_name === 'string' ? item.peer_display_name.trim() : '';
+        const shortCode = typeof item.peer_short_code === 'string' ? item.peer_short_code : '';
+        const name = rawName
+            || (shortCode
+                ? visitText('speakerPeerCat', '对方猫娘') + ' ' + shortCode
+                : visitText('unnamed', '未命名'));
         label.appendChild(createVisitElement('span', 'memory-visit-name', name));
         const metaParts = [
-            typeof item.peer_short_code === 'string' ? item.peer_short_code : '',
+            rawName ? shortCode : '',
             visitRoleLabel(item.role),
             formatVisitDateTime(item.started_at)
         ];

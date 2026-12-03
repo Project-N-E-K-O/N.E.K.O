@@ -1515,6 +1515,39 @@
         return truncateBadgeLine(I.getI18nText('agent.taskHud.typeTaskAgent', '使魔'), 24);
     }
 
+    function resolveTaskOutcomeBrief(task) {
+        if (!task || typeof task !== 'object') return '';
+        if (window.AgentHUD && typeof window.AgentHUD._resolveTaskOutcomeText === 'function') {
+            var resolved = window.AgentHUD._resolveTaskOutcomeText(task);
+            if (resolved && resolved.text) return resolved.text;
+        }
+        var rawBrief = typeof task.outcome_brief === 'string' ? task.outcome_brief.trim() : '';
+        if (task.ui_notice && typeof task.ui_notice === 'object') {
+            var hadPrefix = Boolean(
+                task.ui_notice.has_prefix === true
+                || (typeof task.ui_notice.prefix_text === 'string' && task.ui_notice.prefix_text.trim())
+            );
+            var rendered = '';
+            if (window.AgentHUD && typeof window.AgentHUD._renderUiNotice === 'function') {
+                rendered = window.AgentHUD._renderUiNotice(task.ui_notice, { excludePrefix: true });
+            } else if (typeof window.translateUiNotice === 'function') {
+                try {
+                    var arg = Object.prototype.hasOwnProperty.call(task.ui_notice, 'prefix_text')
+                        ? Object.assign({}, task.ui_notice, { prefix_text: '' })
+                        : task.ui_notice;
+                    var ext = window.translateUiNotice(arg);
+                    if (typeof ext === 'string' && ext.trim()) rendered = ext.trim();
+                } catch (_) { /* fall through */ }
+            }
+            if (rendered) {
+                var isFailureLike = task.status === 'failed' || task.status === 'blocked';
+                if (!hadPrefix || isFailureLike) return rendered;
+                return rawBrief || rendered;
+            }
+        }
+        return rawBrief;
+    }
+
     function extractQuestionPreviewLine(question) {
         if (!question || typeof question !== 'object') return '';
         if (window.NekoPowerAsk && typeof window.NekoPowerAsk.view === 'function') {
@@ -1625,7 +1658,7 @@
                         status: status,
                         familiar_title: famTitle,
                         title: taskTitle || famTitle,
-                        line: truncateBadgeLine(task.outcome_brief || task.error || task.reason || '', 60),
+                        line: truncateBadgeLine(resolveTaskOutcomeBrief(task) || task.error || task.reason || '', 60),
                         detail_ref: resolvePreviewDetailRef(task, null)
                     }, 'fail:' + fKey)
                 });
@@ -1661,7 +1694,7 @@
                                 status: 'completed',
                                 familiar_title: famTitle,
                                 title: taskTitle || famTitle,
-                                line: truncateBadgeLine(task.outcome_brief || '', 60),
+                                line: truncateBadgeLine(resolveTaskOutcomeBrief(task) || '', 60),
                                 detail_ref: resolvePreviewDetailRef(task, null)
                             }, 'done:' + dKey)
                         });

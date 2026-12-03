@@ -5506,6 +5506,7 @@
 
                 // -------- agent_notification --------
                 } else if (response.type === 'agent_notification') {
+                    var MISSING_NOTIF_SENTINEL = '__NEKO_UI_NOTICE_MISSING__';
                     var renderAgentUiNoticePart = function (part) {
                         if (typeof part === 'string') return part;
                         if (!part || typeof part !== 'object') return '';
@@ -5523,22 +5524,53 @@
                                 });
                             }
                             var translated = '';
+                            var arg = resolved ? Object.assign({}, resolved, { defaultValue: MISSING_NOTIF_SENTINEL }) : MISSING_NOTIF_SENTINEL;
                             try {
-                                if (typeof window.t === 'function') translated = window.t(part.key, resolved || {});
+                                if (typeof window.safeT === 'function') {
+                                    var fromSafe = window.safeT(part.key, arg);
+                                    if (typeof fromSafe === 'string' && fromSafe && fromSafe !== part.key && fromSafe !== MISSING_NOTIF_SENTINEL) {
+                                        translated = fromSafe;
+                                    }
+                                }
+                                if (!translated && typeof window.t === 'function') {
+                                    var fromT = window.t(part.key, resolved || {});
+                                    if (typeof fromT === 'string' && fromT && fromT !== part.key && fromT !== MISSING_NOTIF_SENTINEL) {
+                                        translated = fromT;
+                                    }
+                                }
                             } catch (_) { translated = ''; }
-                            if (typeof translated === 'string' && translated && translated !== part.key) return translated;
+                            if (translated) {
+                                if (resolved) {
+                                    translated = translated.replace(/\{\{([a-zA-Z0-9_]+)\}\}|\{([a-zA-Z0-9_]+)\}/g, function (match, dbl, sgl) {
+                                        var name = dbl || sgl || '';
+                                        return Object.prototype.hasOwnProperty.call(resolved, name)
+                                            ? (resolved[name] == null ? '' : String(resolved[name]))
+                                            : match;
+                                    });
+                                }
+                                return translated;
+                            }
                             return typeof part.fallback === 'string' ? part.fallback : '';
                         }
                         return typeof part.fallback === 'string' ? part.fallback : '';
                     };
                     var notifMsg = typeof response.text === 'string' ? response.text : '';
-                    if (response.ui_notice && typeof response.ui_notice === 'object' && typeof window.t === 'function') {
-                        var uiBody = Array.isArray(response.ui_notice.parts)
-                            ? response.ui_notice.parts.map(renderAgentUiNoticePart).join('')
-                            : renderAgentUiNoticePart(response.ui_notice);
-                        var uiPrefix = typeof response.ui_notice.prefix_text === 'string' ? response.ui_notice.prefix_text : '';
-                        var uiJoiner = typeof response.ui_notice.joiner === 'string' ? response.ui_notice.joiner : '\n\n';
-                        var uiCombined = uiPrefix && uiBody ? (uiPrefix + uiJoiner + uiBody) : (uiBody || uiPrefix);
+                    if (response.ui_notice && typeof response.ui_notice === 'object') {
+                        var uiCombined = '';
+                        if (typeof window.translateUiNotice === 'function') {
+                            try {
+                                var extNotice = window.translateUiNotice(response.ui_notice);
+                                if (typeof extNotice === 'string' && extNotice.trim()) uiCombined = extNotice.trim();
+                            } catch (_) { /* fall through */ }
+                        }
+                        if (!uiCombined && (typeof window.t === 'function' || typeof window.safeT === 'function')) {
+                            var uiBody = Array.isArray(response.ui_notice.parts)
+                                ? response.ui_notice.parts.map(renderAgentUiNoticePart).join('')
+                                : renderAgentUiNoticePart(response.ui_notice);
+                            var uiPrefix = typeof response.ui_notice.prefix_text === 'string' ? response.ui_notice.prefix_text : '';
+                            var uiJoiner = typeof response.ui_notice.joiner === 'string' ? response.ui_notice.joiner : '\n\n';
+                            uiCombined = uiPrefix && uiBody ? (uiPrefix + uiJoiner + uiBody) : (uiBody || uiPrefix);
+                        }
                         if (uiCombined) notifMsg = uiCombined;
                     }
                     if (notifMsg) {
@@ -5547,14 +5579,31 @@
                         if (response.error_message && typeof window.maybeShowContentFilterModal === 'function') {
                             window.maybeShowContentFilterModal(response.error_message);
                         }
-                        // Merge commission-attributed notification summary into the task's outcome_brief
-                        // so HUD cards and yarn-ball previews reflect it even when the floating agent popup is hidden.
+                        // Merge commission-attributed notification summary & structured ui_notice into the task
+                        // so HUD cards and yarn-ball previews reflect it in the active UI language even after locale switch.
                         var notifTaskId = response.task_id || response.commission_id || '';
                         if (notifTaskId && window._agentTaskMap && window._agentTaskMap.has(notifTaskId)) {
                             var targetTask = window._agentTaskMap.get(notifTaskId);
-                            var brief = extractNotificationOutcomeBrief(notifMsg);
-                            if (targetTask && brief && !(typeof targetTask.outcome_brief === 'string' && targetTask.outcome_brief.trim())) {
-                                var updatedTarget = Object.assign({}, targetTask, { outcome_brief: brief });
+                            var rawRespBrief = typeof response.outcome_brief === 'string' ? response.outcome_brief.trim() : '';
+                            var brief = rawRespBrief || extractNotificationOutcomeBrief(notifMsg);
+                            var hasNoticeObj = Boolean(response.ui_notice && typeof response.ui_notice === 'object');
+                            var needsBrief = Boolean(targetTask && brief && !(typeof targetTask.outcome_brief === 'string' && targetTask.outcome_brief.trim()));
+                            var needsNotice = Boolean(targetTask && hasNoticeObj && !targetTask.ui_notice);
+                            if (targetTask && (needsBrief || needsNotice)) {
+                                var taskPatch = {};
+                                if (needsBrief) taskPatch.outcome_brief = brief;
+                                if (needsNotice) {
+                                    var hudNotice = Object.assign({}, response.ui_notice);
+                                    if (typeof hudNotice.prefix_text === 'string' && hudNotice.prefix_text.trim()) {
+                                        delete hudNotice.prefix_text;
+                                        delete hudNotice.joiner;
+                                        hudNotice.has_prefix = true;
+                                    } else {
+                                        delete hudNotice.prefix_text;
+                                    }
+                                    taskPatch.ui_notice = hudNotice;
+                                }
+                                var updatedTarget = Object.assign({}, targetTask, taskPatch);
                                 window._agentTaskMap.set(notifTaskId, updatedTarget);
                                 var mergedTasks = Array.from(window._agentTaskMap.values());
                                 if (window.AgentHUD && typeof window.AgentHUD.updateAgentTaskHUD === 'function') {
@@ -5587,13 +5636,20 @@
                             if (existing && existing.params && typeof task.params === 'undefined') {
                                 merged.params = existing.params;
                             }
-                            if (['completed', 'failed', 'cancelled', 'blocked'].indexOf(task.status) !== -1) {
+                            var isTerminal = ['completed', 'failed', 'cancelled', 'blocked'].indexOf(task.status) !== -1;
+                            if (isTerminal) {
                                 if (!existing || ['completed', 'failed', 'cancelled', 'blocked'].indexOf(existing.status) === -1 || !merged.terminal_at) {
                                     merged.terminal_at = Date.now();
                                 }
+                                if (task.ui_notice === null) {
+                                    delete merged.ui_notice;
+                                }
+                            } else {
+                                delete merged.ui_notice;
+                                delete merged.terminal_at;
                             }
                             window._agentTaskMap.set(task.id, merged);
-                            if (['completed', 'failed', 'cancelled', 'blocked'].indexOf(task.status) !== -1) {
+                            if (isTerminal) {
                                 if (window._agentTaskRemoveTimers.has(task.id)) {
                                     clearTimeout(window._agentTaskRemoveTimers.get(task.id));
                                     window._agentTaskRemoveTimers.delete(task.id);

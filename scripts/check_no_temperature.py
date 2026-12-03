@@ -127,7 +127,7 @@ EXEMPTIONS: dict[str, str] = {
     ),
     "main_logic/omni_realtime_client/_gemini_support.py": (
         "Voice: the Gemini Live session accepts a temperature in its "
-        "generation_config, and this value is part of the voice session setup."
+        "connect config, and this value is part of the voice session setup."
         " Whole-file exemption: any other temperature added to this file is not "
         "reported, so keep this file to voice requests."
     ),

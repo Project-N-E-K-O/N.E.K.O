@@ -1,5 +1,11 @@
 import { i18n } from './i18n';
 import type { ChatMessage, MessageBlock } from './message-schema';
+import {
+  firstUiNoticeLine,
+  hasUiNoticePrefix,
+  renderUiNoticeParts,
+  renderUiNoticePartsFallback,
+} from './uiNotice';
 
 export function hasRichCompanionPreviewBlock(message: ChatMessage): boolean {
   if (!Array.isArray(message.blocks)) return false;
@@ -19,7 +25,24 @@ export function formatTaskOutcomePreviewText(
   };
   const [key, fallback] = statusMap[block.status];
   const statusLabel = i18n(key, fallback);
-  const firstHighlight = block.highlights?.find((item) => item.trim())?.trim() || '';
+  const hasPrefix = hasUiNoticePrefix(block.uiNotice);
+  const localizedNotice = firstUiNoticeLine(renderUiNoticeParts(block.uiNotice));
+  const fallbackParts = localizedNotice ? renderUiNoticePartsFallback(block.uiNotice) : '';
+  const fallbackLine = firstUiNoticeLine(fallbackParts);
+  const firstRawHighlight = block.highlights?.find((item) => {
+    const trimmed = item.trim();
+    if (!trimmed) return false;
+    if (localizedNotice) {
+      if (trimmed === localizedNotice || trimmed === fallbackLine) return false;
+      const cleanPrefix = trimmed.replace(/(?:…|\.{3})$/, '').trimEnd();
+      if (cleanPrefix && fallbackParts && fallbackParts.startsWith(cleanPrefix)) return false;
+    }
+    return true;
+  })?.trim() || '';
+  const isFailureLike = block.status === 'failed' || block.status === 'blocked';
+  const firstHighlight = hasPrefix && !isFailureLike
+    ? (firstRawHighlight || localizedNotice)
+    : (localizedNotice || firstRawHighlight);
   return [block.title.trim(), firstHighlight || statusLabel].filter(Boolean).join(' · ');
 }
 

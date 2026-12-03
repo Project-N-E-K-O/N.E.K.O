@@ -970,3 +970,47 @@ async def test_doing_only_hud_update_skips_redundant_ledger_reads(monkeypatch: p
                 await worker
         mount.hud._tasks.clear()
         mount.hud._tasks.update(saved_tasks)
+
+
+def test_hud_tasks_explicitly_clears_ui_notice_when_commission_resumes() -> None:
+    from app.agent_server.nekopower_mount import HudTasks
+
+    hud = HudTasks(clock=lambda: 100.0)
+
+    def _comm(status: str, summary: str = "") -> SimpleNamespace:
+        return SimpleNamespace(
+            id="c_resume",
+            parent_id=None,
+            status=status,
+            title="Retryable task",
+            dispatch_text="Run check",
+            route="task_agent",
+            plugin_id=None,
+            entry_id=None,
+            lanlan_name="Xiao8",
+            session_id="s1",
+            project="demo",
+            started_at=10.0,
+            created_at=10.0,
+            ended_at=20.0,
+            updated_at=20.0,
+            result_summary=summary,
+            status_reason=summary,
+            lang="en",
+            question=lambda: None,
+        )
+
+    blocked = hud.update(_comm("blocked", "Usage limit reached"))
+    assert blocked is not None
+    notice = {"parts": [{"key": "agent.hudNotice.usageLimitStopped", "params": {"used": "3k"}, "fallback": "Stopped"}]}
+    noted = hud.note_ui_notice("c_resume", notice, outcome_brief="Stopped")
+    assert noted is not None and noted["ui_notice"] == notice
+
+    resumed = hud.update(_comm("working"))
+    assert resumed is not None
+    assert "ui_notice" in resumed and resumed["ui_notice"] is None
+
+    done = hud.update(_comm("done", "All checks passed"))
+    assert done is not None
+    assert done.get("ui_notice") is None
+    assert done.get("outcome_brief") == "All checks passed"

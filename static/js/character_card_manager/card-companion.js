@@ -968,11 +968,20 @@ async function _companionRunChat(state) {
         if (state.closed) return;
         typing.remove();
         const reply = (resp.reply || '').trim();
+        const actions = Array.isArray(resp.actions) ? resp.actions : [];
         if (reply) {
             _companionAppendAssistant(state, reply);
             state.chatHistory.push({ role: 'assistant', content: reply });
+        } else if (resp.warning === 'llm_empty_reply' || !actions.length) {
+            // 后端未返回台词与动作时由前端按当前语言展示占位提示，不压入 chatHistory。
+            _companionAppendAssistant(
+                state,
+                _cardAssistT(
+                    'character.aiCompanionEmptyReply',
+                    "(Hmm... I'm not sure how to reply — could you say that again?)"
+                )
+            );
         }
-        const actions = Array.isArray(resp.actions) ? resp.actions : [];
         const summary = _companionApplyActions(state, actions);
         if (summary) {
             _companionAppendSystem(state, summary);

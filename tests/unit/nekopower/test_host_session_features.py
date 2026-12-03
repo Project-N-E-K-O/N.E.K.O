@@ -637,6 +637,17 @@ async def test_a_task_agent_that_ends_its_run_or_goes_on_working_after_it_was_re
     assert stopped.result_summary == brain_texts.USAGE_LIMIT_STOPPED_TEXT["en"].format(used="3k")
     reported = [item.payload for item in await outbox(host, "task_result") if item.payload["task_id"] == second.id]
     assert [(item["status"], item["success"]) for item in reported] == [("blocked", False)]
+    expected_usage_fallback = brain_texts.USAGE_LIMIT_STOPPED_FALLBACK_EN.format(used="3k")
+    assert reported[0]["text"] == expected_usage_fallback
+    assert reported[0]["ui_notice"] == {
+        "parts": [
+            {
+                "key": "agent.hudNotice.usageLimitStopped",
+                "params": {"used": "3k"},
+                "fallback": expected_usage_fallback,
+            }
+        ]
+    }
     assert (await host.ledger.get_session(second.id)).status == "closed"
 
 

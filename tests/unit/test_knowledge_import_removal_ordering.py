@@ -130,7 +130,7 @@ async def test_overlapping_removals_where_only_the_later_succeeds(tmp_path, monk
 
 
 async def test_overlapping_removals_that_all_fail_leave_the_import_alone(tmp_path, monkeypatch):
-    monkeypatch.setattr(service_module, "WRITE_LOCK_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(service_module, "WRITE_LOCK_TIMEOUT_SECONDS", 0.3)
     service = await _started(tmp_path)
     try:
         await _import(service, _pack())

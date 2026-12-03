@@ -40,24 +40,202 @@ function show(message: ChatMessage, presentation: 'card' | 'bubble' = 'card') {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('what a NekoPower commission asks, as a card of the chat', () => {
-  it('says what is to be allowed in the language of the page, and asks it opened first where that very line is cut', () => {
-    // Asked in Chinese, of a page in English: and here the English line is the one cut.
-    const handed = { kind: 'permission', id: 'q8', category: 'open_session', options: ['always', 'session', 'once', 'deny'],
-      detail: { tool: 'hand_over', title: 'a long title' }, line: '交给另一只使魔：a long title', line_cut: false,
-      lines: { 'zh-CN': { line: '交给另一只使魔：a long title', line_cut: false }, en: { line: 'start another familiar: a long … title', line_cut: true } } };
-    const seen = (language?: string) => {
-      vi.stubGlobal('i18next', language === undefined ? undefined : { language });
-      const { line, lineCut, needsWhole } = askView(handed);
-      return [line, lineCut, needsWhole];
+  it('renders structured permission wording with cutMark, role, and content_to from UI locale without consuming legacy lines', () => {
+    const dict: Record<string, string> = {
+      'agent.ask.permissions.cutMark': ' …[中间省略，未完整显示]… ',
+      'agent.ask.permissions.wordings.run_command': '运行命令 {{detail}}',
+      'agent.ask.permissions.wordings.open_session': '{{by}} 启动一只{{role}}：{{detail}}',
+      'agent.ask.permissions.wordings.managed_delivery_content': '交付给模型看的内容 {{detail}}',
+      'agent.taskHud.roles.shadow': '副本',
     };
-    expect(seen('en')).toEqual(['start another familiar: a long … title', true, true]);
-    expect(seen('en-US')).toEqual(['start another familiar: a long … title', true, true]);
-    expect(seen('zh-CN')).toEqual(['交给另一只使魔：a long title', false, false]);
-    // A language it has no line in, or none that can be read: the commission's.
-    expect(seen('fr')).toEqual(['交给另一只使魔：a long title', false, false]);
-    expect(seen()).toEqual(['交给另一只使魔：a long title', false, false]);
-    vi.stubGlobal('i18next', { language: 'en' });
-    expect(askView({ ...handed, lines: { en: { line: '', line_cut: true } } }).line).toBe('交给另一只使魔：a long title');
+    vi.stubGlobal('t', (key: string) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key));
+
+    // Cut command with subject_parts + content_to_parts + legacy lines (must ignore legacy lines).
+    const cutCmd = {
+      kind: 'permission',
+      id: 'q8',
+      category: 'run_command',
+      options: ['always', 'session', 'once', 'deny'],
+      wording: 'run_command',
+      subject: 'curl https://a … tail',
+      subject_cut: true,
+      subject_parts: ['curl https://a', 'tail'],
+      content_to: 'model-a … end',
+      content_to_cut: true,
+      content_to_parts: ['model-a', 'end'],
+      line: 'run the command curl https://a ... tail · deliver content to the model model-a ... end',
+      line_cut: true,
+      lines: { 'zh-CN': { line: 'LEGACY LINES SHOULD BE IGNORED', line_cut: false } },
+      detail: { command: 'curl https://a ... full ... tail', content_to: 'model-a ... full ... end' },
+    };
+    const parsedCut = askView(cutCmd);
+    expect(parsedCut.line).toBe(
+      '运行命令 curl https://a …[中间省略，未完整显示]… tail · 交付给模型看的内容 model-a …[中间省略，未完整显示]… end',
+    );
+    expect(parsedCut.lineCut).toBe(true);
+    expect(parsedCut.needsWhole).toBe(true);
+
+    // Role lookup + whitespace collapsing on by/member/into.
+    const openShadow = {
+      kind: 'permission',
+      id: 'q8b',
+      category: 'open_session',
+      options: ['once', 'deny'],
+      wording: 'open_session',
+      subject: 'check logs',
+      subject_cut: false,
+      line: 'Boss starts a Copy: check logs',
+      line_cut: false,
+      detail: { by: '  Boss\n  Cat  ', preset: 'shadow' },
+    };
+    expect(askView(openShadow).line).toBe('Boss Cat 启动一只副本：check logs');
+
+    // Literal braces and replacement tokens inside commands must remain verbatim under both raw and interpolating window.t.
+    const braceCmd = {
+      kind: 'permission',
+      id: 'q8c',
+      category: 'run_command',
+      options: ['once', 'deny'],
+      wording: 'run_command',
+      subject: "echo '{detail}' {{by}} $&",
+      subject_cut: false,
+      line: "run the command echo '{detail}' {{by}} $&",
+      line_cut: false,
+      detail: { command: "echo '{detail}' {{by}} $&", by: 'Boss' },
+    };
+    const plainCmd = {
+      kind: 'permission',
+      id: 'q8d',
+      category: 'run_command',
+      options: ['once', 'deny'],
+      wording: 'run_command',
+      subject: 'npm test',
+      subject_cut: false,
+      line: 'run the command npm test',
+      line_cut: false,
+      detail: { command: 'npm test' },
+    };
+    expect(askView(braceCmd).line).toBe("运行命令 echo '{detail}' {{by}} $&");
+    expect(askView(plainCmd).line).toBe('运行命令 npm test');
+
+    // Also verify with an i18next-style window.t that performs {{var}} interpolation itself before returning.
+    vi.stubGlobal('t', (key: string, opts?: Record<string, unknown>) => {
+      if (!Object.prototype.hasOwnProperty.call(dict, key)) return key;
+      let raw = dict[key];
+      if (opts && typeof opts === 'object') {
+        raw = raw.replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, (m, k) => (k in opts ? String(opts[k]) : m));
+      }
+      return raw;
+    });
+    expect(askView(braceCmd).line).toBe("运行命令 echo '{detail}' {{by}} $&");
+    expect(askView(plainCmd).line).toBe('运行命令 npm test');
+
+    // Missing wording key or absent wording smoothly falls back to single-language English `line`.
+    const unknownWording = {
+      ...openShadow,
+      wording: 'future_untranslated_wording',
+    };
+    expect(askView(unknownWording).line).toBe('Boss starts a Copy: check logs');
+    expect(askView({ ...openShadow, wording: undefined }).line).toBe('Boss starts a Copy: check logs');
+  });
+
+  it('localizes structured Plan Approval cards and submits stable option values instead of translated labels', () => {
+    const dict: Record<string, string> = {
+      'agent.ask.planApproval.header': '方案审批',
+      'agent.ask.planApproval.titleWithSteps': '方案审批：{{title}}（共 {{steps}} 步）',
+      'agent.ask.planApproval.approveKeepLabel': '批准并保留上下文（推荐）',
+      'agent.ask.planApproval.approveKeepDesc': '解除写锁并沿用当前探索上下文实施此方案。',
+      'agent.ask.planApproval.approveClearLabel': '批准并清空探索上下文',
+      'agent.ask.planApproval.approveClearDesc': '解除写锁并清空杂乱探索历史后干净开始实施。',
+      'agent.ask.planApproval.reviseLabel': '要求修改方案',
+      'agent.ask.planApproval.reviseDesc': '保持方案模式，先修改再改文件。',
+    };
+    vi.stubGlobal('t', (key: string) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key));
+
+    const structuredPlan = {
+      kind: 'questions',
+      id: 'q-plan-struct',
+      plan_approval: true,
+      plan_title: '重构鉴权',
+      plan_steps: 3,
+      plan_path: 'plans/auth.md',
+      plan_text: '# Plan\n1. Step A\n2. Step B\n3. Step C',
+      header: 'Plan Approval',
+      header_key: 'agent.ask.planApproval.header',
+      question: 'Plan Approval: Refactor auth (3 steps)',
+      question_key: 'agent.ask.planApproval.titleWithSteps',
+      question_params: { title: '重构鉴权', steps: 3 },
+      questions: [{
+        id: 'plan_decision',
+        header: 'Plan Approval',
+        header_key: 'agent.ask.planApproval.header',
+        question: 'Plan Approval: Refactor auth (3 steps)',
+        question_key: 'agent.ask.planApproval.titleWithSteps',
+        question_params: { title: '重构鉴权', steps: 3 },
+        options: [
+          {
+            value: 'approve_keep',
+            label: 'Approve and keep context (Recommended)',
+            label_key: 'agent.ask.planApproval.approveKeepLabel',
+            description: 'Keep context.',
+            description_key: 'agent.ask.planApproval.approveKeepDesc',
+            role: 'approve',
+          },
+          {
+            value: 'approve_clear',
+            label: 'Approve and clear exploration context',
+            label_key: 'agent.ask.planApproval.approveClearLabel',
+            description: 'Clear context.',
+            description_key: 'agent.ask.planApproval.approveClearDesc',
+            role: 'approve',
+          },
+          {
+            value: 'revise',
+            label: 'Request revisions',
+            label_key: 'agent.ask.planApproval.reviseLabel',
+            description: 'Revise first.',
+            description_key: 'agent.ask.planApproval.reviseDesc',
+            role: 'revise',
+          },
+        ],
+      }],
+    };
+
+    const view = askView(structuredPlan);
+    expect(view.questions[0].header).toBe('方案审批');
+    expect(view.questions[0].text).toBe('方案审批：重构鉴权（共 3 步）');
+    expect(view.questions[0].options.map(o => [o.value, o.label, o.description])).toEqual([
+      ['approve_keep', '批准并保留上下文（推荐）', '解除写锁并沿用当前探索上下文实施此方案。'],
+      ['approve_clear', '批准并清空探索上下文', '解除写锁并清空杂乱探索历史后干净开始实施。'],
+      ['revise', '要求修改方案', '保持方案模式，先修改再改文件。'],
+    ]);
+
+    const shown = show(ask(structuredPlan), 'card');
+    expect(shown.at('.nekopower-ask-line').textContent).toBe('方案审批：重构鉴权（共 3 步）');
+    const keepBtn = shown.at('[data-option="approve_keep"]');
+    expect(keepBtn.textContent).toContain('批准并保留上下文（推荐）');
+    expect(keepBtn.textContent).toContain('解除写锁并沿用当前探索上下文实施此方案。');
+    fireEvent.click(keepBtn);
+    expect(shown.given).toEqual([{ taskId: 'c1', questionId: 'q-plan-struct', selected: { 0: ['approve_keep'] }, text: '' }]);
+    shown.unmount();
+
+    // Missing plan_text still enables revise option matched purely via `value: 'revise'` (without `role`).
+    const valueOnlyRevise = show(ask({
+      ...structuredPlan,
+      id: 'q-plan-empty-val',
+      plan_text: '',
+      questions: [{
+        ...structuredPlan.questions[0],
+        options: structuredPlan.questions[0].options.map(({ role: _role, ...rest }) => rest),
+      }],
+    }), 'card');
+    expect((valueOnlyRevise.at('[data-option="approve_keep"]') as HTMLButtonElement).disabled).toBe(true);
+    expect((valueOnlyRevise.at('[data-option="approve_clear"]') as HTMLButtonElement).disabled).toBe(true);
+    const reviseBtn = valueOnlyRevise.at('[data-option="revise"]') as HTMLButtonElement;
+    expect(reviseBtn.disabled).toBe(false);
+    fireEvent.click(reviseBtn);
+    expect(valueOnlyRevise.given).toEqual([{ taskId: 'c1', questionId: 'q-plan-empty-val', selected: { 0: ['revise'] }, text: '' }]);
+    valueOnlyRevise.unmount();
   });
 
   it('resolves title_key and question_key via frontend i18n with interpolation params', () => {
@@ -636,13 +814,15 @@ describe('the question above the composer of the compact chat', () => {
     const parsed = askView(personaSettingAsk);
     expect(parsed.shape).toBe('permission');
     expect(parsed.options).toEqual(['once', 'deny']);
-    expect(parsed.line).toBe('Switch persona preset to Energetic?');
+    expect(parsed.line).toBe('Persona preset · Lan: line 1\nline 2 → energetic\npreset');
     expect(parsed.settingChange?.isPersona).toBe(true);
 
     for (const presentation of ['card', 'bubble'] as const) {
       const shown = show(ask(personaSettingAsk, {}, 'self-settings:Lan:q-setting-1'), presentation);
       expect(shown.at('.nekopower-ask-head span').textContent).toBe('Change setting');
-      expect(shown.at('.nekopower-ask-line').textContent).toBe('Switch persona preset to Energetic?');
+      // Structured setting cards omit the duplicate raw question.line paragraph above the card.
+      expect(shown.container.querySelector('.nekopower-ask-line')).toBeNull();
+      expect(shown.at('.nekopower-ask-setting-key').textContent).toBe('Persona preset · Lan');
       expect([...shown.container.querySelectorAll('[data-choice]')].map(n => n.getAttribute('data-choice')))
         .toEqual(['once', 'deny']);
       // Warning banners rendered for conflict_warnings, restarts_session, and clears_recent_history.
@@ -692,7 +872,8 @@ describe('the question above the composer of the compact chat', () => {
       },
     };
     const longShown = show(ask(longSettingAsk, {}, 'self-settings:Lan:q-setting-long'), 'card');
-    expect(longShown.at('.nekopower-ask-line').textContent).toBe('Update voice setting?');
+    expect(longShown.container.querySelector('.nekopower-ask-line')).toBeNull();
+    expect(longShown.at('.nekopower-ask-setting-key').textContent).toBe('character.voice_id');
     expect([...longShown.container.querySelectorAll('[data-choice]')].map(n => n.getAttribute('data-choice')))
       .toEqual(['once', 'deny']);
     expect(longShown.at('[data-ask-setting-diffs]')).toBeTruthy();
@@ -721,6 +902,98 @@ describe('the question above the composer of the compact chat', () => {
     expect((emptyPersona.at('[data-choice="deny"]') as HTMLButtonElement).disabled).toBe(false);
     expect(emptyPersona.at('[data-setting-warning="diff_missing"]')).toBeTruthy();
     emptyPersona.unmount();
+  });
+
+  it('formats raw bool, null default, before_inherited, and preset_id values via UI locale without rendering backend line', () => {
+    const dict: Record<string, string> = {
+      'agent.ask.settings.title': '修改设置',
+      'agent.ask.settings.valueOn': '开启',
+      'agent.ask.settings.valueOff': '关闭',
+      'agent.ask.settings.defaultValue': '默认',
+      'agent.ask.settings.settingKeys.autoMemoryRecallEnabled': '记忆自动召回',
+      'agent.ask.settings.settingKeys.character.language_preference': '角色语言偏好',
+      'agent.ask.settings.settingKeys.character.persona_preset': '人设预设',
+      'memory.characterSelection.frail_younger_sister.name': '病弱妹妹',
+    };
+    vi.stubGlobal('t', (key: string, arg?: unknown) => {
+      if (Object.prototype.hasOwnProperty.call(dict, key)) return dict[key];
+      if (typeof arg === 'string') return arg;
+      if (arg && typeof arg === 'object' && typeof (arg as Record<string, unknown>).defaultValue === 'string') {
+        return String((arg as Record<string, unknown>).defaultValue);
+      }
+      return key;
+    });
+
+    const boolShown = show(ask({
+      kind: 'permission',
+      id: 'q-bool-zh',
+      category: 'self_setting',
+      title_key: 'agent.ask.settings.title',
+      options: ['once', 'deny'],
+      line: 'Change autoMemoryRecallEnabled: on -> off',
+      question: 'Change autoMemoryRecallEnabled: on -> off',
+      detail: {
+        setting_change: {
+          setting_key: 'autoMemoryRecallEnabled',
+          risk: 'medium',
+          restarts_session: false,
+          clears_recent_history: false,
+          conflict_warnings: [],
+          diffs: [{ field: 'autoMemoryRecallEnabled', before: true, after: false }],
+        },
+      },
+    }, { title: 'Confirm setting change' }, 'self-settings:Lan:q-bool-zh'), 'card');
+    expect(boolShown.at('.nekopower-ask-head span').textContent).toBe('修改设置');
+    expect(boolShown.container.querySelector('.nekopower-ask-line')).toBeNull();
+    expect(boolShown.at('.nekopower-ask-setting-key').textContent).toBe('记忆自动召回');
+    expect(boolShown.at('[data-setting-diff-before] code').textContent).toBe('开启');
+    expect(boolShown.at('[data-setting-diff-after] code').textContent).toBe('关闭');
+    expect(boolShown.container.textContent).not.toContain('Change autoMemoryRecallEnabled');
+    boolShown.unmount();
+
+    const inheritedView = askView({
+      kind: 'permission',
+      id: 'q-inh-zh',
+      category: 'self_setting',
+      options: ['once', 'deny'],
+      line: 'Change character.language_preference: default (zh-CN) -> zh-CN',
+      detail: {
+        setting_change: {
+          setting_key: 'character.language_preference',
+          risk: 'medium',
+          target_name: 'Lan',
+          diffs: [{ field: 'character.language_preference', before: 'zh-CN', before_inherited: true, after: 'zh-CN' }],
+        },
+      },
+    });
+    expect(inheritedView.settingChange?.diffs[0]).toEqual({
+      field: 'character.language_preference',
+      before: '默认 (zh-CN)',
+      after: 'zh-CN',
+    });
+    expect(inheritedView.line).toBe('角色语言偏好 · Lan: 默认 (zh-CN) → zh-CN');
+
+    const presetView = askView({
+      kind: 'permission',
+      id: 'q-preset-zh',
+      category: 'self_persona',
+      options: ['once', 'deny'],
+      line: 'Change character.persona_preset: default -> frail_younger_sister',
+      detail: {
+        setting_change: {
+          setting_key: 'character.persona_preset',
+          risk: 'persona',
+          target_name: 'Lan',
+          diffs: [{ field: 'character.persona_preset', before: null, after: 'frail_younger_sister' }],
+        },
+      },
+    });
+    expect(presetView.settingChange?.diffs[0]).toEqual({
+      field: 'character.persona_preset',
+      before: '默认',
+      after: '病弱妹妹',
+    });
+    expect(presetView.line).toBe('人设预设 · Lan: 默认 → 病弱妹妹');
   });
 
   it('fills default conflict locations, falls back to backend message when location is missing, and scopes questionText precedence to self-settings', () => {

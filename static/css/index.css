@@ -5027,8 +5027,8 @@ body.chat-export-modal-open {
 /* 访客猫娘与对方家里人的台词复用 role 'tool'：用紫色底色与头像区分身份，
    气泡轮廓仍与其他聊天消息一致，不额外描边。 */
 #react-chat-window-root .message-bubble-tool {
-    background: linear-gradient(135deg, #f3edff 0%, #e6dcff 100%);
-    color: #352557;
+    background: var(--nts-tool-bubble-bg, linear-gradient(135deg, #f3edff 0%, #e6dcff 100%));
+    color: var(--nts-tool-bubble-text, #352557);
     box-shadow: 0 5px 14px rgba(99, 68, 158, 0.12);
 }
 
@@ -5038,8 +5038,8 @@ body.chat-export-modal-open {
 }
 
 [data-theme="dark"] #react-chat-window-root .message-bubble-tool {
-    background: linear-gradient(135deg, #392d50 0%, #2d2342 100%);
-    color: #f0e9ff;
+    background: var(--nts-tool-bubble-bg, linear-gradient(135deg, #392d50 0%, #2d2342 100%));
+    color: var(--nts-tool-bubble-text, #f0e9ff);
     box-shadow: 0 5px 14px rgba(16, 10, 26, 0.28);
 }
 

@@ -402,15 +402,6 @@ CARD_ASSIST_CHAT_ADVICE_ONLY_DIRECTIVE = {
 }
 
 
-# Fallback copy: the chat box must not be empty when the LLM returns neither speech nor actions. Like other dictionaries in this module, include only
-# zh / zh-TW / en; assistant responses for other locales already use English.
-CARD_ASSIST_CHAT_EMPTY_REPLY_FALLBACK = {
-    "zh": "（嗯…我没想好怎么回，能再说一遍喵？）",
-    "zh-TW": "（嗯…我沒想好怎麼回，可以再說一次喵？）",
-    "en": "(Hmm... I'm not sure how to reply — could you say that again?)",
-}
-
-
 def get_card_assist_clarify_prompt(lang: str = "zh") -> str:
     return _loc(CARD_ASSIST_CLARIFY_PROMPT, lang)
 
@@ -429,7 +420,3 @@ def get_card_assist_chat_system_prompt(lang: str = "zh") -> str:
 
 def get_card_assist_chat_advice_only_directive(lang: str = "zh") -> str:
     return _loc(CARD_ASSIST_CHAT_ADVICE_ONLY_DIRECTIVE, lang)
-
-
-def get_card_assist_chat_empty_reply_fallback(lang: str = "zh") -> str:
-    return _loc(CARD_ASSIST_CHAT_EMPTY_REPLY_FALLBACK, lang)

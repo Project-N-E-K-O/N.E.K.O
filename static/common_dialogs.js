@@ -246,7 +246,7 @@
             left: 0;
             width: 100%;
             height: 100%;
-            background: rgba(0, 0, 0, 0.5);
+            background: var(--nts-overlay-bg, rgba(0, 0, 0, 0.5));
             display: flex;
             align-items: center;
             justify-content: center;
@@ -275,8 +275,8 @@
         }
 
         .modal-dialog {
-            background: white;
-            border-radius: 12px;
+            background: var(--nts-modal-bg, white);
+            border-radius: var(--nts-modal-radius, 12px);
             box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
             min-width: 320px;
             max-width: 500px;
@@ -297,13 +297,13 @@
             margin: 0;
             font-size: 1.2rem;
             font-weight: 600;
-            color: #222;
+            color: var(--nts-modal-text, #222);
             pointer-events: auto !important;
         }
 
         .modal-body {
             padding: 20px 24px;
-            color: #444;
+            color: var(--nts-modal-text, #444);
             font-size: 1rem;
             line-height: 1.6;
             max-height: 60vh;

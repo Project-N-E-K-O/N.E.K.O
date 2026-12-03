@@ -18,9 +18,7 @@
     <link rel="stylesheet" href="/static/css/subtitle.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/agent-plugin-views.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/dark-mode.css?v={{ static_asset_version }}">
-    <!-- 主题工坊（本体内置）：界面主题加载器。只读 /api/theme_studio/theme.json。 -->
-    {% if theme_loader_css_version is defined %}<link rel="stylesheet" href="/static/theme-studio/loader/neko-theme-studio.css?v={{ theme_loader_css_version }}">
-    <script src="/static/theme-studio/loader/neko-theme-studio.js?v={{ theme_loader_js_version }}" defer></script>{% endif %}
+    {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
     <link rel="stylesheet" href="/static/css/yui-guide.css?v={{ static_asset_version }}">
     <script>window.__NEKO_REACT_CHAT_ASSET_VERSION__={{ react_chat_asset_version | tojson }};</script>
     <!-- 同 index.html：1.7MB 聊天窗样式改为 preload + media 翻转的非阻塞加载，
@@ -209,10 +207,10 @@
            注：full 窗口 transparent:true 且同期 lanlan_frd 无 vibrancy/acrylic（已核 git 全史），
            桌面是锐透出来的、非 OS 磨砂 —— 与当年一致，纯 CSS 半透明，无需 lanlan_frd 配合。 */
         body.neko-electron-runtime #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.neko-e-collapsed) .window-topbar {
-            background: rgba(255, 255, 255, calc(0.35 * var(--neko-chat-opacity-factor, 1) + 0.3 * max(0, var(--neko-chat-opacity-factor, 1) - 1)));
+            background: var(--chat-theme-topbar-fill, rgba(255, 255, 255, calc(0.35 * var(--neko-chat-opacity-factor, 1) + 0.3 * max(0, var(--neko-chat-opacity-factor, 1) - 1))));
         }
         [data-theme="dark"] body.neko-electron-runtime #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.neko-e-collapsed) .window-topbar {
-            background: rgba(50, 50, 72, calc(0.35 * var(--neko-chat-opacity-factor, 1) + 0.3 * max(0, var(--neko-chat-opacity-factor, 1) - 1)));
+            background: var(--chat-theme-topbar-fill, rgba(50, 50, 72, calc(0.35 * var(--neko-chat-opacity-factor, 1) + 0.3 * max(0, var(--neko-chat-opacity-factor, 1) - 1))));
         }
         /* ──────────────────────────────────────────────────────────────────────
            full 形态在**共享 /chat（compact）**上不注入，仅在此留档：
@@ -268,7 +266,7 @@
         }
         /* placeholder 样式：淡色小字 */
         .composer-input::placeholder {
-            color: rgba(102, 117, 141, 0.5) !important;
+            color: var(--nts-input-placeholder, rgba(102, 117, 141, 0.5)) !important;
             font-size: 0.85em !important;
         }
         /* 消息气泡进场动效 —— 由 neko-chat-window.css 统一定义，此处不重复声明。

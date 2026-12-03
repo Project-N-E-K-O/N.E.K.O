@@ -1,0 +1,3340 @@
+# -*- coding: utf-8 -*-
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Core self-settings execution engine in ``main_server`` (L2).
+
+Handles built-in ``self_settings`` 2-parameter tool calls, ask-user card
+approvals, and drift-checked rollbacks. Router-layer capabilities (L3) are
+pushed in through ``configure_host`` at startup by
+``main_routers/self_settings_router.py`` to preserve module layering.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import AsyncExitStack, nullcontext
+import copy
+from datetime import datetime, timezone
+import hashlib
+import inspect
+import json
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from config.prompts.prompts_self_settings import (
+    BOOL_OFF_LABEL,
+    BOOL_ON_LABEL,
+    CARD_REPORT_RUNTIME_SYNC_WARNING,
+    CONFLICT_DRIFT,
+    DEFAULT_VALUE_LABEL,
+    RESULT_APPLIED,
+    RESULT_CARD_ASKED,
+    RESULT_CARD_UNAVAILABLE,
+    RESULT_CARD_WAITING,
+    RESULT_GET_VALUE,
+    RESULT_INVALID_REQUEST,
+    RESULT_LIST_HEADER,
+    RESULT_NOTHING_TO_UNDO,
+    RESULT_REMOTE_ONLY_LOCAL,
+    RESULT_ROLLED_BACK,
+    RESULT_UNDO_HISTORY_NOTE,
+    SELF_SETTINGS_TOOL_DESCRIPTION,
+    SELF_SETTINGS_TOOL_NAME,
+    SELF_SETTINGS_TOOL_REQUEST_DESCRIPTION,
+    loc_self_settings,
+    normalize_self_settings_lang,
+    setting_human_label,
+)
+from main_logic.activity.system_signals import is_remote_backend_deployment
+from main_logic.self_settings import cards
+from main_logic.self_settings.conflicts import ConflictChecker
+from main_logic.self_settings.extractor import extract_self_settings_intent
+from main_logic.self_settings.ledger import SelfSettingsLedger, get_default_ledger
+from main_logic.self_settings.registry import (
+    CONVERSATION_SETTING_DEFAULTS,
+    PROACTIVE_PRESETS,
+    RiskTier,
+    SETTING_SPECS,
+    SettingSpec,
+    effective_conversation_value,
+    infer_proactive_mode,
+    resolve_setting_spec,
+    validate_and_coerce_value,
+    value_matches,
+)
+from main_logic.tool_calling import ToolDefinition
+from utils.character_memory import character_config_mutation_lock
+from utils.config_manager import (
+    delete_reserved,
+    get_config_manager as _default_get_config_manager,
+    get_reserved,
+    set_reserved,
+    strip_generated_persona_selection_prompt,
+)
+from utils.language_utils import get_global_language_full, is_supported_language_code, normalize_language_code
+from utils.logger_config import get_module_logger
+from utils.persona_presets import (
+    build_persona_override_payload,
+    get_persona_preset,
+    list_persona_presets,
+)
+from utils.preferences import (
+    aload_global_conversation_settings_snapshot,
+    aload_ui_language_override,
+    asave_ui_language_override,
+    save_global_conversation_settings_versioned,
+)
+from utils.recent_file import (
+    RecentFileDeletedError,
+    capture_recent_generation,
+    write_recent_payload,
+)
+from utils.screenshot_store import is_local_save_enabled, set_local_save_enabled
+from utils.voice_config import read_legacy_voice_id
+
+logger = get_module_logger(__name__, "Main")
+
+TOOL_NAME = SELF_SETTINGS_TOOL_NAME
+_RELOAD_PERSONA_FALLBACK = "Persona settings updated, page will refresh shortly"
+
+_CHARACTER_USER_KEY = "\u4e3b\u4eba"
+_CHARACTER_CATGIRL_KEY = "\u732b\u5a18"
+_CHARACTER_CURRENT_KEY = "\u5f53\u524d\u732b\u5a18"
+_PROFILE_NAME_KEY = "\u6863\u6848\u540d"
+
+_conflict_checker = ConflictChecker()
+_GLOBAL_CONVERSATION_SETTINGS_LOCK = asyncio.Lock()
+_SCREENSHOT_SETTING_LOCK = asyncio.Lock()
+_CHARACTER_LANGUAGE_SETTING_LOCK = asyncio.Lock()
+_PERSONA_PRESET_SETTING_LOCK = asyncio.Lock()
+_PERSONA_PRESET_OWNERSHIP_SEQ: dict[str, int] = {}
+_MISSING = object()
+_UI_LANGUAGE_BROADCAST_REVISION: int = 0
+_fallback_ui_language_lock: asyncio.Lock | None = None
+_settings_write_generation: int = 0
+
+# Late-binding L3 host hooks installed by main_routers/self_settings_router.py.
+_HOST_HOOKS: dict[str, Any] = {}
+
+
+async def _run_cancellation_shielded(coro: Any) -> Any:
+    """Run a persist+ledger unit to completion even if the caller is cancelled.
+
+    Awaits the inner task across cancellation signals so a committed disk write
+    never drops its corresponding SQLite ledger entry, then re-raises
+    ``asyncio.CancelledError`` to the caller.
+    """
+    task = asyncio.ensure_future(coro)
+    cancelled = False
+    while True:
+        try:
+            result = await asyncio.shield(task)
+            break
+        except asyncio.CancelledError:
+            cancelled = True
+            if task.done():
+                break
+    if cancelled:
+        if task.done() and not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                logger.warning("self_settings shielded persist+ledger failed during cancellation: %s", exc)
+        raise asyncio.CancelledError
+    return result
+
+
+async def _check_rollback_target_still_applied(
+    active_ledger: SelfSettingsLedger,
+    rollback_change_id: str | None,
+) -> str | None:
+    """Re-verify inside a serialized commit lock that the revert target is still applied."""
+    if not rollback_change_id:
+        return None
+    target = await active_ledger.get_change(rollback_change_id)
+    if target is None or target.get("status") != "applied":
+        return "already_reverted"
+    return None
+
+
+async def _record_ledger_change_shielded(
+    active_ledger: SelfSettingsLedger,
+    **kwargs: Any,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Persist a ledger record shielded from cancellation, surfacing revert races and write errors cleanly."""
+    try:
+        change = await _run_cancellation_shielded(active_ledger.record_change(**kwargs))
+    except RuntimeError as exc:
+        if str(exc) == "revert_target_not_applied":
+            return None, "already_reverted"
+        logger.error("self_settings ledger write failed: %s", exc)
+        return None, "ledger_write_failed"
+    except Exception as exc:
+        logger.error("self_settings ledger write failed: %s", exc)
+        return None, "ledger_write_failed"
+    return change, None
+
+
+def bump_settings_write_generation() -> int:
+    """Advance the monotonic settings-write generation after any setting mutation or card emission."""
+    global _settings_write_generation
+    _settings_write_generation += 1
+    return _settings_write_generation
+
+
+def configure_host(**hooks: Any) -> None:
+    """Register L3 router capabilities into the L2 self-settings engine."""
+    for name, value in hooks.items():
+        if value is None:
+            _HOST_HOOKS.pop(name, None)
+        else:
+            _HOST_HOOKS[name] = value
+
+
+_CARD_SEND_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+_CARD_FRAME_SEND_TIMEOUT_SECONDS = 5.0
+
+
+def reset_host_for_tests() -> None:
+    """Clear registered L3 hooks and reset event-loop-bound locks (intended for unit tests)."""
+    global _GLOBAL_CONVERSATION_SETTINGS_LOCK
+    global _SCREENSHOT_SETTING_LOCK
+    global _CHARACTER_LANGUAGE_SETTING_LOCK
+    global _PERSONA_PRESET_SETTING_LOCK
+    global _fallback_ui_language_lock
+    _HOST_HOOKS.clear()
+    _CARD_SEND_LOCKS.clear()
+    _GLOBAL_CONVERSATION_SETTINGS_LOCK = asyncio.Lock()
+    _SCREENSHOT_SETTING_LOCK = asyncio.Lock()
+    _CHARACTER_LANGUAGE_SETTING_LOCK = asyncio.Lock()
+    _PERSONA_PRESET_SETTING_LOCK = asyncio.Lock()
+    _fallback_ui_language_lock = None
+
+
+def _get_config_manager() -> Any:
+    hook = _HOST_HOOKS.get("get_config_manager")
+    if callable(hook):
+        return hook()
+    return _default_get_config_manager()
+
+
+def resolve_session_manager(session_manager: Mapping[str, Any] | None = None) -> Mapping[str, Any]:
+    """Return the caller-supplied session manager mapping or fall back to host state."""
+    if isinstance(session_manager, Mapping):
+        return session_manager
+    hook = _HOST_HOOKS.get("get_session_manager")
+    if callable(hook):
+        try:
+            sm = hook()
+            if isinstance(sm, Mapping):
+                return sm
+        except Exception as exc:
+            logger.debug("self_settings host session_manager lookup failed: %s", type(exc).__name__)
+    return {}
+
+
+def _get_ui_language_lock() -> asyncio.Lock:
+    global _fallback_ui_language_lock
+    hook = _HOST_HOOKS.get("ui_language_sync_lock")
+    if hook is not None:
+        return hook() if callable(hook) else hook
+    if _fallback_ui_language_lock is None:
+        _fallback_ui_language_lock = asyncio.Lock()
+    return _fallback_ui_language_lock
+
+
+def _get_ugc_sync_lock() -> Any:
+    hook = _HOST_HOOKS.get("ugc_sync_lock")
+    if hook is not None:
+        return hook() if callable(hook) else hook
+    return character_config_mutation_lock
+
+
+def _json_hash(value: Any) -> str:
+    payload = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _append_profile_rename_event_fallback(profile: dict[str, Any], old_name: str, new_name: str) -> None:
+    old_clean = str(old_name or "").strip()
+    new_clean = str(new_name or "").strip()
+    if old_clean == new_clean:
+        return
+    existing = get_reserved(profile, "ai_context", "rename_events", default=[])
+    events = [ev for ev in existing if isinstance(ev, dict)] if isinstance(existing, list) else []
+    new_event = {
+        "type": "profile_rename",
+        "old_name": old_clean,
+        "new_name": new_clean,
+        "renamed_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+    if events:
+        last = events[-1]
+        if (
+            last.get("type") == new_event["type"]
+            and str(last.get("old_name") or "") == old_clean
+            and str(last.get("new_name") or "") == new_clean
+        ):
+            return
+    events.append(new_event)
+    set_reserved(profile, "ai_context", "rename_events", events[-20:])
+
+
+async def _notify_settings_changed(
+    revision: int,
+    changed_keys: list[str],
+    *,
+    ui_language: str | None = None,
+    ui_language_revision: int | None = None,
+) -> None:
+    """Broadcast a settings-change notice across live WebSocket windows via late-bound lookup."""
+    try:
+        from utils import chat_avatar_connections
+
+        notifier = getattr(chat_avatar_connections, "notify_conversation_settings_changed", None)
+        if not callable(notifier):
+            return
+        kwargs: dict[str, Any] = {"ui_language": ui_language}
+        if ui_language_revision is not None:
+            try:
+                sig = inspect.signature(notifier)
+                if (
+                    "ui_language_revision" in sig.parameters
+                    or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in sig.parameters.values()
+                    )
+                ):
+                    kwargs["ui_language_revision"] = ui_language_revision
+            except (TypeError, ValueError):
+                kwargs["ui_language_revision"] = ui_language_revision
+        res = notifier(revision, list(changed_keys), **kwargs)
+        if inspect.isawaitable(res):
+            await res
+    except Exception as exc:
+        logger.debug("self_settings WS settings broadcast skipped: %s", type(exc).__name__)
+
+
+def _format_value_display(spec: SettingSpec | None, value: Any, lang: str) -> str:
+    if isinstance(value, bool):
+        return loc_self_settings(BOOL_ON_LABEL if value else BOOL_OFF_LABEL, lang)
+    if value is None:
+        return loc_self_settings(DEFAULT_VALUE_LABEL, lang)
+    if isinstance(value, dict):
+        if "mode" in value and isinstance(value.get("mode"), str):
+            return str(value["mode"])
+        parts: list[str] = []
+        for k, v in value.items():
+            k_label = setting_human_label(k, lang) if k in SETTING_SPECS else str(k)
+            v_spec = SETTING_SPECS.get(k)
+            v_disp = _format_value_display(v_spec, v, lang) if v_spec is not None else str(v)
+            parts.append(f"{k_label}: {v_disp}")
+        return ", ".join(parts)
+    if spec is not None and spec.key == "character.persona_preset" and isinstance(value, str):
+        preset = get_persona_preset(value)
+        if isinstance(preset, dict):
+            display = str(preset.get("display_name") or "").strip()
+            if display:
+                return display
+    return str(value)
+
+
+def build_tool_definition(lang: str = "zh", handler: Any = None) -> ToolDefinition:
+    """Build the compact 2-param built-in ``self_settings`` ``ToolDefinition`` for the given locale."""
+    norm_lang = normalize_self_settings_lang(lang)
+    return ToolDefinition(
+        name=TOOL_NAME,
+        description=loc_self_settings(SELF_SETTINGS_TOOL_DESCRIPTION, norm_lang),
+        parameters={
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "get", "set", "undo"],
+                },
+                "request": {
+                    "type": "string",
+                    "description": loc_self_settings(SELF_SETTINGS_TOOL_REQUEST_DESCRIPTION, norm_lang),
+                },
+            },
+            "required": ["action"],
+        },
+        handler=handler,
+        metadata={"source": "builtin"},
+    )
+
+
+async def _collect_available_voices(cm: Any) -> dict[str, dict[str, Any]]:
+    """Gather all voices currently selectable on this backend route."""
+    catalog: dict[str, dict[str, Any]] = {}
+    try:
+        stored = await asyncio.to_thread(cm.get_voices_for_current_api, for_listing=True)
+        if isinstance(stored, dict):
+            for vid, meta in stored.items():
+                catalog[str(vid)] = dict(meta) if isinstance(meta, dict) else {"name": str(vid)}
+    except Exception as exc:
+        logger.debug("self_settings stored voice listing failed: %s", type(exc).__name__)
+
+    try:
+        from utils.tts import provider_registry as tts_provider_registry
+        from utils.tts.native_voice_registry import (
+            get_active_realtime_native_provider_for_ui,
+            get_native_voice_catalog_for_ui,
+        )
+
+        core_config = await cm.aget_core_config()
+        winning = tts_provider_registry.selected_provider_key(core_config or {}, cm)
+        preset_cat = (
+            tts_provider_registry.preset_catalog_for_ui(winning, core_config)
+            if winning
+            else None
+        )
+        if isinstance(preset_cat, dict):
+            for vid, meta in preset_cat.items():
+                catalog.setdefault(str(vid), dict(meta) if isinstance(meta, dict) else {"name": str(vid)})
+        elif winning is None:
+            native_provider = get_active_realtime_native_provider_for_ui(cm)
+            if native_provider:
+                native_cat = get_native_voice_catalog_for_ui(native_provider) or {}
+                for vid, meta in native_cat.items():
+                    catalog.setdefault(str(vid), dict(meta) if isinstance(meta, dict) else {"name": str(vid)})
+        if (core_config or {}).get("CORE_API_TYPE") == "free" and "lanlan.tech" in ((core_config or {}).get("CORE_URL") or ""):
+            from utils.api_config_loader import get_free_voices
+
+            free_voices = get_free_voices() or {}
+            for label, vid in free_voices.items():
+                catalog.setdefault(str(vid), {"name": str(label)})
+    except Exception as exc:
+        logger.debug("self_settings provider voice catalog lookup failed: %s", type(exc).__name__)
+
+    return catalog
+
+
+async def _resolve_voice_candidate(
+    cm: Any,
+    raw_voice: str,
+    *,
+    catalog: dict[str, dict[str, Any]] | None = None,
+) -> tuple[str, bool]:
+    """Match a user voice id or display name against active voices and validate compatibility."""
+    cleaned = str(raw_voice or "").strip()
+    if not cleaned:
+        return "", False
+
+    available = catalog if catalog is not None else await _collect_available_voices(cm)
+    resolved = cleaned
+    if cleaned in available:
+        resolved = cleaned
+    else:
+        lowered = cleaned.lower()
+        for vid, meta in available.items():
+            if vid.lower() == lowered:
+                resolved = vid
+                break
+            candidates = (
+                meta.get("name"),
+                meta.get("display_name"),
+                meta.get("title"),
+                meta.get("voice_name"),
+            )
+            if any(isinstance(c, str) and c.strip().lower() == lowered for c in candidates):
+                resolved = vid
+                break
+        else:
+            matches = [
+                vid
+                for vid, meta in available.items()
+                if any(
+                    isinstance(meta.get(field), str) and lowered in meta[field].strip().lower()
+                    for field in ("name", "display_name", "title", "voice_name")
+                )
+            ]
+            if len(matches) == 1:
+                resolved = matches[0]
+
+    try:
+        valid = bool(await asyncio.to_thread(cm.validate_voice_id, resolved))
+    except Exception:
+        valid = False
+    return resolved, valid
+
+
+def _resolve_persona_preset_candidate(raw_value: Any, lang: str) -> tuple[bool, str | None]:
+    """Resolve a persona preset id or display name (``None`` clears to default)."""
+    if raw_value is None:
+        return True, None
+    cleaned = str(raw_value).strip()
+    if not cleaned:
+        return True, None
+    if get_persona_preset(cleaned) is not None:
+        return True, cleaned
+    presets = list_persona_presets(lang=normalize_language_code(lang, format="full"))
+    lowered = cleaned.lower()
+    for item in presets:
+        pid = str(item.get("preset_id") or "").strip()
+        dname = str(item.get("display_name") or "").strip()
+        if pid.lower() == lowered or (dname and dname.lower() == lowered):
+            return True, pid
+    partial = [
+        str(item.get("preset_id") or "").strip()
+        for item in presets
+        if lowered in str(item.get("display_name") or "").strip().lower()
+        or lowered in str(item.get("summary_fallback") or "").strip().lower()
+    ]
+    if len(partial) == 1 and partial[0]:
+        return True, partial[0]
+    return False, None
+
+
+def _read_character_uid(char_payload: Any) -> str | None:
+    """Return the character's stored ``character_uid`` (from ``_reserved`` or legacy top-level), or None."""
+    if not isinstance(char_payload, dict):
+        return None
+    raw = get_reserved(char_payload, "character_uid", default=None, legacy_keys=("character_uid",))
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return None
+
+
+def _character_cas_hash(character_uid: str | None, value: Any) -> str:
+    """Hash both a character's identity (``character_uid``) and its current value for CAS."""
+    return _json_hash({"uid": character_uid, "value": value})
+
+
+async def _read_current_setting_state(
+    spec: SettingSpec,
+    lanlan_name: str,
+    *,
+    session_manager: dict | None = None,
+) -> dict[str, Any]:
+    """Read current value, CAS token (revision or hash), and context needed for conflicts."""
+    cm = _get_config_manager()
+    sm = resolve_session_manager(session_manager)
+    conv_snapshot = await aload_global_conversation_settings_snapshot()
+    conv = dict(conv_snapshot.settings)
+
+    if spec.storage == "proactive_mode":
+        mode = infer_proactive_mode(conv)
+        return {
+            "value": mode,
+            "raw_settings": conv,
+            "conversation_settings": conv,
+            "cas_revision": conv_snapshot.revision,
+            "cas_hash": None,
+            "target_scope": "global",
+            "target_name": "",
+        }
+
+    if spec.storage == "conversation":
+        return {
+            "value": effective_conversation_value(conv, spec.key),
+            "conversation_settings": conv,
+            "cas_revision": conv_snapshot.revision,
+            "cas_hash": None,
+            "target_scope": "global",
+            "target_name": "",
+        }
+
+    if spec.storage == "screenshot":
+        current_enabled = await asyncio.to_thread(is_local_save_enabled)
+        return {
+            "value": current_enabled,
+            "conversation_settings": conv,
+            "cas_revision": None,
+            "cas_hash": _json_hash(current_enabled),
+            "target_scope": "global",
+            "target_name": "",
+        }
+
+    if spec.storage == "ui_language":
+        current_ui_lang = await aload_ui_language_override()
+        effective = current_ui_lang or get_global_language_full()
+        return {
+            "value": effective,
+            "raw_override": current_ui_lang,
+            "conversation_settings": conv,
+            "cas_revision": None,
+            "cas_hash": _json_hash(current_ui_lang),
+            "target_scope": "global",
+            "target_name": "",
+        }
+
+    characters = await cm.aload_characters()
+
+    if spec.storage == "character_language":
+        char_payload = (characters.get(_CHARACTER_CATGIRL_KEY) or {}).get(lanlan_name)
+        char_uid = _read_character_uid(char_payload)
+        read_hook = _HOST_HOOKS.get("read_character_language_preference")
+        durable_lang: str | None = None
+        durable_available = False
+        if callable(read_hook):
+            try:
+                raw_durable = await read_hook(lanlan_name)
+                durable_available = True
+                if isinstance(raw_durable, str) and is_supported_language_code(raw_durable):
+                    durable_lang = normalize_language_code(raw_durable, format="full")
+                elif raw_durable is None or raw_durable == "":
+                    durable_lang = None
+                else:
+                    durable_lang = str(raw_durable)
+            except Exception:
+                durable_lang = None
+        current_lang = durable_lang
+        if not current_lang:
+            mgr = sm.get(lanlan_name)
+            mgr_lang = getattr(mgr, "user_language", None) if mgr is not None else None
+            if isinstance(mgr_lang, str) and is_supported_language_code(mgr_lang):
+                current_lang = normalize_language_code(mgr_lang, format="full")
+        cas_basis = durable_lang if durable_available else current_lang
+        return {
+            "value": current_lang,
+            "durable_value": durable_lang,
+            "durable_available": durable_available,
+            "conversation_settings": conv,
+            "character_payload": char_payload,
+            "character_uid": char_uid,
+            "cas_revision": None,
+            "cas_hash": _character_cas_hash(char_uid, cas_basis),
+            "target_scope": f"character:{lanlan_name}",
+            "target_name": lanlan_name,
+        }
+
+    if spec.storage == "voice":
+        char_payload = (characters.get(_CHARACTER_CATGIRL_KEY) or {}).get(lanlan_name)
+        char_uid = _read_character_uid(char_payload)
+        old_voice = ""
+        if isinstance(char_payload, dict):
+            old_voice = read_legacy_voice_id(
+                get_reserved(char_payload, "voice_id", default="", legacy_keys=("voice_id",))
+            )
+        starting_hook = _HOST_HOOKS.get("is_voice_session_starting")
+        if callable(starting_hook):
+            is_starting = bool(starting_hook(lanlan_name, characters, sm))
+        else:
+            mgr = sm.get(lanlan_name)
+            is_starting = bool(
+                mgr is not None
+                and lanlan_name == characters.get(_CHARACTER_CURRENT_KEY, "")
+                and getattr(mgr, "is_starting", False)
+                and not getattr(mgr, "is_active", False)
+                and (getattr(mgr, "starting_input_mode", None) or getattr(mgr, "input_mode", "")) == "audio"
+            )
+        return {
+            "value": old_voice,
+            "conversation_settings": conv,
+            "character_payload": char_payload,
+            "character_uid": char_uid,
+            "voice_session_starting": is_starting,
+            "cas_revision": None,
+            "cas_hash": _character_cas_hash(char_uid, old_voice),
+            "target_scope": f"character:{lanlan_name}",
+            "target_name": lanlan_name,
+        }
+
+    if spec.storage == "persona_preset":
+        char_payload = (characters.get(_CHARACTER_CATGIRL_KEY) or {}).get(lanlan_name)
+        char_uid = _read_character_uid(char_payload)
+        override = (
+            get_reserved(char_payload, "persona_override", default=None)
+            if isinstance(char_payload, dict)
+            else None
+        )
+        current_preset = (
+            str(override.get("preset_id") or "").strip() or None
+            if isinstance(override, dict)
+            else None
+        )
+        return {
+            "value": current_preset,
+            "conversation_settings": conv,
+            "character_payload": char_payload,
+            "character_uid": char_uid,
+            "cas_revision": None,
+            "cas_hash": _character_cas_hash(char_uid, override),
+            "target_scope": f"character:{lanlan_name}",
+            "target_name": lanlan_name,
+        }
+
+    if spec.storage == "user_profile":
+        profile = characters.get(_CHARACTER_USER_KEY)
+        profile_dict = copy.deepcopy(profile) if isinstance(profile, dict) else {}
+        public_profile = {
+            k: v
+            for k, v in profile_dict.items()
+            if k != "_reserved" and not str(k).startswith("_")
+        }
+        return {
+            "value": public_profile,
+            "conversation_settings": conv,
+            "cas_revision": None,
+            "cas_hash": _json_hash(profile_dict),
+            "target_scope": "user",
+            "target_name": str(profile_dict.get(_PROFILE_NAME_KEY) or ""),
+        }
+
+    if spec.storage == "user_rename":
+        profile = characters.get(_CHARACTER_USER_KEY)
+        profile_dict = profile if isinstance(profile, dict) else {}
+        current_name = str(profile_dict.get(_PROFILE_NAME_KEY) or "").strip()
+        return {
+            "value": current_name,
+            "conversation_settings": conv,
+            "cas_revision": None,
+            "cas_hash": _json_hash(current_name),
+            "target_scope": "user",
+            "target_name": current_name,
+        }
+
+    return {
+        "value": None,
+        "conversation_settings": conv,
+        "cas_revision": None,
+        "cas_hash": None,
+        "target_scope": spec.scope,
+        "target_name": lanlan_name if spec.scope == "character" else "",
+    }
+
+
+_UNSET_EXPECTED = object()
+
+
+def _hook_accepts_kwarg(hook: Any, kwarg_name: str) -> bool:
+    """Return True if ``hook`` accepts keyword argument ``kwarg_name`` or ``**kwargs``."""
+    try:
+        sig = inspect.signature(hook)
+    except (TypeError, ValueError):
+        return False
+    return kwarg_name in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+
+
+def _extract_ui_sync_rollback_meta(
+    record: dict[str, Any] | None,
+) -> tuple[str, str | None, str | None, str | None]:
+    """Return ``(synced_char_name, synced_char_from, synced_char_to, synced_char_uid)`` from ledger metadata."""
+    rb_meta = record.get("metadata") if isinstance(record, dict) else None
+    if not isinstance(rb_meta, dict):
+        return "", None, None, None
+    char_name = str(rb_meta.get("synced_character_name") or "").strip()
+    from_raw = rb_meta.get("synced_character_language_from")
+    char_from = (
+        normalize_language_code(from_raw, format="full")
+        if isinstance(from_raw, str) and is_supported_language_code(from_raw)
+        else None
+    )
+    to_raw = rb_meta.get("synced_character_language_to")
+    char_to = (
+        normalize_language_code(to_raw, format="full")
+        if isinstance(to_raw, str) and is_supported_language_code(to_raw)
+        else None
+    )
+    uid_raw = rb_meta.get("synced_character_uid")
+    char_uid = uid_raw.strip() if isinstance(uid_raw, str) and uid_raw.strip() else None
+    return char_name, char_from, char_to, char_uid
+
+
+async def _apply_setting_mutation(
+    spec: SettingSpec,
+    target_value: Any,
+    *,
+    lanlan_name: str,
+    lang: str,
+    via: str,
+    cas_revision: int | None = None,
+    cas_hash: str | None = None,
+    expected_character_uid: str | None = None,
+    session_manager: dict | None = None,
+    ledger: SelfSettingsLedger | None = None,
+    rollback_change_id: str | None = None,
+    force: bool = False,
+    abort_if_stale: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """Execute one validated setting write in-process, record ledger atomically, then broadcast."""
+    cm = _get_config_manager()
+    sm = resolve_session_manager(session_manager)
+    active_ledger = ledger or get_default_ledger()
+
+    # 1. Conversation settings (and proactive.mode presets).
+    if spec.storage in ("conversation", "proactive_mode"):
+        if spec.storage == "proactive_mode":
+            if isinstance(target_value, dict):
+                fields_payload = {
+                    k: (
+                        CONVERSATION_SETTING_DEFAULTS[k]
+                        if v is None and k in CONVERSATION_SETTING_DEFAULTS
+                        else v
+                    )
+                    for k, v in target_value.items()
+                    if k in SETTING_SPECS and SETTING_SPECS[k].storage == "conversation"
+                }
+                if not fields_payload:
+                    return {"success": False, "error": "empty_proactive_payload"}
+            elif isinstance(target_value, str) and target_value in PROACTIVE_PRESETS:
+                fields_payload = dict(PROACTIVE_PRESETS[target_value])
+            else:
+                return {"success": False, "error": "invalid_proactive_mode"}
+        else:
+            resolved_target = (
+                CONVERSATION_SETTING_DEFAULTS[spec.key]
+                if target_value is None and spec.key in CONVERSATION_SETTING_DEFAULTS
+                else target_value
+            )
+            fields_payload = {spec.key: resolved_target}
+
+        # Acquire the serialization lock BEFORE entering cancellation shielding so queued
+        # waiters remain cancellable and stale turns abort cleanly before any disk write.
+        conv_lock = _GLOBAL_CONVERSATION_SETTINGS_LOCK
+        await conv_lock.acquire()
+        try:
+            is_stale_now = bool(callable(abort_if_stale) and abort_if_stale())
+        except BaseException:
+            conv_lock.release()
+            raise
+        if is_stale_now:
+            conv_lock.release()
+            return {"success": False, "stale": True, "error": "stale"}
+
+        async def _commit_conversation_unit() -> dict[str, Any]:
+            try:
+                rb_err = await _check_rollback_target_still_applied(active_ledger, rollback_change_id)
+                if rb_err:
+                    return {"success": False, "error": rb_err}
+                if callable(abort_if_stale) and abort_if_stale():
+                    return {"success": False, "stale": True, "error": "stale"}
+                write_result = await asyncio.to_thread(
+                    save_global_conversation_settings_versioned,
+                    fields_payload,
+                    expected_revision=cas_revision,
+                    audit_origin="system",
+                )
+                if write_result.conflict:
+                    return {"success": False, "drifted": True}
+                if not write_result.success:
+                    return {"success": False, "error": "save_failed"}
+
+                prev_settings = dict(write_result.previous.settings) if write_result.previous is not None else {}
+                next_settings = dict(write_result.snapshot.settings)
+
+                if spec.storage == "proactive_mode":
+                    prev_mode = infer_proactive_mode(prev_settings)
+                    prev_preset_keys = set(PROACTIVE_PRESETS.get(prev_mode, ()))
+                    if prev_mode != "custom" and set(fields_payload) == prev_preset_keys:
+                        old_val: Any = prev_mode
+                    else:
+                        old_val = {
+                            k: effective_conversation_value(prev_settings, k)
+                            for k in fields_payload
+                        }
+                    new_val: Any = target_value if isinstance(target_value, str) else dict(fields_payload)
+                else:
+                    old_val = effective_conversation_value(prev_settings, spec.key)
+                    new_val = effective_conversation_value(next_settings, spec.key)
+
+                change, ledger_err = await _record_ledger_change_shielded(
+                    active_ledger,
+                    lanlan_name=lanlan_name,
+                    setting_key=spec.key,
+                    target_scope="global",
+                    risk=spec.risk.value,
+                    via=via,
+                    old_value=old_val,
+                    new_value=new_val,
+                    restarts_session=spec.restarts_session,
+                    clears_recent_history=spec.clears_recent_history,
+                    reverts_change_id=rollback_change_id,
+                )
+                if ledger_err:
+                    restore_payload = {
+                        k: effective_conversation_value(prev_settings, k)
+                        for k in fields_payload
+                    }
+                    try:
+                        comp_res = await asyncio.to_thread(
+                            save_global_conversation_settings_versioned,
+                            restore_payload,
+                            expected_revision=write_result.snapshot.revision,
+                            audit_origin="system",
+                        )
+                        if comp_res.conflict or not comp_res.success:
+                            logger.error(
+                                "self_settings conversation ledger-failure compensation incomplete "
+                                "(conflict=%s, success=%s, written_revision=%s)",
+                                comp_res.conflict,
+                                comp_res.success,
+                                write_result.snapshot.revision,
+                            )
+                    except Exception as comp_exc:
+                        logger.error(
+                            "self_settings conversation ledger-failure compensation failed: %s",
+                            comp_exc,
+                        )
+                    return {"success": False, "error": ledger_err}
+            finally:
+                conv_lock.release()
+
+            # Post-commit runtime hooks and WS broadcast run strictly AFTER releasing
+            # _GLOBAL_CONVERSATION_SETTINGS_LOCK, while still inside the cancellation-shielded
+            # unit so active audio pipelines and live windows stay in sync with disk + ledger.
+            runtime_sync_failed = False
+            if (
+                isinstance(fields_payload.get("noiseReductionEnabled"), bool)
+                and next_settings.get("noiseReductionEnabled") == fields_payload["noiseReductionEnabled"]
+            ):
+                nr_hook = _HOST_HOOKS.get("apply_noise_reduction_if_current")
+                if callable(nr_hook):
+                    try:
+                        await nr_hook(fields_payload["noiseReductionEnabled"])
+                    except Exception as exc:
+                        runtime_sync_failed = True
+                        logger.warning("self_settings noise reduction sync failed: %s", exc)
+
+            await _notify_settings_changed(
+                write_result.snapshot.revision,
+                list(fields_payload.keys()),
+            )
+
+            result_payload: dict[str, Any] = {
+                "success": True,
+                "change": change,
+                "old_value": old_val,
+                "new_value": new_val,
+                "summary": f"{_format_value_display(spec, old_val, lang)} -> {_format_value_display(spec, new_val, lang)}",
+            }
+            if runtime_sync_failed:
+                result_payload["runtime_sync_failed"] = True
+            return result_payload
+
+        return await _run_cancellation_shielded(_commit_conversation_unit())
+
+    # 2. Local screenshot save toggle.
+    if spec.storage == "screenshot":
+        if is_remote_backend_deployment():
+            return {
+                "success": False,
+                "error": "remote_backend_unsupported",
+                "error_summary": loc_self_settings(RESULT_REMOTE_ONLY_LOCAL, lang),
+            }
+        new_bool = bool(target_value)
+
+        shot_lock = _SCREENSHOT_SETTING_LOCK
+        await shot_lock.acquire()
+        try:
+            is_stale_now = bool(callable(abort_if_stale) and abort_if_stale())
+        except BaseException:
+            shot_lock.release()
+            raise
+        if is_stale_now:
+            shot_lock.release()
+            return {"success": False, "stale": True, "error": "stale"}
+
+        async def _commit_screenshot_unit() -> dict[str, Any]:
+            try:
+                rb_err = await _check_rollback_target_still_applied(active_ledger, rollback_change_id)
+                if rb_err:
+                    return {"success": False, "error": rb_err}
+                if callable(abort_if_stale) and abort_if_stale():
+                    return {"success": False, "stale": True, "error": "stale"}
+                current_enabled = await asyncio.to_thread(is_local_save_enabled)
+                if cas_hash is not None and _json_hash(current_enabled) != cas_hash:
+                    return {"success": False, "drifted": True}
+                if callable(abort_if_stale) and abort_if_stale():
+                    return {"success": False, "stale": True, "error": "stale"}
+                await asyncio.to_thread(set_local_save_enabled, new_bool)
+                change, ledger_err = await _record_ledger_change_shielded(
+                    active_ledger,
+                    lanlan_name=lanlan_name,
+                    setting_key=spec.key,
+                    target_scope="global",
+                    risk=spec.risk.value,
+                    via=via,
+                    old_value=current_enabled,
+                    new_value=new_bool,
+                    reverts_change_id=rollback_change_id,
+                )
+                if ledger_err:
+                    try:
+                        if await asyncio.to_thread(is_local_save_enabled) == new_bool:
+                            await asyncio.to_thread(set_local_save_enabled, current_enabled)
+                    except Exception as comp_exc:
+                        logger.error(
+                            "self_settings screenshot ledger-failure compensation failed: %s",
+                            comp_exc,
+                        )
+                    return {"success": False, "error": ledger_err}
+                return {
+                    "success": True,
+                    "change": change,
+                    "old_value": current_enabled,
+                    "new_value": new_bool,
+                    "summary": f"{_format_value_display(spec, current_enabled, lang)} -> {_format_value_display(spec, new_bool, lang)}",
+                }
+            finally:
+                shot_lock.release()
+
+        return await _run_cancellation_shielded(_commit_screenshot_unit())
+
+    # 3. UI language (lock order: _UI_LANGUAGE_SYNC_LOCK -> character_config_mutation_lock).
+    if spec.storage == "ui_language":
+        lock = _get_ui_language_lock()
+
+        async def _commit_ui_language_unit() -> dict[str, Any]:
+            partial_sync_failed = False
+            async with lock:
+                rollback_record: dict[str, Any] | None = None
+                if rollback_change_id:
+                    rollback_record = await active_ledger.get_change(rollback_change_id)
+                    if rollback_record is None or rollback_record.get("status") != "applied":
+                        return {"success": False, "error": "already_reverted"}
+                prev_override = await aload_ui_language_override()
+                if cas_hash is not None and _json_hash(prev_override) != cas_hash:
+                    return {"success": False, "drifted": True}
+                old_display = prev_override or get_global_language_full()
+                effective_after = target_value if target_value is not None else get_global_language_full()
+
+                rb_char_name, rb_char_from, rb_char_to, rb_char_uid = _extract_ui_sync_rollback_meta(
+                    rollback_record
+                )
+                # Whenever rollback metadata names the character synced during forward apply,
+                # restore that recorded character directly instead of delegating to
+                # persist_ui_language_and_sync (which would overwrite a different current
+                # character if the user switched characters before rolling back). When a
+                # rollback record lacks synced_character_name (legacy/corrupt metadata),
+                # restore ONLY the UI language override and never mutate the current character.
+                is_rollback = bool(rollback_change_id)
+                use_recorded_rb_char_restore = bool(is_rollback and rb_char_name)
+                check_rb_char_drift = bool(not force and use_recorded_rb_char_restore and rb_char_to)
+                check_rb_char_uid = bool(not force and use_recorded_rb_char_restore and rb_char_uid)
+
+                synced_char_name: str | None = None
+                synced_char_from: str | None = None
+                synced_char_to: str | None = None
+                synced_char_uid: str | None = None
+                apply_hook = _HOST_HOOKS.get("apply_character_language_preference")
+                read_char_hook = _HOST_HOOKS.get("read_character_language_preference")
+
+                async def _sync_character_with_compensation(
+                    char_name: str,
+                    char_target_lang: str,
+                    *,
+                    expected_language: object = _UNSET_EXPECTED,
+                    expected_character_uid: str | None = None,
+                ) -> tuple[bool, dict[str, Any] | None, str, bool]:
+                    apply_kwargs: dict[str, Any] = {}
+                    if expected_language is not _UNSET_EXPECTED and _hook_accepts_kwarg(
+                        apply_hook, "expected_language"
+                    ):
+                        apply_kwargs["expected_language"] = expected_language
+                    if expected_character_uid is not None and _hook_accepts_kwarg(
+                        apply_hook, "expected_character_uid"
+                    ):
+                        apply_kwargs["expected_character_uid"] = expected_character_uid
+                    sync_drifted = False
+                    try:
+                        sync_res = await apply_hook(char_name, char_target_lang, **apply_kwargs)
+                    except Exception as exc:
+                        if type(exc).__name__ == "LanguagePreferenceConflictError":
+                            sync_drifted = True
+                            sync_res = {"success": False, "conflict": True, "drifted": True}
+                        else:
+                            logger.warning(
+                                "[%s] self_settings ui_language character sync failed: %s",
+                                char_name,
+                                exc,
+                            )
+                            sync_res = {"success": False, "error": str(exc)}
+                    if isinstance(sync_res, dict) and (
+                        sync_res.get("drifted") is True or sync_res.get("conflict") is True
+                    ):
+                        sync_drifted = True
+                    sync_ok = (
+                        not sync_drifted
+                        and isinstance(sync_res, dict)
+                        and (
+                            sync_res.get("success") is True
+                            or (
+                                sync_res.get("partial_success") is True
+                                and sync_res.get("language") == char_target_lang
+                            )
+                        )
+                    )
+                    if not sync_ok:
+                        try:
+                            restored = await asave_ui_language_override(prev_override)
+                        except Exception as restore_exc:
+                            restored = False
+                            logger.error(
+                                "[%s] self_settings ui_language compensation raised: %s",
+                                char_name,
+                                restore_exc,
+                            )
+                        if not restored:
+                            logger.error(
+                                "[%s] self_settings ui_language failed to restore override %r",
+                                char_name,
+                                prev_override,
+                            )
+                            # Whenever restoring the pre-existing UI override fails, surface an
+                            # explicit 500 error regardless of whether character sync reported
+                            # drift or a regular sync failure (disk state is now partially split).
+                            return (
+                                False,
+                                sync_res if isinstance(sync_res, dict) else None,
+                                "ui_language_compensation_failed",
+                                False,
+                            )
+                        if sync_drifted:
+                            return (
+                                False,
+                                sync_res if isinstance(sync_res, dict) else None,
+                                "setting_drifted",
+                                True,
+                            )
+                        err_msg = (
+                            str(sync_res.get("error") or "ui_language_sync_failed")
+                            if isinstance(sync_res, dict)
+                            else "ui_language_sync_failed"
+                        )
+                        return (
+                            False,
+                            sync_res if isinstance(sync_res, dict) else None,
+                            err_msg,
+                            False,
+                        )
+                    return True, sync_res, "", False
+
+                if target_value is None or is_rollback:
+                    target_char = ""
+                    target_char_lang = ""
+                    target_char_uid: str | None = None
+                    prev_char_lang: str | None = None
+                    if callable(apply_hook) and (not is_rollback or use_recorded_rb_char_restore):
+                        characters = await cm.aload_characters()
+                        catgirls = characters.get(_CHARACTER_CATGIRL_KEY) or {}
+                        candidate_char = (
+                            rb_char_name
+                            if use_recorded_rb_char_restore
+                            else str(characters.get(_CHARACTER_CURRENT_KEY) or "").strip()
+                        )
+                        candidate_lang = (
+                            (rb_char_from or effective_after)
+                            if use_recorded_rb_char_restore
+                            else effective_after
+                        )
+                        if candidate_char and candidate_char in catgirls and candidate_lang:
+                            target_char = candidate_char
+                            target_char_lang = candidate_lang
+                            target_char_uid = _read_character_uid(catgirls.get(target_char))
+                            if check_rb_char_uid and target_char_uid != rb_char_uid:
+                                return {
+                                    "success": False,
+                                    "drifted": True,
+                                    "drifted_character": target_char,
+                                }
+                            if callable(read_char_hook):
+                                pre_read_ok = False
+                                raw_prev_char: Any = None
+                                try:
+                                    raw_prev_char = await read_char_hook(target_char)
+                                    pre_read_ok = True
+                                except Exception as read_exc:
+                                    logger.debug(
+                                        "[%s] self_settings ui_language pre-sync read failed: %s",
+                                        target_char,
+                                        type(read_exc).__name__,
+                                    )
+                                if pre_read_ok:
+                                    if isinstance(raw_prev_char, str) and is_supported_language_code(
+                                        raw_prev_char
+                                    ):
+                                        prev_char_lang = normalize_language_code(
+                                            raw_prev_char, format="full"
+                                        )
+                                    else:
+                                        prev_char_lang = raw_prev_char
+                                    if check_rb_char_drift and prev_char_lang != rb_char_to:
+                                        return {
+                                            "success": False,
+                                            "drifted": True,
+                                            "current_value": prev_char_lang,
+                                            "expected_value": rb_char_to,
+                                            "drifted_character": target_char,
+                                        }
+                                elif check_rb_char_drift and not _hook_accepts_kwarg(
+                                    apply_hook, "expected_language"
+                                ):
+                                    return {"success": False, "error": "character_language_read_failed"}
+                    saved = await asave_ui_language_override(target_value)
+                    if not saved:
+                        return {"success": False, "error": "ui_language_save_failed"}
+                    if callable(apply_hook) and target_char and target_char_lang:
+                        ok, sync_res, err_msg, sync_drifted = await _sync_character_with_compensation(
+                            target_char,
+                            target_char_lang,
+                            expected_language=rb_char_to if check_rb_char_drift else _UNSET_EXPECTED,
+                            expected_character_uid=rb_char_uid if check_rb_char_uid else None,
+                        )
+                        if sync_drifted:
+                            drift_resp: dict[str, Any] = {
+                                "success": False,
+                                "drifted": True,
+                                "drifted_character": target_char,
+                            }
+                            if rb_char_to is not None:
+                                drift_resp["expected_value"] = rb_char_to
+                            if isinstance(sync_res, dict) and "current_value" in sync_res:
+                                drift_resp["current_value"] = sync_res["current_value"]
+                            elif callable(read_char_hook):
+                                try:
+                                    fresh_char = await read_char_hook(target_char)
+                                    drift_resp["current_value"] = (
+                                        normalize_language_code(fresh_char, format="full")
+                                        if isinstance(fresh_char, str)
+                                        and is_supported_language_code(fresh_char)
+                                        else fresh_char
+                                    )
+                                except Exception:
+                                    pass
+                            return drift_resp
+                        if not ok:
+                            return {"success": False, "error": err_msg}
+                        if isinstance(sync_res, dict) and (
+                            sync_res.get("partial_success") is True
+                            or sync_res.get("success") is not True
+                        ):
+                            partial_sync_failed = True
+                        synced_char_name = target_char
+                        synced_char_from = (
+                            sync_res.get("previous_language")
+                            if isinstance(sync_res, dict) and "previous_language" in sync_res
+                            else prev_char_lang
+                        )
+                        synced_char_to = target_char_lang
+                        res_uid = (
+                            str(sync_res.get("character_uid") or "").strip() or None
+                            if isinstance(sync_res, dict)
+                            else None
+                        )
+                        synced_char_uid = res_uid if res_uid is not None else target_char_uid
+                else:
+                    persist_hook = _HOST_HOOKS.get("persist_ui_language_and_sync")
+                    if callable(persist_hook):
+                        characters = await cm.aload_characters()
+                        catgirls = characters.get(_CHARACTER_CATGIRL_KEY) or {}
+                        current_name = str(characters.get(_CHARACTER_CURRENT_KEY) or "").strip()
+                        char_lang_before: str | None = None
+                        if current_name and current_name in catgirls and callable(read_char_hook):
+                            try:
+                                char_lang_before = await read_char_hook(current_name)
+                            except Exception as read_exc:
+                                logger.debug(
+                                    "[%s] self_settings ui_language pre-persist read failed: %s",
+                                    current_name,
+                                    type(read_exc).__name__,
+                                )
+                                char_lang_before = None
+                        res = await persist_hook(target_value)
+                        status_code = getattr(res, "status_code", 200)
+                        if isinstance(res, dict):
+                            ok = res.get("success") is True
+                            err_msg = str(res.get("error") or "ui_language_sync_failed")
+                        else:
+                            ok = 200 <= status_code < 300
+                            err_msg = f"ui_language_sync_status_{status_code}"
+                        if not ok:
+                            return {"success": False, "error": err_msg}
+                        conv_sync = res.get("conversation_sync") if isinstance(res, dict) else None
+                        if isinstance(res, dict) and (
+                            res.get("partial_success") is True
+                            or (
+                                isinstance(conv_sync, dict)
+                                and (
+                                    conv_sync.get("partial_success") is True
+                                    or conv_sync.get("success") is False
+                                )
+                            )
+                        ):
+                            partial_sync_failed = True
+                        reported_char = (
+                            str(res.get("character_name") or "").strip()
+                            if isinstance(res, dict)
+                            else ""
+                        )
+                        resolved_char = reported_char or (current_name if current_name in catgirls else "")
+                        if resolved_char:
+                            synced_char_name = resolved_char
+                            if isinstance(conv_sync, dict) and "previous_language" in conv_sync:
+                                synced_char_from = conv_sync.get("previous_language")
+                            else:
+                                synced_char_from = char_lang_before
+                            synced_char_to = (
+                                str(conv_sync.get("language"))
+                                if isinstance(conv_sync, dict) and conv_sync.get("language")
+                                else target_value
+                            )
+                            conv_uid = (
+                                str(conv_sync.get("character_uid") or "").strip() or None
+                                if isinstance(conv_sync, dict)
+                                else None
+                            )
+                            if conv_uid is not None:
+                                synced_char_uid = conv_uid
+                            elif resolved_char in catgirls:
+                                synced_char_uid = _read_character_uid(catgirls.get(resolved_char))
+                    else:
+                        saved = await asave_ui_language_override(target_value)
+                        if not saved:
+                            return {"success": False, "error": "ui_language_save_failed"}
+
+                ledger_metadata: dict[str, Any] | None = None
+                if synced_char_name:
+                    ledger_metadata = {
+                        "synced_character_name": synced_char_name,
+                        "synced_character_language_from": synced_char_from,
+                        "synced_character_language_to": synced_char_to,
+                    }
+                    if synced_char_uid is not None:
+                        ledger_metadata["synced_character_uid"] = synced_char_uid
+
+                change, ledger_err = await _record_ledger_change_shielded(
+                    active_ledger,
+                    lanlan_name=lanlan_name,
+                    setting_key=spec.key,
+                    target_scope="global",
+                    risk=spec.risk.value,
+                    via=via,
+                    old_value=prev_override,
+                    new_value=target_value,
+                    restarts_session=True,
+                    clears_recent_history=True,
+                    reverts_change_id=rollback_change_id,
+                    metadata=ledger_metadata,
+                )
+                if ledger_err:
+                    try:
+                        if await aload_ui_language_override() == target_value:
+                            restored_ui = await asave_ui_language_override(prev_override)
+                            if not restored_ui:
+                                logger.error(
+                                    "self_settings ui_language ledger-failure compensation failed to restore override %r",
+                                    prev_override,
+                                )
+                        if (
+                            synced_char_name
+                            and synced_char_from
+                            and callable(apply_hook)
+                            and is_supported_language_code(synced_char_from)
+                        ):
+                            comp_sync_kwargs: dict[str, Any] = {}
+                            if synced_char_to and _hook_accepts_kwarg(apply_hook, "expected_language"):
+                                comp_sync_kwargs["expected_language"] = synced_char_to
+                            if synced_char_uid is not None and _hook_accepts_kwarg(
+                                apply_hook, "expected_character_uid"
+                            ):
+                                comp_sync_kwargs["expected_character_uid"] = synced_char_uid
+                            comp_sync = await apply_hook(
+                                synced_char_name,
+                                synced_char_from,
+                                **comp_sync_kwargs,
+                            )
+                            if not isinstance(comp_sync, dict) or (
+                                comp_sync.get("drifted") is True
+                                or comp_sync.get("conflict") is True
+                                or (
+                                    comp_sync.get("success") is not True
+                                    and not comp_sync.get("partial_success")
+                                )
+                            ):
+                                logger.error(
+                                    "[%s] self_settings ui_language ledger-failure character compensation incomplete: %r",
+                                    synced_char_name,
+                                    comp_sync,
+                                )
+                    except Exception as comp_exc:
+                        logger.error(
+                            "self_settings ui_language ledger-failure compensation failed: %s",
+                            comp_exc,
+                        )
+                    return {"success": False, "error": ledger_err}
+                global _UI_LANGUAGE_BROADCAST_REVISION
+                _UI_LANGUAGE_BROADCAST_REVISION += 1
+                ui_lang_rev = _UI_LANGUAGE_BROADCAST_REVISION
+
+            runtime_sync_failed = partial_sync_failed
+            try:
+                snap = await aload_global_conversation_settings_snapshot()
+                await _notify_settings_changed(
+                    snap.revision,
+                    ["ui.language"],
+                    ui_language=effective_after,
+                    ui_language_revision=ui_lang_rev,
+                )
+            except Exception as sync_exc:
+                runtime_sync_failed = True
+                logger.warning("self_settings ui_language post-commit broadcast failed: %s", sync_exc)
+            new_display = target_value if target_value is not None else _format_value_display(spec, None, lang)
+            ui_result: dict[str, Any] = {
+                "success": True,
+                "change": change,
+                "old_value": prev_override,
+                "new_value": target_value,
+                "summary": f"{old_display} -> {new_display}",
+            }
+            if runtime_sync_failed:
+                ui_result["runtime_sync_failed"] = True
+            return ui_result
+
+        return await _run_cancellation_shielded(_commit_ui_language_unit())
+
+    # 4. Character language preference.
+    if spec.storage == "character_language":
+        char_lang_lock = _CHARACTER_LANGUAGE_SETTING_LOCK
+        await char_lang_lock.acquire()
+        try:
+            is_stale_now = bool(callable(abort_if_stale) and abort_if_stale())
+        except BaseException:
+            char_lang_lock.release()
+            raise
+        if is_stale_now:
+            char_lang_lock.release()
+            return {"success": False, "stale": True, "error": "stale"}
+
+        async def _commit_character_language_unit() -> dict[str, Any]:
+            try:
+                rb_err = await _check_rollback_target_still_applied(active_ledger, rollback_change_id)
+                if rb_err:
+                    return {"success": False, "error": rb_err}
+                if callable(abort_if_stale) and abort_if_stale():
+                    return {"success": False, "stale": True, "error": "stale"}
+                async with character_config_mutation_lock:
+                    chars_now = await cm.aload_characters()
+                    char_now = (chars_now.get(_CHARACTER_CATGIRL_KEY) or {}).get(lanlan_name)
+                    if not isinstance(char_now, dict):
+                        return {"success": False, "error": "character_not_found"}
+                    current_uid = _read_character_uid(char_now)
+                if expected_character_uid is not None and current_uid != expected_character_uid:
+                    return {"success": False, "drifted": True}
+                state_now = await _read_current_setting_state(spec, lanlan_name, session_manager=sm)
+                if state_now.get("character_uid") != current_uid:
+                    return {"success": False, "drifted": True}
+                if cas_hash is not None and state_now.get("cas_hash") != cas_hash:
+                    return {
+                        "success": False,
+                        "drifted": True,
+                        "current_value": state_now.get("value"),
+                    }
+                if callable(abort_if_stale) and abort_if_stale():
+                    return {"success": False, "stale": True, "error": "stale"}
+                old_lang = state_now.get("value")
+                previous_explicit_durable: str | None = (
+                    state_now.get("durable_value") if state_now.get("durable_available") else None
+                )
+                effective_target = target_value or get_global_language_full()
+                apply_hook = _HOST_HOOKS.get("apply_character_language_preference")
+                runtime_sync_failed = False
+                written_uid = current_uid
+                if callable(apply_hook):
+                    apply_kwargs: dict[str, Any] = {}
+                    if cas_hash is not None and _hook_accepts_kwarg(apply_hook, "expected_language"):
+                        apply_kwargs["expected_language"] = (
+                            state_now.get("durable_value")
+                            if state_now.get("durable_available")
+                            else state_now.get("value")
+                        )
+                    atomic_expected_uid = (
+                        expected_character_uid if expected_character_uid is not None else current_uid
+                    )
+                    if atomic_expected_uid is not None and _hook_accepts_kwarg(
+                        apply_hook, "expected_character_uid"
+                    ):
+                        apply_kwargs["expected_character_uid"] = atomic_expected_uid
+                    try:
+                        res = await apply_hook(lanlan_name, effective_target, **apply_kwargs)
+                    except Exception as exc:
+                        if type(exc).__name__ == "LanguagePreferenceConflictError":
+                            return {"success": False, "drifted": True}
+                        return {"success": False, "error": str(exc)}
+                    if isinstance(res, dict) and (res.get("drifted") is True or res.get("conflict") is True):
+                        return {
+                            "success": False,
+                            "drifted": True,
+                            "current_value": res.get("current_value"),
+                        }
+                    if not isinstance(res, dict) or (res.get("success") is not True and not res.get("partial_success")):
+                        return {"success": False, "error": str((res or {}).get("error") or "language_apply_failed")}
+                    if res.get("success") is not True and res.get("partial_success") is True:
+                        runtime_sync_failed = True
+                    res_uid = str(res.get("character_uid") or "").strip() or None
+                    if res_uid is not None:
+                        written_uid = res_uid
+                    if "previous_language" in res:
+                        prev_from_lock = res.get("previous_language")
+                        if isinstance(prev_from_lock, str) and is_supported_language_code(prev_from_lock):
+                            normalized_prev = normalize_language_code(prev_from_lock, format="full")
+                            old_lang = normalized_prev
+                            previous_explicit_durable = normalized_prev
+                        elif prev_from_lock is not None:
+                            old_lang = prev_from_lock
+                            previous_explicit_durable = str(prev_from_lock)
+                        else:
+                            previous_explicit_durable = None
+                            if old_lang is None:
+                                old_lang = get_global_language_full()
+                    elif old_lang is None:
+                        old_lang = get_global_language_full()
+                else:
+                    if old_lang is None:
+                        old_lang = get_global_language_full()
+                    mgr = sm.get(lanlan_name)
+                    setter = getattr(mgr, "set_user_language", None) if mgr is not None else None
+                    if callable(setter):
+                        setter(effective_target)
+
+                char_lang_metadata = {"character_uid": written_uid} if written_uid is not None else None
+                change, ledger_err = await _record_ledger_change_shielded(
+                    active_ledger,
+                    lanlan_name=lanlan_name,
+                    setting_key=spec.key,
+                    target_scope=f"character:{lanlan_name}",
+                    risk=spec.risk.value,
+                    via=via,
+                    old_value=old_lang,
+                    new_value=effective_target,
+                    restarts_session=True,
+                    clears_recent_history=True,
+                    reverts_change_id=rollback_change_id,
+                    metadata=char_lang_metadata,
+                )
+                if ledger_err:
+                    try:
+                        if callable(apply_hook):
+                            if previous_explicit_durable is None:
+                                clear_char_lang_hook = _HOST_HOOKS.get("clear_character_language_preference")
+                                if callable(clear_char_lang_hook):
+                                    clear_res = await clear_char_lang_hook(lanlan_name)
+                                    if isinstance(clear_res, dict) and clear_res.get("success") is False:
+                                        logger.error(
+                                            "[%s] self_settings character_language ledger-failure clear compensation failed: %r",
+                                            lanlan_name,
+                                            clear_res,
+                                        )
+                                else:
+                                    logger.error(
+                                        "[%s] self_settings character_language ledger-failure compensation skipped: "
+                                        "no prior explicit override existed and no clear hook is registered",
+                                        lanlan_name,
+                                    )
+                            elif is_supported_language_code(previous_explicit_durable):
+                                comp_kwargs: dict[str, Any] = {}
+                                if _hook_accepts_kwarg(apply_hook, "expected_language"):
+                                    comp_kwargs["expected_language"] = effective_target
+                                if written_uid is not None and _hook_accepts_kwarg(
+                                    apply_hook, "expected_character_uid"
+                                ):
+                                    comp_kwargs["expected_character_uid"] = written_uid
+                                comp_res = await apply_hook(lanlan_name, previous_explicit_durable, **comp_kwargs)
+                                if not isinstance(comp_res, dict) or (
+                                    comp_res.get("drifted") is True
+                                    or comp_res.get("conflict") is True
+                                    or (comp_res.get("success") is not True and not comp_res.get("partial_success"))
+                                ):
+                                    logger.error(
+                                        "[%s] self_settings character_language ledger-failure compensation incomplete: %r",
+                                        lanlan_name,
+                                        comp_res,
+                                    )
+                        else:
+                            mgr = sm.get(lanlan_name)
+                            setter = getattr(mgr, "set_user_language", None) if mgr is not None else None
+                            if callable(setter) and old_lang:
+                                setter(old_lang)
+                    except Exception as comp_exc:
+                        logger.error(
+                            "self_settings character_language ledger-failure compensation failed: %s",
+                            comp_exc,
+                        )
+                    return {"success": False, "error": ledger_err}
+                lang_result: dict[str, Any] = {
+                    "success": True,
+                    "change": change,
+                    "old_value": old_lang,
+                    "new_value": effective_target,
+                    "summary": f"{old_lang or '-'} -> {effective_target}",
+                }
+                if runtime_sync_failed:
+                    lang_result["runtime_sync_failed"] = True
+                return lang_result
+            finally:
+                char_lang_lock.release()
+
+        return await _run_cancellation_shielded(_commit_character_language_unit())
+
+    # 5. Character voice id.
+    if spec.storage == "voice":
+        voice_str = str(target_value or "").strip()
+        clearing_voice = voice_str == ""
+
+        async def _commit_voice_unit() -> dict[str, Any]:
+            async with character_config_mutation_lock:
+                if callable(abort_if_stale) and abort_if_stale():
+                    return {"success": False, "stale": True, "error": "stale"}
+                rb_err = await _check_rollback_target_still_applied(active_ledger, rollback_change_id)
+                if rb_err:
+                    return {"success": False, "error": rb_err}
+                characters = await cm.aload_characters()
+                catgirls = characters.get(_CHARACTER_CATGIRL_KEY) or {}
+                if lanlan_name not in catgirls or not isinstance(catgirls[lanlan_name], dict):
+                    return {"success": False, "error": "character_not_found"}
+                current_uid = _read_character_uid(catgirls[lanlan_name])
+                if expected_character_uid is not None and current_uid != expected_character_uid:
+                    return {"success": False, "drifted": True}
+                prev_voice_raw = get_reserved(
+                    catgirls[lanlan_name],
+                    "voice_id",
+                    default=_MISSING,
+                    legacy_keys=("voice_id",),
+                )
+                old_voice = read_legacy_voice_id("" if prev_voice_raw is _MISSING else prev_voice_raw)
+                if cas_hash is not None and _character_cas_hash(current_uid, old_voice) != cas_hash:
+                    return {"success": False, "drifted": True}
+
+                starting_hook = _HOST_HOOKS.get("is_voice_session_starting")
+                if callable(starting_hook) and starting_hook(lanlan_name, characters, sm):
+                    return {"success": False, "error": "voice_session_starting"}
+
+                if not clearing_voice:
+                    valid = bool(await asyncio.to_thread(cm.validate_voice_id, voice_str))
+                    if not valid:
+                        return {"success": False, "error": "voice_incompatible"}
+
+                storage_val = (
+                    ""
+                    if clearing_voice
+                    else (
+                        cm.voice_id_to_storage_value(voice_str)
+                        if hasattr(cm, "voice_id_to_storage_value")
+                        else voice_str
+                    )
+                )
+                set_reserved(catgirls[lanlan_name], "voice_id", storage_val)
+                await cm.asave_characters(characters)
+                is_current = lanlan_name == characters.get(_CHARACTER_CURRENT_KEY, "")
+
+                voice_metadata = {"character_uid": current_uid} if current_uid is not None else None
+                change, ledger_err = await _record_ledger_change_shielded(
+                    active_ledger,
+                    lanlan_name=lanlan_name,
+                    setting_key=spec.key,
+                    target_scope=f"character:{lanlan_name}",
+                    risk=spec.risk.value,
+                    via=via,
+                    old_value=old_voice,
+                    new_value=voice_str,
+                    restarts_session=True,
+                    clears_recent_history=False,
+                    reverts_change_id=rollback_change_id,
+                    metadata=voice_metadata,
+                )
+                if ledger_err:
+                    try:
+                        if prev_voice_raw is _MISSING:
+                            delete_reserved(catgirls[lanlan_name], "voice_id")
+                        else:
+                            set_reserved(catgirls[lanlan_name], "voice_id", copy.deepcopy(prev_voice_raw))
+                        await cm.asave_characters(characters)
+                    except Exception as comp_exc:
+                        logger.error("self_settings voice ledger-failure compensation failed: %s", comp_exc)
+                    return {"success": False, "error": ledger_err}
+
+            runtime_sync_failed = False
+            try:
+                refresh_hook = _HOST_HOOKS.get("refresh_character_voice")
+                if callable(refresh_hook):
+                    await refresh_hook(
+                        lanlan_name,
+                        sm,
+                        is_current,
+                        old_voice,
+                        voice_str,
+                        cleared=clearing_voice,
+                    )
+                else:
+                    mgr = sm.get(lanlan_name)
+                    if is_current and mgr is not None and getattr(mgr, "is_active", False):
+                        notify_ended = getattr(mgr, "send_session_ended_by_server", None)
+                        if callable(notify_ended):
+                            await notify_ended()
+                        await mgr.end_session(by_server=True)
+                    init_one_hook = _HOST_HOOKS.get("get_init_one_catgirl")
+                    if callable(init_one_hook):
+                        init_one = init_one_hook()
+                        if callable(init_one):
+                            await init_one(lanlan_name, is_new=False)
+            except Exception as sync_exc:
+                runtime_sync_failed = True
+                logger.warning("[%s] self_settings voice post-commit runtime sync failed: %s", lanlan_name, sync_exc)
+
+            voice_result: dict[str, Any] = {
+                "success": True,
+                "change": change,
+                "old_value": old_voice,
+                "new_value": voice_str,
+                "summary": f"{old_voice or '-'} -> {voice_str or '-'}",
+            }
+            if runtime_sync_failed:
+                voice_result["runtime_sync_failed"] = True
+            return voice_result
+
+        return await _run_cancellation_shielded(_commit_voice_unit())
+
+    # 6. User profile (read-merge-CAS under character_config_mutation_lock).
+    if spec.storage == "user_profile":
+        if not isinstance(target_value, dict) or not target_value:
+            return {"success": False, "error": "invalid_profile_patch"}
+
+        async def _commit_user_profile_unit() -> dict[str, Any]:
+            async with character_config_mutation_lock:
+                rb_err = await _check_rollback_target_still_applied(active_ledger, rollback_change_id)
+                if rb_err:
+                    return {"success": False, "error": rb_err}
+                characters = await cm.aload_characters()
+                prev_profile = characters.get(_CHARACTER_USER_KEY)
+                prev_dict = copy.deepcopy(prev_profile) if isinstance(prev_profile, dict) else {}
+                if cas_hash is not None and _json_hash(prev_dict) != cas_hash:
+                    return {"success": False, "drifted": True}
+                old_subset: dict[str, Any] = {}
+                new_subset: dict[str, Any] = {}
+                merged = copy.deepcopy(prev_dict)
+                for field_name, field_val in target_value.items():
+                    old_subset[field_name] = prev_dict.get(field_name, "")
+                    if field_val == "" or field_val is None:
+                        merged.pop(field_name, None)
+                        new_subset[field_name] = ""
+                    else:
+                        merged[field_name] = field_val
+                        new_subset[field_name] = field_val
+                characters[_CHARACTER_USER_KEY] = merged
+                await cm.asave_characters(characters)
+
+                change, ledger_err = await _record_ledger_change_shielded(
+                    active_ledger,
+                    lanlan_name=lanlan_name,
+                    setting_key=spec.key,
+                    target_scope="user",
+                    risk=spec.risk.value,
+                    via=via,
+                    old_value=old_subset,
+                    new_value=new_subset,
+                    reverts_change_id=rollback_change_id,
+                )
+                if ledger_err:
+                    try:
+                        characters[_CHARACTER_USER_KEY] = copy.deepcopy(prev_dict)
+                        await cm.asave_characters(characters)
+                    except Exception as comp_exc:
+                        logger.error("self_settings user_profile ledger-failure compensation failed: %s", comp_exc)
+                    return {"success": False, "error": ledger_err}
+
+            runtime_sync_failed = False
+            reload_hook = _HOST_HOOKS.get("get_initialize_character_data")
+            if callable(reload_hook):
+                reloader = reload_hook()
+                if callable(reloader):
+                    try:
+                        await reloader()
+                    except Exception as sync_exc:
+                        runtime_sync_failed = True
+                        logger.warning("self_settings user_profile post-commit reload failed: %s", sync_exc)
+
+            summary_parts = [f"{k}: {old_subset[k] or '-'} -> {new_subset[k] or '-'}" for k in new_subset]
+            profile_result: dict[str, Any] = {
+                "success": True,
+                "change": change,
+                "old_value": old_subset,
+                "new_value": new_subset,
+                "summary": "; ".join(summary_parts),
+            }
+            if runtime_sync_failed:
+                profile_result["runtime_sync_failed"] = True
+            return profile_result
+
+        return await _run_cancellation_shielded(_commit_user_profile_unit())
+
+    # 7. User rename (under character_config_mutation_lock -> _ugc_sync_lock + rename event).
+    if spec.storage == "user_rename":
+        new_name = str(target_value or "").strip()
+        if not new_name:
+            return {"success": False, "error": "empty_profile_name"}
+
+        async def _commit_user_rename_unit() -> dict[str, Any]:
+            async with AsyncExitStack() as lock_stack:
+                await lock_stack.enter_async_context(character_config_mutation_lock)
+                ugc_lock = _get_ugc_sync_lock()
+                if ugc_lock is not None and ugc_lock is not character_config_mutation_lock:
+                    await lock_stack.enter_async_context(ugc_lock)
+                rb_err = await _check_rollback_target_still_applied(active_ledger, rollback_change_id)
+                if rb_err:
+                    return {"success": False, "error": rb_err}
+                characters = await cm.aload_characters()
+                profile = characters.get(_CHARACTER_USER_KEY)
+                if not isinstance(profile, dict):
+                    return {"success": False, "error": "user_profile_missing"}
+                old_name = str(profile.get(_PROFILE_NAME_KEY) or "").strip()
+                if cas_hash is not None and _json_hash(old_name) != cas_hash:
+                    return {"success": False, "drifted": True}
+                prev_profile_snapshot = copy.deepcopy(profile)
+                profile[_PROFILE_NAME_KEY] = new_name
+                rename_event_hook = _HOST_HOOKS.get("append_profile_rename_event")
+                if callable(rename_event_hook):
+                    rename_event_hook(profile, old_name, new_name)
+                else:
+                    _append_profile_rename_event_fallback(profile, old_name, new_name)
+                await cm.asave_characters(characters)
+
+                change, ledger_err = await _record_ledger_change_shielded(
+                    active_ledger,
+                    lanlan_name=lanlan_name,
+                    setting_key=spec.key,
+                    target_scope="user",
+                    risk=spec.risk.value,
+                    via=via,
+                    old_value=old_name,
+                    new_value=new_name,
+                    reverts_change_id=rollback_change_id,
+                )
+                if ledger_err:
+                    try:
+                        characters[_CHARACTER_USER_KEY] = prev_profile_snapshot
+                        await cm.asave_characters(characters)
+                    except Exception as comp_exc:
+                        logger.error("self_settings user_rename ledger-failure compensation failed: %s", comp_exc)
+                    return {"success": False, "error": ledger_err}
+
+            runtime_sync_failed = False
+            reload_hook = _HOST_HOOKS.get("get_initialize_character_data")
+            if callable(reload_hook):
+                reloader = reload_hook()
+                if callable(reloader):
+                    try:
+                        await reloader()
+                    except Exception as sync_exc:
+                        runtime_sync_failed = True
+                        logger.warning("self_settings user_rename post-commit reload failed: %s", sync_exc)
+
+            rename_result: dict[str, Any] = {
+                "success": True,
+                "change": change,
+                "old_value": old_name,
+                "new_value": new_name,
+                "summary": f"{old_name or '-'} -> {new_name}",
+            }
+            if runtime_sync_failed:
+                rename_result["runtime_sync_failed"] = True
+            return rename_result
+
+        return await _run_cancellation_shielded(_commit_user_rename_unit())
+
+    # 8. Character persona preset (memory-settlement barrier + init_one success gate).
+    if spec.storage == "persona_preset":
+        async def _commit_persona_preset_unit() -> dict[str, Any]:
+            async with _PERSONA_PRESET_SETTING_LOCK:
+                async with character_config_mutation_lock:
+                    if callable(abort_if_stale) and abort_if_stale():
+                        return {"success": False, "stale": True, "error": "stale"}
+                    rollback_record: dict[str, Any] | None = None
+                    if rollback_change_id:
+                        rollback_record = await active_ledger.get_change(rollback_change_id)
+                        if rollback_record is None or rollback_record.get("status") != "applied":
+                            return {"success": False, "error": "already_reverted"}
+                    target_mgr = sm.get(lanlan_name)
+                    if target_mgr is not None and getattr(target_mgr, "is_starting", False):
+                        return {"success": False, "error": "session_starting"}
+                    characters = await cm.aload_characters()
+                    char_payload = (characters.get(_CHARACTER_CATGIRL_KEY) or {}).get(lanlan_name)
+                    if not isinstance(char_payload, dict):
+                        return {"success": False, "error": "character_not_found"}
+                    current_uid = _read_character_uid(char_payload)
+                    if expected_character_uid is not None and current_uid != expected_character_uid:
+                        return {"success": False, "drifted": True}
+                    prev_override_raw = get_reserved(char_payload, "persona_override", default=_MISSING)
+                    prev_override = None if prev_override_raw is _MISSING else prev_override_raw
+                    if cas_hash is not None and _character_cas_hash(current_uid, prev_override) != cas_hash:
+                        return {"success": False, "drifted": True}
+                    rb_meta = rollback_record.get("metadata") if isinstance(rollback_record, dict) else None
+                    if (
+                        rollback_change_id
+                        and not force
+                        and isinstance(rb_meta, dict)
+                        and "committed_persona_override" in rb_meta
+                    ):
+                        rb_uid = str(rb_meta.get("character_uid") or "").strip() or None
+                        expected_committed_hash = _character_cas_hash(
+                            rb_uid,
+                            rb_meta.get("committed_persona_override"),
+                        )
+                        if _character_cas_hash(current_uid, prev_override) != expected_committed_hash:
+                            return {"success": False, "drifted": True}
+                    old_preset_id = (
+                        str(prev_override.get("preset_id") or "").strip() or None
+                        if isinstance(prev_override, dict)
+                        else None
+                    )
+                    prev_override_snapshot = (
+                        _MISSING if prev_override_raw is _MISSING else copy.deepcopy(prev_override_raw)
+                    )
+                    prev_system_prompt_raw = get_reserved(
+                        char_payload,
+                        "system_prompt",
+                        default=_MISSING,
+                        legacy_keys=("system_prompt",),
+                    )
+                    prev_system_prompt_snapshot = (
+                        _MISSING
+                        if prev_system_prompt_raw is _MISSING
+                        else copy.deepcopy(prev_system_prompt_raw)
+                    )
+                    system_prompt_modified = False
+                    expected_system_prompt_after: Any = _MISSING
+
+                    has_recorded_prev_override = (
+                        isinstance(rb_meta, dict) and "previous_persona_override" in rb_meta
+                    )
+                    recorded_prev_override = (
+                        rb_meta.get("previous_persona_override") if has_recorded_prev_override else None
+                    )
+
+                    if rollback_change_id and has_recorded_prev_override:
+                        # Lossless restore of the original persona_override dict (preserving
+                        # non-self_settings fields such as source="chat_sync" / prompt_guidance).
+                        if recorded_prev_override is None:
+                            delete_reserved(char_payload, "persona_override")
+                        elif isinstance(recorded_prev_override, dict):
+                            set_reserved(
+                                char_payload,
+                                "persona_override",
+                                copy.deepcopy(recorded_prev_override),
+                            )
+                        else:
+                            return {"success": False, "error": "invalid_persona_preset"}
+                    elif target_value is None:
+                        delete_reserved(char_payload, "persona_override")
+                    else:
+                        selected_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+                        override_payload = build_persona_override_payload(
+                            str(target_value),
+                            source="self_settings",
+                            selected_at=selected_at,
+                            lang=normalize_language_code(lang, format="full"),
+                        )
+                        if override_payload is None:
+                            return {"success": False, "error": "invalid_persona_preset"}
+                        set_reserved(char_payload, "persona_override", override_payload)
+
+                    stored_prompt = prev_system_prompt_raw if prev_system_prompt_raw is not _MISSING else None
+                    if isinstance(stored_prompt, str) and "<NEKO_PERSONA_SELECTION>" in stored_prompt:
+                        system_prompt_modified = True
+                        cleaned_prompt = strip_generated_persona_selection_prompt(stored_prompt)
+                        if cleaned_prompt:
+                            set_reserved(char_payload, "system_prompt", cleaned_prompt)
+                        else:
+                            delete_reserved(char_payload, "system_prompt")
+                        expected_system_prompt_after = get_reserved(
+                            char_payload,
+                            "system_prompt",
+                            default=_MISSING,
+                        )
+
+                    written_override_raw = get_reserved(char_payload, "persona_override", default=None)
+                    written_override = (
+                        copy.deepcopy(written_override_raw)
+                        if isinstance(written_override_raw, dict)
+                        else None
+                    )
+                    expected_override_hash = _json_hash(written_override)
+                    recent_path = Path(cm.memory_dir) / lanlan_name / "recent.json"
+                    admission_generation = capture_recent_generation(recent_path)
+                    is_current = lanlan_name == characters.get(_CHARACTER_CURRENT_KEY, "")
+                    try:
+                        await cm.asave_characters(characters)
+                    except Exception as exc:
+                        logger.warning("[%s] self_settings persona_preset save failed: %s", lanlan_name, exc)
+                        return {"success": False, "error": "persona_preset_apply_failed"}
+                    ownership_seq = _PERSONA_PRESET_OWNERSHIP_SEQ.get(lanlan_name, 0) + 1
+                    _PERSONA_PRESET_OWNERSHIP_SEQ[lanlan_name] = ownership_seq
+
+                # Run session teardown, runtime reinit, and memory-settlement barriers outside
+                # character_config_mutation_lock (mirroring language_preference.py) so late
+                # cross_server settlement callbacks taking character_config_mutation_lock can
+                # never deadlock against this coroutine waiting on the barrier.
+                recent_clear_lock = asyncio.Lock()
+                ledger_committed = False
+                memory_settled = False
+                recent_cleared = False
+                recent_clear_failed = False
+
+                async def _do_clear_recent() -> None:
+                    nonlocal recent_cleared, recent_clear_failed
+                    async with recent_clear_lock, character_config_mutation_lock:
+                        if _PERSONA_PRESET_OWNERSHIP_SEQ.get(lanlan_name) != ownership_seq:
+                            return
+                        try:
+                            latest_chars = await cm.aload_characters()
+                        except Exception as read_exc:
+                            recent_clear_failed = True
+                            logger.warning(
+                                "[%s] self_settings persona_preset recent-clear ownership read failed: %s",
+                                lanlan_name,
+                                read_exc,
+                            )
+                            return
+                        latest_catgirls = latest_chars.get(_CHARACTER_CATGIRL_KEY)
+                        latest_char = (
+                            latest_catgirls.get(lanlan_name)
+                            if isinstance(latest_catgirls, dict)
+                            else None
+                        )
+                        if not isinstance(latest_char, dict):
+                            return
+                        if _read_character_uid(latest_char) != current_uid:
+                            return
+                        current_override = get_reserved(latest_char, "persona_override", default=None)
+                        if _json_hash(current_override) != expected_override_hash:
+                            return
+
+                        clear_hook = _HOST_HOOKS.get("clear_character_recent_history")
+                        try:
+                            if callable(clear_hook):
+                                try:
+                                    clear_sig = inspect.signature(clear_hook)
+                                    accepts_gen = (
+                                        "expected_generation" in clear_sig.parameters
+                                        or any(
+                                            p.kind == inspect.Parameter.VAR_KEYWORD
+                                            for p in clear_sig.parameters.values()
+                                        )
+                                    )
+                                except (TypeError, ValueError):
+                                    accepts_gen = False
+                                if accepts_gen:
+                                    await clear_hook(
+                                        cm,
+                                        lanlan_name,
+                                        expected_generation=admission_generation,
+                                    )
+                                else:
+                                    await clear_hook(cm, lanlan_name)
+                            else:
+                                await asyncio.to_thread(
+                                    write_recent_payload,
+                                    recent_path,
+                                    [],
+                                    expected_generation=admission_generation,
+                                )
+                        except RecentFileDeletedError:
+                            return
+                        recent_clear_failed = False
+                        recent_cleared = True
+
+                async def _on_memory_settled() -> None:
+                    nonlocal memory_settled
+                    memory_settled = True
+                    if ledger_committed:
+                        await _do_clear_recent()
+
+                async def _rollback_persona_override_surgically() -> bool:
+                    try:
+                        async with character_config_mutation_lock:
+                            latest_chars = await cm.aload_characters()
+                            latest_catgirls = latest_chars.get(_CHARACTER_CATGIRL_KEY)
+                            latest_char = (
+                                latest_catgirls.get(lanlan_name)
+                                if isinstance(latest_catgirls, dict)
+                                else None
+                            )
+                            if not isinstance(latest_char, dict):
+                                return False
+                            if _read_character_uid(latest_char) != current_uid:
+                                return False
+                            current_override = get_reserved(latest_char, "persona_override", default=None)
+                            if _json_hash(current_override) != expected_override_hash:
+                                return False
+                            if prev_override_snapshot is _MISSING:
+                                delete_reserved(latest_char, "persona_override")
+                            else:
+                                set_reserved(
+                                    latest_char,
+                                    "persona_override",
+                                    copy.deepcopy(prev_override_snapshot),
+                                )
+                            if system_prompt_modified:
+                                current_sys_prompt = get_reserved(
+                                    latest_char,
+                                    "system_prompt",
+                                    default=_MISSING,
+                                )
+                                if current_sys_prompt == expected_system_prompt_after:
+                                    if prev_system_prompt_snapshot is _MISSING:
+                                        delete_reserved(latest_char, "system_prompt")
+                                    else:
+                                        set_reserved(
+                                            latest_char,
+                                            "system_prompt",
+                                            copy.deepcopy(prev_system_prompt_snapshot),
+                                        )
+                            await cm.asave_characters(latest_chars)
+                            _PERSONA_PRESET_OWNERSHIP_SEQ[lanlan_name] = (
+                                _PERSONA_PRESET_OWNERSHIP_SEQ.get(lanlan_name, 0) + 1
+                            )
+                            return True
+                    except Exception as rb_exc:
+                        logger.error(
+                            "[%s] self_settings persona_preset rollback save failed: %s",
+                            lanlan_name,
+                            rb_exc,
+                        )
+                        return False
+
+                init_one: Any = None
+                mgr: Any = None
+                expected_session: Any = None
+                try:
+                    mgr = sm.get(lanlan_name) if is_current else None
+                    if mgr is not None:
+                        async with (getattr(mgr, "websocket_lock", None) or nullcontext()):
+                            old_ws = getattr(mgr, "websocket", None)
+                    else:
+                        old_ws = None
+                    expected_session = (
+                        getattr(mgr, "session", None)
+                        if mgr is not None and getattr(mgr, "is_active", False)
+                        else None
+                    )
+                    reload_sent = False
+                    reload_msg = _RELOAD_PERSONA_FALLBACK
+                    if expected_session is not None:
+                        reload_notice_hook = _HOST_HOOKS.get("send_reload_page_notice")
+                        if callable(reload_notice_hook):
+                            try:
+                                notice_sig = inspect.signature(reload_notice_hook)
+                                accepts_code = (
+                                    "message_code" in notice_sig.parameters
+                                    or any(
+                                        p.kind == inspect.Parameter.VAR_KEYWORD
+                                        for p in notice_sig.parameters.values()
+                                    )
+                                )
+                            except (TypeError, ValueError):
+                                accepts_code = False
+                            if accepts_code:
+                                sent_res = await reload_notice_hook(
+                                    mgr,
+                                    reload_msg,
+                                    message_code="RELOAD_PAGE_PERSONA",
+                                )
+                            else:
+                                sent_res = await reload_notice_hook(mgr, reload_msg)
+                            reload_sent = True if sent_res is None else bool(sent_res)
+                        elif old_ws is not None and callable(getattr(old_ws, "send_json", None)):
+                            await old_ws.send_json(
+                                {
+                                    "type": "reload_page",
+                                    "message": json.dumps(
+                                        {
+                                            "code": "RELOAD_PAGE_PERSONA",
+                                            "details": {"message": reload_msg},
+                                        }
+                                    ),
+                                }
+                            )
+                            reload_sent = True
+                        if reload_sent and mgr is not None:
+                            async with (getattr(mgr, "websocket_lock", None) or nullcontext()):
+                                if getattr(mgr, "websocket", None) in (None, old_ws):
+                                    mgr._reload_pending = True
+                        try:
+                            end_kwargs: dict[str, Any] = {
+                                "by_server": True,
+                                "expected_session": expected_session,
+                            }
+                            try:
+                                end_sig = inspect.signature(mgr.end_session)
+                                if (
+                                    "after_memory_settlement" in end_sig.parameters
+                                    or any(
+                                        p.kind == inspect.Parameter.VAR_KEYWORD
+                                        for p in end_sig.parameters.values()
+                                    )
+                                ):
+                                    end_kwargs["after_memory_settlement"] = _on_memory_settled
+                            except (TypeError, ValueError):
+                                logger.debug(
+                                    "self_settings could not inspect mgr.end_session signature; "
+                                    "skipping after_memory_settlement"
+                                )
+                            await mgr.end_session(**end_kwargs)
+                        except Exception as exc:
+                            logger.warning("self_settings persona end_session error: %s", exc)
+
+                    still_waiting_reload = False
+                    if reload_sent and mgr is not None:
+                        async with (getattr(mgr, "websocket_lock", None) or nullcontext()):
+                            still_waiting_reload = bool(
+                                getattr(mgr, "_reload_pending", False)
+                                and getattr(mgr, "websocket", None) in (None, old_ws)
+                            )
+
+                    if expected_session is None:
+                        live_mgr = sm.get(lanlan_name) or mgr
+                        if live_mgr is not None and getattr(live_mgr, "is_starting", False):
+                            await _rollback_persona_override_surgically()
+                            return {"success": False, "error": "session_starting"}
+
+                    init_one_hook = _HOST_HOOKS.get("get_init_one_catgirl")
+                    init_one = init_one_hook() if callable(init_one_hook) else None
+                    if callable(init_one):
+                        sig_params = inspect.signature(init_one).parameters
+                        accepts_varkw = any(
+                            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+                        )
+                        kwargs: dict[str, Any] = {"is_new": False}
+                        if still_waiting_reload:
+                            if "reload_pending" in sig_params or accepts_varkw:
+                                kwargs["reload_pending"] = True
+                            elif "skip_inherit_websocket" in sig_params:
+                                kwargs["skip_inherit_websocket"] = True
+                        await init_one(lanlan_name, **kwargs)
+                        if still_waiting_reload:
+                            new_mgr = sm.get(lanlan_name)
+                            if new_mgr is not None:
+                                async with (getattr(new_mgr, "websocket_lock", None) or nullcontext()):
+                                    current_ws = getattr(new_mgr, "websocket", None)
+                                    if old_ws is not None and current_ws is old_ws:
+                                        new_mgr.websocket = None
+                                        current_ws = None
+                                    if current_ws is None:
+                                        new_mgr._reload_pending = True
+                except (Exception, asyncio.CancelledError) as exc:
+                    logger.warning("[%s] self_settings persona_preset apply failed: %s", lanlan_name, exc)
+                    await _rollback_persona_override_surgically()
+                    if isinstance(exc, Exception):
+                        return {"success": False, "error": "persona_preset_apply_failed"}
+                    raise
+
+                persona_metadata: dict[str, Any] = {
+                    "previous_persona_override": (
+                        copy.deepcopy(prev_override) if isinstance(prev_override, dict) else None
+                    ),
+                    "committed_persona_override": (
+                        copy.deepcopy(written_override) if isinstance(written_override, dict) else None
+                    ),
+                }
+                if current_uid is not None:
+                    persona_metadata["character_uid"] = current_uid
+                change, ledger_err = await _record_ledger_change_shielded(
+                    active_ledger,
+                    lanlan_name=lanlan_name,
+                    setting_key=spec.key,
+                    target_scope=f"character:{lanlan_name}",
+                    risk=spec.risk.value,
+                    via=via,
+                    old_value=old_preset_id,
+                    new_value=target_value,
+                    restarts_session=True,
+                    clears_recent_history=True,
+                    reverts_change_id=rollback_change_id,
+                    metadata=persona_metadata,
+                )
+                if ledger_err:
+                    restored_disk = await _rollback_persona_override_surgically()
+                    if restored_disk and callable(init_one):
+                        try:
+                            await init_one(lanlan_name, is_new=False)
+                        except Exception as reinit_exc:
+                            logger.error(
+                                "[%s] self_settings persona_preset ledger-failure init_one compensation failed: %s",
+                                lanlan_name,
+                                reinit_exc,
+                            )
+                    return {"success": False, "error": ledger_err}
+
+                ledger_committed = True
+                runtime_sync_failed = False
+                # Clear recent history ONLY after both init_one AND ledger commit succeed
+                # and queued memory writes settle (or immediately as fallback if settlement
+                # timed out / no manager); late connector settlement re-runs
+                # _on_memory_settled -> _do_clear_recent with ownership + generation checks.
+                try:
+                    if expected_session is None:
+                        settle_mgr = sm.get(lanlan_name) or mgr
+                        settle_idle = (
+                            getattr(settle_mgr, "settle_session_memory_if_idle", None)
+                            if settle_mgr is not None and not getattr(settle_mgr, "is_starting", False)
+                            else None
+                        )
+                        if callable(settle_idle):
+                            try:
+                                await settle_idle(_on_memory_settled)
+                            except Exception as exc:
+                                logger.warning("self_settings persona idle memory settle error: %s", exc)
+                            if not recent_cleared:
+                                await _do_clear_recent()
+                        else:
+                            await _do_clear_recent()
+                    else:
+                        await _do_clear_recent()
+                except Exception as clear_exc:
+                    runtime_sync_failed = True
+                    logger.warning(
+                        "[%s] self_settings persona_preset post-commit recent clear failed: %s",
+                        lanlan_name,
+                        clear_exc,
+                    )
+                if recent_clear_failed and not recent_cleared:
+                    runtime_sync_failed = True
+
+                persona_result: dict[str, Any] = {
+                    "success": True,
+                    "change": change,
+                    "old_value": old_preset_id,
+                    "new_value": target_value,
+                    "summary": (
+                        f"{_format_value_display(spec, old_preset_id, lang)} -> "
+                        f"{_format_value_display(spec, target_value, lang)}"
+                    ),
+                }
+                if runtime_sync_failed:
+                    persona_result["runtime_sync_failed"] = True
+                return persona_result
+
+        return await _run_cancellation_shielded(_commit_persona_preset_unit())
+
+    return {"success": False, "error": "unsupported_storage"}
+
+
+def _build_diffs(
+    spec: SettingSpec,
+    old_value: Any,
+    new_value: Any,
+    *,
+    old_is_inherited: bool = False,
+) -> list[dict[str, Any]]:
+    """Build locale-agnostic structured diff items for browser confirmation cards.
+
+    Preserves raw value types (``bool``, ``int``, ``None``, strings, dicts) and
+    marks inherited defaults via ``before_inherited=True`` so every frontend
+    formats values in the active UI language rather than the character's language.
+    """
+    if spec.key == "user.profile" and isinstance(new_value, dict):
+        old_map = old_value if isinstance(old_value, dict) else {}
+        diffs: list[dict[str, Any]] = []
+        for field_name, next_val in new_value.items():
+            prev_val = old_map.get(field_name, "")
+            prev_str = str(prev_val) if prev_val not in (None, "") else ""
+            next_str = str(next_val) if next_val not in (None, "") else ""
+            if prev_str != next_str:
+                diffs.append({"field": field_name, "before": prev_str, "after": next_str})
+        return diffs
+
+    if value_matches(old_value, new_value):
+        if old_is_inherited and new_value is not None:
+            return [
+                {
+                    "field": spec.key,
+                    "before": copy.deepcopy(old_value),
+                    "before_inherited": True,
+                    "after": copy.deepcopy(new_value),
+                }
+            ]
+        return []
+
+    diff_entry: dict[str, Any] = {
+        "field": spec.key,
+        "before": copy.deepcopy(old_value),
+        "after": copy.deepcopy(new_value),
+    }
+    if old_is_inherited:
+        diff_entry["before_inherited"] = True
+    return [diff_entry]
+
+
+def _format_fallback_diff_value(value: Any, *, inherited: bool = False) -> str:
+    """Format one raw diff value into a concise single-language English fallback token."""
+    if value is None:
+        return "default"
+    if value == "":
+        return "default" if inherited else "(empty)"
+    if isinstance(value, bool):
+        base = "on" if value else "off"
+    elif isinstance(value, dict):
+        base = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    else:
+        base = str(value)
+    return f"default ({base})" if inherited else base
+
+
+def _build_card_fallback_line(
+    spec: SettingSpec,
+    diffs: list[dict[str, Any]],
+) -> str:
+    """Build a concise single-language English fallback line for confirmation cards.
+
+    Structured frontends render localized titles, setting names, diffs, and
+    side-effect/conflict warnings from ``detail.setting_change`` using frontend
+    locale packs. This fallback intentionally excludes backend-localized setting
+    names, conflict prose, and session/history warnings.
+    """
+    if spec.key == "user.profile" and diffs:
+        diff_parts = [
+            f"{d['field']}: {_format_fallback_diff_value(d.get('before'))} -> "
+            f"{_format_fallback_diff_value(d.get('after'))}"
+            for d in diffs
+        ]
+        return f"Change {spec.key}: " + "; ".join(diff_parts)
+    if diffs:
+        first = diffs[0]
+        before_text = _format_fallback_diff_value(
+            first.get("before"),
+            inherited=bool(first.get("before_inherited")),
+        )
+        after_text = _format_fallback_diff_value(first.get("after"))
+        return f"Change {spec.key}: {before_text} -> {after_text}"
+    return f"Change {spec.key}"
+
+
+async def apply_approved_card(
+    card: cards.PendingSettingCard,
+    *,
+    session_manager: dict | None = None,
+    ledger: SelfSettingsLedger | None = None,
+) -> dict[str, Any]:
+    """Apply a user-approved confirmation card after CAS verification."""
+    spec = resolve_setting_spec(card.setting_key)
+    if spec is None or not spec.is_writable:
+        return {"success": False, "error": "unsupported_setting"}
+    bound_ledger = ledger if ledger is not None else card.ledger
+    res = await _apply_setting_mutation(
+        spec,
+        card.target_value,
+        lanlan_name=card.lanlan_name,
+        lang=card.lang,
+        via=card.via,
+        cas_revision=card.cas_revision,
+        cas_hash=card.cas_hash,
+        expected_character_uid=card.character_uid,
+        session_manager=session_manager,
+        ledger=bound_ledger,
+        rollback_change_id=card.rollback_change_id,
+    )
+    if res.get("success"):
+        bump_settings_write_generation()
+    return res
+
+
+async def _withdraw_pending_cards_for_slot(
+    lanlan_name: str,
+    setting_key: str,
+    *,
+    websocket: Any = None,
+    session_manager: dict | None = None,
+) -> list[str]:
+    """Withdraw pending cards for ``(lanlan_name, setting_key)`` and emit closed frames best-effort."""
+    removed = cards.withdraw_for_setting(lanlan_name, setting_key)
+    if not removed:
+        return []
+    ws = websocket
+    if ws is None:
+        sm = resolve_session_manager(session_manager)
+        mgr = sm.get(lanlan_name)
+        ws = getattr(mgr, "websocket", None) if mgr is not None else None
+    removed_qids = [card.question_id for card in removed]
+    if ws is not None:
+        slot_lock = _CARD_SEND_LOCKS.setdefault((lanlan_name or "", setting_key), asyncio.Lock())
+        async with slot_lock:
+            for qid in removed_qids:
+                try:
+                    async with asyncio.timeout(_CARD_FRAME_SEND_TIMEOUT_SECONDS):
+                        await ws.send_json(cards.closed_frame(lanlan_name, qid))
+                except TimeoutError:
+                    logger.warning(
+                        "[%s] self_settings noop close send timed out after %.1fs (question_id=%s)",
+                        lanlan_name,
+                        _CARD_FRAME_SEND_TIMEOUT_SECONDS,
+                        qid,
+                    )
+                except Exception as exc:
+                    logger.debug(
+                        "[%s] self_settings noop close send failed: %s",
+                        lanlan_name,
+                        type(exc).__name__,
+                    )
+    return removed_qids
+
+
+async def _emit_confirmation_card(
+    *,
+    spec: SettingSpec,
+    lanlan_name: str,
+    lang: str,
+    via: str,
+    target_value: Any,
+    state: dict[str, Any],
+    conflict_warnings: list[dict[str, Any]],
+    websocket: Any = None,
+    session_manager: dict | None = None,
+    rollback_change_id: str | None = None,
+    ledger: SelfSettingsLedger | None = None,
+) -> tuple[str, bool, cards.PendingSettingCard | None]:
+    """Create, push over WebSocket, and arm expiry for a confirmation card."""
+    old_value = state.get("value")
+    old_is_inherited = (
+        (
+            spec.storage == "character_language"
+            and bool(state.get("durable_available"))
+            and state.get("durable_value") is None
+        )
+        or (spec.storage == "ui_language" and state.get("raw_override") is None)
+    )
+    diffs = _build_diffs(spec, old_value, target_value, old_is_inherited=old_is_inherited)
+    if spec.risk == RiskTier.PERSONA and not diffs:
+        label = setting_human_label(spec.key, lang)
+        summary = _format_value_display(spec, old_value, lang)
+        return (
+            loc_self_settings(RESULT_GET_VALUE, lang).format(label=label, value=summary),
+            False,
+            None,
+        )
+
+    label = setting_human_label(spec.key, lang)
+    short_summary = _build_card_fallback_line(spec, diffs)
+
+    sm = resolve_session_manager(session_manager)
+    ws = websocket
+    if ws is None:
+        mgr = sm.get(lanlan_name)
+        ws = getattr(mgr, "websocket", None) if mgr is not None else None
+    if ws is None:
+        return loc_self_settings(RESULT_CARD_UNAVAILABLE, lang), False, None
+
+    outcome, card = cards.create_card(
+        lanlan_name=lanlan_name,
+        lang=lang,
+        setting_key=spec.key,
+        risk=spec.risk.value,
+        via=via,
+        target_name=str(state.get("target_name") or ""),
+        target_value=target_value,
+        old_value=old_value,
+        restarts_session=spec.restarts_session,
+        clears_recent_history=spec.clears_recent_history,
+        conflict_warnings=conflict_warnings,
+        diffs=diffs,
+        short_summary=short_summary,
+        cas_revision=state.get("cas_revision"),
+        cas_hash=state.get("cas_hash"),
+        character_uid=state.get("character_uid"),
+        rollback_change_id=rollback_change_id,
+        ledger=ledger,
+    )
+    if outcome == cards.WAITING:
+        return loc_self_settings(RESULT_CARD_WAITING, lang).format(label=label), True, card
+
+    sent = False
+    superseded_before_send = False
+    slot_lock = _CARD_SEND_LOCKS.setdefault((lanlan_name or "", spec.key), asyncio.Lock())
+    try:
+        async with slot_lock:
+            for old_qid in card.superseded_question_ids:
+                try:
+                    async with asyncio.timeout(_CARD_FRAME_SEND_TIMEOUT_SECONDS):
+                        await ws.send_json(cards.closed_frame(lanlan_name, old_qid))
+                except TimeoutError:
+                    logger.warning(
+                        "[%s] self_settings supersede close send timed out after %.1fs (question_id=%s)",
+                        lanlan_name,
+                        _CARD_FRAME_SEND_TIMEOUT_SECONDS,
+                        old_qid,
+                    )
+                except Exception as exc:
+                    logger.debug(
+                        "[%s] self_settings supersede close send failed: %s",
+                        lanlan_name,
+                        type(exc).__name__,
+                    )
+
+            # Re-verify that ``card`` is still the active pending card for this slot
+            # before emitting its frame so a superseded card can never render over its successor.
+            active_card = cards.get_card(card.task_id)
+            if active_card is None or active_card.question_id != card.question_id:
+                superseded_before_send = True
+            else:
+                try:
+                    async with asyncio.timeout(_CARD_FRAME_SEND_TIMEOUT_SECONDS):
+                        await ws.send_json(cards.card_frame(card))
+                    sent = True
+                except TimeoutError:
+                    logger.warning(
+                        "[%s] self_settings card send timed out after %.1fs (question_id=%s)",
+                        lanlan_name,
+                        _CARD_FRAME_SEND_TIMEOUT_SECONDS,
+                        card.question_id,
+                    )
+                except Exception as exc:
+                    logger.warning("[%s] self_settings card send failed: %s", lanlan_name, type(exc).__name__)
+    finally:
+        if not sent and not superseded_before_send:
+            cards.withdraw(lanlan_name, card.question_id)
+
+    if not sent:
+        return loc_self_settings(RESULT_CARD_UNAVAILABLE, lang), False, None
+
+    cards.schedule_expiry(card, session_manager=sm, websocket=ws)
+    return loc_self_settings(RESULT_CARD_ASKED, lang).format(label=label), True, card
+
+
+async def _handle_list_settings(
+    lanlan_name: str,
+    lang: str,
+    *,
+    session_manager: dict | None = None,
+) -> str:
+    del session_manager
+    conv = (await aload_global_conversation_settings_snapshot()).settings
+    cm = _get_config_manager()
+    characters = await cm.aload_characters()
+    char_payload = (characters.get(_CHARACTER_CATGIRL_KEY) or {}).get(lanlan_name) or {}
+    user_profile = characters.get(_CHARACTER_USER_KEY) or {}
+
+    mode = infer_proactive_mode(conv)
+    voice_id = read_legacy_voice_id(
+        get_reserved(char_payload, "voice_id", default="", legacy_keys=("voice_id",))
+    )
+    override = get_reserved(char_payload, "persona_override", default=None)
+    preset_id = str(override.get("preset_id") or "").strip() if isinstance(override, dict) else ""
+    ui_lang = await aload_ui_language_override() or get_global_language_full()
+
+    rows = [
+        ("proactive.mode", mode),
+        ("subtitleEnabled", effective_conversation_value(conv, "subtitleEnabled")),
+        ("focusModeEnabled", effective_conversation_value(conv, "focusModeEnabled")),
+        ("focusCognitionEnabled", effective_conversation_value(conv, "focusCognitionEnabled")),
+        ("noiseReductionEnabled", effective_conversation_value(conv, "noiseReductionEnabled")),
+        ("autoMemoryRecallEnabled", effective_conversation_value(conv, "autoMemoryRecallEnabled")),
+        ("independentAsrEnabled", effective_conversation_value(conv, "independentAsrEnabled")),
+        ("character.voice_id", voice_id or None),
+        ("ui.language", ui_lang),
+        ("character.persona_preset", preset_id or None),
+        ("user.rename", str(user_profile.get(_PROFILE_NAME_KEY) or "")),
+    ]
+    lines = [loc_self_settings(RESULT_LIST_HEADER, lang)]
+    for key, val in rows:
+        spec = SETTING_SPECS.get(key)
+        lines.append(f"- {setting_human_label(key, lang)}: {_format_value_display(spec, val, lang)}")
+    return "\n".join(lines)
+
+
+def _extract_comparable_current_value(
+    spec: SettingSpec,
+    state: dict[str, Any],
+    expected_value: Any,
+) -> Any:
+    current_value = state.get("value")
+    if spec.key == "user.profile" and isinstance(expected_value, dict) and isinstance(current_value, dict):
+        return {k: current_value.get(k, "") for k in expected_value}
+    if spec.key == "proactive.mode" and isinstance(expected_value, dict):
+        raw_conv = state.get("raw_settings") or {}
+        return {k: effective_conversation_value(raw_conv, k) for k in expected_value}
+    if spec.key == "ui.language":
+        return state.get("raw_override")
+    return current_value
+
+
+async def rollback_change(
+    change_id: str,
+    *,
+    force: bool = False,
+    lang: str = "zh",
+    session_manager: dict | None = None,
+    ledger: SelfSettingsLedger | None = None,
+    abort_if_stale: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """Roll back a recorded ledger change after drift verification (used by REST & undo)."""
+    active_ledger = ledger or get_default_ledger()
+    record = await active_ledger.get_change(change_id)
+    if record is None:
+        return {"success": False, "status_code": 404, "code": "not_found"}
+    if record.get("status") != "applied":
+        return {"success": False, "status_code": 409, "code": "already_reverted"}
+
+    spec = resolve_setting_spec(record["setting_key"])
+    if spec is None or not spec.is_writable:
+        return {"success": False, "status_code": 400, "code": "not_rollbackable"}
+
+    lanlan_name = str(record.get("lanlan_name") or "")
+    state = await _read_current_setting_state(spec, lanlan_name, session_manager=session_manager)
+    expected_value = record.get("new_value")
+    drift_current = _extract_comparable_current_value(spec, state, expected_value)
+    rec_meta = record.get("metadata") if isinstance(record.get("metadata"), dict) else None
+    recorded_uid = (
+        str(rec_meta.get("character_uid") or "").strip() or None
+        if spec.scope == "character" and isinstance(rec_meta, dict)
+        else None
+    )
+
+    if not force and recorded_uid is not None and state.get("character_uid") != recorded_uid:
+        return {
+            "success": False,
+            "status_code": 409,
+            "code": "setting_drifted",
+            "current_value": drift_current,
+            "expected_value": expected_value,
+        }
+
+    if not force and not value_matches(drift_current, expected_value):
+        return {
+            "success": False,
+            "status_code": 409,
+            "code": "setting_drifted",
+            "current_value": drift_current,
+            "expected_value": expected_value,
+        }
+
+    rollback_cas_hash = state.get("cas_hash") if not force else None
+    if (
+        spec.storage == "persona_preset"
+        and not force
+        and isinstance(rec_meta, dict)
+        and "committed_persona_override" in rec_meta
+    ):
+        expected_cas_hash = _character_cas_hash(
+            recorded_uid,
+            rec_meta.get("committed_persona_override"),
+        )
+        if state.get("cas_hash") != expected_cas_hash:
+            return {
+                "success": False,
+                "status_code": 409,
+                "code": "setting_drifted",
+                "current_value": drift_current,
+                "expected_value": expected_value,
+            }
+        rollback_cas_hash = expected_cas_hash
+
+    if callable(abort_if_stale) and abort_if_stale():
+        return {"success": False, "status_code": 409, "code": "stale"}
+
+    apply_res = await _apply_setting_mutation(
+        spec,
+        record.get("old_value"),
+        lanlan_name=lanlan_name,
+        lang=lang,
+        via="rollback",
+        cas_revision=state.get("cas_revision") if not force else None,
+        cas_hash=rollback_cas_hash,
+        expected_character_uid=recorded_uid if not force else None,
+        session_manager=session_manager,
+        ledger=active_ledger,
+        rollback_change_id=change_id,
+        force=force,
+        abort_if_stale=abort_if_stale,
+    )
+    if apply_res.get("stale"):
+        return {"success": False, "status_code": 409, "code": "stale"}
+    if apply_res.get("drifted"):
+        if "current_value" in apply_res:
+            fresh_current = apply_res["current_value"]
+        else:
+            fresh_state = await _read_current_setting_state(spec, lanlan_name, session_manager=session_manager)
+            fresh_current = _extract_comparable_current_value(spec, fresh_state, expected_value)
+        drift_out: dict[str, Any] = {
+            "success": False,
+            "status_code": 409,
+            "code": "setting_drifted",
+            "current_value": fresh_current,
+            "expected_value": apply_res.get("expected_value", expected_value),
+        }
+        if apply_res.get("drifted_character"):
+            drift_out["drifted_character"] = apply_res["drifted_character"]
+        return drift_out
+    if not apply_res.get("success"):
+        err_code = str(apply_res.get("error") or "rollback_failed")
+        return {
+            "success": False,
+            "status_code": (
+                409
+                if err_code in ("already_reverted", "session_starting", "voice_session_starting")
+                else 500
+            ),
+            "code": err_code,
+        }
+
+    reverted_record = await active_ledger.get_change(change_id)
+    bump_settings_write_generation()
+    rollback_resp: dict[str, Any] = {
+        "success": True,
+        "status_code": 200,
+        "change": apply_res["change"],
+        "reverted_change": reverted_record,
+        "summary": apply_res.get("summary", ""),
+    }
+    if apply_res.get("runtime_sync_failed"):
+        rollback_resp["runtime_sync_failed"] = True
+    return rollback_resp
+
+
+async def handle_self_settings_action(
+    *,
+    lanlan_name: str,
+    lang: str,
+    action: str,
+    request: str = "",
+    raw_user_text: str = "",
+    via: str = "tool",
+    websocket: Any = None,
+    session_manager: dict | None = None,
+    ledger: SelfSettingsLedger | None = None,
+    abort_if_stale: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """Structured core handler returning text for the LLM, write flag, and metadata."""
+    norm_lang = normalize_self_settings_lang(lang)
+    cm = _get_config_manager()
+    active_ledger = ledger or get_default_ledger()
+    has_user_utterance = bool((raw_user_text or "").strip())
+
+    # Lazily collect available voices and persona presets only when LLM extractor runs.
+    cached_voice_catalog: dict[str, dict[str, Any]] | None = None
+
+    async def _load_extractor_hints() -> tuple[str, str]:
+        nonlocal cached_voice_catalog
+        if (action or "").strip().lower() not in ("set", "get"):
+            return "", ""
+        voices_text = ""
+        presets_text = ""
+        try:
+            cached_voice_catalog = await _collect_available_voices(cm)
+            entries: list[str] = []
+            for vid, meta in list(cached_voice_catalog.items())[:20]:
+                display = ""
+                if isinstance(meta, dict):
+                    display = str(
+                        meta.get("display_name")
+                        or meta.get("name")
+                        or meta.get("title")
+                        or meta.get("voice_name")
+                        or ""
+                    ).strip()
+                entries.append(f"{vid}({display})" if display and display != vid else vid)
+            voices_text = ", ".join(entries)
+        except Exception:
+            voices_text = ""
+        try:
+            presets = list_persona_presets(lang=normalize_language_code(norm_lang, format="full"))
+            presets_text = ", ".join(f"{p.get('preset_id')}({p.get('display_name')})" for p in presets[:12])
+        except Exception:
+            presets_text = ""
+        return voices_text, presets_text
+
+    parsed = await extract_self_settings_intent(
+        action=action,
+        request=request,
+        raw_user_text=raw_user_text,
+        hints_provider=_load_extractor_hints,
+        config_manager=cm,
+    )
+    if parsed is None:
+        return {
+            "status": "invalid",
+            "text": loc_self_settings(RESULT_INVALID_REQUEST, norm_lang),
+            "acted": False,
+        }
+
+    # --- LIST ---
+    if parsed.action == "list":
+        text = await _handle_list_settings(lanlan_name, norm_lang, session_manager=session_manager)
+        return {"status": "listed", "text": text, "acted": False}
+
+    # --- UNDO ---
+    if parsed.action == "undo":
+        if parsed.key is not None:
+            named_spec = resolve_setting_spec(parsed.key)
+            if named_spec is None:
+                return {
+                    "status": "invalid",
+                    "text": loc_self_settings(RESULT_INVALID_REQUEST, norm_lang),
+                    "acted": False,
+                }
+            if not named_spec.is_writable:
+                report = _conflict_checker.check(named_spec, None, lang=norm_lang)
+                block = report.blocks[0]
+                return {
+                    "status": named_spec.risk.value,
+                    "code": block.code,
+                    "ui_location_id": block.ui_location_id,
+                    "setting_key": named_spec.key,
+                    "text": block.summary_for_character,
+                    "acted": False,
+                }
+        latest = await active_ledger.latest_revertible_change(
+            lanlan_name=lanlan_name,
+            setting_key=parsed.key,
+        )
+        if latest is None:
+            return {
+                "status": "nothing_to_undo",
+                "text": loc_self_settings(RESULT_NOTHING_TO_UNDO, norm_lang),
+                "acted": False,
+            }
+        spec = resolve_setting_spec(latest["setting_key"])
+        if spec is None or not spec.is_writable:
+            return {
+                "status": "nothing_to_undo",
+                "text": loc_self_settings(RESULT_NOTHING_TO_UNDO, norm_lang),
+                "acted": False,
+            }
+        state = await _read_current_setting_state(spec, lanlan_name, session_manager=session_manager)
+        drift_item = _conflict_checker.check_drift(
+            expected_value=latest["new_value"],
+            current_value=_extract_comparable_current_value(spec, state, latest["new_value"]),
+            check_value=True,
+            lang=norm_lang,
+        )
+        if drift_item is not None:
+            return {
+                "status": "drifted",
+                "code": drift_item.code,
+                "text": drift_item.summary_for_character,
+                "acted": False,
+            }
+        if spec.scope == "character":
+            latest_meta = latest.get("metadata") if isinstance(latest.get("metadata"), dict) else None
+            recorded_uid = (
+                str(latest_meta.get("character_uid") or "").strip() or None
+                if isinstance(latest_meta, dict)
+                else None
+            )
+            if recorded_uid is not None and state.get("character_uid") != recorded_uid:
+                return {
+                    "status": "drifted",
+                    "code": "setting_drifted",
+                    "text": loc_self_settings(CONFLICT_DRIFT, norm_lang),
+                    "acted": False,
+                }
+            if (
+                spec.storage == "persona_preset"
+                and isinstance(latest_meta, dict)
+                and "committed_persona_override" in latest_meta
+            ):
+                expected_persona_cas = _character_cas_hash(
+                    recorded_uid,
+                    latest_meta.get("committed_persona_override"),
+                )
+                if state.get("cas_hash") != expected_persona_cas:
+                    return {
+                        "status": "drifted",
+                        "code": "setting_drifted",
+                        "text": loc_self_settings(CONFLICT_DRIFT, norm_lang),
+                        "acted": False,
+                    }
+        if spec.key == "ui.language":
+            rb_char_name, _rb_char_from, rb_char_to, rb_char_uid = _extract_ui_sync_rollback_meta(latest)
+            if rb_char_name and (rb_char_to or rb_char_uid):
+                characters = await cm.aload_characters()
+                catgirls = characters.get(_CHARACTER_CATGIRL_KEY) or {}
+                if rb_char_name in catgirls:
+                    if rb_char_uid and _read_character_uid(catgirls.get(rb_char_name)) != rb_char_uid:
+                        return {
+                            "status": "drifted",
+                            "code": "setting_drifted",
+                            "text": loc_self_settings(CONFLICT_DRIFT, norm_lang),
+                            "acted": False,
+                        }
+                    read_char_hook = _HOST_HOOKS.get("read_character_language_preference")
+                    if rb_char_to and callable(read_char_hook):
+                        try:
+                            raw_cur_char = await read_char_hook(rb_char_name)
+                            cur_char_lang = (
+                                normalize_language_code(raw_cur_char, format="full")
+                                if isinstance(raw_cur_char, str) and is_supported_language_code(raw_cur_char)
+                                else raw_cur_char
+                            )
+                        except Exception:
+                            apply_hook = _HOST_HOOKS.get("apply_character_language_preference")
+                            if not _hook_accepts_kwarg(apply_hook, "expected_language"):
+                                return {
+                                    "status": "failed",
+                                    "text": loc_self_settings(RESULT_INVALID_REQUEST, norm_lang),
+                                    "acted": False,
+                                }
+                            cur_char_lang = rb_char_to
+                        if cur_char_lang != rb_char_to:
+                            return {
+                                "status": "drifted",
+                                "code": "setting_drifted",
+                                "text": loc_self_settings(CONFLICT_DRIFT, norm_lang),
+                                "acted": False,
+                            }
+
+        if callable(abort_if_stale) and abort_if_stale():
+            return {"status": "stale", "text": "", "acted": False}
+
+        if (
+            spec.risk == RiskTier.LOW
+            and parsed.user_requested_this_change is True
+            and has_user_utterance
+        ):
+            rb = await rollback_change(
+                latest["change_id"],
+                force=False,
+                lang=norm_lang,
+                session_manager=session_manager,
+                ledger=active_ledger,
+                abort_if_stale=abort_if_stale,
+            )
+            if not rb.get("success"):
+                if rb.get("code") == "stale":
+                    return {"status": "stale", "text": "", "acted": False}
+                if rb.get("code") == "setting_drifted":
+                    return {
+                        "status": "drifted",
+                        "code": "concurrent_drift",
+                        "text": loc_self_settings(CONFLICT_DRIFT, norm_lang),
+                        "acted": False,
+                    }
+                return {
+                    "status": "failed",
+                    "text": loc_self_settings(RESULT_INVALID_REQUEST, norm_lang),
+                    "acted": False,
+                }
+            notes_parts: list[str] = []
+            if latest.get("clears_recent_history"):
+                notes_parts.append(loc_self_settings(RESULT_UNDO_HISTORY_NOTE, norm_lang))
+            runtime_sync_failed = bool(rb.get("runtime_sync_failed"))
+            if runtime_sync_failed:
+                notes_parts.append(loc_self_settings(CARD_REPORT_RUNTIME_SYNC_WARNING, norm_lang))
+            notes = " ".join(part for part in notes_parts if part).strip()
+            label = setting_human_label(spec.key, norm_lang)
+            text = loc_self_settings(RESULT_ROLLED_BACK, norm_lang).format(
+                label=label,
+                summary=rb.get("summary", ""),
+                notes=notes,
+            ).strip()
+            undo_result: dict[str, Any] = {
+                "status": "rolled_back",
+                "text": text,
+                "acted": True,
+                "change": rb.get("change"),
+            }
+            if runtime_sync_failed:
+                undo_result["runtime_sync_failed"] = True
+            return undo_result
+
+        card_text, emitted, card = await _emit_confirmation_card(
+            spec=spec,
+            lanlan_name=lanlan_name,
+            lang=norm_lang,
+            via="rollback",
+            target_value=latest["old_value"],
+            state=state,
+            conflict_warnings=[],
+            websocket=websocket,
+            session_manager=session_manager,
+            rollback_change_id=latest["change_id"],
+            ledger=ledger,
+        )
+        if emitted:
+            bump_settings_write_generation()
+        return {
+            "status": "card_sent" if emitted else "unavailable",
+            "text": card_text,
+            "acted": emitted,
+            "card": card,
+        }
+
+    spec = resolve_setting_spec(parsed.key)
+    if spec is None:
+        return {
+            "status": "invalid",
+            "text": loc_self_settings(RESULT_INVALID_REQUEST, norm_lang),
+            "acted": False,
+        }
+
+    # --- GET (strictly read-only; never mutates or emits a confirmation card) ---
+    if parsed.action == "get":
+        if not spec.is_writable:
+            report = _conflict_checker.check(spec, None, lang=norm_lang)
+            block = report.blocks[0]
+            return {
+                "status": spec.risk.value,
+                "code": block.code,
+                "ui_location_id": block.ui_location_id,
+                "setting_key": spec.key,
+                "text": block.summary_for_character,
+                "acted": False,
+            }
+        state = await _read_current_setting_state(spec, lanlan_name, session_manager=session_manager)
+        label = setting_human_label(spec.key, norm_lang)
+        val_display = _format_value_display(spec, state.get("value"), norm_lang)
+        return {
+            "status": "got",
+            "setting_key": spec.key,
+            "text": loc_self_settings(RESULT_GET_VALUE, norm_lang).format(
+                label=label,
+                value=val_display,
+            ),
+            "value": state.get("value"),
+            "acted": False,
+        }
+
+    # --- SET ---
+    # Check GUIDED / DENIED immediately before validating values.
+    if not spec.is_writable:
+        report = _conflict_checker.check(spec, parsed.value, lang=norm_lang)
+        block = report.blocks[0]
+        return {
+            "status": spec.risk.value,
+            "code": block.code,
+            "ui_location_id": block.ui_location_id,
+            "setting_key": spec.key,
+            "text": block.summary_for_character,
+            "acted": False,
+        }
+
+    if spec.storage == "screenshot" and is_remote_backend_deployment():
+        return {
+            "status": "guided",
+            "code": "remote_backend_unsupported",
+            "ui_location_id": "desktop_settings",
+            "setting_key": spec.key,
+            "text": loc_self_settings(RESULT_REMOTE_ONLY_LOCAL, norm_lang),
+            "acted": False,
+        }
+
+    raw_target_value = parsed.value
+    if (
+        raw_target_value is None
+        and getattr(parsed, "value_provided", True)
+        and spec.value_type == "bool"
+        and spec.default_value is not None
+    ):
+        raw_target_value = spec.default_value
+
+    ok, target_value, _err = validate_and_coerce_value(spec, raw_target_value)
+    if not ok:
+        return {
+            "status": "invalid",
+            "text": loc_self_settings(RESULT_INVALID_REQUEST, norm_lang),
+            "acted": False,
+        }
+
+    state = await _read_current_setting_state(spec, lanlan_name, session_manager=session_manager)
+    voice_valid: bool | None = None
+    if spec.key == "character.voice_id":
+        resolved_voice, voice_valid = await _resolve_voice_candidate(
+            cm,
+            str(target_value),
+            catalog=cached_voice_catalog,
+        )
+        target_value = resolved_voice
+    elif spec.key == "character.persona_preset":
+        preset_ok, resolved_preset = _resolve_persona_preset_candidate(target_value, norm_lang)
+        if not preset_ok:
+            return {
+                "status": "invalid",
+                "text": loc_self_settings(RESULT_INVALID_REQUEST, norm_lang),
+                "acted": False,
+            }
+        target_value = resolved_preset
+
+    # Universal no-op early exit across all writable settings: when the requested
+    # value already matches the current state, return a read-only confirmation without
+    # emitting a card, writing disk, restarting sessions, clearing history, or logging a change.
+    if spec.key == "user.profile":
+        is_noop = not _build_diffs(spec, state.get("value"), target_value)
+    elif spec.key == "ui.language":
+        raw_override = state.get("raw_override")
+        norm_override = (
+            normalize_language_code(raw_override, format="full")
+            if isinstance(raw_override, str) and is_supported_language_code(raw_override)
+            else raw_override
+        )
+        is_noop = (
+            norm_override is None
+            if target_value is None
+            else (norm_override is not None and value_matches(norm_override, target_value))
+        )
+    elif spec.storage == "character_language" and state.get("durable_available"):
+        durable_val = state.get("durable_value")
+        is_noop = (
+            durable_val is None
+            if target_value is None
+            else (durable_val is not None and value_matches(durable_val, target_value))
+        )
+    else:
+        is_noop = value_matches(state.get("value"), target_value)
+
+    if is_noop and not (spec.key == "character.voice_id" and voice_valid is False):
+        if not (callable(abort_if_stale) and abort_if_stale()):
+            await _withdraw_pending_cards_for_slot(
+                lanlan_name,
+                spec.key,
+                websocket=websocket,
+                session_manager=session_manager,
+            )
+        label = setting_human_label(spec.key, norm_lang)
+        summary = _format_value_display(spec, state.get("value"), norm_lang)
+        return {
+            "status": "unchanged",
+            "setting_key": spec.key,
+            "text": loc_self_settings(RESULT_GET_VALUE, norm_lang).format(label=label, value=summary),
+            "value": state.get("value"),
+            "acted": False,
+        }
+
+    conflict_report = _conflict_checker.check(
+        spec,
+        target_value,
+        lang=norm_lang,
+        conversation_settings=state.get("conversation_settings"),
+        character_payload=state.get("character_payload"),
+        voice_valid=voice_valid,
+        voice_session_starting=bool(state.get("voice_session_starting")),
+    )
+    if conflict_report.has_block:
+        block = conflict_report.blocks[0]
+        return {
+            "status": "blocked",
+            "code": block.code,
+            "ui_location_id": block.ui_location_id,
+            "setting_key": spec.key,
+            "text": block.summary_for_character,
+            "acted": False,
+        }
+
+    if callable(abort_if_stale) and abort_if_stale():
+        return {"status": "stale", "text": "", "acted": False}
+
+    # Direct apply ONLY for LOW risk when the extractor verified that the current-turn
+    # user utterance genuinely requested this specific change, with no confirm_card conflict.
+    if (
+        spec.risk == RiskTier.LOW
+        and parsed.user_requested_this_change is True
+        and has_user_utterance
+        and not conflict_report.requires_confirm_card
+    ):
+        apply_res = await _apply_setting_mutation(
+            spec,
+            target_value,
+            lanlan_name=lanlan_name,
+            lang=norm_lang,
+            via=via,
+            cas_revision=state.get("cas_revision"),
+            cas_hash=state.get("cas_hash"),
+            expected_character_uid=state.get("character_uid"),
+            session_manager=session_manager,
+            ledger=active_ledger,
+            abort_if_stale=abort_if_stale,
+        )
+        if apply_res.get("stale"):
+            return {"status": "stale", "text": "", "acted": False}
+        if apply_res.get("drifted"):
+            return {
+                "status": "drifted",
+                "code": "concurrent_drift",
+                "text": loc_self_settings(CONFLICT_DRIFT, norm_lang),
+                "acted": False,
+            }
+        if not apply_res.get("success"):
+            return {
+                "status": "failed",
+                "text": str(apply_res.get("error_summary") or loc_self_settings(RESULT_INVALID_REQUEST, norm_lang)),
+                "acted": False,
+            }
+        bump_settings_write_generation()
+        notes_parts: list[str] = []
+        conflict_notes = conflict_report.summary_notes()
+        if conflict_notes:
+            notes_parts.append(conflict_notes)
+        runtime_sync_failed = bool(apply_res.get("runtime_sync_failed"))
+        if runtime_sync_failed:
+            notes_parts.append(loc_self_settings(CARD_REPORT_RUNTIME_SYNC_WARNING, norm_lang))
+        notes = " ".join(part for part in notes_parts if part).strip()
+        label = setting_human_label(spec.key, norm_lang)
+        text = loc_self_settings(RESULT_APPLIED, norm_lang).format(
+            label=label,
+            summary=apply_res.get("summary", ""),
+            notes=notes,
+        ).strip()
+        applied_result: dict[str, Any] = {
+            "status": "applied",
+            "setting_key": spec.key,
+            "text": text,
+            "notes": notes,
+            "acted": True,
+            "change": apply_res.get("change"),
+        }
+        if runtime_sync_failed:
+            applied_result["runtime_sync_failed"] = True
+        return applied_result
+
+    # Medium, Persona, C3 confirm_card, or unverified/missing user request -> ask-user confirmation card.
+    card_text, emitted, card = await _emit_confirmation_card(
+        spec=spec,
+        lanlan_name=lanlan_name,
+        lang=norm_lang,
+        via=via,
+        target_value=target_value,
+        state=state,
+        conflict_warnings=conflict_report.card_warnings(),
+        websocket=websocket,
+        session_manager=session_manager,
+        ledger=ledger,
+    )
+    if emitted:
+        bump_settings_write_generation()
+    return {
+        "status": "card_sent" if emitted else "unavailable",
+        "setting_key": spec.key,
+        "text": card_text,
+        "acted": emitted,
+        "card": card,
+    }
+
+
+async def execute_tool_call(
+    *,
+    lanlan_name: str,
+    lang: str,
+    arguments: dict,
+    raw_user_text: str,
+    via: str = "tool",
+    websocket: Any = None,
+    session_manager: dict | None = None,
+    abort_if_stale: Callable[[], bool] | None = None,
+) -> tuple[str, bool]:
+    """Main-session 2-param tool entry point returning ``(text_for_llm, acted_write_or_card)``."""
+    args = arguments if isinstance(arguments, dict) else {}
+    action = str(args.get("action") or "").strip().lower()
+    request = str(args.get("request") or "").strip()
+
+    res = await handle_self_settings_action(
+        lanlan_name=lanlan_name,
+        lang=lang,
+        action=action,
+        request=request,
+        raw_user_text=raw_user_text or "",
+        via=via,
+        websocket=websocket,
+        session_manager=session_manager,
+        abort_if_stale=abort_if_stale,
+    )
+    return str(res.get("text") or ""), bool(res.get("acted"))

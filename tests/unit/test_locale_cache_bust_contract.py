@@ -66,19 +66,37 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-03-i18n-boundary-cleanup-main-merge",
+        "2026-12-03-i18n-boundary-cleanup",
+        "2026-12-03-storage-gate-copy",
+        "2026-12-03-theme-packages-self-settings-merge",
+        "2026-12-03-theme-package-quad-surface-merge",
         "2026-12-03-self-settings-ui-main-merge",
         "2026-12-03-messenger-quad-surface-merge",
         "2026-12-03-self-settings-ui",
-        "2026-12-02-quad-surface-hud-ball-chat",
         "2026-12-02-messenger-cat-role",
+        "2026-12-03-theme-package-preview",
+        "2026-12-02-quad-surface-hud-ball-chat",
+        "2026-12-03-theme-package-settings",
+        "2026-12-02-theme-package-effects",
+        "2026-12-02-theme-package-compatibility",
+        "2026-12-02-private-appearance-shared-experience-merge",
+        "2026-12-02-theme-packages",
+        "2026-12-02-private-appearance-chat-preview-merge",
         "2026-12-02-shared-experience-copy-main-merge",
         "2026-12-02-shared-experience-copy",
         "2026-12-02-chat-message-preview-privacy-merge",
+        "2026-12-01-private-appearance-screenshot-merge",
+        "2026-12-01-appearance-sdk",
         "2026-12-01-chat-message-preview-quota-merge",
         "2026-12-01-screenshot-save-privacy-settings",
         "2026-12-01-screenshot-local-save",
         "2026-12-01-asr-slot-main-merge",
         "2026-12-01-chat-message-preview-main-merge",
+        "2026-12-01-theme-studio-device-motion",
+        "2026-12-01-theme-studio-panel-layout",
+        "2026-12-01-theme-studio-panel-v2",
+        "2026-12-01-theme-studio-picker",
         "2026-12-01-merge-free-agent-quota-pngtuber",
         "2026-12-01-merge-free-agent-quota-i18n",
         "2026-12-01-pngtuber-frontend-ui-copy-merge",
@@ -754,7 +772,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "4e5eb6953d6ca8a0415773a522b41b9a1f6009636bcfcad27c0f2297267e5db7"
+LOCALE_KEY_SIGNATURE = "d0b13b100072a38977c1a5df6f31d69683ca6a28019c7d7204d113801c02c576"
 
 
 _BUMP_INSTRUCTIONS = (

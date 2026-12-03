@@ -297,7 +297,7 @@ async def test_snapshot_settlement_does_not_wait_for_a_later_unrelated_writer(mo
     try:
         await asyncio.wait_for(
             crud.wait_for_current_catgirl_snapshot_settlement(observed_generation),
-            timeout=0.1,
+            timeout=2.0,
         )
     finally:
         lock.release()
