@@ -222,7 +222,6 @@ class _SettingCues:
     """Compiled self-settings cue patterns, built lazily on first use."""
 
     _gate: list[re.Pattern[str]] | None = None
-    _strict: list[re.Pattern[str]] | None = None
     _external_subjects: list[re.Pattern[str]] | None = None
 
     @classmethod
@@ -232,14 +231,6 @@ class _SettingCues:
 
             cls._gate = _compile_cue_table(SELF_SETTINGS_TURN_CHECK_CUES)
         return cls._gate
-
-    @classmethod
-    def strict(cls) -> list[re.Pattern[str]]:
-        if cls._strict is None:
-            from config.prompts.prompts_self_settings import SELF_SETTINGS_TURN_CHECK_STRICT_CUES
-
-            cls._strict = _compile_cue_table(SELF_SETTINGS_TURN_CHECK_STRICT_CUES)
-        return cls._strict
 
     @classmethod
     def external_subjects(cls) -> list[re.Pattern[str]]:
@@ -269,15 +260,11 @@ def looks_like_settings_request(user_text: str, reply_text: str = "") -> bool:
 def looks_like_strict_neko_setting(user_text: str, task: str = "") -> bool:
     """Zero-token strict guard: whether an ``external`` verdict clearly names a N.E.K.O. setting.
 
-    Suppressed whenever an external OS, browser, media-file, or third-party app
-    subject is mentioned so C-class traps stay on the external route.
+    Reuses ``looks_like_settings_request`` while suppressing whenever an external OS,
+    browser, media-file, or third-party app subject is mentioned so C-class traps stay
+    on the external route.
     """
-    combined = "\n".join(part for part in (str(user_text or "").strip(), str(task or "").strip()) if part)
-    if not combined:
-        return False
-    if has_external_subject_cue(combined):
-        return False
-    return any(pattern.search(combined) for pattern in _SettingCues.strict())
+    return looks_like_settings_request(user_text, task) and not has_external_subject_cue(user_text, task)
 
 
 # ---------------------------------------------------------------------------

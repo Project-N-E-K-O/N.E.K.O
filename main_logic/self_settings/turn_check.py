@@ -328,20 +328,20 @@ def should_allow_external_fallback(
     promoted_by_guard: bool,
     user_text: str,
     task: str = "",
+    raw_scope: str = "",
 ) -> bool:
     """Decide whether a ``no_setting_match`` turn check may fall back to external handling.
 
-    For ``unable`` and ``claimed_done``, refuses fallback when the turn was promoted by
-    the strict N.E.K.O. guard or matches a self-settings cue without any external-subject
-    cue so DENIED/GUIDED N.E.K.O. settings never bounce into ``TaskBrain.probe()``.
+    For ``unable`` and ``claimed_done`` when no external-subject cue is present, refuses
+    fallback whenever the turn was promoted by the narrow guard, explicitly classified as
+    ``raw_scope == "settings"``, or matched ``looks_like_settings_request`` so
+    DENIED/GUIDED N.E.K.O. settings never bounce back into ``TaskBrain.probe()``.
     For ``promised``, permits external fallback whenever ``allow_external_fallback`` is True.
     """
     if not allow_external_fallback:
         return False
-    if verdict_kind in ("unable", "claimed_done"):
-        if promoted_by_guard:
-            return False
-        if looks_like_settings_request(user_text, task) and not has_external_subject_cue(user_text, task):
+    if verdict_kind in ("unable", "claimed_done") and not has_external_subject_cue(user_text, task):
+        if promoted_by_guard or raw_scope == "settings" or looks_like_settings_request(user_text, task):
             return False
     return True
 
@@ -460,6 +460,7 @@ async def handle_self_settings_turn_check(
             promoted_by_guard=promoted_by_guard,
             user_text=user_text,
             task=resolved_task,
+            raw_scope=raw_scope,
         ):
             return SelfSettingsTurnCheckOutcome(
                 verdict=verdict,

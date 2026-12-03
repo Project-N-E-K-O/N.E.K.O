@@ -993,33 +993,36 @@ async def test_promised_failed_superseded_conversation_marks_aborted_stale(env, 
 
 
 @pytest.mark.parametrize(
-    ("verdict_kind", "allow_fb", "promoted", "user_text", "task", "expected"),
+    ("verdict_kind", "allow_fb", "promoted", "raw_scope", "user_text", "task", "expected"),
     [
         # Disabled flag always blocks fallback.
-        ("promised", False, False, "帮我查上海天气", "查上海天气", False),
-        ("unable", False, False, "帮我查上海天气", "查上海天气", False),
+        ("promised", False, False, "settings", "帮我查上海天气", "查上海天气", False),
+        ("unable", False, False, "settings", "帮我查上海天气", "查上海天气", False),
         # Promised allows fallback when enabled (guided/denied keys stop as matched, not fallback).
-        ("promised", True, False, "帮我查上海天气", "查上海天气", True),
-        ("promised", True, True, "帮我打开悬浮字幕", "打开悬浮字幕", True),
-        # Unable / claimed_done block fallback when promoted_by_guard or N.E.K.O. setting cue without external subject.
-        ("unable", True, True, "任何文本", "任何任务", False),
-        ("claimed_done", True, True, "任何文本", "任何任务", False),
-        ("unable", True, False, "把使魔权限全打开", "把使魔权限全打开", False),
-        ("unable", True, False, "帮我关掉隐私模式", "关掉隐私模式", False),
-        ("claimed_done", True, False, "已经帮你打开权限设置了", "打开权限设置", False),
-        # C-class external traps (external subject present) MUST STILL be allowed to fall back.
-        ("unable", True, False, "帮我开启OBS的语音降噪", "开启OBS语音降噪", True),
-        ("unable", True, False, "帮我打开Chrome的隐私模式", "打开Chrome隐私模式", True),
-        ("claimed_done", True, False, "帮我把Windows界面语言改成英文", "改Windows界面语言", True),
-        # Pure external request misrouted to settings MUST STILL be allowed to fall back.
-        ("unable", True, False, "帮我查上海天气", "查上海天气", True),
-        ("claimed_done", True, False, "帮我订去东京的机票", "订去东京的机票", True),
+        ("promised", True, False, "settings", "帮我查上海天气", "查上海天气", True),
+        ("promised", True, True, "external", "帮我打开悬浮字幕", "打开悬浮字幕", True),
+        # Unable / claimed_done block fallback when no external subject AND (promoted OR raw_scope=="settings" OR cue).
+        ("unable", True, True, "external", "任何文本", "任何任务", False),
+        ("claimed_done", True, True, "external", "任何文本", "任何任务", False),
+        ("unable", True, False, "settings", "帮我改一下这个内部选项", "改内部选项", False),
+        ("claimed_done", True, False, "settings", "我已经改好那个内部选项了", "改内部选项", False),
+        ("unable", True, False, "", "把使魔权限全打开", "把使魔权限全打开", False),
+        ("unable", True, False, "", "帮我关掉隐私模式", "关掉隐私模式", False),
+        ("claimed_done", True, False, "", "已经帮你打开权限设置了", "打开权限设置", False),
+        # C-class external traps (external subject present) MUST STILL be allowed to fall back even if raw_scope=="settings".
+        ("unable", True, False, "settings", "帮我开启OBS的语音降噪", "开启OBS语音降噪", True),
+        ("unable", True, False, "settings", "帮我打开Chrome的隐私模式", "打开Chrome隐私模式", True),
+        ("claimed_done", True, False, "settings", "帮我把Windows界面语言改成英文", "改Windows界面语言", True),
+        # Pure external request with non-settings raw_scope MUST STILL be allowed to fall back.
+        ("unable", True, False, "", "帮我查上海天气", "查上海天气", True),
+        ("claimed_done", True, False, "", "帮我订去东京的机票", "订去东京的机票", True),
     ],
 )
 def test_should_allow_external_fallback_matrix(
     verdict_kind: str,
     allow_fb: bool,
     promoted: bool,
+    raw_scope: str,
     user_text: str,
     task: str,
     expected: bool,
@@ -1031,6 +1034,7 @@ def test_should_allow_external_fallback_matrix(
             promoted_by_guard=promoted,
             user_text=user_text,
             task=task,
+            raw_scope=raw_scope,
         )
         is expected
     )
@@ -1091,4 +1095,30 @@ async def test_unable_no_setting_match_suppresses_external_fallback_for_neko_set
     assert out_promoted is not None
     assert out_promoted.action == ""
     assert out_promoted.fallback_sent is False
+    assert fallback_calls == []
+
+    # 3. Event handoff carrying raw_scope="settings" without external subject suppresses external fallback on unable.
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": None})
+    out_raw_settings = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r1-raw-scope-settings",
+            "lanlan_name": "Lan",
+            "verdict": "unable",
+            "task": "改一下这个内部选项",
+            "user_text": "帮我改一下这个内部选项",
+            "reply_text": "我没办法改这个",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "allow_external_fallback": True,
+            "raw_scope": "settings",
+            "promoted_by_guard": False,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        ledger=env.ledger,
+        config_manager=env.cm,
+        fallback_publisher=_pub,
+    )
+    assert out_raw_settings is not None
+    assert out_raw_settings.action == ""
+    assert out_raw_settings.fallback_sent is False
     assert fallback_calls == []
