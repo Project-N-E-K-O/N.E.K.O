@@ -30,9 +30,11 @@ Pool composition
   Excludes archive (cost + recency window).
 
 - **Persona** (tier ``persona``): in both pools, private scope only, and only
-  the entries the private render leaves out of the system prompt (over its
-  budget; ``PersonaManager.arecall_residency``). The entries it keeps are
-  already in front of the model every turn, so recalling them is redundant.
+  the non-protected entries the private render's selection leaves out (over
+  its budget; ``PersonaManager.arecall_residency``). That selection is
+  recomputed on each call after expired mention cooldowns are lifted, so it
+  can differ from the prompt the session started with: an entry counted as
+  kept may only reach the system prompt in the next session.
 
 - **Shared experiences** (``memory/experiences.py``, tier ``experience``):
   in both pools when the caller passes ``experience_store``. Private scope
@@ -44,7 +46,9 @@ Pipeline
 ========
 1. Hard filter — reuse ``MemoryRecallReranker._hard_filter`` to drop
    ``score<0`` / suppressed / terminal-status reflections / protected
-   persona (applies to the left-out persona entries in the pool).
+   persona. The left-out persona entries go through the same filter, but
+   ``arecall_residency`` builds them from non-protected entries only, so the
+   protected check does not drop any of them on the normal path.
 2. BM25 path — tokenize query + each doc via ``memory.persona._extract_keywords``
    (2/3-gram for CJK, whitespace split for Latin — covers zh/ja/ko/en
    uniformly without per-language tokenizers), score with standard Okapi
