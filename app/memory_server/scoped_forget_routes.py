@@ -907,8 +907,14 @@ async def list_scoped_subjects(lanlan_name: str, platform: str):
     active_facts = await _routes.asyncio.to_thread(
         _read_json_list_for_listing, os.path.join(character_dir, "facts.json"),
     )
+    from memory.archive_shards import read_fact_archive_sync
+    from memory.facts._shared import _fact_scoped_identity
+
     archived_facts = await _routes.asyncio.to_thread(
-        _read_json_list_for_listing, os.path.join(character_dir, "facts_archive.json"),
+        read_fact_archive_sync,
+        character_dir,
+        strict=False,
+        identity_fn=_fact_scoped_identity,
     )
     # Cold facts count too (archived subjects live there), as stubs without text.
     from memory import cold_store

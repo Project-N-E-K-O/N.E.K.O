@@ -47,6 +47,8 @@ from .staging import (
     _looks_like_sqlite_database,
     _normalize_tombstones_state,
     _run_sqlite_shadow_copy,
+    _list_fact_archive_shard_paths,
+    _materialize_facts_archive_bytes,
     _sha256_bytes,
     _sha256_file,
     _stage_json_file,
@@ -75,6 +77,11 @@ def _max_mtime_iso(paths: list[Path]) -> str:
 def _memory_file_hashes_from_root(root_dir: Path) -> dict[str, str]:
     hashes: dict[str, str] = {}
     for filename in MANAGED_MEMORY_FILENAMES:
+        if filename == "facts_archive.json":
+            materialized = _materialize_facts_archive_bytes(root_dir)
+            if materialized is not None:
+                hashes[filename] = _sha256_bytes(materialized[0])
+            continue
         path = root_dir / filename
         if path.is_file():
             hashes[filename] = _compute_managed_memory_file_hash(path)
@@ -259,6 +266,7 @@ def _build_local_character_snapshot(
     memory_hashes = _memory_file_hashes_from_root(memory_root)
     updated_paths = [characters_config_path]
     updated_paths.extend(memory_root / filename for filename in memory_hashes)
+    updated_paths.extend(_list_fact_archive_shard_paths(memory_root))
     return {
         "character_name": character_name,
         "display_name": str(character_payload.get("档案名") or character_name),
@@ -329,11 +337,15 @@ def _load_cloudsave_sharded_character_unit(config_manager, character_name: str) 
 
     memory_files: dict[str, Path] = {}
     memory_dir = object_dir / "memory"
-    if memory_dir.is_dir():
-        for filename in MANAGED_MEMORY_FILENAMES:
-            source_path = memory_dir / filename
-            if source_path.is_file():
-                memory_files[filename] = source_path
+    legacy_memory_dir = config_manager.cloudsave_memory_dir / character_name
+    for filename in MANAGED_MEMORY_FILENAMES:
+        source_path = memory_dir / filename
+        if source_path.is_file():
+            memory_files[filename] = source_path
+            continue
+        legacy_source_path = legacy_memory_dir / filename
+        if legacy_source_path.is_file():
+            memory_files[filename] = legacy_source_path
 
     return {
         "character_name": character_name,
@@ -386,12 +398,18 @@ def _collect_cloudsave_binding_payloads(config_manager) -> dict[str, dict[str, A
 def _collect_cloudsave_memory_hashes(config_manager, character_name: str) -> tuple[dict[str, str], list[Path]]:
     sharded_memory_root = config_manager.cloudsave_dir / "characters" / character_name / "memory"
     sharded_hashes = _memory_file_hashes_from_root(sharded_memory_root)
-    if sharded_hashes:
-        return sharded_hashes, [sharded_memory_root / filename for filename in sharded_hashes]
-
     legacy_memory_root = config_manager.cloudsave_memory_dir / character_name
     legacy_hashes = _memory_file_hashes_from_root(legacy_memory_root)
-    return legacy_hashes, [legacy_memory_root / filename for filename in legacy_hashes]
+    merged_hashes: dict[str, str] = {}
+    merged_paths: list[Path] = []
+    for filename in MANAGED_MEMORY_FILENAMES:
+        if filename in sharded_hashes:
+            merged_hashes[filename] = sharded_hashes[filename]
+            merged_paths.append(sharded_memory_root / filename)
+        elif filename in legacy_hashes:
+            merged_hashes[filename] = legacy_hashes[filename]
+            merged_paths.append(legacy_memory_root / filename)
+    return merged_hashes, merged_paths
 
 
 def _load_cloudsave_character_unit(config_manager, character_name: str) -> dict[str, Any] | None:
