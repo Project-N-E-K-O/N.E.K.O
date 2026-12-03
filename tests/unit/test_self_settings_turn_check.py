@@ -2344,8 +2344,8 @@ async def test_r5_1_noop_set_bumps_write_generation_before_withdrawing_pending_c
 async def test_r5_2_local_turn_check_snapshots_conversation_id_before_judge_await(env, monkeypatch) -> None:
     from utils.turn_check import TurnVerdict
 
-    # 1. Manager starts with NO conversation_id ("") and gains "conv-B" while judge_turn_with_llm awaits:
-    # handle_self_settings_turn_check MUST NOT late-bind to "conv-B", so passive notice is skipped.
+    # 1a. Manager starts with NO conversation_id ("") and gains "conv-B" while judge_turn_with_llm awaits:
+    # transition "" -> "conv-B" MUST abort as superseded_conversation (0 writes, 0 passive/proactive notices).
     anon_mgr = _FakeManager(lanlan_name="Lan", conversation_id="")
     env.managers["Lan"] = anon_mgr
 
@@ -2370,8 +2370,72 @@ async def test_r5_2_local_turn_check_snapshots_conversation_id_before_judge_awai
             ledger=env.ledger,
             config_manager=env.cm,
         )
-    assert out_anon.action == "applied"
+    assert out_anon.aborted_stale is True
+    assert out_anon.reason == "superseded_conversation"
+    assert out_anon.action == ""
     assert anon_mgr.passive_callbacks == []
+    assert anon_mgr.proactive_callbacks == []
+    snap0 = await env.prefs.aload_global_conversation_settings_snapshot()
+    assert snap0.settings["subtitleEnabled"] is False
+
+    # 1b. Same "" -> "conv-B" transition with unavailable extractor (proactive promised_failed path)
+    # MUST also abort as superseded_conversation with 0 proactive notices into "conv-B".
+    anon_mgr_unavail = _FakeManager(lanlan_name="Lan", conversation_id="")
+    env.managers["Lan"] = anon_mgr_unavail
+
+    async def _judge_binds_for_unavail(*args: Any, **kwargs: Any) -> TurnVerdict:
+        anon_mgr_unavail.conversation_id = "conv-B"
+        return TurnVerdict(kind="promised", task="打开字幕", model_calls=1, scope="settings", raw_scope="settings")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ss_turn_check, "judge_turn_with_llm", _judge_binds_for_unavail)
+        _mock_extractor_llm(patch, "llm_call_failed")
+        out_unavail = await ss_turn_check.run_local_self_settings_turn_check(
+            lanlan_name="Lan",
+            user_text="帮我打开字幕",
+            reply_text="好，这就打开字幕",
+            lang="zh",
+            conversation_id=None,
+            llm=object(),
+            session_manager_getter=lambda name: env.managers.get(name),
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+    assert out_unavail.aborted_stale is True
+    assert out_unavail.reason == "superseded_conversation"
+    assert anon_mgr_unavail.proactive_callbacks == []
+    assert anon_mgr_unavail.passive_callbacks == []
+
+    # 1c. Manager stays "" during judge_turn_with_llm, then enters "conv-B" DURING extractor await
+    # (unavailable extractor) -> _abort_if_stale() catches "" -> "conv-B", 0 proactive notices into "conv-B".
+    anon_mgr_mid = _FakeManager(lanlan_name="Lan", conversation_id="")
+    env.managers["Lan"] = anon_mgr_mid
+
+    async def _judge_keeps_empty(*args: Any, **kwargs: Any) -> TurnVerdict:
+        return TurnVerdict(kind="promised", task="打开字幕", model_calls=1, scope="settings", raw_scope="settings")
+
+    async def _extract_switches_to_conv_b(**kwargs: Any):
+        anon_mgr_mid.conversation_id = "conv-B"
+        return None, "llm_call_failed", False, str(kwargs.get("raw_user_text") or "")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ss_turn_check, "judge_turn_with_llm", _judge_keeps_empty)
+        patch.setattr(extractor, "_call_extractor_llm", _extract_switches_to_conv_b)
+        out_mid = await ss_turn_check.run_local_self_settings_turn_check(
+            lanlan_name="Lan",
+            user_text="帮我打开字幕",
+            reply_text="好，这就打开字幕",
+            lang="zh",
+            conversation_id=None,
+            llm=object(),
+            session_manager_getter=lambda name: env.managers.get(name),
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+    assert out_mid.aborted_stale is True
+    assert out_mid.reason == "stale"
+    assert anon_mgr_mid.proactive_callbacks == []
+    assert anon_mgr_mid.passive_callbacks == []
 
     # 2. Manager starts with "conv-A" and switches to "conv-B" while judge_turn_with_llm awaits:
     # snapshot "conv-A" MUST trigger superseded_conversation and abort without mutating settings.
@@ -2380,18 +2444,18 @@ async def test_r5_2_local_turn_check_snapshots_conversation_id_before_judge_awai
 
     async def _judge_switches_conv(*args: Any, **kwargs: Any) -> TurnVerdict:
         live_mgr.conversation_id = "conv-B"
-        return TurnVerdict(kind="promised", task="关闭字幕", model_calls=1, scope="settings", raw_scope="settings")
+        return TurnVerdict(kind="promised", task="打开字幕", model_calls=1, scope="settings", raw_scope="settings")
 
     with monkeypatch.context() as patch:
         patch.setattr(ss_turn_check, "judge_turn_with_llm", _judge_switches_conv)
         _mock_extractor_llm(
             patch,
-            {"action": "set", "key": "subtitleEnabled", "value": False, "user_requested_this_change": True},
+            {"action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True},
         )
         out_switched = await ss_turn_check.run_local_self_settings_turn_check(
             lanlan_name="Lan",
-            user_text="帮我关闭字幕",
-            reply_text="好，这就关字幕",
+            user_text="帮我打开字幕",
+            reply_text="好，这就开字幕",
             lang="zh",
             conversation_id=None,
             llm=object(),
@@ -2402,7 +2466,7 @@ async def test_r5_2_local_turn_check_snapshots_conversation_id_before_judge_awai
     assert out_switched.aborted_stale is True
     assert out_switched.reason == "superseded_conversation"
     snap = await env.prefs.aload_global_conversation_settings_snapshot()
-    assert snap.settings["subtitleEnabled"] is True
+    assert snap.settings["subtitleEnabled"] is False
 
 
 @pytest.mark.asyncio
@@ -2453,3 +2517,273 @@ async def test_r5_3_claimed_done_aborts_stale_after_resolve_claimed_value_even_i
     assert out.aborted_stale is True
     assert out.reason == "stale"
     assert env.mgr.proactive_callbacks == []
+
+
+@pytest.mark.asyncio
+async def test_r6_1_sidecar_noop_turn_watermark_ordering_and_key_isolation(env, monkeypatch) -> None:
+    # (a) Codex scenario: subtitles currently False; earlier promised check (created_at=100.0, enable)
+    # is slow while newer promised check (created_at=102.0, disable) resolves to unchanged first ->
+    # earlier check MUST abort as stale and subtitles MUST remain False!
+    snap0 = await env.prefs.aload_global_conversation_settings_snapshot()
+    assert snap0.settings["subtitleEnabled"] is False
+    gen_before = service.get_settings_write_generation("Lan")
+
+    older_paused = asyncio.Event()
+    resume_older = asyncio.Event()
+
+    async def _routed_extract(**kwargs: Any):
+        req = str(kwargs.get("clean_req") or "")
+        raw_user = str(kwargs.get("raw_user_text") or "").strip()
+        if "打开字幕" in req:
+            older_paused.set()
+            await resume_older.wait()
+            return (
+                {"action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True},
+                "",
+                False,
+                raw_user,
+            )
+        if "关闭字幕" in req:
+            return (
+                {"action": "set", "key": "subtitleEnabled", "value": False, "user_requested_this_change": True},
+                "",
+                False,
+                raw_user,
+            )
+        if "保持主动搭话间隔15分钟" in req:
+            return (
+                {"action": "set", "key": "proactiveChatInterval", "value": 15, "user_requested_this_change": True},
+                "",
+                False,
+                raw_user,
+            )
+        return (
+            {"action": "set", "key": "subtitleEnabled", "user_requested_this_change": True},
+            "",
+            False,
+            raw_user,
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(extractor, "_call_extractor_llm", _routed_extract)
+
+        older_task = asyncio.create_task(
+            ss_turn_check.handle_self_settings_turn_check(
+                lanlan_name="Lan",
+                verdict="promised",
+                task="打开字幕",
+                user_text="帮我打开字幕",
+                reply_text="好的这就开",
+                lang="zh",
+                event_id="ev-r6-1-a-older",
+                conversation_id="conv-live-1",
+                created_at=100.0,
+                clock=lambda: 105.0,
+                ledger=env.ledger,
+                config_manager=env.cm,
+            )
+        )
+        await older_paused.wait()
+
+        newer_noop = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="promised",
+            task="关闭字幕",
+            user_text="算了别开字幕",
+            reply_text="好，保持关闭",
+            lang="zh",
+            event_id="ev-r6-1-a-newer-noop",
+            conversation_id="conv-live-1",
+            created_at=102.0,
+            clock=lambda: 105.0,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+        assert newer_noop.reason == "unchanged"
+        assert service.get_settings_write_generation("Lan") == gen_before
+
+        resume_older.set()
+        older_out = await older_task
+        assert older_out.aborted_stale is True
+        assert older_out.reason == "stale"
+        snap_a = await env.prefs.aload_global_conversation_settings_snapshot()
+        assert snap_a.settings["subtitleEnabled"] is False
+
+        # Bonus check: older invalid_value check (created_at=100.5 < 102.0) is ALSO suppressed as stale
+        # rather than emitting a noisy promised_failed proactive notice.
+        env.mgr.proactive_callbacks.clear()
+        older_invalid = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="promised",
+            task="改一下字幕设置",
+            user_text="帮我调一下字幕",
+            reply_text="好的",
+            lang="zh",
+            event_id="ev-r6-1-a-older-invalid",
+            conversation_id="conv-live-1",
+            created_at=100.5,
+            clock=lambda: 106.0,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+        assert older_invalid.aborted_stale is True
+        assert older_invalid.reason == "stale"
+        assert env.mgr.proactive_callbacks == []
+
+        # (b) Reverse ordering: earlier no-op (created_at=200.0) resolves first, while newer write
+        # (created_at=202.0, enable) completes second -> newer check MUST NOT be aborted and MUST enable!
+        older_paused.clear()
+        resume_older.set()
+        earlier_noop = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="promised",
+            task="关闭字幕",
+            user_text="先保持关闭字幕",
+            reply_text="好的",
+            lang="zh",
+            event_id="ev-r6-1-b-older-noop",
+            conversation_id="conv-live-1",
+            created_at=200.0,
+            clock=lambda: 205.0,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+        assert earlier_noop.reason == "unchanged"
+
+        newer_enable = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="promised",
+            task="打开字幕",
+            user_text="还是帮我打开字幕吧",
+            reply_text="好，这就打开",
+            lang="zh",
+            event_id="ev-r6-1-b-newer-enable",
+            conversation_id="conv-live-1",
+            created_at=202.0,
+            clock=lambda: 205.0,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+        assert newer_enable.action == "applied"
+        assert newer_enable.aborted_stale is False
+        snap_b = await env.prefs.aload_global_conversation_settings_snapshot()
+        assert snap_b.settings["subtitleEnabled"] is True
+
+        # (c) Different-key isolation: reset subtitles to False; newer no-op on proactiveChatInterval (15)
+        # MUST NOT abort earlier in-flight write on subtitleEnabled!
+        reset_res = env.prefs.save_global_conversation_settings_versioned(
+            {"subtitleEnabled": False},
+            audit_origin="user",
+        )
+        assert reset_res.success is True
+        older_paused.clear()
+        resume_older.clear()
+
+        older_sub_task = asyncio.create_task(
+            ss_turn_check.handle_self_settings_turn_check(
+                lanlan_name="Lan",
+                verdict="promised",
+                task="打开字幕",
+                user_text="帮我打开字幕",
+                reply_text="好的这就开",
+                lang="zh",
+                event_id="ev-r6-1-c-older-sub",
+                conversation_id="conv-live-1",
+                created_at=300.0,
+                clock=lambda: 305.0,
+                ledger=env.ledger,
+                config_manager=env.cm,
+            )
+        )
+        await older_paused.wait()
+
+        other_key_noop = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="promised",
+            task="保持主动搭话间隔15分钟",
+            user_text="主动搭话间隔保持15分钟就好",
+            reply_text="好的",
+            lang="zh",
+            event_id="ev-r6-1-c-newer-other-key",
+            conversation_id="conv-live-1",
+            created_at=302.0,
+            clock=lambda: 305.0,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+        assert other_key_noop.reason == "unchanged"
+
+        resume_older.set()
+        older_sub_out = await older_sub_task
+        assert older_sub_out.action == "applied"
+        assert older_sub_out.aborted_stale is False
+        snap_c = await env.prefs.aload_global_conversation_settings_snapshot()
+        assert snap_c.settings["subtitleEnabled"] is True
+
+
+@pytest.mark.asyncio
+async def test_r6_2_unable_validates_requested_voice_before_can_do(env, monkeypatch) -> None:
+    fake_catalog = {"Puck": {"display_name": "Puck"}}
+
+    async def _fake_collect_voices(_cm: Any) -> dict[str, dict[str, Any]]:
+        return dict(fake_catalog)
+
+    monkeypatch.setattr(service, "_collect_available_voices", _fake_collect_voices)
+    monkeypatch.setattr(env.cm, "validate_voice_id", lambda vid: vid in fake_catalog)
+
+    # (a) Unavailable requested voice ("ghost_voice") -> valid refusal accepted silently, 0 proactive can_do.
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "character.voice_id", "value": "ghost_voice"})
+    env.mgr.proactive_callbacks.clear()
+    out_invalid = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="unable",
+        task="把音色换成 ghost_voice",
+        user_text="帮我换成 ghost_voice 音色",
+        reply_text="我现在没有 ghost_voice 这个音色，换不了",
+        lang="zh",
+        event_id="ev-r6-2-invalid-voice",
+        conversation_id="conv-live-1",
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_invalid.action == ""
+    assert out_invalid.reason == "blocked_refusal_accepted"
+    assert env.mgr.proactive_callbacks == []
+
+    # (b) Valid requested voice ("Puck") -> false refusal corrected with proactive can_do.
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "character.voice_id", "value": "Puck"})
+    env.mgr.proactive_callbacks.clear()
+    out_valid = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="unable",
+        task="把音色换成 Puck",
+        user_text="帮我换成 Puck 音色",
+        reply_text="我没办法自己改音色",
+        lang="zh",
+        event_id="ev-r6-2-valid-voice",
+        conversation_id="conv-live-1",
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_valid.action == "corrected"
+    assert out_valid.reason == "can_do"
+    assert len(env.mgr.proactive_callbacks) == 1
+
+    # (c) Generic voice refusal without target value (value=None, catalog non-empty) -> still emits can_do.
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "character.voice_id", "value": None})
+    env.mgr.proactive_callbacks.clear()
+    out_generic = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="unable",
+        task="切换音色",
+        user_text="你能帮我换个音色吗",
+        reply_text="我改不了自己的音色",
+        lang="zh",
+        event_id="ev-r6-2-generic-voice",
+        conversation_id="conv-live-1",
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_generic.action == "corrected"
+    assert out_generic.reason == "can_do"
+    assert len(env.mgr.proactive_callbacks) == 1

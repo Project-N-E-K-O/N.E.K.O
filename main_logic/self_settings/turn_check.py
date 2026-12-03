@@ -78,6 +78,7 @@ logger = get_module_logger(__name__, "Main")
 _SELF_SETTINGS_TURN_CHECKS_MAX = 256
 _SELF_SETTINGS_TURN_CHECKS_SEEN: "OrderedDict[str, None]" = OrderedDict()
 _TURN_CHECK_NOTICE_PRIORITY = 10
+_turn_check_order_seq: int = 0
 _UNDO_CLAIM_RE = re.compile(
     r"(?:撤销|撤銷|撤回|回滚|回滾|恢复|恢復|还原|還原|改回|调回|調回|变回|變回|退回"
     r"|\b(?:undo|undid|undone|revert(?:ed|ing)?|roll(?:ed|ing)?\s*back|rollback"
@@ -104,8 +105,17 @@ class SelfSettingsTurnCheckOutcome:
 
 
 def reset_for_tests() -> None:
-    """Clear the bounded event-id deduplication cache for isolated unit tests."""
+    """Clear the bounded event-id deduplication cache and turn-order sequence for isolated unit tests."""
+    global _turn_check_order_seq
     _SELF_SETTINGS_TURN_CHECKS_SEEN.clear()
+    _turn_check_order_seq = 0
+
+
+def _next_turn_check_order(origin_created_at: float) -> tuple[float, int]:
+    """Return a monotonic originating-turn order key ``(origin_created_at, seq)``."""
+    global _turn_check_order_seq
+    _turn_check_order_seq += 1
+    return (float(origin_created_at), _turn_check_order_seq)
 
 
 def _remember_event_id(event_id: str) -> bool:
@@ -176,10 +186,12 @@ def _is_same_live_conversation(
     if getattr(current_mgr, "is_active", True) is False:
         return False
     expected_cid = str(expected_conversation_id or "").strip()
+    live_cid = str(get_live_conversation_id(current_mgr) or "").strip()
     if expected_cid:
-        live_cid = get_live_conversation_id(current_mgr)
         if not live_cid or live_cid != expected_cid:
             return False
+    elif live_cid:
+        return False
     return True
 
 
@@ -534,6 +546,7 @@ async def handle_self_settings_turn_check(
     texts = SELF_SETTINGS_TURN_CHECK_TEXTS.get(norm_lang) or SELF_SETTINGS_TURN_CHECK_TEXTS["en"]
     active_ledger = ledger or get_default_ledger()
     publisher = fallback_publisher or publish_turn_check_fallback_reliably
+    turn_order = _next_turn_check_order(origin_created_at)
 
     async def _maybe_fallback() -> SelfSettingsTurnCheckOutcome:
         if _abort_if_stale():
@@ -628,24 +641,39 @@ async def handle_self_settings_turn_check(
         elif extraction.status == EXTRACTION_STATUS_MATCHED and (
             extraction.intent is None or extraction.reason == "invalid_value"
         ):
-            # Matched a real SettingSpec, but value was omitted/invalid: NEVER fallback!
-            receipt = loc_self_settings(RESULT_INVALID_REQUEST, norm_lang)
-            _deliver_notice(
-                mgr,
-                lanlan_name=lanlan_name,
-                lang=norm_lang,
-                text=texts["promised_failed"].format(receipt=receipt),
-                delivery_mode="proactive",
-                reason="promised_failed",
-                event_id=resolved_event_id,
-            )
-            outcome = SelfSettingsTurnCheckOutcome(
-                verdict=verdict,
-                action="corrected",
-                reason="invalid_value",
-                setting_key=extraction.setting_key or "",
-                model_calls=calls,
-            )
+            matched_key = extraction.setting_key or ""
+            if matched_key and service.is_turn_check_superseded_by_noop(
+                lanlan_name,
+                setting_key=matched_key,
+                order=turn_order,
+            ):
+                outcome = SelfSettingsTurnCheckOutcome(
+                    verdict=verdict,
+                    action="",
+                    reason="stale",
+                    setting_key=matched_key,
+                    aborted_stale=True,
+                    model_calls=calls,
+                )
+            else:
+                # Matched a real SettingSpec, but value was omitted/invalid: NEVER fallback!
+                receipt = loc_self_settings(RESULT_INVALID_REQUEST, norm_lang)
+                _deliver_notice(
+                    mgr,
+                    lanlan_name=lanlan_name,
+                    lang=norm_lang,
+                    text=texts["promised_failed"].format(receipt=receipt),
+                    delivery_mode="proactive",
+                    reason="promised_failed",
+                    event_id=resolved_event_id,
+                )
+                outcome = SelfSettingsTurnCheckOutcome(
+                    verdict=verdict,
+                    action="corrected",
+                    reason="invalid_value",
+                    setting_key=matched_key,
+                    model_calls=calls,
+                )
         else:
             assert extraction.intent is not None
             res = await service.handle_self_settings_action(
@@ -661,6 +689,7 @@ async def handle_self_settings_turn_check(
                 abort_if_stale=_abort_if_stale,
                 pre_extracted=extraction.intent,
                 cached_voice_catalog=voice_catalog,
+                turn_check_order=turn_order,
             )
             status = str(res.get("status") or "")
             res_key = str(res.get("setting_key") or extraction.setting_key or "")
@@ -742,6 +771,14 @@ async def handle_self_settings_turn_check(
                 elif (
                     float(clock()) - origin_created_at > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS
                     or service.get_settings_write_generation(lanlan_name) != gen0
+                    or (
+                        bool(res_key)
+                        and service.is_turn_check_superseded_by_noop(
+                            lanlan_name,
+                            setting_key=res_key,
+                            order=turn_order,
+                        )
+                    )
                 ):
                     outcome = SelfSettingsTurnCheckOutcome(
                         verdict=verdict,
@@ -808,6 +845,7 @@ async def handle_self_settings_turn_check(
                     lang=norm_lang,
                     session_manager={lanlan_name: mgr},
                     config_manager=config_manager,
+                    requested_value=extraction.claimed_value,
                 )
                 if _abort_if_stale():
                     outcome = SelfSettingsTurnCheckOutcome(
