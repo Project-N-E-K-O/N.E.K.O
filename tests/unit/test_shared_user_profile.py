@@ -1804,6 +1804,76 @@ def test_idle_maintain_checks_is_idle_after_awaiting_powerful_memory_toggle(monk
     assert week_mock.await_count == 0
 
 
+def test_real_config_manager_missing_or_corrupt_characters_json_does_not_fallback_and_purge(
+    tmp_path, monkeypatch,
+):
+    from utils.config_manager import ConfigManager
+
+    cfg_dir = tmp_path / "config"
+    mem_dir = tmp_path / "memory"
+    cfg_dir.mkdir()
+    mem_dir.mkdir()
+
+    cm = ConfigManager()
+    monkeypatch.setattr(cm, "config_dir", cfg_dir)
+    monkeypatch.setattr(cm, "memory_dir", mem_dir)
+    store = UserProfileStore(config_manager=cm)
+
+    # Custom character NOT in get_default_characters().
+    custom_chars = {
+        "主人": {"档案名": "阿明"},
+        "猫娘": {"自定义角色": {}},
+    }
+    chars_file = cfg_dir / "characters.json"
+    chars_file.write_text(json.dumps(custom_chars, ensure_ascii=False), encoding="utf-8")
+    _write_char_json(mem_dir, "自定义角色", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "c1", "text": "喜欢写渲染引擎"},
+                {"id": "c2", "text": "爱喝手冲咖啡"},
+                {"id": "c3", "text": "周末去旧书店"},
+                {"id": "c4", "text": "习惯早起散步"},
+            ],
+        },
+    })
+
+    ev, _ = store.collect_private_user_evidence()
+    ev_render = next(it["id"] for it in ev if it["text"] == "喜欢写渲染引擎")
+
+    class _LLM:
+        async def ainvoke(self, prompt):
+            return SimpleNamespace(content=json.dumps([
+                {"section": "identity", "op": "add", "text": "图形渲染开发者", "evidence_ids": [ev_render]},
+            ], ensure_ascii=False))
+
+        async def aclose(self):
+            return None
+
+    async def fake_create(*args, **kwargs):
+        return _LLM()
+
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", fake_create)
+    assert asyncio.run(store.amaintain_incremental(now=_T0))["saved"] is True
+    assert len(store.load_profile(now=_T0 + 10)["identity"]) == 1
+
+    # 1. Runtime characters.json temporarily missing: real ConfigManager.load_characters()
+    # would return default characters, NOT raise, yet UserProfileStore MUST fail closed
+    # as characters_unreadable and preserve 自定义角色's derived traits!
+    chars_file.unlink()
+    assert store._load_characters_readonly() is None
+    res_missing = asyncio.run(store.amaintain_incremental(now=_T0 + 60))
+    assert res_missing == {"skipped": "characters_unreadable", "purged": 0}
+    assert len(store.load_profile(now=_T0 + 60)["identity"]) == 1
+
+    # 2. Runtime characters.json corrupted: also fails closed without purging!
+    chars_file.write_text("{broken json", encoding="utf-8")
+    assert store._load_characters_readonly() is None
+    res_corrupt = asyncio.run(store.amaintain_incremental(now=_T0 + 120))
+    assert res_corrupt == {"skipped": "characters_unreadable", "purged": 0}
+    assert len(store.load_profile(now=_T0 + 120)["identity"]) == 1
+
+
+
 
 
 

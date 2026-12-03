@@ -47,6 +47,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -710,8 +711,40 @@ class UserProfileStore:
         return await asyncio.to_thread(self.load_profile, now=now)
 
     def _load_characters_readonly(self) -> dict[str, Any] | None:
+        """Load the authoritative runtime character config strictly read-only.
+
+        For real ``ConfigManager`` instances (unless ``load_characters`` is
+        explicitly overridden on the instance), reads the runtime
+        ``characters.json`` directly from disk so missing or unreadable files
+        never silently fall back to ``get_default_characters()`` or seed copies
+        and read paths never trigger in-place migration writes. Returns ``None``
+        whenever the authoritative configuration is missing, unreadable, or
+        malformed so callers fail closed and defer destructive provenance
+        reconciliation.
+        """
+        cm = self._config_manager
+        loader_overridden = "load_characters" in getattr(cm, "__dict__", {})
+        get_runtime_path = getattr(cm, "get_runtime_config_path", None)
+        if not loader_overridden and callable(get_runtime_path):
+            try:
+                runtime_path = str(get_runtime_path("characters.json"))
+                with open(runtime_path, encoding="utf-8") as f:
+                    data = json.load(f)
+                return data if isinstance(data, dict) else None
+            except Exception:
+                return None
+
+        loader = getattr(cm, "load_characters", None)
+        if not callable(loader):
+            return None
         try:
-            data = self._config_manager.load_characters()
+            params = inspect.signature(loader).parameters
+            kwargs: dict[str, Any] = {}
+            if "require_authoritative" in params:
+                kwargs["require_authoritative"] = True
+            if "allow_missing_default" in params:
+                kwargs["allow_missing_default"] = False
+            data = loader(**kwargs)
             return data if isinstance(data, dict) else None
         except Exception:
             return None
