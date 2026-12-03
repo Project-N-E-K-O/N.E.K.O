@@ -693,7 +693,7 @@ async def handle_self_settings_turn_check(
             extraction.intent is None or extraction.reason == "invalid_value"
         ):
             matched_key = extraction.setting_key or ""
-            if matched_key and service.is_turn_check_superseded_by_noop(
+            if matched_key and service.is_turn_check_superseded_by_order(
                 lanlan_name,
                 setting_key=matched_key,
                 order=turn_order,
@@ -824,7 +824,7 @@ async def handle_self_settings_turn_check(
                     or service.get_settings_write_generation(lanlan_name) != gen0
                     or (
                         bool(res_key)
-                        and service.is_turn_check_superseded_by_noop(
+                        and service.is_turn_check_superseded_by_order(
                             lanlan_name,
                             setting_key=res_key,
                             order=turn_order,
@@ -890,6 +890,18 @@ async def handle_self_settings_turn_check(
             if spec is None:
                 outcome = await _maybe_fallback()
                 outcome.model_calls = calls
+            elif service.is_turn_check_superseded_by_order(
+                lanlan_name,
+                setting_key=spec.key,
+                order=turn_order,
+            ):
+                outcome = SelfSettingsTurnCheckOutcome(
+                    verdict=verdict,
+                    reason="stale",
+                    setting_key=spec.key,
+                    aborted_stale=True,
+                    model_calls=calls,
+                )
             else:
                 is_blocked, _summary = await service.inspect_setting_for_unable(
                     spec,
@@ -899,7 +911,11 @@ async def handle_self_settings_turn_check(
                     config_manager=config_manager,
                     requested_value=extraction.claimed_value,
                 )
-                if _abort_if_stale():
+                if _abort_if_stale() or service.is_turn_check_superseded_by_order(
+                    lanlan_name,
+                    setting_key=spec.key,
+                    order=turn_order,
+                ):
                     outcome = SelfSettingsTurnCheckOutcome(
                         verdict=verdict,
                         reason="stale",
@@ -964,6 +980,18 @@ async def handle_self_settings_turn_check(
             if spec is None:
                 outcome = await _maybe_fallback()
                 outcome.model_calls = calls
+            elif service.is_turn_check_superseded_by_order(
+                lanlan_name,
+                setting_key=spec.key,
+                order=turn_order,
+            ):
+                outcome = SelfSettingsTurnCheckOutcome(
+                    verdict=verdict,
+                    reason="stale",
+                    setting_key=spec.key,
+                    aborted_stale=True,
+                    model_calls=calls,
+                )
             elif not spec.is_writable:
                 block_text = service.inspect_non_writable_block(spec, lang=norm_lang)
                 _deliver_notice(
@@ -1083,7 +1111,11 @@ async def handle_self_settings_turn_check(
                                 recent_matched = False
                         else:
                             recent_matched = False
-                if _abort_if_stale():
+                if _abort_if_stale() or service.is_turn_check_superseded_by_order(
+                    lanlan_name,
+                    setting_key=spec.key,
+                    order=turn_order,
+                ):
                     outcome = SelfSettingsTurnCheckOutcome(
                         verdict=verdict,
                         reason="stale",

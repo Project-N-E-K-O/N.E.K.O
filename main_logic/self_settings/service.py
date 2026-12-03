@@ -133,7 +133,7 @@ _UI_LANGUAGE_BROADCAST_REVISION: int = 0
 _fallback_ui_language_lock: asyncio.Lock | None = None
 _settings_global_write_generation: int = 0
 _settings_char_write_generations: dict[str, int] = {}
-_settings_noop_turn_watermarks: dict[tuple[str, str], tuple[float, int]] = {}
+_settings_noop_turn_watermarks: dict[tuple[str, str], tuple[int, tuple[float, int]]] = {}
 
 # Late-binding L3 host hooks installed by main_routers/self_settings_router.py.
 _HOST_HOOKS: dict[str, Any] = {}
@@ -180,6 +180,9 @@ async def _check_rollback_target_still_applied(
 
 async def _record_ledger_change_shielded(
     active_ledger: SelfSettingsLedger,
+    *,
+    turn_check_order: tuple[float, int] | None = None,
+    watermark_target_value: Any = _MISSING,
     **kwargs: Any,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Persist a ledger record shielded from cancellation, surfacing revert races and write errors cleanly."""
@@ -193,22 +196,43 @@ async def _record_ledger_change_shielded(
     except Exception as exc:
         logger.error("self_settings ledger write failed: %s", exc)
         return None, "ledger_write_failed"
-    # Advance write generation inside the cancellation-shielded commit unit immediately after
-    # both config persistence and ledger commit succeed (before lock release or notifications).
-    bump_settings_write_generation(
-        kwargs.get("lanlan_name"),
-        scope=str(kwargs.get("target_scope") or "global"),
-    )
+    # Advance the concurrency fence inside the cancellation-shielded commit unit immediately
+    # after both config persistence and ledger commit succeed (before lock release or notices).
+    # Sidecar commits carrying ``turn_check_order`` record an originating-turn watermark so
+    # earlier sidecar turns never abort newer concurrent sidecar turns; authoritative commits
+    # advance ``settings_write_generation``.
+    if turn_check_order is not None:
+        record_turn_check_order(
+            kwargs.get("lanlan_name"),
+            scope=str(kwargs.get("target_scope") or "global"),
+            setting_key=str(kwargs.get("setting_key") or ""),
+            order=turn_check_order,
+            target_value=(
+                kwargs.get("new_value")
+                if watermark_target_value is _MISSING
+                else watermark_target_value
+            ),
+        )
+    else:
+        bump_settings_write_generation(
+            kwargs.get("lanlan_name"),
+            scope=str(kwargs.get("target_scope") or "global"),
+        )
     return change, None
 
 
-def get_settings_write_generation(lanlan_name: str | None = None) -> int:
-    """Return the monotonic settings-write generation for ``lanlan_name`` (or global aggregate)."""
-    base = (
+def _global_authoritative_write_generation() -> int:
+    """Return the monotonic global authoritative settings-write generation."""
+    return (
         _settings_global_write_generation
         + get_preferences_write_generation()
         + get_screenshot_write_generation()
     )
+
+
+def get_settings_write_generation(lanlan_name: str | None = None) -> int:
+    """Return the monotonic settings-write generation for ``lanlan_name`` (or global aggregate)."""
+    base = _global_authoritative_write_generation()
     name = lanlan_name.strip() if isinstance(lanlan_name, str) else ""
     if name:
         return base + _settings_char_write_generations.get(name, 0)
@@ -238,7 +262,7 @@ def _noop_watermark_fields(setting_key: str, target_value: Any = None) -> tuple[
     return (key,)
 
 
-def record_turn_check_noop_order(
+def record_turn_check_order(
     lanlan_name: str | None,
     *,
     scope: str = "global",
@@ -246,39 +270,50 @@ def record_turn_check_noop_order(
     order: tuple[float, int],
     target_value: Any = None,
 ) -> None:
-    """Record a monotonic originating-turn watermark for a sidecar no-op on ``setting_key``."""
+    """Record a monotonic originating-turn watermark for a sidecar action on ``setting_key``."""
     fields = _noop_watermark_fields(setting_key, target_value)
     if not fields:
         return
     bucket = _noop_watermark_bucket(lanlan_name, scope=scope)
+    auth_gen = (
+        _global_authoritative_write_generation()
+        if bucket == "__global__"
+        else get_settings_write_generation(bucket)
+    )
     for field_key in fields:
         watermark_key = (bucket, field_key)
         prev = _settings_noop_turn_watermarks.get(watermark_key)
-        if prev is None or order > prev:
-            _settings_noop_turn_watermarks[watermark_key] = order
+        if prev is None or prev[0] < auth_gen or (prev[0] == auth_gen and order > prev[1]):
+            _settings_noop_turn_watermarks[watermark_key] = (auth_gen, order)
 
 
-def is_turn_check_superseded_by_noop(
+def is_turn_check_superseded_by_order(
     lanlan_name: str | None,
     *,
     setting_key: str,
     order: tuple[float, int],
     target_value: Any = None,
 ) -> bool:
-    """Return True if a newer sidecar no-op on any overlapping field supersedes ``order``."""
+    """Return True if a newer sidecar action on any overlapping field supersedes ``order``."""
     fields = _noop_watermark_fields(setting_key, target_value)
     if not fields:
         return False
     name = lanlan_name.strip() if isinstance(lanlan_name, str) else ""
+    global_gen = _global_authoritative_write_generation()
+    char_gen = get_settings_write_generation(name) if name else global_gen
     for field_key in fields:
         global_mark = _settings_noop_turn_watermarks.get(("__global__", field_key))
-        if global_mark is not None and global_mark > order:
+        if global_mark is not None and global_mark[0] == global_gen and global_mark[1] > order:
             return True
         if name:
             char_mark = _settings_noop_turn_watermarks.get((name, field_key))
-            if char_mark is not None and char_mark > order:
+            if char_mark is not None and char_mark[0] == char_gen and char_mark[1] > order:
                 return True
     return False
+
+
+record_turn_check_noop_order = record_turn_check_order
+is_turn_check_superseded_by_noop = is_turn_check_superseded_by_order
 
 
 def bump_settings_write_generation(
@@ -1021,6 +1056,7 @@ async def _apply_setting_mutation(
     rollback_change_id: str | None = None,
     force: bool = False,
     abort_if_stale: Callable[[], bool] | None = None,
+    turn_check_order: tuple[float, int] | None = None,
 ) -> dict[str, Any]:
     """Execute one validated setting write in-process, record ledger atomically, then broadcast."""
     cm = _get_config_manager()
@@ -1081,7 +1117,42 @@ async def _apply_setting_mutation(
                         expected_revision=cas_revision,
                         audit_origin="system",
                     )
+                if (
+                    write_result.conflict
+                    and via == "turn_check"
+                    and turn_check_order is not None
+                    and not rollback_change_id
+                ):
+                    if callable(abort_if_stale) and abort_if_stale():
+                        return {"success": False, "stale": True, "error": "stale"}
+                    latest_settings = dict(write_result.snapshot.settings)
+                    if all(
+                        value_matches(effective_conversation_value(latest_settings, k), v)
+                        for k, v in fields_payload.items()
+                    ):
+                        record_turn_check_order(
+                            lanlan_name,
+                            scope="global",
+                            setting_key=spec.key,
+                            order=turn_check_order,
+                            target_value=target_value,
+                        )
+                        unchanged_val = (
+                            infer_proactive_mode(latest_settings)
+                            if spec.storage == "proactive_mode"
+                            else effective_conversation_value(latest_settings, spec.key)
+                        )
+                        return {"success": True, "unchanged": True, "value": unchanged_val}
+                    with suppress_preferences_write_generation_bump():
+                        write_result = await asyncio.to_thread(
+                            save_global_conversation_settings_versioned,
+                            fields_payload,
+                            expected_revision=write_result.snapshot.revision,
+                            audit_origin="system",
+                        )
                 if write_result.conflict:
+                    if callable(abort_if_stale) and abort_if_stale():
+                        return {"success": False, "stale": True, "error": "stale"}
                     return {"success": False, "drifted": True}
                 if not write_result.success:
                     return {"success": False, "error": "save_failed"}
@@ -1106,6 +1177,8 @@ async def _apply_setting_mutation(
 
                 change, ledger_err = await _record_ledger_change_shielded(
                     active_ledger,
+                    turn_check_order=turn_check_order,
+                    watermark_target_value=target_value,
                     lanlan_name=lanlan_name,
                     setting_key=spec.key,
                     target_scope="global",
@@ -1211,13 +1284,32 @@ async def _apply_setting_mutation(
                     return {"success": False, "stale": True, "error": "stale"}
                 current_enabled = await asyncio.to_thread(is_local_save_enabled)
                 if cas_hash is not None and _json_hash(current_enabled) != cas_hash:
-                    return {"success": False, "drifted": True}
+                    if (
+                        via == "turn_check"
+                        and turn_check_order is not None
+                        and not rollback_change_id
+                    ):
+                        if callable(abort_if_stale) and abort_if_stale():
+                            return {"success": False, "stale": True, "error": "stale"}
+                        if current_enabled == new_bool:
+                            record_turn_check_order(
+                                lanlan_name,
+                                scope="global",
+                                setting_key=spec.key,
+                                order=turn_check_order,
+                                target_value=new_bool,
+                            )
+                            return {"success": True, "unchanged": True, "value": current_enabled}
+                    else:
+                        return {"success": False, "drifted": True}
                 if callable(abort_if_stale) and abort_if_stale():
                     return {"success": False, "stale": True, "error": "stale"}
                 with suppress_screenshot_write_generation_bump():
                     await asyncio.to_thread(set_local_save_enabled, new_bool)
                 change, ledger_err = await _record_ledger_change_shielded(
                     active_ledger,
+                    turn_check_order=turn_check_order,
+                    watermark_target_value=new_bool,
                     lanlan_name=lanlan_name,
                     setting_key=spec.key,
                     target_scope="global",
@@ -1578,6 +1670,8 @@ async def _apply_setting_mutation(
 
                 change, ledger_err = await _record_ledger_change_shielded(
                     active_ledger,
+                    turn_check_order=turn_check_order,
+                    watermark_target_value=target_value,
                     lanlan_name=lanlan_name,
                     setting_key=spec.key,
                     target_scope="global",
@@ -1774,6 +1868,8 @@ async def _apply_setting_mutation(
                 char_lang_metadata = {"character_uid": written_uid} if written_uid is not None else None
                 change, ledger_err = await _record_ledger_change_shielded(
                     active_ledger,
+                    turn_check_order=turn_check_order,
+                    watermark_target_value=effective_target,
                     lanlan_name=lanlan_name,
                     setting_key=spec.key,
                     target_scope=f"character:{lanlan_name}",
@@ -1904,6 +2000,8 @@ async def _apply_setting_mutation(
                 voice_metadata = {"character_uid": current_uid} if current_uid is not None else None
                 change, ledger_err = await _record_ledger_change_shielded(
                     active_ledger,
+                    turn_check_order=turn_check_order,
+                    watermark_target_value=voice_str,
                     lanlan_name=lanlan_name,
                     setting_key=spec.key,
                     target_scope=f"character:{lanlan_name}",
@@ -1999,6 +2097,8 @@ async def _apply_setting_mutation(
 
                 change, ledger_err = await _record_ledger_change_shielded(
                     active_ledger,
+                    turn_check_order=turn_check_order,
+                    watermark_target_value=new_subset,
                     lanlan_name=lanlan_name,
                     setting_key=spec.key,
                     target_scope="user",
@@ -2074,6 +2174,8 @@ async def _apply_setting_mutation(
 
                 change, ledger_err = await _record_ledger_change_shielded(
                     active_ledger,
+                    turn_check_order=turn_check_order,
+                    watermark_target_value=new_name,
                     lanlan_name=lanlan_name,
                     setting_key=spec.key,
                     target_scope="user",
@@ -2513,6 +2615,8 @@ async def _apply_setting_mutation(
                     persona_metadata["character_uid"] = current_uid
                 change, ledger_err = await _record_ledger_change_shielded(
                     active_ledger,
+                    turn_check_order=turn_check_order,
+                    watermark_target_value=target_value,
                     lanlan_name=lanlan_name,
                     setting_key=spec.key,
                     target_scope=f"character:{lanlan_name}",
@@ -2763,6 +2867,7 @@ async def _emit_confirmation_card(
     rollback_change_id: str | None = None,
     ledger: SelfSettingsLedger | None = None,
     abort_if_stale: Callable[[], bool] | None = None,
+    turn_check_order: tuple[float, int] | None = None,
 ) -> tuple[str, bool, cards.PendingSettingCard | None]:
     """Create, push over WebSocket, and arm expiry for a confirmation card."""
     old_value = state.get("value")
@@ -2822,6 +2927,19 @@ async def _emit_confirmation_card(
     has_stale_guard = callable(abort_if_stale)
     outcome = ""
     card: cards.PendingSettingCard | None = None
+
+    def _mark_card_emitted() -> None:
+        if turn_check_order is not None:
+            record_turn_check_order(
+                lanlan_name,
+                scope=gen_scope,
+                setting_key=spec.key,
+                order=turn_check_order,
+                target_value=target_value,
+            )
+        else:
+            bump_settings_write_generation(lanlan_name, scope=gen_scope)
+
     if not has_stale_guard:
         # Authoritative callers (no stale guard) create outside slot_lock so a newer
         # superseding card can preempt an in-flight sender before it pushes its frame.
@@ -2837,7 +2955,7 @@ async def _emit_confirmation_card(
                 return "", False, None
             outcome, card = _create_slot_card()
             if outcome == cards.WAITING:
-                bump_settings_write_generation(lanlan_name, scope=gen_scope)
+                _mark_card_emitted()
                 return loc_self_settings(RESULT_CARD_WAITING, lang).format(label=label), True, card
         elif outcome == cards.WAITING:
             # Wait for any in-flight sender holding ``slot_lock`` to finish sending or
@@ -2845,11 +2963,11 @@ async def _emit_confirmation_card(
             assert card is not None
             active_card = cards.get_card(card.task_id)
             if active_card is not None and active_card.question_id == card.question_id:
-                bump_settings_write_generation(lanlan_name, scope=gen_scope)
+                _mark_card_emitted()
                 return loc_self_settings(RESULT_CARD_WAITING, lang).format(label=label), True, active_card
             outcome, card = _create_slot_card()
             if outcome == cards.WAITING:
-                bump_settings_write_generation(lanlan_name, scope=gen_scope)
+                _mark_card_emitted()
                 return loc_self_settings(RESULT_CARD_WAITING, lang).format(label=label), True, card
 
         assert card is not None
@@ -2893,7 +3011,7 @@ async def _emit_confirmation_card(
                     logger.warning("[%s] self_settings card send failed: %s", lanlan_name, type(exc).__name__)
         finally:
             if sent:
-                bump_settings_write_generation(lanlan_name, scope=gen_scope)
+                _mark_card_emitted()
             elif not superseded_before_send:
                 cards.withdraw(lanlan_name, card.question_id)
 
@@ -2969,6 +3087,7 @@ async def rollback_change(
     session_manager: dict | None = None,
     ledger: SelfSettingsLedger | None = None,
     abort_if_stale: Callable[[], bool] | None = None,
+    turn_check_order: tuple[float, int] | None = None,
 ) -> dict[str, Any]:
     """Roll back a recorded ledger change after drift verification (used by REST & undo)."""
     active_ledger = ledger or get_default_ledger()
@@ -3049,6 +3168,7 @@ async def rollback_change(
         rollback_change_id=change_id,
         force=force,
         abort_if_stale=abort_if_stale,
+        turn_check_order=turn_check_order,
     )
     if apply_res.get("stale"):
         return {"success": False, "status_code": 409, "code": "stale"}
@@ -3219,7 +3339,7 @@ async def handle_self_settings_action(
             via == "turn_check"
             and turn_check_order is not None
             and target_key
-            and is_turn_check_superseded_by_noop(
+            and is_turn_check_superseded_by_order(
                 lanlan_name,
                 setting_key=target_key,
                 order=turn_check_order,
@@ -3401,6 +3521,7 @@ async def handle_self_settings_action(
         if _is_stale(spec.key, undo_target_val):
             return {"status": "stale", "setting_key": spec.key, "text": "", "acted": False}
 
+        sidecar_order = turn_check_order if via == "turn_check" else None
         if (
             spec.risk == RiskTier.LOW
             and parsed.user_requested_this_change is True
@@ -3413,6 +3534,7 @@ async def handle_self_settings_action(
                 session_manager=session_manager,
                 ledger=active_ledger,
                 abort_if_stale=lambda: _is_stale(spec.key, undo_target_val),
+                turn_check_order=sidecar_order,
             )
             if not rb.get("success"):
                 if rb.get("code") == "stale":
@@ -3473,6 +3595,7 @@ async def handle_self_settings_action(
             rollback_change_id=latest["change_id"],
             ledger=ledger,
             abort_if_stale=(lambda: _is_stale(spec.key, undo_target_val)) if has_stale_guard else None,
+            turn_check_order=sidecar_order,
         )
         if not emitted and _is_stale(spec.key, undo_target_val):
             return {"status": "stale", "setting_key": spec.key, "text": "", "acted": False}
@@ -3630,7 +3753,7 @@ async def handle_self_settings_action(
                 # Record a monotonic per-field originating-turn watermark BEFORE awaiting
                 # card withdrawal so earlier sidecar turns on overlapping fields abort as stale
                 # while newer turns and unrelated keys stay unaffected.
-                record_turn_check_noop_order(
+                record_turn_check_order(
                     lanlan_name,
                     scope=str(state.get("target_scope") or spec.scope),
                     setting_key=spec.key,
@@ -3677,6 +3800,7 @@ async def handle_self_settings_action(
     if _is_stale(spec.key, target_value):
         return {"status": "stale", "setting_key": spec.key, "text": "", "acted": False}
 
+    sidecar_order = turn_check_order if via == "turn_check" else None
     # Direct apply ONLY for LOW risk when the extractor verified that the current-turn
     # user utterance genuinely requested this specific change, with no confirm_card conflict.
     if (
@@ -3697,9 +3821,21 @@ async def handle_self_settings_action(
             session_manager=session_manager,
             ledger=active_ledger,
             abort_if_stale=lambda: _is_stale(spec.key, target_value),
+            turn_check_order=sidecar_order,
         )
         if apply_res.get("stale"):
             return {"status": "stale", "setting_key": spec.key, "text": "", "acted": False}
+        if apply_res.get("unchanged"):
+            unchanged_val = apply_res.get("value", target_value)
+            label = setting_human_label(spec.key, norm_lang)
+            summary = _format_value_display(spec, unchanged_val, norm_lang)
+            return {
+                "status": "unchanged",
+                "setting_key": spec.key,
+                "text": loc_self_settings(RESULT_GET_VALUE, norm_lang).format(label=label, value=summary),
+                "value": unchanged_val,
+                "acted": False,
+            }
         if apply_res.get("drifted"):
             return {
                 "status": "drifted",
@@ -3759,6 +3895,7 @@ async def handle_self_settings_action(
         session_manager=session_manager,
         ledger=ledger,
         abort_if_stale=(lambda: _is_stale(spec.key, target_value)) if has_stale_guard else None,
+        turn_check_order=sidecar_order,
     )
     if not emitted and _is_stale(spec.key, target_value):
         return {"status": "stale", "setting_key": spec.key, "text": "", "acted": False}

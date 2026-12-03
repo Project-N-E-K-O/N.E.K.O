@@ -1696,9 +1696,11 @@ async def test_r2_6_per_character_write_generation_isolates_character_scope_from
             "reply_text": "好的我帮你打开",
             "lang": "zh",
             "conversation_id": "conv-live-1",
+            "created_at": 5000.0,
             "settings_write_generation": gen_a0,
         },
         session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 5005.0,
         ledger=env.ledger,
         config_manager=env.cm,
     )
@@ -1706,7 +1708,74 @@ async def test_r2_6_per_character_write_generation_isolates_character_scope_from
     assert out_a.aborted_stale is False
     assert out_a.action == "applied"
 
-    # That global write (subtitleEnabled, scope="global") bumps BOTH Lan AND NekoB -> both see stale!
+    # Sidecar commits record an originating-turn watermark rather than bumping authoritative
+    # settings_write_generation, so newer concurrent sidecars are not falsely aborted.
+    assert service.get_settings_write_generation("Lan") == gen_a0
+    assert service.get_settings_write_generation("NekoB") == gen_b0 + 1
+
+    # That global sidecar watermark supersedes EARLIER sidecar turns on BOTH Lan and NekoB
+    # without superseding NEWER sidecar turns.
+    assert service.is_turn_check_superseded_by_order(
+        "Lan",
+        setting_key="subtitleEnabled",
+        order=(4999.0, 0),
+    ) is True
+    assert service.is_turn_check_superseded_by_order(
+        "NekoB",
+        setting_key="subtitleEnabled",
+        order=(4999.0, 0),
+    ) is True
+    assert service.is_turn_check_superseded_by_order(
+        "NekoB",
+        setting_key="subtitleEnabled",
+        order=(5001.0, 0),
+    ) is False
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "subtitleEnabled", "value": False, "user_requested_this_change": True},
+    )
+    out_older_b = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r2-6-older-sidecar-b",
+            "lanlan_name": "NekoB",
+            "verdict": "promised",
+            "task": "关闭字幕",
+            "user_text": "帮我关闭字幕",
+            "reply_text": "好的",
+            "lang": "zh",
+            "conversation_id": "conv-b-1",
+            "created_at": 4999.0,
+            "settings_write_generation": gen_b0 + 1,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 5006.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_older_b is not None
+    assert out_older_b.aborted_stale is True
+    assert out_older_b.reason == "stale"
+
+    # An authoritative global via="tool" write advances settings_write_generation for BOTH Lan and NekoB.
+    tool_res = await service.handle_self_settings_action(
+        lanlan_name="Lan",
+        lang="zh",
+        action="set",
+        request="关闭字幕",
+        raw_user_text="帮我关闭字幕",
+        via="tool",
+        session_manager=env.managers,
+        ledger=env.ledger,
+        pre_extracted=extractor.ExtractedIntent(
+            action="set",
+            key="subtitleEnabled",
+            value=False,
+            user_requested_this_change=True,
+            confidence=1.0,
+        ),
+    )
+    assert tool_res["status"] == "applied"
     assert service.get_settings_write_generation("Lan") > gen_a0
     assert service.get_settings_write_generation("NekoB") > gen_b0 + 1
 
@@ -4161,3 +4230,827 @@ async def test_r11_1_panel_save_invalidates_pending_turn_check_sidecar(env, monk
     )
     assert sys_noop_res.success is True
     assert service.get_settings_write_generation("Lan") == gen_before_conflict
+
+
+@pytest.mark.asyncio
+async def test_r12_1_concurrent_sidecar_promises_preserve_originating_turn_ordering(
+    env, monkeypatch
+) -> None:
+    # 1. Codex P2 scenario: T1 (1000.0 -> 60) and T2 (1002.0 -> 30) share gen0;
+    #    T1 commits first -> T2 is NOT aborted and commits 30.
+    env.prefs.save_global_conversation_settings_versioned(
+        {"proactiveChatInterval": 120},
+        audit_origin="baseline",
+    )
+    gen0 = service.get_settings_write_generation("Lan")
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "proactiveChatInterval", "value": 60, "user_requested_this_change": True},
+    )
+    out_t1 = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r12-1-t1-first",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "把主动搭话间隔改成 60 秒",
+            "user_text": "帮我把主动搭话间隔改成 60 秒",
+            "reply_text": "好的我这就改成 60 秒",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 1000.0,
+            "settings_write_generation": gen0,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 1005.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_t1 is not None
+    assert out_t1.aborted_stale is False
+    assert out_t1.action == "applied"
+    assert service.get_settings_write_generation("Lan") == gen0
+    assert (await env.prefs.aload_global_conversation_settings_snapshot()).settings["proactiveChatInterval"] == 60
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "proactiveChatInterval", "value": 30, "user_requested_this_change": True},
+    )
+    out_t2 = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r12-1-t2-second",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "把主动搭话间隔改成 30 秒",
+            "user_text": "帮我把主动搭话间隔改成 30 秒",
+            "reply_text": "好的我这就改成 30 秒",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 1002.0,
+            "settings_write_generation": gen0,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 1006.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_t2 is not None
+    assert out_t2.aborted_stale is False
+    assert out_t2.action == "applied"
+    assert (await env.prefs.aload_global_conversation_settings_snapshot()).settings["proactiveChatInterval"] == 30
+
+    # 2. Reverse order: T2 (1002.0 -> 30) commits first, then older T1 (1000.0 -> 60)
+    #    is intercepted by the originating-turn watermark as stale and disk stays 30.
+    env.prefs.save_global_conversation_settings_versioned(
+        {"proactiveChatInterval": 120},
+        audit_origin="user",
+    )
+    gen1 = service.get_settings_write_generation("Lan")
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "proactiveChatInterval", "value": 30, "user_requested_this_change": True},
+    )
+    out_rev_t2 = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r12-1-rev-t2",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "把主动搭话间隔改成 30 秒",
+            "user_text": "帮我把主动搭话间隔改成 30 秒",
+            "reply_text": "好的我这就改成 30 秒",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 1002.0,
+            "settings_write_generation": gen1,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 1007.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_rev_t2 is not None
+    assert out_rev_t2.action == "applied"
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "proactiveChatInterval", "value": 60, "user_requested_this_change": True},
+    )
+    out_rev_t1 = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r12-1-rev-t1",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "把主动搭话间隔改成 60 秒",
+            "user_text": "帮我把主动搭话间隔改成 60 秒",
+            "reply_text": "好的我这就改成 60 秒",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 1000.0,
+            "settings_write_generation": gen1,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 1008.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_rev_t1 is not None
+    assert out_rev_t1.aborted_stale is True
+    assert out_rev_t1.reason == "stale"
+    assert (await env.prefs.aload_global_conversation_settings_snapshot()).settings["proactiveChatInterval"] == 30
+
+    # 3a. Concurrent CAS overlap (distinct target values): T2 pauses right after reading rev N
+    #     while T1 writes 60 (rev N+1); resuming T2 retries cleanly under lock and writes 30 (NOT drifted!).
+    env.prefs.save_global_conversation_settings_versioned(
+        {"proactiveChatInterval": 120},
+        audit_origin="user",
+    )
+    gen2 = service.get_settings_write_generation("Lan")
+    env.mgr.proactive_callbacks.clear()
+
+    orig_read_state = service._read_current_setting_state
+    t2_read_done = asyncio.Event()
+    resume_t2 = asyncio.Event()
+    pause_first_read = [True]
+
+    async def _pausing_read_state(spec: Any, lanlan_name: str, *, session_manager: Any = None):
+        state = await orig_read_state(spec, lanlan_name, session_manager=session_manager)
+        if pause_first_read[0] and spec.key == "proactiveChatInterval":
+            pause_first_read[0] = False
+            t2_read_done.set()
+            await asyncio.wait_for(resume_t2.wait(), timeout=5.0)
+        return state
+
+    def _route_extract(kwargs: dict[str, Any]):
+        raw_user = str(kwargs.get("raw_user_text") or "").strip()
+        target = 30 if "30" in raw_user else 60
+        return (
+            {"action": "set", "key": "proactiveChatInterval", "value": target, "user_requested_this_change": True},
+            "",
+            False,
+            raw_user,
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "_read_current_setting_state", _pausing_read_state)
+        _mock_extractor_llm(patch, _route_extract)
+        t2_task = asyncio.create_task(
+            ss_turn_check.handle_self_settings_turn_check_event(
+                {
+                    "event_id": "ev-r12-1-cas-t2",
+                    "lanlan_name": "Lan",
+                    "verdict": "promised",
+                    "task": "把主动搭话间隔改成 30 秒",
+                    "user_text": "帮我把主动搭话间隔改成 30 秒",
+                    "reply_text": "好的改成 30 秒",
+                    "lang": "zh",
+                    "conversation_id": "conv-live-1",
+                    "created_at": 1002.0,
+                    "settings_write_generation": gen2,
+                },
+                session_manager_getter=lambda name: env.managers.get(name),
+                clock=lambda: 1009.0,
+                ledger=env.ledger,
+                config_manager=env.cm,
+            )
+        )
+        try:
+            await asyncio.wait_for(t2_read_done.wait(), timeout=5.0)
+            out_cas_t1 = await ss_turn_check.handle_self_settings_turn_check_event(
+                {
+                    "event_id": "ev-r12-1-cas-t1",
+                    "lanlan_name": "Lan",
+                    "verdict": "promised",
+                    "task": "把主动搭话间隔改成 60 秒",
+                    "user_text": "帮我把主动搭话间隔改成 60 秒",
+                    "reply_text": "好的改成 60 秒",
+                    "lang": "zh",
+                    "conversation_id": "conv-live-1",
+                    "created_at": 1000.0,
+                    "settings_write_generation": gen2,
+                },
+                session_manager_getter=lambda name: env.managers.get(name),
+                clock=lambda: 1009.0,
+                ledger=env.ledger,
+                config_manager=env.cm,
+            )
+            assert out_cas_t1 is not None
+            assert out_cas_t1.action == "applied"
+            resume_t2.set()
+            out_cas_t2 = await asyncio.wait_for(t2_task, timeout=5.0)
+        finally:
+            resume_t2.set()
+            if not t2_task.done():
+                t2_task.cancel()
+                await asyncio.gather(t2_task, return_exceptions=True)
+
+    assert out_cas_t2 is not None
+    assert out_cas_t2.aborted_stale is False
+    assert out_cas_t2.action == "applied"
+    assert out_cas_t2.reason == "applied"
+    assert env.mgr.proactive_callbacks == []
+    assert (await env.prefs.aload_global_conversation_settings_snapshot()).settings["proactiveChatInterval"] == 30
+
+    # 3b. Concurrent CAS overlap (same target value=30): T2 converges to unchanged with 0 error notices.
+    env.prefs.save_global_conversation_settings_versioned(
+        {"proactiveChatInterval": 120},
+        audit_origin="user",
+    )
+    gen3 = service.get_settings_write_generation("Lan")
+    env.mgr.proactive_callbacks.clear()
+    t2_read_done_same = asyncio.Event()
+    resume_t2_same = asyncio.Event()
+    pause_same_read = [True]
+
+    async def _pausing_read_same(spec: Any, lanlan_name: str, *, session_manager: Any = None):
+        state = await orig_read_state(spec, lanlan_name, session_manager=session_manager)
+        if pause_same_read[0] and spec.key == "proactiveChatInterval":
+            pause_same_read[0] = False
+            t2_read_done_same.set()
+            await asyncio.wait_for(resume_t2_same.wait(), timeout=5.0)
+        return state
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "_read_current_setting_state", _pausing_read_same)
+        _mock_extractor_llm(
+            patch,
+            {"action": "set", "key": "proactiveChatInterval", "value": 30, "user_requested_this_change": True},
+        )
+        t2_same_task = asyncio.create_task(
+            ss_turn_check.handle_self_settings_turn_check_event(
+                {
+                    "event_id": "ev-r12-1-cas-same-t2",
+                    "lanlan_name": "Lan",
+                    "verdict": "promised",
+                    "task": "把主动搭话间隔改成 30 秒",
+                    "user_text": "帮我把主动搭话间隔改成 30 秒",
+                    "reply_text": "好的改成 30 秒",
+                    "lang": "zh",
+                    "conversation_id": "conv-live-1",
+                    "created_at": 1002.0,
+                    "settings_write_generation": gen3,
+                },
+                session_manager_getter=lambda name: env.managers.get(name),
+                clock=lambda: 1010.0,
+                ledger=env.ledger,
+                config_manager=env.cm,
+            )
+        )
+        try:
+            await asyncio.wait_for(t2_read_done_same.wait(), timeout=5.0)
+            out_same_t1 = await ss_turn_check.handle_self_settings_turn_check_event(
+                {
+                    "event_id": "ev-r12-1-cas-same-t1",
+                    "lanlan_name": "Lan",
+                    "verdict": "promised",
+                    "task": "把主动搭话间隔改成 30 秒",
+                    "user_text": "帮我把主动搭话间隔改成 30 秒",
+                    "reply_text": "好的改成 30 秒",
+                    "lang": "zh",
+                    "conversation_id": "conv-live-1",
+                    "created_at": 1000.0,
+                    "settings_write_generation": gen3,
+                },
+                session_manager_getter=lambda name: env.managers.get(name),
+                clock=lambda: 1010.0,
+                ledger=env.ledger,
+                config_manager=env.cm,
+            )
+            assert out_same_t1 is not None
+            assert out_same_t1.action == "applied"
+            resume_t2_same.set()
+            out_same_t2 = await asyncio.wait_for(t2_same_task, timeout=5.0)
+        finally:
+            resume_t2_same.set()
+            if not t2_same_task.done():
+                t2_same_task.cancel()
+                await asyncio.gather(t2_same_task, return_exceptions=True)
+
+    assert out_same_t2 is not None
+    assert out_same_t2.aborted_stale is False
+    assert out_same_t2.action == ""
+    assert out_same_t2.reason == "unchanged"
+    assert env.mgr.proactive_callbacks == []
+
+    # 4. Unrelated setting concurrency: T1 writes proactiveChatInterval=60;
+    #    concurrent T2 writes subtitleEnabled=True and succeeds.
+    env.prefs.save_global_conversation_settings_versioned(
+        {"proactiveChatInterval": 120, "subtitleEnabled": False},
+        audit_origin="user",
+    )
+    gen4 = service.get_settings_write_generation("Lan")
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "proactiveChatInterval", "value": 60, "user_requested_this_change": True},
+    )
+    out_u1 = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r12-1-unrel-1",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "把主动搭话间隔改成 60 秒",
+            "user_text": "帮我把主动搭话间隔改成 60 秒",
+            "reply_text": "好的",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 1000.0,
+            "settings_write_generation": gen4,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 1011.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_u1 is not None
+    assert out_u1.action == "applied"
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True},
+    )
+    out_u2 = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r12-1-unrel-2",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "打开字幕",
+            "user_text": "帮我打开字幕",
+            "reply_text": "好的",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 1002.0,
+            "settings_write_generation": gen4,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 1012.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_u2 is not None
+    assert out_u2.aborted_stale is False
+    assert out_u2.action == "applied"
+    snap4 = await env.prefs.aload_global_conversation_settings_snapshot()
+    assert snap4.settings["proactiveChatInterval"] == 60
+    assert snap4.settings["subtitleEnabled"] is True
+
+    # 5. MEDIUM concurrent card emission (character.voice_id):
+    #    5a) T1 emits Card 1 ("Puck") -> newer T2 ("Leda") replaces Card 1 with Card 2.
+    #    5b) Reverse: T2 ("Leda") emits Card 2 -> older T1 ("Puck") aborts as stale, Card 2 stays.
+    #    5c) User approving Card 2 (via=="turn_check") STILL bumps authoritative settings_write_generation!
+    chars = await env.cm.aload_characters()
+    catgirls = chars.setdefault(service._CHARACTER_CATGIRL_KEY, {})
+    catgirls.setdefault("Lan", {})
+    await env.cm.asave_characters(chars)
+
+    fake_catalog = {
+        "Puck": {"display_name": "Puck"},
+        "Leda": {"display_name": "Leda"},
+    }
+
+    async def _fake_collect_voices(_cm: Any) -> dict[str, dict[str, Any]]:
+        return dict(fake_catalog)
+
+    monkeypatch.setattr(service, "_collect_available_voices", _fake_collect_voices)
+    monkeypatch.setattr(env.cm, "validate_voice_id", lambda vid: vid in fake_catalog)
+
+    cards.reset_for_tests()
+    gen5 = service.get_settings_write_generation("Lan")
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "character.voice_id", "value": "Puck", "user_requested_this_change": True},
+    )
+    out_c1 = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r12-1-card-1",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "把音色换成 Puck",
+            "user_text": "帮我换成 Puck 音色",
+            "reply_text": "好的这就换 Puck",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 1000.0,
+            "settings_write_generation": gen5,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 1013.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_c1 is not None
+    assert out_c1.action == "card_sent"
+    assert service.get_settings_write_generation("Lan") == gen5
+    rows_c1 = cards.waiting_rows()
+    assert len(rows_c1) == 1
+    card_1 = cards.get_card(rows_c1[0]["task_id"])
+    assert card_1 is not None
+    assert card_1.target_value == "Puck"
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "character.voice_id", "value": "Leda", "user_requested_this_change": True},
+    )
+    out_c2 = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r12-1-card-2",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "把音色换成 Leda",
+            "user_text": "帮我换成 Leda 音色",
+            "reply_text": "好的这就换 Leda",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 1002.0,
+            "settings_write_generation": gen5,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 1014.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_c2 is not None
+    assert out_c2.aborted_stale is False
+    assert out_c2.action == "card_sent"
+    rows_c2 = cards.waiting_rows()
+    assert len(rows_c2) == 1
+    card_2_first = cards.get_card(rows_c2[0]["task_id"])
+    assert card_2_first is not None
+    assert card_2_first.target_value == "Leda"
+    assert card_2_first.question_id != card_1.question_id
+
+    # 5b: Reverse card order — T2 emits Card 2 first, older T1 aborts as stale and Card 2 stays.
+    cards.reset_for_tests()
+    service.bump_settings_write_generation("Lan", scope="character")
+    gen5b = service.get_settings_write_generation("Lan")
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "character.voice_id", "value": "Leda", "user_requested_this_change": True},
+    )
+    out_rev_c2 = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r12-1-rev-card-2",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "把音色换成 Leda",
+            "user_text": "帮我换成 Leda 音色",
+            "reply_text": "好的这就换 Leda",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 1012.0,
+            "settings_write_generation": gen5b,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 1015.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_rev_c2 is not None
+    assert out_rev_c2.action == "card_sent"
+    rows_rev = cards.waiting_rows()
+    assert len(rows_rev) == 1
+    card_2 = cards.get_card(rows_rev[0]["task_id"])
+    assert card_2 is not None
+    assert card_2.via == "turn_check"
+    assert card_2.target_value == "Leda"
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "character.voice_id", "value": "Puck", "user_requested_this_change": True},
+    )
+    out_rev_c1 = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r12-1-rev-card-1",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "把音色换成 Puck",
+            "user_text": "帮我换成 Puck 音色",
+            "reply_text": "好的这就换 Puck",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 1010.0,
+            "settings_write_generation": gen5b,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 1016.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_rev_c1 is not None
+    assert out_rev_c1.aborted_stale is True
+    assert out_rev_c1.reason == "stale"
+    assert len(cards.waiting_rows()) == 1
+    assert cards.get_card(cards.waiting_rows()[0]["task_id"]).question_id == card_2.question_id
+
+    # 5c: User approves Card 2 -> authoritative generation MUST advance even though card.via == "turn_check".
+    gen_before_approve = service.get_settings_write_generation("Lan")
+    approve_res = await service.apply_approved_card(
+        card_2,
+        session_manager=env.managers,
+        ledger=env.ledger,
+    )
+    assert approve_res["success"] is True
+    assert service.get_settings_write_generation("Lan") > gen_before_approve
+
+    # 6. Authoritative writes (via="tool" and panel save) unconditionally abort in-flight T2.
+    env.prefs.save_global_conversation_settings_versioned(
+        {"proactiveChatInterval": 120},
+        audit_origin="user",
+    )
+    gen6a = service.get_settings_write_generation("Lan")
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "proactiveChatInterval", "value": 60, "user_requested_this_change": True},
+    )
+    out_6a_t1 = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r12-1-auth-tool-t1",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "把主动搭话间隔改成 60 秒",
+            "user_text": "帮我把主动搭话间隔改成 60 秒",
+            "reply_text": "好的",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 1020.0,
+            "settings_write_generation": gen6a,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 1025.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_6a_t1 is not None
+    assert out_6a_t1.action == "applied"
+    assert service.get_settings_write_generation("Lan") == gen6a
+
+    tool_auth = await service.handle_self_settings_action(
+        lanlan_name="Lan",
+        lang="zh",
+        action="set",
+        request="把主动搭话间隔改成 90 秒",
+        raw_user_text="把主动搭话间隔改成 90 秒",
+        via="tool",
+        session_manager=env.managers,
+        ledger=env.ledger,
+        pre_extracted=extractor.ExtractedIntent(
+            action="set",
+            key="proactiveChatInterval",
+            value=90,
+            user_requested_this_change=True,
+            confidence=1.0,
+        ),
+    )
+    assert tool_auth["status"] == "applied"
+    assert service.get_settings_write_generation("Lan") > gen6a
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "proactiveChatInterval", "value": 30, "user_requested_this_change": True},
+    )
+    out_6a_t2 = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r12-1-auth-tool-t2",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "把主动搭话间隔改成 30 秒",
+            "user_text": "帮我把主动搭话间隔改成 30 秒",
+            "reply_text": "好的",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 1022.0,
+            "settings_write_generation": gen6a,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 1026.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_6a_t2 is not None
+    assert out_6a_t2.aborted_stale is True
+    assert out_6a_t2.reason == "stale"
+    assert (await env.prefs.aload_global_conversation_settings_snapshot()).settings["proactiveChatInterval"] == 90
+
+    # 6b: Panel save also unconditionally aborts in-flight T2.
+    gen6b = service.get_settings_write_generation("Lan")
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "proactiveChatInterval", "value": 60, "user_requested_this_change": True},
+    )
+    out_6b_t1 = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r12-1-auth-panel-t1",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "把主动搭话间隔改成 60 秒",
+            "user_text": "帮我把主动搭话间隔改成 60 秒",
+            "reply_text": "好的",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 1030.0,
+            "settings_write_generation": gen6b,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 1035.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_6b_t1 is not None
+    assert out_6b_t1.action == "applied"
+
+    panel_res = env.prefs.save_global_conversation_settings_versioned(
+        {"proactiveChatInterval": 45},
+        audit_origin="user",
+    )
+    assert panel_res.success is True
+    assert service.get_settings_write_generation("Lan") > gen6b
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "proactiveChatInterval", "value": 30, "user_requested_this_change": True},
+    )
+    out_6b_t2 = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r12-1-auth-panel-t2",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "把主动搭话间隔改成 30 秒",
+            "user_text": "帮我把主动搭话间隔改成 30 秒",
+            "reply_text": "好的",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 1032.0,
+            "settings_write_generation": gen6b,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 1036.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_6b_t2 is not None
+    assert out_6b_t2.aborted_stale is True
+    assert out_6b_t2.reason == "stale"
+    assert (await env.prefs.aload_global_conversation_settings_snapshot()).settings["proactiveChatInterval"] == 45
+
+    # 7. After newer sidecar T2 writes subtitleEnabled, older unable & claimed_done
+    #    on subtitleEnabled silently abort as stale with 0 proactive notices.
+    env.prefs.save_global_conversation_settings_versioned(
+        {"subtitleEnabled": False},
+        audit_origin="user",
+    )
+    env.mgr.proactive_callbacks.clear()
+    gen7 = service.get_settings_write_generation("Lan")
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True},
+    )
+    out_7_newer = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r12-1-newer-sub",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "打开字幕",
+            "user_text": "帮我打开字幕",
+            "reply_text": "好的打开字幕",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 2002.0,
+            "settings_write_generation": gen7,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 2005.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_7_newer is not None
+    assert out_7_newer.action == "applied"
+    assert service.get_settings_write_generation("Lan") == gen7
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "get", "key": "subtitleEnabled"},
+    )
+    out_7_unable = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r12-1-older-unable",
+            "lanlan_name": "Lan",
+            "verdict": "unable",
+            "task": "打开字幕",
+            "user_text": "帮我打开字幕",
+            "reply_text": "我做不到",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 2000.0,
+            "settings_write_generation": gen7,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 2006.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_7_unable is not None
+    assert out_7_unable.aborted_stale is True
+    assert out_7_unable.reason == "stale"
+    assert out_7_unable.action == ""
+    assert env.mgr.proactive_callbacks == []
+
+    out_7_claimed = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r12-1-older-claimed",
+            "lanlan_name": "Lan",
+            "verdict": "claimed_done",
+            "task": "打开字幕",
+            "user_text": "帮我打开字幕",
+            "reply_text": "已经帮你打开了",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 2000.0,
+            "settings_write_generation": gen7,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 2007.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_7_claimed is not None
+    assert out_7_claimed.aborted_stale is True
+    assert out_7_claimed.reason == "stale"
+    assert out_7_claimed.action == ""
+    assert env.mgr.proactive_callbacks == []
+
+    # 8. Unrelated character's character-scoped authoritative write MUST NOT invalidate
+    #    global ("__global__") sidecar watermarks on Lan.
+    env.prefs.save_global_conversation_settings_versioned(
+        {"proactiveChatInterval": 120},
+        audit_origin="user",
+    )
+    gen8 = service.get_settings_write_generation("Lan")
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "proactiveChatInterval", "value": 30, "user_requested_this_change": True},
+    )
+    out_8_t2 = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r12-1-char-iso-t2",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "把主动搭话间隔改成 30 秒",
+            "user_text": "帮我把主动搭话间隔改成 30 秒",
+            "reply_text": "好的我这就改成 30 秒",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 3002.0,
+            "settings_write_generation": gen8,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 3005.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_8_t2 is not None
+    assert out_8_t2.action == "applied"
+    assert (await env.prefs.aload_global_conversation_settings_snapshot()).settings["proactiveChatInterval"] == 30
+
+    # Character-scoped authoritative bump on unrelated character NekoB advances the global
+    # aggregate get_settings_write_generation(None) without bumping Lan's generation or
+    # invalidating global sidecar watermarks.
+    service.bump_settings_write_generation("NekoB", scope="character:NekoB")
+    assert service.get_settings_write_generation("Lan") == gen8
+    assert service.get_settings_write_generation(None) > gen8
+    assert service.is_turn_check_superseded_by_order(
+        "Lan",
+        setting_key="proactiveChatInterval",
+        order=(3000.0, 0),
+    ) is True
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "proactiveChatInterval", "value": 60, "user_requested_this_change": True},
+    )
+    out_8_t1 = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r12-1-char-iso-t1",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "把主动搭话间隔改成 60 秒",
+            "user_text": "帮我把主动搭话间隔改成 60 秒",
+            "reply_text": "好的我这就改成 60 秒",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 3000.0,
+            "settings_write_generation": gen8,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 3006.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_8_t1 is not None
+    assert out_8_t1.aborted_stale is True
+    assert out_8_t1.reason == "stale"
+    assert (await env.prefs.aload_global_conversation_settings_snapshot()).settings["proactiveChatInterval"] == 30
