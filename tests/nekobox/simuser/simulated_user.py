@@ -34,7 +34,6 @@ WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日"
 #: The simulated day rolls over at 04:00, not midnight: a chat at 00:30 still belongs to "today".
 DAY_ROLLOVER_HOUR = 4
 #: From which hour an event of each calendar slot has happened.
-SLOT_STARTS_AT_HOUR = {"morning": 6, "day": 12, "evening": 19, "night": 22}
 #: How many days an undisclosed fact stays on her mind.
 RECALL_DAYS = {"event": 2, "feeling": 2, "fact": 4, "preference": 4, "plan": 6, "correction": 6}
 RECENT_DIALOGUE_MESSAGES = 24
@@ -98,22 +97,30 @@ def logical_day(sim_now: dt.datetime, run_start: dt.datetime) -> int:
     return max(1, (shifted - first_midnight).days + 1)
 
 
-def facts_on_her_mind(persona: Persona, ledger: Ledger, *, sim_day: int, hour: int) -> list[tuple[Fact, str]]:
+def facts_on_her_mind(
+    persona: Persona, ledger: Ledger, *, sim_day: int, hour: int, minute: int = 0
+) -> list[tuple[Fact, str]]:
     """Calendar facts she could bring up now, each with a note for the prompt.
 
-    Only what has happened by this hour of this day, and of earlier days only
+    Only what has happened by this time of this day, and of earlier days only
     what she has not said yet and is still recent enough to be on her mind.
     """
     disclosed = ledger.disclosed_ids()
     superseded_later = {fact.supersedes for fact in persona.facts_by_id.values() if fact.supersedes}
-    # After 04:00 rollover an early-morning hour belongs to the previous day's night.
-    effective_hour = hour if hour >= DAY_ROLLOVER_HOUR else hour + 24
+    # Before the 04:00 rollover an early-morning time belongs to the previous day's night.
+    rollover = DAY_ROLLOVER_HOUR * 60
+    now_minute = hour * 60 + minute
+    if now_minute < rollover:
+        now_minute += 24 * 60
     offered: list[tuple[Fact, str]] = []
     for day in persona.days:
         if day.day > sim_day:
             break
         for event in day.events:
-            if day.day == sim_day and effective_hour < SLOT_STARTS_AT_HOUR.get(event.time, 12):
+            known_from = event.known_from_minute
+            if known_from < rollover:
+                known_from += 24 * 60  # "00:30" on a day's calendar is that day's late night
+            if day.day == sim_day and now_minute < known_from:
                 continue
             for fact in event.facts:
                 if fact.id in disclosed:
@@ -192,7 +199,9 @@ def build_turn_prompt(
 ) -> tuple[str, set[str]]:
     """The user-role prompt of one turn, and the fact ids it offers."""
     today = persona.day(context.sim_day)
-    offered = facts_on_her_mind(persona, ledger, sim_day=context.sim_day, hour=context.sim_now.hour)
+    offered = facts_on_her_mind(
+        persona, ledger, sim_day=context.sim_day, hour=context.sim_now.hour, minute=context.sim_now.minute
+    )
     offered_ids = {fact.id for fact, _note in offered}
     if offered:
         life = "\n".join(f"- [{fact.id}] {fact.text}（{note}）" for fact, note in offered)

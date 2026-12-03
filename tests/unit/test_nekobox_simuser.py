@@ -12,7 +12,7 @@ from tests.nekobox import llm
 from tests.nekobox.model_config import ModelGroupConfig
 from tests.nekobox.simuser import simulated_user as su
 from tests.nekobox.simuser.ledger import Ledger
-from tests.nekobox.simuser.persona import PersonaError, load_persona, parse_persona
+from tests.nekobox.simuser.persona import PersonaError, known_from_minute, load_persona, parse_persona
 
 START = dt.datetime(2027, 3, 1, 7, 30)
 
@@ -128,25 +128,63 @@ def test_a_persona_cannot_take_an_id_the_ledger_gives_out():
         )
 
 
+def test_an_event_is_known_from_a_part_of_the_day_or_from_a_clock_time():
+    assert [known_from_minute(slot) for slot in ("morning", "day", "evening", "night")] == [360, 720, 1140, 1320]
+    assert known_from_minute("21:10") == 21 * 60 + 10 and known_from_minute("9:05") == 545
+    for bad in ("", "noon", "25:00", "21:60", "21.10", "2110"):
+        with pytest.raises(ValueError, match="clock time"):
+            known_from_minute(bad)
+    with pytest.raises(PersonaError, match="d1-m.*clock time"):
+        _mini_persona(days=[{"day": 1, "mood": "ok", "events": [
+            {"id": "d1-m", "time": "after work", "share": "normal", "summary": "s",
+             "facts": [{"id": "d1-m-1", "kind": "event", "text": "missed the bus"}]}]}])
+
+
+def test_a_clock_time_gates_an_event_to_the_minute():
+    persona = _mini_persona(days=[{"day": 1, "mood": "ok", "events": [
+        {"id": "d1-late", "time": "21:10", "share": "normal", "summary": "s",
+         "facts": [{"id": "d1-late-1", "kind": "event", "text": "worked until nine"}]},
+        {"id": "d1-owl", "time": "00:30", "share": "normal", "summary": "s",
+         "facts": [{"id": "d1-owl-1", "kind": "event", "text": "still up past midnight"}]},
+    ]}])
+
+    def offered(hour, minute, day=1):
+        return {fact.id for fact, _ in su.facts_on_her_mind(persona, Ledger(persona), sim_day=day, hour=hour, minute=minute)}
+
+    assert offered(20, 54) == set() and offered(21, 9) == set()
+    assert offered(21, 10) == {"d1-late-1"} and offered(23, 59) == {"d1-late-1"}
+    # A time before the 04:00 rollover is that calendar day's late night.
+    assert offered(0, 29) == {"d1-late-1"} and offered(0, 30) == {"d1-late-1", "d1-owl-1"}
+
+
 def test_nothing_in_the_shipped_calendar_is_on_her_mind_before_it_happened():
-    # A fact that names a time of day belongs to an event of that part of the
-    # day: "home after nine in the evening" must not be offered at noon.
     persona = load_persona("xiaoman")
-    later_than = {
-        "morning": ("中午", "下午", "晚上", "今晚", "下班", "夜"),
-        "day": ("晚上", "今晚", "下班", "夜里", "半夜", "睡前"),
-        "evening": ("半夜", "凌晨", "夜里"),
-    }
-    early = [
-        (fact.id, event.time, fact.text)
-        for day in persona.days for event in day.events for fact in event.facts
-        if any(word in fact.text for word in later_than.get(event.time, ()))
-    ]
+
+    def offered(day, hour, minute):
+        return {fact.id for fact, _ in su.facts_on_her_mind(persona, Ledger(persona), sim_day=day, hour=hour, minute=minute)}
+
+    # The cases reviewers found, at the moments a shipped schedule opens a session.
+    assert "d03-overtime-1" not in offered(3, 20, 54) and "d03-overtime-1" in offered(3, 21, 10)
+    assert "d12-hangzhou-4" not in offered(12, 21, 0) and "d12-hangzhou-4" in offered(12, 21, 40)
+    assert "d17-launch-2" not in offered(17, 12, 30) and "d17-launch-2" in offered(17, 22, 15)
+    assert "d01-commute-1" not in offered(1, 7, 58) and "d01-commute-1" in offered(1, 13, 9)
+
+    # And as a rule: a fact that names a part of the day, or an hour of the
+    # afternoon or evening, is not known before then.
+    floors = {"中午": 12 * 60, "下午": 13 * 60, "晚上": 19 * 60, "今晚": 19 * 60, "夜里": 22 * 60, "半夜": 22 * 60}
+    digits = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10, "十一": 11}
+    early = []
+    for day in persona.days:
+        for event in day.events:
+            for fact in event.facts:
+                needed = max((floor for word, floor in floors.items() if word in fact.text), default=0)
+                for word in ("下午", "晚上"):
+                    for name, value in digits.items():
+                        if f"{word}{name}点" in fact.text:
+                            needed = max(needed, (value + 12) * 60)
+                if event.known_from_minute < needed:
+                    early.append((fact.id, event.time, fact.text))
     assert early == []
-    by_id = persona.facts_by_id
-    assert "晚上九点多" in by_id["d12-hangzhou-4"].text and "晚上十点" in by_id["d17-launch-2"].text
-    times = {event.id: event.time for day in persona.days for event in day.events}
-    assert times["d12-hangzhou-home"] == "night" and times["d17-launch-night"] == "night"
 
 
 def test_current_truth_marks_what_a_correction_superseded():

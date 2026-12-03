@@ -6,7 +6,11 @@ Both are fixed data files in ``tests/nekobox/simuser/data/``:
   facts about them (each with an id).
 - ``calendar_<id>.json`` -- what happens to them on each simulated day. Every
   event carries facts, each with an id; a fact with ``supersedes`` takes back
-  or corrects one said on an earlier day.
+  or corrects one said on an earlier day. An event's ``time`` says from when
+  on that day she knows it: a part of the day (``morning``, ``day``,
+  ``evening``, ``night``) or a clock time (``"21:10"``). "Worked late until
+  nine" is not something she can tell at seven in the evening, so anything
+  that names its own hour gets a clock time after that hour.
 
 Fact ids are what ties a sentence the simulated user says to an entry of the
 truth ledger, so the loader checks they are unique and that every
@@ -15,6 +19,7 @@ truth ledger, so the loader checks they are unique and that every
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -22,6 +27,9 @@ from typing import Any
 from tests.nekobox import paths
 
 SHARE_LEVELS = ("eager", "normal", "reluctant")
+#: The hour each named part of the day starts at.
+TIME_SLOTS = {"morning": 6, "day": 12, "evening": 19, "night": 22}
+_CLOCK_TIME = re.compile(r"^([01]?[0-9]|2[0-3]):([0-5][0-9])$")
 #: Ids of facts the simulated user made up during a run. The ledger numbers
 #: them; no fact of a persona card or calendar may use the prefix.
 IMPROVISED_PREFIX = "improvised-"
@@ -29,6 +37,16 @@ IMPROVISED_PREFIX = "improvised-"
 
 class PersonaError(ValueError):
     """A persona or calendar file is malformed."""
+
+
+def known_from_minute(time: str) -> int:
+    """Minutes after midnight for an event's ``time``: a part of the day or ``HH:MM``."""
+    if time in TIME_SLOTS:
+        return TIME_SLOTS[time] * 60
+    match = _CLOCK_TIME.match(time)
+    if match is None:
+        raise ValueError(f"time {time!r} is neither one of {sorted(TIME_SLOTS)} nor a clock time such as '21:10'")
+    return int(match.group(1)) * 60 + int(match.group(2))
 
 
 @dataclass(frozen=True)
@@ -49,6 +67,11 @@ class Event:
     share: str
     summary: str
     facts: tuple[Fact, ...]
+
+    @property
+    def known_from_minute(self) -> int:
+        """Minutes after midnight of its day from which she knows this event."""
+        return known_from_minute(self.time)
 
 
 @dataclass(frozen=True)
@@ -147,11 +170,16 @@ def parse_persona(persona_raw: dict[str, Any], calendar_raw: dict[str, Any]) -> 
                 facts.append(fact)
             if not event_id or not facts:
                 raise PersonaError(f"day {number}: an event needs an id and at least one fact")
+            event_time = str(event_raw.get("time") or "day")
+            try:
+                known_from_minute(event_time)
+            except ValueError as exc:
+                raise PersonaError(f"event {event_id!r}: {exc}") from exc
             events.append(
                 Event(
                     id=event_id,
                     day=number,
-                    time=str(event_raw.get("time") or "day"),
+                    time=event_time,
                     share=share,
                     summary=str(event_raw.get("summary") or ""),
                     facts=tuple(facts),
@@ -194,4 +222,15 @@ def load_persona(persona_id: str, *, data_dir: Path | None = None) -> Persona:
     )
 
 
-__all__ = ["IMPROVISED_PREFIX", "Day", "Event", "Fact", "Persona", "PersonaError", "load_persona", "parse_persona"]
+__all__ = [
+    "IMPROVISED_PREFIX",
+    "TIME_SLOTS",
+    "Day",
+    "Event",
+    "Fact",
+    "Persona",
+    "PersonaError",
+    "known_from_minute",
+    "load_persona",
+    "parse_persona",
+]
