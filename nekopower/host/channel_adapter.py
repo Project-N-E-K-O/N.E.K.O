@@ -310,6 +310,15 @@ def _normalize_safe_id(raw: Any) -> str:
     return value
 
 
+def _canonical_account_id(raw: Any) -> str:
+    """Normalize ``platform:actor`` by lowercasing platform only while preserving actor case."""
+    text = str(raw or "").strip()
+    if ":" not in text:
+        return text
+    plat, actor = text.split(":", 1)
+    return f"{plat.strip().lower()}:{actor.strip()}"
+
+
 def _channel_storage_key(lanlan_name: str, channel_kind: str, session_key: str) -> str:
     """Return a case-preserving storage/isolation key for one external channel.
 
@@ -380,12 +389,19 @@ async def default_group_prefilter(lanlan_name: str, messages: Sequence[dict[str,
         model_name = str(api_cfg.get("model") or "").strip()
         api_key = str(api_cfg.get("api_key") or "").strip()
         base_url = str(api_cfg.get("base_url") or "").strip()
-        if not model_name or not api_key:
+        raw_provider_type = api_cfg.get("provider_type")
+        provider_type = (
+            str(raw_provider_type).strip()
+            if isinstance(raw_provider_type, str) and raw_provider_type.strip()
+            else None
+        )
+        if not model_name or (not api_key and provider_type != "chatgpt"):
             return False
         llm = create_chat_llm(
             model=model_name,
             api_key=api_key,
             base_url=base_url or None,
+            provider_type=provider_type,
             max_completion_tokens=settings.MESSENGER_PREFILTER_OUTPUT_MAX_TOKENS,
             timeout=settings.MESSENGER_PREFILTER_TIMEOUT_SECONDS,
             max_retries=0,
@@ -905,12 +921,13 @@ class ExternalChannelAdapter:
         if not isinstance(pre_owner, dict) or pre_owner.get("loaded") is False:
             await self._ledger.run(revert_confirming)
             raise RuntimeError("owner_bind_failed")
+        canonical_account = _canonical_account_id(account_id)
         pre_owner_accounts = {
-            str(a.get("account_id") or "").strip().lower()
+            _canonical_account_id(a.get("account_id"))
             for a in (pre_owner.get("accounts") or ())
-            if isinstance(a, dict) and str(a.get("account_id") or "").strip()
+            if isinstance(a, dict) and _canonical_account_id(a.get("account_id"))
         }
-        was_owner_before = account_id.lower() in pre_owner_accounts
+        was_owner_before = canonical_account in pre_owner_accounts
 
         async def _compensate_unbind(extra_accounts: Sequence[str] = ()) -> bool:
             targets: list[str] = []
@@ -922,11 +939,11 @@ class ExternalChannelAdapter:
                 if isinstance(item, str) and item.strip():
                     candidates.append(item.strip())
             for cand in candidates:
-                low = cand.lower()
-                if low in pre_owner_accounts or low in seen:
+                canon = _canonical_account_id(cand)
+                if not canon or canon in pre_owner_accounts or canon in seen:
                     continue
-                seen.add(low)
-                targets.append(cand)
+                seen.add(canon)
+                targets.append(canon)
             if not targets:
                 return True
             all_ok = True
@@ -973,15 +990,15 @@ class ExternalChannelAdapter:
                 logger.warning("[Messenger] owner post-check unreadable for %s; keeping confirming lock", account_id)
                 return
             post_owner_map = {
-                str(a.get("account_id") or "").strip().lower(): str(a.get("account_id") or "").strip()
+                _canonical_account_id(a.get("account_id")): _canonical_account_id(a.get("account_id"))
                 for a in (post_owner.get("accounts") or ())
-                if isinstance(a, dict) and str(a.get("account_id") or "").strip()
+                if isinstance(a, dict) and _canonical_account_id(a.get("account_id"))
             }
             still_bound: list[str] = []
             for cand in [account_id, *reported_added]:
-                low = cand.lower()
-                if low not in pre_owner_accounts and low in post_owner_map:
-                    still_bound.append(post_owner_map[low])
+                canon = _canonical_account_id(cand)
+                if canon and canon not in pre_owner_accounts and canon in post_owner_map:
+                    still_bound.append(post_owner_map[canon])
             if still_bound:
                 compensated = await _compensate_unbind(still_bound)
                 if not compensated:
@@ -1482,32 +1499,33 @@ class ExternalChannelAdapter:
         """Return True if ``sender_id``, its trust entity, or any linked account is in ``share:no``."""
         if not blocked:
             return False
-        raw_key = f"{platform}:{sender_id}".lower()
-        if raw_key in cache:
-            return cache[raw_key]
-        if raw_key in blocked:
-            cache[raw_key] = True
+        account_id = _canonical_account_id(f"{platform}:{sender_id}")
+        if account_id in cache:
+            return cache[account_id]
+        if account_id in blocked or account_id.lower() in blocked:
+            cache[account_id] = True
             return True
         matched = False
         try:
-            profile = await self._memory_bridge.get_trust_profile(raw_key)
+            profile = await self._memory_bridge.get_trust_profile(account_id)
         except Exception:  # noqa: BLE001 - fail-closed when trust profile cannot be read
-            cache[raw_key] = True
+            cache[account_id] = True
             return True
         if not isinstance(profile, dict) or profile.get("loaded", True) is False:
             # Fail-closed: when share:no entries exist and linked identity cannot be resolved,
             # exclude cross-group participant subject so stale session history rotates safely.
-            cache[raw_key] = True
+            cache[account_id] = True
             return True
-        ent = str(profile.get("entity_id") or "").strip().lower()
-        if ent and ent in blocked:
+        ent = str(profile.get("entity_id") or "").strip()
+        if ent and (ent in blocked or ent.lower() in blocked):
             matched = True
         else:
             for linked in profile.get("entity_accounts") or ():
-                if str(linked).strip().lower() in blocked:
+                linked_key = _canonical_account_id(linked)
+                if linked_key and (linked_key in blocked or linked_key.lower() in blocked):
                     matched = True
                     break
-        cache[raw_key] = matched
+        cache[account_id] = matched
         return matched
 
     async def _build_channel_policy(

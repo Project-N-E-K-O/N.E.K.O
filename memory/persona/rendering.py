@@ -1669,7 +1669,7 @@ class RenderingMixin:
             for note_entry in authorized_notes:
                 if not isinstance(note_entry, dict):
                     continue
-                if note_entry.get('source') != 'messenger_note':
+                if note_entry.get('source') != 'messenger_note' and note_entry.get('messenger_note') is not True:
                     continue
                 if note_entry.get('absorbed') is True or note_entry.get('subject_archived_at'):
                     continue

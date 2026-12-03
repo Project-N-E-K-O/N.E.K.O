@@ -1589,7 +1589,9 @@ class FactDedupResolver:
                     _fold_survivor_provenance(existing, cand)
                     if exist_source == 'messenger_note' and cand_source == 'user_observation':
                         # Higher-trust user observation corroborated a scoped messenger note:
-                        # monotonically upgrade survivor source without reopening Stage-2 on scoped rows.
+                        # monotonically upgrade survivor source without reopening Stage-2 on scoped rows,
+                        # while preserving live-note rendering eligibility until absorbed.
+                        existing['messenger_note'] = True
                         existing['source'] = 'user_observation'
                     if is_private_pair:
                         from memory.long_term_sync import merge_fact_source_evidence

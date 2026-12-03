@@ -783,6 +783,7 @@ class WritePipelineMixin:
                             'tags',
                             'event_start_at',
                             'importance',
+                            'messenger_note',
                         )
                         extra_snapshot = {
                             k: (
@@ -793,12 +794,15 @@ class WritePipelineMixin:
                             for k in extra_keys
                             if k in existing
                         }
+                        prev_source = existing.get('source', self._SOURCE_DEFAULT)
                         upgraded_snapshots.append((
                             existing,
-                            existing.get('source', self._SOURCE_DEFAULT),
+                            prev_source,
                             existing.get('signal_processed'),
                             extra_snapshot,
                         ))
+                        if prev_source == 'messenger_note':
+                            existing['messenger_note'] = True
                         existing['source'] = 'user_observation'
                         if memory_subject is None:
                             existing['importance'] = max(
@@ -1058,6 +1062,8 @@ class WritePipelineMixin:
                 fact_entry.update(source_provenance.get(id(fact), {}))
                 if memory_subject is not None:
                     fact_entry.update(memory_subject.as_entry_fields())
+                if source == 'messenger_note':
+                    fact_entry['messenger_note'] = True
                 if request_provenance and source == 'user_observation':
                     # Whitelisted, request-derived fields only. Model-produced
                     # lookalike keys never enter request_provenance.

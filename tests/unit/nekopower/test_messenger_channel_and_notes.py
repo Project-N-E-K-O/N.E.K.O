@@ -2104,3 +2104,182 @@ async def test_round3_codex_fixes_downlink_pagination_default_char_and_pairing_r
     finally:
         await adapter.shutdown()
         await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_round4_codex_fixes_case_preservation_prefilter_provider_and_upgraded_note_render(
+    tmp_path: Path, isolated_trust_pool: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify actor-case preservation in pairing & share:no, prefilter provider_type forwarding, and upgraded messenger_note rendering."""
+    from nekopower.host.channel_adapter import default_group_prefilter
+    from nekopower.host.service import NekoPowerHost
+    from memory.introspection import _filter_live_messenger_notes
+    from memory.persona import PersonaManager
+    from memory.scopes import MemorySubject
+
+    del isolated_trust_pool
+    await trust_store.adeclare_platform_identity_scope(
+        "qq", channel="napcat", actor_scope="global", conversation_scope="global", asserted_by="test"
+    )
+
+    host = NekoPowerHost(root=tmp_path / "host_round4")
+    bridge = _InMemoryScopedBridge()
+    fake_channels = _FakeChannelService(host.ledger)
+
+    async def _noop_push(_pid: str, _item: dict[str, Any]) -> bool:
+        return True
+
+    adapter = ExternalChannelAdapter(
+        ledger=host.ledger,
+        paths=host.paths,
+        channels=fake_channels,  # type: ignore[arg-type]
+        memory_bridge=bridge,  # type: ignore[arg-type]
+        downlink_pusher=_noop_push,
+        debounce_seconds=0.0,
+        default_lanlan_provider=lambda: "Xiao8",
+    )
+    try:
+        await adapter.bind_plugin_platform("qq-bridge", "qq")
+
+        # 1. Pairing compensation preserves actor case: existing owner qq:Alice vs newly paired qq:alice.
+        await trust_store.abind_owner_account("qq:Alice", bound_by="user_pairing_code")
+        assert trust_store.trust_snapshot().is_owner_account("qq:Alice") is True
+        assert trust_store.trust_snapshot().is_owner_account("qq:alice") is False
+
+        p_lower = await adapter.start_pairing_code()
+        claim_res = await adapter.handle_inbound(
+            "qq-bridge",
+            {
+                "platform": "qq",
+                "chat_type": "dm",
+                "external_chat_id": "dm_alice_lower",
+                "sender_id": "alice",
+                "external_message_id": "m_pair_lower_alice",
+                "text": p_lower["code"],
+            },
+        )
+        assert claim_res["accepted"] is True and claim_res["pairing_claimed"] is True
+
+        orig_ledger_run = host.ledger.run
+
+        async def _fail_mark_confirmed(fn: Any) -> Any:
+            if getattr(fn, "__name__", "") == "mark_confirmed":
+                raise RuntimeError("disk_full_case")
+            return await orig_ledger_run(fn)
+
+        monkeypatch.setattr(host.ledger, "run", _fail_mark_confirmed)
+        try:
+            with pytest.raises(RuntimeError, match="disk_full_case"):
+                await adapter.confirm_pairing_code(p_lower["code"])
+        finally:
+            monkeypatch.setattr(host.ledger, "run", orig_ledger_run)
+
+        # qq:alice MUST have been compensated/unbound while qq:Alice remains owner!
+        assert trust_store.trust_snapshot().is_owner_account("qq:Alice") is True
+        assert trust_store.trust_snapshot().is_owner_account("qq:alice") is False
+
+        # 2. _speaker_is_share_no queries trust profile with case-preserved account ID.
+        eid_mixed = await trust_store.aensure_account("qq:MixedUser")
+        await trust_store.abind_account("qq:linked_alt_42", eid_mixed, bound_by="test_setup")
+        await adapter.set_share_no(eid_mixed, blocked=True, platform="qq")
+        blocked = await adapter._share_no_set()
+        looked_up: list[str] = []
+        orig_profile = bridge.get_trust_profile
+
+        async def _spy_profile(acc: str) -> dict[str, Any] | None:
+            looked_up.append(acc)
+            return await orig_profile(acc)
+
+        bridge.get_trust_profile = _spy_profile  # type: ignore[method-assign]
+        try:
+            assert await adapter._speaker_is_share_no("qq", "MixedUser", blocked, {}) is True
+            assert "qq:MixedUser" in looked_up
+        finally:
+            bridge.get_trust_profile = orig_profile  # type: ignore[method-assign]
+
+        # 3. default_group_prefilter forwards provider_type (e.g. custom anthropic gateway & chatgpt).
+        import utils.config_manager as cm_mod
+        import utils.llm_client as llm_mod
+
+        captured_llm_kwargs: list[dict[str, Any]] = []
+
+        class _FakeCM:
+            def __init__(self, cfg: dict[str, Any]) -> None:
+                self._cfg = cfg
+
+            def get_model_api_config(self, tier: str) -> dict[str, Any]:
+                assert tier == "recognition"
+                return dict(self._cfg)
+
+        class _FakeLLM:
+            async def ainvoke(self, _msgs: Any) -> Any:
+                return type("_Resp", (), {"content": '{"reply": true}'})()
+
+        def _fake_create_chat_llm(**kwargs: Any) -> Any:
+            captured_llm_kwargs.append(kwargs)
+            return _FakeLLM()
+
+        monkeypatch.setattr(
+            cm_mod,
+            "get_config_manager",
+            lambda **_kw: _FakeCM({
+                "model": "claude-haiku-custom",
+                "api_key": "k-anth",
+                "base_url": "https://custom-gateway.example/v1",
+                "provider_type": "anthropic",
+            }),
+        )
+        monkeypatch.setattr(llm_mod, "create_chat_llm", _fake_create_chat_llm)
+        assert await default_group_prefilter("Xiao8", [{"id": 1, "sender_id": "u1", "text": "hello?"}]) is True
+        assert captured_llm_kwargs[-1]["provider_type"] == "anthropic"
+
+        # 4. Messenger note upgraded to user_observation keeps rendering until absorbed.
+        from memory.facts import FactStore
+
+        mem_dir = tmp_path / "mem_round4"
+        mem_dir.mkdir(parents=True, exist_ok=True)
+        store = FactStore()
+        monkeypatch.setattr(store._config_manager, "memory_dir", mem_dir)
+        subj = MemorySubject.create("group_chat", "qq:grp_upgrade")
+        r1 = await store._apersist_new_facts(
+            "Xiao8Round4",
+            [{"text": "Always post sprint notes in Markdown", "entity": "master", "importance": 6, "source": "messenger_note"}],
+            subject=subj,
+            semantic_dedup=False,
+        )
+        assert len(r1) == 1 and r1[0].get("source") == "messenger_note" and r1[0].get("messenger_note") is True
+
+        # Corroborating identical scoped user_observation upgrades source while preserving messenger_note=True.
+        await store._apersist_new_facts(
+            "Xiao8Round4",
+            [{"text": "Always post sprint notes in Markdown", "entity": "master", "importance": 7, "source": "user_observation"}],
+            subject=subj,
+            semantic_dedup=False,
+        )
+        all_facts = await store.aload_facts("Xiao8Round4")
+        assert len(all_facts) == 1
+        upgraded = all_facts[0]
+        assert upgraded["source"] == "user_observation"
+        assert upgraded.get("messenger_note") is True
+
+        live = _filter_live_messenger_notes(all_facts)
+        assert len(live) == 1 and live[0]["text"] == "Always post sprint notes in Markdown"
+
+        pm = PersonaManager()
+        monkeypatch.setattr(pm._config_manager, "memory_dir", mem_dir)
+        rendered = await pm.arender_persona_markdown(
+            "Xiao8Round4",
+            pending_reflections=[],
+            confirmed_reflections=[],
+            subjects=[subj],
+            include_legacy_private=False,
+            scoped_notes=live,
+        )
+        assert "Always post sprint notes in Markdown" in rendered
+
+        # Once absorbed, it no longer renders as a live note.
+        upgraded["absorbed"] = True
+        assert _filter_live_messenger_notes(all_facts) == []
+    finally:
+        await adapter.shutdown()
+        await host.shutdown()

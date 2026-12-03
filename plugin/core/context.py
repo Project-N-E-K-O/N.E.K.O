@@ -534,10 +534,8 @@ class PluginContext:
 
         def _unsubscribe() -> None:
             with self._runtime_lock:
-                try:
+                with contextlib.suppress(ValueError):
                     self._messenger_outbound_handlers.remove(handler)
-                except ValueError:
-                    pass
 
         return _unsubscribe
 

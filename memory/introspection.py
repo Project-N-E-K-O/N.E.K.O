@@ -303,14 +303,18 @@ async def arender_injected_memory(
 
 
 def _filter_live_messenger_notes(facts: list[dict] | None) -> list[dict]:
-    """Return active, unabsorbed, non-archived ``messenger_note`` scoped facts."""
+    """Return active, unabsorbed, non-archived messenger-note scoped facts.
+
+    Honors both ``source == 'messenger_note'`` and the preserved ``messenger_note: True``
+    origin marker so a note corroborated into ``user_observation`` keeps rendering until absorbed.
+    """
     if not isinstance(facts, list) or not facts:
         return []
     out: list[dict] = []
     for entry in facts:
         if not isinstance(entry, dict):
             continue
-        if entry.get('source') != 'messenger_note':
+        if entry.get('source') != 'messenger_note' and entry.get('messenger_note') is not True:
             continue
         if entry.get('absorbed') is True:
             continue
