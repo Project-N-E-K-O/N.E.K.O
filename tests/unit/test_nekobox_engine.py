@@ -1,0 +1,236 @@
+"""The nekobox orchestrator's session logic, driven with stand-ins for stack, page and user.
+
+No stack, no network, no model: the stand-ins keep a fake simulated clock and
+script what each side answers, so the tests can look at what the orchestrator
+does between them -- the order of a session, the proactive timer while the
+window lingers, and what a walked-away user does not do.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import time
+
+import pytest
+
+from tests.nekobox.config import load_run_config
+from tests.nekobox.engine import Engine
+from tests.nekobox.frontend.headless import FrontendError, Turn
+from tests.nekobox.recorder import RunRecorder
+from tests.nekobox.schedule import PlannedSession
+from tests.nekobox.simuser.ledger import Ledger
+from tests.nekobox.simuser.simulated_user import SimUserMessage
+
+START = dt.datetime(2027, 3, 1, 7, 30)
+
+
+class FakeStack:
+    """Keeps simulated time: it only moves when the orchestrator asks."""
+
+    main_url = "http://127.0.0.1:1"
+
+    def __init__(self) -> None:
+        self.sim_epoch = START.timestamp()
+        self.advances: list[float] = []
+
+    def _clock(self) -> dict:
+        return {
+            "sim_epoch": self.sim_epoch,
+            "real_epoch": time.time(),
+            "sim_now": dt.datetime.fromtimestamp(self.sim_epoch).isoformat(timespec="seconds"),
+        }
+
+    async def advance(self, *, to_epoch=None, by_seconds=None, max_real_seconds=0.0) -> dict:
+        target = to_epoch if to_epoch is not None else self.sim_epoch + by_seconds
+        jumped = max(0.0, target - self.sim_epoch)
+        self.sim_epoch = max(self.sim_epoch, target)
+        self.advances.append(jumped)
+        return {"stats": {"reached": True, "steps": 1, "jumped_seconds": jumped, "real_seconds": 0.0}, "clock": self._clock()}
+
+    async def wait_quiet(self, max_real_seconds=30.0) -> dict:
+        return {"quiet": True, "clock": self._clock()}
+
+    async def calls(self, since=0) -> dict:
+        return {"next": since, "calls": [], "totals": {}}
+
+    async def wakes(self, since=0) -> dict:
+        return {"next": since, "origins": [], "wakes": []}
+
+
+class FakePage:
+    def __init__(self, *, greeting: str = "", fail_first_send: bool = False) -> None:
+        self.connected = False
+        self.turn_in_progress = False
+        self.closed_by_server = ""
+        self.greeting = greeting
+        self.fail_first_send = fail_first_send
+        self.sent: list[str] = []
+        self.log: list[str] = []
+        self._pushed: list[Turn] = []
+
+    async def open(self) -> None:
+        self.connected = True
+        self.log.append("open")
+
+    async def close(self) -> None:
+        self.connected = False
+        self.log.append("close")
+
+    async def greeting_check(self) -> None:
+        self.log.append("greeting_check")
+        if self.greeting:
+            self._pushed.append(Turn(kind="unsolicited", text=self.greeting, end_marker="turn end agent_callback"))
+
+    async def send_text(self, text: str, *, timeout: float = 0.0) -> Turn:
+        self.log.append("send")
+        if self.fail_first_send:
+            self.fail_first_send = False
+            raise FrontendError("session_failed")
+        self.sent.append(text)
+        return Turn(kind="reply", request_id=f"r{len(self.sent)}", text=f"reply to {text}", real_seconds=1.0)
+
+    def take_unsolicited(self) -> list[Turn]:
+        turns, self._pushed = self._pushed, []
+        return turns
+
+    async def analyze_emotion(self, text: str) -> dict:
+        self.log.append("emotion")
+        return {"status": 200, "body": {"emotion": "neutral"}}
+
+    async def proactive_chat(self, *, enabled_modes, base_interval_seconds) -> dict:
+        self.log.append("proactive")
+        self._pushed.append(Turn(kind="unsolicited", text="are you there?", end_marker="turn end"))
+        return {"status": 200, "body": {"action": "chat", "reason_code": "CHAT_DELIVERED", "source_mode": "chat"}}
+
+
+class FakeUser:
+    """Says ``m1``, ``m2`` ... and leaves when the planned number of turns is reached."""
+
+    def __init__(self) -> None:
+        self.contexts = []
+
+    async def next_message(self, context, dialogue) -> SimUserMessage:
+        self.contexts.append((context.trigger, context.turn_index, context.planned_turns, len(dialogue)))
+        return SimUserMessage(text=f"m{len(self.contexts)}", end_session=context.turn_index >= context.planned_turns)
+
+    def record(self, message, context) -> int:
+        return 0
+
+
+def _engine(tmp_path, *, page: FakePage, reply_probability: float = 0.0, max_requests: int = 3) -> Engine:
+    config = load_run_config("one_day")
+    config.proactive.reply_probability = reply_probability
+    config.proactive.max_requests_per_linger = max_requests
+    engine = Engine(config, run_dir=tmp_path / "run", log=lambda _line: None)
+    engine.recorder = RunRecorder(tmp_path / "record")
+    engine.ledger = Ledger(engine.persona)
+    engine.stack = FakeStack()
+    engine.front = page
+    engine.simuser = FakeUser()
+    engine._note_clock(engine.stack._clock())
+    return engine
+
+
+def _session(ending: str, *, turns: int = 2, linger: float = 600.0) -> PlannedSession:
+    return PlannedSession(
+        session_id="d01-morning", day=1, kind="morning", start=START + dt.timedelta(minutes=30),
+        planned_turns=turns, ending=ending, linger_seconds=linger,
+    )
+
+
+def _conversation(engine: Engine) -> list[tuple[str, str, str]]:
+    return [(row["role"], row["kind"], row["text"]) for row in engine.recorder.read_stream("conversation")]
+
+
+async def test_a_session_runs_in_page_order_and_spends_simulated_time(tmp_path):
+    page = FakePage(greeting="morning!")
+    engine = _engine(tmp_path, page=page, max_requests=0)
+    session = _session("close")
+    assert await engine._run_session(session) is True
+    # Fast-forward to the session, open the page, greet, then the turns, then close.
+    assert engine.stack.advances[0] == pytest.approx(1800.0, abs=2.0)
+    assert page.log[:2] == ["open", "greeting_check"]
+    assert page.log[-1] == "close" and page.connected is False
+    assert _conversation(engine) == [
+        ("assistant", "greeting", "morning!"),
+        ("user", "message", "m1"),
+        ("assistant", "reply", "reply to m1"),
+        ("user", "message", "m2"),
+        ("assistant", "reply", "reply to m2"),
+    ]
+    # The page asks for an expression after each reply.
+    assert page.log.count("emotion") == 2
+    # The first turn knows the window was just opened; reading, typing and lingering all took simulated time.
+    assert engine.simuser.contexts[0][0] == "open" and engine.simuser.contexts[1][0] == "chat"
+    elapsed = engine.stack.sim_epoch - session.start.timestamp()
+    assert elapsed >= session.linger_seconds
+    rows = engine.recorder.read_stream("conversation")
+    assert rows[1]["sim_time"] > rows[0]["sim_time"] and rows[-1]["sim_day"] == 1
+
+
+async def test_proactive_requests_stop_at_the_cap_and_a_walked_away_user_stays_silent(tmp_path):
+    page = FakePage()
+    engine = _engine(tmp_path, page=page, reply_probability=1.0, max_requests=3)
+    assert await engine._run_session(_session("walk_away", linger=3000.0)) is True
+    assert page.log.count("proactive") == 3
+    assert page.sent == ["m1", "m2"]  # nothing after the session's own turns
+    kinds = [kind for _role, kind, _text in _conversation(engine)]
+    assert kinds.count("proactive") == 3 and kinds[-3:] == ["proactive"] * 3
+    events = [event for event in engine.recorder.read_stream("events") if event["event"] == "proactive_request"]
+    assert [event["action"] for event in events] == ["chat"] * 3
+    assert all("real_seconds" in event for event in events)
+    # No request within 20 simulated seconds of her last message.
+    last_message = engine._last_user_message_epoch
+    first_request = dt.datetime.fromisoformat(events[0]["sim_time"]).timestamp()
+    assert first_request - last_message >= 20.0
+
+
+async def test_a_user_still_at_the_screen_may_answer_a_proactive_message(tmp_path):
+    page = FakePage()
+    engine = _engine(tmp_path, page=page, reply_probability=1.0, max_requests=1)
+    assert await engine._run_session(_session("close", linger=900.0)) is True
+    assert page.log.count("proactive") == 1
+    assert len(page.sent) > 2  # she answered after the proactive message
+    triggers = [trigger for trigger, *_rest in engine.simuser.contexts]
+    assert "proactive" in triggers
+
+
+async def test_proactive_disabled_means_no_request_but_the_linger_still_passes(tmp_path):
+    page = FakePage()
+    engine = _engine(tmp_path, page=page)
+    engine.config.proactive.enabled = False
+    session = _session("close", linger=300.0)
+    assert await engine._run_session(session) is True
+    assert "proactive" not in page.log
+    assert engine.stack.sim_epoch - session.start.timestamp() >= 300.0
+
+
+async def test_one_failed_exchange_is_retried_and_two_in_a_row_end_the_session(tmp_path):
+    page = FakePage(fail_first_send=True)
+    engine = _engine(tmp_path, page=page, max_requests=0)
+    assert await engine._run_session(_session("close")) is True
+    assert engine._counts["turn_failures"] == 1 and len(page.sent) >= 1
+
+    class AlwaysFailing(FakePage):
+        async def send_text(self, text: str, *, timeout: float = 0.0) -> Turn:
+            raise FrontendError("session_failed")
+
+    broken = AlwaysFailing()
+    engine = _engine(tmp_path / "second", page=broken, max_requests=0)
+    assert await engine._run_session(_session("close")) is False
+    assert engine._counts["turn_failures"] == 2
+    assert broken.connected is False  # the page is closed even after a broken session
+    assert "proactive" not in broken.log
+
+
+async def test_a_reply_without_text_counts_as_a_failed_turn(tmp_path):
+    class Mute(FakePage):
+        async def send_text(self, text: str, *, timeout: float = 0.0) -> Turn:
+            self.sent.append(text)
+            return Turn(kind="reply", request_id="r", text="", statuses=["LLM_CONNECTION_EXHAUSTED"])
+
+    engine = _engine(tmp_path, page=Mute(), max_requests=0)
+    assert await engine._run_session(_session("close")) is False
+    # Her messages were sent and are on record; there is no reply to record.
+    assert [kind for _role, kind, _text in _conversation(engine)] == ["message", "message"]
+    failed = [event for event in engine.recorder.read_stream("events") if event["event"] == "reply_failed"]
+    assert failed and failed[0]["turn"]["statuses"] == ["LLM_CONNECTION_EXHAUSTED"]
