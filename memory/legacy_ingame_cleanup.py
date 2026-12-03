@@ -104,7 +104,7 @@ _GAME_CONTEXT_CUE_RE = re.compile(
     r"\b(?:play(?:ing|ed)?|beat(?:en)?|finish(?:ed|ing)?|grind(?:ing)?|stream(?:ing)?|game|gaming|minigame|"
     r"gacha|ranked\s+(?:match|game|mode|queue)|solo\s+queue|raid(?:ed|ing)?|dungeon|quest|loot|craft(?:ed|ing)?|"
     r"boss\s*(?:fight|battle|rush|raid)|(?:final|mini|raid|world|dungeon)\s+boss|beat(?:en)?\s+(?:the\s+)?boss|"
-    r"speedrun|(?:unlock(?:ed|ing)?(?:\s+all)?|100%)\s+achievements?|dlc|co-?op|multiplayer|singleplayer|rpg|mmo|fps|moba)\b|"
+    r"speedrun|(?:unlock(?:ed|ing)?\s+(?:[a-z0-9'\x1a]+\s+){0,3}|100%\s+)achievements?|dlc|co-?op|multiplayer|singleplayer|rpg|mmo|fps|moba)\b|"
     r"ゲーム|遊ん|プレイ|ガチャ|クリア|게임|플레이|가챠|과금|클리어|игр|juego|jugando|jogo|jogando)",
     re.I,
 )

@@ -2416,6 +2416,8 @@ def test_split_clauses_handles_nul_bytes_and_extract_ignores_game_words_inside_q
         ("g1_ach_zh", "在《星海工坊》解锁了全成就"),
         ("g1_ach_zh2", "在《空洞骑士》解锁了一个隐藏成就"),
         ("g1_ach_en", 'unlocked all achievements in "Hades"'),
+        ("g1_ach_en2", 'unlocked an achievement in "Hades"'),
+        ("g1_ach_en3", 'unlocked a hidden achievement in "Hades"'),
     ):
         batch_game_quote = [
             _fact("g0", "在 Terraria 里建了传送塔", created=day_quoted),
