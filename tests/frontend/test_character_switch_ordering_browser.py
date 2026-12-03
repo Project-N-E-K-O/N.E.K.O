@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 BOOTSTRAP_SCRIPT = PROJECT_ROOT / "static" / "app" / "app-interpage" / "bootstrap-resources-and-model-reload.js"
 RELAY_SCRIPT = PROJECT_ROOT / "static" / "app" / "app-interpage" / "guide-message-relay.js"
 CHARACTER_SCRIPT = PROJECT_ROOT / "static" / "app" / "app-character.js"
+INDEX_TEMPLATE = PROJECT_ROOT / "templates" / "index.html"
 
 
 def _open_same_origin_blank(page: Page, running_server: str) -> None:
@@ -143,3 +145,60 @@ def test_initial_page_revision_rejects_delayed_older_switch_in_real_browser(
         "stateRevision": 921,
         "begins": 0,
     }
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("initial_model", ["live2d", "pngtuber"])
+def test_cold_2d_start_loads_three_only_when_switching_to_vrm(page: Page, initial_model: str):
+    three_loader = next(
+        script
+        for script in re.findall(r'<script type="module">(.*?)</script>', INDEX_TEMPLATE.read_text(encoding="utf-8"), re.S)
+        if "window.__nekoLoadThreeModule = " in script
+    )
+    three_requests = []
+
+    def serve_three(route):
+        three_requests.append(route.request.url)
+        route.fulfill(content_type="text/javascript", body="export const REVISION = 'test';")
+
+    page.route("**/three.js", serve_three)
+    page.route(
+        "**/api/characters",
+        lambda route: route.fulfill(json={"猫娘": {"B": {"model_type": "vrm", "vrm": "/user_vrm/B.vrm"}}}),
+    )
+    page.route(
+        "http://neko.test/",
+        lambda route: route.fulfill(
+            content_type="text/html",
+            body=f"""
+                <!doctype html>
+                <script type="importmap">{{"imports": {{"three": "/three.js"}}}}</script>
+                <script>
+                    window.appState = {{}};
+                    window.lanlan_config = {{ lanlan_name: 'A', model_type: '{initial_model}' }};
+                    window.showStatusToast = message => {{ window.lastToast = message; }};
+                    window.invalidatePendingMusicSearch = () => {{}};
+                    window.addEventListener('three-ready', () => {{
+                        window.VRMCore = {{}};
+                        window.VRMManager = class {{
+                            async initThreeJS() {{}}
+                            async loadModel(url) {{
+                                this.currentModel = {{ url, vrm: {{}} }};
+                            }}
+                        }};
+                        window.dispatchEvent(new Event('vrm-modules-ready'));
+                    }}, {{ once: true }});
+                </script>
+                <script type="module">{three_loader}</script>
+            """,
+        )
+    )
+
+    page.goto("http://neko.test/", wait_until="load")
+    page.add_script_tag(path=str(CHARACTER_SCRIPT))
+    assert page.evaluate("typeof window.__nekoLoadThreeModule") == "function"
+    assert three_requests == []
+
+    assert page.evaluate("window.handleCatgirlSwitch('B', 'A')") is True, page.evaluate("window.lastToast")
+    assert three_requests == ["http://neko.test/three.js"]
+    assert page.evaluate("window.vrmManager.currentModel.url") == "/user_vrm/B.vrm"

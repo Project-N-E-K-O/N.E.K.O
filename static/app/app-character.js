@@ -1476,6 +1476,12 @@
                     console.info('[猫娘切换] 使用默认 VRM 模型:', vrmModelPath);
                 }
 
+                // 从 Live2D 或 PNGTuber 切入 VRM 时，先触发按需加载，vrm-init.js 才会收到 three-ready。
+                if (!window.THREE && typeof window.__nekoLoadThreeModule === 'function') {
+                    await window.__nekoLoadThreeModule();
+                    throwIfStale();
+                }
+
                 // 确保 VRM 管理器已初始化
                 console.log('[猫娘切换] 检查VRM管理器 - 存在:', !!window.vrmManager, '已初始化:', window.vrmManager?._isInitialized);
 
