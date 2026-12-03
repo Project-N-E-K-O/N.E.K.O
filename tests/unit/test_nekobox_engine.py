@@ -7,8 +7,11 @@ window lingers, and what a walked-away user does not do.
 """
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
+import json
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -95,20 +98,28 @@ class FakePage:
         leftover, self._pushed = self._pushed, []
         return leftover
 
-    async def aclose(self) -> None:
-        await self.close()
+    async def aclose(self) -> list[Turn]:
+        return await self.close()
 
     async def greeting_check(self) -> None:
         self.log.append("greeting_check")
         if self.greeting:
             self._pushed.append(Turn(kind="unsolicited", text=self.greeting, end_marker="turn end agent_callback"))
 
-    async def send_text(self, text: str, *, timeout: float = 0.0) -> Turn:
+    async def begin_text(self, text: str) -> str:
+        """Send a message. A failure here means it never went out."""
         self.log.append("send")
         if self.fail_first_send:
             self.fail_first_send = False
             raise FrontendError("session_failed")
         self.sent.append(text)
+        return text
+
+    async def wait_reply(self, pending: str, *, timeout: float = 0.0) -> Turn:
+        return await self.reply_to(pending, timeout=timeout)
+
+    async def reply_to(self, text: str, *, timeout: float = 0.0) -> Turn:
+        """What comes back for a message that was sent; the scripted part of a stand-in."""
         return Turn(kind="reply", request_id=f"r{len(self.sent)}", text=f"reply to {text}", real_seconds=1.0)
 
     def take_unsolicited(self) -> list[Turn]:
@@ -136,6 +147,7 @@ class FakeUser:
         return SimUserMessage(text=f"m{len(self.contexts)}", end_session=context.turn_index >= context.planned_turns)
 
     def record(self, message, context) -> int:
+        self.recorded = getattr(self, "recorded", []) + [message.text]
         return 0
 
 
@@ -234,7 +246,7 @@ async def test_one_failed_exchange_is_retried_and_two_in_a_row_end_the_session(t
     assert engine._counts["turn_failures"] == 1 and len(page.sent) >= 1
 
     class AlwaysFailing(FakePage):
-        async def send_text(self, text: str, *, timeout: float = 0.0) -> Turn:
+        async def begin_text(self, text: str) -> str:
             raise FrontendError("session_failed")
 
     broken = AlwaysFailing()
@@ -247,8 +259,7 @@ async def test_one_failed_exchange_is_retried_and_two_in_a_row_end_the_session(t
 
 async def test_a_reply_without_text_counts_as_a_failed_turn(tmp_path):
     class Mute(FakePage):
-        async def send_text(self, text: str, *, timeout: float = 0.0) -> Turn:
-            self.sent.append(text)
+        async def reply_to(self, text: str, *, timeout: float = 0.0) -> Turn:
             return Turn(kind="reply", request_id="r", text="", statuses=["LLM_CONNECTION_EXHAUSTED"])
 
     engine = _engine(tmp_path, page=Mute(), max_requests=0)
@@ -280,8 +291,7 @@ async def test_a_late_answer_to_an_earlier_message_is_not_recorded_as_proactive(
     # being answered. It keeps its request id, and that is how it is told from
     # a message NEKO sent on its own.
     class LatePage(FakePage):
-        async def send_text(self, text: str, *, timeout: float = 0.0) -> Turn:
-            self.sent.append(text)
+        async def reply_to(self, text: str, *, timeout: float = 0.0) -> Turn:
             if len(self.sent) == 1:
                 return Turn(kind="reply", request_id="r1", error="timeout", real_seconds=timeout)
             if len(self.sent) == 2:
@@ -396,7 +406,7 @@ async def test_the_stack_is_stopped_whatever_the_wind_down_trips_over(tmp_path):
     # An answer with a key missing, and a page that will not close: neither
     # leaves the child running, and neither keeps the run from being summed up.
     class StuckPage(FakePage):
-        async def aclose(self) -> None:
+        async def aclose(self) -> list[Turn]:
             raise RuntimeError("the page will not close")
 
     engine = _engine(tmp_path / "second", page=StuckPage())
@@ -423,8 +433,8 @@ async def test_a_socket_the_server_dropped_is_recorded_as_the_servers_doing(tmp_
         def window_open(self) -> bool:
             return "open" in self.log and self.log[-1] != "close"
 
-        async def send_text(self, text: str, *, timeout: float = 0.0) -> Turn:
-            reply = await super().send_text(text, timeout=timeout)
+        async def reply_to(self, text: str, *, timeout: float = 0.0) -> Turn:
+            reply = await super().reply_to(text, timeout=timeout)
             self.connected = False
             self.closed_by_server = "1006"
             self._pushed.append(Turn(kind="unsolicited", text="I was just say", error="connection closed mid-turn"))
@@ -558,6 +568,8 @@ async def test_winding_down_asks_nothing_of_a_child_that_is_gone(tmp_path):
     await engine._wind_down()
     events = [event["event"] for event in engine.recorder.read_stream("events")]
     assert asked == [] and "collect_failed" not in events and "wind_down_failed" not in events
+    # ... and the record says that nothing could be fetched, instead of saying nothing.
+    assert "collect_skipped" in events
     # The window is still closed and what it held is still filed.
     assert "page_closed" in events and page.connected is False and engine.stack.stopped == 1
     assert "still there?" in [row["text"] for row in engine.recorder.read_stream("conversation")]
@@ -570,15 +582,150 @@ async def test_a_window_that_will_not_close_still_gets_its_client_closed_and_the
                 raise RuntimeError("the window will not close")
             return await super().close()
 
-        async def aclose(self) -> None:
+        async def aclose(self) -> list[Turn]:
             self.log.append("aclose")
-            await self.close()
+            return await self.close()
 
     page = StuckWindowPage()
     engine = _engine(tmp_path, page=page, max_requests=0)
     await page.open()
+    page._pushed.append(Turn(kind="unsolicited", text="still there?", end_marker="turn end"))
     engine._page_session = _session("close", turns=1)
     assert (await engine._wind_down())[0] == 0
     assert "aclose" in page.log and page.connected is False and engine.stack.stopped == 1
+    # What the window held is not lost with the failed close: it comes out when the page is closed for good.
+    rows = engine.recorder.read_stream("conversation")
+    assert [(row["session_id"], row["kind"], row["text"], row["taken_at"]) for row in rows] == [
+        ("d01-morning", "proactive", "still there?", "close")
+    ]
     problems = [event["step"] for event in engine.recorder.read_stream("events") if event["event"] == "wind_down_failed"]
     assert "closing the window" in problems and "closing the page" not in problems
+
+
+async def test_a_message_that_was_sent_is_on_record_before_its_reply_is_awaited(tmp_path):
+    # The run is cut off while NEKO is still answering. The message had gone
+    # out, so the product knows it; the conversation and the ledger must too.
+    class Interrupted(Exception):
+        pass
+
+    class CutOffPage(FakePage):
+        async def reply_to(self, text: str, *, timeout: float = 0.0) -> Turn:
+            raise Interrupted("stopped while waiting for the reply")
+
+    page = CutOffPage()
+    engine = _engine(tmp_path, page=page, max_requests=0)
+    with pytest.raises(Interrupted):
+        await engine._run_session(_session("close", turns=2))
+    assert page.sent == ["m1"]
+    assert _conversation(engine) == [("user", "message", "m1")]
+    assert engine.simuser.recorded == ["m1"]
+    assert [item["text"] for item in engine.dialogue] == ["m1"]
+
+    # A message that could not be sent is in neither: nothing was said.
+    engine = _engine(tmp_path / "second", page=FakePage(fail_first_send=True), max_requests=0)
+    await engine._user_turn(_session("close"), turn_index=1, planned_turns=2, trigger="open")
+    assert _conversation(engine) == [] and getattr(engine.simuser, "recorded", []) == []
+
+
+async def test_a_run_that_stops_mid_session_lets_the_stack_settle_before_the_last_figures(tmp_path):
+    # Closing the window makes the product end the session, which can take a
+    # model call. Taken straight away, the figures would miss it.
+    page = FakePage()
+    engine = _engine(tmp_path, page=page, max_requests=0)
+    order: list[str] = []
+    real_close, real_net, real_wait_quiet = page.close, engine.stack.net, engine.stack.wait_quiet
+
+    async def close():
+        order.append("close")
+        return await real_close()
+
+    async def wait_quiet(max_real_seconds=30.0) -> dict:
+        order.append(f"settle {max_real_seconds:.0f}s")
+        return await real_wait_quiet(max_real_seconds)
+
+    async def net() -> dict:
+        order.append("figures")
+        return await real_net()
+
+    async def linger(_session) -> None:
+        raise EngineError("fast-forward made no progress")
+
+    engine._linger = linger
+    with pytest.raises(EngineError):
+        await engine._run_session(_session("close", turns=1))
+    page.close, engine.stack.wait_quiet, engine.stack.net = close, wait_quiet, net
+    await engine._wind_down()
+    assert order[:3] == ["close", "settle 30s", "figures"]
+
+    # A run that ended between sessions has no window to close and nothing to wait for.
+    order.clear()
+    await engine._wind_down()
+    assert "settle 30s" not in order
+
+
+async def test_a_batch_from_the_child_is_recorded_whole_or_not_at_all(tmp_path):
+    engine = _engine(tmp_path, page=FakePage(), max_requests=0)
+    good = {"sim_time": START.timestamp(), "host": "a", "status": 200}
+
+    async def calls(since=0) -> dict:
+        if since == 0:
+            return {"next": 2, "calls": [dict(good), {"host": "b", "status": 200}]}  # the second has no time
+        return {"next": since, "calls": []}
+
+    engine.stack.calls = calls
+    with pytest.raises(KeyError):
+        await engine._collect_from_child()
+    # Nothing of the batch was written and the cursor stayed: no half batch to be written again.
+    assert engine.recorder.read_stream("neko_calls") == [] and engine._neko_call_cursor == 0
+
+    async def calls_fixed(since=0) -> dict:
+        return {"next": 2, "calls": [dict(good), {**good, "host": "b"}]} if since == 0 else {"next": since, "calls": []}
+
+    engine.stack.calls = calls_fixed
+    await engine._collect_from_child()
+    await engine._collect_from_child()
+    assert [row["host"] for row in engine.recorder.read_stream("neko_calls")] == ["a", "b"]
+    assert engine._neko_call_cursor == 2
+
+
+async def test_an_interrupted_run_is_still_wound_down_and_summed_up(tmp_path, monkeypatch):
+    # Ctrl-C reaches the run as a cancellation. It ends the run, but the stack
+    # is stopped and the summary written before the interruption is passed on.
+    from tests.nekobox import engine as engine_module
+
+    def harness(where, failing_with):
+        engine = _engine(where, page=FakePage(), max_requests=0)
+        stack, page = engine.stack, engine.front
+
+        async def start() -> dict:
+            return {"clock": stack._clock()}
+
+        stack.start = start
+        guard = SimpleNamespace(roots=lambda: [], take_recorded=lambda: [])
+        monkeypatch.setattr(engine_module.stack_process, "arm_write_guard", lambda: guard)
+        monkeypatch.setattr(engine_module.stack_process, "pick_ports", lambda plan, base: {})
+        monkeypatch.setattr(engine_module.stack_process, "StackProcess", lambda *args, **kwargs: stack)
+        monkeypatch.setattr(engine_module, "HeadlessFrontend", lambda *args, **kwargs: page)
+        engine.prepare = lambda: None
+        engine.layout = SimpleNamespace()
+        engine.plan = [_session("close", turns=1)]
+        engine._summarize = lambda **fields: {"failure": fields["failure"], "exit_code": fields["exit_code"]}
+
+        async def run_session(session) -> bool:
+            raise failing_with
+
+        engine._run_session = run_session
+        return engine
+
+    engine = harness(tmp_path / "interrupted", asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        await engine.run()
+    summary = json.loads((tmp_path / "interrupted" / "record" / "summary.json").read_text(encoding="utf-8"))
+    assert summary == {"failure": "interrupted", "exit_code": 0} and engine.stack.stopped == 1
+    assert (tmp_path / "interrupted" / "record" / "wakes.json").is_file()
+    assert "run_interrupted" in [event["event"] for event in engine.recorder.read_stream("events")]
+
+    # An ordinary failure is summed up the same way, and returned, not raised.
+    engine = harness(tmp_path / "failed", EngineError("two sessions in a row failed"))
+    summary = await engine.run()
+    assert summary["failure"].startswith("EngineError") and engine.stack.stopped == 1

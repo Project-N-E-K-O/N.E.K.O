@@ -57,6 +57,9 @@ SESSION_KIND_LABEL = {"morning": "早上", "noon": "中午", "evening": "晚上"
 MAX_EXTRA_TURNS = 4
 MAX_PROACTIVE_REPLY_TURNS = 3
 MAX_CONSECUTIVE_SESSION_FAILURES = 2
+#: How long (real seconds) a run that stopped inside a session lets the stack
+#: settle after its window is closed, before the last figures are taken.
+WIND_DOWN_QUIET_SECONDS = 30.0
 EMBEDDING_MODEL_FILE = Path("data") / "embedding_models" / "local-text-retrieval-v1" / "onnx" / "model_quantized.onnx"
 
 _PROMPT_NOW = re.compile(r"现在时间是[^。\\\"]{0,80}")
@@ -232,14 +235,22 @@ class Engine:
         """Pull what the child has observed since the last pull: outbound calls and wake-ups."""
         assert self.stack is not None and self.recorder is not None
         batch = await self.stack.calls(self._neko_call_cursor)
-        for call in batch["calls"]:
-            call["sim_time"] = dt.datetime.fromtimestamp(call["sim_time"]).isoformat(timespec="seconds")
+        # A whole batch is read and converted before any of it is written. An
+        # entry of the wrong shape then leaves record and cursor as they were,
+        # instead of half a batch that the next pull would write a second time.
+        calls = [
+            {**call, "sim_time": dt.datetime.fromtimestamp(call["sim_time"]).isoformat(timespec="seconds")}
+            for call in batch["calls"]
+        ]
+        next_call_cursor = batch["next"]
+        for call in calls:
             self.recorder.append("neko_calls", call)
-        self._neko_call_cursor = batch["next"]
+        self._neko_call_cursor = next_call_cursor
         wakes = await self.stack.wakes(self._wake_cursor)
-        self._wake_log["origins"] = wakes["origins"]
-        self._wake_log["wakes"].extend(wakes["wakes"])
-        self._wake_cursor = wakes["next"]
+        origins, new_wakes, next_wake_cursor = wakes["origins"], list(wakes["wakes"]), wakes["next"]
+        self._wake_log["origins"] = origins
+        self._wake_log["wakes"].extend(new_wakes)
+        self._wake_cursor = next_wake_cursor
 
     # ------------------------------------------------------------------- set-up
 
@@ -364,11 +375,14 @@ class Engine:
         context.sim_now = sent_at
         context.sim_day = logical_day(sent_at, self.config.start)
         try:
-            reply = await self.front.send_text(message.text, timeout=speed.turn_timeout_real_seconds)
+            pending = await self.front.begin_text(message.text)
         except FrontendError as exc:
             self._event("send_failed", session_id=session.session_id, error=str(exc)[:300])
             self._counts["turn_failures"] += 1
             return None
+        # The message is with NEKO now. It goes into the conversation and the
+        # ledger before the wait for the answer: a run cut off during that wait
+        # would otherwise leave the product knowing what the record does not.
         self._last_user_message_epoch = sent_at.timestamp()
         written = self.simuser.record(message, context)
         self._say(
@@ -377,6 +391,7 @@ class Engine:
             ledger_entries=written, end_session=message.end_session, parse_error=message.parse_error,
             unknown_fact_ids=message.unknown_fact_ids,
         )
+        reply = await self.front.wait_reply(pending, timeout=speed.turn_timeout_real_seconds)
         for turn in self.front.take_unsolicited():
             self._record_unsolicited(turn, session, kind="proactive")
         if reply.error or not reply.text:
@@ -538,7 +553,10 @@ class Engine:
                 closed_by="server" if server_close else "client", server_close=server_close,
             )
         if self.stack is None or not self.stack.alive():
-            return  # nothing to ask a child that is gone
+            # Nothing to ask a child that is gone. Said out loud: what it did
+            # after the last pull is not in the record, and that should show.
+            self._event("collect_skipped", session_id=session.session_id, reason="the stack is not running")
+            return
         try:
             await self._collect_from_child()
         except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError) as exc:
@@ -562,19 +580,27 @@ class Engine:
         token_usage: dict[str, Any] = {}
         net: dict[str, Any] = {}
         child_totals: dict[str, Any] = {}
+        # The session whose window is still open, if the run stopped inside one,
+        # and what its unsolicited messages are: the greeting while it loads.
+        stopped_in = self._page_session
+        stopped_kind = "greeting" if self._page_opening else "proactive"
         try:
-            if self._page_session is not None:
-                # The run stopped in the middle of a session: its window is
-                # still open and may hold messages nobody has taken. They are
-                # filed under that session like at any other close -- as its
-                # greeting if the window had not finished loading.
+            if stopped_in is not None:
+                # The window may hold messages nobody has taken. They are filed
+                # under that session like at any other close.
                 try:
-                    await self._close_page(
-                        self._page_session, ok=False, ending="run_stopped",
-                        unsolicited_kind="greeting" if self._page_opening else "proactive",
-                    )
+                    await self._close_page(stopped_in, ok=False, ending="run_stopped", unsolicited_kind=stopped_kind)
                 except Exception as exc:  # noqa: BLE001 - a window that will not close must not cost the summary
                     self._wind_down_problem("closing the window", exc)
+                if self.stack.alive():
+                    # Closing the window makes the product end the session, which
+                    # can take a model call. A run that ends normally has waited
+                    # for the stack to settle; one that stops here waits too, or
+                    # that call would be cut off by the stop below and missed.
+                    try:
+                        await self.stack.wait_quiet(WIND_DOWN_QUIET_SECONDS)
+                    except Exception as exc:  # noqa: BLE001 - the figures are taken anyway
+                        self._wind_down_problem("waiting for the stack to settle", exc)
             if self.stack.alive():
                 try:
                     await self._collect_from_child()
@@ -589,7 +615,11 @@ class Engine:
                     self._wind_down_problem("collecting from the child", exc)
         finally:
             try:
-                await self.front.aclose()
+                # Empty unless closing the window failed above: then this is
+                # where what the window held finally comes out.
+                for turn in await self.front.aclose() or []:
+                    if stopped_in is not None:
+                        self._record_unsolicited(turn, stopped_in, kind=stopped_kind, taken_at="close")
             except Exception as exc:  # noqa: BLE001 - a page that will not close must not cost the summary
                 self._wind_down_problem("closing the page", exc)
             finally:
@@ -627,6 +657,7 @@ class Engine:
         _quiet_closed_socket_noise(asyncio.get_running_loop())
         self._started_real = time.monotonic()
         failure = ""
+        interrupted: BaseException | None = None
         token_usage: dict[str, Any] = {}
         net: dict[str, Any] = {}
         child_totals: dict[str, Any] = {}
@@ -654,6 +685,14 @@ class Engine:
             failure = f"{type(exc).__name__}: {exc}"[:2000]
             self.log(f"[nekobox] run failed: {failure}")
             self.recorder.append("events", {"event": "run_failed", "error": failure, "traceback": traceback.format_exc()[-4000:]})
+        except (asyncio.CancelledError, KeyboardInterrupt) as exc:
+            # Ctrl-C. The run ends here, but not without its record: it is wound
+            # down and summed up like any other, and the interruption is raised
+            # again once that is on disk.
+            interrupted = exc
+            failure = "interrupted"
+            self.log("[nekobox] run interrupted; winding down and writing the summary")
+            self._event("run_interrupted")
         finally:
             exit_code, token_usage, net, child_totals = await self._wind_down()
         after = realroot.snapshot(roots)
@@ -675,6 +714,8 @@ class Engine:
         )
         self.recorder.write_json("wakes.json", self._wake_log)
         self.recorder.write_json("summary.json", summary)
+        if interrupted is not None:
+            raise interrupted
         return summary
 
     # ------------------------------------------------------------------- summary

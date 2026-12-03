@@ -256,6 +256,15 @@ def test_a_run_that_cannot_be_set_up_is_reported_as_a_configuration_problem(monk
         assert cli.main(["run", "--config", "one_day"]) == 2
         assert str(error) in capsys.readouterr().err
 
+    # Ctrl-C is neither: the run has wound itself down and written its summary, and says where.
+    async def interrupted(self):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(engine_module.Engine, "run", interrupted)
+    assert cli.main(["run", "--config", "one_day"]) == 130
+    said = capsys.readouterr().err
+    assert "interrupted" in said and "one_day-" in said
+
 
 def _cli_load(*arguments: str):
     parser_arguments = ["plan", "--config", "one_day", *arguments]

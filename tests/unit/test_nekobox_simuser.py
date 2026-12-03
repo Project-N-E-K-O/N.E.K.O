@@ -296,6 +296,63 @@ def test_correction_note_depends_on_whether_the_original_was_said():
     assert "改口" in note_said and "trip next Wednesday" in note_said
 
 
+def test_her_mood_is_the_mood_of_this_time_of_day():
+    # A day's mood sums the day up; given to her in the morning it tells her
+    # what the evening brings, and she would say it as if it had happened.
+    shipped = load_persona("xiaoman")
+
+    def mood(day, hour, minute=0):
+        return su.mood_now(shipped.day(day), hour=hour, minute=minute)
+
+    # The two a reviewer found: made up with her flatmate at 20:30 on day 13,
+    # lost at badminton at 21:30 on day 11.
+    assert "和好" not in mood(13, 8, 12) and "和好" in mood(13, 20, 30)
+    assert "输球" not in mood(11, 8, 0) and "输球" not in mood(11, 16, 0) and "输球" in mood(11, 21, 30)
+    assert "尝试了新东西" not in mood(11, 15, 29) and "尝试了新东西" in mood(11, 15, 30)
+    assert "加班" not in mood(3, 20, 54) and "加班" in mood(3, 21, 10)
+    # After midnight it is still that day's night: the evening's mood holds.
+    assert "和好" in mood(13, 1, 0)
+    # A day without changes has one mood all day.
+    assert mood(10, 8) == mood(10, 23) == shipped.day(10).mood
+    # Day by day through the shipped calendar: the word that gives a later event
+    # away is in her mood from the moment that event is known, and not a minute
+    # before -- in particular not in the morning, when most days' first session is.
+    gives_away = {
+        2: ("出差", "day"), 3: ("加班", "21:10"), 7: ("吵架", "day"), 8: ("被夸", "day"), 9: ("肩颈疼", "evening"),
+        11: ("输球", "21:30"), 12: ("顺利", "evening"), 13: ("和好", "20:30"), 14: ("收拾", "16:00"),
+        15: ("感冒", "13:00"), 16: ("在家办公", "day"), 17: ("上线", "day"), 18: ("没去打球", "evening"),
+    }
+    for day_number, (word, when) in gives_away.items():
+        at = known_from_minute(when)
+        assert word not in mood(day_number, 8, 0), (day_number, mood(day_number, 8, 0))
+        assert word not in mood(day_number, (at - 1) // 60, (at - 1) % 60), day_number
+        assert word in mood(day_number, at // 60, at % 60), (day_number, mood(day_number, at // 60, at % 60))
+    assert {day.day for day in shipped.days if day.mood_changes} == set(gives_away)
+    # Every change is a different mood from the morning's, at a time the calendar can read.
+    for day in shipped.days:
+        for change_time, change_mood in day.mood_changes:
+            assert change_mood and change_mood != day.mood and known_from_minute(change_time) >= 0
+
+    persona = _mini_persona(days=[{"day": 1, "mood": "fine", "mood_changes": [{"time": "21:30", "mood": "sore loser"}],
+                                   "events": [{"id": "d1-e", "time": "21:30", "share": "normal", "summary": "s",
+                                               "facts": [{"id": "d1-e-1", "kind": "event", "text": "lost the match"}]}]}])
+    ledger = Ledger(persona)
+
+    def prompt_at(hour):
+        context = su.TurnContext(session_id="s", session_kind="evening", sim_now=dt.datetime(2027, 3, 1, hour, 0), sim_day=1,
+                                 turn_index=1, planned_turns=3, character_name="Neko")
+        return su.build_turn_prompt(persona, ledger, context, [])[0]
+
+    assert "现在的心情：fine" in prompt_at(20) and "sore loser" not in prompt_at(20) and "lost the match" not in prompt_at(20)
+    assert "现在的心情：sore loser" in prompt_at(22) and "lost the match" in prompt_at(22)
+
+    for bad in ([{"time": "after work", "mood": "x"}], [{"time": "21:30", "mood": ""}]):
+        with pytest.raises(PersonaError, match="mood change"):
+            _mini_persona(days=[{"day": 1, "mood": "fine", "mood_changes": bad, "events": [
+                {"id": "d1-e", "time": "day", "share": "normal", "summary": "s",
+                 "facts": [{"id": "d1-e-1", "kind": "event", "text": "x"}]}]}])
+
+
 def test_turn_prompt_carries_time_notes_and_dialogue_but_no_future():
     persona = _mini_persona()
     ledger = Ledger(persona)

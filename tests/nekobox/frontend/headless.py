@@ -44,6 +44,14 @@ PING_INTERVAL_SECONDS = 30.0
 _TURN_END_MARKERS = ("turn end", "turn abandoned")
 
 
+@dataclass(frozen=True)
+class PendingReply:
+    """A user message that has been sent and whose reply is still to come."""
+
+    request_id: str
+    started: float
+
+
 class FrontendError(RuntimeError):
     """The main server did not behave the way the page expects."""
 
@@ -203,9 +211,12 @@ class HeadlessFrontend:
             self._session_events.get_nowait()
         return leftover
 
-    async def aclose(self) -> None:
-        await self.close()
-        await self._http.aclose()
+    async def aclose(self) -> list[Turn]:
+        """Close the window if it is still open, and the HTTP client. Returns what :meth:`close` returned."""
+        try:
+            return await self.close()
+        finally:
+            await self._http.aclose()
 
     # ----------------------------------------------------------------- websocket
 
@@ -384,12 +395,26 @@ class HeadlessFrontend:
 
     async def send_text(self, text: str, *, timeout: float = 240.0) -> Turn:
         """Send one user message and wait for the reply to it."""
+        return await self.wait_reply(await self.begin_text(text), timeout=timeout)
+
+    async def begin_text(self, text: str) -> PendingReply:
+        """Send one user message, without waiting for the reply.
+
+        Once this returns the message is with the server: it is part of the
+        conversation whatever becomes of the answer. Raises
+        :class:`FrontendError` when it could not be sent.
+        """
         if not self.connected:
             raise FrontendError("the page is not open")
         await self._ensure_text_session()
         request_id = self._next_request_id()
         started = time.perf_counter()
         await self._send({"action": "stream_data", "data": text, "input_type": "text", "request_id": request_id})
+        return PendingReply(request_id=request_id, started=started)
+
+    async def wait_reply(self, pending: PendingReply, *, timeout: float = 240.0) -> Turn:
+        """Wait for the reply to a message sent with :meth:`begin_text`."""
+        request_id, started = pending.request_id, pending.started
         deadline = started + timeout
         while True:
             remaining = deadline - time.perf_counter()
@@ -494,4 +519,4 @@ def _json_or_text(response: httpx.Response) -> Any:
         return response.text[:500]
 
 
-__all__ = ["FrontendError", "HeadlessFrontend", "Turn"]
+__all__ = ["FrontendError", "HeadlessFrontend", "PendingReply", "Turn"]

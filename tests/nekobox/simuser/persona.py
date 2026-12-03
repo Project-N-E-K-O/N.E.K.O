@@ -77,8 +77,14 @@ class Event:
 @dataclass(frozen=True)
 class Day:
     day: int
+    #: Her mood from waking up. It must not give away anything that only
+    #: happens later that day; what does goes into ``mood_changes``.
     mood: str
     events: tuple[Event, ...]
+    #: ``(time, mood)``: the mood from that time of the day on, in the same
+    #: notation as an event's ``time``. A day's mood is as much something she
+    #: knows as its events are: "lost the match" is no morning mood.
+    mood_changes: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass
@@ -185,7 +191,19 @@ def parse_persona(persona_raw: dict[str, Any], calendar_raw: dict[str, Any]) -> 
                     facts=tuple(facts),
                 )
             )
-        days.append(Day(day=number, mood=str(day_raw.get("mood") or ""), events=tuple(events)))
+        mood_changes = []
+        for change in day_raw.get("mood_changes") or []:
+            change_time, change_mood = str(change.get("time") or ""), str(change.get("mood") or "")
+            try:
+                known_from_minute(change_time)
+            except ValueError as exc:
+                raise PersonaError(f"day {number}: mood change: {exc}") from exc
+            if not change_mood:
+                raise PersonaError(f"day {number}: a mood change at {change_time!r} has no mood")
+            mood_changes.append((change_time, change_mood))
+        days.append(
+            Day(day=number, mood=str(day_raw.get("mood") or ""), events=tuple(events), mood_changes=tuple(mood_changes))
+        )
     days.sort(key=lambda day: day.day)
     if [day.day for day in days] != list(range(1, len(days) + 1)):
         raise PersonaError("calendar days must be 1..N without gaps")

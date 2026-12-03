@@ -28,7 +28,7 @@ from typing import Any, Callable
 from tests.nekobox.llm import LlmCallRecord, LlmError, LlmReply, chat_completion
 from tests.nekobox.model_config import ModelGroupConfig
 from tests.nekobox.simuser.ledger import Ledger
-from tests.nekobox.simuser.persona import Fact, Persona
+from tests.nekobox.simuser.persona import Fact, Persona, known_from_minute
 
 WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 #: The simulated day rolls over at 04:00, not midnight: a chat at 00:30 still belongs to "today".
@@ -97,6 +97,22 @@ def logical_day(sim_now: dt.datetime, run_start: dt.datetime) -> int:
     return max(1, (shifted - first_midnight).days + 1)
 
 
+def _minute_of_her_day(minute_of_day: int) -> int:
+    """Minutes since the midnight her day started on: before the 04:00 rollover it is still yesterday's night."""
+    return minute_of_day + 24 * 60 if minute_of_day < DAY_ROLLOVER_HOUR * 60 else minute_of_day
+
+
+def mood_now(day: Any, *, hour: int, minute: int = 0) -> str:
+    """Her mood at this time of ``day``: the latest mood change she has reached, else the day's own."""
+    now_minute = _minute_of_her_day(hour * 60 + minute)
+    mood, since = day.mood, -1
+    for change_time, change_mood in day.mood_changes:
+        change_minute = _minute_of_her_day(known_from_minute(change_time))
+        if since < change_minute <= now_minute:
+            mood, since = change_mood, change_minute
+    return mood
+
+
 def facts_on_her_mind(
     persona: Persona, ledger: Ledger, *, sim_day: int, hour: int, minute: int = 0
 ) -> list[tuple[Fact, str]]:
@@ -110,19 +126,13 @@ def facts_on_her_mind(
     """
     disclosed = ledger.disclosed_ids()
     superseded_later = {fact.supersedes for fact in persona.facts_by_id.values() if fact.supersedes}
-    # Before the 04:00 rollover an early-morning time belongs to the previous day's night.
-    rollover = DAY_ROLLOVER_HOUR * 60
-    now_minute = hour * 60 + minute
-    if now_minute < rollover:
-        now_minute += 24 * 60
+    now_minute = _minute_of_her_day(hour * 60 + minute)
 
     def known_by_now(day_number: int, event: Any) -> bool:
         if day_number != sim_day:
             return day_number < sim_day
-        known_from = event.known_from_minute
-        if known_from < rollover:
-            known_from += 24 * 60  # "00:30" on a day's calendar is that day's late night
-        return now_minute >= known_from
+        # "00:30" on a day's calendar is that day's late night.
+        return now_minute >= _minute_of_her_day(event.known_from_minute)
 
     known_events = [(day, event) for day in persona.days for event in day.events if known_by_now(day.day, event)]
     outdated = {fact.supersedes for _day, event in known_events for fact in event.facts if fact.supersedes}
@@ -205,6 +215,9 @@ def build_turn_prompt(
 ) -> tuple[str, set[str]]:
     """The user-role prompt of one turn, and the fact ids it offers."""
     today = persona.day(context.sim_day)
+    # The mood of this time of the day, not of the day as a whole: one that sums
+    # up the evening would tell her in the morning what has not happened yet.
+    mood = mood_now(today, hour=context.sim_now.hour, minute=context.sim_now.minute) if today else ""
     offered = facts_on_her_mind(
         persona, ledger, sim_day=context.sim_day, hour=context.sim_now.hour, minute=context.sim_now.minute
     )
@@ -236,7 +249,7 @@ def build_turn_prompt(
     prompt = (
         f"# 现在\n现在是 {context.sim_now.strftime('%Y-%m-%d %H:%M')} {weekday}，这是你认识它之后的第 {context.sim_day} 天。"
         f"{SESSION_KIND_TEXT.get(context.session_kind, '')}。"
-        f"{'今天的心情：' + today.mood + '。' if today and today.mood else ''}\n\n"
+        f"{'现在的心情：' + mood + '。' if mood else ''}\n\n"
         f"# 你生活里到现在为止发生的、还没跟它说过的事（每条前面是 id）\n{life}\n\n"
         f"# 你已经跟它说过的事（别当新鲜事再讲一遍，可以接着聊）\n{said}\n\n"
         f"# 你之前临场说过的事（要和它们保持一致，再提到时把 id 写进 revealed）\n{improvised_text}\n\n"
@@ -406,5 +419,6 @@ __all__ = [
     "facts_on_her_mind",
     "interpret_reply",
     "logical_day",
+    "mood_now",
     "parse_reply",
 ]

@@ -82,9 +82,15 @@ def cmd_run(args: argparse.Namespace) -> int:
     from tests.nekobox.stack.provision import ProvisionError
 
     config = _load(args)
+    engine = None
     try:
         engine = Engine(config)
         summary = asyncio.run(engine.run())
+    except KeyboardInterrupt:
+        # The run winds itself down and writes its summary before this arrives.
+        where = f" What was recorded until then is in {engine.run_dir}." if engine is not None else ""
+        print(f"nekobox: interrupted.{where}", file=sys.stderr)
+        return 130
     except (EngineError, keys.KeyError_, PersonaError, RunConfigError, ProvisionError, StackError) as exc:
         # All of these stop a run before the stack starts: a key that is
         # missing, a character or language there is no template for, no free

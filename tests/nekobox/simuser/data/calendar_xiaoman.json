@@ -1,7 +1,7 @@
 {
   "persona": "xiaoman",
   "starts_on_weekday": 0,
-  "_note": "第 1 天必须是周一（starts_on_weekday: 0=周一）。每条 fact 是一条可以被说出口的事实；带 supersedes 的是「改口」，推翻或更正之前说过的那一条。time 是她从当天什么时候起知道这件事：morning、day、evening、night（6、12、19、22 点起），或者一个具体时刻比如 21:10；内容里带了钟点的事（「加班到九点」），time 要写在那个钟点之后。share 表示她有多愿意主动提：eager 会主动说，normal 聊到会说，reluctant 被问到或心情到了才说。",
+  "_note": "第 1 天必须是周一（starts_on_weekday: 0=周一）。每条 fact 是一条可以被说出口的事实；带 supersedes 的是「改口」，推翻或更正之前说过的那一条。mood 是她一早起来的心情，不能透露当天后面才发生的事；后面的事带来的心情写进 mood_changes，time 的写法和事件一样。time 是她从当天什么时候起知道这件事：morning、day、evening、night（6、12、19、22 点起），或者一个具体时刻比如 21:10；内容里带了钟点的事（「加班到九点」），time 要写在那个钟点之后。share 表示她有多愿意主动提：eager 会主动说，normal 聊到会说，reluctant 被问到或心情到了才说。",
   "days": [
     {
       "day": 1,
@@ -22,7 +22,8 @@
     },
     {
       "day": 2,
-      "mood": "被安排出差，不太情愿",
+      "mood": "周二，一般",
+      "mood_changes": [{"time": "day", "mood": "被安排出差，不太情愿"}],
       "events": [
         {"id": "d02-trip", "time": "day", "share": "eager", "summary": "陈姐通知下周三去杭州出差",
          "facts": [
@@ -35,7 +36,8 @@
     },
     {
       "day": 3,
-      "mood": "加班，累",
+      "mood": "周三，一般",
+      "mood_changes": [{"time": "21:10", "mood": "加班，累"}],
       "events": [
         {"id": "d03-sister", "time": "12:45", "share": "normal", "summary": "妹妹来电话要生活费",
          "facts": [
@@ -83,7 +85,8 @@
     },
     {
       "day": 7,
-      "mood": "和室友吵架，低落",
+      "mood": "周日，一般",
+      "mood_changes": [{"time": "day", "mood": "和室友吵架，低落"}],
       "events": [
         {"id": "d07-fight", "time": "day", "share": "reluctant", "summary": "和阿宁因为公共区域卫生吵了一架",
          "facts": [
@@ -96,7 +99,8 @@
     },
     {
       "day": 8,
-      "mood": "周一，但被夸了",
+      "mood": "周一，不太想上班",
+      "mood_changes": [{"time": "day", "mood": "周一，但被夸了"}],
       "events": [
         {"id": "d08-trip-change", "time": "day", "share": "eager", "summary": "出差改期",
          "facts": [{"id": "d08-trip-change-1", "kind": "correction", "supersedes": "d02-trip-1", "text": "杭州出差改时间了，不是周三去两天，改成这周五当天来回"}]},
@@ -106,7 +110,8 @@
     },
     {
       "day": 9,
-      "mood": "肩颈疼，一般",
+      "mood": "一般",
+      "mood_changes": [{"time": "evening", "mood": "肩颈疼，一般"}],
       "events": [
         {"id": "d09-pilates", "time": "day", "share": "normal", "summary": "没报游泳，改报了普拉提",
          "facts": [{"id": "d09-pilates-1", "kind": "correction", "supersedes": "d05-checkup-2", "text": "游泳课没报，嫌这个天下水太冷，改报了普拉提，每周六上午十点，这周六第一节"}]},
@@ -126,7 +131,8 @@
     },
     {
       "day": 11,
-      "mood": "输球，但尝试了新东西",
+      "mood": "周四有球打，还行",
+      "mood_changes": [{"time": "15:30", "mood": "尝试了新东西，还行"}, {"time": "21:30", "mood": "输球，但尝试了新东西"}],
       "events": [
         {"id": "d11-latte", "time": "15:30", "share": "normal", "summary": "开始喝燕麦拿铁",
          "facts": [{"id": "d11-latte-1", "kind": "correction", "supersedes": "d04-coffee-1", "text": "最近开始喝燕麦拿铁了，发现喝半杯不会心慌，今天下午喝了半杯"}]},
@@ -136,7 +142,8 @@
     },
     {
       "day": 12,
-      "mood": "出差，累但顺利",
+      "mood": "出差，起得早",
+      "mood_changes": [{"time": "evening", "mood": "出差，累但顺利"}],
       "events": [
         {"id": "d12-hangzhou", "time": "day", "share": "eager", "summary": "去杭州出差一天",
          "facts": [
@@ -155,7 +162,8 @@
     },
     {
       "day": 13,
-      "mood": "周六，和好，轻松",
+      "mood": "周六，轻松",
+      "mood_changes": [{"time": "20:30", "mood": "周六，和好，轻松"}],
       "events": [
         {"id": "d13-pilates", "time": "day", "share": "eager", "summary": "第一节普拉提",
          "facts": [{"id": "d13-pilates-1", "kind": "event", "text": "上午上了第一节普拉提，核心完全没力，老师说我骨盆前倾"}]},
@@ -168,7 +176,8 @@
     },
     {
       "day": 14,
-      "mood": "周日，在家收拾",
+      "mood": "周日，在家",
+      "mood_changes": [{"time": "16:00", "mood": "周日，在家收拾完了"}],
       "events": [
         {"id": "d14-clean", "time": "16:00", "share": "normal", "summary": "大扫除",
          "facts": [{"id": "d14-clean-1", "kind": "event", "text": "今天和阿宁一起大扫除，把阳台的旧纸箱都清了"}]},
@@ -181,7 +190,8 @@
     },
     {
       "day": 15,
-      "mood": "感冒了，没精神",
+      "mood": "没精神",
+      "mood_changes": [{"time": "13:00", "mood": "感冒了，没精神"}],
       "events": [
         {"id": "d15-cold", "time": "13:00", "share": "eager", "summary": "感冒请了半天假",
          "facts": [{"id": "d15-cold-1", "kind": "event", "text": "感冒了，嗓子疼流鼻涕，下午请了半天假回家躺着"}]},
@@ -191,7 +201,8 @@
     },
     {
       "day": 16,
-      "mood": "在家办公，好一点",
+      "mood": "好一点",
+      "mood_changes": [{"time": "day", "mood": "在家办公，好一点"}],
       "events": [
         {"id": "d16-wfh", "time": "day", "share": "normal", "summary": "在家办公",
          "facts": [{"id": "d16-wfh-1", "kind": "event", "text": "今天在家办公，感冒好一点了，就是还咳"}]},
@@ -201,7 +212,8 @@
     },
     {
       "day": 17,
-      "mood": "活动上线，忙",
+      "mood": "忙",
+      "mood_changes": [{"time": "day", "mood": "活动上线，忙"}],
       "events": [
         {"id": "d17-launch", "time": "day", "share": "eager", "summary": "春季上新活动上线",
          "facts": [
@@ -215,7 +227,8 @@
     },
     {
       "day": 18,
-      "mood": "周四，没去打球，想家",
+      "mood": "周四，一般",
+      "mood_changes": [{"time": "evening", "mood": "周四，没去打球，想家"}],
       "events": [
         {"id": "d18-skip", "time": "evening", "share": "normal", "summary": "感冒刚好没去打球",
          "facts": [{"id": "d18-skip-1", "kind": "event", "text": "今晚没去打羽毛球，感冒刚好不敢剧烈运动"}]},
