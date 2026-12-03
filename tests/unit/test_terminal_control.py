@@ -1700,3 +1700,132 @@ async def test_demotion_ends_the_old_pages_playback(monkeypatch) -> None:
     assert manager.voice_playing is False
     assert manager.playback_signals == [(False, "terminal_demoted")]
     await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_promoted_reader_whose_send_times_out_is_reconnected_as_controller(monkeypatch) -> None:
+    # B's pump is stuck sending a copy when B is promoted; its controller role
+    # frame waits behind it. The send times out with B already the
+    # controller: its socket is closed, and its page reconnects with control.
+    monkeypatch.setattr(terminal_control, "SEND_TIMEOUT_S", 0.5)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    gate = asyncio.Event()
+    deliver = b.send_text
+
+    async def stuck(payload):
+        await gate.wait()
+        await deliver(payload)
+
+    b.send_text = stuck
+    try:
+        await manager.websocket.send_json({"type": "gemini_response", "text": "hi", "isNewMessage": True})
+        await _approved_and_switching(a, b, "take_now")
+        await _until(lambda: terminal_control._rosters["Lan"].holder.websocket is b)
+        await _until(lambda: b.closed)
+    finally:
+        gate.set()
+    assert b.close_code == terminal_control.CLOSE_CODE_TRY_AGAIN
+    await asyncio.wait_for(b_task, 2)
+
+    again = _LiveSocket("tid-b", "pid-b")
+    again_task = _connect(again)
+    await _until(lambda: manager.websocket is again)
+    assert terminal_control._rosters["Lan"].holder.websocket is again
+    await _close((a, a_task), (again, again_task))
+
+
+@pytest.mark.asyncio
+async def test_screenshot_after_an_expired_opening_does_not_reopen_it(monkeypatch) -> None:
+    # A typed start_session whose text never came: its opening has expired.
+    # A later lone screen frame must not reopen it, or the next text would
+    # slip past the handover guard.
+    monkeypatch.setattr(terminal_control, "TEXT_OPENING_S", 0.05)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    a.push({"action": "start_session", "input_type": "text"})
+    await _until(lambda: any(c[0] == "start_session" for c in manager.calls))
+    await asyncio.sleep(0.1)
+    a.push({"action": "stream_data", "input_type": "screen", "data": "frame"})
+    await _until(lambda: any(c[0] == "stream_data" for c in manager.calls))
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: a.control("handover_pending"))
+
+    a.push({"action": "stream_data", "input_type": "text", "data": "new turn"})
+    await _until(lambda: len(a.control("check")) == 2)
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: b.control("role")[-1]["role"] == "controller")
+    assert [c[1]["data"] for c in manager.calls if c[0] == "stream_data"] == ["frame"]
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_take_now_gives_up_when_the_session_start_outlasts_the_wait(monkeypatch) -> None:
+    # The start is still running after START_WAIT_S: handing over now would
+    # let it bind the old page's socket once it is up. The request is denied.
+    monkeypatch.setattr(terminal_control, "START_WAIT_S", 0.1)
+    manager = _Manager()
+    manager.input_mode = "audio"
+    manager.is_starting = True
+    manager, session_ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+    a_id = session_ids["Lan"]
+
+    await _approved_and_switching(a, b, "take_now")
+    await _until(lambda: b.control("denied"))
+
+    assert b.control("denied")[-1]["reason"] == "busy"
+    assert a.control("handover_cleared")
+    assert manager.websocket is a and session_ids["Lan"] == a_id
+    assert [r["role"] for r in b.control("role")] == ["readonly"]
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_cancel_while_waiting_for_the_voice_reply_leaves_the_session_running(monkeypatch) -> None:
+    manager = _Manager()
+    manager.input_mode = "audio"
+    manager.session = SimpleNamespace(_is_responding=True)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+    await _approved_and_switching(a, b, "take_now")
+    await _until(lambda: terminal_control._rosters["Lan"].switching)
+
+    _request(b, "cancel")
+    await _until(lambda: a.control("handover_cleared"))
+    manager.session._is_responding = False
+    await _until(lambda: not terminal_control._rosters["Lan"].switching)
+
+    assert ("end_session", None) not in manager.calls
+    assert manager.websocket is a
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_take_now_approved_during_the_previous_switch_callbacks_goes_through(monkeypatch) -> None:
+    # A hands over to B; while A's demotion cleanup still runs, C asks to take
+    # control now and B approves both checks. That switch is turned away (one
+    # at a time) and is asked again once the first switch is done.
+    manager = _SlowDemotionManager()
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+    c = _LiveSocket("tid-c", "pid-c")
+    c_task = _connect(c)
+    await _until(lambda: c.control("role"))
+    await _approved_and_switching(a, b)
+    try:
+        await _until(lambda: manager.revoke_started.is_set())
+        await _until(lambda: b.control("role")[-1]["role"] == "controller")
+        _request(c, "take_now")
+        await _until(lambda: b.control("check"))
+        _answer(b, "ok", b.control("check")[-1])
+        await _until(lambda: len(b.control("check")) == 2)
+        _answer(b, "ok", b.control("check")[-1])
+        await _settle()
+    finally:
+        manager.revoke_gate.set()
+
+    await _until(lambda: len(b.control("check")) == 3)
+    assert b.control("check")[-1]["phase"] == "final"
+    _answer(b, "ok", b.control("check")[-1])
+    await _until(lambda: c.control("role")[-1]["role"] == "controller")
+    assert manager.websocket is c
+    await _close((a, a_task), (b, b_task), (c, c_task))

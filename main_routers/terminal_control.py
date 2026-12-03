@@ -858,10 +858,16 @@ def note_input(terminal: Terminal | None, message: dict) -> None:
         if input_type == "text":
             roster.opening_waits_text = False
             roster.opening_until = now + REPLY_START_GRACE_S
-        elif input_type in _ATTACHMENT_INPUT_TYPES and (
-                roster.opening_waits_text or input_type in _TEXT_INPUT_TYPES):
-            # An attachment: its text may still follow, so the opening stays.
-            roster.opening_until = max(roster.opening_until, now + REPLY_START_GRACE_S)
+        elif input_type in _ATTACHMENT_INPUT_TYPES:
+            if _opening(roster, roster.manager()):
+                # An attachment of the send still opening: its text may follow.
+                roster.opening_until = max(roster.opening_until, now + REPLY_START_GRACE_S)
+            elif input_type in _TEXT_INPUT_TYPES:
+                # An image sent into a running session: its reply is about to
+                # start. An expired opening is not brought back by it, and a
+                # lone screen / camera frame (screen sharing) is not a send.
+                roster.opening_waits_text = False
+                roster.opening_until = max(roster.opening_until, now + REPLY_START_GRACE_S)
 
 
 def _clear_opening(roster: _Roster) -> None:
@@ -1194,15 +1200,23 @@ def _voice_session_active(manager: Any) -> bool:
     )
 
 
-async def _end_old_voice_session(roster: _Roster, manager: Any, *, wait_for_reply: bool) -> None:
+async def _end_old_voice_session(roster: _Roster, manager: Any, *, wait_for_reply: bool, gen: int) -> str:
+    """End the old controller's voice session before the switch.
+
+    Returns ``"ok"`` to go on, ``"starting"`` when a session start outlasted
+    START_WAIT_S, or ``"abandoned"`` when the handover was given up meanwhile
+    (then the session is left running).
+    """
     # A session still starting binds the controller's socket once it is up:
     # let it finish first, then end it like any other voice session.
     deadline = time.monotonic() + START_WAIT_S
     while (manager is not None and getattr(manager, "is_starting", False) is True
            and time.monotonic() < deadline):
         await asyncio.sleep(0.2)
+    if manager is not None and getattr(manager, "is_starting", False) is True:
+        return "starting"
     if not _voice_session_active(manager):
-        return
+        return "ok"
     if wait_for_reply:
         # Ending a voice session cuts the reply it is generating, so let the
         # text finish first (playback is not waited for).
@@ -1213,6 +1227,8 @@ async def _end_old_voice_session(roster: _Roster, manager: Any, *, wait_for_repl
                 await asyncio.sleep(0.2)
         except Exception:
             pass
+    if roster.handover_gen != gen:
+        return "abandoned"  # cancelled while the reply finished: keep the session
     try:
         manager.active_session_is_idle = False
         task = manager.request_end_session()
@@ -1220,6 +1236,7 @@ async def _end_old_voice_session(roster: _Roster, manager: Any, *, wait_for_repl
             await asyncio.wait_for(asyncio.shield(task), END_SESSION_WAIT_S)
     except Exception as exc:
         logger.debug("[%s] ending the old controller's voice session: %s", roster.lanlan_name, exc)
+    return "ok"
 
 
 async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bool:
@@ -1240,7 +1257,14 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
     try:
         manager = roster.manager()
         if old is not None and old.role == ROLE_CONTROLLER:
-            await _end_old_voice_session(roster, manager, wait_for_reply=roster.take_now)
+            outcome = await _end_old_voice_session(roster, manager, wait_for_reply=roster.take_now, gen=gen)
+            if outcome == "abandoned" or roster.handover_gen != gen:
+                return False
+            if outcome == "starting":
+                # Handing over now would let that start bind the old page's
+                # socket once it is up: refuse, the requester may ask again.
+                _deny_all(roster, "busy")
+                return False
             manager = roster.manager()  # saving settings may have rebuilt it meanwhile
         while True:
             lock = getattr(manager, "websocket_lock", None) if manager is not None else None
@@ -1324,6 +1348,13 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
         return True
     finally:
         roster.switching = False
+        if (roster.take_now and roster.approved and roster.check is None
+                and roster.waiting and roster.holder is not None):
+            # A take-now approved while this switch ran its callbacks was
+            # turned away (one switch at a time) and has no poll to retry it:
+            # ask the controller again now. A cancelled or denied request has
+            # cleared ``approved``.
+            _spawn(_final_phase(roster))
 
 
 def _end_playback(roster: _Roster, manager: Any) -> None:
