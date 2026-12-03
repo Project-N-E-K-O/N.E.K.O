@@ -14,6 +14,7 @@ from plugin.neko_plugin_cli import cli as neko_plugin_cli
 from plugin.utils import github_auth
 from plugin.utils.github_release import release_asset_is_downloadable
 from plugin.neko_plugin_cli.commands import publish_cmd
+from plugin.neko_plugin_cli.core.lint import ruff_command
 from plugin.neko_plugin_cli.paths import CliDefaults
 from plugin.neko_plugin_cli.templates.generator import (
     PluginSpec,
@@ -1163,11 +1164,6 @@ import helpers_mod
 
 print(json, helpers_mod, requests)
 """
-_MARKET_CI_RUFF = [
-    "uvx", "ruff==0.12.4", "check", "--ignore-noqa", "--isolated", "--no-respect-gitignore",
-    "--target-version", "py311", "--line-length", "120", "--select", "E4,E7,E9,F,I",
-    "--exclude", "vendor",
-]
 
 
 @pytest.mark.skipif(shutil.which("uvx") is None, reason="uvx is needed to run the pinned ruff")
@@ -1198,7 +1194,8 @@ def test_release_ruff_sorts_imports_as_market_ci_and_keeps_its_file_selection(
 
     def market_ci_passes() -> bool:
         ci = subprocess.run(
-            [*_MARKET_CI_RUFF, "plugin-repo/demo"], cwd=workspace, capture_output=True, text=True, check=False
+            # ruff_command's defaults are the Market CI command (pinned by the precheck tests).
+            ruff_command("plugin-repo/demo"), cwd=workspace, capture_output=True, text=True, check=False
         )
         assert ci.returncode in (0, 1), ci.stdout + ci.stderr
         return ci.returncode == 0
