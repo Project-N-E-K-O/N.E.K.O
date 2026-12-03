@@ -491,7 +491,7 @@ def truncate_head_tail_tokens(
                 cut_idx = 0
             tail_str = text[cut_idx:]
         if not head_str and not tail_str:
-            return ""
+            return truncate_to_tokens(text, total, encoding) or separator
         return f"{head_str}{separator}{tail_str}"
     assert tokens is not None
     head_tok = tokens[:head_alloc] if head_alloc else []
@@ -499,7 +499,7 @@ def truncate_head_tail_tokens(
     head_str = _decode_prefix_tokens(enc, head_tok, head_alloc, text) if head_tok else ""
     tail_str = _decode_suffix_tokens(enc, tail_tok, tail_alloc, text) if tail_tok else ""
     if not head_str and not tail_str:
-        return ""
+        return truncate_to_tokens(text, total, encoding) or separator
     return f"{head_str}{separator}{tail_str}"
 
 

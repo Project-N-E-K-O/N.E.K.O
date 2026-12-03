@@ -815,6 +815,48 @@ def test_parse_llm_json_response_prioritizes_json_tagged_fences_after_many_code_
     )
     assert _parse_llm_json_response(nested_in_py) == {"summary": "ok"}
 
+    # Single-line inline ```json {...}``` format examples must not open a
+    # top-level block and invert parity for the real answer block below.
+    single_line_example = (
+        'Format:\n```json {"summary": "example"}```\n'
+        'Answer:\n```json\n{"summary": "real"}\n```\nbye'
+    )
+    assert _parse_llm_json_response(single_line_example) == {"summary": "real"}
+    single_line_before_untagged = (
+        'Format:\n```json {"summary": "example"}```\n'
+        'Answer:\n```\n{"summary": "real"}\n```\nbye'
+    )
+    assert _parse_llm_json_response(single_line_before_untagged) == {"summary": "real"}
+    assert _parse_llm_json_response(
+        'Format:\n```json {"summary": "only"}```'
+    ) == {"summary": "only"}
+    assert _parse_llm_json_response(
+        'Answer:\n```json {"summary": "same-line-open"}\n```'
+    ) == {"summary": "same-line-open"}
+
+    # Untagged top-level JSON container blocks must beat incidental inline
+    # ```json snippets mentioned in surrounding prose (before or after).
+    assert _parse_llm_json_response(
+        'Here:\n```\n{"summary":"real"}\n```\nAlso e.g. ```json [5] ```'
+    ) == {"summary": "real"}
+    assert _parse_llm_json_response(
+        'Use ```json {"a":1}``` style.\n```\n{"summary":"real"}\n```'
+    ) == {"summary": "real"}
+
+    # Outer fences with non-json language tags (e.g. ```jsonc / ```javascript)
+    # plus trailing commentary must still return the full outer JSON rather than
+    # an embedded inline ```json example inside a string value.
+    for lang in ("jsonc", "javascript"):
+        assert _parse_llm_json_response(
+            f'```{lang}\n{{"summary": "We discussed ```json [1, 2] ``` ok"}}\n```\ntrailing'
+        ) == {"summary": "We discussed ```json [1, 2] ``` ok"}
+
+    # Leading many plain bare blocks at offset 0 (no prose header) must not
+    # burn the attempt budget before reaching the trailing ```json block.
+    assert _parse_llm_json_response(
+        f"{many_untagged}```json\n{target}\n```\n"
+    ) == {"summary": "found after many blocks"}
+
 
 @pytest.mark.asyncio
 async def test_review_history_preserves_additional_kwargs_on_ordinary_messages_and_drops_length_on_edit(
@@ -959,6 +1001,14 @@ def test_truncate_to_tokens_and_head_tail_preserve_utf8_boundaries():
     assert tail_genuine in tail_part
     assert both_genuine.startswith(head_part)
     assert both_genuine.endswith(tail_part)
+
+    # Tiny head/tail budgets that trim both multi-byte ends to empty must
+    # degrade cleanly (prefix truncation or separator) instead of returning "".
+    tiny_emoji = "😀😀😀😀😀"
+    out_tiny = truncate_head_tail_tokens(tiny_emoji, 2, 1, separator=".")
+    assert out_tiny != ""
+    assert "\ufffd" not in out_tiny
+    assert count_tokens(out_tiny) <= 3
 
 
 def test_commit_review_restored_truncated_log_counts_only_retained_slice(tmp_path):
