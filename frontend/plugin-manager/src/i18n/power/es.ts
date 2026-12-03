@@ -478,6 +478,7 @@ const messages: PowerMessages = {
     strayTopics: 'Temas sueltos',
     strayGeneral: 'Encargos generales',
     strayEntries: '{count} notas',
+    strayNotFound: 'Este tema suelto aún no existe o ya fue limpiado.',
     archived: 'Archivados',
     noProjects: 'Aún no hay proyectos. Un proyecto aparece cuando un familiar empieza a ocuparse de algo duradero.',
     workdir: 'Carpeta de trabajo',

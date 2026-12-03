@@ -491,6 +491,18 @@ describe('the familiar space page', () => {
     route.query = { project: 'stray:python' }
     await mount(FamiliarSpace)
     expect(byTest('stray-error')?.textContent).toContain(words.errors.agent_unreachable)
+    expect(byTest('stray-not-found')).toBeNull()
+    expect(api.listEntries).not.toHaveBeenCalled()
+
+    // When listStrayTopics succeeds without the requested stray topic (e.g. fresh ?project=_daily or pruned topic),
+    // show an explicit not-found notice and still do NOT fall back to global content.
+    cleanup?.()
+    api.listEntries.mockClear()
+    api.listStrayTopics.mockResolvedValueOnce({ topics: [] })
+    route.query = { project: '_daily' }
+    await mount(FamiliarSpace)
+    expect(byTest('stray-error')).toBeNull()
+    expect(byTest('stray-not-found')?.textContent).toContain(words.space.strayNotFound)
     expect(api.listEntries).not.toHaveBeenCalled()
   })
 })

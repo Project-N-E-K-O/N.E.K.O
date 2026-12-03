@@ -478,6 +478,7 @@ const messages: PowerMessages = {
     strayTopics: '散活专题',
     strayGeneral: '常规散活',
     strayEntries: '{count} 条经验',
+    strayNotFound: '该散放专题不存在或已被清理。',
     archived: '归档',
     noProjects: '还没有项目。使魔开始办一件长期的事时，项目就会出现。',
     workdir: '工作目录',

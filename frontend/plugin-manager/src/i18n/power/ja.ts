@@ -478,6 +478,7 @@ const messages: PowerMessages = {
     strayTopics: '単発トピック',
     strayGeneral: '一般の単発仕事',
     strayEntries: '{count} 件のメモ',
+    strayNotFound: 'このトピックはまだ存在しないか、すでに整理されています。',
     archived: 'アーカイブ',
     noProjects: 'プロジェクトはまだありません。使い魔が長く続く用事を始めると、プロジェクトが表示されます。',
     workdir: '作業ディレクトリ',

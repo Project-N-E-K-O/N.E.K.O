@@ -111,6 +111,16 @@
           </el-button>
         </div>
 
+        <el-alert
+          v-if="projectsRead && strayUnresolved && !strayError"
+          :title="t('power.space.strayNotFound')"
+          type="info"
+          :closable="false"
+          show-icon
+          class="block"
+          data-testid="stray-not-found"
+        />
+
         <el-tabs v-if="!strayUnresolved" v-model="tab">
           <el-tab-pane v-if="!isArchived && !selectedStray" :label="t('power.space.familiars.tab')" name="familiars" lazy>
             <FamiliarsPane

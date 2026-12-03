@@ -485,6 +485,7 @@ const messages = {
     strayTopics: 'Odd-job topics',
     strayGeneral: 'General odd jobs',
     strayEntries: '{count} notes',
+    strayNotFound: 'This stray topic does not exist yet or has been cleared.',
     archived: 'Archived',
     noProjects: 'No projects yet. A project appears when a familiar starts working on something lasting.',
     workdir: 'Working folder',

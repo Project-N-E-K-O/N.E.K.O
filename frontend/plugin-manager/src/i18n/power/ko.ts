@@ -478,6 +478,7 @@ const messages: PowerMessages = {
     strayTopics: '단발 주제',
     strayGeneral: '일반 단발 일',
     strayEntries: '메모 {count}개',
+    strayNotFound: '이 자유 주제는 아직 없거나 이미 정리되었습니다.',
     archived: '보관',
     noProjects: '아직 프로젝트가 없어요. 사역마가 오래 이어지는 일을 시작하면 프로젝트가 생겨요.',
     workdir: '작업 디렉터리',

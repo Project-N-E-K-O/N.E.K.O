@@ -478,6 +478,7 @@ const messages: PowerMessages = {
     strayTopics: '零散專題',
     strayGeneral: '一般零散工作',
     strayEntries: '{count} 條經驗',
+    strayNotFound: '該散放專題不存在或已被清理。',
     archived: '封存',
     noProjects: '還沒有專案。使魔開始辦一件長期的事時，專案就會出現。',
     workdir: '工作目錄',

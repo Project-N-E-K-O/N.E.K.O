@@ -478,6 +478,7 @@ const messages: PowerMessages = {
     strayTopics: 'Tópicos avulsos',
     strayGeneral: 'Tarefas avulsas gerais',
     strayEntries: '{count} notas',
+    strayNotFound: 'Este tópico avulso ainda não existe ou já foi limpo.',
     archived: 'Arquivados',
     noProjects: 'Ainda não há projetos. Um projeto aparece quando um familiar começa a cuidar de algo duradouro.',
     workdir: 'Pasta de trabalho',
