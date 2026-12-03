@@ -1968,7 +1968,7 @@ def test_reopened_row_retained_when_settled_sidecar_write_fails_until_recovery(
     assert len(_read_corrections(tmp_path, _NAME)) == 1
 
 
-def test_promotion_merge_rechecks_clarification_under_write_lock_and_scoped_missing_old_fails_closed(
+def test_promotion_merge_rechecks_clarification_under_write_lock_and_scoped_needs_confirm(
     tmp_path, monkeypatch,
 ):
     from datetime import datetime, timedelta
@@ -1980,8 +1980,8 @@ def test_promotion_merge_rechecks_clarification_under_write_lock_and_scoped_miss
     pm = _make_pm(tmp_path)
     cm = pm._config_manager
 
-    # 1. Scoped group conflict with missing live_old + needs_confirm MUST fail closed to keep_old
-    # (never write new_text into group persona!).
+    # 1. Scoped group conflict with needs_confirm: when live_old is absent, degrade to keep_both
+    # so new_text is preserved instead of silently dropped; when live_old is live, fail closed to keep_old.
     subj = MemorySubject.group_chat("qq", "99")
     scoped_entity = subj.persona_section_key
     _write_persona(tmp_path, _NAME, {
@@ -2003,7 +2003,9 @@ def test_promotion_merge_rechecks_clarification_under_write_lock_and_scoped_miss
     assert asyncio.run(pm._apply_correction_results(
         _NAME, [scoped_row], {0}, [{"index": 0, "action": "needs_confirm"}],
     )) == 1
-    assert _read_persona(tmp_path, _NAME)[scoped_entity]["facts"] == []
+    assert [
+        f["text"] for f in _read_persona(tmp_path, _NAME)[scoped_entity]["facts"]
+    ] == ["群里周六开黑"]
 
     # 2. Race: conflict transitions to needs_confirm WHILE promotion LLM call is awaiting ->
     # write-lock recheck aborts both merge_into and promote_fresh without modifying persona!
@@ -2187,17 +2189,192 @@ def test_manual_keep_old_on_clarification_persists_settlement_marker(tmp_path):
     assert len(reopened) == 1 and reopened[0].get("clarification_reopened") is True
 
 
+@pytest.mark.parametrize("case", ["scoped", "neko_entity", "truncated"])
+def test_ineligible_domain_needs_confirm_writes_new_when_old_is_gone(tmp_path, case):
+    """When an ineligible-domain row (scoped / neko / truncated) gets needs_confirm
+    and old_text is already absent from persona, degrade to keep_both so new_text
+    is preserved instead of silently dropped."""
+    from memory.scopes import MemorySubject
+
+    pm = _make_pm(tmp_path)
+    if case == "scoped":
+        subj = MemorySubject.group_chat("qq", "123456")
+        section_key = subj.persona_section_key
+        _write_persona(tmp_path, _NAME, {
+            section_key: {
+                **subj.as_entry_fields(),
+                "entity": subj.kind,
+                "facts": [
+                    {"id": "g1", "text": "群名叫开黑小队", **subj.as_entry_fields()},
+                ],
+            },
+        })
+        asyncio.run(pm._aqueue_correction(
+            _NAME, "群里每周五开黑", "群里改成周六开黑", section_key,
+            subject_fields=subj.as_entry_fields(),
+        ))
+        rows = _read_corrections(tmp_path, _NAME)
+        assert asyncio.run(pm._apply_correction_results(
+            _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+        )) == 1
+        assert _read_corrections(tmp_path, _NAME) == []
+        facts = [f["text"] for f in _read_persona(tmp_path, _NAME)[section_key]["facts"]]
+        assert "群名叫开黑小队" in facts
+        assert "群里改成周六开黑" in facts
+    elif case == "neko_entity":
+        _write_persona(tmp_path, _NAME, {
+            "neko": {"facts": [{"id": "n1", "text": "喜欢晒太阳"}]},
+        })
+        asyncio.run(pm._aqueue_correction(
+            _NAME, "喜欢吃小鱼干", "喜欢吃三文鱼", "neko",
+        ))
+        rows = _read_corrections(tmp_path, _NAME)
+        assert asyncio.run(pm._apply_correction_results(
+            _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+        )) == 1
+        assert _read_corrections(tmp_path, _NAME) == []
+        facts = [f["text"] for f in _read_persona(tmp_path, _NAME)["neko"]["facts"]]
+        assert "喜欢晒太阳" in facts
+        assert "喜欢吃三文鱼" in facts
+    else:
+        _write_persona(tmp_path, _NAME, {
+            "master": {"facts": [{"id": "m1", "text": "养了一只橘猫"}]},
+        })
+        asyncio.run(pm._aqueue_correction(
+            _NAME, "曾经住在北京", "现在搬到了深圳", "master",
+        ))
+        rows = _read_corrections(tmp_path, _NAME)
+        assert asyncio.run(pm._apply_correction_results(
+            _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+            truncated_indices={0},
+        )) == 1
+        assert _read_corrections(tmp_path, _NAME) == []
+        facts = [f["text"] for f in _read_persona(tmp_path, _NAME)["master"]["facts"]]
+        assert "养了一只橘猫" in facts
+        assert "现在搬到了深圳" in facts
 
 
+def test_whitespace_padded_conflict_stays_consistent_across_settled_and_sidecar(tmp_path):
+    """Whitespace-padded old/new texts must not cause settled pruning or sidecar
+    lookups to diverge from arbitration."""
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "住在北京 "}]},
+    })
+    ref_v1 = {
+        "id": "ref_ws_1",
+        "entity": "master",
+        "text": "住在上海 ",
+        "user_fact_reinforce_count": 1,
+        "user_confirm_count": 1,
+        "confirmed_at": "2026-11-01T10:00:00",
+    }
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京 ", "住在上海 ", "master",
+        new_source="reflection",
+        new_source_id="ref_ws_1",
+        new_initial_evidence=ref_v1,
+    ))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+    # Row must remain pending and pickable (not prematurely pruned as settled).
+    assert asyncio.run(pm.aprune_settled_clarifications(_NAME)) == 0
+    picked = pm.get_due_clarification(_NAME)
+    assert picked is not None
+
+    # After manual keep_old, both padded and stripped lookups hit the settled marker.
+    res = asyncio.run(pm.aresolve_correction_manual(_NAME, 0, "keep_old"))
+    assert res["action"] == "keep_old"
+    for old_q, new_q in (("住在北京 ", "住在上海 "), ("住在北京", "住在上海")):
+        assert pm._check_settled_clarification_source(
+            _NAME,
+            entity="master",
+            scope=None,
+            old_text=old_q,
+            new_text=new_q,
+            source="reflection",
+            source_id="ref_ws_1",
+            initial_evidence=ref_v1,
+        ) == "skip"
 
 
+def test_repeated_external_import_fusion_does_not_reopen_waiting_clarification(tmp_path):
+    """Re-queuing with the same external_import fusion source_id must not reopen
+    a waiting needs_confirm clarification row."""
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "住在北京"}]},
+    })
+    src_id = "markdown:fusion:master:abc123"
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="external_import",
+        new_source_id=src_id,
+    ))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+    assert _read_corrections(tmp_path, _NAME)[0]["status"] == "needs_confirm"
+
+    # Re-importing the exact same batch leaves the row waiting (not reopened).
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="external_import",
+        new_source_id=src_id,
+    ))
+    after = _read_corrections(tmp_path, _NAME)
+    assert len(after) == 1
+    assert after[0]["status"] == "needs_confirm"
+    assert not after[0].get("clarification_reopened")
 
 
+def test_promotion_checks_backoff_before_reading_clarification_files(tmp_path, monkeypatch):
+    """Reflections still inside backoff must short-circuit before calling
+    ahas_pending_clarification_for_source to avoid unnecessary disk reads."""
+    from datetime import datetime
+    from memory.event_log import EventLog
+    from memory.facts import FactStore
+    from memory.reflection import ReflectionEngine
 
+    pm = _make_pm(tmp_path)
+    cm = pm._config_manager
+    monkeypatch.setattr("memory.event_log.get_config_manager", lambda: cm)
+    monkeypatch.setattr("memory.facts.get_config_manager", lambda: cm)
+    monkeypatch.setattr("memory.reflection.manager.get_config_manager", lambda: cm)
+    ev_log = EventLog()
+    ev_log._config_manager = cm
+    fs = FactStore()
+    fs._config_manager = cm
+    engine = ReflectionEngine(fs, pm, event_log=ev_log)
+    engine._config_manager = cm
 
+    now_iso = datetime.now().isoformat()
+    ref_entry = {
+        "id": "ref_backoff_first",
+        "entity": "master",
+        "text": "住在上海",
+        "status": "confirmed",
+        "reinforcement": 5.0,
+        "disputation": 0.0,
+        "user_fact_reinforce_count": 2,
+        "user_confirm_count": 1,
+        "rein_last_signal_at": now_iso,
+        "confirmed_at": "2026-11-01T10:00:00",
+        "promote_attempt_count": 1,
+        "last_promote_attempt_at": now_iso,
+    }
+    ref_path = os.path.join(str(tmp_path), _NAME, "reflections.json")
+    os.makedirs(os.path.dirname(ref_path), exist_ok=True)
+    with open(ref_path, "w", encoding="utf-8") as f:
+        json.dump([ref_entry], f, ensure_ascii=False)
 
+    clarification_spy = AsyncMock(return_value=False)
+    monkeypatch.setattr(pm, "ahas_pending_clarification_for_source", clarification_spy)
 
-
-
-
+    outcome = asyncio.run(engine._apromote_with_merge(_NAME, dict(ref_entry)))
+    assert outcome == "skip_retry_pending"
+    assert clarification_spy.await_count == 0
 

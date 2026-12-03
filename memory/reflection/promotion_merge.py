@@ -613,6 +613,15 @@ class PromotionMergeMixin:
                 )
                 return 'no_longer_eligible'
             else:
+                if self._within_backoff(current, now):
+                    # Re-check throttle against the freshly-read entry before
+                    # reading clarification files so reflections still inside
+                    # backoff skip without extra disk IO.
+                    logger.info(
+                        f"[Promote] {lanlan_name}/{R['id']}: another attempt "
+                        f"recorded during lock wait; skip_retry_pending"
+                    )
+                    return 'skip_retry_pending'
                 clarification_check = getattr(
                     self._persona_manager,
                     'ahas_pending_clarification_for_source',
@@ -634,16 +643,6 @@ class PromotionMergeMixin:
                         f"[Promote] {lanlan_name}/{R['id']}: awaiting user "
                         f"clarification with no new positive evidence; "
                         f"pausing retry without consuming attempt budget"
-                    )
-                    return 'skip_retry_pending'
-                if self._within_backoff(current, now):
-                    # Re-check throttle against the freshly-read entry — this
-                    # closes the race where another coroutine recorded an
-                    # attempt between our pre-lock check and our lock
-                    # acquisition.
-                    logger.info(
-                        f"[Promote] {lanlan_name}/{R['id']}: another attempt "
-                        f"recorded during lock wait; skip_retry_pending"
                     )
                     return 'skip_retry_pending'
                 if self._exceeds_max_retries(current):
@@ -869,7 +868,8 @@ class PromotionMergeMixin:
                     ) is True:
                         logger.debug(
                             f"[Promote] {lanlan_name}/{R['id']}: clarification became "
-                            f"pending during LLM await; skipping promote_fresh write"
+                            f"pending during LLM await; skipping promote_fresh write "
+                            f"(attempt already recorded)"
                         )
                         return 'skip_retry_pending'
                 already_applied = bool(
@@ -1038,7 +1038,8 @@ class PromotionMergeMixin:
                     ) is True:
                         logger.debug(
                             f"[Promote] {lanlan_name}/{R['id']}: clarification became "
-                            f"pending during LLM await; skipping merge_into write"
+                            f"pending during LLM await; skipping merge_into write "
+                            f"(attempt already recorded)"
                         )
                         return 'skip_retry_pending'
                 expected_marker = prompt_persona_markers.get(

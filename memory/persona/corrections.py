@@ -129,6 +129,20 @@ def _is_legacy_private_clarification_row(item: dict) -> bool:
     return True
 
 
+def _clarification_marker_key(
+    entity: str,
+    scope: str | None,
+    old_text: str,
+    new_text: str,
+) -> str:
+    """Build a whitespace- and case-normalized settled-clarification sidecar key."""
+    return (
+        f"{str(entity or '').strip()}|{str(scope or '').strip()}"
+        f"|{str(old_text or '').strip().casefold()}"
+        f"|{str(new_text or '').strip().casefold()}"
+    )
+
+
 def _live_private_section_state(
     persona: dict | None,
     entity: str,
@@ -142,7 +156,8 @@ def _live_private_section_state(
     for ``new_text``), entries retired solely for staleness whose restatement is
     permitted do not mark ``is_blocked``, matching ``_apply_correction_results``.
     """
-    if not isinstance(persona, dict) or not text:
+    target = str(text or '').strip()
+    if not isinstance(persona, dict) or not target:
         return False, False
     section = persona.get(entity)
     facts = section.get('facts', []) if isinstance(section, dict) else []
@@ -156,14 +171,14 @@ def _live_private_section_state(
         if isinstance(entry, dict):
             if not is_legacy_private_entry(entry):
                 continue
-            if entry.get('text', '') != text:
+            if str(entry.get('text') or '').strip() != target:
                 continue
             if is_permanently_suppressed(entry):
                 if not allow_restatement or retirement_blocks_restatement(entry):
                     is_blocked = True
             else:
                 is_live = True
-        elif isinstance(entry, str) and entry == text:
+        elif isinstance(entry, str) and entry.strip() == target:
             is_live = True
     return is_live, is_blocked
 
@@ -1882,12 +1897,12 @@ class CorrectionsMixin:
                     )
                     if not is_eligible_domain:
                         # Scoped / non-master / truncated rows are outside the
-                        # clarification domain: always fail closed to keep_old
-                        # rather than writing new_text via keep_both/keep_new.
-                        action = 'keep_old'
+                        # clarification domain: never write new_text over a live
+                        # old claim, but do not drop it when the old claim is gone.
+                        action = 'keep_old' if live_old is not None else 'keep_both'
                         logger.info(
-                            "[Persona] %s: ineligible-domain needs_confirm degraded to keep_old (index=%d entity=%s)",
-                            name, idx, entity,
+                            "[Persona] %s: ineligible-domain needs_confirm degraded to %s (index=%d entity=%s)",
+                            name, action, idx, entity,
                         )
                     elif item.get('clarification_reopened') and not old_is_protected:
                         # Reopened rows already received fresh confirming
@@ -2947,7 +2962,7 @@ class CorrectionsMixin:
         settled = state.get('settled_sources')
         if not isinstance(settled, dict) or not settled:
             return 'normal'
-        marker_key = f"{entity}|{scope or ''}|{old_text.casefold()}|{new_text.casefold()}"
+        marker_key = _clarification_marker_key(entity, scope, old_text, new_text)
         marker = settled.get(marker_key)
         if not isinstance(marker, dict):
             return 'normal'
@@ -2983,7 +2998,7 @@ class CorrectionsMixin:
         settled = state.get('settled_sources')
         if not isinstance(settled, dict):
             return
-        marker_key = f"{entity}|{scope or ''}|{old_text.casefold()}|{new_text.casefold()}"
+        marker_key = _clarification_marker_key(entity, scope, old_text, new_text)
         marker = settled.get(marker_key)
         if not isinstance(marker, dict):
             return
@@ -3042,7 +3057,7 @@ class CorrectionsMixin:
             new_text = str(row.get('new_text') or '').strip()
             if not entity or not old_text or not new_text:
                 continue
-            marker_key = f"{entity}|{scope or ''}|{old_text.casefold()}|{new_text.casefold()}"
+            marker_key = _clarification_marker_key(entity, scope, old_text, new_text)
             marker = settled.get(marker_key)
             if not isinstance(marker, dict):
                 if not _is_legacy_private_clarification_row(row):
@@ -3135,7 +3150,7 @@ class CorrectionsMixin:
             scope = row.get('scope')
             old_text = str(row.get('old_text') or '').strip()
             new_text = str(row.get('new_text') or '').strip()
-            marker_key = f"{entity}|{scope or ''}|{old_text.casefold()}|{new_text.casefold()}"
+            marker_key = _clarification_marker_key(entity, scope, old_text, new_text)
             candidates.append((marker_key, {
                 'entity': entity,
                 'scope': scope,
