@@ -213,6 +213,47 @@ def _has_clinical_label(text: str) -> bool:
     return bool(text and _CLINICAL_LABEL_RE.search(text))
 
 
+def _iso_date_prefix(raw: Any) -> str:
+    """Extract a ``YYYY-MM-DD`` calendar date from an ISO-8601 timestamp."""
+    if not isinstance(raw, str):
+        return ""
+    cleaned = raw.strip()
+    if not cleaned:
+        return ""
+    from memory.temporal import _parse_iso_safe
+
+    parsed = _parse_iso_safe(cleaned)
+    if parsed is not None:
+        return parsed.strftime("%Y-%m-%d")
+    match = re.match(r"^(\d{4}-\d{2}-\d{2})\b", cleaned)
+    return match.group(1) if match else ""
+
+
+def _format_entry_timing(entry: Mapping[str, Any] | None) -> str:
+    """Format resolved event/recording dates for synthesis evidence lines.
+
+    Preserves ``event_start_at`` / ``event_end_at`` / ``created_at`` so
+    incremental synthesis and weekly calibration can tell already-finished
+    dated plans from active concerns and order historical changes chronologically.
+    """
+    if not isinstance(entry, Mapping):
+        return ""
+    rec = _iso_date_prefix(entry.get("created_at"))
+    start = _iso_date_prefix(entry.get("event_start_at"))
+    end = _iso_date_prefix(entry.get("event_end_at"))
+    has_explicit_when = bool(entry.get("event_when_raw"))
+    parts: list[str] = []
+    if start and end and end != start:
+        parts.append(f"event={start}..{end}")
+    elif start and (has_explicit_when or not rec or start != rec):
+        parts.append(f"event={start}")
+    elif end:
+        parts.append(f"event=..{end}")
+    if rec and (not parts or rec != start):
+        parts.append(f"recorded={rec}")
+    return ", ".join(parts)
+
+
 def _fill_template(template: str, values: Mapping[str, str]) -> str:
     """Substitute prompt placeholders in one pass so data never re-expands."""
     return _PLACEHOLDER_RE.sub(lambda m: values.get(m.group(1), m.group(0)), template)
@@ -723,9 +764,10 @@ class UserProfileStore:
         )
 
         memory_dir = str(self._config_manager.memory_dir)
-        # Map deduped norm_key -> (origin, text, [source_keys...]) so identical
-        # claims backed by multiple characters keep every supporting source_key.
-        deduped: dict[str, tuple[str, str, list[str]]] = {}
+        # Map deduped norm_key -> (origin, text, [source_keys...], timing) so
+        # identical claims backed by multiple characters keep every supporting
+        # source_key and the freshest resolved event/recording timing tag.
+        deduped: dict[str, tuple[str, str, list[str], str]] = {}
         active_source_keys: set[str] = set()
         recovering_chars: set[str] = set()
 
@@ -745,20 +787,25 @@ class UserProfileStore:
                 recovering_chars.add(char_name)
                 continue
 
-            def _record(origin: str, entry_id: str, text: str) -> None:
+            def _record(
+                origin: str, entry_id: str, text: str, *, timing: str = "",
+            ) -> None:
                 norm_key = text.casefold()
                 if not text:
                     return
                 digest = hashlib.sha256(
-                    f"{entry_id}|{norm_key}".encode("utf-8")
+                    f"{entry_id}|{norm_key}|{timing}".encode("utf-8")
                 ).hexdigest()[:12]
                 skey = f"{char_name}|{origin}|{digest}"
                 active_source_keys.add(skey)
                 existing = deduped.get(norm_key)
                 if existing is None:
-                    deduped[norm_key] = (origin, text, [skey])
-                elif skey not in existing[2]:
-                    existing[2].append(skey)
+                    deduped[norm_key] = (origin, text, [skey], timing)
+                else:
+                    if skey not in existing[2]:
+                        existing[2].append(skey)
+                    if timing and (not existing[3] or timing > existing[3]):
+                        deduped[norm_key] = (existing[0], existing[1], existing[2], timing)
 
             # 1. Private persona entries (master only; relationship entries stay
             # strictly per-character so cross-character synthesis cannot leak
@@ -786,12 +833,14 @@ class UserProfileStore:
                                     continue
                                 text = _clean_item_text(entry.get("text"), max_tokens=60)
                                 entry_id = str(entry.get("id") or "").strip()
+                                timing = _format_entry_timing(entry)
                             elif isinstance(entry, str):
                                 text = _clean_item_text(entry, max_tokens=60)
                                 entry_id = ""
+                                timing = ""
                             else:
                                 continue
-                            _record("persona:master", entry_id, text)
+                            _record("persona:master", entry_id, text, timing=timing)
 
             # 2. Private user-side facts (excluding ai_disclosure & archived).
             facts_path = os.path.join(char_dir, "facts.json")
@@ -820,7 +869,8 @@ class UserProfileStore:
                             continue
                         text = _clean_item_text(fact.get("text"), max_tokens=60)
                         entry_id = str(fact.get("id") or "").strip()
-                        _record(f"fact:{entity}", entry_id, text)
+                        timing = _format_entry_timing(fact)
+                        _record(f"fact:{entity}", entry_id, text, timing=timing)
 
         if not deduped:
             return [], "", active_source_keys, recovering_chars
@@ -831,17 +881,20 @@ class UserProfileStore:
         )
         evidence: list[dict[str, Any]] = []
         hasher = hashlib.sha256()
-        for idx, (norm_key, (origin, text, skeys)) in enumerate(ordered, 1):
+        for idx, (norm_key, (origin, text, skeys, timing)) in enumerate(ordered, 1):
             ev_id = f"ev_{idx}"
             sorted_skeys = sorted(skeys)
             evidence.append({
                 "id": ev_id,
                 "origin": origin,
                 "text": text,
+                "timing": timing,
                 "source_key": sorted_skeys[0],
                 "source_keys": sorted_skeys,
             })
-            hasher.update(f"{origin}|{norm_key}|{'+'.join(sorted_skeys)}\n".encode("utf-8"))
+            hasher.update(
+                f"{origin}|{norm_key}|{timing}|{'+'.join(sorted_skeys)}\n".encode("utf-8")
+            )
         return evidence, hasher.hexdigest(), active_source_keys, recovering_chars
 
     def collect_private_user_evidence(
@@ -1259,7 +1312,12 @@ class UserProfileStore:
             else:
                 already.append(item)
         ordered = unprocessed + already
-        lines = [f"[{item['id']}] ({item['origin']}) {item['text']}" for item in ordered]
+        lines = [
+            f"[{item['id']}] ({item['origin']}, {item['timing']}) {item['text']}"
+            if item.get("timing")
+            else f"[{item['id']}] ({item['origin']}) {item['text']}"
+            for item in ordered
+        ]
         kept, _ = take_lines_within_token_budget(
             lines, USER_PROFILE_SYNTHESIS_EVIDENCE_MAX_TOKENS,
         )

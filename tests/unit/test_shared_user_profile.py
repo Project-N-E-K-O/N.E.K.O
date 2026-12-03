@@ -1044,5 +1044,47 @@ def test_serialize_profile_for_prompt_round_robins_all_four_sections_within_budg
     assert "[active_concerns|con_keep]" in serialized
 
 
+def test_synthesis_evidence_preserves_event_and_created_timestamps(tmp_path):
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {
+                    "id": "p1",
+                    "text": "住在东京",
+                    "created_at": "2026-01-15T10:00:00",
+                },
+                {
+                    "id": "p2",
+                    "text": "参加期末考试",
+                    "created_at": "2026-03-01T08:00:00",
+                    "event_start_at": "2026-03-15T09:00:00",
+                    "event_end_at": "2026-03-16T18:00:00",
+                },
+            ],
+        },
+    })
+    _write_char_json(tmp_path, "小天", "facts.json", [
+        {
+            "id": "f1",
+            "entity": "master",
+            "source": "user_observation",
+            "text": "去大阪出差",
+            "created_at": "2026-10-20T09:00:00",
+            "event_when_raw": {"offset": 5, "unit": "day"},
+            "event_start_at": "2026-10-25T00:00:00",
+        },
+    ])
+    store = _make_store(tmp_path)
+    evidence, _ = store.collect_private_user_evidence()
+    block, _, _ = store._serialize_evidence_for_prompt(evidence)
+
+    assert "recorded=2026-01-15" in block
+    assert "event=2026-03-15..2026-03-16" in block
+    assert "recorded=2026-03-01" in block
+    assert "event=2026-10-25" in block
+    assert "recorded=2026-10-20" in block
+
+
+
 
 
