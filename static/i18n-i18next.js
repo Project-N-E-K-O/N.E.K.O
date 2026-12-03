@@ -29,8 +29,8 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // Refresh caches after merging the terminal-control locale keys with self-settings, messenger-cat and quad-surface keys.
-    const LOCALE_VERSION = '2026-12-03-terminal-control-main-merge';
+    // Refresh caches after merging the terminal-control locale keys with the i18n boundary cleanup and theme packages on main.
+    const LOCALE_VERSION = '2026-12-03-terminal-control-i18n-boundary-merge';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;

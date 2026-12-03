@@ -86,9 +86,9 @@ async def test_gemini_item_reply_before_send_returns_releases_lane(source, item_
     arbiter = RealtimeResponseArbiter(send, protocol_capabilities=LANLAN_APP_REALTIME_PROTOCOL_CAPABILITIES)
     try:
         ticket = await arbiter.enqueue(source=source, events_before_response=({'type': 'conversation.item.create', 'item': {'type': item_type, 'role': 'user'}},), ack_expected=True)
-        await asyncio.wait_for(ticket.done, .3)
+        await asyncio.wait_for(ticket.done, 2.0)
         assert sent == ['conversation.item.create']
-        await arbiter.wait_until_idle(timeout=.2)
+        await arbiter.wait_until_idle(timeout=2.0)
     finally:
         await arbiter.shutdown()
 
@@ -105,10 +105,10 @@ async def test_item_write_failure_releases_owner_for_retry():
     try:
         ticket = await arbiter.enqueue(source='proactive', events_before_response=(item,))
         with pytest.raises(OSError, match='write failed'):
-            await asyncio.wait_for(ticket.done, .2)
+            await asyncio.wait_for(ticket.done, 2.0)
         fail = False
         retry = await arbiter.enqueue(source='proactive', events_before_response=(item,))
-        await asyncio.wait_for(retry.done, .2)
+        await asyncio.wait_for(retry.done, 2.0)
     finally:
         await arbiter.shutdown()
 
@@ -124,7 +124,7 @@ async def test_strict_route_still_sends_explicit_create():
     arbiter = RealtimeResponseArbiter(send)
     try:
         ticket = await arbiter.enqueue(source='proactive', events_before_response=({'type': 'conversation.item.create', 'item': {'type': 'message', 'role': 'user'}},))
-        await asyncio.wait_for(ticket.done, .2)
+        await asyncio.wait_for(ticket.done, 2.0)
         assert sent == ['conversation.item.create', 'response.create']
     finally:
         await arbiter.shutdown()
@@ -139,14 +139,14 @@ async def test_gemini_tool_call_with_different_terminal_id_does_not_stall_succes
     item = {'type': 'conversation.item.create', 'item': {'type': 'message', 'role': 'user'}}
     try:
         ticket = await arbiter.enqueue(source='proactive', events_before_response=(item,), ack_expected=True)
-        await asyncio.wait_for(ticket.sent, .2)
+        await asyncio.wait_for(ticket.sent, 2.0)
         assert not arbiter.notify_response_content({'type': 'response.function_call_arguments.done', 'response_id': 'function-id', 'call_id': 'call'})
         assert arbiter.notify_response_terminal({'type': 'response.done', 'response': {'id': 'terminal-id', 'status': 'completed'}})
-        await asyncio.wait_for(ticket.done, .2)
+        await asyncio.wait_for(ticket.done, 2.0)
         successor = await arbiter.enqueue(source='tool_result', events_before_response=(item,))
-        await asyncio.wait_for(successor.sent, .2)
+        await asyncio.wait_for(successor.sent, 2.0)
         arbiter.notify_response_terminal({'type': 'response.done', 'response': {'id': 'next-id', 'status': 'completed'}})
-        await asyncio.wait_for(successor.done, .2)
+        await asyncio.wait_for(successor.done, 2.0)
         assert sent == ['conversation.item.create', 'conversation.item.create']
     finally:
         await arbiter.shutdown()

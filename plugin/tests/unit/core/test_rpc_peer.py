@@ -281,18 +281,21 @@ async def test_timeout_cancellation_and_close_release_waiters() -> None:
         cancelled.append(request["request_id"])
 
     peer = RpcPeer(send, cancel=cancel)
+    # Give enough budget (> Windows 15.6ms monotonic tick) so the request
+    # reliably enters send() before timing out instead of raising
+    # RpcDeadlineExpiredBeforeSendError and starving the queue drain below.
     with pytest.raises(TimeoutError):
-        await peer.request("hang", {}, timeout=0.01)
+        await peer.request("hang", {}, timeout=0.06)
+    await asyncio.wait_for(sent.get(), timeout=2.0)
     assert peer.pending_count == 0
-    task = asyncio.create_task(peer.request("hang", {}, timeout=1))
-    await sent.get()
-    await sent.get()
+    task = asyncio.create_task(peer.request("hang", {}, timeout=2.0))
+    await asyncio.wait_for(sent.get(), timeout=2.0)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     assert peer.pending_count == 0
-    waiting = asyncio.create_task(peer.request("hang", {}, timeout=1))
-    await sent.get()
+    waiting = asyncio.create_task(peer.request("hang", {}, timeout=2.0))
+    await asyncio.wait_for(sent.get(), timeout=2.0)
     peer.close()
     with pytest.raises(RpcClosedError):
         await waiting

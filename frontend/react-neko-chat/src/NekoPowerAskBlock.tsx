@@ -77,8 +77,13 @@ export interface SettingChangeView {
   hasLongDiff: boolean;
 }
 
-function formatSettingValue(value: unknown): string {
-  if (value === null || value === undefined || value === '') {
+const PRESET_ID_PATTERN = /^[a-z0-9_]+$/;
+
+function formatRawSettingValue(value: unknown, field?: string): string {
+  if (value === null) {
+    return i18n('agent.ask.settings.defaultValue', 'Default');
+  }
+  if (value === undefined || value === '') {
     return i18n('agent.ask.settings.emptyValue', '(empty)');
   }
   if (typeof value === 'boolean') {
@@ -86,13 +91,47 @@ function formatSettingValue(value: unknown): string {
       ? i18n('agent.ask.settings.valueOn', 'On')
       : i18n('agent.ask.settings.valueOff', 'Off');
   }
-  if (typeof value === 'string' || typeof value === 'number') return String(value);
+  if (typeof value === 'string') {
+    if ((field === 'character.persona_preset' || field === 'persona_preset') && PRESET_ID_PATTERN.test(value)) {
+      return i18n(`memory.characterSelection.${value}.name`, value);
+    }
+    return value;
+  }
+  if (typeof value === 'number') return String(value);
   try { return JSON.stringify(value); } catch { return String(value); }
+}
+
+function formatSettingValue(value: unknown, options?: { inherited?: boolean; field?: string }): string {
+  if (options?.inherited) {
+    const defaultLabel = i18n('agent.ask.settings.defaultValue', 'Default');
+    if (value === null || value === undefined || value === '') {
+      return defaultLabel;
+    }
+    return `${defaultLabel} (${formatRawSettingValue(value, options.field)})`;
+  }
+  return formatRawSettingValue(value, options?.field);
 }
 
 function settingFieldLabel(field: string): string {
   if (!field) return '';
   return i18n(`agent.ask.settings.settingKeys.${field}`, field);
+}
+
+function settingSummaryLine(settingChange: SettingChangeView): string {
+  const keyLabel = settingChange.settingKey ? settingFieldLabel(settingChange.settingKey) : '';
+  const head = keyLabel && settingChange.targetName
+    ? `${keyLabel} · ${settingChange.targetName}`
+    : keyLabel;
+  if (!settingChange.diffs.length) return head;
+  if (settingChange.settingKey === 'user.profile') {
+    const diffText = settingChange.diffs
+      .map(d => `${settingFieldLabel(d.field)}: ${d.before} → ${d.after}`)
+      .join('; ');
+    return head ? `${head}: ${diffText}` : diffText;
+  }
+  const first = settingChange.diffs[0];
+  const changeText = `${first.before} → ${first.after}`;
+  return head ? `${head}: ${changeText}` : changeText;
 }
 
 const DEFAULT_CONFLICT_LOCATIONS: Record<string, string> = {
@@ -170,10 +209,11 @@ function settingChangeOf(
       if (!field) return [];
       const beforeVal = 'before' in obj ? obj.before : ('old' in obj ? obj.old : obj.old_value);
       const afterVal = 'after' in obj ? obj.after : ('new' in obj ? obj.new : obj.new_value);
+      const beforeInherited = obj.before_inherited === true;
       return [{
         field,
-        before: formatSettingValue(beforeVal),
-        after: formatSettingValue(afterVal),
+        before: formatSettingValue(beforeVal, { inherited: beforeInherited, field }),
+        after: formatSettingValue(afterVal, { field }),
       }];
     });
   const hasLongDiff = diffs.some(
@@ -231,42 +271,127 @@ export function useNekoPowerAskDrafts(messages: ChatMessage[]): void {
   }, [messages]);
 }
 
+export interface AskOption {
+  value?: string;
+  label: string;
+  description: string;
+  role?: string;
+  labelKey?: string;
+  descriptionKey?: string;
+}
+
 export interface AskQuestion {
   /** Where it stands among the questions ("0", "1", ...): what the answer names it by. */
   id: string;
   header?: string;
+  headerKey?: string;
   text: string;
-  options: Array<{ label: string; description: string; role?: string }>;
+  questionKey?: string;
+  questionParams?: Record<string, string>;
+  options: AskOption[];
   multi: boolean;
 }
 
-function isPlanReviseOption(option: { role?: string }, index: number, total: number): boolean {
-  if (option.role === 'revise') return true;
-  if (option.role === 'approve') return false;
+function isPlanReviseOption(option: { role?: string; value?: string }, index: number, total: number): boolean {
+  if (option.role === 'revise' || option.value === 'revise') return true;
+  if (option.role === 'approve' || option.value === 'approve_keep' || option.value === 'approve_clear') return false;
   return total > 1 && index === total - 1;
 }
 
-/** The language the page is shown in, by its code (`zh-CN`, `en`, ...); '' where it cannot be read. */
-function pageLanguage(): string {
-  const w = window as unknown as { i18next?: { language?: unknown }; i18n?: { language?: unknown } };
-  const language = (w.i18next ?? w.i18n)?.language;
-  return typeof language === 'string' ? language : '';
+const PERMISSION_WORDING_PATTERN = /^[a-z0-9_]+$/;
+const ROLE_PRESET_PATTERN = /^[a-z_]+$/;
+const MISSING_PERMISSION_WORDING_SENTINEL = '__NEKO_MISSING_PERMISSION_WORDING__';
+const DEFAULT_PERMISSION_CUT_MARK = ' …[middle left out, not shown in full]… ';
+
+function collapseInlineWs(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  return String(value).trim().replace(/\s+/g, ' ');
+}
+
+function toI18nParams(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (!entries.length) return undefined;
+  return Object.fromEntries(entries.map(([k, v]) => [k, v == null ? '' : String(v)]));
+}
+
+function permissionPiece(raw: unknown, cut: unknown, parts: unknown, cutMark: string): string {
+  if (cut === true && Array.isArray(parts) && parts.length === 2) {
+    return `${String(parts[0] ?? '')}${cutMark}${String(parts[1] ?? '')}`;
+  }
+  return typeof raw === 'string' ? raw : '';
+}
+
+function renderPermissionTemplate(key: string, fallback: string, params: Record<string, string>): string {
+  const values = Object.values(params).join('\n');
+  let nonce = '__NEKO_PERM_TOK_';
+  while (values.includes(nonce) || fallback.includes(nonce)) {
+    nonce += '_';
+  }
+  const tokenByKey: Record<string, string> = {};
+  const valueByToken: Record<string, string> = {};
+  for (const [name, val] of Object.entries(params)) {
+    const token = `${nonce}${name}__`;
+    tokenByKey[name] = token;
+    valueByToken[token] = val;
+  }
+  const templateWithTokens = i18n(key, fallback, tokenByKey);
+  if (templateWithTokens === fallback) return fallback;
+  const escapedNonce = nonce.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return templateWithTokens.replace(
+    new RegExp(`${escapedNonce}[a-zA-Z0-9_]+__`, 'g'),
+    (tok) => (Object.prototype.hasOwnProperty.call(valueByToken, tok) ? valueByToken[tok] : tok),
+  );
+}
+
+function localizedPermissionLine(question: Record<string, unknown>): string {
+  const wording = text(question.wording);
+  if (!wording || !PERMISSION_WORDING_PATTERN.test(wording)) return '';
+  const detail = (question.detail && typeof question.detail === 'object' ? question.detail : {}) as Record<string, unknown>;
+  const cutMark = i18n('agent.ask.permissions.cutMark', DEFAULT_PERMISSION_CUT_MARK);
+  const shownDetail = permissionPiece(question.subject, question.subject_cut, question.subject_parts, cutMark);
+  const preset = text(detail.preset);
+  const role = preset
+    ? (ROLE_PRESET_PATTERN.test(preset) ? i18n(`agent.taskHud.roles.${preset}`, preset) : preset)
+    : '';
+  const params: Record<string, string> = {
+    used: detail.used == null ? '' : String(detail.used),
+    more: detail.more == null ? '' : String(detail.more),
+    count: detail.count == null ? '' : String(detail.count),
+    by: collapseInlineWs(detail.by),
+    member: collapseInlineWs(detail.member),
+    into: collapseInlineWs(detail.into),
+    role,
+    detail: shownDetail,
+  };
+  const rendered = renderPermissionTemplate(
+    `agent.ask.permissions.wordings.${wording}`,
+    MISSING_PERMISSION_WORDING_SENTINEL,
+    params,
+  ).trim();
+  if (!rendered || rendered === MISSING_PERMISSION_WORDING_SENTINEL) return '';
+  const hasContentTo = typeof question.content_to === 'string' && question.content_to.trim().length > 0;
+  if (!hasContentTo) return rendered;
+  const shownContentTo = permissionPiece(question.content_to, question.content_to_cut, question.content_to_parts, cutMark);
+  const contentLine = renderPermissionTemplate(
+    'agent.ask.permissions.wordings.managed_delivery_content',
+    'deliver content to the model {{detail}}',
+    { detail: shownContentTo },
+  ).trim();
+  return contentLine ? `${rendered} · ${contentLine}` : rendered;
 }
 
 /**
- * What a request for approval asks to allow, in one line: in the language of the page, as its
- * buttons are, where the question has the line in that one (`lines`); else in the language of the
- * commission (`line`). With whether that very line leaves part of the command out.
- * The same as `saidHere` in static/app/app-nekopower-ask.js: what is changed in one is changed in
- * the other. (Once the page is put in another language, the chat window is drawn anew as a whole,
- * and this with it.)
+ * What a request for approval asks to allow, in one line: localized from structured
+ * `wording` / `subject` / `detail` via the active frontend locale pack, falling back
+ * to the backend single-language English `line`. With whether that line leaves part
+ * of the command or path out (`line_cut`).
+ * The same as `saidHere` in static/app/app-nekopower-ask.js: what is changed in one is
+ * changed in the other.
  */
 function saidHere(question: Record<string, unknown>): { line: string; cut: boolean } {
-  const lines = (question.lines && typeof question.lines === 'object' ? question.lines : {}) as Record<string, unknown>;
-  const language = pageLanguage();
-  const mine = (lines[language] ?? lines[language.split('-')[0]]) as Record<string, unknown> | undefined;
-  if (mine && typeof mine === 'object' && text(mine.line)) return { line: text(mine.line), cut: mine.line_cut === true };
-  return { line: text(question.line), cut: question.line_cut === true };
+  const localized = localizedPermissionLine(question);
+  return { line: localized || text(question.line), cut: question.line_cut === true };
 }
 
 /** What a question of a NekoPower commission is shown and answered by. */
@@ -289,18 +414,47 @@ export function askView(question: Record<string, unknown>) {
   const questions: AskQuestion[] = (Array.isArray(question.questions) ? question.questions : []).flatMap((item, index) => {
     if (!item || typeof item !== 'object') return [];
     const asked = item as Record<string, unknown>;
-    const offered = (Array.isArray(asked.options) ? asked.options : [])
+    const offered: AskOption[] = (Array.isArray(asked.options) ? asked.options : [])
       .map(option => {
         if (option && typeof option === 'object') {
           const obj = option as Record<string, unknown>;
+          const value = text(obj.value);
+          const rawLabel = text(obj.label);
+          const labelKey = text(obj.label_key);
+          const label = labelKey ? i18n(labelKey, rawLabel || value) : rawLabel;
+          const rawDesc = text(obj.description);
+          const descriptionKey = text(obj.description_key);
+          const description = descriptionKey ? i18n(descriptionKey, rawDesc) : rawDesc;
           const role = text(obj.role);
-          return { label: text(obj.label), description: text(obj.description), ...(role ? { role } : {}) };
+          return {
+            ...(value ? { value } : {}),
+            label,
+            description,
+            ...(role ? { role } : {}),
+            ...(labelKey ? { labelKey } : {}),
+            ...(descriptionKey ? { descriptionKey } : {}),
+          };
         }
         return { label: text(String(option ?? '')), description: '' };
       })
-      .filter(option => option.label);
-    const header = text(asked.header);
-    return [{ id: String(index), ...(header ? { header } : {}), text: text(asked.question), options: offered, multi: asked.multi_select === true }];
+      .filter(option => Boolean(option.label || option.value));
+    const rawHeader = text(asked.header);
+    const headerKey = text(asked.header_key);
+    const header = headerKey ? i18n(headerKey, rawHeader) : rawHeader;
+    const rawQuestionText = text(asked.question);
+    const itemQuestionKey = text(asked.question_key);
+    const itemQuestionParams = toI18nParams(asked.question_params);
+    const itemText = itemQuestionKey ? i18n(itemQuestionKey, rawQuestionText, itemQuestionParams) : rawQuestionText;
+    return [{
+      id: String(index),
+      ...(header ? { header } : {}),
+      ...(headerKey ? { headerKey } : {}),
+      text: itemText,
+      ...(itemQuestionKey ? { questionKey: itemQuestionKey } : {}),
+      ...(itemQuestionParams ? { questionParams: itemQuestionParams } : {}),
+      options: offered,
+      multi: asked.multi_select === true,
+    }];
   });
   const said = saidHere(question);
   const lineCut = said.cut;
@@ -317,22 +471,20 @@ export function askView(question: Record<string, unknown>) {
       ? [text(detail.command) || text(detail.path) || text(question.key) || text(detail.title) || text(detail.tool), text(detail.content_to)]
         .filter(Boolean).join('\n')
       : text(detail.command) || text(detail.path);
+  const headerKey = text(question.header_key);
+  const header = headerKey ? i18n(headerKey, text(question.header)) : text(question.header);
   const questionKey = text(question.question_key);
-  const rawQuestionParams = question.question_params && typeof question.question_params === 'object'
-    ? question.question_params as Record<string, unknown>
-    : null;
-  const questionParams = rawQuestionParams
-    ? Object.fromEntries(Object.entries(rawQuestionParams).map(([k, v]) => [k, String(v ?? '')]))
-    : undefined;
+  const questionParams = toI18nParams(question.question_params);
   const questionText = questionKey ? i18n(questionKey, text(question.question), questionParams) : text(question.question);
-  const settingFallbackLine = settingChange?.settingKey ? settingFieldLabel(settingChange.settingKey) : '';
+  const settingSummary = settingChange ? settingSummaryLine(settingChange) : '';
   const line = shape === 'permission'
     ? (isSelfSetting
-      ? said.line || questionText || settingFallbackLine || whole || text(detail.title) || text(detail.tool) || text(question.category)
+      ? settingSummary || said.line || questionText || whole || text(detail.title) || text(detail.tool) || text(question.category)
       : said.line || whole || text(detail.title) || text(detail.tool) || text(question.category) || questionText)
     : [questionText, text(question.details)].filter(Boolean).join(' ');
   return {
     shape,
+    header,
     line,
     whole,
     // The folder a command is to be run in, where it names one: the same command does something
@@ -430,7 +582,7 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
         return view.planSummary;
       }
       if (item.text.trim() === trimmedPlan) {
-        return item.header || view.planPath || i18n('agent.ask.title', 'NekoPower · waiting for you');
+        return item.header || view.header || view.planPath || i18n('agent.ask.title', 'NekoPower · waiting for you');
       }
     }
     return item.text;
@@ -480,7 +632,14 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
       : i18n('agent.ask.addPlaceholder', 'Type an answer, or add a sentence and pick above');
 
   const titleKey = text((block.question as Record<string, unknown>)?.title_key);
-  const resolvedTitle = titleKey ? i18n(titleKey, block.title || '') : (block.title || '');
+  const resolvedTitle = titleKey
+    ? i18n(titleKey, block.title || '')
+    : (view.isSelfSetting
+      ? i18n('agent.ask.settings.title', block.title || 'Confirm setting change')
+      : (block.title || ''));
+  const hasStructuredSettingCard = Boolean(
+    view.settingChange && (view.settingChange.settingKey || view.settingChange.diffs.length > 0),
+  );
   return (
     <section className={`message-block nekopower-ask nekopower-ask-${presentation} nekopower-ask-${block.state}`}
       data-nekopower-ask={block.taskId} data-question-id={block.questionId} data-shape={view.shape} data-compact-no-drag="true"
@@ -499,13 +658,14 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
             {item.options.length && open ? (
               <div className="nekopower-ask-options" role="group" aria-label={shownText}>
                 {item.options.map((option, optionIndex) => {
-                  const on = (picked[item.id] ?? []).includes(option.label);
+                  const submitValue = option.value || option.label;
+                  const on = (picked[item.id] ?? []).includes(submitValue);
                   const isRevise = isPlanReviseOption(option, optionIndex, item.options.length);
                   const optionDisabled = held || (planBlocked && !isRevise);
                   return (
-                    <button key={option.label} type="button" className={`nekopower-ask-option${on ? ' is-on' : ''}`}
-                      aria-pressed={view.quick ? undefined : on} disabled={optionDisabled} data-option={option.label}
-                      {...hit(`option:${item.id}:${option.label}`)} onClick={() => pick(item, option.label, isRevise)}>
+                    <button key={submitValue} type="button" className={`nekopower-ask-option${on ? ' is-on' : ''}`}
+                      aria-pressed={view.quick ? undefined : on} disabled={optionDisabled} data-option={submitValue}
+                      {...hit(`option:${item.id}:${submitValue}`)} onClick={() => pick(item, submitValue, isRevise)}>
                       <b>{option.label}</b>
                       {option.description && !compact ? <span>{option.description}</span> : null}
                     </button>
@@ -517,8 +677,10 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
         );
       }) : (
         <>
-          {/* What an approval is asked for is drawn whole where nothing here opens all of it. */}
-          <p className={`nekopower-ask-line${view.shape === 'permission' && !(needsWhole && view.whole) ? ' nekopower-ask-line-whole' : ''}`}>{view.line}</p>
+          {/* What an approval is asked for is drawn whole where nothing here opens all of it; structured setting cards render their own localized header/diffs below. */}
+          {!hasStructuredSettingCard ? (
+            <p className={`nekopower-ask-line${view.shape === 'permission' && !(needsWhole && view.whole) ? ' nekopower-ask-line-whole' : ''}`}>{view.line}</p>
+          ) : null}
           {view.cwd ? <p className="nekopower-ask-cwd" data-ask-cwd="true">{i18n('agent.ask.cwd', 'In folder')} {view.cwd}</p> : null}
         </>
       )}

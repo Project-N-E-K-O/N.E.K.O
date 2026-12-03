@@ -278,3 +278,26 @@ async def plugin_async_client(plugin_test_app: FastAPI) -> AsyncIterator[AsyncCl
     transport = ASGITransport(app=plugin_test_app)
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         yield client
+
+
+@pytest.fixture(scope="session")
+def pinned_ruff() -> None:
+    """Skip a test that runs the Market CI's pinned ruff when it cannot run here.
+
+    Probed once per session: uvx needs network to fetch the pinned version the
+    first time, and without it retries until the timeout.
+    """
+    import shutil
+    import subprocess
+
+    from plugin.neko_plugin_cli.core.lint import RUFF_LINT_SPEC
+
+    command = ["uvx", f"ruff=={RUFF_LINT_SPEC.version}", "--version"]
+    try:
+        available = shutil.which("uvx") is not None and (
+            subprocess.run(command, capture_output=True, text=True, timeout=60, check=False).returncode == 0
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        available = False
+    if not available:
+        pytest.skip(f"ruff {RUFF_LINT_SPEC.version} cannot be run through uvx here")

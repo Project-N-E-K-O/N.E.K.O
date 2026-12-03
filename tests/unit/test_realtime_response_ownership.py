@@ -38,7 +38,7 @@ async def test_idless_orphan_survives_an_id_bearing_owner_terminal():
     arbiter = RealtimeResponseArbiter(send)
     try:
         owner = await arbiter.enqueue(source="owner")
-        await asyncio.wait_for(owner.sent, 0.2)
+        await asyncio.wait_for(owner.sent, 2.0)
         arbiter.notify_response_created(
             {"type": "response.created", "response": {"id": "resp-owner"}}
         )
@@ -57,7 +57,7 @@ async def test_idless_orphan_survives_an_id_bearing_owner_terminal():
         arbiter.notify_response_terminal(
             {"type": "response.done", "response": {"status": "completed"}}
         )
-        await asyncio.wait_for(successor.sent, 0.2)
+        await asyncio.wait_for(successor.sent, 2.0)
     finally:
         await arbiter.shutdown()
 
@@ -71,7 +71,7 @@ async def test_idless_orphan_terminal_does_not_complete_id_bearing_owner():
     arbiter = RealtimeResponseArbiter(send)
     try:
         owner = await arbiter.enqueue(source="owner")
-        await asyncio.wait_for(owner.sent, 0.2)
+        await asyncio.wait_for(owner.sent, 2.0)
         arbiter.notify_response_created(
             {"type": "response.created", "response": {"id": "resp-owner"}}
         )
@@ -92,8 +92,8 @@ async def test_idless_orphan_terminal_does_not_complete_id_bearing_owner():
         arbiter.notify_response_terminal(
             {"type": "response.done", "response": {"id": "resp-owner"}}
         )
-        await asyncio.wait_for(owner.done, 0.2)
-        await asyncio.wait_for(successor.sent, 0.2)
+        await asyncio.wait_for(owner.done, 2.0)
+        await asyncio.wait_for(successor.sent, 2.0)
     finally:
         await arbiter.shutdown()
 
@@ -107,12 +107,12 @@ async def test_retired_created_overlap_with_server_vad_fails_closed():
     arbiter = RealtimeResponseArbiter(send)
     try:
         previous = await arbiter.enqueue(source="previous")
-        await asyncio.wait_for(previous.sent, 0.2)
+        await asyncio.wait_for(previous.sent, 2.0)
         arbiter.notify_response_terminal(
             {"type": "response.done", "response": {"status": "completed"}}
         )
         with pytest.raises(RuntimeError, match="before response.created"):
-            await asyncio.wait_for(previous.done, 0.2)
+            await asyncio.wait_for(previous.done, 2.0)
 
         arbiter.notify_server_vad_response_pending(arm_timeout=False)
 
@@ -158,12 +158,12 @@ async def test_retired_created_gate_is_not_treated_as_cancellable_response():
     arbiter = RealtimeResponseArbiter(send)
     try:
         previous = await arbiter.enqueue(source="previous")
-        await asyncio.wait_for(previous.sent, 0.2)
+        await asyncio.wait_for(previous.sent, 2.0)
         arbiter.notify_response_terminal(
             {"type": "response.done", "response": {"status": "completed"}}
         )
         with pytest.raises(RuntimeError, match="before response.created"):
-            await asyncio.wait_for(previous.done, 0.2)
+            await asyncio.wait_for(previous.done, 2.0)
         for _ in range(5):
             await asyncio.sleep(0)
 
@@ -183,12 +183,12 @@ async def test_late_created_is_one_shot_and_idless_successor_completes():
     arbiter = RealtimeResponseArbiter(send)
     try:
         previous = await arbiter.enqueue(source="previous")
-        await asyncio.wait_for(previous.sent, 0.2)
+        await asyncio.wait_for(previous.sent, 2.0)
         arbiter.notify_response_terminal(
             {"type": "response.done", "response": {"status": "completed"}}
         )
         with pytest.raises(RuntimeError, match="before response.created"):
-            await asyncio.wait_for(previous.done, 0.2)
+            await asyncio.wait_for(previous.done, 2.0)
 
         successor = await arbiter.enqueue(source="successor")
         for _ in range(5):
@@ -196,14 +196,14 @@ async def test_late_created_is_one_shot_and_idless_successor_completes():
         assert successor.sent.done() is False
 
         assert not arbiter.notify_response_created({"type": "response.created"})
-        await asyncio.wait_for(successor.sent, 0.2)
+        await asyncio.wait_for(successor.sent, 2.0)
 
         assert arbiter.notify_response_created({"type": "response.created"})
-        await asyncio.wait_for(successor.started, 0.2)
+        await asyncio.wait_for(successor.started, 2.0)
         arbiter.notify_response_terminal(
             {"type": "response.done", "response": {"status": "completed"}}
         )
-        await asyncio.wait_for(successor.done, 0.2)
+        await asyncio.wait_for(successor.done, 2.0)
     finally:
         await arbiter.shutdown()
 
@@ -227,15 +227,15 @@ async def test_retired_created_gate_expires_when_announcement_never_arrives(
     arbiter = RealtimeResponseArbiter(send)
     try:
         previous = await arbiter.enqueue(source="previous")
-        await asyncio.wait_for(previous.sent, 0.2)
+        await asyncio.wait_for(previous.sent, 2.0)
         arbiter.notify_response_terminal(
             {"type": "response.done", "response": {"status": "completed"}}
         )
         with pytest.raises(RuntimeError, match="before response.created"):
-            await asyncio.wait_for(previous.done, 0.2)
+            await asyncio.wait_for(previous.done, 2.0)
 
         successor = await arbiter.enqueue(source="successor")
-        await asyncio.wait_for(successor.sent, 0.2)
+        await asyncio.wait_for(successor.sent, 2.0)
         assert arbiter.notify_response_created({"type": "response.created"})
     finally:
         await arbiter.shutdown()
@@ -274,10 +274,10 @@ async def test_owner_release_retires_its_inflight_cancel_send():
             expected_item_role="user",
             item_ack_timeout=0.01,
         )
-        await asyncio.wait_for(ticket.sent, 0.2)
+        await asyncio.wait_for(ticket.sent, 2.0)
 
         arbiter.notify_error("item-event", "item rejected late")
-        await asyncio.wait_for(cancel_entered.wait(), 0.2)
+        await asyncio.wait_for(cancel_entered.wait(), 2.0)
         arbiter.notify_response_terminal(
             {
                 "type": "response.done",

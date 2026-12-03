@@ -293,11 +293,6 @@ def _normalize_quick_lines(value: Any, allowed_keys: set[str] | None = None) -> 
     return normalized
 
 
-def _get_badminton_quick_lines_fallback(language: str | None = None) -> Dict[str, list[str]]:
-    from . import runtime as _rt
-    return _rt.get_badminton_quick_lines_fallback(language)
-
-
 # Lifecycle responses to an SDK route are deliberately narrower than the
 # internal route state. In particular, preGameContext may contain recent
 # dialogue/memory and is only available to SDK games through the

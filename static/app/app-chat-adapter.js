@@ -149,6 +149,68 @@
         return out;
     }
 
+    function normalizeUiNoticePart(raw, depth) {
+        if (depth > 8) return null;
+        if (typeof raw === 'string') return raw;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+        var out = {};
+        var hasField = false;
+        if (typeof raw.key === 'string' && raw.key.trim()) {
+            out.key = raw.key.trim();
+            hasField = true;
+        }
+        if (typeof raw.fallback === 'string') {
+            out.fallback = raw.fallback;
+            hasField = true;
+        }
+        if (typeof raw.prefix_text === 'string') {
+            out.prefix_text = raw.prefix_text;
+            hasField = true;
+        }
+        if (raw.has_prefix === true) {
+            out.has_prefix = true;
+            hasField = true;
+        }
+        if (typeof raw.joiner === 'string') {
+            out.joiner = raw.joiner;
+            hasField = true;
+        }
+        if (Array.isArray(raw.parts)) {
+            var parts = [];
+            for (var i = 0; i < raw.parts.length; i++) {
+                var child = normalizeUiNoticePart(raw.parts[i], depth + 1);
+                if (child !== null) parts.push(child);
+            }
+            if (parts.length > 0) {
+                out.parts = parts;
+                hasField = true;
+            }
+        }
+        if (raw.params && typeof raw.params === 'object' && !Array.isArray(raw.params)) {
+            var params = {};
+            var hasParam = false;
+            Object.keys(raw.params).forEach(function (k) {
+                var v = raw.params[k];
+                if (v === null || v === undefined) return;
+                if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+                    params[k] = v;
+                    hasParam = true;
+                } else if (typeof v === 'object' && !Array.isArray(v)) {
+                    var nested = normalizeUiNoticePart(v, depth + 1);
+                    if (nested !== null) {
+                        params[k] = nested;
+                        hasParam = true;
+                    }
+                }
+            });
+            if (hasParam) {
+                out.params = params;
+                hasField = true;
+            }
+        }
+        return hasField ? out : null;
+    }
+
     function normalizeTaskOutcomeBlock(raw) {
         if (!raw || typeof raw !== 'object' || raw.type !== 'task_outcome') return null;
         var commissionId = String(raw.commissionId || raw.commission_id || '').trim();
@@ -199,6 +261,12 @@
         var errorPreview = raw.errorPreview !== undefined ? raw.errorPreview : raw.error_preview;
         if (typeof errorPreview === 'string' && errorPreview.trim()) {
             block.errorPreview = errorPreview;
+        }
+
+        var rawUiNotice = raw.uiNotice !== undefined ? raw.uiNotice : raw.ui_notice;
+        if (rawUiNotice && typeof rawUiNotice === 'object' && !Array.isArray(rawUiNotice)) {
+            var normalizedUiNotice = normalizeUiNoticePart(rawUiNotice, 0);
+            if (normalizedUiNotice) block.uiNotice = normalizedUiNotice;
         }
 
         if (Array.isArray(raw.artifacts)) {

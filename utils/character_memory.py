@@ -311,6 +311,20 @@ class _CharacterConfigMutationLock(asyncio.Lock):
             self._settled.set()
             self._settled = None
 
+    def _reset_for_tests(self) -> None:
+        """Reset lock state and clear any cached event-loop binding between tests.
+
+        Over a dozen modules import ``character_config_mutation_lock`` by value,
+        so replacing the module attribute alone does not isolate them. Resetting
+        the singleton in place preserves cross-module lock identity within each
+        test while preventing a contended acquire from pinning ``_loop`` to an
+        earlier test's closed event loop.
+        """
+        super().__init__()
+        self._loop = None
+        self.generation = 0
+        self._settled = None
+
 
 character_config_mutation_lock = _CharacterConfigMutationLock()
 

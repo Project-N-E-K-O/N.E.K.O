@@ -337,28 +337,44 @@ async def test_publication_deadline_also_covers_account_refresh(setup, monkeypat
     async def held_account():
         await asyncio.sleep(30)
     monkeypatch.setattr(publish.account, "_authenticated_market_token", held_account)
-    monkeypatch.setattr(publish, "_PUBLICATION_TIMEOUT_SECONDS", 0.01)
-    response = await asyncio.wait_for(client.post("/market/knowledge/publish?token=test", json=data), 0.5)
+    monkeypatch.setattr(publish, "_PUBLICATION_TIMEOUT_SECONDS", 0.05)
+    response = await asyncio.wait_for(client.post("/market/knowledge/publish?token=test", json=data), 5.0)
     assert response.status_code == 503 and response.json()["reason"] == "market_publication_failed"
 
 
 async def test_expired_publication_returns_before_its_tracked_validator_finishes(setup, monkeypatch, tmp_path):
+    from tests.fake_clock import patch_module_asyncio
+
     client, data, _events, _reply = setup
     started, release = threading.Event(), threading.Event()
     directory = tmp_path / "deadline-scratch"
     directory.mkdir()
     monkeypatch.setattr(publish.tempfile, "mkdtemp", lambda **_kwargs: str(directory))
-    monkeypatch.setattr(publish, "_PUBLICATION_TIMEOUT_SECONDS", 0.2)
+    # Keep a generous real deadline until held_validator is actually entered,
+    # then reschedule the active asyncio.Timeout to expire immediately so slow
+    # disk/ASGI scheduling on Windows CI cannot expire before validation starts.
+    monkeypatch.setattr(publish, "_PUBLICATION_TIMEOUT_SECONDS", 10.0)
+    captured_timeouts: list[asyncio.Timeout] = []
+    real_timeout = asyncio.timeout
+
+    def _capture_timeout(delay):
+        cm = real_timeout(delay)
+        captured_timeouts.append(cm)
+        return cm
+
+    patch_module_asyncio(monkeypatch, publish, timeout=_capture_timeout)
     original = publish.validate_package
     def held_validator(*args, **kwargs):
         started.set()
-        assert release.wait(5)
+        assert release.wait(10)
         return original(*args, **kwargs)
     monkeypatch.setattr(publish, "validate_package", held_validator)
     task = asyncio.create_task(client.post("/market/knowledge/publish?token=test", json=data))
     try:
-        assert await asyncio.to_thread(started.wait, 2)
-        response = await asyncio.wait_for(asyncio.shield(task), 1)
+        assert await asyncio.to_thread(started.wait, 5)
+        assert captured_timeouts
+        captured_timeouts[-1].reschedule(asyncio.get_running_loop().time())
+        response = await asyncio.wait_for(asyncio.shield(task), 5.0)
         assert response.status_code == 503 and response.json()["reason"] == "market_publication_failed"
         assert directory.is_dir() and any(not owner.done() for owner in publish._publication_owners)
     finally:

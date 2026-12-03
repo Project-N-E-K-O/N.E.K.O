@@ -411,6 +411,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
     const staticTokens = staticFrame.iframe()?.getAttribute('sandbox')?.split(/\s+/) || []
     expect(staticTokens).toContain('allow-modals')
     expect(staticTokens).toContain('allow-same-origin')
+    expect(staticTokens).not.toContain('allow-downloads')
 
     apiMocks.getPluginHostedSurfaceSource.mockResolvedValue(hostedSource)
     apiMocks.getPluginHostedSurfaceContext.mockResolvedValue({ state: { label: 'ready' } })
@@ -418,6 +419,32 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
     const hostedTokens = hostedFrame.iframe()?.getAttribute('sandbox')?.split(/\s+/) || []
     expect(hostedTokens).toContain('allow-scripts')
     expect(hostedTokens).not.toContain('allow-same-origin')
+    expect(hostedTokens).not.toContain('allow-downloads')
+  })
+
+  it('allows downloads only on a static panel that declares the capability', async () => {
+    const staticFrame = await mountFrame({ ...makeSurface(), permissions: ['file:download'] })
+    expect(staticFrame.iframe()?.getAttribute('sandbox')?.split(/\s+/)).toContain('allow-downloads')
+
+    apiMocks.getPluginHostedSurfaceSource.mockResolvedValue(hostedSource)
+    apiMocks.getPluginHostedSurfaceContext.mockResolvedValue({ state: {} })
+    const hostedFrame = await mountFrame({ ...makeHostedSurface(), permissions: ['file:download'] })
+    expect(hostedFrame.iframe()?.getAttribute('sandbox')?.split(/\s+/)).not.toContain('allow-downloads')
+  })
+
+  it('recreates a static document when download permission is granted or revoked', async () => {
+    const surface = makeSurface()
+    const frame = await mountFrame(surface)
+    const initialIframe = frame.iframe()
+    await frame.setSurface({ ...surface, permissions: ['file:download'] })
+    const grantedIframe = frame.iframe()
+    expect(grantedIframe).not.toBe(initialIframe)
+    expect(grantedIframe?.getAttribute('sandbox')?.split(/\s+/)).toContain('allow-downloads')
+
+    await frame.setSurface(surface)
+    const revokedIframe = frame.iframe()
+    expect(revokedIframe).not.toBe(grantedIframe)
+    expect(revokedIframe?.getAttribute('sandbox')?.split(/\s+/)).not.toContain('allow-downloads')
   })
 
   it('rejects mismatched origins on static surface postMessage', async () => {

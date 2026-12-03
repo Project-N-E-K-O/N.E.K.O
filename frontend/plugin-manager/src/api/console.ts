@@ -243,12 +243,27 @@ export interface BoardAsk {
   category?: string
   detail?: Record<string, unknown>
   options?: string[]
+  header?: string
+  header_key?: string
   question?: string
+  question_key?: string
+  question_params?: Record<string, unknown>
   questions?: unknown[]
   plan_approval?: boolean
+  plan_title?: string
+  plan_steps?: number | null
   plan_path?: string
   plan_text?: string
   plan_summary?: string
+  wording?: string
+  subject?: string
+  subject_cut?: boolean
+  subject_parts?: [string, string]
+  content_to?: string
+  content_to_cut?: boolean
+  content_to_parts?: [string, string]
+  line?: string
+  line_cut?: boolean
 }
 
 export interface BoardCommission {

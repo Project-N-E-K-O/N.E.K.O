@@ -81,6 +81,7 @@ from utils.storage_migration import (
     entry_parents_are_real_directories,
     delete_storage_migration,
     get_storage_migration_path,
+    is_companion_runtime_entry,
     is_legacy_unproven_checkpoint,
     is_retained_root_cleanup_available,
     is_storage_migration_pending,
@@ -88,6 +89,7 @@ from utils.storage_migration import (
     metadata_fingerprint,
     migrated_runtime_entry_names,
     move_entry_without_overwrite,
+    owner_has_nonempty_companion,
     private_cleanup_entry_name,
     private_cleanup_name,
     reconcile_finished_retained_cleanup,
@@ -1717,8 +1719,15 @@ def _cleanup_retained_runtime_root(
             # reported under its own name and put back once that is free.
             logger.warning("Retained root cleanup left %s under %s: %s", entry_name, private.name, exc)
 
+    # Clean companion files (such as SQLite WAL logs) before their owning
+    # databases so a retained database is never deleted while a non-empty
+    # companion still sits beside it (for example if the companion changed
+    # since migration, reappeared via a sync client, or could not be removed).
+    proved_entries.sort(key=lambda item: (0 if is_companion_runtime_entry(item[0]) else 1))
+    legacy_entries.sort(key=lambda name: (0 if is_companion_runtime_entry(name) else 1))
+
     for entry_name, proof in proved_entries:
-        if _referenced_by_live_config(entry_name):
+        if _referenced_by_live_config(entry_name) or owner_has_nonempty_companion(retained_path, entry_name):
             continue
         if os.path.lexists(retained_path / entry_name) and _target_still_holds_copy(entry_name, proof):
             source_manifest = proof.get("source_manifest")
@@ -1728,16 +1737,22 @@ def _cleanup_retained_runtime_root(
                 # Still the recorded kind, not merely present: a directory
                 # replaced by a file meanwhile is no longer the copy.
                 lambda name=entry_name, recorded=proof: (
-                    _target_still_holds_copy(name, recorded) and not _referenced_by_live_config(name)
+                    _target_still_holds_copy(name, recorded)
+                    and not _referenced_by_live_config(name)
+                    and not owner_has_nonempty_companion(retained_path, name)
                 ),
             )
     for entry_name in legacy_entries:
-        if _referenced_by_live_config(entry_name):
+        if _referenced_by_live_config(entry_name) or owner_has_nonempty_companion(retained_path, entry_name):
             continue
         _delete_if_still_matching(
             entry_name,
             lambda path, name=entry_name: _matches_target(name, path),
-            lambda name=entry_name: _target_unchanged_since_compared(name) and not _referenced_by_live_config(name),
+            lambda name=entry_name: (
+                _target_unchanged_since_compared(name)
+                and not _referenced_by_live_config(name)
+                and not owner_has_nonempty_companion(retained_path, name)
+            ),
         )
 
     # The anchor root holds more than runtime data (state, cloud saves) and

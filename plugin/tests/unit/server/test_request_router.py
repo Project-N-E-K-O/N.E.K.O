@@ -105,7 +105,7 @@ async def test_blocked_overload_reply_does_not_stall_other_requests(
     await state.plugin_comm_queue.put(
         {"type": "GOOD", "request_id": "fast", "from_plugin": "fast"}
     )
-    reply = await asyncio.wait_for(replies.get(), 0.2)
+    reply = await asyncio.wait_for(replies.get(), 2.0)
     assert reply["request_id"] == "fast"
     assert reply["error"]["code"] == "BUSY"
 

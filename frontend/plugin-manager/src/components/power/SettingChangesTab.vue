@@ -109,9 +109,9 @@
           </td>
           <td class="diff-col">
             <div class="diff-preview" data-testid="setting-diff-preview">
-              <span class="val-old">{{ formatValuePreview(item.old_value) }}</span>
+              <span class="val-old">{{ formatValuePreview(item.old_value, item.setting_key) }}</span>
               <span class="arrow" aria-hidden="true">→</span>
-              <span class="val-new">{{ formatValuePreview(item.new_value) }}</span>
+              <span class="val-new">{{ formatValuePreview(item.new_value, item.setting_key) }}</span>
             </div>
           </td>
           <td>
@@ -178,11 +178,11 @@
         <dl class="compare-list">
           <div>
             <dt>{{ t('power.settings.confirmRollback.currentRecorded') }}</dt>
-            <dd>{{ formatValuePreview(confirmTarget.new_value) }}</dd>
+            <dd>{{ formatValuePreview(confirmTarget.new_value, confirmTarget.setting_key) }}</dd>
           </div>
           <div>
             <dt>{{ t('power.settings.confirmRollback.restoreTo') }}</dt>
-            <dd>{{ formatValuePreview(confirmTarget.old_value) }}</dd>
+            <dd>{{ formatValuePreview(confirmTarget.old_value, confirmTarget.setting_key) }}</dd>
           </div>
         </dl>
       </template>
@@ -235,15 +235,15 @@
         <dl class="compare-list">
           <div>
             <dt>{{ t('power.settings.drift.expectedValue') }}</dt>
-            <dd data-testid="drift-expected-value">{{ formatValuePreview(driftState.expectedValue) }}</dd>
+            <dd data-testid="drift-expected-value">{{ formatValuePreview(driftState.expectedValue, driftState.item.setting_key) }}</dd>
           </div>
           <div>
             <dt>{{ t('power.settings.drift.currentValue') }}</dt>
-            <dd data-testid="drift-current-value">{{ formatValuePreview(driftState.currentValue) }}</dd>
+            <dd data-testid="drift-current-value">{{ formatValuePreview(driftState.currentValue, driftState.item.setting_key) }}</dd>
           </div>
           <div>
             <dt>{{ t('power.settings.drift.restoreValue') }}</dt>
-            <dd data-testid="drift-restore-value">{{ formatValuePreview(driftState.item.old_value) }}</dd>
+            <dd data-testid="drift-restore-value">{{ formatValuePreview(driftState.item.old_value, driftState.item.setting_key) }}</dd>
           </div>
         </dl>
       </template>
@@ -365,8 +365,8 @@ function formatTime(raw: string | number | null | undefined): string {
   }
 }
 
-function formatValuePreview(value: unknown): string {
-  return formatSettingValue(value, t)
+function formatValuePreview(value: unknown, settingKey?: string): string {
+  return formatSettingValue(value, t, te, settingKey ? { field: settingKey } : undefined)
 }
 
 function describeError(failure: unknown): string {
