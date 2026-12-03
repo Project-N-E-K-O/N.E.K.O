@@ -1,0 +1,721 @@
+# -*- coding: utf-8 -*-
+"""Unit tests for persona conflict natural clarification (needs_confirm loop).
+
+Covers:
+1. Prompt contracts (8 locales, zh-TW script, anti-objectifying terms).
+2. Persona arbitration -> needs_confirm transition, fail-closed downgrades
+   (scoped domains, non-private entities, speaker trust override, truncation,
+   missing/suppressed old text, already-landed new text), and skipping in
+   subsequent resolve_corrections batches.
+3. Read-only due selection, character-wide 24h cooldown (preserved across
+   max-asks settlement), max 2 asks, TTL expiry, auto-skip on live resolution,
+   and pruning.
+4. /followup_topics & /record_surfaced API contract and idle maintenance filter.
+5. Proactive topic-hook rendering, reminiscence suppression retention,
+   CommitmentOffer tracking (including [PASS] cooldown and delivery retry),
+   and backward compatibility when no clarification is present.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from config import (
+    PERSONA_CLARIFICATION_MAX_ASKS,
+    PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS,
+    PERSONA_CLARIFICATION_TEXT_MAX_TOKENS,
+    PERSONA_CLARIFICATION_TTL_DAYS,
+)
+from config.prompts.prompts_visit import find_visit_forbidden_terms
+from memory.persona import PersonaManager
+from memory.persona.corrections import is_clarification_pending
+from utils.tokenize import count_tokens
+
+_NAME = "小天"
+_T0 = 1_800_000_000.0
+_HOUR = 3600.0
+_DAY = 86400.0
+_LOCALES = ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
+
+
+def _make_pm(tmp_path) -> PersonaManager:
+    pm = PersonaManager()
+    pm._config_manager = SimpleNamespace(
+        memory_dir=str(tmp_path),
+        load_root_state=lambda: {},
+        aget_model_api_config=AsyncMock(
+            return_value={"model": "m", "base_url": "http://127.0.0.1:1", "api_key": "k"},
+        ),
+        aget_character_data=AsyncMock(
+            return_value=(None, None, None, None, {"human": "阿明"}, None, None, None, None),
+        ),
+    )
+    return pm
+
+
+def _write_persona(tmp_path, name: str, sections: dict) -> None:
+    char_dir = os.path.join(str(tmp_path), name)
+    os.makedirs(char_dir, exist_ok=True)
+    with open(os.path.join(char_dir, "persona.json"), "w", encoding="utf-8") as f:
+        json.dump(sections, f, ensure_ascii=False, indent=2)
+
+
+def _write_corrections(tmp_path, name: str, rows: list[dict]) -> None:
+    char_dir = os.path.join(str(tmp_path), name)
+    os.makedirs(char_dir, exist_ok=True)
+    with open(os.path.join(char_dir, "persona_corrections.json"), "w", encoding="utf-8") as f:
+        json.dump(rows, f, ensure_ascii=False, indent=2)
+
+
+def _read_corrections(tmp_path, name: str) -> list[dict]:
+    path = os.path.join(str(tmp_path), name, "persona_corrections.json")
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _read_persona(tmp_path, name: str) -> dict:
+    path = os.path.join(str(tmp_path), name, "persona.json")
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+# ── 1. Prompt tables & i18n contracts ────────────────────────────────
+
+
+def test_correction_and_clarification_prompts_cover_all_locales_without_forbidden_terms():
+    from config.prompts import prompts_activity as pa
+    from config.prompts import prompts_memory as pm_prompts
+
+    assert set(pm_prompts.PERSONA_CORRECTION_PROMPT) == set(_LOCALES)
+    for lang, prompt in pm_prompts.PERSONA_CORRECTION_PROMPT.items():
+        assert "- needs_confirm:" in prompt, lang
+        assert find_visit_forbidden_terms(prompt) == [], lang
+
+    assert set(pa.TOPIC_CLARIFICATION_CUE_INTROS) == set(pa.TOPIC_MEMORY_CUE_INTROS)
+    assert set(pa.TOPIC_CLARIFICATION_CUE_LABELS) == set(pa.TOPIC_MEMORY_CUE_LABELS)
+    for lang, intro in pa.TOPIC_CLARIFICATION_CUE_INTROS.items():
+        assert intro.strip(), lang
+        assert find_visit_forbidden_terms(intro) == [], lang
+    for lang, label in pa.TOPIC_CLARIFICATION_CUE_LABELS.items():
+        rendered = label.format(old="喜欢喝美式", new="改喝拿铁")
+        assert "喜欢喝美式" in rendered and "改喝拿铁" in rendered, lang
+        assert find_visit_forbidden_terms(label) == [], lang
+
+    # Traditional Chinese check for zh-TW templates.
+    assert "確認" in pa.TOPIC_CLARIFICATION_CUE_INTROS["zh-TW"]
+    assert "確認" in pm_prompts.PERSONA_CORRECTION_PROMPT["zh-TW"]
+    for simplified in ("确认", "线索", "说法", "档案"):
+        assert simplified not in pa.TOPIC_CLARIFICATION_CUE_INTROS["zh-TW"]
+        assert simplified not in pa.TOPIC_CLARIFICATION_CUE_LABELS["zh-TW"]
+
+
+# ── 2. Arbitration -> needs_confirm & fail-closed guards ─────────────
+
+
+def test_resolve_corrections_transitions_private_conflict_to_needs_confirm_and_skips_re_arbitration(
+    tmp_path, monkeypatch,
+):
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "p1", "text": "平时不喝咖啡"}]},
+        "neko": {"facts": []},
+        "relationship": {"facts": []},
+    })
+    _write_corrections(tmp_path, _NAME, [{
+        "correction_id": "corr_001",
+        "entity": "master",
+        "old_text": "平时不喝咖啡",
+        "new_text": "最近每天早上都会喝冰美式",
+        "queued_at": "2026-11-01T10:00:00",
+    }])
+
+    calls: list[str] = []
+
+    async def fake_thinking(api_config, prompt, **kwargs):
+        calls.append(prompt)
+        return SimpleNamespace(content=json.dumps([{"index": 0, "action": "needs_confirm"}])), None
+
+    monkeypatch.setattr("memory.thinking_llm.ainvoke_thinking", fake_thinking)
+
+    resolved = asyncio.run(pm.resolve_corrections(_NAME))
+    assert resolved == 1
+    assert len(calls) == 1
+
+    # Persona stays untouched; queue row transitions in-place to needs_confirm.
+    persona = _read_persona(tmp_path, _NAME)
+    assert [e["text"] for e in persona["master"]["facts"]] == ["平时不喝咖啡"]
+    rows = _read_corrections(tmp_path, _NAME)
+    assert len(rows) == 1
+    assert rows[0]["correction_id"] == "corr_001"
+    assert rows[0]["status"] == "needs_confirm"
+    assert rows[0]["clarification_ask_count"] == 0
+    assert rows[0]["clarification_last_surfaced_at"] is None
+    assert is_clarification_pending(rows[0])
+
+    # Subsequent resolve_corrections skips needs_confirm rows with 0 LLM calls.
+    resolved_again = asyncio.run(pm.resolve_corrections(_NAME))
+    assert resolved_again == 0
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("case", ["scoped", "neko_entity", "old_missing", "new_already_live", "truncated"])
+def test_needs_confirm_fails_closed_to_keep_both_for_disallowed_cases(tmp_path, case):
+    pm = _make_pm(tmp_path)
+    if case == "scoped":
+        entity = "@group:42"
+        persona = {
+            entity: {
+                "facts": [{
+                    "id": "g1",
+                    "text": "群里每周五开黑",
+                    "subject_kind": "group",
+                    "subject_id": "42",
+                    "scope": "group:42",
+                }],
+            },
+        }
+        row = {
+            "id": "corr_scoped",
+            "entity": entity,
+            "subject_kind": "group",
+            "subject_id": "42",
+            "scope": "group:42",
+            "old_text": "群里每周五开黑",
+            "new_text": "群里改成周六开黑",
+        }
+    elif case == "neko_entity":
+        entity = "neko"
+        persona = {"neko": {"facts": [{"id": "n1", "text": "喜欢听雨声"}]}}
+        row = {
+            "id": "corr_neko",
+            "entity": "neko",
+            "old_text": "喜欢听雨声",
+            "new_text": "讨厌下雨天",
+        }
+    elif case == "old_missing":
+        entity = "master"
+        persona = {"master": {"facts": [{"id": "m1", "text": "喜欢看电影"}]}}
+        row = {
+            "id": "corr_missing",
+            "entity": "master",
+            "old_text": "平时不喝咖啡",
+            "new_text": "每天喝拿铁",
+        }
+    elif case == "new_already_live":
+        entity = "master"
+        persona = {
+            "master": {
+                "facts": [
+                    {"id": "m1", "text": "平时不喝咖啡"},
+                    {"id": "m2", "text": "每天喝拿铁"},
+                ],
+            },
+        }
+        row = {
+            "id": "corr_live",
+            "entity": "master",
+            "old_text": "平时不喝咖啡",
+            "new_text": "每天喝拿铁",
+        }
+    else:  # truncated
+        entity = "master"
+        persona = {"master": {"facts": [{"id": "m1", "text": "平时不喝咖啡"}]}}
+        row = {
+            "id": "corr_trunc",
+            "entity": "master",
+            "old_text": "平时不喝咖啡",
+            "new_text": "每天喝拿铁",
+        }
+
+    _write_persona(tmp_path, _NAME, persona)
+    _write_corrections(tmp_path, _NAME, [row])
+
+    resolved = asyncio.run(pm._apply_correction_results(
+        _NAME,
+        [row],
+        {0},
+        [{"index": 0, "action": "needs_confirm"}],
+        truncated_indices={0} if case == "truncated" else None,
+    ))
+    assert resolved == 1
+    # Row was consumed via keep_both fallback rather than entering clarification.
+    assert _read_corrections(tmp_path, _NAME) == []
+    assert pm.get_due_clarification(_NAME, now=_T0) is None
+
+
+def test_speaker_trust_override_beats_needs_confirm(tmp_path):
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {
+            "facts": [{
+                "id": "m1",
+                "text": "喜欢喝咖啡",
+                "speaker_id": "qq:u_high",
+                "speaker_trust": 0.9,
+            }],
+        },
+    })
+    row = {
+        "correction_id": "corr_trust",
+        "entity": "master",
+        "old_text": "喜欢喝咖啡",
+        "new_text": "不喜欢喝咖啡",
+        "old_speaker_id": "qq:u_high",
+        "old_speaker_trust": 0.9,
+        "new_speaker_id": "qq:u_low",
+        "new_speaker_trust": 0.1,
+    }
+    _write_corrections(tmp_path, _NAME, [row])
+
+    resolved = asyncio.run(pm._apply_correction_results(
+        _NAME, [row], {0}, [{"index": 0, "action": "needs_confirm"}],
+    ))
+    assert resolved == 1
+    assert _read_corrections(tmp_path, _NAME) == []
+    # High-trust old claim won via trust override instead of queueing clarification.
+    assert [e["text"] for e in _read_persona(tmp_path, _NAME)["master"]["facts"]] == ["喜欢喝咖啡"]
+
+
+def test_manual_resolution_still_works_on_needs_confirm_row(tmp_path):
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "不吃香菜"}]},
+    })
+    _write_corrections(tmp_path, _NAME, [{
+        "correction_id": "clr_manual",
+        "entity": "master",
+        "old_text": "不吃香菜",
+        "new_text": "最近开始吃香菜了",
+        "status": "needs_confirm",
+        "clarification_marked_at": _T0,
+        "clarification_ask_count": 1,
+        "clarification_last_surfaced_at": _T0 + _HOUR,
+    }])
+
+    res = asyncio.run(pm.aresolve_correction_manual(
+        _NAME, None, "keep_new", correction_id="clr_manual",
+    ))
+    assert res["remaining_corrections"] == 0
+    assert [e["text"] for e in _read_persona(tmp_path, _NAME)["master"]["facts"]] == ["最近开始吃香菜了"]
+    assert _read_corrections(tmp_path, _NAME) == []
+
+
+# ── 3. Cooldown, max asks, TTL, auto-settlement, read-only safety ────
+
+
+def test_get_due_clarification_never_creates_missing_character_directory(tmp_path):
+    pm = _make_pm(tmp_path)
+    assert pm.get_due_clarification("ghost_char", now=_T0) is None
+    assert not os.path.exists(os.path.join(str(tmp_path), "ghost_char"))
+
+
+def test_clarification_character_cooldown_max_asks_and_pruning(tmp_path):
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {
+            "facts": [
+                {"id": "m1", "text": "不喝咖啡"},
+                {"id": "m2", "text": "养了一只蓝猫"},
+            ],
+        },
+    })
+    _write_corrections(tmp_path, _NAME, [
+        {
+            "id": "clr_1",
+            "entity": "master",
+            "old_text": "不喝咖啡",
+            "new_text": "每天喝拿铁",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": None,
+        },
+        {
+            "id": "clr_2",
+            "entity": "master",
+            "old_text": "养了一只蓝猫",
+            "new_text": "养了一只橘猫",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0 + 60,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": None,
+        },
+    ])
+
+    cooldown = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * _HOUR
+    # FIFO oldest first.
+    first = pm.get_due_clarification(_NAME, now=_T0 + 120)
+    assert first == {
+        "id": "clr_1",
+        "old_text": "不喝咖啡",
+        "new_text": "每天喝拿铁",
+        "entity": "master",
+    }
+
+    # Ask #1 starts character-wide 24h cooldown (clr_2 is also held back).
+    assert asyncio.run(pm.amark_clarification_surfaced(_NAME, ["clr_1"], now=_T0 + 120)) == ["clr_1"]
+    assert pm.get_due_clarification(_NAME, now=_T0 + 120 + cooldown - 60) is None
+
+    # After 24h cooldown, clr_1 is still due for its 2nd (final) ask.
+    t2 = _T0 + 120 + cooldown + 60
+    assert pm.get_due_clarification(_NAME, now=t2)["id"] == "clr_1"
+    assert asyncio.run(pm.amark_clarification_surfaced(_NAME, ["clr_1"], now=t2)) == ["clr_1"]
+    assert PERSONA_CLARIFICATION_MAX_ASKS == 2
+
+    # Even though clr_1 reached max asks, it stays on disk during its final 24h
+    # cooldown so clr_2 is still paced by the character-wide 24h limit.
+    assert pm.get_due_clarification(_NAME, now=t2 + _HOUR) is None
+    assert asyncio.run(pm.aprune_settled_clarifications(_NAME, now=t2 + _HOUR)) == 0
+
+    # Once the 24h cooldown ends, clr_2 becomes due and clr_1 can be pruned.
+    t3 = t2 + cooldown + 60
+    assert pm.get_due_clarification(_NAME, now=t3)["id"] == "clr_2"
+    assert asyncio.run(pm.aprune_settled_clarifications(_NAME, now=t3)) == 1
+    assert [row["id"] for row in _read_corrections(tmp_path, _NAME)] == ["clr_2"]
+
+
+def test_clarification_auto_skips_when_expired_or_resolved_in_persona_and_truncates(tmp_path):
+    pm = _make_pm(tmp_path)
+    long_old = "平时特别喜欢在周末去城东那家老字号书店看建筑杂志和喝手冲" * 6
+    long_new = "最近改成了周末在家里研究胶片摄影和冲洗黑白照片" * 6
+    _write_persona(tmp_path, _NAME, {
+        "master": {
+            "facts": [
+                {"id": "m1", "text": "不吃辣"},
+                {"id": "m2", "text": "超爱吃麻辣火锅"},
+                {"id": "m3", "text": long_old},
+            ],
+        },
+    })
+    _write_corrections(tmp_path, _NAME, [
+        {
+            # Already resolved because new_text is live in persona.
+            "id": "clr_resolved",
+            "entity": "master",
+            "old_text": "不吃辣",
+            "new_text": "超爱吃麻辣火锅",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": None,
+        },
+        {
+            # Expired beyond TTL.
+            "id": "clr_expired",
+            "entity": "master",
+            "old_text": long_old,
+            "new_text": "改去图书馆",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0 - (PERSONA_CLARIFICATION_TTL_DAYS + 1) * _DAY,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": None,
+        },
+        {
+            # Active, very long texts get token-capped.
+            "id": "clr_long",
+            "entity": "master",
+            "old_text": long_old,
+            "new_text": long_new,
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0 + 10,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": None,
+        },
+    ])
+
+    due = pm.get_due_clarification(_NAME, now=_T0 + _HOUR)
+    assert due is not None and due["id"] == "clr_long"
+    assert count_tokens(due["old_text"]) <= PERSONA_CLARIFICATION_TEXT_MAX_TOKENS
+    assert count_tokens(due["new_text"]) <= PERSONA_CLARIFICATION_TEXT_MAX_TOKENS
+
+    pruned = asyncio.run(pm.aprune_settled_clarifications(_NAME, now=_T0 + _HOUR))
+    assert pruned == 2
+    assert [row["id"] for row in _read_corrections(tmp_path, _NAME)] == ["clr_long"]
+
+
+# ── 4. Memory server API contract ────────────────────────────────────
+
+
+def test_followup_topics_and_record_surfaced_carry_clarification(tmp_path, monkeypatch):
+    from app.memory_server import routes, runtime
+
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "平时不喝咖啡"}]},
+    })
+    _write_corrections(tmp_path, _NAME, [{
+        "id": "clr_api_1",
+        "entity": "master",
+        "old_text": "平时不喝咖啡",
+        "new_text": "最近每天喝美式",
+        "status": "needs_confirm",
+        "clarification_marked_at": _T0,
+        "clarification_ask_count": 0,
+        "clarification_last_surfaced_at": None,
+    }])
+
+    reflections = SimpleNamespace(
+        aget_followup_topics=AsyncMock(return_value=[]),
+        arecord_surfaced=AsyncMock(),
+    )
+    monkeypatch.setattr(runtime, "reflection_engine", reflections)
+    monkeypatch.setattr(runtime, "pinned_fact_store", None)
+    monkeypatch.setattr(runtime, "persona_manager", pm)
+
+    body = asyncio.run(routes.api_followup_topics(_NAME))
+    assert body["topics"] == []
+    assert body["commitment"] is None
+    assert body["clarification"] == {
+        "id": "clr_api_1",
+        "old_text": "平时不喝咖啡",
+        "new_text": "最近每天喝美式",
+        "entity": "master",
+    }
+
+    req = SimpleNamespace(json=AsyncMock(return_value={
+        "reflection_ids": [],
+        "commitment_ids": [],
+        "clarification_ids": ["clr_api_1"],
+    }))
+    rec = asyncio.run(routes.api_record_surfaced(req, _NAME))
+    assert rec == {"ok": True, "clarifications_recorded": True}
+    reflections.arecord_surfaced.assert_not_awaited()
+
+    # Now inside 24h cooldown.
+    assert asyncio.run(routes.api_followup_topics(_NAME))["clarification"] is None
+
+    # Unknown id reports False.
+    req_missing = SimpleNamespace(json=AsyncMock(return_value={
+        "clarification_ids": ["clr_gone"],
+    }))
+    assert asyncio.run(routes.api_record_surfaced(req_missing, _NAME)) == {
+        "ok": True,
+        "clarifications_recorded": False,
+    }
+
+
+# ── 5. Topic hooks, reminiscence suppression & CommitmentOffer ───────
+
+
+def test_topic_hook_prompt_orders_commitment_clarification_then_memories():
+    from config.prompts.prompts_activity import (
+        TOPIC_CLARIFICATION_CUE_INTROS,
+        TOPIC_COMMITMENT_CUE_INTROS,
+        TOPIC_MEMORY_CUE_INTROS,
+    )
+    from main_logic.proactive_chat.service import (
+        _drop_reminiscence_cues,
+        _offered_clarification_ids,
+        _render_followup_topic_hooks,
+    )
+
+    commitment = {"id": "pin_1", "text": "明天提醒带伞", "due": "2026-11-03"}
+    clarification = {"id": "clr_1", "old_text": "不喝咖啡", "new_text": "每天喝美式"}
+    topics = [{"id": "ref_1", "text": "之前聊过的那家书店"}]
+
+    prompt, ref_ids = _render_followup_topic_hooks(
+        "zh", topics, commitment=commitment, clarification=clarification,
+    )
+    assert (
+        prompt.index(TOPIC_COMMITMENT_CUE_INTROS["zh"])
+        < prompt.index(TOPIC_CLARIFICATION_CUE_INTROS["zh"])
+        < prompt.index(TOPIC_MEMORY_CUE_INTROS["zh"])
+    )
+    assert "不喝咖啡" in prompt and "每天喝美式" in prompt
+    assert ref_ids == ["ref_1"]
+    assert _offered_clarification_ids(clarification) == ["clr_1"]
+    assert _offered_clarification_ids({"id": "clr_same", "old_text": "一样", "new_text": "一样"}) == []
+
+    # Reminiscence suppression drops old reflections while keeping clarification.
+    kept_prompt, kept_refs, kept_commitments = _drop_reminiscence_cues(
+        _NAME,
+        "zh",
+        None,
+        [],
+        clarification=clarification,
+        clarification_ids=["clr_1"],
+    )
+    assert TOPIC_CLARIFICATION_CUE_INTROS["zh"] in kept_prompt
+    assert TOPIC_MEMORY_CUE_INTROS["zh"] not in kept_prompt
+    assert (kept_refs, kept_commitments) == ([], [])
+
+
+def test_commitment_offer_records_clarifications_on_reply_and_falls_back_to_delivery(monkeypatch):
+    from main_logic.proactive_chat import delivery as proactive_delivery
+    from main_logic.proactive_chat.delivery import CommittedDelivery, _record_committed_delivery
+
+    # 1. Partial failure: commitment lands, clarification fails -> stays unrecorded.
+    post = AsyncMock(return_value=SimpleNamespace(
+        status_code=200,
+        json=lambda: {"ok": True, "commitments_recorded": True, "clarifications_recorded": False},
+    ))
+    monkeypatch.setattr(
+        proactive_delivery, "_get_internal_http_client", lambda: SimpleNamespace(post=post),
+    )
+
+    offer = proactive_delivery.CommitmentOffer(
+        _NAME, ["pin_1"], clarification_ids=["clr_1"], memory_server_port=1,
+    )
+    asyncio.run(offer.record_if_offered())
+    post.assert_not_awaited()
+
+    offer.mark_model_replied()
+    asyncio.run(offer.record_if_offered())
+    assert post.await_args.kwargs["json"] == {
+        "reflection_ids": [],
+        "commitment_ids": ["pin_1"],
+        "clarification_ids": ["clr_1"],
+    }
+    assert offer.unrecorded_ids == []
+    assert offer.unrecorded_clarification_ids == ["clr_1"]
+
+    # 2. Delivery fallback posts unrecorded clarification_ids without decaying reminiscence.
+    for name in (
+        "_record_proactive_chat",
+        "_record_proactive_material",
+        "_mini_game_invite_count_post_response_chat",
+    ):
+        monkeypatch.setattr(proactive_delivery, name, lambda *a, **k: None)
+    monkeypatch.setattr(proactive_delivery, "_increment_proactive_chat_total", AsyncMock())
+    reminiscence = []
+    monkeypatch.setattr(proactive_delivery, "_record_reminiscence_usage", reminiscence.append)
+    post.reset_mock()
+    delivery = CommittedDelivery(
+        turn_id="t",
+        primary_channel="chat",
+        source_links=[],
+        delivered_tag="CHAT",
+        delivered_music_link=None,
+        is_music_used=False,
+        action_note="",
+        vision_screenshot_b64=None,
+    )
+    asyncio.run(_record_committed_delivery(
+        mgr=SimpleNamespace(current_speech_id="t"),
+        delivery=delivery,
+        lanlan_name=_NAME,
+        response_text="对了，你最近是不是开始喝美式啦？",
+        source_tag="CHAT",
+        active_channels=[],
+        has_unfinished_thread=False,
+        surfaced_reflection_ids=[],
+        surfaced_commitment_ids=offer.unrecorded_ids,
+        surfaced_clarification_ids=offer.unrecorded_clarification_ids,
+        selected_web_link=None,
+        selected_web_topic_key=None,
+        web_parsed=None,
+        selected_music_link=None,
+        selected_music_topic_key=None,
+        selected_meme_link=None,
+        selected_meme_topic_key=None,
+        meme_content=None,
+    ))
+    assert reminiscence == []
+    [call] = post.await_args_list
+    assert call.kwargs["json"] == {
+        "reflection_ids": [],
+        "commitment_ids": [],
+        "clarification_ids": ["clr_1"],
+    }
+
+
+def test_idle_maintenance_skips_arbitration_for_needs_confirm_only_and_prunes(
+    tmp_path, monkeypatch,
+):
+    from app.memory_server import evidence_loops, gates, runtime
+
+    class _Stop(BaseException):
+        pass
+
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) > 1:
+            raise _Stop
+
+    pm = _make_pm(tmp_path)
+    pm.aload_pending_corrections = AsyncMock(return_value=[{
+        "id": "clr_only",
+        "entity": "master",
+        "old_text": "不喝咖啡",
+        "new_text": "每天喝拿铁",
+        "status": "needs_confirm",
+        "clarification_marked_at": _T0,
+    }])
+    pm.aprune_settled_clarifications = AsyncMock(return_value=1)
+
+    resolve_mock = AsyncMock(return_value=0)
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(gates, "_is_idle", lambda: True)
+    monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        runtime,
+        "_config_manager",
+        SimpleNamespace(aload_characters=AsyncMock(return_value={"猫娘": {_NAME: {}}})),
+    )
+    monkeypatch.setattr(runtime, "persona_manager", pm)
+    monkeypatch.setattr(
+        runtime,
+        "recent_history_manager",
+        SimpleNamespace(aget_recent_history=AsyncMock(return_value=[]), compress_threshold=20),
+    )
+    monkeypatch.setattr(evidence_loops, "_resolve_persona_corrections_with_language", resolve_mock)
+    monkeypatch.setattr(evidence_loops, "_spawn_review_with_character_language", AsyncMock())
+    monkeypatch.setattr(evidence_loops, "_review_pinned_facts", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        "app.memory_server.legacy_dedup.run", AsyncMock(return_value={}),
+    )
+
+    with pytest.raises(_Stop):
+        asyncio.run(evidence_loops._periodic_idle_maintenance_loop())
+
+    resolve_mock.assert_not_awaited()
+    pm.aprune_settled_clarifications.assert_awaited_once_with(_NAME)
+
+
+def test_messenger_prompt_includes_clarification_cue_via_memory_context():
+    from main_logic.proactive_chat.generation import Phase2PromptContext
+    from main_logic.proactive_chat.messenger import build_messenger_prompt_text
+    from main_logic.proactive_chat.service import _render_followup_topic_hooks
+
+    clarification = {
+        "id": "clr_msg_1",
+        "old_text": "不喝咖啡",
+        "new_text": "最近每天喝美式",
+    }
+    cue_prompt, ref_ids = _render_followup_topic_hooks(
+        "zh", [], clarification=clarification,
+    )
+    assert ref_ids == []
+    assert "不喝咖啡" in cue_prompt and "最近每天喝美式" in cue_prompt
+
+    ctx = Phase2PromptContext(
+        music_playing_hint="",
+        character_prompt="你是小天。",
+        inner_thoughts="",
+        state_section="",
+        memory_context="之前的聊天记录\n" + cue_prompt,
+        recent_chats_section="",
+        screen_section="",
+        external_section="",
+        music_section="",
+        meme_section="",
+        source_instruction="",
+        output_format_section="",
+    )
+    rendered = build_messenger_prompt_text(
+        prompt_context=ctx,
+        fallback_system_prompt="",
+        proactive_lang="zh",
+        master_name="阿明",
+        human_text="开始主动搭话检查",
+        privacy_mode=True,
+    )
+    assert "不喝咖啡" in rendered and "最近每天喝美式" in rendered
+

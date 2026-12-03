@@ -725,14 +725,25 @@ async def _periodic_idle_maintenance_loop():
                         if not gates._is_idle():
                             break
                         try:
+                            from memory.persona.corrections import is_clarification_pending
+
                             pending_corrections = await runtime.persona_manager.aload_pending_corrections(name)
-                            if pending_corrections:
+                            arbitrable_corrections = [
+                                c for c in pending_corrections if not is_clarification_pending(c)
+                            ]
+                            if arbitrable_corrections:
                                 logger.info(
-                                    f"[IdleMaint] {name}: 发现 {len(pending_corrections)} 条未处理的 persona 矛盾，触发审视"
+                                    f"[IdleMaint] {name}: 发现 {len(arbitrable_corrections)} 条未处理的 persona 矛盾，触发审视"
                                 )
                                 resolved = await _resolve_persona_corrections_with_language(name)
                                 if resolved:
                                     logger.info(f"[IdleMaint] {name}: 审视了 {resolved} 条 persona 矛盾")
+                            if any(is_clarification_pending(c) for c in pending_corrections):
+                                pruner = getattr(
+                                    runtime.persona_manager, "aprune_settled_clarifications", None,
+                                )
+                                if pruner is not None:
+                                    await pruner(name)
                         except Exception as e:
                             logger.warning(f"[IdleMaint] {name}: persona 矛盾审视失败: {e}")
 

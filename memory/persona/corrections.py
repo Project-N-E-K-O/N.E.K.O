@@ -23,8 +23,9 @@ import uuid
 
 
 import json
-
+import math
 import os
+import time
 
 
 
@@ -61,9 +62,138 @@ from ._shared import (
     logger,
 )
 
+_CORRECTION_STATUS_NEEDS_CONFIRM = 'needs_confirm'
+_CLARIFICATION_ALLOWED_ENTITIES = frozenset({'master', 'relationship'})
+
 _VALID_CORRECTION_ACTIONS = frozenset({
-    'merge', 'keep_new', 'keep_old', 'keep_both',
+    'merge', 'keep_new', 'keep_old', 'keep_both', 'needs_confirm',
 })
+
+
+def is_clarification_pending(item: object) -> bool:
+    """Return True when a queued correction row is awaiting user clarification."""
+    return (
+        isinstance(item, dict)
+        and item.get('status') == _CORRECTION_STATUS_NEEDS_CONFIRM
+    )
+
+
+def _clarification_id(item: object) -> str:
+    """Extract the stable identifier of a clarification row, or '' when absent."""
+    if not isinstance(item, dict):
+        return ''
+    for key in ('correction_id', 'id'):
+        raw = item.get(key)
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+    return ''
+
+
+def _parse_clarification_ts(raw: object) -> float | None:
+    """Parse an epoch float/int or ISO-8601 timestamp into finite positive seconds."""
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        value = float(raw)
+        return value if math.isfinite(value) and value > 0 else None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            value = float(text)
+            return value if math.isfinite(value) and value > 0 else None
+        except ValueError:
+            pass
+        try:
+            dt = datetime.fromisoformat(text)
+            value = dt.timestamp()
+            return value if math.isfinite(value) and value > 0 else None
+        except ValueError:
+            return None
+    return None
+
+
+def _is_legacy_private_clarification_row(item: dict) -> bool:
+    """Return True when a correction row belongs strictly to legacy private chat."""
+    from memory.scopes import SCOPED_PERSONA_PREFIX
+
+    entity_raw = item.get('entity')
+    entity = entity_raw.strip() if isinstance(entity_raw, str) else ''
+    if not entity or entity.startswith(SCOPED_PERSONA_PREFIX):
+        return False
+    if entity not in _CLARIFICATION_ALLOWED_ENTITIES:
+        return False
+    if item.get('subject_kind') or item.get('subject_id') or item.get('scope'):
+        return False
+    return True
+
+
+def _live_private_section_state(
+    persona: dict | None, entity: str, text: str,
+) -> tuple[bool, bool]:
+    """Inspect whether ``text`` is currently live or permanently suppressed in private persona.
+
+    Returns ``(is_live, is_suppressed)``.
+    """
+    if not isinstance(persona, dict) or not text:
+        return False, False
+    section = persona.get(entity)
+    facts = section.get('facts', []) if isinstance(section, dict) else []
+    if not isinstance(facts, list):
+        return False, False
+    from memory.scopes import is_legacy_private_entry
+
+    is_live = False
+    is_suppressed = False
+    for entry in facts:
+        if isinstance(entry, dict):
+            if not is_legacy_private_entry(entry):
+                continue
+            if entry.get('text', '') != text:
+                continue
+            if is_permanently_suppressed(entry):
+                is_suppressed = True
+            else:
+                is_live = True
+        elif isinstance(entry, str) and entry == text:
+            is_live = True
+    return is_live, is_suppressed
+
+
+def _is_clarification_row_settled(
+    item: dict,
+    persona: dict | None,
+    ts: float,
+    *,
+    max_asks: int,
+    ttl_seconds: float,
+) -> bool:
+    """Return True when a ``needs_confirm`` row no longer needs to be asked."""
+    if not _is_legacy_private_clarification_row(item):
+        return True
+    old_text = str(item.get('old_text') or '').strip()
+    new_text = str(item.get('new_text') or '').strip()
+    if not old_text or not new_text or old_text == new_text:
+        return True
+    ask_count = safe_int_field(item, 'clarification_ask_count')
+    if ask_count >= max_asks:
+        return True
+    marked_at = _parse_clarification_ts(
+        item.get('clarification_marked_at') or item.get('queued_at') or item.get('created_at')
+    )
+    if marked_at is not None and ts - marked_at >= ttl_seconds:
+        return True
+    if not isinstance(persona, dict):
+        return False
+    entity = str(item.get('entity') or '').strip()
+    old_live, old_suppressed = _live_private_section_state(persona, entity, old_text)
+    if not old_live or old_suppressed:
+        return True
+    new_live, new_suppressed = _live_private_section_state(persona, entity, new_text)
+    if new_live or new_suppressed:
+        return True
+    return False
 
 
 def _format_correction_pair_line(
@@ -677,6 +807,8 @@ class CorrectionsMixin:
             pairs = []
             batch_domain = None
             for i, item in enumerate(corrections):
+                if is_clarification_pending(item):
+                    continue
                 if safe_int_field(item, 'resolve_attempts') >= MEMORY_LIVENESS_MAX_ATTEMPTS:
                     continue
                 old_text = item.get('old_text', '')
@@ -886,6 +1018,7 @@ class CorrectionsMixin:
         """Apply implementation for when the data lock is already held."""
         resolved = 0
         resolved_indices: set[int] = set()
+        clarification_indices: set[int] = set()
         replaced_old_entries: dict[
             tuple[str, tuple[str, str, str] | None, str], dict
         ] = {}
@@ -987,6 +1120,8 @@ class CorrectionsMixin:
                             stale_prompt_indices.add(idx)
                         continue
                     item = fresh_item
+                if is_clarification_pending(item):
+                    continue
             except (ValueError, TypeError):
                 continue
 
@@ -1320,6 +1455,48 @@ class CorrectionsMixin:
             if already_applied:
                 if item_cid:
                     batch_recorded_cids.add(item_cid)
+            elif action == 'needs_confirm':
+                can_clarify = (
+                    item_subject is None
+                    and _is_legacy_private_clarification_row(item)
+                    and bool(old_text.strip())
+                    and bool(new_text.strip())
+                    and old_text.strip() != new_text.strip()
+                    and not _is_blocked_by_retirement(old_text)
+                    and _find_live_entry(old_text) is not None
+                    and _find_live_entry(new_text) is None
+                    and not _is_blocked_by_retirement(new_text)
+                )
+                if can_clarify:
+                    clarification_indices.add(idx)
+                else:
+                    # Fail-closed fallback: scoped domains, non-private entities,
+                    # retired/missing old claims, or already-landed new claims must
+                    # never enter the private-chat clarification queue.
+                    logger.info(
+                        "[Persona] %s: needs_confirm degraded to keep_both (index=%d entity=%s)",
+                        name, idx, entity,
+                    )
+                    live_new = _find_live_entry(new_text)
+                    if live_new is None:
+                        if not _is_blocked_by_retirement(new_text):
+                            new_entry = _stamped_new_entry(new_text)
+                            _stamp_applied_cid(new_entry, item_cid)
+                            section_facts.append(new_entry)
+                    elif item_cid:
+                        live_idx, live_entry = live_new
+                        if not isinstance(live_entry, dict):
+                            live_entry = self._normalize_entry_for_section(
+                                persona, entity, live_entry,
+                            )
+                            if item_subject is not None:
+                                live_entry.update(item_subject.as_entry_fields())
+                            live_entry = self._normalize_entry(live_entry)
+                            if isinstance(live_entry, dict):
+                                _ensure_entry_id(live_entry)
+                            section_facts[live_idx] = live_entry
+                        if isinstance(live_entry, dict):
+                            _stamp_applied_cid(live_entry, item_cid)
             elif action == 'merge':
                 # `replace` means "new observation is an update/correction to
                 # the old memory" — semantically an in-place edit, not a
@@ -1705,33 +1882,55 @@ class CorrectionsMixin:
             resolved_indices.add(idx)
 
         if resolved:
+            consumed_indices = resolved_indices - clarification_indices
             try:
                 assert_cloudsave_writable(
                     self._config_manager,
                     operation="save",
                     target=f"memory/{name}/persona_corrections.json",
                 )
-                await self.asave_persona(name, persona)
+                if consumed_indices:
+                    await self.asave_persona(name, persona)
             except Exception:
                 self._personas.pop(name, None)
                 raise
             # New rows carry a generated id. Legacy rows use their complete
             # immutable payload, so equal timestamps cannot cross-apply.
-            processed_identities = [
+            consumed_identities = [
                 _correction_queue_identity(corrections[idx])
-                for idx in resolved_indices
+                for idx in consumed_indices
             ]
-            # Reread the file and delete only processed entries, preserving additions made while the LLM was running
+            clarification_identities = [
+                _correction_queue_identity(corrections[idx])
+                for idx in clarification_indices
+            ]
+            # Reread the file and delete only consumed entries, preserving additions made while the LLM was running
             # (prevents concurrent _aqueue_correction additions from being overwritten and lost)
             current = await self.aload_pending_corrections(name)
             remaining = list(current)
-            for identity in processed_identities:
+            for identity in consumed_identities:
                 if identity is None:
                     continue
                 for position, correction in enumerate(remaining):
                     if _correction_queue_identity(correction) == identity:
                         remaining.pop(position)
                         break
+            if clarification_identities:
+                marked_ts = time.time()
+                for identity in clarification_identities:
+                    if identity is None:
+                        continue
+                    for position, correction in enumerate(remaining):
+                        if _correction_queue_identity(correction) == identity:
+                            updated_row = dict(correction)
+                            if not _clarification_id(updated_row):
+                                updated_row['correction_id'] = uuid.uuid4().hex
+                            updated_row['status'] = _CORRECTION_STATUS_NEEDS_CONFIRM
+                            updated_row['clarification_marked_at'] = marked_ts
+                            updated_row['clarification_ask_count'] = 0
+                            updated_row['clarification_last_surfaced_at'] = None
+                            remaining[position] = updated_row
+                            break
             assert_cloudsave_writable(
                 self._config_manager,
                 operation="save",
@@ -1739,7 +1938,10 @@ class CorrectionsMixin:
             )
             await atomic_write_json_async(self._corrections_path(name), remaining,
                                           indent=2, ensure_ascii=False)
-            logger.info(f"[Persona] {name}: 批量审视完成 {resolved} 条矛盾，剩余 {len(remaining)} 条")
+            logger.info(
+                f"[Persona] {name}: 批量审视完成 {resolved} 条矛盾"
+                f"（其中待确认 {len(clarification_indices)} 条），剩余 {len(remaining)} 条"
+            )
         return resolved
 
     async def _abump_correction_attempts_and_dead_letter(
@@ -2143,3 +2345,299 @@ class CorrectionsMixin:
                     "entity": entity,
                     "remaining_corrections": len(remaining),
                 }
+
+    def _read_persona_readonly(self, name: str) -> dict | None:
+        """Read ``persona.json`` without creating directories or mutating caches."""
+        path = self._persona_path_readonly(name)
+        if path and os.path.exists(path):
+            try:
+                with open(path, encoding='utf-8') as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+            except (json.JSONDecodeError, OSError):
+                return None
+            return None
+        cached = self._personas.get(name)
+        return cached if isinstance(cached, dict) else None
+
+    def _read_corrections_readonly(self, name: str) -> list[dict] | None:
+        """Read ``persona_corrections.json`` without creating directories."""
+        path = self._corrections_path_readonly(name)
+        if not path or not os.path.exists(path):
+            return None
+        try:
+            with open(path, encoding='utf-8') as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                return data
+        except (json.JSONDecodeError, OSError):
+            return None
+        return None
+
+    def get_due_clarification(
+        self, name: str, *, now: float | None = None,
+    ) -> dict | None:
+        """Return at most one private-chat ``needs_confirm`` conflict for proactive chat.
+
+        Read-only: never creates character directories or mutates disk state.
+        Enforces character-wide surfacing cooldown, per-item max asks, TTL
+        expiry, and live-persona freshness so resolved or retired entries are
+        never asked about.
+        """
+        from config import (
+            PERSONA_CLARIFICATION_MAX_ASKS,
+            PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS,
+            PERSONA_CLARIFICATION_TEXT_MAX_TOKENS,
+            PERSONA_CLARIFICATION_TTL_DAYS,
+        )
+
+        corrections = self._read_corrections_readonly(name)
+        if not corrections:
+            return None
+
+        ts = float(now if now is not None else time.time())
+        cooldown_seconds = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * 3600.0
+        ttl_seconds = PERSONA_CLARIFICATION_TTL_DAYS * 86400.0
+
+        # Character-wide cooldown across all clarification rows, including rows
+        # that reached max_asks and are still inside their final cooldown window.
+        latest_surfaced: float | None = None
+        for item in corrections:
+            if not is_clarification_pending(item):
+                continue
+            surfaced_ts = _parse_clarification_ts(
+                item.get('clarification_last_surfaced_at')
+            )
+            if surfaced_ts is not None and (
+                latest_surfaced is None or surfaced_ts > latest_surfaced
+            ):
+                latest_surfaced = surfaced_ts
+        if latest_surfaced is not None and ts - latest_surfaced < cooldown_seconds:
+            return None
+
+        persona = self._read_persona_readonly(name)
+        if persona is None:
+            return None
+
+        candidates: list[tuple[float, int, dict]] = []
+        for idx, item in enumerate(corrections):
+            if not is_clarification_pending(item):
+                continue
+            cid = _clarification_id(item)
+            if not cid:
+                continue
+            if _is_clarification_row_settled(
+                item,
+                persona,
+                ts,
+                max_asks=PERSONA_CLARIFICATION_MAX_ASKS,
+                ttl_seconds=ttl_seconds,
+            ):
+                continue
+            marked_ts = _parse_clarification_ts(
+                item.get('clarification_marked_at')
+                or item.get('queued_at')
+                or item.get('created_at')
+            )
+            candidates.append((marked_ts if marked_ts is not None else 0.0, idx, item))
+
+        if not candidates:
+            return None
+
+        candidates.sort(key=lambda entry: (entry[0], entry[1]))
+        chosen = candidates[0][2]
+        old_text = truncate_to_tokens(
+            " ".join(str(chosen.get('old_text') or '').split()),
+            PERSONA_CLARIFICATION_TEXT_MAX_TOKENS,
+        )
+        new_text = truncate_to_tokens(
+            " ".join(str(chosen.get('new_text') or '').split()),
+            PERSONA_CLARIFICATION_TEXT_MAX_TOKENS,
+        )
+        if not old_text or not new_text or old_text == new_text:
+            return None
+        return {
+            "id": _clarification_id(chosen),
+            "old_text": old_text,
+            "new_text": new_text,
+            "entity": str(chosen.get('entity') or '').strip(),
+        }
+
+    async def aget_due_clarification(
+        self, name: str, *, now: float | None = None,
+    ) -> dict | None:
+        """Async wrapper around ``get_due_clarification``."""
+        return await asyncio.to_thread(self.get_due_clarification, name, now=now)
+
+    async def amark_clarification_surfaced(
+        self,
+        name: str,
+        clarification_ids: list[str],
+        *,
+        now: float | None = None,
+    ) -> list[str]:
+        """Record that proactive chat offered these clarifications; return written ids.
+
+        Increments ``clarification_ask_count`` and stamps
+        ``clarification_last_surfaced_at``. Rows reaching max asks stay on disk
+        until their cooldown window elapses so the character-wide cooldown
+        survives across restarts before pruning removes them.
+        """
+        from config import (
+            PERSONA_CLARIFICATION_MAX_ASKS,
+            PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS,
+            PERSONA_CLARIFICATION_TTL_DAYS,
+        )
+
+        wanted = {
+            item.strip() for item in (clarification_ids or [])
+            if isinstance(item, str) and item.strip()
+        }
+        if not name or not wanted:
+            return []
+        ts = float(now if now is not None else time.time())
+        cooldown_seconds = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * 3600.0
+        ttl_seconds = PERSONA_CLARIFICATION_TTL_DAYS * 86400.0
+
+        async with self._get_alock(name):
+            path = self._corrections_path_readonly(name)
+            if not path or not await asyncio.to_thread(os.path.exists, path):
+                return []
+            try:
+                raw = await read_json_async(path)
+            except (json.JSONDecodeError, OSError):
+                return []
+            if not isinstance(raw, list):
+                return []
+
+            matched_ids: list[str] = []
+            updated: list[dict] = []
+            persona = await asyncio.to_thread(self._read_persona_readonly, name)
+            for item in raw:
+                if not is_clarification_pending(item):
+                    updated.append(item)
+                    continue
+                cid = _clarification_id(item)
+                ask_count = safe_int_field(item, 'clarification_ask_count')
+                if cid in wanted and ask_count < PERSONA_CLARIFICATION_MAX_ASKS:
+                    row = dict(item)
+                    row['clarification_ask_count'] = ask_count + 1
+                    row['clarification_last_surfaced_at'] = ts
+                    matched_ids.append(cid)
+                    updated.append(row)
+                    continue
+                surfaced_ts = _parse_clarification_ts(
+                    item.get('clarification_last_surfaced_at')
+                )
+                in_cooldown = (
+                    surfaced_ts is not None
+                    and ts - surfaced_ts < cooldown_seconds
+                )
+                if not in_cooldown and _is_clarification_row_settled(
+                    item,
+                    persona,
+                    ts,
+                    max_asks=PERSONA_CLARIFICATION_MAX_ASKS,
+                    ttl_seconds=ttl_seconds,
+                ):
+                    continue
+                updated.append(item)
+
+            if not matched_ids:
+                return []
+            try:
+                assert_cloudsave_writable(
+                    self._config_manager,
+                    operation="save",
+                    target=f"memory/{name}/persona_corrections.json",
+                )
+                await atomic_write_json_async(
+                    path, updated, indent=2, ensure_ascii=False,
+                )
+            except (MaintenanceModeError, OSError) as exc:
+                logger.warning(
+                    "[Persona] %s: clarification surfaced write failed: %s",
+                    name, type(exc).__name__,
+                )
+                return []
+            logger.info(
+                "[Persona] %s: recorded clarification surfaced count=%d ids=%s",
+                name, len(matched_ids), matched_ids,
+            )
+            return matched_ids
+
+    async def aprune_settled_clarifications(
+        self, name: str, *, now: float | None = None,
+    ) -> int:
+        """Prune settled ``needs_confirm`` rows whose cooldown window has elapsed."""
+        from config import (
+            PERSONA_CLARIFICATION_MAX_ASKS,
+            PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS,
+            PERSONA_CLARIFICATION_TTL_DAYS,
+        )
+
+        if not name:
+            return 0
+        ts = float(now if now is not None else time.time())
+        cooldown_seconds = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * 3600.0
+        ttl_seconds = PERSONA_CLARIFICATION_TTL_DAYS * 86400.0
+
+        async with self._get_alock(name):
+            path = self._corrections_path_readonly(name)
+            if not path or not await asyncio.to_thread(os.path.exists, path):
+                return 0
+            try:
+                raw = await read_json_async(path)
+            except (json.JSONDecodeError, OSError):
+                return 0
+            if not isinstance(raw, list) or not any(
+                is_clarification_pending(item) for item in raw
+            ):
+                return 0
+            persona = await asyncio.to_thread(self._read_persona_readonly, name)
+            kept: list[dict] = []
+            pruned = 0
+            for item in raw:
+                if not is_clarification_pending(item):
+                    kept.append(item)
+                    continue
+                surfaced_ts = _parse_clarification_ts(
+                    item.get('clarification_last_surfaced_at')
+                )
+                in_cooldown = (
+                    surfaced_ts is not None
+                    and ts - surfaced_ts < cooldown_seconds
+                )
+                if not in_cooldown and _is_clarification_row_settled(
+                    item,
+                    persona,
+                    ts,
+                    max_asks=PERSONA_CLARIFICATION_MAX_ASKS,
+                    ttl_seconds=ttl_seconds,
+                ):
+                    pruned += 1
+                    continue
+                kept.append(item)
+            if not pruned:
+                return 0
+            try:
+                assert_cloudsave_writable(
+                    self._config_manager,
+                    operation="save",
+                    target=f"memory/{name}/persona_corrections.json",
+                )
+                await atomic_write_json_async(
+                    path, kept, indent=2, ensure_ascii=False,
+                )
+            except (MaintenanceModeError, OSError) as exc:
+                logger.debug(
+                    "[Persona] %s: prune settled clarifications skipped: %s",
+                    name, type(exc).__name__,
+                )
+                return 0
+            logger.info(
+                "[Persona] %s: pruned %d settled clarification rows, remaining=%d",
+                name, pruned, len(kept),
+            )
+            return pruned

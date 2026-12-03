@@ -48,6 +48,10 @@ Flat ``{lang_code: str}`` maps (resolved via ``_loc(MAP, lang)``):
   cue for a promise of the character's that comes due soon, rendered ahead
   of the old topics by the same helper.
 
+* ``TOPIC_CLARIFICATION_CUE_INTROS`` / ``TOPIC_CLARIFICATION_CUE_LABELS`` —
+  a light, optional cue for one uncertain persona contradiction that may be
+  casually clarified when the mood fits.
+
 * ``OS_DEGRADED_MARKER`` — short bracketed text appended to the
   state-section header when the backend can't read the user's OS
   signals. Consumed by
@@ -128,6 +132,33 @@ TOPIC_COMMITMENT_CUE_LABELS: dict[str, str] = {
     "es": "Promesa (vence el {due})",
     "pt": "Promessa (vence em {due})",
     "ru": "Обещание (срок {due})",
+}
+
+# An uncertain private-chat persona contradiction queued as ``needs_confirm``.
+# Deliberately framed as a casual, optional check-in (never an interrogation)
+# so Phase 2 can skip it whenever the moment is not right.
+TOPIC_CLARIFICATION_CUE_INTROS: dict[str, str] = {
+    "zh": "记忆确认线索：下面这件小事之前听过两种不太一样的说法，如果这次聊天的气氛刚好合适，可以轻松顺口问一句确认（别像盘问或核对档案，不合适就直接略过）。",
+    "zh-CN": "记忆确认线索：下面这件小事之前听过两种不太一样的说法，如果这次聊天的气氛刚好合适，可以轻松顺口问一句确认（别像盘问或核对档案，不合适就直接略过）。",
+    "zh-TW": "記憶確認線索：下面這件小事之前聽過兩種不太一樣的說法，若這次聊天的氣氛剛好合適，可以輕鬆順口問一句確認（別像盤問或核對檔案，不合適就直接略過）。",
+    "en": "Gentle memory check: you recall two slightly conflicting versions of the small detail below. If the mood fits, you may casually ask to clarify — keep it light, never sound like an interrogation, and feel free to skip it otherwise.",
+    "ja": "記憶の確認メモ：下のちょっとしたことについて、少し食い違う話を覚えています。会話の雰囲気に合えば、さりげなく軽く確かめてみてください（尋問のようにはせず、合わなければそのまま飛ばして構いません）。",
+    "ko": "가벼운 기억 확인: 아래의 작은 일에 대해 서로 조금 다른 이야기를 기억하고 있습니다. 분위기가 맞으면 부담 없이 슬쩍 물어보되, 취조하는 느낌은 피하고 맞지 않으면 그냥 넘어가도 됩니다.",
+    "es": "Pequeña duda de memoria: recuerdas dos versiones algo distintas de este detalle. Si el momento se presta, puedes aclararlo de pasada con naturalidad; evita sonar como un interrogatorio y sáltalo si no encaja.",
+    "pt": "Pequena dúvida de memória: você lembra de duas versões um pouco diferentes sobre este detalhe. Se o clima combinar, vale perguntar de leve para confirmar; sem parecer interrogatório, e pode pular se não for a hora.",
+    "ru": "Небольшое уточнение по памяти: об этой мелочи запомнились две немного разные версии. Если к слову и к настроению, можно мягко переспросить — без допроса, а если не к месту, просто пропусти.",
+}
+
+TOPIC_CLARIFICATION_CUE_LABELS: dict[str, str] = {
+    "zh": "有点记混的小事（之前记得：{old}；后来又听到：{new}）",
+    "zh-CN": "有点记混的小事（之前记得：{old}；后来又听到：{new}）",
+    "zh-TW": "有點記混的小事（之前記得：{old}；後來又聽到：{new}）",
+    "en": "Slightly mixed-up detail (earlier memory: {old}; later mention: {new})",
+    "ja": "少し曖昧なこと（以前の記憶：{old}／あとから聞いた話：{new}）",
+    "ko": "조금 헷갈리는 일 (이전 기억: {old} / 나중에 들은 말: {new})",
+    "es": "Detalle algo confuso (recuerdo anterior: {old}; mención posterior: {new})",
+    "pt": "Detalhe um pouco confuso (lembrança anterior: {old}; menção depois: {new})",
+    "ru": "Немного путающаяся мелочь (раньше запомнилось: {old}; позже прозвучало: {new})",
 }
 
 

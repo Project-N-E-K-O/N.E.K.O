@@ -268,6 +268,27 @@ PINNED_COMMITMENT_DUE_LEAD_HOURS = 12
 """A dated commitment's mention cooldown ends at the latest this long before
 it is due, so having mentioned a promise never keeps it from being kept."""
 
+# ── Persona conflict natural clarification (memory/persona/corrections.py) ──
+# Low-confidence or genuinely contradictory private-chat persona corrections
+# can be marked ``needs_confirm`` instead of silently overwritten. They ride
+# along naturally as an optional cue in proactive chat under strict pacing so
+# the character never feels interrogative.
+PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS = 24
+"""Minimum hours between any two clarification cues offered to proactive chat
+for the same character (character-wide pacing cap, at most once per 24h)."""
+
+PERSONA_CLARIFICATION_MAX_ASKS = 2
+"""Maximum number of times a single ``needs_confirm`` conflict may be offered
+to proactive chat before it quietly settles without asking again."""
+
+PERSONA_CLARIFICATION_TTL_DAYS = 14
+"""Maximum lifetime in days for a ``needs_confirm`` conflict after entering
+clarification state; older unresolved rows expire quietly."""
+
+PERSONA_CLARIFICATION_TEXT_MAX_TOKENS = 80
+"""Per-side token cap applied to ``old_text`` and ``new_text`` when rendering
+a clarification cue for proactive chat."""
+
 # ── Overall cap for scoped (group) L10 core memory ──────────────────────────
 # Per-subject budgets stop competition but not total growth: rendering five
 # subjects costs 5 × 4000 = 20k, consuming most context with core memory alone.
