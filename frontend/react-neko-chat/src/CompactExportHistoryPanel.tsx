@@ -15,13 +15,17 @@ import {
 import { i18n } from './i18n';
 import MessageBlockView from './MessageBlockView';
 import MessageReactions from './MessageReactions';
-import ScreenObservationExposure, { getScreenObservationAnchorIds } from './ScreenObservationExposure';
+import ScreenObservationExposure, {
+  indexScreenObservations,
+  screenObservationAnchorIdsFromIndex,
+} from './ScreenObservationExposure';
 import ThinkingDots from './ThinkingDots';
 import { isTopicHintMessage } from './TopicHintBubble';
 import { hasVisibleMessageContent, type ChatMessage, type MessageAction } from './message-schema';
 
 export const COMPACT_EXPORT_SELECTION_LIMIT = 100;
 
+const COMPACT_HISTORY_MESSAGE_LIMIT = 50;
 const COMPACT_EXPORT_BOTTOM_THRESHOLD = 30;
 const COMPACT_HISTORY_SCROLL_SETTLE_FRAMES = 36;
 export const COMPACT_HISTORY_ROUTED_WHEEL_EVENT = 'neko:compact-history-routed-wheel';
@@ -122,12 +126,25 @@ type CompactHistoryBubbleTone = {
   style: CSSProperties & Record<string, string>;
 };
 
+function hasCompactHistoryContent(message: ChatMessage): boolean {
+  // Topic-hint teasers belong to the live preview. They carry no exportable history.
+  return !isTopicHintMessage(message) && hasVisibleMessageContent(message);
+}
+
+export function getRecentCompactHistoryMessages(
+  messages: ChatMessage[],
+  isMessageHidden: (message: ChatMessage) => boolean,
+): ChatMessage[] {
+  const visible: ChatMessage[] = [];
+  for (let index = messages.length - 1; index >= 0 && visible.length < COMPACT_HISTORY_MESSAGE_LIMIT; index -= 1) {
+    const message = messages[index];
+    if (!isMessageHidden(message) && hasCompactHistoryContent(message)) visible.push(message);
+  }
+  return visible.reverse();
+}
+
 export function isCompactExportMessageSelectable(message: ChatMessage) {
-  // Frontend-only topic-hint teasers are hidden from the history view and never
-  // exported, so they must not count toward selectable/selected totals either —
-  // otherwise the header count diverges from what's visible/selectable.
-  return !!message.id && message.status !== 'sending' && !isTopicHintMessage(message)
-    && hasVisibleMessageContent(message);
+  return !!message.id && message.status !== 'sending' && hasCompactHistoryContent(message);
 }
 
 function isSelectionIgnoredTarget(target: EventTarget | null, currentTarget: EventTarget) {
@@ -265,21 +282,23 @@ export default function CompactExportHistoryPanel({
   onHistoryResizePointerUp,
   onHistoryResizePointerCancel,
 }: CompactExportHistoryPanelProps) {
-  // Frontend-only topic-hint teasers live in the host message list so they can
-  // render, but they carry no real history — exclude them from the history view,
-  // selection, and export so they can't show up as blank rows / empty entries.
-  const messages = useMemo(
-    () => allMessages.filter((message) => !isTopicHintMessage(message) && hasVisibleMessageContent(message)),
-    [allMessages],
-  );
   const { isMessageHidden } = useChatScreenVisibility();
   const displayMessages = useMemo(
-    () => mode === 'theater' ? messages : messages.filter(message => !isMessageHidden(message)),
-    [messages, mode, isMessageHidden],
+    () => mode === 'theater'
+      ? allMessages.filter(hasCompactHistoryContent)
+      : getRecentCompactHistoryMessages(allMessages, isMessageHidden),
+    [allMessages, mode, isMessageHidden],
   );
+  const observationIndex = useMemo(() => {
+    const visibleTurns = new Set<string>();
+    for (const message of displayMessages) {
+      if (message.role === 'assistant' && message.turnId) visibleTurns.add(message.turnId);
+    }
+    return indexScreenObservations(allMessages, visibleTurns);
+  }, [allMessages, displayMessages]);
   const exposureAnchorIds = useMemo(
-    () => getScreenObservationAnchorIds(messages, allMessages),
-    [messages, allMessages],
+    () => screenObservationAnchorIdsFromIndex(displayMessages, observationIndex),
+    [displayMessages, observationIndex],
   );
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const scrollContentRef = useRef<HTMLDivElement | null>(null);
@@ -328,12 +347,12 @@ export default function CompactExportHistoryPanel({
     && !!getCompactHistoryScrollbarMetrics(scrollRef.current);
   const openingEnterDelayByMessageId = useMemo(() => (
     visibilityState === 'open' && previousVisibilityStateRef.current !== 'open'
-      ? new Map(messages.map((message, index) => [
+      ? new Map(displayMessages.map((message, index) => [
         message.id,
-        computeCompactHistoryEnterDelay(index, messages.length),
+        computeCompactHistoryEnterDelay(index, displayMessages.length),
       ]))
       : null
-  ), [messages, visibilityState]);
+  ), [displayMessages, visibilityState]);
 
   useLayoutEffect(() => {
     if (openingEnterDelayByMessageId) {
@@ -348,7 +367,7 @@ export default function CompactExportHistoryPanel({
     if (existingDelay !== undefined) return existingDelay;
     return visibilityState === 'open'
       ? '0ms'
-      : computeCompactHistoryEnterDelay(index, messages.length);
+      : computeCompactHistoryEnterDelay(index, displayMessages.length);
   }
 
   function clearScrollbarVisibleTimer() {
@@ -1121,8 +1140,8 @@ export default function CompactExportHistoryPanel({
                               onAction={onAction}
                             />
                           ))}
-                          {exposureAnchorIds.has(message.id) ? (
-                            <ScreenObservationExposure messages={allMessages} turnId={message.turnId}
+                          {message.turnId && exposureAnchorIds.has(message.id) ? (
+                            <ScreenObservationExposure observations={observationIndex.observationsByTurn.get(message.turnId)}
                               interactive={!selectionEnabled} onAction={onAction} />
                           ) : null}
                         </div>

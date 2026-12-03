@@ -20,10 +20,12 @@ const glue = section(
   '    function clearReactChatWindowHostBindingPoll() {',
 );
 
-function harness({ responses = [], sendResult = true, target = 'Neko' } = {}) {
+function harness({ responses = [], sendResult = true, target = 'Neko', canAbort = true } = {}) {
   const calls = { fetch: [], sent: [], toasts: [], targets: [], keepDraft: [], stopCapture: [], handlers: [], intervals: [], refreshedToken: 0 };
   const queue = responses.slice();
+  const timeouts = new Map();
   let now = 0;
+  let timerId = 0;
   const host = {
     setOnComposerAudioMessage(handler) { calls.handlers.push(handler); },
     draftOpen: false,
@@ -50,6 +52,8 @@ function harness({ responses = [], sendResult = true, target = 'Neko' } = {}) {
     showStatusToast(message, duration) { calls.toasts.push([message, duration]); },
     t: (key) => key,
     setInterval(fn) { calls.intervals.push(fn); return calls.intervals.length; },
+    setTimeout(fn, delay) { timeouts.set(++timerId, { fn, delay }); return timerId; },
+    clearTimeout(id) { timeouts.delete(id); },
     addEventListener() {},
   };
   const mod = {
@@ -65,15 +69,16 @@ function harness({ responses = [], sendResult = true, target = 'Neko' } = {}) {
     return {
       ok: next.status >= 200 && next.status < 300,
       status: next.status,
-      async json() { return next.body; },
+      async json() { if (next.bodyReady) await next.bodyReady; return next.body; },
     };
   }
   const context = vm.createContext({
     window, mod, fetch, console: { warn() {} }, encodeURIComponent, JSON, Object, String, Error, Promise,
+    AbortController: canAbort ? AbortController : undefined,
     performance: { now: () => now },
   });
   vm.runInContext(`${glue}\nthis.api = { sendAudioMessagePayload, refreshAudioMessageAvailability, bindAudioMessageHost };`, context);
-  return { api: context.api, calls, host, window, setNow(value) { now = value; } };
+  return { api: context.api, calls, host, window, timeouts, setNow(value) { now = value; } };
 }
 
 const payload = { requestId: '1764-abc', target: 'Neko', audio: 'AAAA', sampleRateHz: 16000 };
@@ -133,6 +138,36 @@ test('switching characters hides the old microphone and ignores its late availab
   assert.deepEqual(h.calls.targets, ['Neko', '', 'YUI']);
   assert.deepEqual(h.calls.fetch.map(request => request.url.split('=').at(-1)), ['Neko', 'Neko', 'YUI']);
 });
+
+for (const [stage, canAbort] of [['headers', true], ['body', false]]) {
+  test(`an availability deadline while waiting for ${stage} releases the query and ignores late results`, async () => {
+    let release;
+    const stalled = new Promise(resolve => { release = resolve; });
+    const h = harness({ canAbort, responses: [
+      { status: 200, body: { supported: false }, [stage === 'headers' ? 'ready' : 'bodyReady']: stalled },
+      { status: 200, body: { supported: true } },
+    ] });
+    const pending = h.api.refreshAudioMessageAvailability();
+    await new Promise(setImmediate);
+    const [{ fn, delay }] = h.timeouts.values();
+    h.window.lanlan_config.lanlan_name = 'YUI';
+    await h.api.refreshAudioMessageAvailability();
+    assert.equal(h.calls.fetch.length, 1);
+    h.setNow(delay);
+    fn();
+    await pending;
+    assert.equal(h.timeouts.size, 0);
+    assert.equal(h.calls.fetch[0].init.signal?.aborted, canAbort ? true : undefined);
+
+    await h.api.refreshAudioMessageAvailability();
+    assert.equal(h.calls.fetch.length, 2);
+    assert.deepEqual(h.calls.targets, ['YUI']);
+    release();
+    await new Promise(setImmediate);
+    assert.equal(h.timeouts.size, 0);
+    assert.deepEqual(h.calls.targets, ['YUI']);
+  });
+}
 
 async function rejection(promise) {
   try {

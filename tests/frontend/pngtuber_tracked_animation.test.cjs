@@ -222,6 +222,47 @@ for (const useAnalyser of [false, true]) {
     });
 }
 
+for (const speech of ['continuing', 'new analyser', 'pulse fallback']) {
+    test(`resume uses the current mouth driver for ${speech} speech`, () => {
+        const { manager, callbacks } = fixture({ fakeTimers: true });
+        manager.container = { style: { display: 'block' } };
+        manager.isLayeredActive = () => false;
+        const samples = [];
+        const makeAnalyser = name => ({
+            fftSize: 32,
+            getByteTimeDomainData(data) {
+                samples.push(name);
+                data.fill(145);
+            },
+        });
+        const first = makeAnalyser('first');
+        const second = makeAnalyser('second');
+        assert.equal(manager.startLipSync(first), true);
+        const firstFrame = manager.lipSyncFrame;
+        manager.pauseRendering();
+        assert.equal(callbacks.has(firstFrame), false);
+
+        if (speech !== 'continuing') {
+            manager.setSpeaking(false);
+            assert.equal(manager._lipSyncAnalyser, null);
+            manager.setSpeaking(true);
+            if (speech === 'new analyser') assert.equal(manager.startLipSync(second), false);
+        }
+        assert.equal(manager.lipSyncFrame, null);
+        assert.equal(callbacks.size, 0);
+
+        manager.resumeRendering();
+        if (speech === 'pulse fallback') {
+            assert.equal(manager.lipSyncFrame, null);
+            assert.ok(manager.speakingMouthTimer);
+            assert.deepEqual(samples, []);
+        } else {
+            callbacks.get(manager.lipSyncFrame)(116);
+            assert.deepEqual(samples, [speech === 'continuing' ? 'first' : 'second']);
+        }
+    });
+}
+
 test('rejects a discontinuous frame clock before starting playback', () => {
     const { manager, metadata } = fixture();
     metadata.tracked_animation.frames[1].time_ms = 101;

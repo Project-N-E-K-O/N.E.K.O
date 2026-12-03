@@ -6269,11 +6269,14 @@
         }
 
         startLipSync(analyser) {
-            if (this._renderingPaused) return false;
             if (!analyser || typeof analyser.getByteTimeDomainData !== 'function') {
                 this.startSpeakingMouthAnimation();
                 return false;
             }
+            this.isSpeaking = true;
+            // 暂停期间只记录当前语音的分析器，恢复渲染时再启动口型循环。
+            this._lipSyncAnalyser = analyser;
+            if (this._renderingPaused) return false;
             cancelPacedFrame(this, '_lipSyncPacedCancel');
             if (this.lipSyncFrame) {
                 cancelAnimationFrame(this.lipSyncFrame);
@@ -6283,10 +6286,6 @@
                 clearTimeout(this.speakingMouthTimer);
                 this.speakingMouthTimer = null;
             }
-            this.isSpeaking = true;
-            // 记录本条语音的分析器：pause/resume 时用它续上同一路口型，
-            // 避免恢复后退化成与真实音频脱钩的随机脉冲动画（P2-8）。
-            this._lipSyncAnalyser = analyser;
             this.startTalkingHopAnimation();
             this.syncLayeredSpeechSlot();
             this.lipSyncMouthOpen = 0;
@@ -6587,6 +6586,7 @@
         setSpeaking(isSpeaking) {
             if (this._renderingPaused) {
                 this.isSpeaking = !!isSpeaking;
+                if (!this.isSpeaking) this._lipSyncAnalyser = null;
                 this.syncLayeredSpeechSlot();
                 if (!this.isSpeaking) this.flushPendingEmotion();
                 return;

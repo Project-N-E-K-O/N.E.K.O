@@ -2233,6 +2233,37 @@ describe('App', () => {
     expect(container.querySelector('.compact-export-history-message.is-selected')).toHaveTextContent('Visible');
   });
 
+  it('selects and exports only the 50 messages in the compact history window', async () => {
+    const messages = Array.from({ length: 60 }, (_, index) => parseChatMessage({
+      id: `compact-history-${index}`,
+      role: 'user',
+      author: 'You',
+      time: '',
+      blocks: [{ type: 'text', text: `History message ${index}` }],
+      status: 'sent',
+    }));
+    const exportWindow = window as Window & { appChatExport?: { buildCompactInlinePreview: ReturnType<typeof vi.fn> } };
+    const previousBridge = exportWindow.appChatExport;
+    const buildCompactInlinePreview = vi.fn().mockResolvedValue({
+      previewKind: 'document', previewDocument: '<!doctype html><html><body>Preview</body></html>',
+    });
+    exportWindow.appChatExport = { buildCompactInlinePreview };
+
+    try {
+      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" messages={messages} />);
+      await clickCompactExportTool();
+      fireEvent.click(screen.getByRole('button', { name: 'Select All' }));
+      expect(container.querySelector('.compact-export-history-count')).toHaveTextContent('50/50');
+      expect(container.querySelectorAll('.compact-export-history-message.is-selected')).toHaveLength(50);
+      fireEvent.click(container.querySelector<HTMLButtonElement>('.compact-export-history-export')!);
+      await waitFor(() => expect(buildCompactInlinePreview).toHaveBeenCalledWith(expect.objectContaining({
+        messageIds: messages.slice(-50).map(message => message.id),
+      })));
+    } finally {
+      exportWindow.appChatExport = previousBridge;
+    }
+  });
+
   it('selects compact history bubbles and reuses the same selection in inline preview', async () => {
     const assistantMessage = parseChatMessage({
       id: 'assistant-history-select',

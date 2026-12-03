@@ -2343,6 +2343,7 @@
     var _audioAvailabilityRefreshPending = false;
     var _audioAvailabilityLastTarget = '';
     var _audioAvailabilityLastAt = 0;
+    var AUDIO_MESSAGE_STATUS_TIMEOUT_MS = 4000;
     // vm-based node tests evaluate this file in a sandbox without the
     // performance global; Date.now() is an equivalent clock there.
     function audioAvailabilityNow() {
@@ -2373,17 +2374,29 @@
         audioMessageCheckedTarget = target;
         var supported = false;
         if (target) {
+            var controller = typeof AbortController === 'function' ? new AbortController() : null;
+            var timer;
             _audioAvailabilityInFlight = true;
             try {
-                var response = await fetch(
+                // 超时覆盖响应正文读取；没有 AbortController 时也会结束等待。
+                var deadline = new Promise(function (_, reject) {
+                    timer = window.setTimeout(function () {
+                        reject(new Error('Audio message availability request timed out'));
+                        if (controller) controller.abort();
+                    }, AUDIO_MESSAGE_STATUS_TIMEOUT_MS);
+                });
+                var request = fetch(
                     AUDIO_MESSAGE_API + '/status?target=' + encodeURIComponent(target),
-                    { cache: 'no-store' }
-                );
-                var data = response.ok ? await response.json() : null;
+                    { cache: 'no-store', signal: controller ? controller.signal : undefined }
+                ).then(function (response) {
+                    return response.ok ? response.json() : null;
+                });
+                var data = await Promise.race([request, deadline]);
                 supported = !!(data && data.supported === true);
             } catch (error) {
                 console.warn('[AudioMessage] 查询可用性失败:', error);
             } finally {
+                window.clearTimeout(timer);
                 _audioAvailabilityInFlight = false;
                 _audioAvailabilityLastTarget = target;
                 _audioAvailabilityLastAt = audioAvailabilityNow();

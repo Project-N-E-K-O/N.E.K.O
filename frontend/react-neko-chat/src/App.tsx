@@ -56,6 +56,7 @@ import { claimOrdinaryDraftRestore } from './theaterDraftRestore';
 import CompactExportHistoryPanel, {
   COMPACT_EXPORT_SELECTION_LIMIT,
   COMPACT_HISTORY_ROUTED_WHEEL_EVENT,
+  getRecentCompactHistoryMessages,
   isCompactExportMessageSelectable,
   type CompactExportActionRequest,
   type CompactExportPreviewResult,
@@ -1638,7 +1639,7 @@ function CompactChatApp({
   const compactChoiceLayerOpen = isCompactSurface && compactSurfaceChoicesVisible;
   const compactExportSelectedCount = compactExportSelectedIds.size;
   const compactExportSelectableMessages = useMemo(
-    () => messages.filter(message => !isMessageHidden(message) && isCompactExportMessageSelectable(message)),
+    () => getRecentCompactHistoryMessages(messages, isMessageHidden).filter(isCompactExportMessageSelectable),
     [messages, isMessageHidden],
   );
   const compactExportSelectableIds = useMemo(

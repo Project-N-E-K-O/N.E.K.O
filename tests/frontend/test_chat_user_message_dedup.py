@@ -216,11 +216,12 @@ def test_capsule_history_keeps_session_bubbles_without_sync_backfill(mock_page: 
     assert not any(path.endswith(('/history', '/recent-display')) for path in sync_reads)
 
 
-def _open_react_chat_page(mock_page: Page, running_server: str) -> None:
+def _open_react_chat_page(mock_page: Page, running_server: str, *, surface: str = "full") -> None:
     mock_page.add_init_script(
         "window.localStorage.setItem('neko_tutorial_settings', 'seen')"
     )
-    mock_page.goto(f"{running_server}/chat_full", wait_until="domcontentloaded")
+    entrypoint = "/chat_full" if surface == "full" else "/chat"
+    mock_page.goto(f"{running_server}{entrypoint}", wait_until="domcontentloaded")
     mock_page.wait_for_function(
         "() => window.reactChatWindowHost"
         " && window.appButtons"
@@ -228,14 +229,20 @@ def _open_react_chat_page(mock_page: Page, running_server: str) -> None:
         " && window.appState"
         " && typeof window.sendTextPayload === 'function'"
     )
-    mock_page.evaluate("""() => {
+    mock_page.evaluate("""(surface) => {
         window.appState.proactiveChatEnabled = false;
-        window.reactChatWindowHost.setChatSurfaceMode('full');
+        if (surface === 'compact') {
+            // The shared fixture has no model assets.
+            window.isMainUIHiddenByModelManager = () => false;
+            document.body.classList.remove('neko-main-ui-hidden-by-model-manager');
+        }
+        window.reactChatWindowHost.setChatSurfaceMode(surface);
         window.reactChatWindowHost.openWindow();
-    }""")
+    }""", surface)
     mock_page.wait_for_function(
-        "() => window.reactChatWindowHost.isMounted && window.reactChatWindowHost.isMounted()"
-        " && !!document.querySelector('.composer-input')"
+        "(surface) => window.reactChatWindowHost.isMounted && window.reactChatWindowHost.isMounted()"
+        " && (surface === 'compact' || !!document.querySelector('.composer-input'))",
+        arg=surface,
     )
 
 
@@ -252,10 +259,11 @@ def _open_app_buttons_page(mock_page: Page, running_server: str) -> None:
 
 
 @pytest.mark.frontend
-def test_chat_fills_visible_window_past_hidden_screen_observations(mock_page: Page, running_server: str):
-    _open_react_chat_page(mock_page, running_server)
+@pytest.mark.parametrize("surface", ["full", "compact"])
+def test_chat_fills_visible_window_past_hidden_screen_observations(mock_page: Page, running_server: str, surface: str):
+    _open_react_chat_page(mock_page, running_server, surface=surface)
     mock_page.evaluate(
-        """() => {
+        """(surface) => {
             const visible = Array.from({ length: 60 }, (_, index) => ({
                 id: 'visible-' + index, role: 'user', author: 'User', time: '10:00',
                 sortKey: index, blocks: [{ type: 'text', text: 'History row ' + index }],
@@ -270,12 +278,19 @@ def test_chat_fills_visible_window_past_hidden_screen_observations(mock_page: Pa
                 }],
             }));
             window.reactChatWindowHost.setMessages([...visible, ...observations]);
-        }"""
+            if (surface === 'compact') window.reactChatWindowHost.setCompactHistoryOpen(true);
+        }""",
+        surface,
     )
-    messages = mock_page.locator(".message-list [data-message-id]")
+    if surface == "compact":
+        id_attr = "data-compact-export-history-message-id"
+        messages = mock_page.locator(f".compact-export-history-scroll [{id_attr}]")
+    else:
+        id_attr = "data-message-id"
+        messages = mock_page.locator(f".message-list [{id_attr}]")
     expect(messages).to_have_count(50)
-    expect(messages.first).to_have_attribute("data-message-id", "visible-10")
-    expect(messages.last).to_have_attribute("data-message-id", "visible-59")
+    expect(messages.first).to_have_attribute(id_attr, "visible-10")
+    expect(messages.last).to_have_attribute(id_attr, "visible-59")
 
 
 def _install_chat_send_harness(

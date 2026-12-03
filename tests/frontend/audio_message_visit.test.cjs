@@ -43,6 +43,8 @@ function glueHarness({ visitActive = true, outcomes = ['sent'], text = '你好',
     showStatusToast(message) { calls.toasts.push(message); },
     t: (key) => key,
     setInterval() { return 1; },
+    setTimeout,
+    clearTimeout,
     addEventListener() {},
     nekoVisitChat: {
       isActive: () => flags.visitActive,

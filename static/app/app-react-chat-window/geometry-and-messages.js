@@ -1623,8 +1623,6 @@
         }
     };
 
-    var MAX_COMPACT_RENDER_MESSAGES = 50;
-
     I.buildRenderProps = function buildRenderProps() {
         if (I.state.rollbackDraft) {
             console.log('[ROLLBACK] buildRenderProps: rollbackDraftPresent=true length=' + I.state.rollbackDraft.length + ' key=' + I.state._rollbackKey);
@@ -1647,10 +1645,7 @@
         var visitOwnsComposer = typeof I.isVisitChatActive === 'function' && I.isVisitChatActive();
         var chatSurfaceMode = I.getCurrentChatSurfaceMode();
         var messages = I.state.messages;
-        // 全尺寸消息列表在 React 内按可见性筛选，再截取最近的消息。
-        if (chatSurfaceMode !== 'full' && messages.length > MAX_COMPACT_RENDER_MESSAGES) {
-            messages = messages.slice(-MAX_COMPACT_RENDER_MESSAGES);
-        }
+        // React 在各聊天界面按可见性筛选，再截取最近的消息。
         return Object.assign({}, I.ensureViewProps(), visitOverrides, {
             messages: catMessages.length ? messages.concat(catMessages) : messages,
             userName: getConfiguredUserName() || undefined,
