@@ -19,12 +19,25 @@ const { Live2DModel } = PIXI.live2d;
 // Desktop default/reset position: the renderer is screen-sized even when the
 // window is smaller, so clamp the anchor-based model bounds to the visible
 // viewport instead of using a fixed fraction of the renderer size.
-window.nekoDesktopLive2dDefaultPosition = function nekoDesktopLive2dDefaultPosition(model) {
-    const renderer = (typeof pixi_app !== 'undefined' && pixi_app && pixi_app.renderer) || null;
-    const screenW = Math.max((renderer && renderer.screen && renderer.screen.width) || window.screen.width || window.innerWidth || 1, 1);
-    const screenH = Math.max((renderer && renderer.screen && renderer.screen.height) || window.screen.height || window.innerHeight || 1, 1);
-    const viewportW = Math.max(Math.min(screenW, window.innerWidth || screenW), 1);
-    const viewportH = Math.max(Math.min(screenH, window.innerHeight || screenH), 1);
+window.nekoDesktopLive2dDefaultPosition = function nekoDesktopLive2dDefaultPosition(model, renderer) {
+    const screen = renderer && renderer.screen;
+    const rendererW = Number(screen && screen.width);
+    const rendererH = Number(screen && screen.height);
+    // Niri physically crops the Pet window, but the model still lives in the
+    // full virtual-desktop coordinate space (see doResize).
+    const niriVirtualViewport = typeof getLive2DNiriPetVirtualViewportSize === 'function'
+        ? getLive2DNiriPetVirtualViewportSize()
+        : null;
+    const viewportW = Math.max(1, niriVirtualViewport
+        ? niriVirtualViewport.width
+        : (Number.isFinite(rendererW) && rendererW > 0
+            ? Math.min(rendererW, Number(window.innerWidth) || rendererW)
+            : Number(window.innerWidth) || Number(window.screen.width) || 1));
+    const viewportH = Math.max(1, niriVirtualViewport
+        ? niriVirtualViewport.height
+        : (Number.isFinite(rendererH) && rendererH > 0
+            ? Math.min(rendererH, Number(window.innerHeight) || rendererH)
+            : Number(window.innerHeight) || Number(window.screen.height) || 1));
     const anchorX = 0.65;
     const anchorY = 0.75;
     const modelW = Math.max(Number(model && model.width) || 0, 0);
@@ -5511,7 +5524,7 @@ class Live2DManager {
                     (window.innerWidth * 0.6) / 7000
                 );
                 this.currentModel.scale.set(scale);
-                const defaultPosition = window.nekoDesktopLive2dDefaultPosition(this.currentModel);
+                const defaultPosition = window.nekoDesktopLive2dDefaultPosition(this.currentModel, this.pixi_app.renderer);
                 this.currentModel.x = defaultPosition.x;
                 this.currentModel.y = defaultPosition.y;
             }

@@ -3757,7 +3757,7 @@ Live2DManager.prototype.applyModelSettings = function(model, options) {
                 }
             } else {
                 console.warn('保存的位置设置无效，使用默认值');
-                const invalidPosition = window.nekoDesktopLive2dDefaultPosition(model);
+                const invalidPosition = window.nekoDesktopLive2dDefaultPosition(model, this.pixi_app.renderer);
                 model.x = invalidPosition.x;
                 model.y = invalidPosition.y;
             }
@@ -3768,7 +3768,7 @@ Live2DManager.prototype.applyModelSettings = function(model, options) {
                 (window.innerWidth * 0.6) / 7000
             );
             model.scale.set(scale);
-            const defaultPosition = window.nekoDesktopLive2dDefaultPosition(model);
+            const defaultPosition = window.nekoDesktopLive2dDefaultPosition(model, this.pixi_app.renderer);
             model.x = defaultPosition.x;
             model.y = defaultPosition.y;
         }
