@@ -677,34 +677,6 @@ MEMORY_MEMO_EMPTY = {
     'pt': 'Notas de conversas anteriores: nenhuma.',
 }
 
-# -- Search-keyword generation prompts --
-# Engine-independent prompts: use 'zh' in china_region, otherwise get_global_language().
-# Safety watermark remains Chinese across languages, framing window-title data.
-SEARCH_KEYWORD_WATERMARK_START = "======以下为窗口标题======"
-SEARCH_KEYWORD_WATERMARK_END = "======以上为窗口标题======"
-
-SEARCH_KEYWORD_SYSTEM = {
-    'zh': '你是搜索关键词生成助手。根据用户提供的窗口标题，输出 3 个适合搜索的多样化关键词。\n\n要求：\n1. 生成 3 个不同角度的搜索关键词\n2. 关键词应简洁，控制在 2-8 个字\n3. 关键词应尽量覆盖不同方面\n4. 只输出 3 行关键词，不要添加序号、标点、解释或其他内容',
-    'zh-TW': '你是搜尋關鍵字生成助手。根據使用者提供的視窗標題，輸出 3 個適合拿去搜尋的多樣化關鍵字。\n\n要求：\n1. 生成 3 個不同角度的搜尋關鍵字\n2. 關鍵字要簡潔，控制在 2-8 個字\n3. 關鍵字盡量涵蓋不同面向\n4. 只輸出 3 行關鍵字，不要加上編號、標點、解釋或其他內容',
-    'en': 'You generate search keywords from a window title.\n\nRequirements:\n1. Generate 3 diverse search keywords from different angles\n2. Each keyword should be concise, about 2-6 words\n3. Keep the keywords diverse\n4. Output exactly 3 lines, one keyword per line, without numbers, punctuation, explanations, or any extra text',
-    'ja': 'ウィンドウタイトルから検索キーワードを生成してください。\n\n要件：\n1. 異なる角度から検索用のキーワードを 3 つ生成\n2. 各キーワードは簡潔に、2〜6 語程度\n3. キーワードは多様性を持たせる\n4. 3 行のみ出力し、番号・句読点・説明等は一切不要',
-    'ko': '창 제목에서 검색 키워드를 생성하세요.\n\n요구사항:\n1. 서로 다른 관점에서 검색 키워드 3개 생성\n2. 각 키워드는 간결하게, 2~6 단어 정도\n3. 키워드는 다양하게\n4. 정확히 3줄만 출력하고 번호, 구두점, 설명 등은 추가하지 마세요',
-    'ru': 'Сгенерируйте ключевые слова для поиска на основе заголовка окна.\n\nТребования:\n1. Сгенерируйте 3 разнообразных ключевых слова для поиска с разных сторон\n2. Каждое ключевое слово — кратко, около 2-6 слов\n3. Ключевые слова должны быть разнообразными\n4. Выведите ровно 3 строки, по одному ключевому слову, без номеров, пунктуации и пояснений',
-    'es': 'Generas palabras clave de búsqueda a partir del título de una ventana.\n\nRequisitos:\n1. Genera 3 palabras clave diversas desde distintos ángulos\n2. Cada palabra clave debe ser concisa, de 2 a 6 palabras\n3. Mantén las palabras clave variadas\n4. Devuelve exactamente 3 líneas, una palabra clave por línea, sin números, puntuación, explicaciones ni texto adicional',
-    'pt': 'Você gera palavras-chave de busca a partir do título de uma janela.\n\nRequisitos:\n1. Gere 3 palavras-chave diversas de ângulos distintos\n2. Cada palavra-chave deve ser concisa, com 2 a 6 palavras\n3. Mantenha as palavras-chave variadas\n4. Retorne exatamente 3 linhas, uma palavra-chave por linha, sem números, pontuação, explicações ou texto adicional',
-}
-
-SEARCH_KEYWORD_USER = {
-    'zh': '======以下为窗口标题======\n{window_title}\n======以上为窗口标题======\n\n请输出 3 个搜索关键词。',
-    'zh-TW': '======以下为窗口标题======\n{window_title}\n======以上为窗口标题======\n\n請輸出 3 個搜尋關鍵字。',
-    'en': '======以下为窗口标题======\n{window_title}\n======以上为窗口标题======\n\nPlease output 3 search keywords.',
-    'ja': '======以下为窗口标题======\n{window_title}\n======以上为窗口标题======\n\n検索キーワードを 3 つ出力してください。',
-    'ko': '======以下为窗口标题======\n{window_title}\n======以上为窗口标题======\n\n검색 키워드 3개를 출력하세요.',
-    'ru': '======以下为窗口标题======\n{window_title}\n======以上为窗口标题======\n\nВыведите 3 ключевых слова для поиска.',
-    'es': '======以下为窗口标题======\n{window_title}\n======以上为窗口标题======\n\nDevuelve 3 palabras clave de búsqueda.',
-    'pt': '======以下为窗口标题======\n{window_title}\n======以上为窗口标题======\n\nRetorne 3 palavras-chave de busca.',
-}
-
 # =====================================================================
 # backward compat re-exports
 # =====================================================================

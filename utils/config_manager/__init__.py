@@ -207,19 +207,23 @@ class ConfigManager(
 _config_manager = None
 _config_manager_migrated = False
 _config_manager_lock = threading.RLock()
+_config_manager_migration_lock = threading.RLock()
+_migration_state = threading.local()
 
 
 def _reset_config_manager_lock_after_fork() -> None:
-    """Give a forked child a fresh singleton lock.
+    """Give a forked child fresh singleton and migration locks.
 
     ``app/main_server`` uses the "fork" start method on POSIX and the plugin host
-    spawns from a worker thread, so a child can inherit this lock while another
-    parent thread holds it. The owning thread does not exist in the child, so the
-    inherited lock would never be released; the child has no other threads, so a
-    new lock protects nothing less than the old one did.
+    spawns from a worker thread, so a child can inherit these locks while another
+    parent thread holds them. The owning thread does not exist in the child, so the
+    inherited lock would never be released; the child has no other threads, so new
+    locks protect nothing less than the old one did.
     """
-    global _config_manager_lock
+    global _config_manager_lock, _config_manager_migration_lock, _migration_state
     _config_manager_lock = threading.RLock()
+    _config_manager_migration_lock = threading.RLock()
+    _migration_state = threading.local()
 
 
 if hasattr(os, "register_at_fork"):
@@ -227,65 +231,81 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_config_manager_lock_after_fork)
 
 
-def _ensure_config_manager_migrated():
-    global _config_manager_migrated
-    if _config_manager is None or _config_manager_migrated:
-        return _config_manager
-    if bool(getattr(_config_manager, "recovery_committed_root_unavailable", False)):
-        return _config_manager
-    # Defer migration until runtime configuration is actually needed, allowing startup phase-0
-    # to decide cloud-snapshot import using the runtime root before default configuration is injected.
-    _config_manager.migrate_config_files()
-    _config_manager.migrate_default_card_faces()
-    _config_manager.migrate_memory_files()
-    # Persist openclawUrl migration 8089→8088 here, not in get_core_config: that method
-    # now commonly runs through asyncio.to_thread, so writes on its read path race /core_api saves.
-    # Log failures without blocking startup; reads still normalize in memory.
-    try:
-        _config_manager.migrate_openclaw_url_port()
-    except Exception as exc:
-        # 'shouldn't happen': the method already catches/logs all exceptions; this catches its own unexpected
-        # failures, such as broken logger configuration. Optional persistence migration must never block startup;
-        # reads always normalize in memory, preserving behavior. Log only class names because OSError
-        # str(exc) can reveal usernames through filename.
-        logger.warning(
-            "[ConfigManager] migrate_openclaw_url_port 抛异常（已忽略）: %s",
-            type(exc).__name__,
-        )
-    # Same pattern: persist the emotion/summary -> recognition/memory field rename once.
-    try:
-        _config_manager.migrate_renamed_tiers()
-    except Exception as exc:
-        logger.warning(
-            "[ConfigManager] migrate_renamed_tiers 抛异常（已忽略）: %s",
-            type(exc).__name__,
-        )
-    # Same pattern: rewrite saved model ids their vendor retired (see retired_models.py).
-    try:
-        _config_manager.migrate_retired_model_ids()
-    except Exception as exc:
-        logger.warning(
-            "[ConfigManager] migrate_retired_model_ids 抛异常（已忽略）: %s",
-            type(exc).__name__,
-        )
-    # After basic config/memory migration, perform a one-time soft migration of N.E.K.O/memory under legacy
-    # Documents/AppData paths: migrate only entries associated with characters, leaving unassociated entries
-    # for manual frontend legacy-cleanup UI rather than deleting them automatically at startup.
-    # Log failures without raising or blocking startup.
-    try:
-        _config_manager.migrate_legacy_documents_memory()
-    except Exception as exc:
-        # 'shouldn't happen' path (the method catches all exceptions), but OSError str(exc)
-        # includes filenames revealing Documents usernames; log only class names to preserve redaction.
+def _ensure_config_manager_migrated(app_name=None, *, create_if_missing: bool = False):
+    global _config_manager, _config_manager_migrated
+    with _config_manager_migration_lock:
+        with _config_manager_lock:
+            if _config_manager is None:
+                if not create_if_missing:
+                    return None
+                _config_manager = ConfigManager(app_name)
+                _config_manager_migrated = False
+            target = _config_manager
+            if _config_manager_migrated:
+                return target
+        if getattr(_migration_state, "in_progress", False):
+            return target
+        if bool(getattr(target, "recovery_committed_root_unavailable", False)):
+            return target
+        _migration_state.in_progress = True
         try:
-            _config_manager._log(
-                f"[ConfigManager] migrate_legacy_documents_memory 抛异常（已忽略）: "
-                f"{type(exc).__name__}"
-            )
-        except Exception:
-            pass
-    _config_manager_migrated = True
-    return _config_manager
+            # Defer migration until runtime configuration is actually needed, allowing startup phase-0
+            # to decide cloud-snapshot import using the runtime root before default configuration is injected.
+            target.migrate_config_files()
+            target.migrate_default_card_faces()
+            target.migrate_memory_files()
+            # Persist openclawUrl migration 8089→8088 here, not in get_core_config: that method
+            # now commonly runs through asyncio.to_thread, so writes on its read path race /core_api saves.
+            # Log failures without blocking startup; reads still normalize in memory.
+            try:
+                target.migrate_openclaw_url_port()
+            except Exception as exc:
+                # 'shouldn't happen': the method already catches/logs all exceptions; this catches its own unexpected
+                # failures, such as broken logger configuration. Optional persistence migration must never block startup;
+                # reads always normalize in memory, preserving behavior. Log only class names because OSError
+                # str(exc) can reveal usernames through filename.
+                logger.warning(
+                    "[ConfigManager] migrate_openclaw_url_port 抛异常（已忽略）: %s",
+                    type(exc).__name__,
+                )
+            # Same pattern: persist the emotion/summary -> recognition/memory field rename once.
+            try:
+                target.migrate_renamed_tiers()
+            except Exception as exc:
+                logger.warning(
+                    "[ConfigManager] migrate_renamed_tiers 抛异常（已忽略）: %s",
+                    type(exc).__name__,
+                )
+            # Same pattern: rewrite saved model ids their vendor retired (see retired_models.py).
+            try:
+                target.migrate_retired_model_ids()
+            except Exception as exc:
+                logger.warning(
+                    "[ConfigManager] migrate_retired_model_ids 抛异常（已忽略）: %s",
+                    type(exc).__name__,
+                )
+            # After basic config/memory migration, perform a one-time soft migration of N.E.K.O/memory under legacy
+            # Documents/AppData paths: migrate only entries associated with characters, leaving unassociated entries
+            # for manual frontend legacy-cleanup UI rather than deleting them automatically at startup.
+            # Log failures without raising or blocking startup.
+            try:
+                target.migrate_legacy_documents_memory()
+            except Exception as exc:
+                # 'shouldn't happen' path (the method catches all exceptions), but OSError str(exc)
+                # includes filenames revealing Documents usernames; log only class names to preserve redaction.
+                try:
+                    target._log(
+                        f"[ConfigManager] migrate_legacy_documents_memory 抛异常（已忽略）: "
+                        f"{type(exc).__name__}"
+                    )
+                except Exception:
+                    pass
+        finally:
+            _migration_state.in_progress = False
+        with _config_manager_lock:
+            if _config_manager is target:
+                _config_manager_migrated = True
+        return target
 
 
 def reset_config_manager_cache() -> None:
@@ -310,9 +330,9 @@ def get_config_manager(app_name=None, *, migrate=True):
             _config_manager = ConfigManager(app_name)
             _config_manager_migrated = False
         manager = _config_manager
-    if migrate:
-        _ensure_config_manager_migrated()
-    return manager
+        if not migrate or _config_manager_migrated:
+            return manager
+    return _ensure_config_manager_migrated(app_name, create_if_missing=True)
 
 
 def peek_app_docs_dir():
@@ -418,25 +438,31 @@ def get_plugins_directory(app_name=None):
     """
     # Reuse the singleton only when the root is pinned by env, it belongs to the requested
     # app, it still matches the storage env and its root is still usable; otherwise build
-    # a throwaway manager and leave the singleton alone. Check and acquisition share one
-    # lock (RLock, so get_config_manager can re-enter).
+    # a throwaway manager and leave the singleton alone. Run the filesystem probes outside
+    # _config_manager_lock so a slow network/removable root cannot stall get_config_manager(),
+    # then re-confirm singleton identity under the lock before reusing it.
     requested_app_name = app_name if app_name is not None else APP_NAME
-    selected_root_pinned = bool(os.environ.get("NEKO_STORAGE_SELECTED_ROOT", "").strip())
     manager = None
-    with _config_manager_lock:
-        current = _config_manager
-        if not selected_root_pinned:
-            use_singleton = False
-        elif current is None:
-            use_singleton = requested_app_name == APP_NAME
-        else:
-            use_singleton = (
-                getattr(current, "app_name", None) == requested_app_name
-                and _manager_matches_storage_env(current)
-                and _manager_runtime_root_usable(current)
-            )
-        if use_singleton:
-            manager = get_config_manager(app_name, migrate=False)
+    for _ in range(3):
+        if not os.environ.get("NEKO_STORAGE_SELECTED_ROOT", "").strip():
+            break
+        with _config_manager_lock:
+            current = _config_manager
+            if current is None:
+                if requested_app_name == APP_NAME:
+                    manager = get_config_manager(app_name, migrate=False)
+                break
+            if getattr(current, "app_name", None) != requested_app_name:
+                break
+        if not (
+            _manager_matches_storage_env(current)
+            and _manager_runtime_root_usable(current)
+        ):
+            break
+        with _config_manager_lock:
+            if _config_manager is current:
+                manager = get_config_manager(app_name, migrate=False)
+                break
     if manager is None:
         # The throwaway instance never touches global state, so build it (directory
         # probes, write test) outside the lock instead of stalling other getters.
