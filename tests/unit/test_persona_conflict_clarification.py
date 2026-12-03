@@ -1475,6 +1475,104 @@ def test_promotion_merge_pauses_retries_while_awaiting_clarification_without_blo
     assert reopened[0].get("status") != "needs_confirm"
 
 
+def test_pruned_expired_clarification_persists_settlement_so_unchanged_reflection_never_recreates_it(
+    tmp_path, monkeypatch,
+):
+    from datetime import datetime, timedelta
+    import time as _time
+    from memory.event_log import EventLog
+    from memory.facts import FactStore
+    from memory.reflection import ReflectionEngine
+
+    pm = _make_pm(tmp_path)
+    cm = pm._config_manager
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "住在北京"}]},
+    })
+
+    old_attempt = (datetime.now() - timedelta(hours=2)).isoformat()
+    reflection = {
+        "id": "ref_exp",
+        "entity": "master",
+        "text": "住在上海",
+        "status": "confirmed",
+        "reinforcement": 4.0,
+        "disputation": 0.0,
+        "user_fact_reinforce_count": 1,
+        "user_confirm_count": 1,
+        "rein_last_signal_at": datetime.now().isoformat(),
+        "source_fact_ids": ["f1"],
+        "counted_fact_ids": ["f1"],
+        "confirmed_at": old_attempt,
+        "promote_attempt_count": 1,
+        "last_promote_attempt_at": old_attempt,
+    }
+    ref_path = os.path.join(str(tmp_path), _NAME, "reflections.json")
+    with open(ref_path, "w", encoding="utf-8") as f:
+        json.dump([reflection], f, ensure_ascii=False)
+
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_exp",
+        new_initial_evidence=reflection,
+    ))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+
+    # Advance past 14-day TTL so aprune_settled_clarifications removes the row.
+    expired_now = _time.time() + (PERSONA_CLARIFICATION_TTL_DAYS + 2) * _DAY
+    assert asyncio.run(pm.aprune_settled_clarifications(_NAME, now=expired_now)) == 1
+    assert _read_corrections(tmp_path, _NAME) == []
+
+    # 1. Unchanged reflection MUST remain paused after pruning (never recreates row!).
+    assert pm.has_pending_clarification_for_source(
+        _NAME, source="reflection", source_id="ref_exp", initial_evidence=reflection,
+    ) is True
+
+    monkeypatch.setattr("memory.event_log.get_config_manager", lambda: cm)
+    monkeypatch.setattr("memory.facts.get_config_manager", lambda: cm)
+    monkeypatch.setattr("memory.reflection.manager.get_config_manager", lambda: cm)
+    ev_log = EventLog()
+    ev_log._config_manager = cm
+    fs = FactStore()
+    fs._config_manager = cm
+    engine = ReflectionEngine(fs, pm, event_log=ev_log)
+    engine._config_manager = cm
+    llm_mock = AsyncMock(return_value={"action": "promote_fresh"})
+    monkeypatch.setattr(engine, "_allm_call_promotion_merge", llm_mock)
+    monkeypatch.setattr(pm, "_texts_may_contradict", lambda a, b, **kw: True)
+
+    assert asyncio.run(engine._apromote_with_merge(_NAME, dict(reflection))) == "skip_retry_pending"
+    assert llm_mock.await_count == 0
+    assert _read_corrections(tmp_path, _NAME) == []
+
+    # 2. Direct _aqueue_correction with unchanged evidence also stays quiet.
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_exp",
+        new_initial_evidence=reflection,
+    ))
+    assert _read_corrections(tmp_path, _NAME) == []
+
+    # 3. Genuine fresh positive confirmation (user_confirm_count 1 -> 2) DOES reopen!
+    ref_fresh = {**reflection, "user_confirm_count": 2, "reinforcement": 5.0}
+    with open(ref_path, "w", encoding="utf-8") as f:
+        json.dump([ref_fresh], f, ensure_ascii=False)
+    assert pm.has_pending_clarification_for_source(
+        _NAME, source="reflection", source_id="ref_exp", initial_evidence=ref_fresh,
+    ) is False
+    assert asyncio.run(engine._apromote_with_merge(_NAME, dict(ref_fresh))) == "queued_correction"
+    assert llm_mock.await_count == 1
+    recreated = _read_corrections(tmp_path, _NAME)
+    assert len(recreated) == 1
+    assert recreated[0].get("clarification_reopened") is True
+
+
+
 
 
 

@@ -908,6 +908,19 @@ class CorrectionsMixin:
         new_source_id: str | None = None,
         new_initial_evidence: dict | None = None,
     ) -> None:
+        scope_key = (subject_fields or {}).get('scope')
+        settled_state = self._check_settled_clarification_source(
+            name,
+            entity=entity,
+            scope=scope_key,
+            old_text=old_text,
+            new_text=new_text,
+            source=new_source,
+            source_id=new_source_id,
+            initial_evidence=new_initial_evidence,
+        )
+        if settled_state == 'skip':
+            return
         corrections = self.load_pending_corrections(name)
         prior_surfaced = [
             ts for c in corrections
@@ -922,6 +935,17 @@ class CorrectionsMixin:
         )
         if updated is None:
             return
+        if settled_state == 'reopened':
+            for row in updated:
+                if (
+                    row.get('old_text') == old_text
+                    and row.get('new_text') == new_text
+                    and row.get('entity') == entity
+                    and row.get('scope') == scope_key
+                    and not is_clarification_pending(row)
+                ):
+                    row['clarification_reopened'] = True
+                    row['reopened_at'] = datetime.now().isoformat()
         if prior_surfaced:
             latest_prior = max(prior_surfaced)
             if not self._write_clarification_last_surfaced_at_sync(name, latest_prior):
@@ -970,6 +994,20 @@ class CorrectionsMixin:
     ) -> None:
         """Inner body. Caller must hold self._get_alock(name).
         Used by aadd_fact which already has the lock."""
+        scope_key = (subject_fields or {}).get('scope')
+        settled_state = await asyncio.to_thread(
+            self._check_settled_clarification_source,
+            name,
+            entity=entity,
+            scope=scope_key,
+            old_text=old_text,
+            new_text=new_text,
+            source=new_source,
+            source_id=new_source_id,
+            initial_evidence=new_initial_evidence,
+        )
+        if settled_state == 'skip':
+            return
         corrections = await self.aload_pending_corrections(name)
         prior_surfaced = [
             ts for c in corrections
@@ -984,6 +1022,17 @@ class CorrectionsMixin:
         )
         if updated is None:
             return
+        if settled_state == 'reopened':
+            for row in updated:
+                if (
+                    row.get('old_text') == old_text
+                    and row.get('new_text') == new_text
+                    and row.get('entity') == entity
+                    and row.get('scope') == scope_key
+                    and not is_clarification_pending(row)
+                ):
+                    row['clarification_reopened'] = True
+                    row['reopened_at'] = datetime.now().isoformat()
         if prior_surfaced:
             latest_prior = max(prior_surfaced)
             if not await self._awrite_clarification_last_surfaced_at(name, latest_prior):
@@ -2711,6 +2760,197 @@ class CorrectionsMixin:
             return None
         return None
 
+    @staticmethod
+    def _clarification_conflict_still_live(row: dict, persona: dict | None) -> bool:
+        """Return True when the underlying old-vs-new conflict still stands in persona."""
+        if not isinstance(persona, dict):
+            return True
+        entity = str(row.get('entity') or '').strip()
+        old_text = str(row.get('old_text') or '').strip()
+        new_text = str(row.get('new_text') or '').strip()
+        if not entity or not old_text or not new_text or old_text == new_text:
+            return False
+        old_live, old_blocked = _live_private_section_state(persona, entity, old_text)
+        if not old_live or old_blocked:
+            return False
+        new_live, new_blocked = _live_private_section_state(
+            persona, entity, new_text, allow_restatement=True,
+        )
+        if new_live or new_blocked:
+            return False
+        return True
+
+    @staticmethod
+    def _row_tracks_source_key(row: dict, source_key: str) -> bool:
+        watermarks = row.get('seen_source_watermarks')
+        if isinstance(watermarks, dict) and source_key in watermarks:
+            return True
+        seen_tokens = _row_seen_evidence_tokens(row)
+        return any(
+            tok == source_key or tok.startswith(f"{source_key}|")
+            for tok in seen_tokens
+        )
+
+    def _read_clarification_state_dict(self, name: str) -> dict:
+        path = self._clarification_state_path_readonly(name)
+        if not path or not os.path.exists(path):
+            return {}
+        try:
+            with open(path, encoding='utf-8') as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (json.JSONDecodeError, OSError):
+            return {}
+
+    def _check_settled_clarification_source(
+        self,
+        name: str,
+        *,
+        entity: str,
+        scope: str | None,
+        old_text: str,
+        new_text: str,
+        source: str | None,
+        source_id: str | None,
+        initial_evidence: dict | None,
+    ) -> str:
+        """Check settled clarification sidecar before recreating a pruned conflict row.
+
+        Returns ``'skip'`` when the exact conflict already settled quietly for
+        this unchanged source, ``'reopened'`` when genuine fresh positive
+        confirmation arrived after quiet settlement, or ``'normal'`` otherwise.
+        """
+        extracted = _positive_evidence_state(source, source_id, initial_evidence)
+        if extracted is None:
+            return 'normal'
+        source_key, _ = extracted
+        state = self._read_clarification_state_dict(name)
+        settled = state.get('settled_sources')
+        if not isinstance(settled, dict) or not settled:
+            return 'normal'
+        marker_key = f"{entity}|{scope or ''}|{old_text.casefold()}|{new_text.casefold()}"
+        marker = settled.get(marker_key)
+        if not isinstance(marker, dict):
+            return 'normal'
+        if not self._row_tracks_source_key(marker, source_key):
+            return 'normal'
+        if not _source_has_new_positive_evidence(
+            marker, source, source_id, initial_evidence,
+        ):
+            return 'skip'
+        return 'reopened'
+
+    def _record_settled_clarification_rows_sync(
+        self,
+        name: str,
+        settled_rows: list[dict],
+        persona: dict | None,
+        *,
+        ts: float,
+    ) -> bool:
+        """Persist evidence watermarks of quietly-settled pruned rows into sidecar state.
+
+        Preserves settlement history across pruning so unchanged reflection
+        evidence cannot recreate a pruned ``needs_confirm`` row with reset TTL
+        and ask count. Returns True if no markers needed writing or write
+        succeeded; False on write failure so callers defer pruning instead of
+        dropping settlement state.
+        """
+        candidates: list[tuple[str, dict]] = []
+        for row in settled_rows:
+            if not isinstance(row, dict) or not _is_legacy_private_clarification_row(row):
+                continue
+            if not self._clarification_conflict_still_live(row, persona):
+                continue
+            watermarks = row.get('seen_source_watermarks')
+            seen_tokens = _row_seen_evidence_tokens(row)
+            if not (isinstance(watermarks, dict) and watermarks) and not seen_tokens:
+                continue
+            entity = str(row.get('entity') or '').strip()
+            scope = row.get('scope')
+            old_text = str(row.get('old_text') or '').strip()
+            new_text = str(row.get('new_text') or '').strip()
+            marker_key = f"{entity}|{scope or ''}|{old_text.casefold()}|{new_text.casefold()}"
+            candidates.append((marker_key, {
+                'entity': entity,
+                'scope': scope,
+                'old_text': old_text,
+                'new_text': new_text,
+                'seen_evidence_tokens': seen_tokens,
+                'seen_source_watermarks': (
+                    dict(watermarks) if isinstance(watermarks, dict) else {}
+                ),
+                'settled_at': ts,
+            }))
+        if not candidates:
+            return True
+        path = self._clarification_state_path_readonly(name)
+        if not path:
+            return False
+        state = self._read_clarification_state_dict(name)
+        settled_map = state.get('settled_sources')
+        if not isinstance(settled_map, dict):
+            settled_map = {}
+        else:
+            # Prune stale markers whose conflict is no longer live in persona.
+            settled_map = {
+                k: v for k, v in settled_map.items()
+                if isinstance(v, dict) and self._clarification_conflict_still_live(v, persona)
+            }
+        for marker_key, incoming in candidates:
+            prev = settled_map.get(marker_key)
+            if isinstance(prev, dict):
+                merged_tokens = list(dict.fromkeys(
+                    _row_seen_evidence_tokens(prev) + incoming['seen_evidence_tokens']
+                ))
+                merged_wm = (
+                    dict(prev.get('seen_source_watermarks'))
+                    if isinstance(prev.get('seen_source_watermarks'), dict)
+                    else {}
+                )
+                for sk, wm in incoming['seen_source_watermarks'].items():
+                    if not isinstance(wm, dict):
+                        continue
+                    old_wm = merged_wm.get(sk) if isinstance(merged_wm.get(sk), dict) else {}
+                    merged_wm[sk] = {
+                        'ufr': max(safe_int_field(old_wm, 'ufr'), safe_int_field(wm, 'ufr')),
+                        'uc': max(safe_int_field(old_wm, 'uc'), safe_int_field(wm, 'uc')),
+                        'fact_ids': sorted(
+                            {
+                                str(fid).strip()
+                                for fid in (old_wm.get('fact_ids') or [])
+                                if str(fid).strip()
+                            }
+                            | {
+                                str(fid).strip()
+                                for fid in (wm.get('fact_ids') or [])
+                                if str(fid).strip()
+                            }
+                        ),
+                        'confirmed_at': (
+                            str(wm.get('confirmed_at') or '').strip()
+                            or str(old_wm.get('confirmed_at') or '').strip()
+                        ),
+                    }
+                incoming['seen_evidence_tokens'] = merged_tokens
+                incoming['seen_source_watermarks'] = merged_wm
+            settled_map[marker_key] = incoming
+        state['settled_sources'] = settled_map
+        try:
+            assert_cloudsave_writable(
+                self._config_manager,
+                operation="save",
+                target=f"memory/{name}/clarification_state.json",
+            )
+            atomic_write_json(path, state, indent=2, ensure_ascii=False)
+            return True
+        except (MaintenanceModeError, OSError) as exc:
+            logger.debug(
+                "[Persona] %s: clarification settled_sources write skipped: %s",
+                name, type(exc).__name__,
+            )
+            return False
+
     def has_pending_clarification_for_source(
         self,
         name: str,
@@ -2721,58 +2961,54 @@ class CorrectionsMixin:
         subject: MemorySubject | None = None,
         now: float | None = None,
     ) -> bool:
-        """Return True when ``source_id`` already backs a live ``needs_confirm`` row
-        and carries no unseen positive confirmation evidence.
+        """Return True when ``source_id`` already backs a pending or quietly-settled
+        clarification whose conflict still stands and carries no unseen positive
+        confirmation evidence.
 
         Read-only: never creates character directories or writes disk. Used by
-        score-driven reflection promotion to pause retries while waiting for the
-        user's clarification so normal waiting does not exhaust
-        ``promote_attempt_count`` into terminal ``promote_blocked``.
+        score-driven reflection promotion to pause retries while awaiting user
+        clarification (and after quiet 2-ask/14-day settlement) so unchanged
+        evidence neither burns ``promote_attempt_count`` into ``promote_blocked``
+        nor recreates a pruned clarification row.
         """
-        from config import (
-            PERSONA_CLARIFICATION_MAX_ASKS,
-            PERSONA_CLARIFICATION_TTL_DAYS,
-        )
-
         extracted = _positive_evidence_state(source, source_id, initial_evidence)
         if extracted is None:
             return False
         source_key, _ = extracted
         scope_key = subject.scope if subject is not None else None
-        corrections = self._read_corrections_readonly(name)
-        if not corrections:
-            return False
         persona = self._read_persona_readonly(name)
-        ts = float(now if now is not None else time.time())
-        ttl_seconds = float(PERSONA_CLARIFICATION_TTL_DAYS) * 86400.0
+
+        corrections = self._read_corrections_readonly(name) or []
         for row in corrections:
             if not isinstance(row, dict) or not is_clarification_pending(row):
                 continue
             if row.get('scope') != scope_key:
                 continue
-            if _is_clarification_row_settled(
-                row,
-                persona,
-                ts,
-                max_asks=PERSONA_CLARIFICATION_MAX_ASKS,
-                ttl_seconds=ttl_seconds,
-            ):
+            if not self._clarification_conflict_still_live(row, persona):
                 continue
-            watermarks = row.get('seen_source_watermarks')
-            seen_tokens = _row_seen_evidence_tokens(row)
-            tracks_source = (
-                (isinstance(watermarks, dict) and source_key in watermarks)
-                or any(
-                    tok == source_key or tok.startswith(f"{source_key}|")
-                    for tok in seen_tokens
-                )
-            )
-            if not tracks_source:
+            if not self._row_tracks_source_key(row, source_key):
                 continue
             if not _source_has_new_positive_evidence(
                 row, source, source_id, initial_evidence,
             ):
                 return True
+
+        state = self._read_clarification_state_dict(name)
+        settled = state.get('settled_sources')
+        if isinstance(settled, dict):
+            for marker in settled.values():
+                if not isinstance(marker, dict):
+                    continue
+                if marker.get('scope') != scope_key:
+                    continue
+                if not self._clarification_conflict_still_live(marker, persona):
+                    continue
+                if not self._row_tracks_source_key(marker, source_key):
+                    continue
+                if not _source_has_new_positive_evidence(
+                    marker, source, source_id, initial_evidence,
+                ):
+                    return True
         return False
 
     async def ahas_pending_clarification_for_source(
@@ -2860,8 +3096,10 @@ class CorrectionsMixin:
                 operation="save",
                 target=f"memory/{name}/clarification_state.json",
             )
+            state = self._read_clarification_state_dict(name)
+            state['last_surfaced_at'] = effective_ts
             atomic_write_json(
-                path, {"last_surfaced_at": effective_ts}, indent=2, ensure_ascii=False,
+                path, state, indent=2, ensure_ascii=False,
             )
             return True
         except (MaintenanceModeError, OSError) as exc:
@@ -3030,6 +3268,7 @@ class CorrectionsMixin:
             already_recorded_ids: list[str] = []
             reopened_race_ids: list[str] = []
             updated: list[dict] = []
+            pruned_settled_rows: list[dict] = []
             persona = await asyncio.to_thread(self._read_persona_readonly, name)
             for item in raw:
                 cid = _clarification_id(item)
@@ -3107,6 +3346,7 @@ class CorrectionsMixin:
                         ttl_seconds=ttl_seconds,
                     )
                 ):
+                    pruned_settled_rows.append(item)
                     continue
                 updated.append(item)
 
@@ -3114,6 +3354,16 @@ class CorrectionsMixin:
                 if reopened_race_ids:
                     await self._awrite_clarification_last_surfaced_at(name, ts, now=ts)
                 return already_recorded_ids + reopened_race_ids
+            if pruned_settled_rows:
+                saved_settled = await asyncio.to_thread(
+                    self._record_settled_clarification_rows_sync,
+                    name,
+                    pruned_settled_rows,
+                    persona,
+                    ts=ts,
+                )
+                if not saved_settled:
+                    updated.extend(pruned_settled_rows)
             try:
                 assert_cloudsave_writable(
                     self._config_manager,
@@ -3167,7 +3417,7 @@ class CorrectionsMixin:
             ):
                 return 0
             kept: list[dict] = []
-            pruned = 0
+            pruned_rows: list[dict] = []
             for item in raw:
                 if not is_clarification_pending(item):
                     kept.append(item)
@@ -3187,11 +3437,24 @@ class CorrectionsMixin:
                     max_asks=PERSONA_CLARIFICATION_MAX_ASKS,
                     ttl_seconds=ttl_seconds,
                 ):
-                    pruned += 1
+                    pruned_rows.append(item)
                     continue
                 kept.append(item)
-            if not pruned:
+            if not pruned_rows:
                 return 0
+            # Persist settled watermarks into clarification_state.json BEFORE
+            # removing the pruned rows so unchanged reflection evidence cannot
+            # recreate the expired conflict with reset TTL/ask_count.
+            saved_settled = await asyncio.to_thread(
+                self._record_settled_clarification_rows_sync,
+                name,
+                pruned_rows,
+                persona,
+                ts=ts,
+            )
+            if not saved_settled:
+                return 0
+            pruned = len(pruned_rows)
             try:
                 assert_cloudsave_writable(
                     self._config_manager,
