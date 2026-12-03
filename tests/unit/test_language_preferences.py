@@ -2343,3 +2343,115 @@ async def test_ui_language_sync_serializes_rollback_before_newer_write(monkeypat
     assert second_result["language"] == "ko"
     assert saved == ["ja", "en", "ko"]
     assert current["value"] == "ko"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_apply_character_language_preference_enforces_expected_character_uid(monkeypatch):
+    """Atomic expected_character_uid guard rejects recreated same-named characters and reports written UID."""
+    calls = []
+    config_manager = SimpleNamespace(memory_dir="unused")
+    char_uid_box = {"uid": "uid-1"}
+    durable = {"language": "en", "order": 1}
+
+    async def load_character(name):
+        calls.append(("load", name, char_uid_box["uid"]))
+        return config_manager, {
+            "当前猫娘": name,
+            "猫娘": {name: {"_reserved": {"character_uid": char_uid_box["uid"]}}},
+        }
+
+    async def persist_locale(method, name, *, language=None):
+        calls.append(("persist", method, name, language))
+        if method == "GET":
+            return {"success": True, "language": durable["language"], "order": durable["order"]}
+        prev = durable["language"]
+        durable["language"] = language
+        durable["order"] += 1
+        return {
+            "success": True,
+            "language": language,
+            "order": durable["order"],
+            "previous_language": prev,
+            "changed": prev != language,
+        }
+
+    class Manager:
+        user_language = "en"
+        _user_language_explicit = True
+        is_active = True
+        session = object()
+        fail_live_refresh = False
+
+        def set_user_language(self, language):
+            calls.append(("set_live_language", language))
+            self.user_language = language
+            if self.fail_live_refresh:
+                raise RuntimeError("live refresh failed")
+
+        async def end_session(self, **kwargs):
+            calls.append(("end_session",))
+            await kwargs["after_memory_settlement"]()
+
+        async def send_session_ended_by_server(self):
+            calls.append(("notify_session_ended",))
+
+        def reset_session_start_circuit(self):
+            calls.append(("reset_circuit",))
+
+    manager = Manager()
+
+    async def clear_recent(_cm, name, *, expected_generation):
+        assert expected_generation
+        calls.append(("clear_recent", name))
+
+    monkeypatch.setattr(preference_router, "_load_existing_character", load_character)
+    monkeypatch.setattr(preference_router, "_request_memory_prompt_locale", persist_locale)
+    monkeypatch.setattr(preference_router, "_clear_character_recent_history", clear_recent)
+    monkeypatch.setattr(preference_router, "get_session_manager", lambda: {"Mimi": manager})
+
+    # 1. Matching expected_character_uid succeeds and returns character_uid.
+    ok_res = await preference_router.apply_character_language_preference(
+        "Mimi",
+        "ja",
+        expected_language="en",
+        expected_character_uid="uid-1",
+    )
+    assert ok_res["success"] is True
+    assert ok_res["language"] == "ja"
+    assert ok_res["character_uid"] == "uid-1"
+
+    # 2. Partial success still returns character_uid.
+    manager.fail_live_refresh = True
+    partial_res = await preference_router.apply_character_language_preference(
+        "Mimi",
+        "ko",
+        expected_character_uid="uid-1",
+    )
+    assert partial_res["success"] is False
+    assert partial_res["partial_success"] is True
+    assert partial_res["language"] == "ko"
+    assert partial_res["character_uid"] == "uid-1"
+
+    # 3. Character deleted and recreated under same name with uid-2 -> rejected atomically with zero PUT or teardown.
+    manager.fail_live_refresh = False
+    char_uid_box["uid"] = "uid-2"
+    before_conflict = len(calls)
+    conflict_res = await preference_router.apply_character_language_preference(
+        "Mimi",
+        "en",
+        expected_language="ko",
+        expected_character_uid="uid-1",
+    )
+    assert conflict_res == {
+        "success": False,
+        "conflict": True,
+        "drifted": True,
+        "current_value": "ko",
+        "previous_language": "ko",
+        "character_uid": "uid-2",
+    }
+    conflict_calls = calls[before_conflict:]
+    assert ("persist", "PUT", "Mimi", "en") not in conflict_calls
+    assert not any(c[0] in ("set_live_language", "end_session", "clear_recent") for c in conflict_calls)
+    assert durable["language"] == "ko"
