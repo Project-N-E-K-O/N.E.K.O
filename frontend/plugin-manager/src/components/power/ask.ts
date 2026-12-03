@@ -9,18 +9,158 @@ import { capabilityMessageKey } from '@/utils/pluginCapabilities'
 type Translate = (key: string, named?: Record<string, unknown>) => string
 type Exists = (key: string) => boolean
 
-/** One of the questions of an `ask_user_question` call as a line: what it asks, then what it offers. */
-function questionLine(item: unknown): string {
-  if (!item || typeof item !== 'object') return String(item ?? '').trim()
-  const { question, options } = item as { question?: unknown; options?: unknown }
-  const labels = (Array.isArray(options) ? options : [])
-    .map(option => String((option && typeof option === 'object' ? (option as { label?: unknown }).label : option) ?? '').trim())
-    .filter(Boolean)
-  const text = String(question ?? '').trim()
-  return text && labels.length ? `${text} (${labels.join(' / ')})` : text
+const text = (value: unknown) => (typeof value === 'string' ? value : '')
+
+const PLAN_APPROVAL_KEY_PREFIX = 'agent.ask.planApproval.'
+const POWER_PLAN_APPROVAL_PREFIX = 'power.ask.planApproval.'
+
+const PLAN_OPTION_VALUE_KEYS: Record<string, { label: string; description: string }> = {
+  approve_keep: {
+    label: `${POWER_PLAN_APPROVAL_PREFIX}approveKeepLabel`,
+    description: `${POWER_PLAN_APPROVAL_PREFIX}approveKeepDesc`,
+  },
+  approve_clear: {
+    label: `${POWER_PLAN_APPROVAL_PREFIX}approveClearLabel`,
+    description: `${POWER_PLAN_APPROVAL_PREFIX}approveClearDesc`,
+  },
+  revise: {
+    label: `${POWER_PLAN_APPROVAL_PREFIX}reviseLabel`,
+    description: `${POWER_PLAN_APPROVAL_PREFIX}reviseDesc`,
+  },
 }
 
-const text = (value: unknown) => (typeof value === 'string' ? value : '')
+function toPowerPlanApprovalKey(rawKey: string): string {
+  const key = rawKey.trim()
+  if (!key) return ''
+  if (key.startsWith(POWER_PLAN_APPROVAL_PREFIX)) return key
+  if (key.startsWith(PLAN_APPROVAL_KEY_PREFIX)) {
+    return `${POWER_PLAN_APPROVAL_PREFIX}${key.slice(PLAN_APPROVAL_KEY_PREFIX.length)}`
+  }
+  return ''
+}
+
+function normalizeNamedParams(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const entries = Object.entries(raw as Record<string, unknown>)
+  return entries.length ? Object.fromEntries(entries) : undefined
+}
+
+function translatePlanKey(
+  rawKey: string,
+  fallback: string,
+  t?: Translate,
+  te?: Exists,
+  params?: Record<string, unknown>,
+): string {
+  if (!t || !te) return fallback
+  const mapped = toPowerPlanApprovalKey(rawKey)
+  if (mapped && te(mapped)) {
+    return params && Object.keys(params).length ? t(mapped, params) : t(mapped)
+  }
+  return fallback
+}
+
+function positivePlanSteps(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null
+}
+
+/** Whether an ask represents a structured plan-approval card. */
+export function isPlanApprovalAsk(ask: BoardAsk | null | undefined): boolean {
+  if (!ask) return false
+  if (ask.plan_approval === true) return true
+  if (toPowerPlanApprovalKey(text(ask.header_key)) || toPowerPlanApprovalKey(text(ask.question_key))) return true
+  if (Array.isArray(ask.questions)) {
+    for (const item of ask.questions) {
+      if (!item || typeof item !== 'object') continue
+      const rec = item as Record<string, unknown>
+      if (toPowerPlanApprovalKey(text(rec.header_key)) || toPowerPlanApprovalKey(text(rec.question_key))) return true
+      if (Array.isArray(rec.options)) {
+        for (const option of rec.options) {
+          if (option && typeof option === 'object') {
+            const obj = option as Record<string, unknown>
+            if (toPowerPlanApprovalKey(text(obj.label_key)) || toPowerPlanApprovalKey(text(obj.description_key))) return true
+          }
+        }
+      }
+    }
+  }
+  return false
+}
+
+/** Localized heading for a plan-approval card in the console, falling back gracefully when keys are absent. */
+export function planApprovalHeading(ask: BoardAsk, t: Translate, te: Exists): string {
+  const headerKey = toPowerPlanApprovalKey(text(ask.header_key)) || `${POWER_PLAN_APPROVAL_PREFIX}header`
+  if (te(headerKey)) return t(headerKey)
+  const rawHeader = text(ask.header).trim()
+  return rawHeader || ''
+}
+
+function derivePlanApprovalQuestion(
+  ask: BoardAsk,
+  rawQuestionKey: string,
+  rawQuestionParams: Record<string, unknown> | undefined,
+  fallbackText: string,
+  t?: Translate,
+  te?: Exists,
+): string {
+  const mapped = toPowerPlanApprovalKey(rawQuestionKey)
+  if (mapped && t && te) {
+    if (te(mapped)) {
+      const derivedParams = rawQuestionParams ?? (() => {
+        const title = text(ask.plan_title).trim()
+        const steps = positivePlanSteps(ask.plan_steps)
+        const path = text(ask.plan_path).trim()
+        const built: Record<string, unknown> = {}
+        if (title) built.title = title
+        if (steps !== null) built.steps = steps
+        if (path) built.path = path
+        return Object.keys(built).length ? built : undefined
+      })()
+      return derivedParams ? t(mapped, derivedParams) : t(mapped)
+    }
+    return fallbackText
+  }
+  if (ask.plan_approval === true && t && te) {
+    const title = text(ask.plan_title).trim()
+    const steps = positivePlanSteps(ask.plan_steps)
+    const path = text(ask.plan_path).trim()
+    if (title && steps !== null) {
+      const key = `${POWER_PLAN_APPROVAL_PREFIX}titleWithSteps`
+      if (te(key)) return t(key, { title, steps })
+    } else if (title) {
+      const key = `${POWER_PLAN_APPROVAL_PREFIX}titleOnly`
+      if (te(key)) return t(key, { title })
+    } else if (steps !== null) {
+      const key = `${POWER_PLAN_APPROVAL_PREFIX}stepsOnly`
+      if (te(key)) return t(key, { steps })
+    } else if (!fallbackText && path) {
+      const key = `${POWER_PLAN_APPROVAL_PREFIX}fallbackQuestion`
+      if (te(key)) return t(key, { path })
+    }
+  }
+  return fallbackText
+}
+
+function resolvePlanApprovalQuestion(ask: BoardAsk, t: Translate, te: Exists): string {
+  const topKey = text(ask.question_key).trim()
+  const topParams = normalizeNamedParams(ask.question_params)
+  const topFallback = text(ask.question).trim()
+  if (topKey || topFallback) {
+    return derivePlanApprovalQuestion(ask, topKey, topParams, topFallback, t, te)
+  }
+  const first = Array.isArray(ask.questions) && ask.questions.length === 1 && ask.questions[0] && typeof ask.questions[0] === 'object'
+    ? ask.questions[0] as Record<string, unknown>
+    : null
+  if (first) {
+    const itemKey = text(first.question_key).trim()
+    const itemParams = normalizeNamedParams(first.question_params)
+    const itemFallback = text(first.question).trim()
+    if (itemKey || text(ask.plan_title).trim() || positivePlanSteps(ask.plan_steps) !== null) {
+      return derivePlanApprovalQuestion(ask, itemKey, itemParams, itemFallback, t, te)
+    }
+  }
+  return ''
+}
 
 /**
  * How a question is answered: a request for approval by one of its choices, a plugin's request
@@ -29,32 +169,88 @@ const text = (value: unknown) => (typeof value === 'string' ? value : '')
  */
 export type AskShape = 'permission' | 'confirmation' | 'questions' | 'words'
 
+export interface AskOption {
+  value?: string
+  label: string
+  description: string
+  role?: string
+  labelKey?: string
+  descriptionKey?: string
+}
+
 /** One of the questions of an `ask_user_question` call, as the pages show it with its options to pick. */
 export interface AskQuestion {
   /** What the answer names it by: where it stands among the questions ("0", "1", ...). Its own id is the model's, and need not differ from another's. */
   id: string
   header?: string
+  headerKey?: string
   text: string
-  options: Array<{ label: string; description: string; role?: string }>
+  questionKey?: string
+  questionParams?: Record<string, unknown>
+  options: AskOption[]
   multi: boolean
 }
 
-export function askQuestions(ask: BoardAsk): AskQuestion[] {
+export function askQuestions(ask: BoardAsk, t?: Translate, te?: Exists): AskQuestion[] {
+  const isPlan = isPlanApprovalAsk(ask)
   return (Array.isArray(ask.questions) ? ask.questions : []).flatMap((item, index) => {
     if (!item || typeof item !== 'object') return []
-    const { header, question, options, multi_select } = item as { header?: unknown; question?: unknown; options?: unknown; multi_select?: unknown }
-    const offered = (Array.isArray(options) ? options : [])
+    const rec = item as Record<string, unknown>
+    const offered: AskOption[] = (Array.isArray(rec.options) ? rec.options : [])
       .map(option => {
         if (option && typeof option === 'object') {
-          const obj = option as { label?: unknown; description?: unknown; role?: unknown }
+          const obj = option as Record<string, unknown>
+          const value = text(obj.value).trim()
           const role = text(obj.role).trim()
-          return { label: text(obj.label).trim(), description: text(obj.description).trim(), ...(role ? { role } : {}) }
+          const rawLabel = text(obj.label).trim()
+          const labelKey = text(obj.label_key).trim()
+          const rawDesc = text(obj.description).trim()
+          const descriptionKey = text(obj.description_key).trim()
+          let label = rawLabel
+          if (labelKey) {
+            label = translatePlanKey(labelKey, rawLabel || value, t, te)
+          } else if (isPlan && value && PLAN_OPTION_VALUE_KEYS[value] && t && te) {
+            const key = PLAN_OPTION_VALUE_KEYS[value].label
+            label = te(key) ? t(key) : (rawLabel || value)
+          }
+          let description = rawDesc
+          if (descriptionKey) {
+            description = translatePlanKey(descriptionKey, rawDesc, t, te)
+          } else if (isPlan && value && PLAN_OPTION_VALUE_KEYS[value] && t && te) {
+            const key = PLAN_OPTION_VALUE_KEYS[value].description
+            description = te(key) ? t(key) : rawDesc
+          }
+          return {
+            ...(value ? { value } : {}),
+            label,
+            description,
+            ...(role ? { role } : {}),
+            ...(labelKey ? { labelKey } : {}),
+            ...(descriptionKey ? { descriptionKey } : {}),
+          }
         }
         return { label: String(option ?? '').trim(), description: '' }
       })
-      .filter(option => option.label)
-    const cleanHeader = text(header).trim()
-    return [{ id: String(index), ...(cleanHeader ? { header: cleanHeader } : {}), text: String(question ?? '').trim(), options: offered, multi: multi_select === true }]
+      .filter(option => Boolean(option.label || option.value))
+    const rawHeader = text(rec.header).trim()
+    const headerKey = text(rec.header_key).trim()
+    const cleanHeader = headerKey ? translatePlanKey(headerKey, rawHeader, t, te) : rawHeader
+    const rawQuestion = String(rec.question ?? '').trim()
+    const questionKey = text(rec.question_key).trim()
+    const questionParams = normalizeNamedParams(rec.question_params)
+    const questionText = (questionKey || isPlan)
+      ? derivePlanApprovalQuestion(ask, questionKey, questionParams, rawQuestion, t, te)
+      : rawQuestion
+    return [{
+      id: String(index),
+      ...(cleanHeader ? { header: cleanHeader } : {}),
+      ...(headerKey ? { headerKey } : {}),
+      text: questionText,
+      ...(questionKey ? { questionKey } : {}),
+      ...(questionParams ? { questionParams } : {}),
+      options: offered,
+      multi: rec.multi_select === true,
+    }]
   })
 }
 
@@ -235,8 +431,20 @@ export function askLines(ask: BoardAsk, t: Translate, te: Exists): string[] {
     const summary = settingSummaryLine(settingChange, t, te)
     if (summary) return [summary]
   }
+  if (isPlanApprovalAsk(ask)) {
+    const planLine = resolvePlanApprovalQuestion(ask, t, te)
+    if (planLine) return [planLine]
+  }
   if (ask.question) return [ask.question]
-  const lines = (Array.isArray(ask.questions) ? ask.questions : []).map(questionLine).filter(Boolean)
+  const parsedQuestions = askQuestions(ask, t, te)
+  const lines = parsedQuestions.length
+    ? parsedQuestions.map(item => {
+        const labels = item.options.map(option => option.label).filter(Boolean)
+        return item.text && labels.length ? `${item.text} (${labels.join(' / ')})` : item.text
+      }).filter(Boolean)
+    : (Array.isArray(ask.questions) ? ask.questions : [])
+        .map(item => String(item ?? '').trim())
+        .filter(Boolean)
   if (lines.length) return lines.length > 1 ? lines.map((line, index) => `${index + 1}. ${line}`) : lines
   if (isBeside(ask)) return [t('power.ask.beside.question')]
   if (isStaffing(ask)) {

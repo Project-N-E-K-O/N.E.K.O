@@ -1,5 +1,6 @@
 import { i18n } from './i18n';
 import type { ChatMessage, MessageBlock } from './message-schema';
+import { firstUiNoticeLine, renderUiNotice } from './uiNotice';
 
 export function hasRichCompanionPreviewBlock(message: ChatMessage): boolean {
   if (!Array.isArray(message.blocks)) return false;
@@ -19,7 +20,8 @@ export function formatTaskOutcomePreviewText(
   };
   const [key, fallback] = statusMap[block.status];
   const statusLabel = i18n(key, fallback);
-  const firstHighlight = block.highlights?.find((item) => item.trim())?.trim() || '';
+  const localizedNotice = firstUiNoticeLine(renderUiNotice(block.uiNotice));
+  const firstHighlight = localizedNotice || block.highlights?.find((item) => item.trim())?.trim() || '';
   return [block.title.trim(), firstHighlight || statusLabel].filter(Boolean).join(' · ');
 }
 

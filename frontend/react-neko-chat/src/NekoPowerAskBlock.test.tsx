@@ -40,24 +40,162 @@ function show(message: ChatMessage, presentation: 'card' | 'bubble' = 'card') {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('what a NekoPower commission asks, as a card of the chat', () => {
-  it('says what is to be allowed in the language of the page, and asks it opened first where that very line is cut', () => {
-    // Asked in Chinese, of a page in English: and here the English line is the one cut.
-    const handed = { kind: 'permission', id: 'q8', category: 'open_session', options: ['always', 'session', 'once', 'deny'],
-      detail: { tool: 'hand_over', title: 'a long title' }, line: '交给另一只使魔：a long title', line_cut: false,
-      lines: { 'zh-CN': { line: '交给另一只使魔：a long title', line_cut: false }, en: { line: 'start another familiar: a long … title', line_cut: true } } };
-    const seen = (language?: string) => {
-      vi.stubGlobal('i18next', language === undefined ? undefined : { language });
-      const { line, lineCut, needsWhole } = askView(handed);
-      return [line, lineCut, needsWhole];
+  it('renders structured permission wording with cutMark, role, and content_to from UI locale without consuming legacy lines', () => {
+    const dict: Record<string, string> = {
+      'agent.ask.permissions.cutMark': ' …[中间省略，未完整显示]… ',
+      'agent.ask.permissions.wordings.run_command': '运行命令 {{detail}}',
+      'agent.ask.permissions.wordings.open_session': '{{by}} 启动一只{{role}}：{{detail}}',
+      'agent.ask.permissions.wordings.managed_delivery_content': '交付给模型看的内容 {{detail}}',
+      'agent.taskHud.roles.shadow': '副本',
     };
-    expect(seen('en')).toEqual(['start another familiar: a long … title', true, true]);
-    expect(seen('en-US')).toEqual(['start another familiar: a long … title', true, true]);
-    expect(seen('zh-CN')).toEqual(['交给另一只使魔：a long title', false, false]);
-    // A language it has no line in, or none that can be read: the commission's.
-    expect(seen('fr')).toEqual(['交给另一只使魔：a long title', false, false]);
-    expect(seen()).toEqual(['交给另一只使魔：a long title', false, false]);
-    vi.stubGlobal('i18next', { language: 'en' });
-    expect(askView({ ...handed, lines: { en: { line: '', line_cut: true } } }).line).toBe('交给另一只使魔：a long title');
+    vi.stubGlobal('t', (key: string) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key));
+
+    // Cut command with subject_parts + content_to_parts + legacy lines (must ignore legacy lines).
+    const cutCmd = {
+      kind: 'permission',
+      id: 'q8',
+      category: 'run_command',
+      options: ['always', 'session', 'once', 'deny'],
+      wording: 'run_command',
+      subject: 'curl https://a … tail',
+      subject_cut: true,
+      subject_parts: ['curl https://a', 'tail'],
+      content_to: 'model-a … end',
+      content_to_cut: true,
+      content_to_parts: ['model-a', 'end'],
+      line: 'run the command curl https://a ... tail · deliver content to the model model-a ... end',
+      line_cut: true,
+      lines: { 'zh-CN': { line: 'LEGACY LINES SHOULD BE IGNORED', line_cut: false } },
+      detail: { command: 'curl https://a ... full ... tail', content_to: 'model-a ... full ... end' },
+    };
+    const parsedCut = askView(cutCmd);
+    expect(parsedCut.line).toBe(
+      '运行命令 curl https://a …[中间省略，未完整显示]… tail · 交付给模型看的内容 model-a …[中间省略，未完整显示]… end',
+    );
+    expect(parsedCut.lineCut).toBe(true);
+    expect(parsedCut.needsWhole).toBe(true);
+
+    // Role lookup + whitespace collapsing on by/member/into.
+    const openShadow = {
+      kind: 'permission',
+      id: 'q8b',
+      category: 'open_session',
+      options: ['once', 'deny'],
+      wording: 'open_session',
+      subject: 'check logs',
+      subject_cut: false,
+      line: 'Boss starts a Copy: check logs',
+      line_cut: false,
+      detail: { by: '  Boss\n  Cat  ', preset: 'shadow' },
+    };
+    expect(askView(openShadow).line).toBe('Boss Cat 启动一只副本：check logs');
+
+    // Missing wording key or absent wording smoothly falls back to single-language English `line`.
+    const unknownWording = {
+      ...openShadow,
+      wording: 'future_untranslated_wording',
+    };
+    expect(askView(unknownWording).line).toBe('Boss starts a Copy: check logs');
+    expect(askView({ ...openShadow, wording: undefined }).line).toBe('Boss starts a Copy: check logs');
+  });
+
+  it('localizes structured Plan Approval cards and submits stable option values instead of translated labels', () => {
+    const dict: Record<string, string> = {
+      'agent.ask.planApproval.header': '方案审批',
+      'agent.ask.planApproval.titleWithSteps': '方案审批：{{title}}（共 {{steps}} 步）',
+      'agent.ask.planApproval.approveKeepLabel': '批准并保留上下文（推荐）',
+      'agent.ask.planApproval.approveKeepDesc': '解除写锁并沿用当前探索上下文实施此方案。',
+      'agent.ask.planApproval.approveClearLabel': '批准并清空探索上下文',
+      'agent.ask.planApproval.approveClearDesc': '解除写锁并清空杂乱探索历史后干净开始实施。',
+      'agent.ask.planApproval.reviseLabel': '要求修改方案',
+      'agent.ask.planApproval.reviseDesc': '保持方案模式，先修改再改文件。',
+    };
+    vi.stubGlobal('t', (key: string) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key));
+
+    const structuredPlan = {
+      kind: 'questions',
+      id: 'q-plan-struct',
+      plan_approval: true,
+      plan_title: '重构鉴权',
+      plan_steps: 3,
+      plan_path: 'plans/auth.md',
+      plan_text: '# Plan\n1. Step A\n2. Step B\n3. Step C',
+      header: 'Plan Approval',
+      header_key: 'agent.ask.planApproval.header',
+      question: 'Plan Approval: Refactor auth (3 steps)',
+      question_key: 'agent.ask.planApproval.titleWithSteps',
+      question_params: { title: '重构鉴权', steps: 3 },
+      questions: [{
+        id: 'plan_decision',
+        header: 'Plan Approval',
+        header_key: 'agent.ask.planApproval.header',
+        question: 'Plan Approval: Refactor auth (3 steps)',
+        question_key: 'agent.ask.planApproval.titleWithSteps',
+        question_params: { title: '重构鉴权', steps: 3 },
+        options: [
+          {
+            value: 'approve_keep',
+            label: 'Approve and keep context (Recommended)',
+            label_key: 'agent.ask.planApproval.approveKeepLabel',
+            description: 'Keep context.',
+            description_key: 'agent.ask.planApproval.approveKeepDesc',
+            role: 'approve',
+          },
+          {
+            value: 'approve_clear',
+            label: 'Approve and clear exploration context',
+            label_key: 'agent.ask.planApproval.approveClearLabel',
+            description: 'Clear context.',
+            description_key: 'agent.ask.planApproval.approveClearDesc',
+            role: 'approve',
+          },
+          {
+            value: 'revise',
+            label: 'Request revisions',
+            label_key: 'agent.ask.planApproval.reviseLabel',
+            description: 'Revise first.',
+            description_key: 'agent.ask.planApproval.reviseDesc',
+            role: 'revise',
+          },
+        ],
+      }],
+    };
+
+    const view = askView(structuredPlan);
+    expect(view.questions[0].header).toBe('方案审批');
+    expect(view.questions[0].text).toBe('方案审批：重构鉴权（共 3 步）');
+    expect(view.questions[0].options.map(o => [o.value, o.label, o.description])).toEqual([
+      ['approve_keep', '批准并保留上下文（推荐）', '解除写锁并沿用当前探索上下文实施此方案。'],
+      ['approve_clear', '批准并清空探索上下文', '解除写锁并清空杂乱探索历史后干净开始实施。'],
+      ['revise', '要求修改方案', '保持方案模式，先修改再改文件。'],
+    ]);
+
+    const shown = show(ask(structuredPlan), 'card');
+    expect(shown.at('.nekopower-ask-line').textContent).toBe('方案审批：重构鉴权（共 3 步）');
+    const keepBtn = shown.at('[data-option="approve_keep"]');
+    expect(keepBtn.textContent).toContain('批准并保留上下文（推荐）');
+    expect(keepBtn.textContent).toContain('解除写锁并沿用当前探索上下文实施此方案。');
+    fireEvent.click(keepBtn);
+    expect(shown.given).toEqual([{ taskId: 'c1', questionId: 'q-plan-struct', selected: { 0: ['approve_keep'] }, text: '' }]);
+    shown.unmount();
+
+    // Missing plan_text still enables revise option matched purely via `value: 'revise'` (without `role`).
+    const valueOnlyRevise = show(ask({
+      ...structuredPlan,
+      id: 'q-plan-empty-val',
+      plan_text: '',
+      questions: [{
+        ...structuredPlan.questions[0],
+        options: structuredPlan.questions[0].options.map(({ role: _role, ...rest }) => rest),
+      }],
+    }), 'card');
+    expect((valueOnlyRevise.at('[data-option="approve_keep"]') as HTMLButtonElement).disabled).toBe(true);
+    expect((valueOnlyRevise.at('[data-option="approve_clear"]') as HTMLButtonElement).disabled).toBe(true);
+    const reviseBtn = valueOnlyRevise.at('[data-option="revise"]') as HTMLButtonElement;
+    expect(reviseBtn.disabled).toBe(false);
+    fireEvent.click(reviseBtn);
+    expect(valueOnlyRevise.given).toEqual([{ taskId: 'c1', questionId: 'q-plan-empty-val', selected: { 0: ['revise'] }, text: '' }]);
+    valueOnlyRevise.unmount();
   });
 
   it('resolves title_key and question_key via frontend i18n with interpolation params', () => {

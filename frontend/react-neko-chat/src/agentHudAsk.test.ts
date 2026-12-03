@@ -873,4 +873,61 @@ describe('what the task agents a task agent started ask', () => {
       delete window.reactChatWindowHost;
     }
   });
+
+  it('renders task.ui_notice in active UI language ahead of English outcome_brief and re-translates on refreshHudI18n', () => {
+    const zhWords = {
+      'agent.taskHud.title': '任务',
+      'agent.hudNotice.taskFailed.hostRestart': '喵能力中途重启了，这件事没有办完。',
+      'agent.hudNotice.usageLimitStopped': '已达单件用量上限（已用 {{used}} token），任务已停止。',
+    };
+    const jaWords = {
+      'agent.taskHud.title': 'タスク',
+      'agent.hudNotice.taskFailed.hostRestart': 'NekoPower が途中で再起動したため完了できませんでした。',
+      'agent.hudNotice.usageLimitStopped': '1件あたりの上限（{{used}} トークン使用）に達したため停止しました。',
+    };
+    let activeDict = zhWords;
+    window.t = (key) => (Object.prototype.hasOwnProperty.call(activeDict, key) ? activeDict[key] : key);
+    try {
+      const restartTask = task('c-restart', {
+        status: 'failed',
+        outcome_brief: 'NekoPower restarted in the middle of this, so it was not finished.',
+        ui_notice: {
+          parts: [{
+            key: 'agent.hudNotice.taskFailed.hostRestart',
+            fallback: 'NekoPower restarted in the middle of this, so it was not finished.',
+          }],
+        },
+      });
+      const usageTask = task('c-usage', {
+        status: 'blocked',
+        outcome_brief: 'This task reached the usage limit set for one task (3k tokens used).',
+        ui_notice: {
+          parts: [{
+            key: 'agent.hudNotice.usageLimitStopped',
+            params: { used: '3k' },
+            fallback: 'This task reached the usage limit set for one task (3k tokens used).',
+          }],
+        },
+      });
+
+      show([restartTask, usageTask]);
+      expect(card('c-restart').querySelector('.task-card-desc')?.textContent).toBe('喵能力中途重启了，这件事没有办完。');
+      expect(card('c-usage').querySelector('.task-card-desc')?.textContent).toBe('已达单件用量上限（已用 3k token），任务已停止。');
+
+      // Switch UI language to Japanese and refresh HUD i18n -> re-translates from structured ui_notice.
+      activeDict = jaWords;
+      hud.refreshHudI18n();
+      hud._doUpdateAgentTaskHUD();
+      expect(card('c-restart').querySelector('.task-card-desc')?.textContent).toBe('NekoPower が途中で再起動したため完了できませんでした。');
+      expect(card('c-usage').querySelector('.task-card-desc')?.textContent).toBe('1件あたりの上限（3k トークン使用）に達したため停止しました。');
+
+      // Unknown key smoothly falls back to part.fallback / outcome_brief.
+      activeDict = { 'agent.taskHud.title': 'Tasks' };
+      hud.refreshHudI18n();
+      hud._doUpdateAgentTaskHUD();
+      expect(card('c-restart').querySelector('.task-card-desc')?.textContent).toBe('NekoPower restarted in the middle of this, so it was not finished.');
+    } finally {
+      delete window.t;
+    }
+  });
 });

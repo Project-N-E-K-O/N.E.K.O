@@ -7,10 +7,10 @@
         <p class="text" data-testid="familiar-asked">{{ questions.length > 1 ? `${index + 1}. ${questionText(item)}` : questionText(item) }}</p>
         <div v-if="item.options.length" class="options" role="group" :aria-label="questionText(item)">
           <button
-            v-for="(option, optionIndex) in item.options" :key="option.label" type="button" class="option"
-            :class="{ on: isPicked(item, option.label) }" :aria-pressed="quick ? undefined : isPicked(item, option.label)"
-            :disabled="held || isPlanOptionBlocked(option, optionIndex, item.options.length)" :data-option="option.label"
-            @click="pick(item, option.label, isPlanReviseOption(option, optionIndex, item.options.length))"
+            v-for="(option, optionIndex) in item.options" :key="option.value || option.label" type="button" class="option"
+            :class="{ on: isPicked(item, option.value || option.label) }" :aria-pressed="quick ? undefined : isPicked(item, option.value || option.label)"
+            :disabled="held || isPlanOptionBlocked(option, optionIndex, item.options.length)" :data-option="option.value || option.label"
+            @click="pick(item, option.value || option.label, isPlanReviseOption(option, optionIndex, item.options.length))"
           >
             <span class="label">{{ option.label }}</span>
             <span v-if="option.description" class="about">{{ option.description }}</span>
@@ -160,8 +160,8 @@ import type { BoardAsk } from '@/api/console'
 import { useEnterKey } from '@/utils/enterKey'
 import {
   askFacts, askLines, askOptions, askQuestions, askShape, askWarning, askWhole, besideHint, choiceLabel, confirmation,
-  formatSettingValue, isBeside, isHostAsk, isSelfPersonaAsk, isSelfSettingAsk, isStaffing, settingChangeOf,
-  settingConflictText, settingFieldLabel, settingKeyLabel, useTookPlace,
+  formatSettingValue, isBeside, isHostAsk, isPlanApprovalAsk, isSelfPersonaAsk, isSelfSettingAsk, isStaffing,
+  planApprovalHeading, settingChangeOf, settingConflictText, settingFieldLabel, settingKeyLabel, useTookPlace,
 } from './ask'
 import type { AskQuestion, GivenAnswer } from './ask'
 
@@ -196,16 +196,16 @@ const planOpen = ref(true)
 const planText = computed(() => (typeof props.ask.plan_text === 'string' && props.ask.plan_text.trim() ? props.ask.plan_text : ''))
 const planPath = computed(() => (typeof props.ask.plan_path === 'string' ? props.ask.plan_path.trim() : ''))
 const planSummary = computed(() => (typeof props.ask.plan_summary === 'string' ? props.ask.plan_summary.trim() : ''))
-const isPlanApproval = computed(() => props.ask.plan_approval === true || Boolean(planText.value))
+const isPlanApproval = computed(() => isPlanApprovalAsk(props.ask) || Boolean(planText.value))
 const planBlocked = computed(() => isPlanApproval.value && (!planText.value || !planOpen.value))
 const held = computed(() => props.busy !== '' || settling.value)
 
-function isPlanReviseOption(option: { role?: string }, index: number, total: number): boolean {
-  if (option.role === 'revise') return true
-  if (option.role === 'approve') return false
+function isPlanReviseOption(option: { role?: string; value?: string }, index: number, total: number): boolean {
+  if (option.role === 'revise' || option.value === 'revise') return true
+  if (option.role === 'approve' || option.value === 'approve_keep' || option.value === 'approve_clear') return false
   return total > 1 && index === total - 1
 }
-function isPlanOptionBlocked(option: { role?: string }, index: number, total: number): boolean {
+function isPlanOptionBlocked(option: { role?: string; value?: string }, index: number, total: number): boolean {
   return planBlocked.value && !isPlanReviseOption(option, index, total)
 }
 const copied = ref(false)
@@ -273,13 +273,17 @@ const headingText = computed(() => {
   if (isSelfSetting.value && te('power.ask.categories.self_setting')) {
     return t('power.ask.categories.self_setting')
   }
+  if (isPlanApproval.value) {
+    const planHeader = planApprovalHeading(props.ask, t, te)
+    if (planHeader) return planHeader
+  }
   return fromHost.value ? t('power.ask.beside.heading') : t('power.space.familiars.asks')
 })
 // Refusing it stops nothing: the work waits, or goes on as it would have.
 const mild = computed(() => beside.value || isStaffing(props.ask))
 const hint = computed(() => besideHint(props.ask, t, te))
 const shape = computed(() => askShape(props.ask))
-const questions = computed(() => askQuestions(props.ask))
+const questions = computed(() => askQuestions(props.ask, t, te))
 // One question with one option to pick: pressing the option is the answer, with what was typed.
 const quick = computed(() => questions.value.length === 1 && !questions.value[0].multi)
 const somePicked = computed(() => Object.values(picked.value).some(labels => labels.length))

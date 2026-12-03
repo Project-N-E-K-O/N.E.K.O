@@ -190,6 +190,79 @@ describe('task_outcome schema and TaskOutcomeBlock', () => {
       tab: 'artifacts',
     });
   });
+
+  it('preserves uiNotice through Zod schema and localizes highlights, errorPreview, and compact preview in active UI language', () => {
+    const dict: Record<string, string> = {
+      'agent.hudNotice.taskFailed.hostRestart': '喵能力中途重启了，这件事没有办完。',
+      'agent.hudNotice.usageLimitStopped': '已达单件用量上限（已用 {{used}} token），任务已停止。',
+    };
+    vi.stubGlobal('t', (key: string) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key));
+    try {
+      const usageBlock = makeOutcomeBlock({
+        commissionId: 'c-usage-limit',
+        status: 'blocked',
+        title: 'Refactor billing',
+        highlights: ['This task reached the usage limit set for one...'],
+        errorPreview: 'This task reached the usage limit set for one task (5M tokens used).',
+        uiNotice: {
+          parts: [{
+            key: 'agent.hudNotice.usageLimitStopped',
+            params: { used: '5M' },
+            fallback: 'This task reached the usage limit set for one task (5M tokens used).',
+          }],
+        },
+      });
+      const parsedMsg = makeMessage([usageBlock]);
+      const parsedBlock = parsedMsg.blocks[0] as TaskOutcomeBlock;
+      expect(parsedBlock.uiNotice?.parts).toHaveLength(1);
+
+      const { container } = render(
+        <MessageBlockView block={parsedBlock} message={parsedMsg} presentation="card" />,
+      );
+      expect(container.querySelector('.task-outcome-chip')?.textContent).toBe('已达单件用量上限（已用 5M token），任务已停止。');
+      expect(container.textContent).not.toContain('This task reached the usage limit');
+
+      fireEvent.click(container.querySelector('[data-task-outcome-error-toggle]') as HTMLButtonElement);
+      expect(container.querySelector('[data-task-outcome-error-body]')?.textContent).toBe('已达单件用量上限（已用 5M token），任务已停止。');
+
+      // Compact capsule / minimized preview also prefers localized uiNotice over English fallback highlight.
+      const preview = getCompactMessagePreview([parsedMsg]);
+      expect(preview?.text).toBe('Refactor billing · 已达单件用量上限（已用 5M token），任务已停止。');
+
+      // Host restart uiNotice with no highlights still surfaces localized chip and error preview.
+      const restartMsg = makeMessage([makeOutcomeBlock({
+        commissionId: 'c-host-restart',
+        status: 'failed',
+        title: 'Deploy site',
+        highlights: undefined,
+        errorPreview: 'NekoPower restarted in the middle of this, so it was not finished.',
+        uiNotice: {
+          parts: [{
+            key: 'agent.hudNotice.taskFailed.hostRestart',
+            fallback: 'NekoPower restarted in the middle of this, so it was not finished.',
+          }],
+        },
+      })]);
+      const restartView = render(
+        <MessageBlockView block={restartMsg.blocks[0]} message={restartMsg} presentation="card" />,
+      );
+      expect(restartView.container.querySelector('.task-outcome-chip')?.textContent).toBe('喵能力中途重启了，这件事没有办完。');
+      fireEvent.click(restartView.container.querySelector('[data-task-outcome-error-toggle]') as HTMLButtonElement);
+      expect(restartView.container.querySelector('[data-task-outcome-error-body]')?.textContent).toBe('喵能力中途重启了，这件事没有办完。');
+      restartView.unmount();
+
+      // Missing locale key smoothly falls back to embedded English fallback.
+      vi.stubGlobal('t', (key: string) => key);
+      const fallbackView = render(
+        <MessageBlockView block={parsedBlock} message={parsedMsg} presentation="card" />,
+      );
+      expect(fallbackView.container.querySelector('.task-outcome-chip')?.textContent)
+        .toBe('This task reached the usage limit set for one task (5M tokens used).');
+      fallbackView.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('NekoPowerAskBlock deep link upgrades', () => {

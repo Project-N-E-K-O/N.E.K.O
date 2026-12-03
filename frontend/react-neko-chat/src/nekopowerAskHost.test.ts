@@ -162,25 +162,149 @@ describe('the question inside a card of the task HUD', () => {
     expect(bare.querySelector('[data-ask-whole]')).toBeNull();
   });
 
-  it('says what is to be allowed in the language of the page, routing cut lines to heavy tier', () => {
-    // Asked in Chinese, of a page in English: and here the English line is the one cut.
-    const handed = { kind: 'permission', id: 'q8', category: 'open_session', options: ['always', 'session', 'once', 'deny'],
-      detail: { tool: 'hand_over', title: 'a long title' }, line: '交给另一只使魔：a long title', line_cut: false,
-      lines: { 'zh-CN': { line: '交给另一只使魔：a long title', line_cut: false }, en: { line: 'start another familiar: a long … title', line_cut: true } } };
-    const seen = (language: string | undefined, taskId: string) => {
-      vi.stubGlobal('i18next', language === undefined ? undefined : { language });
-      const box = draw(handed, { taskId });
-      return [box.querySelector('.task-ask-line')?.textContent, shownChoices(box)];
+  it('renders structured permission wording with cutMark, role, and content_to from UI locale without consuming legacy lines', () => {
+    const dict: Record<string, string> = {
+      'agent.ask.permissions.cutMark': ' …[中间省略]… ',
+      'agent.ask.permissions.wordings.run_command': '运行命令 {{detail}}',
+      'agent.ask.permissions.wordings.open_session': '{{by}} 启动{{role}}：{{detail}}',
+      'agent.ask.permissions.wordings.managed_delivery_content': '交付内容给 {{detail}}',
+      'agent.taskHud.roles.shadow': '副本',
     };
-    expect(seen('en', 'c1')).toEqual(['start another familiar: a long … title', ['deny']]);
-    expect(seen('en-US', 'c2')).toEqual(['start another familiar: a long … title', ['deny']]);
-    expect(seen('zh-CN', 'c3')).toEqual(['交给另一只使魔：a long title', ['always', 'session', 'once', 'deny']]);
-    // A language it has no line in, or none that can be read: the commission's.
-    expect(seen('fr', 'c4')).toEqual(['交给另一只使魔：a long title', ['always', 'session', 'once', 'deny']]);
-    expect(seen(undefined, 'c5')).toEqual(['交给另一只使魔：a long title', ['always', 'session', 'once', 'deny']]);
-    vi.stubGlobal('i18next', { language: 'en' });
-    const empty = draw({ ...handed, lines: { en: { line: '', line_cut: true } } }, { taskId: 'c6' });
-    expect(empty.querySelector('.task-ask-line')?.textContent).toBe('交给另一只使魔：a long title');
+    vi.stubGlobal('t', (key: string) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key));
+
+    const cutCmd = {
+      kind: 'permission',
+      id: 'q8',
+      category: 'run_command',
+      options: ['always', 'session', 'once', 'deny'],
+      wording: 'run_command',
+      subject: 'head … tail',
+      subject_cut: true,
+      subject_parts: ['head', 'tail'],
+      content_to: 'dst-a … dst-b',
+      content_to_cut: true,
+      content_to_parts: ['dst-a', 'dst-b'],
+      line: 'run the command head ... tail · deliver content to the model dst-a ... dst-b',
+      line_cut: true,
+      lines: { 'zh-CN': { line: 'LEGACY IGNORED', line_cut: false } },
+      detail: { command: 'head ... tail', content_to: 'dst-a ... dst-b' },
+    };
+    const cutBox = draw(cutCmd, { taskId: 'c1' });
+    expect(cutBox.dataset.tier).toBe('heavy');
+    expect(cutBox.querySelector('.task-ask-line')?.textContent).toBe('运行命令 head …[中间省略]… tail · 交付内容给 dst-a …[中间省略]… dst-b');
+    expect(shownChoices(cutBox)).toEqual(['deny']);
+
+    const roleBox = draw({
+      kind: 'permission',
+      id: 'q8b',
+      category: 'open_session',
+      options: ['always', 'session', 'once', 'deny'],
+      wording: 'open_session',
+      subject: 'audit repo',
+      subject_cut: false,
+      line: 'Boss starts a Copy: audit repo',
+      line_cut: false,
+      detail: { by: '  Boss\tCat ', preset: 'shadow' },
+    }, { taskId: 'c2' });
+    expect(roleBox.dataset.tier).toBe('light');
+    expect(roleBox.querySelector('.task-ask-line')?.textContent).toBe('Boss Cat 启动副本：audit repo');
+
+    // Unknown wording falls back to English `line` cleanly.
+    const fallbackBox = draw({
+      kind: 'permission',
+      id: 'q8c',
+      category: 'open_session',
+      options: ['once', 'deny'],
+      wording: 'missing_key_wording',
+      subject: 'audit repo',
+      subject_cut: false,
+      line: 'Fallback English permission line',
+      line_cut: false,
+      detail: {},
+    }, { taskId: 'c3' });
+    expect(fallbackBox.querySelector('.task-ask-line')?.textContent).toBe('Fallback English permission line');
+  });
+
+  it('localizes structured Plan Approval HUD summary, submits stable option values, and shows localized answered label', async () => {
+    const dict: Record<string, string> = {
+      'agent.ask.planApproval.header': '方案审批',
+      'agent.ask.planApproval.titleWithSteps': '方案审批：{{title}}（{{steps}} 步）',
+      'agent.ask.planApproval.approveKeepLabel': '批准并保留上下文（推荐）',
+      'agent.ask.planApproval.approveKeepDesc': '沿用当前上下文实施。',
+      'agent.ask.planApproval.reviseLabel': '要求修改',
+      'agent.ask.planApproval.reviseDesc': '先改方案。',
+    };
+    vi.stubGlobal('t', (key: string) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key));
+
+    const planQuestion = {
+      kind: 'questions',
+      id: 'q-plan-hud',
+      plan_approval: true,
+      plan_title: '升级接口',
+      plan_steps: 4,
+      plan_path: 'plans/api.md',
+      plan_text: '# Plan\n1. A\n2. B\n3. C\n4. D',
+      header: 'Plan Approval',
+      header_key: 'agent.ask.planApproval.header',
+      question: 'Plan Approval: Upgrade API (4 steps)',
+      question_key: 'agent.ask.planApproval.titleWithSteps',
+      question_params: { title: '升级接口', steps: 4 },
+      questions: [{
+        id: 'plan_decision',
+        header: 'Plan Approval',
+        header_key: 'agent.ask.planApproval.header',
+        question: 'Plan Approval: Upgrade API (4 steps)',
+        question_key: 'agent.ask.planApproval.titleWithSteps',
+        question_params: { title: '升级接口', steps: 4 },
+        options: [
+          {
+            value: 'approve_keep',
+            label: 'Approve and keep context (Recommended)',
+            label_key: 'agent.ask.planApproval.approveKeepLabel',
+            description: 'Keep context.',
+            description_key: 'agent.ask.planApproval.approveKeepDesc',
+            role: 'approve',
+          },
+          {
+            value: 'revise',
+            label: 'Request revisions',
+            label_key: 'agent.ask.planApproval.reviseLabel',
+            description: 'Revise first.',
+            description_key: 'agent.ask.planApproval.reviseDesc',
+            role: 'revise',
+          },
+        ],
+      }],
+    };
+
+    const hudBox = draw(planQuestion, { taskId: 'c-plan-1' });
+    expect(hudBox.dataset.tier).toBe('heavy');
+    expect(hudBox.querySelector('.task-ask-line')?.textContent).toBe('方案审批：升级接口（4 步）');
+
+    // Light single-question option with stable `value` submits `value` and displays localized label.
+    const quickChoiceBox = draw({
+      kind: 'questions',
+      id: 'q-val-opt',
+      questions: [{
+        id: '0',
+        question: 'Continue?',
+        options: [{ value: 'approve_keep', label: 'Approve', label_key: 'agent.ask.planApproval.approveKeepLabel' }],
+      }],
+    }, { taskId: 'c-val-1' });
+    expect(quickChoiceBox.dataset.tier).toBe('light');
+    const optBtn = quickChoiceBox.querySelector('[data-option="approve_keep"]');
+    expect(optBtn?.textContent).toBe('批准并保留上下文（推荐）');
+    press(optBtn);
+    await flush();
+    expect(calls.at(-1)?.body).toEqual({ question_id: 'q-val-opt', selected: { 0: ['approve_keep'] } });
+    expect(quickChoiceBox.querySelector('.task-ask-status')?.textContent).toContain('批准并保留上下文（推荐）');
+
+    // Chat card answer maps stable `approve_keep` back to localized label in `block.answer`.
+    asks.receive({ type: 'nekopower_question', task_id: 'c-plan-chat', title: '升级接口', question: planQuestion, question_id: '' });
+    answerFromChat({ taskId: 'c-plan-chat', questionId: 'q-plan-hud', selected: { 0: ['approve_keep'] }, text: '' });
+    await flush();
+    expect(calls.at(-1)?.body).toEqual({ question_id: 'q-plan-hud', selected: { 0: ['approve_keep'] } });
+    expect(block()).toMatchObject({ state: 'answered', answer: '批准并保留上下文（推荐）' });
   });
 
   it('asks whether the question still waits when the server gave up waiting for the answer to be taken', async () => {

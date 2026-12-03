@@ -278,6 +278,26 @@ export const powerDetailRefSchema = z.object({
   ]).optional(),
 });
 
+export interface UiNoticeNode {
+  key?: string;
+  params?: Record<string, unknown>;
+  fallback?: string;
+  parts?: Array<string | UiNoticeNode>;
+  prefix_text?: string;
+  joiner?: string;
+}
+
+export const uiNoticeNodeSchema: z.ZodType<UiNoticeNode> = z.lazy(() =>
+  z.object({
+    key: z.string().optional(),
+    params: z.record(z.string(), z.unknown()).optional(),
+    fallback: z.string().optional(),
+    parts: z.array(z.union([z.string(), uiNoticeNodeSchema])).optional(),
+    prefix_text: z.string().optional(),
+    joiner: z.string().optional(),
+  }),
+);
+
 export const taskOutcomeBlockSchema = z.object({
   type: z.literal('task_outcome'),
   commissionId: z.string().min(1),
@@ -292,6 +312,7 @@ export const taskOutcomeBlockSchema = z.object({
   }).optional(),
   highlights: z.array(z.string().min(1)).max(3).optional(),
   errorPreview: z.string().optional(),
+  uiNotice: uiNoticeNodeSchema.optional(),
   artifacts: z.array(z.object({
     url: z.string().min(1),
     caption: z.string().optional(),

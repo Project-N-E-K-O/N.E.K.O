@@ -620,6 +620,84 @@ window.AgentHUD._getTaskRawDesc = function (task) {
     return params.description || params.instruction || '';
 };
 
+const AGENT_HUD_MISSING_UI_NOTICE_SENTINEL = '__NEKO_UI_NOTICE_MISSING__';
+
+function _renderAgentHudUiNoticePart(part, depth) {
+    if (depth > 8) return '';
+    if (typeof part === 'string') return part;
+    if (!part || typeof part !== 'object' || Array.isArray(part)) return '';
+    if (Array.isArray(part.parts)) {
+        const joiner = typeof part.joiner === 'string' ? part.joiner : '';
+        return part.parts.map(function (child) {
+            return _renderAgentHudUiNoticePart(child, depth + 1);
+        }).join(joiner);
+    }
+    if (typeof part.key === 'string' && part.key.trim()) {
+        const key = part.key.trim();
+        const rawParams = part.params && typeof part.params === 'object' && !Array.isArray(part.params)
+            ? part.params
+            : null;
+        let resolved = null;
+        if (rawParams) {
+            resolved = {};
+            Object.keys(rawParams).forEach(function (k) {
+                const v = rawParams[k];
+                resolved[k] = (v && typeof v === 'object')
+                    ? _renderAgentHudUiNoticePart(v, depth + 1)
+                    : (v == null ? '' : v);
+            });
+        }
+        const arg = resolved
+            ? Object.assign({}, resolved, { defaultValue: AGENT_HUD_MISSING_UI_NOTICE_SENTINEL })
+            : AGENT_HUD_MISSING_UI_NOTICE_SENTINEL;
+        let translated = '';
+        try {
+            if (typeof window.safeT === 'function') {
+                const fromSafe = window.safeT(key, arg);
+                if (typeof fromSafe === 'string' && fromSafe && fromSafe !== key && fromSafe !== AGENT_HUD_MISSING_UI_NOTICE_SENTINEL) {
+                    translated = fromSafe;
+                }
+            }
+            if (!translated && typeof window.t === 'function') {
+                const fromT = window.t(key, resolved ? Object.assign({}, resolved, { defaultValue: AGENT_HUD_MISSING_UI_NOTICE_SENTINEL }) : undefined);
+                if (typeof fromT === 'string' && fromT && fromT !== key && fromT !== AGENT_HUD_MISSING_UI_NOTICE_SENTINEL) {
+                    translated = fromT;
+                }
+            }
+        } catch (_) {
+            translated = '';
+        }
+        if (translated) {
+            if (resolved) {
+                Object.keys(resolved).forEach(function (name) {
+                    const val = resolved[name] == null ? '' : String(resolved[name]);
+                    translated = translated.split('{{' + name + '}}').join(val).split('{' + name + '}').join(val);
+                });
+            }
+            return translated;
+        }
+        return typeof part.fallback === 'string' ? part.fallback : '';
+    }
+    return typeof part.fallback === 'string' ? part.fallback : '';
+}
+
+window.AgentHUD._renderUiNotice = function (notice) {
+    if (!notice || typeof notice !== 'object') return '';
+    if (typeof window.translateUiNotice === 'function') {
+        try {
+            const custom = window.translateUiNotice(notice);
+            if (typeof custom === 'string' && custom.trim()) return custom.trim();
+        } catch (_) { /* fall through to built-in renderer */ }
+    }
+    const uiBody = Array.isArray(notice.parts)
+        ? notice.parts.map(function (child) { return _renderAgentHudUiNoticePart(child, 1); }).join('')
+        : _renderAgentHudUiNoticePart(notice, 0);
+    const uiPrefix = typeof notice.prefix_text === 'string' ? notice.prefix_text : '';
+    const uiJoiner = typeof notice.joiner === 'string' ? notice.joiner : '\n\n';
+    const combined = uiPrefix && uiBody ? (uiPrefix + uiJoiner + uiBody) : (uiBody || uiPrefix);
+    return typeof combined === 'string' ? combined.trim() : '';
+};
+
 // New cards and differential updates share this path so the visible text and
 // tooltip source cannot drift apart while task_update events reuse DOM nodes.
 window.AgentHUD._syncTaskDescriptionRow = function (card, task, isRunning) {
@@ -627,7 +705,10 @@ window.AgentHUD._syncTaskDescriptionRow = function (card, task, isRunning) {
     const rawDesc = this._getTaskRawDesc(task);
     const shortDesc = rawDesc ? window.AgentHUD._shortenDesc(rawDesc) : '';
     const doingText = typeof task.doing === 'string' ? task.doing.trim() : '';
-    const outcomeText = typeof task.outcome_brief === 'string' ? task.outcome_brief.trim() : '';
+    const noticeText = task.ui_notice && typeof task.ui_notice === 'object'
+        ? this._renderUiNotice(task.ui_notice)
+        : '';
+    const outcomeText = noticeText || (typeof task.outcome_brief === 'string' ? task.outcome_brief.trim() : '');
     const isTerminal = task.status === 'completed' || task.status === 'failed' || task.status === 'blocked' || task.status === 'cancelled';
 
     let displayMode = 'desc';

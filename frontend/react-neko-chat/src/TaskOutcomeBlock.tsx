@@ -3,6 +3,7 @@ import { i18n } from './i18n';
 import MessageImageBlock from './MessageImageBlock';
 import { usePowerDetailOpener, type OpenPowerDetailHandler } from './PowerDetailContext';
 import type { ChatMessage, PowerDetailRef, TaskOutcomeBlock as TaskOutcomeBlockData } from './message-schema';
+import { firstUiNoticeLine, renderUiNotice, renderUiNoticeFallback } from './uiNotice';
 
 const STATUS_META: Record<TaskOutcomeBlockData['status'], { key: string; fallback: string }> = {
   completed: { key: 'agent.taskOutcome.statusCompleted', fallback: 'Completed' },
@@ -58,9 +59,31 @@ export default function TaskOutcomeBlock({
     'data-compact-no-drag': 'true',
   } : {});
 
-  const highlights = (block.highlights ?? []).slice(0, 3);
+  const localizedNotice = renderUiNotice(block.uiNotice);
+  const noticeLine = firstUiNoticeLine(localizedNotice);
+  const rawHighlights = block.highlights ?? [];
+  let highlights: string[];
+  if (noticeLine) {
+    const fallbackNotice = renderUiNoticeFallback(block.uiNotice);
+    const fallbackLine = firstUiNoticeLine(fallbackNotice);
+    const extraHighlights = rawHighlights.length > 1
+      ? rawHighlights.filter((item) => {
+        const trimmed = item.trim();
+        if (!trimmed || trimmed === noticeLine || trimmed === fallbackLine) return false;
+        const cleanPrefix = trimmed.replace(/…$/, '');
+        if (cleanPrefix && fallbackNotice && fallbackNotice.startsWith(cleanPrefix)) return false;
+        return true;
+      })
+      : [];
+    highlights = [noticeLine, ...extraHighlights].slice(0, 3);
+  } else {
+    highlights = rawHighlights.slice(0, 3);
+  }
   const artifacts = (block.artifacts ?? []).slice(0, 4);
-  const errorPreview = block.errorPreview ? clampErrorPreview(block.errorPreview) : '';
+  const shouldShowError = Boolean(block.errorPreview)
+    || (Boolean(localizedNotice) && (block.status === 'failed' || block.status === 'blocked'));
+  const errorPreviewSource = shouldShowError ? (localizedNotice || block.errorPreview || '') : '';
+  const errorPreview = errorPreviewSource ? clampErrorPreview(errorPreviewSource) : '';
   const levelToShow = block.familiar?.leveled
     ? (block.familiar.reached ?? block.familiar.level)
     : block.familiar?.level;

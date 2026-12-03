@@ -1504,6 +1504,21 @@
         return truncateBadgeLine(I.getI18nText('agent.taskHud.typeTaskAgent', '使魔'), 24);
     }
 
+    function resolveTaskOutcomeBrief(task) {
+        if (task && task.ui_notice && typeof task.ui_notice === 'object') {
+            if (window.AgentHUD && typeof window.AgentHUD._renderUiNotice === 'function') {
+                var rendered = window.AgentHUD._renderUiNotice(task.ui_notice);
+                if (rendered) return rendered;
+            } else if (typeof window.translateUiNotice === 'function') {
+                try {
+                    var ext = window.translateUiNotice(task.ui_notice);
+                    if (typeof ext === 'string' && ext.trim()) return ext.trim();
+                } catch (_) { /* fall through */ }
+            }
+        }
+        return task && typeof task.outcome_brief === 'string' ? task.outcome_brief.trim() : '';
+    }
+
     function extractQuestionPreviewLine(question) {
         if (!question || typeof question !== 'object') return '';
         if (window.NekoPowerAsk && typeof window.NekoPowerAsk.view === 'function') {
@@ -1614,7 +1629,7 @@
                         status: status,
                         familiar_title: famTitle,
                         title: taskTitle || famTitle,
-                        line: truncateBadgeLine(task.outcome_brief || task.error || task.reason || '', 60),
+                        line: truncateBadgeLine(resolveTaskOutcomeBrief(task) || task.error || task.reason || '', 60),
                         detail_ref: resolvePreviewDetailRef(task, null)
                     }, 'fail:' + fKey)
                 });
@@ -1650,7 +1665,7 @@
                                 status: 'completed',
                                 familiar_title: famTitle,
                                 title: taskTitle || famTitle,
-                                line: truncateBadgeLine(task.outcome_brief || '', 60),
+                                line: truncateBadgeLine(resolveTaskOutcomeBrief(task) || '', 60),
                                 detail_ref: resolvePreviewDetailRef(task, null)
                             }, 'done:' + dKey)
                         });
