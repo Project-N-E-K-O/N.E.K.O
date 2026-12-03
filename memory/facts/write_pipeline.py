@@ -452,7 +452,18 @@ class WritePipelineMixin:
             extracted = accepted
             effect_keys = accepted_effects
         if source_accepted is not None:
-            source_accepted.extend(candidate for candidate in extracted if isinstance(candidate, dict))
+            for candidate in extracted:
+                if not isinstance(candidate, dict):
+                    continue
+                raw_cand_source = candidate.get('source')
+                cand_source = (
+                    raw_cand_source
+                    if isinstance(raw_cand_source, str) and raw_cand_source in self._SOURCE_VALUES
+                    else default_source
+                )
+                if cand_source == 'messenger_note' and memory_subject is None:
+                    continue
+                source_accepted.append(candidate)
 
         new_facts: list[dict] = []
         # Stage-2 candidates (new fact, existing fact, text overlap). Only collect into caller's

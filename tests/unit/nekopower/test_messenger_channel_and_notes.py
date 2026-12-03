@@ -3348,3 +3348,162 @@ async def test_round9_codex_and_coderabbit_fixes(
     finally:
         await adapter.shutdown()
         await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_round10_pre_exec_retention_runtime_replay_and_source_accepted(
+    tmp_path: Path, isolated_trust_pool: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Round-10 fixes: unscoped messenger_note excluded from source_accepted, DialogueTurnResult(fallback=False), pre-execution failure retention (agent_api_not_ready/quota_exhausted), runtime pending replay timer, atomic expected_lanlan_name check, and enqueue trust_store_unavailable handling."""
+    from nekopower.host.service import NekoPowerHost
+
+    del isolated_trust_pool
+    await trust_store.adeclare_platform_identity_scope(
+        "qq", channel="napcat", actor_scope="global", conversation_scope="global", asserted_by="test"
+    )
+
+    # 1. Outside-diff fix: unscoped messenger_note candidate is excluded BEFORE source_accepted export.
+    mem_dir = tmp_path / "mem_r10"
+    mem_dir.mkdir(parents=True, exist_ok=True)
+    fs = FactStore()
+    monkeypatch.setattr(fs._config_manager, "memory_dir", mem_dir)
+    accepted_out: list[dict[str, Any]] = []
+    await fs._apersist_new_facts(
+        "Xiao8R10",
+        [
+            {"text": "forged private note", "entity": "master", "source": "messenger_note", "pin": True},
+            {"text": "legit private fact", "entity": "master", "source": "user_observation", "pin": True},
+        ],
+        subject=None,
+        semantic_dedup=False,
+        source_accepted=accepted_out,
+    )
+    assert [c["text"] for c in accepted_out] == ["legit private fact"]
+
+    host_root = tmp_path / "host_r10"
+    clock = _Clock(1_980_000_000.0)
+    host = NekoPowerHost(root=host_root)
+    bridge = _InMemoryScopedBridge()
+    await bridge.bind_owner_account("qq:u_r10_owner")
+    channels = _FakeChannelService(host.ledger)
+    adapter = ExternalChannelAdapter(
+        ledger=host.ledger,
+        paths=host.paths,
+        channels=channels,  # type: ignore[arg-type]
+        memory_bridge=bridge,  # type: ignore[arg-type]
+        downlink_pusher=None,
+        debounce_seconds=0.0,
+        retry_base_delay=0.0,
+        pending_retry_delay=0.03,
+        clock=clock,
+        default_lanlan_provider=lambda: "Xiao8",
+    )
+    try:
+        await adapter.bind_plugin_platform("qq-bridge", "qq")
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="grp_r10", chat_type="group",
+            lanlan_name="CharA", authorized=True, respond_mode="always",
+        )
+
+        # 2. Direct process_batch call returns DialogueTurnResult(ok=False, fallback=False, reason="trust_store_unavailable") without TypeError.
+        orig_live = adapter._live_owner_status
+
+        async def _down_live(_p: str, _s: str) -> tuple[bool, bool]:
+            return False, False
+
+        adapter._live_owner_status = _down_live  # type: ignore[method-assign]
+        try:
+            direct_res = await adapter.process_batch([
+                {
+                    "id": 9001,
+                    "event_id": "M9001",
+                    "external_message_id": "m_direct_unavail",
+                    "channel_slug": "ext_qq_dm-direct",
+                    "channel_kind": "ext_qq_dm",
+                    "session_key": "dm_direct",
+                    "platform": "qq",
+                    "chat_type": "dm",
+                    "external_chat_id": "dm_direct",
+                    "plugin_id": "qq-bridge",
+                    "sender_id": "u_r10_owner",
+                    "sender_name": "Owner",
+                    "text": "hi",
+                    "lanlan_name": "Xiao8",
+                    "mentioned": False,
+                }
+            ])
+        finally:
+            adapter._live_owner_status = orig_live  # type: ignore[method-assign]
+        assert direct_res is not None
+        assert direct_res.ok is False and direct_res.fallback is False and direct_res.reason == "trust_store_unavailable"
+
+        # 3. Codex P2 + Runtime replay timer: agent_api_not_ready preserves dispatch_pending=1 and self-heals at runtime without restart!
+        orig_run = channels.run_dialogue_turn
+        turn_attempts = 0
+
+        async def _flaky_api_turn(**kwargs: Any) -> DialogueTurnResult:
+            nonlocal turn_attempts
+            turn_attempts += 1
+            if turn_attempts == 1:
+                return DialogueTurnResult(ok=False, fallback=True, reason="agent_api_not_ready")
+            if turn_attempts == 2:
+                return DialogueTurnResult(ok=False, fallback=True, reason="quota_exhausted")
+            return await orig_run(**kwargs)
+
+        channels.run_dialogue_turn = _flaky_api_turn  # type: ignore[method-assign]
+        try:
+            acc = await adapter.handle_inbound(
+                "qq-bridge",
+                {
+                    "platform": "qq",
+                    "chat_type": "group",
+                    "external_chat_id": "grp_r10",
+                    "sender_id": "u_g10",
+                    "external_message_id": "m_r10_quota",
+                    "text": "survive api not ready and quota",
+                    "mentioned": True,
+                },
+            )
+            assert acc["accepted"] is True
+            # Wait briefly for runtime _retry_timer_task to replay attempts 2 and 3 automatically!
+            deadline = time.monotonic() + 2.0
+            while turn_attempts < 3 and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+            await adapter.drain_pending_dispatches()
+        finally:
+            channels.run_dialogue_turn = orig_run  # type: ignore[method-assign]
+        assert turn_attempts == 3
+        assert await adapter.recover_pending_inbound() == 0
+
+        # 4. Atomic expected_lanlan_name check in enqueue_outbound rejects stale character reply,
+        #    and enqueue_outbound returns trust_store_unavailable (not channel_revoked) on DM trust outage.
+        stale_enq = await adapter.enqueue_outbound(
+            channel_slug="ext_qq_group-r10",
+            plugin_id="qq-bridge",
+            platform="qq",
+            external_chat_id="grp_r10",
+            chat_type="group",
+            text="reply from wrong char",
+            semantic_key="sem:r10-wrong-char",
+            expected_lanlan_name="CharB",
+        )
+        assert stale_enq["queued"] is False and stale_enq["reason"] == "channel_revoked"
+
+        adapter._live_owner_status = _down_live  # type: ignore[method-assign]
+        try:
+            dm_enq_outage = await adapter.enqueue_outbound(
+                channel_slug="ext_qq_dm-r10",
+                plugin_id="qq-bridge",
+                platform="qq",
+                external_chat_id="dm_r10_enq",
+                chat_type="dm",
+                peer_sender_id="u_r10_owner",
+                text="owner reply during trust outage",
+                semantic_key="sem:r10-dm-outage",
+            )
+        finally:
+            adapter._live_owner_status = orig_live  # type: ignore[method-assign]
+        assert dm_enq_outage["queued"] is False and dm_enq_outage["reason"] == "trust_store_unavailable"
+    finally:
+        await adapter.shutdown()
+        await host.shutdown()

@@ -83,6 +83,19 @@ _MSG_REF_RE = re.compile(r"^[Mm](\d+)$")
 _RESPOND_MODES = frozenset({"mention_only", "prefilter", "always"})
 _CHAT_TYPES = frozenset({"dm", "group"})
 _OUTBOX_ACK_STATUSES = frozenset({"delivered", "failed", "unknown_delivery"})
+_PRE_EXECUTION_RETRIABLE_REASONS = frozenset({
+    "host_shutting_down",
+    "trust_store_unavailable",
+    "nekopower_disabled",
+    "agent_api_not_ready",
+    "quota_exhausted",
+    "session_busy",
+    "agent_dismissed",
+})
+
+
+def _is_retriable_pre_execution_reason(reason: str) -> bool:
+    return reason in _PRE_EXECUTION_RETRIABLE_REASONS or reason.endswith("quota_exhausted")
 
 EXTERNAL_CHANNEL_SCHEMA = """
 CREATE TABLE IF NOT EXISTS plugin_platform_bindings (
@@ -443,6 +456,7 @@ class ExternalChannelAdapter:
         debounce_seconds: float | None = None,
         outbox_lease_seconds: float = 60.0,
         retry_base_delay: float = 0.25,
+        pending_retry_delay: float = 15.0,
         clock: Callable[[], float] = time.time,
         default_lanlan_provider: DefaultLanlanProvider | None = None,
     ) -> None:
@@ -457,6 +471,7 @@ class ExternalChannelAdapter:
         )
         self._outbox_lease_seconds = max(1.0, float(outbox_lease_seconds))
         self._retry_base_delay = max(0.0, float(retry_base_delay))
+        self._pending_retry_delay = max(0.0, float(pending_retry_delay))
         self._clock = clock
         self._default_lanlan_provider = default_lanlan_provider
         self._rate_windows: dict[str, deque[float]] = defaultdict(deque)
@@ -467,6 +482,8 @@ class ExternalChannelAdapter:
         self._dispatch_tasks: set[asyncio.Task[Any]] = set()
         self._recovery_completed: bool = False
         self._recovery_task: asyncio.Task[Any] | None = None
+        self._retry_timer_task: asyncio.Task[Any] | None = None
+        self._pending_retry_streak: int = 0
         self._inflight_inbound: int = 0
         self._inbound_idle = asyncio.Event()
         self._inbound_idle.set()
@@ -585,6 +602,38 @@ class ExternalChannelAdapter:
             recovered += 1
         return recovered
 
+    def _schedule_pending_retry(self) -> None:
+        """Schedule a single coalesced runtime replay for deferred ``dispatch_pending`` rows."""
+        if self._closed:
+            return
+        if self._retry_timer_task is not None and not self._retry_timer_task.done():
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        delay = min(60.0, self._pending_retry_delay * (2 ** min(self._pending_retry_streak, 4)))
+        self._pending_retry_streak += 1
+        self._retry_timer_task = asyncio.create_task(self._run_pending_retry(delay))
+
+    async def _run_pending_retry(self, delay: float) -> None:
+        try:
+            if delay > 0:
+                await asyncio.sleep(delay)
+            if self._closed:
+                return
+            await self.recover_pending_inbound()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - background retry timer must never crash loop
+            logger.warning(
+                "[Messenger] deferred inbound replay failed (exc_type=%s)",
+                type(exc).__name__,
+            )
+        finally:
+            if self._retry_timer_task is asyncio.current_task():
+                self._retry_timer_task = None
+
     async def shutdown(self) -> None:
         """Stop accepting inbound writes and cancel pending debounce/dispatch tasks cleanly.
 
@@ -595,6 +644,8 @@ class ExternalChannelAdapter:
         self._closed = True
         await self._inbound_idle.wait()
         tasks = list(self._channel_runners.values()) + list(self._dispatch_tasks)
+        if self._retry_timer_task is not None:
+            tasks.append(self._retry_timer_task)
         self._channel_runners.clear()
         self._pending_batches.clear()
         self._scheduled_msg_ids.clear()
@@ -605,6 +656,7 @@ class ExternalChannelAdapter:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._dispatch_tasks.clear()
         self._recovery_task = None
+        self._retry_timer_task = None
 
     # ------------------------------------------------------------------
     # Plugin <-> Platform 1:1 bindings
@@ -1671,23 +1723,33 @@ class ExternalChannelAdapter:
                         type(exc).__name__,
                     )
                     # Preserve dispatch_pending=1 when dispatch/enqueue fails before committing
-                    # so transient ledger errors remain recoverable on retry or restart.
+                    # so transient ledger errors remain recoverable on runtime retry or restart.
                     for it in batch:
                         raw_id = it.get("id")
                         if isinstance(raw_id, int):
                             self._scheduled_msg_ids.discard(raw_id)
+                    if not self._closed:
+                        self._schedule_pending_retry()
                 else:
+                    fail_reason = (
+                        str(outcome.reason or "")
+                        if (outcome is not None and not outcome.ok)
+                        else ""
+                    )
                     keep_pending = self._closed or (
                         outcome is not None
                         and not outcome.ok
-                        and outcome.reason in ("host_shutting_down", "trust_store_unavailable")
+                        and _is_retriable_pre_execution_reason(fail_reason)
                     )
                     if keep_pending:
                         for it in batch:
                             raw_id = it.get("id")
                             if isinstance(raw_id, int):
                                 self._scheduled_msg_ids.discard(raw_id)
+                        if not self._closed and fail_reason != "host_shutting_down":
+                            self._schedule_pending_retry()
                     else:
+                        self._pending_retry_streak = 0
                         await self._mark_batch_dispatched(batch)
         finally:
             if self._channel_runners.get(channel_slug) is asyncio.current_task():
@@ -2075,7 +2137,7 @@ class ExternalChannelAdapter:
         )
         if auth_unavailable:
             # Fail closed without running the model, while keeping dispatch_pending=1 for recovery.
-            return DialogueTurnResult(ok=False, reason="trust_store_unavailable")
+            return DialogueTurnResult(ok=False, fallback=False, reason="trust_store_unavailable")
         if not authorized_now:
             return None
         if live_policy_row is not None and live_policy_row.get("lanlan_name"):
@@ -2255,7 +2317,7 @@ class ExternalChannelAdapter:
                 )
             )
             if auth_unavailable_after:
-                return DialogueTurnResult(ok=False, reason="trust_store_unavailable")
+                return DialogueTurnResult(ok=False, fallback=False, reason="trust_store_unavailable")
             if not still_authorized:
                 return result
             if (
@@ -2271,7 +2333,7 @@ class ExternalChannelAdapter:
             max_enqueue_attempts = 3
             for attempt in range(max_enqueue_attempts):
                 try:
-                    await self.enqueue_outbound(
+                    enq_res = await self.enqueue_outbound(
                         channel_slug=channel_slug,
                         plugin_id=plugin_id,
                         platform=platform,
@@ -2282,8 +2344,8 @@ class ExternalChannelAdapter:
                         reply_to_message_id=str(last.get("external_message_id") or ""),
                         semantic_key=semantic_key,
                         mark_dispatched_ids=batch_msg_ids,
+                        expected_lanlan_name=lanlan_name,
                     )
-                    break
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 - retry transient ledger persist without re-running model
@@ -2298,6 +2360,17 @@ class ExternalChannelAdapter:
                     delay = min(2.0, self._retry_base_delay * (2 ** attempt))
                     if delay > 0:
                         await asyncio.sleep(delay)
+                    continue
+                if enq_res.get("reason") == "trust_store_unavailable":
+                    if self._closed or attempt + 1 >= max_enqueue_attempts:
+                        return DialogueTurnResult(
+                            ok=False, fallback=False, reason="trust_store_unavailable"
+                        )
+                    delay = min(2.0, self._retry_base_delay * (2 ** attempt))
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+                    continue
+                break
         return result
 
     # ------------------------------------------------------------------
@@ -2317,6 +2390,7 @@ class ExternalChannelAdapter:
         chat_type: str = "group",
         peer_sender_id: str = "",
         mark_dispatched_ids: Sequence[int] = (),
+        expected_lanlan_name: str = "",
     ) -> dict[str, Any]:
         """Validate via ``OutboundGuard``, atomically check auth, lease & store in ``channel_outbox``, and push."""
         guard = check_outbound_guard(text)
@@ -2324,12 +2398,12 @@ class ExternalChannelAdapter:
             return {"queued": False, "reason": guard.reason}
         clean_type = str(chat_type or "group").strip().lower()
         effective_peer = str(peer_sender_id or "").strip()
+        expected_lanlan = str(expected_lanlan_name or "").strip()
         dispatched_ids = [int(mid) for mid in mark_dispatched_ids if isinstance(mid, int)]
-        dm_owner_allowed = (
-            await self._is_live_owner(platform, effective_peer)
-            if (clean_type == "dm" and effective_peer)
-            else False
-        )
+        if clean_type == "dm" and effective_peer:
+            dm_owner_allowed, dm_owner_loaded = await self._live_owner_status(platform, effective_peer)
+        else:
+            dm_owner_allowed, dm_owner_loaded = False, True
         now = self._clock()
         initial_next_attempt = (
             now + self._outbox_lease_seconds if self._downlink_pusher is not None else now
@@ -2344,7 +2418,7 @@ class ExternalChannelAdapter:
         }
         payload_json = json.dumps(payload, ensure_ascii=False)
 
-        def insert_outbox(conn: sqlite3.Connection) -> tuple[int, bool, bool]:
+        def insert_outbox(conn: sqlite3.Connection) -> tuple[int, bool, str]:
             def _clear_pending() -> None:
                 if dispatched_ids:
                     placeholders = ",".join("?" for _ in dispatched_ids)
@@ -2358,23 +2432,30 @@ class ExternalChannelAdapter:
             ).fetchone()
             if existing is not None:
                 _clear_pending()
-                return int(existing["id"]), True, True
-            # Atomically re-check plugin binding and channel policy inside the insert transaction.
+                return int(existing["id"]), True, ""
+            # Atomically re-check plugin binding, channel policy, and character ownership inside the insert transaction.
             brow = conn.execute(
                 "SELECT platform FROM plugin_platform_bindings WHERE plugin_id = ? AND enabled = 1",
                 (plugin_id,),
             ).fetchone()
             if brow is None or str(brow["platform"]) != platform:
-                return 0, False, False
+                return 0, False, "channel_revoked"
             prow = conn.execute(
-                "SELECT chat_type, authorized FROM channel_policies WHERE platform = ? AND external_chat_id = ?",
+                "SELECT chat_type, authorized, lanlan_name FROM channel_policies "
+                "WHERE platform = ? AND external_chat_id = ?",
                 (platform, external_chat_id),
             ).fetchone()
             if prow is not None:
                 if str(prow["chat_type"]) != clean_type or int(prow["authorized"]) != 1:
-                    return 0, False, False
-            elif clean_type == "group" or not dm_owner_allowed:
-                return 0, False, False
+                    return 0, False, "channel_revoked"
+                if expected_lanlan and prow["lanlan_name"] and str(prow["lanlan_name"]) != expected_lanlan:
+                    return 0, False, "channel_revoked"
+            elif clean_type == "group":
+                return 0, False, "channel_revoked"
+            elif not dm_owner_loaded:
+                return 0, False, "trust_store_unavailable"
+            elif not dm_owner_allowed:
+                return 0, False, "channel_revoked"
             cur = conn.execute(
                 "INSERT INTO channel_outbox "
                 "(channel_slug, plugin_id, platform, external_chat_id, chat_type, peer_sender_id, "
@@ -2407,11 +2488,11 @@ class ExternalChannelAdapter:
             # Atomically clear dispatch_pending in the same transaction as outbox persistence
             # so a crash/shutdown after enqueue can never replay an already-replied message.
             _clear_pending()
-            return int(cur.lastrowid), False, True
+            return int(cur.lastrowid), False, ""
 
-        outbox_id, deduped, authorized = await self._ledger.run(insert_outbox)
-        if not authorized:
-            return {"queued": False, "reason": "channel_revoked"}
+        outbox_id, deduped, reject_reason = await self._ledger.run(insert_outbox)
+        if reject_reason:
+            return {"queued": False, "reason": reject_reason}
         for mid in dispatched_ids:
             self._scheduled_msg_ids.discard(mid)
         wire_item = {"outbox_id": outbox_id, "attempt_token": initial_lease_token, **payload}
