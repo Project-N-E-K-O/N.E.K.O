@@ -826,6 +826,23 @@ class Families:
                     family_cids.append(comm.id)
                     if comm.workdir and comm.workdir != str(directory):
                         prior_wds.append(comm.workdir)
+            # Also collect descendant helper commissions spawned by promoted family members
+            # so helper-only and jointly-authored stray lessons move into the new project too.
+            seen_cids: set[str] = set(family_cids)
+            queue_cids: list[str] = list(family_cids)
+            while queue_cids and len(seen_cids) < 500:
+                parent_cid = queue_cids.pop(0)
+                try:
+                    children = await self._ledger.select(parent_id=parent_cid, limit=200)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - best-effort child commission lookup for refile
+                    children = []
+                for child in children:
+                    if child.id not in seen_cids:
+                        seen_cids.add(child.id)
+                        family_cids.append(child.id)
+                        queue_cids.append(child.id)
             if prior_wds and hasattr(self._space, "record_prior_workdirs"):
                 try:
                     await self._space.record_prior_workdirs(project.name, list(dict.fromkeys(prior_wds)))

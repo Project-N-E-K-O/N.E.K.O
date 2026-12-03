@@ -3061,6 +3061,12 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             idx_path = paths.index(scope)
             if idx_path.is_file() and (self._read_text(idx_path) or "").strip():
                 return
+            notes_path = paths.notes_file(scope)
+            if notes_path.exists():
+                # Preserve user removal blacklists and retirement tombstones (fail-closed on unreadable notes.json).
+                notes_data = self._notes(notes_path)
+                if notes_data.get("removed") or notes_data.get("retired_tombstones"):
+                    return
             shutil.rmtree(topic_dir, ignore_errors=True)
         except OSError:
             return
@@ -4712,20 +4718,34 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 lines, _dropped = take_lines_within_token_budget(boosted.split("\n"), total_cap)
                 joined = "\n".join(lines)
                 return joined, sum(1 for item in lines if link_re.search(item)), total_entries
-            # Reserve 300 for global lessons and 200 for project pointers (scaled if total_cap shrinks).
-            scale = min(1.0, total_cap / max(1, SPACE_BRIEF_GLOBAL_INDEX_MAX_TOKENS))
+            # Reserve 300 for global lessons and 200 for project pointers (scaled if total_cap shrinks),
+            # reserving 1 token for the newline separator when both buckets are non-empty.
+            sep_cost = 1 if total_cap > 0 else 0
+            effective_cap = max(0, total_cap - sep_cost)
+            scale = min(1.0, effective_cap / max(1, SPACE_BRIEF_GLOBAL_INDEX_MAX_TOKENS))
             lesson_cap = int(SPACE_BRIEF_GLOBAL_LESSONS_MAX_TOKENS * scale)
-            pointer_cap = max(0, total_cap - lesson_cap)
+            pointer_cap = max(0, effective_cap - lesson_cap)
             taken_lessons, _d1 = take_lines_within_token_budget(lesson_lines, lesson_cap)
             taken_pointers, _d2 = take_lines_within_token_budget(pointer_lines, pointer_cap)
             used_lessons = count_tokens("\n".join(taken_lessons)) if taken_lessons else 0
             used_pointers = count_tokens("\n".join(taken_pointers)) if taken_pointers else 0
             # Borrow unused room if one bucket had fewer entries than its share.
             if len(taken_lessons) < len(lesson_lines) and used_pointers < pointer_cap:
-                taken_lessons, _ = take_lines_within_token_budget(lesson_lines, max(0, total_cap - used_pointers))
+                borrow_cap = total_cap if not taken_pointers else max(0, effective_cap - used_pointers)
+                taken_lessons, _ = take_lines_within_token_budget(lesson_lines, borrow_cap)
             elif len(taken_pointers) < len(pointer_lines) and used_lessons < lesson_cap:
-                taken_pointers, _ = take_lines_within_token_budget(pointer_lines, max(0, total_cap - used_lessons))
+                borrow_cap = total_cap if not taken_lessons else max(0, effective_cap - used_lessons)
+                taken_pointers, _ = take_lines_within_token_budget(pointer_lines, borrow_cap)
             combined_lines = [*taken_lessons, *taken_pointers]
+            # Guarantee combined tokens never exceed total_cap (e.g. under no-tiktoken fallback or boundary merges).
+            while combined_lines and count_tokens("\n".join(combined_lines)) > total_cap:
+                if len(taken_lessons) >= len(taken_pointers) and taken_lessons:
+                    taken_lessons.pop()
+                elif taken_pointers:
+                    taken_pointers.pop()
+                else:
+                    taken_lessons.pop()
+                combined_lines = [*taken_lessons, *taken_pointers]
             joined = "\n".join(combined_lines)
             return joined, sum(1 for item in combined_lines if link_re.search(item)), total_entries
 

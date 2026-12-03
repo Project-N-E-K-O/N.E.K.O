@@ -593,6 +593,7 @@ class IdleCompactMixin:
                     "instructions": template.body or None,
                     "instructions_encoded": False,
                     "top_level": False,
+                    "idle_compaction": True,
                     "disabled_tools": sorted(template.withheld() | baseline_withheld | {"report"}),
                     "gateway": gateway_spec,
                     "limits": RuntimeLimits(max_turns=1),

@@ -28,7 +28,15 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from nekopower.host.paths import DEFAULT_PROJECT, DEFAULT_STRAY_TOPIC, SpacePaths, parse_stray_topic, stray_scope
+from nekopower.host.paths import (
+    DEFAULT_PROJECT,
+    DEFAULT_STRAY_TOPIC,
+    SpacePaths,
+    is_stray_scope,
+    normalize_topic_slug,
+    parse_stray_topic,
+    stray_scope,
+)
 
 from .models import logger, T, _STATE_FILE_VERSION, _WRITE_ATTEMPTS, SpaceError, _NotAsWritten, _WorkdirClearing
 from .markdown import (
@@ -695,7 +703,7 @@ class StorageMixin:
         doc = _parse_document(text)
         texts_list = _listed(doc, "texts")
         body_id = texts_list[0] if texts_list else _text_mark(text)
-        gen = self._usage_gen.get((project, entry_id), 0)
+        gen = self._usage_gen.get((self._usage_key(project), entry_id), 0)
         return (gen, str(doc.get("created") or ""), str(doc.get("name") or ""), body_id)
 
     def _entry_read_identity(self, raw_path: str) -> tuple[int, str, str, str] | None:
@@ -847,7 +855,9 @@ class StorageMixin:
             "index_paths": index_paths,
         }
 
-    async def brief_fingerprint(self, project: str | None, *, rules_only: bool = False) -> dict[str, Any]:
+    async def brief_fingerprint(
+        self, project: str | None, *, topic: str | None = None, rules_only: bool = False
+    ) -> dict[str, Any]:
         """Return lightweight content marks for the rules and indexes shown in ``brief()``.
 
         Missing files yield empty scope marks; transient rules read failures
@@ -856,7 +866,15 @@ class StorageMixin:
         skipped when ``rules_only`` is True, and transient index read failures
         leave ``index_mark`` as ``None`` so readable rules are unaffected.
         """
-        name = project or DEFAULT_PROJECT
+        if project is None or is_stray_scope(project):
+            resolved_topic = (
+                normalize_topic_slug(topic)
+                if topic
+                else (parse_stray_topic(project) or DEFAULT_STRAY_TOPIC)
+            )
+            name = stray_scope(resolved_topic)
+        else:
+            name = project
 
         def work() -> dict[str, Any]:
             paths = self._paths()

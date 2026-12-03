@@ -861,8 +861,24 @@ class OpeningMixin:
         """
         if self._space is None:
             return "", None
+        from nekopower.host.paths import is_stray_scope, stray_scope
+
+        is_stray = commission.project is None or is_stray_scope(commission.project)
+        matched_topic = (
+            (self._session_topics.get(kept.id) or await self._resolve_stray_topic_for_commission(commission))
+            if is_stray
+            else None
+        )
         try:
-            curr = await self._space.brief_fingerprint(commission.project, rules_only=rules_only)
+            if matched_topic is not None:
+                try:
+                    curr = await self._space.brief_fingerprint(
+                        commission.project, topic=matched_topic, rules_only=rules_only
+                    )
+                except TypeError:
+                    curr = await self._space.brief_fingerprint(commission.project, rules_only=rules_only)
+            else:
+                curr = await self._space.brief_fingerprint(commission.project, rules_only=rules_only)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - start without update notice on read failure
@@ -878,7 +894,9 @@ class OpeningMixin:
         raw_index_mark = curr.get("index_mark")
         index_mark = str(raw_index_mark) if raw_index_mark is not None else None
         space_paths = self._paths.space()
-        project_scope = commission.project or DEFAULT_PROJECT
+        project_scope = (
+            stray_scope(matched_topic) if (is_stray and matched_topic) else (commission.project or DEFAULT_PROJECT)
+        )
 
         def changed_paths(old_mark: str, new_mark: str, global_path: Path, project_path: Path) -> str:
             def split_scopes(mark: str) -> tuple[str, str] | None:
@@ -966,7 +984,25 @@ class OpeningMixin:
         if not query:
             return "", []
         exclude = self._prefetched_by_session.get(session_id, set())
+        from nekopower.host.paths import is_stray_scope
+
+        matched_topic = (
+            (self._session_topics.get(session_id) or await self._resolve_stray_topic_for_commission(commission))
+            if (commission.project is None or is_stray_scope(commission.project))
+            else None
+        )
         try:
+            if matched_topic is not None:
+                try:
+                    return await self._space.prefetch_overflow(
+                        commission.project,
+                        query,
+                        topic=matched_topic,
+                        exclude_ids=exclude,
+                        overflowed_by_scope=overflowed_by_scope,
+                    )
+                except TypeError:
+                    pass
             return await self._space.prefetch_overflow(
                 commission.project,
                 query,

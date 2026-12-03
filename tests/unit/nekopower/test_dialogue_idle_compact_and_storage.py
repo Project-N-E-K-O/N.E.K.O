@@ -271,6 +271,7 @@ async def test_dialogue_idle_compact_runs_without_commission_and_respects_active
 
         assert compacted_ids == [sess.id]
         assert started_specs and getattr(started_specs[0], "prompt_profile", None) == "dialogue"
+        assert getattr(started_specs[0], "idle_compaction", False) is True
         assert sess.id in closed_ids
         after = await host.ledger.get_session(sess.id)
         assert after is not None and after.status == "closed"

@@ -559,3 +559,132 @@ async def test_end_to_end_call_audit_wiring_topic_carryover_and_related_workdir(
         assert f"workdir: {done.workdir}" in related_notice
     finally:
         await host.shutdown()
+
+
+async def test_codex_review_regressions_topic_fingerprint_prefetch_notes_usage_gen_and_helpers(
+    tmp_path: Path,
+) -> None:
+    """Verify all 7 Codex P2 edge cases: topic fingerprint/prefetch, notes.json preservation,
+    canonical _usage_gen invalidation, separator-safe global split, and helper refile on promotion.
+    """
+    host = make_host(tmp_path, None, task_agent_model=fake_model, decision_llm=FakeDecisionLLM())
+    try:
+        sp = host.space
+        root = host.paths.space().root
+
+        # 1. Preserving notes.json removed/retired records when refiling empties a named topic.
+        await sp.submit(_commission(id="del-1"), _lesson("Bad tip", "Do not use.", topic="keep-notes"))
+        assert await sp.delete_entry("bad-tip", stray_scope("keep-notes")) is True
+        await sp.submit(_commission(id="keep-1"), _lesson("Good tip", "Useful.", topic="keep-notes"))
+        await sp.touch_project("DestProj")
+        moved = await sp.refile_entries("keep-1", stray_scope("keep-notes"), "DestProj")
+        assert moved == ["good-tip"]
+        # notes.json has user deletion record, so topic dir and notes.json must stay intact!
+        assert (root / "strays" / "keep-notes" / "notes.json").is_file()
+
+        # 2. Canonical _usage_gen invalidates stale read_token on delete+recreate in default stray scope.
+        await sp.submit(_commission(id="u1"), _lesson("Same Day", "Identical text."))
+        entry_path = str(root / "strays" / "_general" / "memory" / "same-day.md")
+        tok_before = await sp.read_token(entry_path)
+        assert tok_before is not None
+        assert await sp.delete_entry("same-day", DEFAULT_PROJECT) is True
+        await sp.file_entry(DEFAULT_PROJECT, title="Same Day", content="Identical text.")
+        tok_after = await sp.read_token(entry_path)
+        assert tok_after is not None and tok_after != tok_before
+        assert await sp.record_read(entry_path, expected_token=tok_before) is False
+
+        # 3. Matched named topic flows through brief_fingerprint, _space_updates_notice, and _space_prefetch.
+        for idx in range(55):
+            await sp.submit(
+                _commission(id=f"pf-{idx}"),
+                _lesson(f"Topic Note {idx}", f"Details about quarterly tax audit code {idx}.", topic="audit-2026"),
+            )
+        # Put a unique overflowed entry at the bottom of audit-2026's MEMORY.md.
+        idx_path = root / "strays" / "audit-2026" / "MEMORY.md"
+        await sp.submit(
+            _commission(id="pf-bottom"),
+            _lesson("Zebra VAT Deduction", "Special zebra vat deduction schedule.", topic="audit-2026"),
+        )
+        # Move Zebra line to the very bottom so it overflows the 500-token topic index cap.
+        lines = [ln for ln in idx_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        zebra_lines = [ln for ln in lines if "zebra-vat-deduction" in ln]
+        other_lines = [ln for ln in lines if "zebra-vat-deduction" not in ln]
+        idx_path.write_text("\n".join([*other_lines, *zebra_lines]) + "\n", encoding="utf-8")
+
+        sess = await host.ledger.create_session(lanlan_name="Lan", kind="single", runtime="builtin")
+        c_open, _ = await host.ledger.create(
+            lanlan_name="Lan",
+            title="audit-2026 zebra vat",
+            dispatch_text="check audit-2026 zebra vat deduction schedule",
+            source="dispatch",
+            route="task_agent",
+            session_id=sess.id,
+        )
+        brief_txt, fp = await sp.brief_with_fingerprint(None, topic="audit-2026")
+        assert brief_txt and fp is not None
+        host.task_agents._session_topics[sess.id] = "audit-2026"
+        await host.task_agents._record_space_marks(sess.id, fp)
+        kept_sess = await host.ledger.get_session(sess.id)
+        assert kept_sess is not None
+
+        # Unchanged audit-2026 must NOT produce a spurious _general update notice on reuse.
+        notice_same, _fp2 = await host.task_agents._space_updates_notice(
+            c_open, kept_sess, rules_only=False, reused=True
+        )
+        assert notice_same == ""
+
+        # Updating audit-2026 MUST trigger an update notice pointing at strays/audit-2026/MEMORY.md!
+        await sp.submit(
+            _commission(id="pf-new"),
+            _lesson("Late Addendum", "Extra audit rule.", topic="audit-2026"),
+        )
+        notice_changed, _fp3 = await host.task_agents._space_updates_notice(
+            c_open, kept_sess, rules_only=False, reused=True
+        )
+        assert "audit-2026" in notice_changed and "MEMORY.md" in notice_changed
+
+        # _space_prefetch forwards audit-2026 so the overflowed Zebra entry IS prefetched!
+        pref_text, pref_keys = await host.task_agents._space_prefetch(
+            c_open, sess.id, remembers=True, overflowed_by_scope=fp.get("overflowed_by_scope")
+        )
+        assert any("zebra-vat-deduction" in key for key in pref_keys) and "Zebra VAT Deduction" in pref_text
+
+        # 4. Global 2-bucket split never wipes the index on a 1-token newline boundary overrun.
+        g_lessons = "".join(f"- [L{i}](memory/l{i}.md) — {'word ' * 12}\n" for i in range(40))
+        g_ptrs = "".join(f"- [project: p{i}](projects/p{i}/MEMORY.md) — {'proj ' * 10}\n" for i in range(25))
+        (root / "MEMORY.md").write_text(g_lessons + g_ptrs, encoding="utf-8")
+        tight_brief = await sp.brief("DestProj")
+        assert "Index, all projects:\n-" in tight_brief
+        assert "projects/p0/MEMORY.md" in tight_brief
+        assert count_tokens(tight_brief) <= SPACE_BRIEF_MAX_TOKENS
+
+        # 5. _form_family includes helper child commissions when refiling stray lessons into the new project.
+        parent_sess = await host.ledger.create_session(lanlan_name="Lan", kind="single", runtime="builtin")
+        p_comm, _ = await host.ledger.create(
+            lanlan_name="Lan",
+            title="Build widget pipeline",
+            dispatch_text="build widget pipeline",
+            source="dispatch",
+            route="task_agent",
+            session_id=parent_sess.id,
+        )
+        helper_sess = await host.ledger.create_session(lanlan_name="Lan", kind="child", runtime="builtin")
+        h_comm, _ = await host.ledger.create(
+            lanlan_name="Lan",
+            title="Helper lint check",
+            dispatch_text="helper lint",
+            source="task_agent",
+            route="task_agent",
+            parent_id=p_comm.id,
+            session_id=helper_sess.id,
+        )
+        await sp.submit(
+            _commission(id=h_comm.id, parent_id=p_comm.id),
+            _lesson("Helper finding", "Helper noticed lint flag.", topic="widget-work"),
+        )
+        formed = await host.task_agents.families._form_family([parent_sess.id])
+        assert formed is not None
+        proj, _adopted = formed
+        assert (root / "projects" / proj.name / "memory" / "helper-finding.md").is_file()
+    finally:
+        await host.shutdown()
