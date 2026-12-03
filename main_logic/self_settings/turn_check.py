@@ -32,13 +32,15 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+import hashlib
 import inspect
+import re
 import time
 from typing import Any
 import uuid
 
 from config.nekopower_settings import (
-    QUERY_RECENT_SECONDS,
+    SELF_SETTINGS_CLAIMED_DONE_RECENT_SECONDS,
     SELF_SETTINGS_TURN_CHECK_TTL_SECONDS,
 )
 from config.prompts.prompts_self_settings import (
@@ -58,13 +60,17 @@ from main_logic.self_settings.extractor import (
     extract_turn_check_promised_intent,
 )
 from main_logic.self_settings.ledger import SelfSettingsLedger, get_default_ledger
-from main_logic.self_settings.registry import resolve_setting_spec
+from main_logic.self_settings.registry import (
+    infer_proactive_mode,
+    resolve_setting_spec,
+    validate_and_coerce_value,
+    value_matches,
+)
 from utils.logger_config import get_module_logger
 from utils.turn_check import (
     get_turn_check_llm,
     has_external_subject_cue,
     judge_turn_with_llm,
-    looks_like_settings_request,
     looks_like_strict_neko_setting,
 )
 
@@ -73,6 +79,16 @@ logger = get_module_logger(__name__, "Main")
 _SELF_SETTINGS_TURN_CHECKS_MAX = 256
 _SELF_SETTINGS_TURN_CHECKS_SEEN: "OrderedDict[str, None]" = OrderedDict()
 _TURN_CHECK_NOTICE_PRIORITY = 10
+_UNDO_CLAIM_RE = re.compile(
+    r"(?:撤销|撤銷|撤回|回滚|回滾|恢复|恢復|还原|還原|改回|调回|調回|变回|變回|退回"
+    r"|\b(?:undo|undid|undone|revert(?:ed|ing)?|roll(?:ed|ing)?\s*back|rollback"
+    r"|restor(?:e|ed|ing)|reset(?:ting)?\s+back|back\s+to\s+(?:before|previous|original|default))\b"
+    r"|元に戻|戻し|取り消|取消|ロールバック"
+    r"|되돌|복원|취소|원래대로|롤백"
+    r"|отмен\w*|верну\w*|восстанов\w*|откат\w*"
+    r"|deshac\w*|deshice|deshech\w*|desfaz\w*|desfiz|desfeit\w*|revert\w*|restaur\w*)",
+    re.IGNORECASE,
+)
 
 
 @dataclass(slots=True)
@@ -106,7 +122,7 @@ def _remember_event_id(event_id: str) -> bool:
 
 
 def get_live_conversation_id(mgr: Any) -> str | None:
-    """Return a stable identifier for ``mgr``'s active conversation, or None if inactive."""
+    """Return a stable opaque identifier for ``mgr``'s active conversation, or None if inactive."""
     if mgr is None:
         return None
     if getattr(mgr, "is_active", True) is False:
@@ -120,7 +136,23 @@ def get_live_conversation_id(mgr: Any) -> str | None:
     )
     if started is not None:
         stamp = started.isoformat() if hasattr(started, "isoformat") else str(started)
-        return f"conv:{id(mgr)}:{stamp}"
+        cached = getattr(mgr, "_turn_check_conv_token", None)
+        if (
+            isinstance(cached, tuple)
+            and len(cached) == 2
+            and cached[0] == stamp
+            and isinstance(cached[1], str)
+        ):
+            return cached[1]
+        token = f"conv:{uuid.uuid4().hex}"
+        try:
+            setattr(mgr, "_turn_check_conv_token", (stamp, token))
+            return token
+        except Exception:
+            # Read-only / slotted manager without attribute storage: deterministic token without memory address.
+            owner = str(getattr(mgr, "lanlan_name", "") or "")
+            digest = hashlib.sha256(f"{type(mgr).__qualname__}:{owner}:{stamp}".encode("utf-8")).hexdigest()[:24]
+            return f"conv:ro:{digest}"
     return None
 
 
@@ -321,6 +353,28 @@ async def _send_external_fallback(
         return False
 
 
+def _looks_like_undo_claim(user_text: str, resolved_task: str, reply_text: str) -> bool:
+    """Return whether a ``claimed_done`` turn claims a rollback/restore rather than a forward change."""
+    combined = "\n".join(part for part in (user_text or "", resolved_task or "", reply_text or "") if part).strip()
+    if not combined:
+        return False
+    return bool(_UNDO_CLAIM_RE.search(combined))
+
+
+def _setting_value_matches(spec: Any, current_val: Any, expected_val: Any) -> bool:
+    """Compare a current setting value against a ledger ``new_value`` or coerced claimed target value."""
+    if spec.key == "user.profile" and isinstance(expected_val, dict) and isinstance(current_val, dict):
+        comparable = {k: current_val.get(k, "") for k in expected_val}
+        return value_matches(comparable, expected_val)
+    if spec.key == "proactive.mode" and isinstance(expected_val, dict) and isinstance(current_val, str):
+        if "proactiveChatEnabled" in expected_val:
+            return value_matches(current_val, infer_proactive_mode(expected_val))
+    if spec.key == "ui.language" and expected_val is None:
+        # Reset-to-system-default stores None while read_current_setting_value returns the effective locale.
+        return True
+    return value_matches(current_val, expected_val)
+
+
 def should_allow_external_fallback(
     verdict_kind: str,
     *,
@@ -332,16 +386,22 @@ def should_allow_external_fallback(
 ) -> bool:
     """Decide whether a ``no_setting_match`` turn check may fall back to external handling.
 
-    For ``unable`` and ``claimed_done`` when no external-subject cue is present, refuses
-    fallback whenever the turn was promoted by the narrow guard, explicitly classified as
-    ``raw_scope == "settings"``, or matched ``looks_like_settings_request`` so
-    DENIED/GUIDED N.E.K.O. settings never bounce back into ``TaskBrain.probe()``.
-    For ``promised``, permits external fallback whenever ``allow_external_fallback`` is True.
+    When ``promoted_by_guard`` is True, the Stage-1 classifier originally labeled the turn
+    ``external`` and the zero-token guard only tried self-settings speculatively; once the
+    extractor confirms ``no_setting_match``, returning True lets external handling finish
+    so external corrections are never swallowed. When ``promoted_by_guard`` is False and
+    no external-subject cue is present, ``unable`` and ``claimed_done`` turns explicitly
+    classified as ``raw_scope == "settings"`` or matching ``looks_like_strict_neko_setting``
+    stay blocked from external fallback so DENIED/GUIDED N.E.K.O. settings never bounce into
+    ``TaskBrain.probe()``. For ``promised``, permits external fallback whenever
+    ``allow_external_fallback`` is True.
     """
     if not allow_external_fallback:
         return False
     if verdict_kind in ("unable", "claimed_done") and not has_external_subject_cue(user_text, task):
-        if promoted_by_guard or raw_scope == "settings" or looks_like_settings_request(user_text, task):
+        if promoted_by_guard:
+            return True
+        if raw_scope == "settings" or looks_like_strict_neko_setting(user_text, task):
             return False
     return True
 
@@ -436,9 +496,9 @@ async def handle_self_settings_turn_check(
     gen0 = (
         int(initial_write_generation)
         if initial_write_generation is not None
-        else service.get_settings_write_generation()
+        else service.get_settings_write_generation(lanlan_name)
     )
-    if initial_write_generation is not None and service.get_settings_write_generation() != gen0:
+    if initial_write_generation is not None and service.get_settings_write_generation(lanlan_name) != gen0:
         outcome = SelfSettingsTurnCheckOutcome(
             verdict=verdict,
             reason="stale",
@@ -458,7 +518,7 @@ async def handle_self_settings_turn_check(
     def _abort_if_stale() -> bool:
         if float(clock()) - origin_created_at > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS:
             return True
-        if service.get_settings_write_generation() != gen0:
+        if service.get_settings_write_generation(lanlan_name) != gen0:
             return True
         return not _is_same_live_conversation(
             lanlan_name,
@@ -665,7 +725,7 @@ async def handle_self_settings_turn_check(
                     )
                 elif (
                     float(clock()) - origin_created_at > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS
-                    or service.get_settings_write_generation() != gen0
+                    or service.get_settings_write_generation(lanlan_name) != gen0
                 ):
                     outcome = SelfSettingsTurnCheckOutcome(
                         verdict=verdict,
@@ -833,20 +893,50 @@ async def handle_self_settings_turn_check(
                     setting_key=spec.key,
                     model_calls=calls,
                 )
-            elif await active_ledger.has_recent_applied_change(
-                lanlan_name,
-                spec.key,
-                within_seconds=QUERY_RECENT_SECONDS,
-            ):
-                outcome = SelfSettingsTurnCheckOutcome(
-                    verdict=verdict,
-                    action="",
-                    reason="recent_ledger_match",
-                    setting_key=spec.key,
-                    model_calls=calls,
-                )
             else:
-                if _abort_if_stale():
+                is_undo_claim = _looks_like_undo_claim(user_text, resolved_task, reply_text)
+                latest_fn = getattr(active_ledger, "latest_recent_applied_change", None)
+                recent_record: dict[str, Any] | None = None
+                recent_matched = False
+                if callable(latest_fn):
+                    recent_record = await latest_fn(
+                        lanlan_name,
+                        spec.key,
+                        within_seconds=SELF_SETTINGS_CLAIMED_DONE_RECENT_SECONDS,
+                        include_rollbacks=is_undo_claim,
+                        now_ts=float(clock()),
+                    )
+                    recent_matched = isinstance(recent_record, dict)
+                else:
+                    recent_matched = bool(
+                        await active_ledger.has_recent_applied_change(
+                            lanlan_name,
+                            spec.key,
+                            within_seconds=SELF_SETTINGS_CLAIMED_DONE_RECENT_SECONDS,
+                        )
+                    )
+                if recent_matched and isinstance(recent_record, dict):
+                    ok, current_val = await service.read_current_setting_value(
+                        spec,
+                        lanlan_name,
+                        session_manager={lanlan_name: mgr},
+                    )
+                    if ok:
+                        if not _setting_value_matches(spec, current_val, recent_record.get("new_value")):
+                            recent_matched = False
+                        elif extraction.claimed_value_provided and extraction.claimed_value is not None:
+                            val_ok, coerced, _err = validate_and_coerce_value(spec, extraction.claimed_value)
+                            if val_ok and not _setting_value_matches(spec, current_val, coerced):
+                                recent_matched = False
+                if recent_matched:
+                    outcome = SelfSettingsTurnCheckOutcome(
+                        verdict=verdict,
+                        action="",
+                        reason="recent_ledger_match",
+                        setting_key=spec.key,
+                        model_calls=calls,
+                    )
+                elif _abort_if_stale():
                     outcome = SelfSettingsTurnCheckOutcome(
                         verdict=verdict,
                         reason="stale",
@@ -960,6 +1050,7 @@ async def run_local_self_settings_turn_check(
     ledger: SelfSettingsLedger | None = None,
     config_manager: Any = None,
     clock: Callable[[], float] = time.time,
+    initial_write_generation: int | None = None,
 ) -> SelfSettingsTurnCheckOutcome:
     """In-process NekoPower-OFF turn check reusing ``utils.turn_check.judge_turn_with_llm``.
 
@@ -982,7 +1073,27 @@ async def run_local_self_settings_turn_check(
 
     norm_lang = normalize_self_settings_lang(lang)
     started_at = float(clock())
-    gen0 = service.get_settings_write_generation()
+    has_initial_gen = (
+        isinstance(initial_write_generation, int)
+        and not isinstance(initial_write_generation, bool)
+    )
+    gen0 = (
+        int(initial_write_generation)
+        if has_initial_gen
+        else service.get_settings_write_generation(lanlan_name)
+    )
+    if has_initial_gen and service.get_settings_write_generation(lanlan_name) != gen0:
+        outcome = SelfSettingsTurnCheckOutcome(verdict="skipped", reason="stale", aborted_stale=True)
+        _log_route(
+            path="nekopower_off",
+            lanlan_name=lanlan_name,
+            verdict="skipped",
+            raw_scope="",
+            effective_scope="",
+            promoted_by_guard=False,
+            outcome=outcome,
+        )
+        return outcome
     active_llm = llm or get_turn_check_llm()
     verdict = await judge_turn_with_llm(active_llm, bounded_user, bounded_reply, norm_lang)
     if verdict.kind == "none":

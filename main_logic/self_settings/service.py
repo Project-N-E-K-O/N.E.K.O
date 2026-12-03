@@ -123,7 +123,8 @@ _PERSONA_PRESET_OWNERSHIP_SEQ: dict[str, int] = {}
 _MISSING = object()
 _UI_LANGUAGE_BROADCAST_REVISION: int = 0
 _fallback_ui_language_lock: asyncio.Lock | None = None
-_settings_write_generation: int = 0
+_settings_global_write_generation: int = 0
+_settings_char_write_generations: dict[str, int] = {}
 
 # Late-binding L3 host hooks installed by main_routers/self_settings_router.py.
 _HOST_HOOKS: dict[str, Any] = {}
@@ -186,16 +187,28 @@ async def _record_ledger_change_shielded(
     return change, None
 
 
-def get_settings_write_generation() -> int:
-    """Return the current monotonic settings-write generation counter."""
-    return _settings_write_generation
+def get_settings_write_generation(lanlan_name: str | None = None) -> int:
+    """Return the monotonic settings-write generation for ``lanlan_name`` (or global aggregate)."""
+    name = lanlan_name.strip() if isinstance(lanlan_name, str) else ""
+    if name:
+        return _settings_global_write_generation + _settings_char_write_generations.get(name, 0)
+    return _settings_global_write_generation + sum(_settings_char_write_generations.values())
 
 
-def bump_settings_write_generation() -> int:
-    """Advance the monotonic settings-write generation after any setting mutation or card emission."""
-    global _settings_write_generation
-    _settings_write_generation += 1
-    return _settings_write_generation
+def bump_settings_write_generation(
+    lanlan_name: str | None = None,
+    *,
+    scope: str = "global",
+) -> int:
+    """Advance global or per-character monotonic settings-write generation after mutation or card emission."""
+    global _settings_global_write_generation
+    name = lanlan_name.strip() if isinstance(lanlan_name, str) else ""
+    norm_scope = (scope or "global").strip().lower()
+    if norm_scope in ("global", "user") or not name:
+        _settings_global_write_generation += 1
+        return get_settings_write_generation(name or None)
+    _settings_char_write_generations[name] = _settings_char_write_generations.get(name, 0) + 1
+    return get_settings_write_generation(name)
 
 
 def configure_host(**hooks: Any) -> None:
@@ -709,6 +722,31 @@ async def _read_current_setting_state(
         "target_scope": spec.scope,
         "target_name": lanlan_name if spec.scope == "character" else "",
     }
+
+
+async def read_current_setting_value(
+    spec: SettingSpec,
+    lanlan_name: str,
+    *,
+    session_manager: dict | None = None,
+) -> tuple[bool, Any]:
+    """Read the current effective value for ``spec``; fail-soft returns ``(False, None)``."""
+    if spec is None or not spec.is_writable:
+        return False, None
+    try:
+        state = await _read_current_setting_state(spec, lanlan_name, session_manager=session_manager)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.debug(
+            "[SelfSettings] read_current_setting_value failed key=%s err=%s",
+            getattr(spec, "key", ""),
+            type(exc).__name__,
+        )
+        return False, None
+    if not isinstance(state, dict) or "value" not in state:
+        return False, None
+    return True, state.get("value")
 
 
 _UNSET_EXPECTED = object()
@@ -2442,7 +2480,7 @@ async def apply_approved_card(
         rollback_change_id=card.rollback_change_id,
     )
     if res.get("success"):
-        bump_settings_write_generation()
+        bump_settings_write_generation(card.lanlan_name, scope=spec.scope)
     return res
 
 
@@ -2784,7 +2822,7 @@ async def rollback_change(
         }
 
     reverted_record = await active_ledger.get_change(change_id)
-    bump_settings_write_generation()
+    bump_settings_write_generation(lanlan_name, scope=spec.scope)
     rollback_resp: dict[str, Any] = {
         "success": True,
         "status_code": 200,
@@ -3132,7 +3170,7 @@ async def handle_self_settings_action(
             ledger=ledger,
         )
         if emitted:
-            bump_settings_write_generation()
+            bump_settings_write_generation(lanlan_name, scope=spec.scope)
         return {
             "status": "card_sent" if emitted else "unavailable",
             "text": card_text,
@@ -3344,7 +3382,7 @@ async def handle_self_settings_action(
                 "text": str(apply_res.get("error_summary") or loc_self_settings(RESULT_INVALID_REQUEST, norm_lang)),
                 "acted": False,
             }
-        bump_settings_write_generation()
+        bump_settings_write_generation(lanlan_name, scope=spec.scope)
         notes_parts: list[str] = []
         conflict_notes = conflict_report.summary_notes()
         if conflict_notes:
@@ -3385,7 +3423,7 @@ async def handle_self_settings_action(
         ledger=ledger,
     )
     if emitted:
-        bump_settings_write_generation()
+        bump_settings_write_generation(lanlan_name, scope=spec.scope)
     return {
         "status": "card_sent" if emitted else "unavailable",
         "setting_key": spec.key,

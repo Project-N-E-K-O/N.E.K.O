@@ -968,7 +968,15 @@ def connector(monkeypatch):
     def start():
         triggers: list[str] = []
 
-        async def turn_check(lanlan_name, trigger, messages, *, conversation_id=None, language=None):
+        async def turn_check(
+            lanlan_name,
+            trigger,
+            messages,
+            *,
+            conversation_id=None,
+            language=None,
+            settings_write_generation=None,
+        ):
             triggers.append(trigger)
             return True
 
@@ -1140,7 +1148,7 @@ async def test_a_turn_is_sent_once_with_both_sides_and_the_hint(published):
     from main_logic.self_settings.service import get_settings_write_generation
 
     calls, _ = published
-    expected_gen = get_settings_write_generation()
+    expected_gen = get_settings_write_generation("Lan")
 
     sent = await cross_server._publish_turn_check_with_fallback(
         "Lan", "turn_end", _EXCHANGE, conversation_id="conv-1", language="zh-TW"
@@ -1370,23 +1378,49 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
 
     on_calls: list[str] = []
     off_calls: list[dict] = []
-    first_started = asyncio.Event()
-    first_cancelled = asyncio.Event()
+    started_events: list[asyncio.Event] = []
+    cancelled_events: list[asyncio.Event] = []
     allow_finish = asyncio.Event()
 
-    async def fake_on(lanlan_name, trigger, messages, *, conversation_id=None, language=None):
+    async def fake_on(
+        lanlan_name,
+        trigger,
+        messages,
+        *,
+        conversation_id=None,
+        language=None,
+        settings_write_generation=None,
+    ):
         on_calls.append(trigger)
         return True
 
-    async def fake_off(lanlan_name, *, user_text, reply_text, conversation_id=None, language=None, source_message_ref=None):
-        off_calls.append({"user_text": user_text, "conversation_id": conversation_id})
-        if len(off_calls) == 1:
-            first_started.set()
-            try:
-                await allow_finish.wait()
-            except asyncio.CancelledError:
-                first_cancelled.set()
-                raise
+    async def fake_off(
+        lanlan_name,
+        *,
+        user_text,
+        reply_text,
+        conversation_id=None,
+        language=None,
+        source_message_ref=None,
+        initial_write_generation=None,
+    ):
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+        started_events.append(started)
+        cancelled_events.append(cancelled)
+        off_calls.append(
+            {
+                "user_text": user_text,
+                "conversation_id": conversation_id,
+                "initial_write_generation": initial_write_generation,
+            }
+        )
+        started.set()
+        try:
+            await allow_finish.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
 
     monkeypatch.setattr(cross_server, "_post_memory_server", memory)
     monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", fake_on)
@@ -1413,14 +1447,173 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
         # 2. Setting cue while OFF: spawns local sidecar ONLY (strictly mutually exclusive with ON).
         for item in (_said("帮我打开悬浮字幕"), _replied("好，这就开"), {"type": "system", "data": "turn end"}):
             queue.put_nowait(item)
-        await asyncio.wait_for(first_started.wait(), timeout=2.0)
+        await _drained(queue)
+        assert len(started_events) == 1
+        await asyncio.wait_for(started_events[0].wait(), timeout=2.0)
         assert on_calls == []
         assert len(off_calls) == 1 and off_calls[0]["conversation_id"] == "conv-off-1"
 
-        # 3. Newer user input supersedes and cancels the older in-flight OFF sidecar immediately.
-        queue.put_nowait(_said("等等先别管"))
-        await asyncio.wait_for(first_cancelled.wait(), timeout=2.0)
+        # 3. R2-2: Follow-up user transcript ("谢谢") MUST NOT cancel the in-flight local turn check.
+        queue.put_nowait(_said("谢谢"))
+        await _drained(queue)
+        await asyncio.sleep(0.02)
+        assert cancelled_events[0].is_set() is False
+
+        # 4. Next turn end with a new setting cue supersedes and cancels slot #0, spawning slot #1.
+        for item in (_replied("不客气"), {"type": "system", "data": "turn end"}):
+            queue.put_nowait(item)
+        await _drained(queue)
+        for item in (_said("把反套话关掉"), _replied("好，关掉"), {"type": "system", "data": "turn end"}):
+            queue.put_nowait(item)
+        await _drained(queue)
+        await asyncio.wait_for(cancelled_events[0].wait(), timeout=2.0)
+        assert len(started_events) == 2
+        await asyncio.wait_for(started_events[1].wait(), timeout=2.0)
+
+        # 5. renew session cancels the in-flight local turn check (#1).
+        queue.put_nowait({"type": "system", "data": "renew session"})
+        await _drained(queue)
+        await asyncio.wait_for(cancelled_events[1].wait(), timeout=2.0)
+
+        # 6. Spawn slot #2, then verify session end cancels it cleanly.
+        for item in (_said("帮我打开悬浮字幕"), _replied("马上"), {"type": "system", "data": "turn end"}):
+            queue.put_nowait(item)
+        await _drained(queue)
+        assert len(started_events) == 3
+        await asyncio.wait_for(started_events[2].wait(), timeout=2.0)
+        queue.put_nowait({"type": "system", "data": "session end"})
+        await _drained(queue)
+        await asyncio.wait_for(cancelled_events[2].wait(), timeout=2.0)
     finally:
         allow_finish.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_r2_4_snapshot_settings_write_generation_before_original_output_finish(monkeypatch):
+    from main_logic.self_settings import service as ss_service, turn_check as ss_turn_check
+
+    async def memory(endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+        return True, "", {}
+
+    on_captured: list[dict] = []
+    off_captured: list[dict] = []
+    off_done = asyncio.Event()
+    agent_enabled = [True]
+
+    async def fake_on(
+        lanlan_name,
+        trigger,
+        messages,
+        *,
+        conversation_id=None,
+        language=None,
+        settings_write_generation=None,
+    ):
+        on_captured.append(
+            {
+                "trigger": trigger,
+                "settings_write_generation": settings_write_generation,
+                "current_gen": ss_service.get_settings_write_generation(lanlan_name),
+            }
+        )
+        return True
+
+    async def fake_off(
+        lanlan_name,
+        *,
+        user_text,
+        reply_text,
+        conversation_id=None,
+        language=None,
+        source_message_ref=None,
+        initial_write_generation=None,
+    ):
+        off_captured.append(
+            {
+                "initial_write_generation": initial_write_generation,
+                "current_gen": ss_service.get_settings_write_generation(lanlan_name),
+            }
+        )
+        off_done.set()
+
+    orig_finish = cross_server.AssistantOriginalBuffer.finish
+
+    async def finish_with_concurrent_write(self, name, *args, **kwargs):
+        # Simulate a setting write arriving while original_output.finish() is awaiting.
+        ss_service.bump_settings_write_generation(name, scope="global")
+        return await orig_finish(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(cross_server, "_post_memory_server", memory)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", fake_on)
+    monkeypatch.setattr(cross_server, "_run_local_self_settings_turn_check", fake_off)
+    monkeypatch.setattr(cross_server.AssistantOriginalBuffer, "finish", finish_with_concurrent_write)
+
+    queue: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(
+        cross_server.run_sync_connector(
+            queue,
+            "Lan",
+            config={"monitor": False, "bullet": False},
+            agent_enabled_provider=lambda: agent_enabled[0],
+            conversation_id_provider=lambda: "conv-r2-4",
+        )
+    )
+    try:
+        # 1. NekoPower ON turn_end captures generation BEFORE finish() bumps it.
+        gen_before_on = ss_service.get_settings_write_generation("Lan")
+        for item in (_said("帮我打开悬浮字幕"), _replied("好的"), {"type": "system", "data": "turn end"}):
+            queue.put_nowait(item)
+        await _drained(queue)
+        assert len(on_captured) == 1
+        assert on_captured[0]["trigger"] == "turn_end"
+        assert on_captured[0]["settings_write_generation"] == gen_before_on
+        assert on_captured[0]["current_gen"] > gen_before_on
+
+        # 2. NekoPower OFF turn_end captures generation BEFORE finish() bumps it.
+        agent_enabled[0] = False
+        gen_before_off = ss_service.get_settings_write_generation("Lan")
+        for item in (_said("帮我打开悬浮字幕"), _replied("好的"), {"type": "system", "data": "turn end"}):
+            queue.put_nowait(item)
+        await _drained(queue)
+        await asyncio.wait_for(off_done.wait(), timeout=2.0)
+        assert len(off_captured) == 1
+        assert off_captured[0]["initial_write_generation"] == gen_before_off
+        assert off_captured[0]["current_gen"] > gen_before_off
+
+        # Passing that pre-finish generation into run_local_self_settings_turn_check aborts as stale BEFORE calling LLM.
+        llm_called = False
+
+        class _FailLLM:
+            async def complete(self, *args, **kwargs):
+                nonlocal llm_called
+                llm_called = True
+                raise AssertionError("stale local turn check must abort before Stage 1 LLM")
+
+        stale_out = await ss_turn_check.run_local_self_settings_turn_check(
+            lanlan_name="Lan",
+            user_text="帮我打开悬浮字幕",
+            reply_text="好的",
+            lang="zh",
+            conversation_id="conv-r2-4",
+            llm=_FailLLM(),
+            initial_write_generation=gen_before_off,
+        )
+        assert stale_out.aborted_stale is True
+        assert stale_out.reason == "stale"
+        assert llm_called is False
+
+        # 3. NekoPower ON session_end (cut off mid-turn) also captures generation BEFORE finish().
+        agent_enabled[0] = True
+        gen_before_se = ss_service.get_settings_write_generation("Lan")
+        for item in (_said("帮我打开字幕"), _replied("好"), {"type": "system", "data": "session end"}):
+            queue.put_nowait(item)
+        await _drained(queue)
+        assert len(on_captured) == 2
+        assert on_captured[1]["trigger"] == "session_end"
+        assert on_captured[1]["settings_write_generation"] == gen_before_se
+        assert on_captured[1]["current_gen"] > gen_before_se
+    finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

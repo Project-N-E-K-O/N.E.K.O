@@ -222,6 +222,7 @@ class _SettingCues:
     """Compiled self-settings cue patterns, built lazily on first use."""
 
     _gate: list[re.Pattern[str]] | None = None
+    _strict: list[re.Pattern[str]] | None = None
     _external_subjects: list[re.Pattern[str]] | None = None
 
     @classmethod
@@ -231,6 +232,14 @@ class _SettingCues:
 
             cls._gate = _compile_cue_table(SELF_SETTINGS_TURN_CHECK_CUES)
         return cls._gate
+
+    @classmethod
+    def strict(cls) -> list[re.Pattern[str]]:
+        if cls._strict is None:
+            from config.prompts.prompts_self_settings import SELF_SETTINGS_TURN_CHECK_STRICT_CUES
+
+            cls._strict = _compile_cue_table(SELF_SETTINGS_TURN_CHECK_STRICT_CUES)
+        return cls._strict
 
     @classmethod
     def external_subjects(cls) -> list[re.Pattern[str]]:
@@ -260,11 +269,18 @@ def looks_like_settings_request(user_text: str, reply_text: str = "") -> bool:
 def looks_like_strict_neko_setting(user_text: str, task: str = "") -> bool:
     """Zero-token strict guard: whether an ``external`` verdict clearly names a N.E.K.O. setting.
 
-    Reuses ``looks_like_settings_request`` while suppressing whenever an external OS,
-    browser, media-file, or third-party app subject is mentioned so C-class traps stay
-    on the external route.
+    Uses ``SELF_SETTINGS_TURN_CHECK_STRICT_CUES`` (unambiguous N.E.K.O., character,
+    dialogue, or canonical setting cues) while suppressing whenever an external OS,
+    browser, document, developer-tool, or third-party app subject is mentioned so
+    external requests stay on the external route.
     """
-    return looks_like_settings_request(user_text, task) and not has_external_subject_cue(user_text, task)
+    combined = "\n".join(part for part in (str(user_text or "").strip(), str(task or "").strip()) if part)
+    if not combined:
+        return False
+    return (
+        any(pattern.search(combined) for pattern in _SettingCues.strict())
+        and not has_external_subject_cue(user_text, task)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -371,7 +387,7 @@ class ConfiguredTurnCheckLLM:
     """Turn-check LLM client backed by the configured ``recognition`` and ``decision`` slots."""
 
     def __init__(self) -> None:
-        self._clients: dict[tuple[Any, ...], Any] = {}
+        self._clients: dict[int, tuple[tuple[Any, ...], Any]] = {}
 
     async def decide(
         self,
@@ -413,19 +429,28 @@ class ConfiguredTurnCheckLLM:
 
         config = await asyncio.to_thread(get_config_manager(migrate=False).get_model_api_config, "recognition")
         key = ("recognition", config.get("api_key"), config.get("base_url"), config.get("model"), config.get("provider_type"), budget)
-        client = self._clients.get(key)
-        if client is None:
-            client = await create_chat_llm_async(
-                model=config["model"],
-                base_url=config["base_url"],
-                api_key=config["api_key"],
-                max_completion_tokens=budget,
-                max_retries=0,
-                timeout=120.0,
-                keepalive_expiry=DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
-                provider_type=config.get("provider_type"),
-            )
-            self._clients[key] = client
+        cached = self._clients.get(budget)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        client = await create_chat_llm_async(
+            model=config["model"],
+            base_url=config["base_url"],
+            api_key=config["api_key"],
+            max_completion_tokens=budget,
+            max_retries=0,
+            timeout=120.0,
+            keepalive_expiry=DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
+            provider_type=config.get("provider_type"),
+        )
+        previous = self._clients.get(budget)
+        self._clients[budget] = (key, client)
+        if previous is not None and previous[1] is not client:
+            closer = getattr(previous[1], "aclose", None)
+            if closer is not None:
+                try:
+                    await closer()
+                except Exception:  # noqa: BLE001 - closing replaced client is best effort
+                    logger.debug("closing a superseded turn-check LLM client failed", exc_info=True)
         return client
 
     async def complete(self, tier: str, messages: list[dict[str, Any]]) -> str:
@@ -441,8 +466,8 @@ class ConfiguredTurnCheckLLM:
 
     async def aclose(self) -> None:
         """Close all cached turn-check HTTP/LLM clients."""
-        clients, self._clients = list(self._clients.values()), {}
-        for client in clients:
+        entries, self._clients = list(self._clients.values()), {}
+        for _key, client in entries:
             closer = getattr(client, "aclose", None)
             if closer is None:
                 continue

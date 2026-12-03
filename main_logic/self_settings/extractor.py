@@ -89,6 +89,8 @@ class TurnCheckExtractionResult:
     setting_key: str | None = None
     reason: str = ""
     used_llm: bool = False
+    claimed_value: Any = None
+    claimed_value_provided: bool = False
 
 
 def extract_fast_path(
@@ -437,6 +439,8 @@ async def extract_turn_check_lookup_intent(
             used_llm=True,
         )
 
+    raw_claimed = parsed.get("value") if "value" in parsed else None
+    claimed_provided = "value" in parsed and raw_claimed is not None
     return TurnCheckExtractionResult(
         status=EXTRACTION_STATUS_MATCHED,
         intent=ExtractedIntent(
@@ -451,6 +455,8 @@ async def extract_turn_check_lookup_intent(
         ),
         setting_key=spec.key,
         used_llm=True,
+        claimed_value=raw_claimed if claimed_provided else None,
+        claimed_value_provided=claimed_provided,
     )
 
 

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import json
 import logging
 import socket
 import time
@@ -1015,14 +1014,21 @@ async def test_promised_failed_superseded_conversation_marks_aborted_stale(env, 
         # Promised allows fallback when enabled (guided/denied keys stop as matched, not fallback).
         ("promised", True, False, "settings", "帮我查上海天气", "查上海天气", True),
         ("promised", True, True, "external", "帮我打开悬浮字幕", "打开悬浮字幕", True),
-        # Unable / claimed_done block fallback when no external subject AND (promoted OR raw_scope=="settings" OR cue).
-        ("unable", True, True, "external", "任何文本", "任何任务", False),
-        ("claimed_done", True, True, "external", "任何文本", "任何任务", False),
+        # R2-1: promoted_by_guard=True means Stage 1 originally said "external" and extractor found
+        # no_setting_match -> MUST return True so external corrections are never swallowed!
+        ("unable", True, True, "external", "任何文本", "任何任务", True),
+        ("claimed_done", True, True, "external", "任何文本", "任何任务", True),
+        ("unable", True, True, "external", "帮我打开悬浮字幕", "打开悬浮字幕", True),
+        # When promoted_by_guard=False and no external subject, raw_scope=="settings" or strict N.E.K.O. cue blocks fallback.
         ("unable", True, False, "settings", "帮我改一下这个内部选项", "改内部选项", False),
         ("claimed_done", True, False, "settings", "我已经改好那个内部选项了", "改内部选项", False),
         ("unable", True, False, "", "把使魔权限全打开", "把使魔权限全打开", False),
-        ("unable", True, False, "", "帮我关掉隐私模式", "关掉隐私模式", False),
-        ("claimed_done", True, False, "", "已经帮你打开权限设置了", "打开权限设置", False),
+        ("unable", True, False, "", "帮我关掉视觉隐私", "关掉视觉隐私", False),
+        ("claimed_done", True, False, "", "已经帮你把反套话关掉了", "关反套话", False),
+        # Generic ambiguous phrases (NOT in STRICT_CUES) without raw_scope=="settings" allow external fallback.
+        ("unable", True, False, "", "find my api key", "find api key", True),
+        ("unable", True, False, "", "change the language of this file", "change file language", True),
+        ("unable", True, False, "", "enable auto start for my script", "enable auto start", True),
         # C-class external traps (external subject present) MUST STILL be allowed to fall back even if raw_scope=="settings".
         ("unable", True, False, "settings", "帮我开启OBS的语音降噪", "开启OBS语音降噪", True),
         ("unable", True, False, "settings", "帮我打开Chrome的隐私模式", "打开Chrome隐私模式", True),
@@ -1086,7 +1092,8 @@ async def test_unable_no_setting_match_suppresses_external_fallback_for_neko_set
     assert out_perm.reason == "no_setting_match"
     assert fallback_calls == []
 
-    # 2. Event handoff carrying promoted_by_guard=True suppresses external fallback on unable even for generic text.
+    # 2. R2-1: Event handoff carrying promoted_by_guard=True (Stage 1 originally said "external")
+    # MUST fall back to external once extractor confirms no_setting_match, never swallowing external correction.
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": None})
     out_promoted = await ss_turn_check.handle_self_settings_turn_check_event(
         {
@@ -1099,6 +1106,7 @@ async def test_unable_no_setting_match_suppresses_external_fallback_for_neko_set
             "lang": "zh",
             "conversation_id": "conv-live-1",
             "allow_external_fallback": True,
+            "raw_scope": "external",
             "promoted_by_guard": True,
         },
         session_manager_getter=lambda name: env.managers.get(name),
@@ -1107,9 +1115,11 @@ async def test_unable_no_setting_match_suppresses_external_fallback_for_neko_set
         fallback_publisher=_pub,
     )
     assert out_promoted is not None
-    assert out_promoted.action == ""
-    assert out_promoted.fallback_sent is False
-    assert fallback_calls == []
+    assert out_promoted.action == "fallback_external"
+    assert out_promoted.fallback_sent is True
+    assert len(fallback_calls) == 1
+    assert fallback_calls[0]["original_event_id"] == "ev-r1-promoted-guard"
+    fallback_calls.clear()
 
     # 3. Event handoff carrying raw_scope="settings" without external subject suppresses external fallback on unable.
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": None})
@@ -1141,7 +1151,7 @@ async def test_unable_no_setting_match_suppresses_external_fallback_for_neko_set
 @pytest.mark.asyncio
 async def test_cross_process_settings_write_generation_aborts_stale_handoff(env, monkeypatch) -> None:
     # Capture baseline generation when the original turn_check_request was sent.
-    baseline_gen = service.get_settings_write_generation()
+    baseline_gen = service.get_settings_write_generation("Lan")
 
     # Before the handoff returns from agent_server, a setting write succeeds in the same conversation.
     apply_res = await service.handle_self_settings_action(
@@ -1165,7 +1175,7 @@ async def test_cross_process_settings_write_generation_aborts_stale_handoff(env,
         ),
     )
     assert apply_res["status"] == "applied"
-    assert service.get_settings_write_generation() > baseline_gen
+    assert service.get_settings_write_generation("Lan") > baseline_gen
 
     extractor_called = False
 
@@ -1348,3 +1358,308 @@ async def test_abort_if_stale_rechecks_ttl_after_slow_extraction(env, monkeypatc
     snap = await env.prefs.aload_global_conversation_settings_snapshot()
     assert snap.settings["subtitleEnabled"] is False
     assert env.mgr.proactive_callbacks == []
+
+
+@pytest.mark.asyncio
+async def test_r2_1_promised_word_document_stays_external_and_never_mutates_settings(env) -> None:
+    # Stage 1 classifies "change the language of my Word document to French" as external;
+    # the strict guard MUST NOT promote it to settings or mutate any N.E.K.O. setting.
+    llm = FakeDecisionLLM(
+        turn=[{"verdict": "promised", "scope": "external", "task": "change the language of my Word document to French"}]
+    )
+    out = await ss_turn_check.run_local_self_settings_turn_check(
+        lanlan_name="Lan",
+        user_text="change the language of my Word document to French",
+        reply_text="Sure, I will change the language of your Word document right away.",
+        lang="en",
+        conversation_id="conv-live-1",
+        llm=llm,
+        session_manager_getter=lambda name: env.managers.get(name),
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out.reason == "external_ignored_off"
+    assert out.action == ""
+    assert env.mgr.proactive_callbacks == []
+    assert env.mgr.passive_callbacks == []
+
+
+@pytest.mark.asyncio
+async def test_r2_3_claimed_done_120s_window_rollback_drift_and_target_value_checks(env, monkeypatch) -> None:
+    now = time.time()
+
+    # Record a real applied change for subtitleEnabled=True and align stored value.
+    await env.prefs.asave_global_conversation_settings({"subtitleEnabled": True})
+    change = await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="subtitleEnabled",
+        target_scope="global",
+        risk="low",
+        via="tool",
+        old_value=False,
+        new_value=True,
+    )
+
+    # 1. Record older than 120s MUST NOT satisfy claimed_done -> emits no_record correction.
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled"})
+    env.mgr.proactive_callbacks.clear()
+    out_old = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="打开字幕",
+        user_text="你刚才帮我打开字幕了吗",
+        reply_text="已经帮你打开字幕啦",
+        lang="zh",
+        event_id="ev-r2-3-old-120s",
+        conversation_id="conv-live-1",
+        clock=lambda: now + 130.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_old.action == "corrected"
+    assert out_old.reason == "no_record"
+    assert len(env.mgr.proactive_callbacks) == 1
+
+    # 2. Panel manually drifted current value back to False -> ledger match invalidated -> no_record!
+    await env.prefs.asave_global_conversation_settings({"subtitleEnabled": False})
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled"})
+    env.mgr.proactive_callbacks.clear()
+    out_drifted = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="打开字幕",
+        user_text="字幕打开了吗",
+        reply_text="已经打开字幕了",
+        lang="zh",
+        event_id="ev-r2-3-panel-drift",
+        conversation_id="conv-live-1",
+        clock=lambda: now + 5.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_drifted.action == "corrected"
+    assert out_drifted.reason == "no_record"
+    assert len(env.mgr.proactive_callbacks) == 1
+
+    # 3. Rollback record (via="rollback") under non-undo claim -> no_record; under undo claim -> recent_ledger_match!
+    await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="subtitleEnabled",
+        target_scope="global",
+        risk="low",
+        via="rollback",
+        old_value=True,
+        new_value=False,
+        reverts_change_id=change["change_id"],
+    )
+    # Current value is False (matches rollback's new_value=False).
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled"})
+    env.mgr.proactive_callbacks.clear()
+    out_rb_non_undo = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="打开字幕",
+        user_text="帮我打开字幕",
+        reply_text="已经帮你打开字幕了",
+        lang="zh",
+        event_id="ev-r2-3-rb-non-undo",
+        conversation_id="conv-live-1",
+        clock=lambda: now + 10.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_rb_non_undo.action == "corrected"
+    assert out_rb_non_undo.reason == "no_record"
+
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled"})
+    env.mgr.proactive_callbacks.clear()
+    out_rb_undo = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="撤销字幕修改",
+        user_text="帮我撤销刚才的字幕修改",
+        reply_text="已经帮你撤销恢复回去了",
+        lang="zh",
+        event_id="ev-r2-3-rb-undo",
+        conversation_id="conv-live-1",
+        clock=lambda: now + 10.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_rb_undo.action == ""
+    assert out_rb_undo.reason == "recent_ledger_match"
+    assert env.mgr.proactive_callbacks == []
+
+    # 4. Adjacent turn claimed a DIFFERENT target value (stored=120, claimed=300) -> no_record!
+    await env.prefs.asave_global_conversation_settings({"proactiveChatInterval": 120})
+    await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="proactiveChatInterval",
+        target_scope="global",
+        risk="low",
+        via="tool",
+        old_value=60,
+        new_value=120,
+    )
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "proactiveChatInterval", "value": 300})
+    env.mgr.proactive_callbacks.clear()
+    out_mismatch = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="把主动搭话间隔改成300秒",
+        user_text="帮我把搭话间隔改成300秒",
+        reply_text="已经帮你改成300秒啦",
+        lang="zh",
+        event_id="ev-r2-3-claimed-mismatch",
+        conversation_id="conv-live-1",
+        clock=lambda: now + 15.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_mismatch.action == "corrected"
+    assert out_mismatch.reason == "no_record"
+
+    # 5. Reply omitted target value (or value is None) -> preserves read-only get spec, matches ledger, NEVER falls back!
+    fallback_calls: list[dict[str, Any]] = []
+
+    async def _pub(**kwargs: Any) -> bool:
+        fallback_calls.append(kwargs)
+        return True
+
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "proactiveChatInterval", "value": None})
+    ext_res = await extractor.extract_turn_check_lookup_intent(
+        request="搭话间隔改好了",
+        raw_user_text="搭话间隔改好了吗",
+        config_manager=env.cm,
+    )
+    assert ext_res.status == extractor.EXTRACTION_STATUS_MATCHED
+    assert ext_res.intent is not None and ext_res.intent.action == "get" and ext_res.intent.value is None
+    assert ext_res.claimed_value_provided is False
+
+    env.mgr.proactive_callbacks.clear()
+    out_omitted = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="搭话间隔",
+        user_text="搭话间隔改好了吗",
+        reply_text="已经改好啦",
+        lang="zh",
+        event_id="ev-r2-3-omitted-val",
+        conversation_id="conv-live-1",
+        allow_external_fallback=True,
+        clock=lambda: now + 15.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+        fallback_publisher=_pub,
+    )
+    assert out_omitted.action == ""
+    assert out_omitted.reason == "recent_ledger_match"
+    assert out_omitted.fallback_sent is False
+    assert fallback_calls == []
+
+
+def test_r2_6_get_live_conversation_id_uses_opaque_token_without_memory_address() -> None:
+    mgr1 = SimpleNamespace(is_active=True, session_start_time="2026-12-03T10:00:00Z")
+    cid1a = ss_turn_check.get_live_conversation_id(mgr1)
+    cid1b = ss_turn_check.get_live_conversation_id(mgr1)
+    assert cid1a is not None and cid1a == cid1b
+    assert str(id(mgr1)) not in cid1a
+    assert cid1a.startswith("conv:")
+
+    # Renewing session timestamp mints a fresh opaque token.
+    mgr1.session_start_time = "2026-12-03T11:00:00Z"
+    cid1c = ss_turn_check.get_live_conversation_id(mgr1)
+    assert cid1c is not None and cid1c != cid1a
+    assert str(id(mgr1)) not in cid1c
+
+    # Distinct manager with identical timestamp receives a distinct opaque token.
+    mgr2 = SimpleNamespace(is_active=True, session_start_time="2026-12-03T11:00:00Z")
+    cid2 = ss_turn_check.get_live_conversation_id(mgr2)
+    assert cid2 is not None and cid2 != cid1c
+
+    # Read-only slotted object without _turn_check_conv_token slot falls back deterministically without id(mgr).
+    class _ReadOnlyMgr:
+        __slots__ = ("is_active", "lanlan_name", "session_start_time")
+
+        def __init__(self, lanlan_name: str, stamp: str) -> None:
+            self.is_active = True
+            self.lanlan_name = lanlan_name
+            self.session_start_time = stamp
+
+    ro = _ReadOnlyMgr("Lan", "2026-12-03T12:00:00Z")
+    ro_a = ss_turn_check.get_live_conversation_id(ro)
+    ro_b = ss_turn_check.get_live_conversation_id(ro)
+    assert ro_a is not None and ro_a == ro_b
+    assert str(id(ro)) not in ro_a
+    assert ro_a.startswith("conv:ro:")
+
+
+@pytest.mark.asyncio
+async def test_r2_6_per_character_write_generation_isolates_character_scope_from_other_characters(
+    env, monkeypatch
+) -> None:
+    mgr_b = _FakeManager(lanlan_name="NekoB", conversation_id="conv-b-1")
+    env.managers["NekoB"] = mgr_b
+
+    gen_a0 = service.get_settings_write_generation("Lan")
+    gen_b0 = service.get_settings_write_generation("NekoB")
+
+    # Character-scoped write on NekoB bumps ONLY NekoB, NOT Lan.
+    service.bump_settings_write_generation("NekoB", scope="character")
+    assert service.get_settings_write_generation("NekoB") > gen_b0
+    assert service.get_settings_write_generation("Lan") == gen_a0
+
+    # Lan's handoff carrying gen_a0 is NOT considered stale by NekoB's character-scoped write.
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True},
+    )
+    out_a = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r2-6-char-iso-a",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "打开字幕",
+            "user_text": "帮我打开字幕",
+            "reply_text": "好的我帮你打开",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "settings_write_generation": gen_a0,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_a is not None
+    assert out_a.aborted_stale is False
+    assert out_a.action == "applied"
+
+    # That global write (subtitleEnabled, scope="global") bumps BOTH Lan AND NekoB -> both see stale!
+    assert service.get_settings_write_generation("Lan") > gen_a0
+    assert service.get_settings_write_generation("NekoB") > gen_b0 + 1
+
+    gen_a1 = service.get_settings_write_generation("Lan")
+    gen_b1 = service.get_settings_write_generation("NekoB")
+    service.bump_settings_write_generation("NekoB", scope="global")
+    assert service.get_settings_write_generation("Lan") > gen_a1
+    assert service.get_settings_write_generation("NekoB") > gen_b1
+
+    out_a_stale = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r2-6-global-stale-a",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "关闭字幕",
+            "user_text": "帮我关闭字幕",
+            "reply_text": "好的",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "settings_write_generation": gen_a1,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_a_stale is not None
+    assert out_a_stale.aborted_stale is True
+    assert out_a_stale.reason == "stale"

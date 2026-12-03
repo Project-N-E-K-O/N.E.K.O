@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sqlite3
@@ -346,6 +346,56 @@ class SelfSettingsLedger:
             setting_key=setting_key,
         )
 
+    def _latest_recent_applied_change_sync(
+        self,
+        *,
+        lanlan_name: str,
+        setting_key: str,
+        within_seconds: float,
+        include_rollbacks: bool = False,
+        now_ts: float | None = None,
+    ) -> dict[str, Any] | None:
+        if not setting_key or within_seconds <= 0:
+            return None
+        anchor = float(now_ts) if now_ts is not None else datetime.now(timezone.utc).timestamp()
+        cutoff_dt = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(
+            seconds=anchor - float(within_seconds)
+        )
+        cutoff = cutoff_dt.isoformat(timespec="microseconds").replace("+00:00", "Z")
+        clauses = ["status = 'applied'", "setting_key = ?", "created_at >= ?"]
+        params: list[Any] = [setting_key, cutoff]
+        if not include_rollbacks:
+            clauses.append("via != 'rollback'")
+        if lanlan_name:
+            clauses.append("(lanlan_name = ? OR target_scope IN ('global', 'user'))")
+            params.append(lanlan_name)
+        sql = (
+            f"SELECT * FROM setting_changes WHERE {' AND '.join(clauses)} "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1"
+        )
+        with closing(self._connect_sync()) as conn:
+            row = conn.execute(sql, params).fetchone()
+            return _row_to_dict(row) if row is not None else None
+
+    async def latest_recent_applied_change(
+        self,
+        lanlan_name: str,
+        setting_key: str,
+        *,
+        within_seconds: float,
+        include_rollbacks: bool = False,
+        now_ts: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Return the newest applied ledger row for ``setting_key`` within ``within_seconds``."""
+        return await asyncio.to_thread(
+            self._latest_recent_applied_change_sync,
+            lanlan_name=lanlan_name,
+            setting_key=setting_key,
+            within_seconds=within_seconds,
+            include_rollbacks=include_rollbacks,
+            now_ts=now_ts,
+        )
+
     def _has_recent_applied_change_sync(
         self,
         *,
@@ -353,28 +403,15 @@ class SelfSettingsLedger:
         setting_key: str,
         within_seconds: float,
     ) -> bool:
-        if not setting_key or within_seconds <= 0:
-            return False
-        cutoff = (
-            datetime.fromtimestamp(
-                datetime.now(timezone.utc).timestamp() - float(within_seconds),
-                tz=timezone.utc,
+        return (
+            self._latest_recent_applied_change_sync(
+                lanlan_name=lanlan_name,
+                setting_key=setting_key,
+                within_seconds=within_seconds,
+                include_rollbacks=True,
             )
-            .isoformat(timespec="microseconds")
-            .replace("+00:00", "Z")
+            is not None
         )
-        clauses = ["status = 'applied'", "setting_key = ?", "created_at >= ?"]
-        params: list[Any] = [setting_key, cutoff]
-        if lanlan_name:
-            clauses.append("(lanlan_name = ? OR target_scope IN ('global', 'user'))")
-            params.append(lanlan_name)
-        sql = (
-            f"SELECT 1 FROM setting_changes WHERE {' AND '.join(clauses)} "
-            "ORDER BY created_at DESC, rowid DESC LIMIT 1"
-        )
-        with closing(self._connect_sync()) as conn:
-            row = conn.execute(sql, params).fetchone()
-            return row is not None
 
     async def has_recent_applied_change(
         self,

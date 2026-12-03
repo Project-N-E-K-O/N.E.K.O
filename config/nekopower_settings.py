@@ -106,6 +106,10 @@ SELF_SETTINGS_TURN_CHECK_TTL_SECONDS = 60.0
 """Maximum wall-clock age of a queued self-settings turn-check handoff or
 external fallback before it is dropped as stale."""
 
+SELF_SETTINGS_CLAIMED_DONE_RECENT_SECONDS = 120.0
+"""Maximum age of an applied self-settings ledger record that satisfies a
+``claimed_done`` turn check without flagging a missing change."""
+
 QUESTION_TEXT_MAX_TOKENS = 300
 """Cap on a commission's question as it is put to her to pass on."""
 

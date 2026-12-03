@@ -186,29 +186,46 @@ async def test_judge_turn_with_llm_defaults_template_echo_scope_to_external() ->
         ("Включи субтитры пожалуйста", True, True),
         ("Activa los subtítulos por favor", True, True),
         ("Ative as legendas por favor", True, True),
-        ("帮我关掉隐私模式", True, True),
+        ("帮我关掉隐私模式", True, False),
+        ("帮我关掉视觉隐私", True, True),
         ("换个角色音色", True, True),
         ("把你的声音换一下", True, True),
         ("把界面语言改成英文", True, True),
         ("Please turn on edge peek", True, True),
         ("帮我把subtitleEnabled打开", True, True),
         ("把proactive.mode改成专注", True, True),
-        ("帮我改一下API密钥", True, True),
-        ("Can you change the API key", True, True),
+        ("帮我改一下API密钥", True, False),
+        ("Can you change the API key", True, False),
         ("帮我改一下自定义人设", True, True),
         ("把使魔权限全打开", True, True),
-        ("Grant all tool permissions", True, True),
+        ("Grant familiar permissions", True, True),
+        ("Grant all tool permissions", True, False),
         ("帮我开启自动回忆", True, True),
         ("Turn on memory recall", True, True),
-        ("以后叫我阿明", True, True),
-        ("以後叫我阿明", True, True),
-        ("改叫我老大", True, True),
-        ("Call me Alex from now on", True, True),
+        ("以后叫我阿明", True, False),
+        ("以後叫我阿明", True, False),
+        ("改叫我老大", True, False),
+        ("改口叫我阿明", True, True),
+        ("Call me Alex from now on", True, False),
         ("Turn off catgirl visit", True, True),
         ("Enable visit mode", True, True),
         ("お出かけモードをオフにして", True, True),
-        ("Please undo your last setting change", True, True),
-        ("undo the last setting change", True, True),
+        ("Please undo your last setting change", True, False),
+        ("undo the last setting change", True, False),
+        ("Please undo your last app setting change", True, True),
+        # Round 2 (R2-1): ride-hailing, documents, dev/cloud tools, and generic unbranded phrases MUST NOT promote!
+        ("call me a taxi", False, False),
+        ("call me an Uber", False, False),
+        ("change the language of my Word document to French", True, False),
+        ("find my OpenAI api key", True, False),
+        ("enable auto start for my docker container", True, False),
+        ("change the language of this file", True, False),
+        ("find my api key", True, False),
+        ("enable auto start for my script", True, False),
+        ("帮我打车去机场", False, False),
+        ("帮我改文档语言", True, False),
+        ("帮我修改这个文档的语言", False, False),
+        ("帮我配置Docker容器开机自启", True, False),
         # C-class external traps (including CJK + ASCII adjacency) MUST NOT trigger strict promotion.
         ("把Windows系统音量调小一点", False, False),
         ("把声音调大一点", False, False),
@@ -358,7 +375,58 @@ async def test_aclose_turn_check_llm_closes_and_resets_singleton() -> None:
             closed.append("closed")
 
     llm = turn_check.get_turn_check_llm()
-    llm._clients[("recognition", "k", "u", "m", None, 120)] = _FakeClient()
+    llm._clients[120] = (("recognition", "k", "u", "m", None, 120), _FakeClient())
     await turn_check.aclose_turn_check_llm()
     assert closed == ["closed"]
     assert turn_check._default_turn_check_llm is None
+
+
+@pytest.mark.asyncio
+async def test_configured_turn_check_llm_evicts_and_closes_client_on_config_change(monkeypatch) -> None:
+    created: list[Any] = []
+    closed: list[str] = []
+    current_cfg = {
+        "api_key": "key-1",
+        "base_url": "https://api.example.com/v1",
+        "model": "small-v1",
+        "provider_type": "openai",
+    }
+
+    class _FakeCM:
+        def get_model_api_config(self, tier: str) -> dict[str, Any]:
+            assert tier == "recognition"
+            return dict(current_cfg)
+
+    class _FakeClient:
+        def __init__(self, tag: str) -> None:
+            self.tag = tag
+
+        async def aclose(self) -> None:
+            closed.append(self.tag)
+
+    async def _fake_create_chat_llm_async(**kwargs: Any) -> Any:
+        c = _FakeClient(f"{kwargs['model']}:{kwargs['api_key']}")
+        created.append(c)
+        return c
+
+    monkeypatch.setattr("utils.config_manager.get_config_manager", lambda migrate=False: _FakeCM())
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", _fake_create_chat_llm_async)
+
+    llm = turn_check.ConfiguredTurnCheckLLM()
+    first = await llm._client(120)
+    second = await llm._client(120)
+    assert first is second
+    assert len(created) == 1
+    assert closed == []
+
+    # Switching model/api_key under the same budget evicts and acloses the old client.
+    current_cfg["model"] = "small-v2"
+    current_cfg["api_key"] = "key-2"
+    third = await llm._client(120)
+    assert third is not first
+    assert len(created) == 2
+    assert closed == ["small-v1:key-1"]
+    assert list(llm._clients.keys()) == [120]
+
+    await llm.aclose()
+    assert closed == ["small-v1:key-1", "small-v2:key-2"]

@@ -101,7 +101,25 @@ def _turn_to_check(messages: list[dict]) -> tuple[str, str, bool, str | None] | 
     return user_text, reply_text, bool(user_message.get("attachments")), source_ref
 
 
-async def _publish_turn_check_with_fallback(lanlan_name: str, trigger: str, messages: list[dict], *, conversation_id: str | None = None, language: str | None = None) -> bool:
+def _snapshot_settings_write_generation(lanlan_name: str | None = None) -> int | None:
+    """Snapshot the monotonic self-settings write generation for staleness fencing."""
+    try:
+        from main_logic.self_settings.service import get_settings_write_generation
+
+        return int(get_settings_write_generation(lanlan_name))
+    except Exception:
+        return None
+
+
+async def _publish_turn_check_with_fallback(
+    lanlan_name: str,
+    trigger: str,
+    messages: list[dict],
+    *,
+    conversation_id: str | None = None,
+    language: str | None = None,
+    settings_write_generation: int | None = None,
+) -> bool:
     """Ask the agent process to check the turn that just ended, via EventBus with ack/retry.
 
     Sent only for a turn the user started and in which she called no tool
@@ -141,13 +159,11 @@ async def _publish_turn_check_with_fallback(lanlan_name: str, trigger: str, mess
                 external_intent = gate_signal_for(lanlan_name, user_text)
             except Exception:
                 external_intent = None
-        settings_write_generation: int | None = None
-        try:
-            from main_logic.self_settings.service import get_settings_write_generation
-
-            settings_write_generation = int(get_settings_write_generation())
-        except Exception:
-            settings_write_generation = None
+        resolved_write_gen = (
+            settings_write_generation
+            if isinstance(settings_write_generation, int) and not isinstance(settings_write_generation, bool)
+            else _snapshot_settings_write_generation(lanlan_name)
+        )
         sent = await publish_turn_check_reliably(
             lanlan_name=lanlan_name,
             user_text=user_text,
@@ -158,7 +174,7 @@ async def _publish_turn_check_with_fallback(lanlan_name: str, trigger: str, mess
             external_intent=external_intent,
             language=language,
             **({"source_message_ref": source_ref} if source_ref else {}),
-            **({"settings_write_generation": settings_write_generation} if settings_write_generation is not None else {}),
+            **({"settings_write_generation": resolved_write_gen} if resolved_write_gen is not None else {}),
         )
         if sent:
             logger.debug("[%s] turn check forwarded with ack: trigger=%s", lanlan_name, trigger)
@@ -182,6 +198,7 @@ async def _run_local_self_settings_turn_check(
     conversation_id: str | None = None,
     language: str | None = None,
     source_message_ref: str | None = None,
+    initial_write_generation: int | None = None,
 ):
     """Run the NekoPower-OFF in-process self-settings turn check."""
     from main_logic.self_settings.turn_check import run_local_self_settings_turn_check
@@ -193,6 +210,7 @@ async def _run_local_self_settings_turn_check(
         lang=language or "en",
         conversation_id=conversation_id,
         source_message_ref=source_message_ref,
+        initial_write_generation=initial_write_generation,
     )
 
 
@@ -992,6 +1010,9 @@ async def _complete_session_end_memory_barrier(message: dict, lanlan_name: str) 
 
 # How long a stopping connector waits for its queued memory writes (see run_sync_connector).
 MEMORY_LANE_DRAIN_TIMEOUT_S = 1.5
+# Bounded teardown budget for cancelled NekoPower-OFF local turn checks so they never
+# crowd out memory_lane.join() inside the 3 s character-stop budget.
+LOCAL_TURN_CHECK_DRAIN_TIMEOUT_S = 0.25
 # Queued memory writes at which (and at each further multiple of which) a backlog warning is logged.
 MEMORY_LANE_BACKLOG_WARN = 50
 
@@ -1095,7 +1116,13 @@ async def run_sync_connector(
             draining_local_turn_check_tasks.add(task)
             task.cancel()
 
-    def _start_local_self_settings_turn_check(messages: list[dict], *, conversation_id: str | None, language: str | None) -> bool:
+    def _start_local_self_settings_turn_check(
+        messages: list[dict],
+        *,
+        conversation_id: str | None,
+        language: str | None,
+        settings_write_generation: int | None = None,
+    ) -> bool:
         nonlocal local_turn_check_task
         _cancel_local_turn_check()
         turn = _turn_to_check(messages)
@@ -1109,6 +1136,12 @@ async def run_sync_connector(
         if not looks_like_settings_request(user_text, reply_text):
             return False
 
+        resolved_write_gen = (
+            settings_write_generation
+            if isinstance(settings_write_generation, int) and not isinstance(settings_write_generation, bool)
+            else _snapshot_settings_write_generation(lanlan_name)
+        )
+
         async def _runner() -> None:
             try:
                 await _run_local_self_settings_turn_check(
@@ -1118,6 +1151,7 @@ async def run_sync_connector(
                     conversation_id=conversation_id,
                     language=language,
                     source_message_ref=source_ref,
+                    initial_write_generation=resolved_write_gen,
                 )
             except asyncio.CancelledError:
                 raise
@@ -1528,7 +1562,6 @@ async def run_sync_connector(
                                 user_input_live_frame_at, time.monotonic(),
                             ):
                                 user_input_live_vision = True
-                            _cancel_local_turn_check()
                             if user_input_cache == '':
                                 user_input_proof = message['data'].get('chat_original_source')
                                 await _try_send_json(sync_slot, {'type': 'user_activity'})  # Interrupt frontend audio playback.
@@ -1681,6 +1714,9 @@ async def run_sync_connector(
                                     await _try_send_json(sync_slot, {'type': 'turn end'})
                                     logger.debug("[%s] mirror turn end skipped for ordinary memory/analyzer", lanlan_name)
                                     continue
+                                # Snapshot write generation BEFORE awaiting original_output.finish() so
+                                # concurrent setting writes during finish() still trip staleness checks.
+                                turn_settings_write_generation = _snapshot_settings_write_generation(lanlan_name)
                                 # Terminal metadata excludes avatar/tool output before raw persistence.
                                 await original_output.finish(
                                     lanlan_name, message.get('chat_original_id'),
@@ -1817,6 +1853,7 @@ async def run_sync_connector(
                                                     messages=recent,
                                                     conversation_id=_current_conversation_id() or uuid.uuid4().hex,
                                                     language=_current_analyze_language(),
+                                                    settings_write_generation=turn_settings_write_generation,
                                                 )
                                                 if sent:
                                                     logger.debug(f"[{lanlan_name}] turn check sent (turn_end), messages={len(recent)}")
@@ -1825,6 +1862,7 @@ async def run_sync_connector(
                                                     recent,
                                                     conversation_id=_current_conversation_id(),
                                                     language=_current_analyze_language(),
+                                                    settings_write_generation=turn_settings_write_generation,
                                                 )
                                         elif acted_through_tools:
                                             _cancel_local_turn_check()
@@ -1861,6 +1899,7 @@ async def run_sync_connector(
                                 if shutdown_event.is_set():
                                     logger.info(f"[{lanlan_name}] 进程正在关闭，跳过session end处理")
                                     break
+                                session_settings_write_generation = _snapshot_settings_write_generation(lanlan_name)
                                 await original_output.finish(lanlan_name)
                                 
                                 # First process any unfinished user-input buffers.
@@ -1926,6 +1965,7 @@ async def run_sync_connector(
                                                     messages=recent,
                                                     conversation_id=_current_conversation_id() or uuid.uuid4().hex,
                                                     language=_current_analyze_language(),
+                                                    settings_write_generation=session_settings_write_generation,
                                                 )
                                                 if sent:
                                                     logger.debug(f"[{lanlan_name}] turn check sent (session_end), messages={len(recent)}")
@@ -2015,13 +2055,13 @@ async def run_sync_connector(
             try:
                 await asyncio.wait_for(
                     asyncio.gather(*pending_local, return_exceptions=True),
-                    timeout=MEMORY_LANE_DRAIN_TIMEOUT_S,
+                    timeout=LOCAL_TURN_CHECK_DRAIN_TIMEOUT_S,
                 )
             except asyncio.TimeoutError:
                 logger.debug(
-                    "[%s] local self_settings turn check tasks did not finish within %.1fs drain budget",
+                    "[%s] local self_settings turn check tasks did not finish within %.2fs drain budget",
                     lanlan_name,
-                    MEMORY_LANE_DRAIN_TIMEOUT_S,
+                    LOCAL_TURN_CHECK_DRAIN_TIMEOUT_S,
                 )
         # Give queued writes (a session-end settlement, say) a bounded chance to go out. The
         # character stop path waits 3 s for this task, so leave room for the cleanup below; what
