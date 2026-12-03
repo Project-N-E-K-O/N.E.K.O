@@ -2784,13 +2784,26 @@ class CorrectionsMixin:
                 removed_ts = _parse_clarification_ts(
                     removed_item.get("clarification_last_surfaced_at")
                 )
-                if removed_ts is not None:
-                    await self._awrite_clarification_last_surfaced_at(name, removed_ts)
                 assert_cloudsave_writable(
                     self._config_manager,
                     operation="save",
                     target=f"memory/{name}/persona_corrections.json",
                 )
+                if action == "keep_old" and (
+                    is_clarification_pending(removed_item)
+                    or removed_item.get("clarification_reopened")
+                ):
+                    synced = await asyncio.to_thread(
+                        self._sync_reopened_settled_markers_sync,
+                        name,
+                        [removed_item],
+                        persona,
+                        ts=time.time(),
+                    )
+                    if not synced:
+                        raise OSError("Failed to persist settled clarification watermark")
+                if removed_ts is not None:
+                    await self._awrite_clarification_last_surfaced_at(name, removed_ts)
                 await atomic_write_json_async(
                     self._corrections_path(name),
                     remaining,

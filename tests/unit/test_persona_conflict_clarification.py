@@ -2130,6 +2130,64 @@ def test_actively_reopened_clarification_resolved_keep_old_persists_settlement_m
     assert len(reopened_v3) == 1 and reopened_v3[0].get("clarification_reopened") is True
 
 
+def test_manual_keep_old_on_clarification_persists_settlement_marker(tmp_path):
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "住在北京"}]},
+    })
+    ref_v1 = {
+        "id": "ref_manual_ko",
+        "entity": "master",
+        "text": "住在上海",
+        "user_fact_reinforce_count": 1,
+        "user_confirm_count": 1,
+        "confirmed_at": "2026-11-01T10:00:00",
+    }
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_manual_ko",
+        new_initial_evidence=ref_v1,
+    ))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+    assert _read_corrections(tmp_path, _NAME)[0]["status"] == "needs_confirm"
+
+    # User manually resolves the needs_confirm row as keep_old.
+    res = asyncio.run(pm.aresolve_correction_manual(_NAME, 0, "keep_old"))
+    assert res["action"] == "keep_old"
+    assert _read_corrections(tmp_path, _NAME) == []
+
+    # Same unchanged reflection evidence MUST stay paused and NOT re-queue the conflict.
+    assert pm.has_pending_clarification_for_source(
+        _NAME, source="reflection", source_id="ref_manual_ko", initial_evidence=ref_v1,
+    ) is True
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_manual_ko",
+        new_initial_evidence=ref_v1,
+    ))
+    assert _read_corrections(tmp_path, _NAME) == []
+
+    # Genuine new confirmation (count=2) still reopens cleanly.
+    ref_v2 = {**ref_v1, "user_confirm_count": 2}
+    assert pm.has_pending_clarification_for_source(
+        _NAME, source="reflection", source_id="ref_manual_ko", initial_evidence=ref_v2,
+    ) is False
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_manual_ko",
+        new_initial_evidence=ref_v2,
+    ))
+    reopened = _read_corrections(tmp_path, _NAME)
+    assert len(reopened) == 1 and reopened[0].get("clarification_reopened") is True
+
+
+
 
 
 
