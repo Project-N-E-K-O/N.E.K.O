@@ -1,0 +1,742 @@
+"""Resumable offline cleanup of legacy in-game gameplay facts.
+
+Classifies historical private-chat facts predating ``first_run_cutoff_at``
+with a two-gate model check, consolidates each cleaned game's facts into an
+isolated historical shared-experience card (keyed under ``legacy:<title>``),
+cold-archives the raw gameplay facts with ``arbitration_reason =
+'legacy_ingame_cleanup'`` and no ``superseded_by``, and backs up the whole
+character directory before the first mutation.
+
+Reads no shared-experience store directly here; callers in ``app.memory_server``
+own card persistence and vector warmup so layer guards stay intact.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import unicodedata
+
+VERSION = 1
+MAINTENANCE_KEY = "legacyIngameCleanup"
+MARKER = "legacy_ingame_cleanup.json"
+ARCHIVE_REASON = "legacy_ingame_cleanup"
+EXPERIENCE_SOURCE = "legacy_cleanup"
+EXPERIENCE_KEY_PREFIX = "legacy:"
+BACKUP_DIR = "backups"
+BACKUP_PREFIX = "legacy-ingame-cleanup-"
+
+_TITLE_SIGNS = frozenset("+#")
+_OUTER_QUOTES = "\"'“”‘’«»《》〈〉「」『』【】[]()（）"
+_PAREN_SPLIT_RE = re.compile(r"^(.+?)\s*[（(]([^()（）]{1,80})[）)]\s*$")
+
+# Generic placeholders or vague labels that must never become a card title.
+_GENERIC_NORMALIZED_TITLES = frozenset({
+    "未知",
+    "未知游戏",
+    "未知遊戲",
+    "某个游戏",
+    "某游戏",
+    "某遊戲",
+    "某款游戏",
+    "某款遊戲",
+    "未具名游戏",
+    "未具名遊戲",
+    "游戏",
+    "遊戲",
+    "小游戏",
+    "小遊戲",
+    "单机游戏",
+    "單機遊戲",
+    "网络游戏",
+    "網路遊戲",
+    "网游",
+    "手游",
+    "端游",
+    "联机游戏",
+    "連線遊戲",
+    "休闲游戏",
+    "休閒遊戲",
+    "休闲小游戏",
+    "休閒小遊戲",
+    "沙盒游戏",
+    "沙盒遊戲",
+    "沙盒生存游戏",
+    "沙盒生存遊戲",
+    "高难度游戏",
+    "高難度遊戲",
+    "这款游戏",
+    "這款遊戲",
+    "那款游戏",
+    "那款遊戲",
+    "这个游戏",
+    "這個遊戲",
+    "测试游戏",
+    "測試遊戲",
+    "game",
+    "agame",
+    "thegame",
+    "somegame",
+    "thisgame",
+    "thatgame",
+    "videogame",
+    "minigame",
+    "unknown",
+    "unknowngame",
+    "unnamed",
+    "unnamedgame",
+    "untitled",
+    "untitledgame",
+    "sandboxgame",
+    "sandboxsurvivalgame",
+    "hardgame",
+    "casualgame",
+    "test",
+    "testgame",
+    "ゲーム",
+    "ミニゲーム",
+    "あるゲーム",
+    "不明なゲーム",
+    "게임",
+    "미니게임",
+    "어떤게임",
+    "알수없는게임",
+    "игра",
+    "миниигра",
+    "неизвестнаяигра",
+    "juego",
+    "minijuego",
+    "juegodesconocido",
+    "jogo",
+    "minijogo",
+    "jogodesconhecido",
+})
+
+_GENERIC_TITLE_PATTERNS = (
+    re.compile(r"^(?:未知|某|某个|某款|未具名|不明)(?:游戏|遊戲|小游戏|小遊戲|game)?$", re.I),
+    re.compile(r"(?:测试|測試|互动|互動)$"),
+    re.compile(r"^(?:测试|測試|unknown|unnamed|untitled|test)\b", re.I),
+    re.compile(r"^(?:a|an|the|some|this|that)\s+(?:video\s+)?(?:mini[-\s]?)?game$", re.I),
+)
+
+
+def clean_game_title(raw: object) -> str:
+    """Normalize surrounding quotes/brackets and collapse whitespace on a title."""
+    if not isinstance(raw, str):
+        return ""
+    text = unicodedata.normalize("NFKC", " ".join(raw.split())).strip()
+    while len(text) >= 2 and text[0] in _OUTER_QUOTES and text[-1] in _OUTER_QUOTES:
+        # Preserve balanced inner trailing parenthesis when it belongs to "(sub)"
+        if text[0] not in "([（【" and text[-1] in ")]）】":
+            break
+        trimmed = text[1:-1].strip()
+        if not trimmed:
+            text = ""
+            break
+        text = trimmed
+    # Also strip asymmetric Chinese book-title marks when paired or dangling
+    text = text.strip("《》〈〉「」『』“”\"'").strip()
+    return " ".join(text.split())
+
+
+def normalize_game_title(title: object) -> str:
+    """Casefolded punctuation-stripped title token aligned with shared experiences."""
+    if not isinstance(title, str):
+        return ""
+    folded = unicodedata.normalize("NFKC", title).casefold()
+    return "".join(
+        ch for ch in folded
+        if ch in _TITLE_SIGNS or unicodedata.category(ch)[0] not in ("P", "Z", "S", "C")
+    )
+
+
+def legacy_experience_key(title: str) -> str:
+    """Build deterministic ``legacy:<token>`` upsert key fitting card validation."""
+    token = normalize_game_title(clean_game_title(title))
+    if not token:
+        raise ValueError("empty_legacy_game_title")
+    if len(token) > 180:
+        digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:12]
+        token = f"{token[:160]}_{digest}"
+    return f"{EXPERIENCE_KEY_PREFIX}{token}"
+
+
+def is_meaningful_game_title(title: object) -> bool:
+    """Whether ``title`` names a concrete commercial game or specific minigame."""
+    cleaned = clean_game_title(title)
+    if not cleaned or len(cleaned) > 100:
+        return False
+    norm = normalize_game_title(cleaned)
+    if not norm or norm.isdigit():
+        return False
+    if norm in _GENERIC_NORMALIZED_TITLES:
+        return False
+    for pattern in _GENERIC_TITLE_PATTERNS:
+        if pattern.search(cleaned):
+            return False
+    return True
+
+
+def _title_variants(title: str) -> set[str]:
+    """Return normalized forms including outer-vs-parenthetical split aliases."""
+    cleaned = clean_game_title(title)
+    if not cleaned:
+        return set()
+    variants: set[str] = set()
+    norm = normalize_game_title(cleaned)
+    if norm:
+        variants.add(norm)
+    match = _PAREN_SPLIT_RE.match(cleaned)
+    if match:
+        left, right = clean_game_title(match.group(1)), clean_game_title(match.group(2))
+        for part in (left, right):
+            if is_meaningful_game_title(part):
+                part_norm = normalize_game_title(part)
+                if part_norm:
+                    variants.add(part_norm)
+    return variants
+
+
+def _parse_instant_ms(value: object) -> int | None:
+    """Convert ISO string or numeric timestamp into epoch milliseconds."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        if value <= 0:
+            return None
+        return int(value * 1000) if value < 1e11 else int(value)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        from memory.long_term_sync import timestamp
+
+        parsed = timestamp(value.strip())
+        return parsed if parsed else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def _parse_local_datetime(value: object) -> datetime | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        secs = float(value) / 1000.0 if value > 1e11 else float(value)
+        try:
+            return datetime.fromtimestamp(secs)
+        except (OverflowError, OSError, ValueError):
+            return None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        try:
+            return parsed.astimezone().replace(tzinfo=None)
+        except OSError:
+            return parsed.replace(tzinfo=None)
+    return parsed
+
+
+def row_local_day(row: dict) -> str:
+    """Best-effort YYYY-MM-DD local calendar day for ``row``."""
+    if not isinstance(row, dict):
+        return ""
+    for key in ("event_start_at", "created_at", "source_created_at"):
+        parsed = _parse_local_datetime(row.get(key))
+        if parsed is not None:
+            return parsed.date().isoformat()
+    return ""
+
+
+def is_before_cutoff(row: dict, cutoff_at: str) -> bool:
+    """True only when ``row`` is strictly older than ``cutoff_at``.
+
+    Rows without a parseable ``created_at`` are treated as pre-cutoff legacy
+    records; an unreadable ``cutoff_at`` fails closed and admits nothing.
+    """
+    cutoff_ms = _parse_instant_ms(cutoff_at)
+    if cutoff_ms is None:
+        return False
+    created = row.get("created_at")
+    if created is None or (isinstance(created, str) and not created.strip()):
+        return True
+    row_ms = _parse_instant_ms(created)
+    if row_ms is None:
+        return True
+    return row_ms < cutoff_ms
+
+
+def candidates(
+    active: list[dict],
+    archive: list[dict],
+    *,
+    cutoff_at: str,
+    judged_ids: set[str] | frozenset[str] | tuple[str, ...] | list[str] = (),
+) -> dict[str, dict]:
+    """Private legacy facts eligible for in-game cleanup, keyed by id.
+
+    Covers live facts plus searchable archived rows (including ``weak_archived_at``
+    and ``absorbed`` rows), excluding rows already retired by arbitration or
+    subject expiry, rows at/after ``cutoff_at``, and rows already recorded in
+    ``judged_ids``.
+    """
+    from memory.scopes import is_legacy_private_entry
+
+    seen_judged = {fid for fid in judged_ids if isinstance(fid, str) and fid}
+    rows: dict[str, dict] = {}
+    for row in [*archive, *active]:
+        if not isinstance(row, dict):
+            continue
+        fid = row.get("id")
+        text = row.get("text")
+        if not isinstance(fid, str) or not fid or not isinstance(text, str) or not text.strip():
+            continue
+        if not is_legacy_private_entry(row):
+            continue
+        if row.get("arbitration_archived_at") or row.get("subject_archived_at"):
+            # Active copy shadowing an older archived copy must never resurrect
+            # a row already marked demoted, while an active un-demoted copy wins
+            # when iterating active after archive.
+            rows.pop(fid, None)
+            continue
+        if fid in seen_judged:
+            continue
+        if not is_before_cutoff(row, cutoff_at):
+            continue
+        rows[fid] = row
+    return rows
+
+
+def sort_candidates_chronologically(rows: dict[str, dict] | list[dict]) -> list[dict]:
+    """Order candidate facts stably by date/creation timestamp for batch context."""
+    items = list(rows.values()) if isinstance(rows, dict) else list(rows)
+    return sorted(
+        items,
+        key=lambda row: (
+            _parse_instant_ms(row.get("created_at")) or 0,
+            str(row.get("created_at") or ""),
+            str(row.get("id") or ""),
+        ),
+    )
+
+
+def fingerprint(row: dict) -> str:
+    """Delegate row fingerprinting to ``memory.legacy_dedup.fingerprint``."""
+    from memory.legacy_dedup import fingerprint as _dedup_fingerprint
+
+    return _dedup_fingerprint(row)
+
+
+def _prefer_formal_title(titles: list[str]) -> str:
+    """Pick the best canonical display title from a set of compatible titles."""
+    unique = [t for t in dict.fromkeys(clean_game_title(x) for x in titles) if t]
+    if not unique:
+        return ""
+    # Prefer titles without parenthetical glosses, then longer explicit names.
+    return max(
+        unique,
+        key=lambda t: (
+            not bool(_PAREN_SPLIT_RE.match(t)),
+            any("\u4e00" <= ch <= "\u9fff" for ch in t),
+            len(t),
+            t,
+        ),
+    )
+
+
+def validate_batch_decisions(batch: list[dict], raw_decisions: object) -> dict[str, dict] | None:
+    """Validate judge output and enforce Gate 2 + same-day unique-game guardrails.
+
+    Returns ``{fact_id: {action, title, unknown_title, title_source, fingerprint}}``
+    or ``None`` when the model payload is structurally invalid.
+    """
+    if not isinstance(raw_decisions, list) or len(raw_decisions) != len(batch):
+        return None
+    indexed: dict[int, dict] = {}
+    for item in raw_decisions:
+        if not isinstance(item, dict):
+            return None
+        idx = item.get("index")
+        action = item.get("action")
+        if type(idx) is not int or not 0 <= idx < len(batch) or idx in indexed:
+            return None
+        if action not in ("keep", "archive_cold"):
+            return None
+        indexed[idx] = item
+
+    # Pass 1: collect explicit per-day game clusters across the batch so that
+    # B1 same_day_context inheritance only fires when that day unambiguously
+    # points to one single explicit game.
+    day_explicit_entries: dict[str, list[tuple[str, set[str]]]] = {}
+    for idx, row in enumerate(batch):
+        item = indexed[idx]
+        if item.get("action") != "archive_cold":
+            continue
+        source = str(item.get("title_source") or "explicit").strip()
+        if source == "same_day_context":
+            continue
+        title = clean_game_title(item.get("title"))
+        if not is_meaningful_game_title(title):
+            continue
+        day = row_local_day(row)
+        if not day:
+            continue
+        day_explicit_entries.setdefault(day, []).append((title, _title_variants(title)))
+
+    unique_day_canonical: dict[str, str] = {}
+    unique_day_variants: dict[str, set[str]] = {}
+    for day, entries in day_explicit_entries.items():
+        # Merge overlapping variant sets (e.g. "Game A" and "Game A (游戏甲)")
+        clusters: list[tuple[list[str], set[str]]] = []
+        for title, variants in entries:
+            matched_indices = [
+                i for i, (_titles, cluster_vars) in enumerate(clusters)
+                if cluster_vars & variants
+            ]
+            if not matched_indices:
+                clusters.append(([title], set(variants)))
+            else:
+                first_i = matched_indices[0]
+                clusters[first_i][0].append(title)
+                clusters[first_i][1].update(variants)
+                for other_i in reversed(matched_indices[1:]):
+                    clusters[first_i][0].extend(clusters[other_i][0])
+                    clusters[first_i][1].update(clusters[other_i][1])
+                    del clusters[other_i]
+        if len(clusters) == 1:
+            cluster_titles, cluster_vars = clusters[0]
+            unique_day_canonical[day] = _prefer_formal_title(cluster_titles)
+            unique_day_variants[day] = cluster_vars
+
+    # Pass 2: validate and finalize every row's decision deterministically.
+    out: dict[str, dict] = {}
+    for idx, row in enumerate(batch):
+        item = indexed[idx]
+        fid = row["id"]
+        fp = fingerprint(row)
+        if item.get("action") == "keep":
+            out[fid] = {
+                "action": "keep",
+                "title": "",
+                "title_source": "",
+                "unknown_title": bool(item.get("unknown_title")),
+                "fingerprint": fp,
+            }
+            continue
+
+        title = clean_game_title(item.get("title"))
+        source = str(item.get("title_source") or "explicit").strip()
+        if source not in ("explicit", "same_day_context"):
+            source = "explicit"
+
+        if not is_meaningful_game_title(title):
+            out[fid] = {
+                "action": "keep",
+                "title": "",
+                "title_source": "",
+                "unknown_title": True,
+                "fingerprint": fp,
+            }
+            continue
+
+        if source == "same_day_context":
+            day = row_local_day(row)
+            allowed_variants = unique_day_variants.get(day)
+            proposed_variants = _title_variants(title)
+            if not day or not allowed_variants or not (proposed_variants & allowed_variants):
+                # Same day has 0 or >=2 distinct games, or proposed title
+                # disagrees with the day's sole explicit game -> refuse safely.
+                out[fid] = {
+                    "action": "keep",
+                    "title": "",
+                    "title_source": "",
+                    "unknown_title": True,
+                    "fingerprint": fp,
+                }
+                continue
+            title = unique_day_canonical[day]
+
+        out[fid] = {
+            "action": "archive_cold",
+            "title": title,
+            "title_source": source,
+            "unknown_title": False,
+            "fingerprint": fp,
+        }
+    return out
+
+
+def pre_merge_compatible_titles(titles: list[str]) -> dict[str, str]:
+    """Deterministically map normalization-equivalent and parenthetical alias titles."""
+    ordered = [t for t in dict.fromkeys(clean_game_title(x) for x in titles) if t]
+    clusters: list[tuple[list[str], set[str]]] = []
+    for title in ordered:
+        variants = _title_variants(title)
+        matched = [i for i, (_ts, vs) in enumerate(clusters) if vs & variants]
+        if not matched:
+            clusters.append(([title], set(variants)))
+        else:
+            head = matched[0]
+            clusters[head][0].append(title)
+            clusters[head][1].update(variants)
+            for idx in reversed(matched[1:]):
+                clusters[head][0].extend(clusters[idx][0])
+                clusters[head][1].update(clusters[idx][1])
+                del clusters[idx]
+    mapping: dict[str, str] = {}
+    for cluster_titles, _ in clusters:
+        canon = _prefer_formal_title(cluster_titles)
+        for t in cluster_titles:
+            mapping[t] = canon
+    return mapping
+
+
+def apply_alias_map(titles: list[str], raw_alias_response: object) -> dict[str, str]:
+    """Merge compatible aliases using validated Stage 1.5 LLM groups without fabrication.
+
+    Every ``canonical`` and ``alias`` must exist in the input title set; unknown
+    names or cyclic mappings are discarded so distinct games never collide.
+    """
+    base_map = pre_merge_compatible_titles(titles)
+    unique_titles = sorted(set(base_map.values()))
+    direct_map = {t: t for t in unique_titles}
+    valid_set = set(unique_titles)
+
+    groups = raw_alias_response.get("groups") if isinstance(raw_alias_response, dict) else None
+    if isinstance(groups, list):
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            raw_canon = clean_game_title(group.get("canonical"))
+            canonical = base_map.get(raw_canon, raw_canon)
+            if canonical not in valid_set:
+                continue
+            aliases = group.get("aliases")
+            if not isinstance(aliases, list):
+                continue
+            resolved_aliases = []
+            for raw_alias in aliases:
+                cleaned_alias = clean_game_title(raw_alias)
+                mapped_alias = base_map.get(cleaned_alias, cleaned_alias)
+                if mapped_alias in valid_set:
+                    resolved_aliases.append(mapped_alias)
+            for alias in resolved_aliases:
+                direct_map[alias] = canonical
+            direct_map[canonical] = canonical
+
+    # Resolve transitive chains safely with cycle guard, keeping canonical fixed points.
+    final_map: dict[str, str] = {}
+    for orig in [clean_game_title(x) for x in titles if clean_game_title(x)]:
+        cur = base_map.get(orig, orig)
+        seen = {cur}
+        while cur in direct_map and direct_map[cur] != cur and direct_map[cur] not in seen:
+            cur = direct_map[cur]
+            seen.add(cur)
+        final_map[orig] = cur
+    return final_map
+
+
+def _bigram_dice(left: str, right: str) -> float:
+    if len(left) < 2 or len(right) < 2:
+        return 1.0 if left == right else 0.0
+    left_bg = {left[i:i + 2] for i in range(len(left) - 1)}
+    right_bg = {right[i:i + 2] for i in range(len(right) - 1)}
+    total = len(left_bg) + len(right_bg)
+    if total == 0:
+        return 0.0
+    return (2.0 * len(left_bg & right_bg)) / total
+
+
+def dedupe_card_fields(summary: str, user_reaction: str) -> tuple[str, str]:
+    """Drop ``user_reaction`` when it substantially repeats a sentence in ``summary``."""
+    clean_summary = " ".join(str(summary or "").split()).strip()
+    clean_reaction = " ".join(str(user_reaction or "").split()).strip()
+    if not clean_summary or not clean_reaction:
+        return clean_summary, clean_reaction
+    norm_sum = normalize_game_title(clean_summary)
+    norm_react = normalize_game_title(clean_reaction)
+    if not norm_react:
+        return clean_summary, ""
+    if norm_react in norm_sum or _bigram_dice(norm_sum, norm_react) >= 0.80:
+        return clean_summary, ""
+    # Also check individual sentence chunks of summary
+    for sentence in re.split(r"[。！？!?.\n]+", clean_summary):
+        norm_sent = normalize_game_title(sentence)
+        if not norm_sent:
+            continue
+        if norm_react in norm_sent or norm_sent in norm_react or _bigram_dice(norm_sent, norm_react) >= 0.78:
+            return clean_summary, ""
+    return clean_summary, clean_reaction
+
+
+def owned(row: object, ours: set[str] | frozenset[str], stamps: list[int]) -> bool:
+    """Whether an archived row was cold-archived by this cleanup."""
+    if not isinstance(row, dict) or not row.get("arbitration_archived_at"):
+        return False
+    if row.get("arbitration_reason") == ARCHIVE_REASON:
+        return True
+    from memory.long_term_sync import IMPORTED_ARCHIVE_REASON, timestamp
+
+    if row.get("id") not in ours or row.get("arbitration_reason") != IMPORTED_ARCHIVE_REASON:
+        return False
+    try:
+        return timestamp(row["arbitration_archived_at"]) in {timestamp(stamp) for stamp in stamps}
+    except (TypeError, ValueError, OverflowError, OSError):
+        return False
+
+
+def read_marker(directory: str | os.PathLike[str]) -> dict | None:
+    """Read local per-character cleanup ledger ``legacy_ingame_cleanup.json``."""
+    try:
+        value = json.loads((Path(directory) / MARKER).read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError, OSError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def published_version(directory: str | os.PathLike[str]) -> int:
+    """The cleanup integer version recorded in ``long_term_portable.json``."""
+    try:
+        state = json.loads((Path(directory) / "long_term_portable.json").read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError, OSError):
+        return 0
+    maintenance = state.get("maintenance") if isinstance(state, dict) else None
+    value = maintenance.get(MAINTENANCE_KEY) if isinstance(maintenance, dict) else None
+    return value if type(value) is int else 0
+
+
+def local_version(directory: str | os.PathLike[str]) -> int:
+    """Completed local version from ``legacy_ingame_cleanup.json``."""
+    marker = read_marker(directory)
+    value = marker.get("version") if marker and marker.get("stage") == "done" else None
+    return value if type(value) is int else 0
+
+
+def backup(directory: str | os.PathLike[str], stamp: str) -> Path:
+    """Copy the whole character directory aside, earlier backups excepted. Returns the copy path."""
+    source = Path(directory)
+    target = source / BACKUP_DIR / f"{BACKUP_PREFIX}{stamp}"
+    if target.exists():
+        return target
+    partial = target.with_name(target.name + ".partial")
+    shutil.rmtree(partial, ignore_errors=True)
+    databases: list[Path] = []
+
+    def ignore(folder: str, names: list[str]) -> set[str]:
+        skipped = {name for name in names if Path(folder) == source and name == BACKUP_DIR}
+        for name in names:
+            if name.endswith((".db-wal", ".db-shm", "-journal")):
+                skipped.add(name)
+            elif name.endswith(".db") and os.path.isfile(os.path.join(folder, name)):
+                skipped.add(name)
+                databases.append(Path(folder) / name)
+        return skipped
+
+    shutil.copytree(source, partial, ignore=ignore)
+    for database in databases:
+        copy = partial / database.relative_to(source)
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as reader, sqlite3.connect(copy) as writer:
+            reader.backup(writer)
+        writer.close()
+        reader.close()
+    os.replace(partial, target)
+    return target
+
+
+def prune_expired_backups(
+    directory: str | os.PathLike[str],
+    *,
+    finished_at: str | None,
+    now: datetime | None = None,
+    retention_days: int | None = None,
+) -> int:
+    """Remove expired cleanup backup directories past the retention window."""
+    if not finished_at:
+        return 0
+    finished_dt = _parse_local_datetime(finished_at)
+    if finished_dt is None:
+        return 0
+    if retention_days is None:
+        from config import LEGACY_INGAME_BACKUP_RETENTION_DAYS
+
+        retention_days = int(LEGACY_INGAME_BACKUP_RETENTION_DAYS)
+    current = now or datetime.now()
+    if current - finished_dt < timedelta(days=max(0, retention_days)):
+        return 0
+    backup_root = Path(directory) / BACKUP_DIR
+    if not backup_root.is_dir():
+        return 0
+    cutoff = current - timedelta(days=max(0, retention_days))
+    removed = 0
+    for entry in list(backup_root.iterdir()):
+        if not entry.is_dir() or not entry.name.startswith(BACKUP_PREFIX):
+            continue
+        if entry.name.endswith(".partial"):
+            continue
+        stamp_part = entry.name[len(BACKUP_PREFIX):]
+        dir_dt = None
+        try:
+            dir_dt = datetime.strptime(stamp_part, "%Y%m%d-%H%M%S")
+        except ValueError:
+            dir_dt = datetime.fromtimestamp(entry.stat().st_mtime)
+        if dir_dt <= cutoff:
+            shutil.rmtree(entry, ignore_errors=True)
+            if not entry.exists():
+                removed += 1
+    return removed
+
+
+def render_legacy_ingame_judge_prompt(lang: str, *, count: int, facts_text: str) -> str:
+    """Render the two-gate legacy judge prompt in a single pass with fencing."""
+    from config.prompts.prompts_memory import get_legacy_ingame_judge_prompt
+    from utils.prompt_fence import fence_safe, render_prompt_template
+
+    return render_prompt_template(
+        get_legacy_ingame_judge_prompt(lang),
+        {"COUNT": str(int(count)), "FACTS": fence_safe(facts_text)},
+    )
+
+
+def render_legacy_ingame_alias_unify_prompt(lang: str, *, titles_text: str) -> str:
+    """Render the Stage 1.5 alias-unification prompt with single-pass fencing."""
+    from config.prompts.prompts_memory import get_legacy_ingame_alias_unify_prompt
+    from utils.prompt_fence import fence_safe, render_prompt_template
+
+    return render_prompt_template(
+        get_legacy_ingame_alias_unify_prompt(lang),
+        {"TITLES": fence_safe(titles_text)},
+    )
+
+
+def render_legacy_ingame_card_merge_prompt(
+    lang: str,
+    *,
+    title: str,
+    facts_text: str,
+    master_name: str,
+    lanlan_name: str,
+) -> str:
+    """Render the legacy card-merge prompt in a single pass with safe fencing."""
+    from config.prompts.prompts_memory import (
+        get_legacy_ingame_card_merge_prompt,
+        get_neutral_human_label,
+    )
+    from utils.prompt_fence import fence_safe, render_prompt_template
+
+    human_label = (master_name or "").strip() or get_neutral_human_label(lang)
+    return render_prompt_template(
+        get_legacy_ingame_card_merge_prompt(lang),
+        {
+            "TITLE": fence_safe(title),
+            "MASTER_NAME": fence_safe(human_label),
+            "LANLAN_NAME": fence_safe(lanlan_name),
+            "FACTS": fence_safe(facts_text),
+        },
+    )

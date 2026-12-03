@@ -704,6 +704,17 @@ async def _periodic_idle_maintenance_loop():
                         except Exception as e:
                             logger.warning(f"[IdleMaint] {name}: fact 向量去重失败: {e}")
 
+                    # -- Task 1b2: Legacy in-game gameplay fact consolidation (before legacy dedup). --
+                    # Runs once per pre-cutoff legacy snapshot and incrementally on new pre-cutoff sync arrivals.
+                    if not gates._is_idle():
+                        break
+                    try:
+                        from . import legacy_ingame_cleanup
+                        await _run_with_character_language(
+                            name, lambda character: legacy_ingame_cleanup.run(character, still_idle=gates._is_idle))
+                    except Exception as e:
+                        logger.warning(f"[IdleMaint] {name}: 历史局内游戏记忆清理失败: {type(e).__name__}")
+
                     # -- Task 1c: One-time cleanup of duplicates older versions left. --
                     # The organizer runs it once; the snapshot tells every other device.
                     if not gates._is_idle():

@@ -92,7 +92,7 @@ _REASON_MAX_CHARS = 200
 # The checklist codes a suppress names (the prompt lists them in brackets).
 ISSUE_CODES = frozenset({
     'contradiction', 'redundant', 'hollow', 'self_rule', 'unclear', 'stale',
-    'card_conflict',
+    'card_conflict', 'ingame_or_plot_detail',
     # Scoped review: the character's own words taken for a trait of the
     # group or person.
     'self_words',
@@ -102,6 +102,7 @@ ISSUE_CODES = frozenset({
 # -- fresh facts can make the same sentence true again.
 _RESTATEMENT_BLOCKING_ISSUES = frozenset({
     'hollow', 'redundant', 'self_rule', 'unclear', 'self_words',
+    'ingame_or_plot_detail',
 })
 
 
@@ -141,10 +142,10 @@ def retirement_blocks_restatement(entry) -> bool:
     """Whether a new line restating this retired entry should be retired too.
 
     Only when the entry was retired for its wording (hollow, redundant, the
-    AI's giving in written as a rule, unclear subject), folded into a merge, or
-    was itself such a restatement. A line retired as stale, contradicted or
-    conflicting with the card can become true again, and one with no issue
-    recorded gets the benefit of the doubt.
+    AI's giving in written as a rule, unclear subject, or in-game/plot
+    details), folded into a merge, or was itself such a restatement. A line
+    retired as stale, contradicted or conflicting with the card can become
+    true again, and one with no issue recorded gets the benefit of the doubt.
     """
     if not is_permanently_suppressed(entry):
         return False

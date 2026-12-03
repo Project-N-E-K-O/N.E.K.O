@@ -104,6 +104,8 @@ KINDS = FREE_KINDS + CHANNEL_KINDS
 STATUSES = ("ongoing", "completed")
 
 SOURCE_COMPRESSION = "recent_compress"
+SOURCE_LEGACY_CLEANUP = "legacy_cleanup"
+LEGACY_CLEANUP_KEY_PREFIX = "legacy:"
 
 # Key of the optional list in the summary model's JSON answer.
 SUMMARY_EXPERIENCES_KEY = "experiences"
@@ -789,6 +791,7 @@ class ExperienceStore:
         eligible = [
             card for card in cards
             if _ID_RE.fullmatch(str(card.get("id") or "")) is not None and str(card.get("title") or "").strip()
+            and card.get("source") != SOURCE_LEGACY_CLEANUP
             and (card.get("status") == "ongoing" or updated(card) >= horizon)
         ]
         # Newest first, then the ongoing ones ahead of the finished (both sorts are stable).
@@ -833,16 +836,19 @@ class ExperienceStore:
             touched: list[dict] = []
             for op in ops:
                 target = by_id.get(op["id"]) if op["id"] else None
-                if op["id"] and target is None:
+                if op["id"] and (target is None or target.get("source") == SOURCE_LEGACY_CLEANUP):
                     # The card this update names was in the catalog the model
                     # read and is gone now: forgotten since (a person, a
-                    # story), or moved to cold storage. Judging the update by
-                    # its title would write the forgotten card again, without
-                    # the tag it was erased by.
+                    # story), moved to cold storage, or isolated legacy card.
+                    # Judging the update by its title would write the forgotten
+                    # card again, without the tag it was erased by.
                     logger.info("[Experiences] %s: update of %s dropped, no such active card", name, op["id"])
                     continue
                 if target is None and op["title"]:
-                    target = _find_title_match(cards, op["title"], op["kind"], now)
+                    target = _find_title_match(
+                        [card for card in cards if card.get("source") != SOURCE_LEGACY_CLEANUP],
+                        op["title"], op["kind"], now,
+                    )
                 if target is None:
                     if not op["title"]:
                         continue
@@ -873,7 +879,9 @@ class ExperienceStore:
     def upsert_keyed(
         self, name: str, key: str, *, kind: str, source: str, title: str,
         status: str = "completed", progress: str = "", summary: str = "", outcome: str = "",
+        user_reaction: str | None = None,
         event_start_at: str | None = None, event_end_at: str | None = None,
+        event_time_approximate: bool = False,
         forget_keys: Iterable[str] = (), replace_window: bool = False,
         order: tuple[str, int] | None = None, now: datetime | None = None,
     ) -> tuple[str, str]:
@@ -885,8 +893,10 @@ class ExperienceStore:
         ``"fenced"`` (one of ``forget_keys`` was forgotten moments ago) or
         ``"stale"`` (the card already holds a later write of the same writer).
         What a conversation added to the card (its notes and the user's
-        reaction) is kept; the channel owns the rest. A card the compression
-        made for the same title is taken over instead of duplicated.
+        reaction) is kept unless ``user_reaction`` is explicitly provided; the
+        channel owns the rest. A card the compression made for the same title is
+        taken over instead of duplicated (except for ``legacy_cleanup``, which
+        never takes over existing compression cards).
 
         ``order`` is ``(writer, sequence)``: the caller's own numbering of
         its writes. A write whose number is lower than the one the card
@@ -899,9 +909,11 @@ class ExperienceStore:
         The event window normally grows to cover every write of the key.
         ``replace_window`` sets it to this write's times instead, for a write
         that takes a later one back (a theater card going back to an earlier
-        capsule must not stay findable under the retracted date). Cold copies
-        of the key are erased by such a write, and it fails when they cannot
-        be: the card may have gone cold holding what is being taken back.
+        capsule must not stay findable under the retracted date).
+        ``event_time_approximate`` keeps the stored window marked approximate
+        (used when reconstructing historical cards from fact timestamps). Cold
+        copies of the key are erased by such a write, and it fails when they
+        cannot be: the card may have gone cold holding what is being taken back.
         """
         if _KEY_RE.fullmatch(str(key or "")) is None:
             raise ValueError("experience_key_invalid")
@@ -938,7 +950,9 @@ class ExperienceStore:
                 # Only among the cards no channel owns: a card of another key
                 # with the same title (an earlier viewing) must neither be
                 # taken over nor hide the conversation's card behind it.
-                card = _find_title_match(
+                # Legacy historical cleanup stays isolated from ongoing chat
+                # compression cards.
+                card = None if source == SOURCE_LEGACY_CLEANUP else _find_title_match(
                     [item for item in cards if not item.get("upsert_key")], fields["title"], kind, now,
                 )
                 if card is not None:
@@ -953,17 +967,19 @@ class ExperienceStore:
             before = _comparable(card)
             order_before = card.get("write_order")
             card.update(fields)
+            if user_reaction is not None:
+                card["user_reaction"] = _clean_field(user_reaction, "user_reaction")
             card.update(kind=kind, source=source, upsert_key=key, status=status)
             start = event_start_at or event_end_at or stamp
             end = event_end_at or event_start_at or stamp
-            if replace_window or card.get("event_time_approximate"):
+            if replace_window or (not event_time_approximate and card.get("event_time_approximate")):
                 # The channel knows when it happened; a window that was only
                 # a compression moment is replaced, not widened.
                 card["event_start_at"], card["event_end_at"] = start, end
             else:
                 card["event_start_at"] = _earlier(card.get("event_start_at"), start)
                 card["event_end_at"] = _later(card.get("event_end_at"), end)
-            card["event_time_approximate"] = False
+            card["event_time_approximate"] = bool(event_time_approximate)
             if order is not None:
                 card["write_order"] = [str(order[0]), int(order[1])]
             merged_keys = sorted({*forget_keys, *(item for item in card.get("forget_keys") or () if isinstance(item, str))})
