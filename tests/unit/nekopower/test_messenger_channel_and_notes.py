@@ -3031,7 +3031,27 @@ async def test_round8_coderabbit_recovery_atomic_outbox_and_ack_token(
     bridge = _InMemoryScopedBridge()
     channels = _FakeChannelService(host.ledger)
 
-    async def _flaky_pusher(_plugin_id: str, _item: dict[str, Any]) -> bool:
+    pre_runner_observations: list[tuple[int, int]] = []
+
+    async def _flaky_pusher(_plugin_id: str, item: dict[str, Any]) -> bool | None:
+        # Pause before process_batch returns to _run_channel_queue: verify BOTH outbox row
+        # and dispatch_pending == 0 were already atomically committed in insert_outbox().
+        def _inspect(conn: Any) -> tuple[int, int]:
+            outbox_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM channel_outbox WHERE id = ?",
+                    (int(item["outbox_id"]),),
+                ).fetchone()[0]
+            )
+            pending_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM channel_messages "
+                    "WHERE external_message_id = 'm_r8_1' AND dispatch_pending = 1"
+                ).fetchone()[0]
+            )
+            return outbox_cnt, pending_cnt
+
+        pre_runner_observations.append(await host.ledger.run(_inspect))
         raise RuntimeError("transport_down")
 
     adapter = ExternalChannelAdapter(
@@ -3041,6 +3061,7 @@ async def test_round8_coderabbit_recovery_atomic_outbox_and_ack_token(
         memory_bridge=bridge,  # type: ignore[arg-type]
         downlink_pusher=_flaky_pusher,
         debounce_seconds=0.0,
+        retry_base_delay=0.0,
         clock=clock,
         default_lanlan_provider=lambda: "Xiao8",
     )
@@ -3085,7 +3106,14 @@ async def test_round8_coderabbit_recovery_atomic_outbox_and_ack_token(
         )
         assert accepted["accepted"] is True
         await adapter.drain_pending_dispatches()
+        # Verified BEFORE runner cleanup: outbox existed and dispatch_pending was already 0.
+        assert pre_runner_observations == [(1, 0)]
         assert await adapter.recover_pending_inbound() == 0
+        # Uncertain push error keeps initial lease held (no immediate duplicate Pull),
+        # then recovers cleanly via Pull once the lease expires.
+        pulled_held = await adapter.pull_outbound("qq-bridge", {"limit": 10})
+        assert pulled_held["items"] == []
+        clock.now += 61.0
         pulled = await adapter.pull_outbound("qq-bridge", {"limit": 10})
         assert len(pulled["items"]) == 1
         oid = pulled["items"][0]["outbox_id"]
@@ -3126,6 +3154,196 @@ async def test_round8_coderabbit_recovery_atomic_outbox_and_ack_token(
             adapter.enqueue_outbound = orig_enqueue  # type: ignore[method-assign]
         assert await adapter.recover_pending_inbound() == 1
         await adapter.drain_pending_dispatches()
+        assert await adapter.recover_pending_inbound() == 0
+    finally:
+        await adapter.shutdown()
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_round9_codex_and_coderabbit_fixes(
+    tmp_path: Path, isolated_trust_pool: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Round-9 fixes: observation-first messenger_note dedup preservation, runtime enqueue retry without re-running model, transient DM owner-check retention, and push timeout returning None."""
+    from nekopower.host.service import NekoPowerHost
+    from plugin.server.messaging.handlers import messenger as zmq_messenger
+
+    del isolated_trust_pool
+    await trust_store.adeclare_platform_identity_scope(
+        "qq", channel="napcat", actor_scope="global", conversation_scope="global", asserted_by="test"
+    )
+
+    # 1. Codex P2: existing active user_observation preserves messenger_note=True on exact dedup without downgrading source.
+    from memory.introspection import _filter_live_messenger_notes
+
+    mem_dir = tmp_path / "mem_r9"
+    mem_dir.mkdir(parents=True, exist_ok=True)
+    subj = MemorySubject.create("group_chat", "qq:grp_obs_first")
+    fs = FactStore()
+    monkeypatch.setattr(fs._config_manager, "memory_dir", mem_dir)
+    await fs._apersist_new_facts(
+        "Xiao8R9",
+        [{"text": "Alice brings matcha every Friday", "entity": "master", "source": "user_observation", "importance": 6}],
+        subject=subj,
+        semantic_dedup=False,
+    )
+    facts_before = await fs.aload_facts("Xiao8R9")
+    assert len(facts_before) == 1
+    assert facts_before[0]["source"] == "user_observation"
+    assert facts_before[0].get("messenger_note") is not True
+
+    await fs._apersist_new_facts(
+        "Xiao8R9",
+        [{"text": "Alice brings matcha every Friday", "entity": "master", "source": "messenger_note", "importance": 5}],
+        subject=subj,
+        semantic_dedup=False,
+    )
+    # Reload fresh FactStore from disk to confirm messenger_note=True was persisted!
+    fs_reload = FactStore()
+    monkeypatch.setattr(fs_reload._config_manager, "memory_dir", mem_dir)
+    facts_after = await fs_reload.aload_facts("Xiao8R9")
+    assert len(facts_after) == 1
+    survivor = facts_after[0]
+    assert survivor["source"] == "user_observation"
+    assert survivor.get("messenger_note") is True
+    live = _filter_live_messenger_notes(facts_after)
+    assert [n["text"] for n in live] == ["Alice brings matcha every Friday"]
+    pm = PersonaManager()
+    prep = pm._prepare_render(
+        {},
+        pending_reflections=[],
+        confirmed_reflections=[],
+        subjects=[subj],
+        include_legacy_private=False,
+        scoped_notes=live,
+    )
+    assert [n["text"] for n in prep.scoped_notes] == ["Alice brings matcha every Friday"]
+
+    # 2. push_messenger_outbound returns None (uncertain) on timeout instead of False.
+    async def _slow_sender(_frame: dict[str, Any]) -> None:
+        await asyncio.sleep(5.0)
+
+    monkeypatch.setattr(zmq_messenger, "_DOWNLINK_PUSH_TIMEOUT_SECONDS", 0.02)
+    monkeypatch.setattr(zmq_messenger, "granted_capabilities", lambda _pid: ({zmq_messenger.MESSENGER_CHANNEL_BRIDGE_PERMISSION}, True))
+    monkeypatch.setattr(zmq_messenger.state, "get_downlink_sender", lambda _pid: _slow_sender)
+    assert await zmq_messenger.push_messenger_outbound("qq-bridge", {"outbox_id": 99}) is None
+
+    # 3. Runtime enqueue retry recovers on attempt 2 without re-running model,
+    #    and transient DM owner-check outage keeps dispatch_pending=1 without running model.
+    host_root = tmp_path / "host_r9"
+    clock = _Clock(1_970_000_000.0)
+    host = NekoPowerHost(root=host_root)
+    bridge = _InMemoryScopedBridge()
+    await bridge.bind_owner_account("qq:u_r9_owner")
+    channels = _FakeChannelService(host.ledger)
+    adapter = ExternalChannelAdapter(
+        ledger=host.ledger,
+        paths=host.paths,
+        channels=channels,  # type: ignore[arg-type]
+        memory_bridge=bridge,  # type: ignore[arg-type]
+        downlink_pusher=None,
+        debounce_seconds=0.0,
+        retry_base_delay=0.0,
+        clock=clock,
+        default_lanlan_provider=lambda: "Xiao8",
+    )
+    try:
+        await adapter.bind_plugin_platform("qq-bridge", "qq")
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="grp_r9", chat_type="group",
+            lanlan_name="Xiao8", authorized=True, respond_mode="always",
+        )
+        enq_calls = 0
+        orig_enqueue = adapter.enqueue_outbound
+
+        async def _flaky_once_enqueue(**kwargs: Any) -> dict[str, Any]:
+            nonlocal enq_calls
+            enq_calls += 1
+            if enq_calls == 1:
+                raise RuntimeError("sqlite_busy_once")
+            return await orig_enqueue(**kwargs)
+
+        adapter.enqueue_outbound = _flaky_once_enqueue  # type: ignore[method-assign]
+        try:
+            res = await adapter.handle_inbound(
+                "qq-bridge",
+                {
+                    "platform": "qq",
+                    "chat_type": "group",
+                    "external_chat_id": "grp_r9",
+                    "sender_id": "u_g9",
+                    "external_message_id": "m_r9_retry",
+                    "text": "retry enqueue at runtime",
+                    "mentioned": True,
+                },
+            )
+            assert res["accepted"] is True
+            await adapter.drain_pending_dispatches()
+        finally:
+            adapter.enqueue_outbound = orig_enqueue  # type: ignore[method-assign]
+        # Recovered on attempt 2 WITHOUT re-running dialogue turn!
+        assert enq_calls == 2
+        assert len(channels.calls) == 1
+        assert await adapter.recover_pending_inbound() == 0
+
+        # Unconfigured owner DM: accept while owner confirmed, then simulate trust_store outage during dispatch.
+        dm_acc = await adapter.handle_inbound(
+            "qq-bridge",
+            {
+                "platform": "qq",
+                "chat_type": "dm",
+                "external_chat_id": "dm_r9_outage",
+                "sender_id": "u_r9_owner",
+                "external_message_id": "m_r9_dm_1",
+                "text": "owner dm during outage",
+            },
+        )
+        assert dm_acc["accepted"] is True
+        # Wait for that first DM to finish, then inject outage BEFORE scheduling a second DM.
+        await adapter.drain_pending_dispatches()
+        calls_before_outage = len(channels.calls)
+
+        adapter._debounce_seconds = 5.0
+        # Test process_batch + _run_channel_queue directly under transient trust outage.
+        orig_live = adapter._live_owner_status
+
+        async def _outage_live(_p: str, _s: str) -> tuple[bool, bool]:
+            return False, False
+
+        # Accept message while trust store is healthy, pause before dispatch by injecting outage in _run_channel_queue.
+        adapter._debounce_seconds = 0.0
+        outage_calls = 0
+
+        async def _accept_then_outage(p: str, s: str) -> tuple[bool, bool]:
+            nonlocal outage_calls
+            outage_calls += 1
+            if outage_calls == 1:
+                return await orig_live(p, s)
+            return False, False
+
+        adapter._live_owner_status = _accept_then_outage  # type: ignore[method-assign]
+        try:
+            dm_acc2 = await adapter.handle_inbound(
+                "qq-bridge",
+                {
+                    "platform": "qq",
+                    "chat_type": "dm",
+                    "external_chat_id": "dm_r9_outage",
+                    "sender_id": "u_r9_owner",
+                    "external_message_id": "m_r9_dm_2",
+                    "text": "keep pending during outage",
+                },
+            )
+            assert dm_acc2["accepted"] is True
+            await adapter.drain_pending_dispatches()
+        finally:
+            adapter._live_owner_status = orig_live  # type: ignore[method-assign]
+        # Model MUST NOT have run during outage, and dispatch_pending MUST remain 1!
+        assert len(channels.calls) == calls_before_outage
+        assert await adapter.recover_pending_inbound() == 1
+        await adapter.drain_pending_dispatches()
+        # Once trust store recovered, replay succeeded cleanly!
+        assert len(channels.calls) == calls_before_outage + 1
         assert await adapter.recover_pending_inbound() == 0
     finally:
         await adapter.shutdown()

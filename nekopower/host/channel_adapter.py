@@ -241,7 +241,7 @@ _SEARCH_CHANNEL_MESSAGES_TOOL_DEF: dict[str, Any] = {
 }
 
 
-DownlinkPusher = Callable[[str, dict[str, Any]], Awaitable[bool]]
+DownlinkPusher = Callable[[str, dict[str, Any]], Awaitable[bool | None]]
 PrefilterFn = Callable[[str, Sequence[dict[str, Any]]], Awaitable[bool]]
 DefaultLanlanProvider = Callable[[], str | None | Awaitable[str | None]]
 
@@ -442,6 +442,7 @@ class ExternalChannelAdapter:
         prefilter_fn: PrefilterFn | None = None,
         debounce_seconds: float | None = None,
         outbox_lease_seconds: float = 60.0,
+        retry_base_delay: float = 0.25,
         clock: Callable[[], float] = time.time,
         default_lanlan_provider: DefaultLanlanProvider | None = None,
     ) -> None:
@@ -455,6 +456,7 @@ class ExternalChannelAdapter:
             float(settings.MESSENGER_DEBOUNCE_SECONDS) if debounce_seconds is None else max(0.0, float(debounce_seconds))
         )
         self._outbox_lease_seconds = max(1.0, float(outbox_lease_seconds))
+        self._retry_base_delay = max(0.0, float(retry_base_delay))
         self._clock = clock
         self._default_lanlan_provider = default_lanlan_provider
         self._rate_windows: dict[str, deque[float]] = defaultdict(deque)
@@ -1675,10 +1677,17 @@ class ExternalChannelAdapter:
                         if isinstance(raw_id, int):
                             self._scheduled_msg_ids.discard(raw_id)
                 else:
-                    shutting_down = self._closed or (
-                        outcome is not None and not outcome.ok and outcome.reason == "host_shutting_down"
+                    keep_pending = self._closed or (
+                        outcome is not None
+                        and not outcome.ok
+                        and outcome.reason in ("host_shutting_down", "trust_store_unavailable")
                     )
-                    if not shutting_down:
+                    if keep_pending:
+                        for it in batch:
+                            raw_id = it.get("id")
+                            if isinstance(raw_id, int):
+                                self._scheduled_msg_ids.discard(raw_id)
+                    else:
                         await self._mark_batch_dispatched(batch)
         finally:
             if self._channel_runners.get(channel_slug) is asyncio.current_task():
@@ -1983,23 +1992,59 @@ class ExternalChannelAdapter:
         chat_type: str,
         external_chat_id: str,
         peer_sender_id: str = "",
-    ) -> tuple[bool, dict[str, Any] | None]:
-        """Re-check live plugin binding, channel policy, and DM owner status fail-closed."""
+    ) -> tuple[bool, dict[str, Any] | None, bool]:
+        """Re-check live plugin binding, channel policy, and DM owner status fail-closed.
+
+        Returns ``(authorized, policy_row, transient_unavailable)`` so callers can
+        distinguish confirmed unauthorized senders from transient trust-store outages.
+        """
         bound_platform = await self.bound_platform_for_plugin(plugin_id)
         if bound_platform != platform:
-            return False, None
+            return False, None, False
         policy_row = await self.get_channel_policy(platform, external_chat_id)
         if policy_row is not None and policy_row["chat_type"] != chat_type:
-            return False, policy_row
+            return False, policy_row, False
         if chat_type == "group":
             if policy_row is None or not policy_row["authorized"]:
-                return False, policy_row
-            return True, policy_row
+                return False, policy_row, False
+            return True, policy_row, False
         if policy_row is not None:
-            return bool(policy_row["authorized"]), policy_row
+            return bool(policy_row["authorized"]), policy_row, False
         # Unconfigured DM is authorized ONLY for a live confirmed owner account.
         target_peer = peer_sender_id or external_chat_id
-        return await self._is_live_owner(platform, target_peer), None
+        is_owner, loaded = await self._live_owner_status(platform, target_peer)
+        if not loaded:
+            return False, None, True
+        return is_owner, None, False
+
+    async def _check_authorization_with_retry(
+        self,
+        *,
+        plugin_id: str,
+        platform: str,
+        chat_type: str,
+        external_chat_id: str,
+        peer_sender_id: str = "",
+        max_attempts: int = 3,
+    ) -> tuple[bool, dict[str, Any] | None, bool]:
+        """Bounded runtime retry for transient trust-store unavailability."""
+        authorized = False
+        policy_row: dict[str, Any] | None = None
+        transient = False
+        for attempt in range(max_attempts):
+            authorized, policy_row, transient = await self._channel_is_currently_authorized(
+                plugin_id=plugin_id,
+                platform=platform,
+                chat_type=chat_type,
+                external_chat_id=external_chat_id,
+                peer_sender_id=peer_sender_id,
+            )
+            if not transient or self._closed or attempt + 1 >= max_attempts:
+                break
+            delay = min(2.0, self._retry_base_delay * (2 ** attempt))
+            if delay > 0:
+                await asyncio.sleep(delay)
+        return authorized, policy_row, transient
 
     async def process_batch(
         self, batch: Sequence[dict[str, Any]], *, _retried: bool = False
@@ -2021,13 +2066,16 @@ class ExternalChannelAdapter:
         batch_speakers = [str(item["sender_id"]) for item in batch if item.get("sender_id")]
         peer_sender_id = batch_speakers[-1] if batch_speakers else external_chat_id
 
-        authorized_now, live_policy_row = await self._channel_is_currently_authorized(
+        authorized_now, live_policy_row, auth_unavailable = await self._check_authorization_with_retry(
             plugin_id=plugin_id,
             platform=platform,
             chat_type=chat_type,
             external_chat_id=external_chat_id,
             peer_sender_id=peer_sender_id,
         )
+        if auth_unavailable:
+            # Fail closed without running the model, while keeping dispatch_pending=1 for recovery.
+            return DialogueTurnResult(ok=False, reason="trust_store_unavailable")
         if not authorized_now:
             return None
         if live_policy_row is not None and live_policy_row.get("lanlan_name"):
@@ -2197,13 +2245,17 @@ class ExternalChannelAdapter:
                     type(exc).__name__,
                 )
         if result.text.strip():
-            still_authorized, live_policy_after = await self._channel_is_currently_authorized(
-                plugin_id=plugin_id,
-                platform=platform,
-                chat_type=chat_type,
-                external_chat_id=external_chat_id,
-                peer_sender_id=peer_sender_id,
+            still_authorized, live_policy_after, auth_unavailable_after = (
+                await self._check_authorization_with_retry(
+                    plugin_id=plugin_id,
+                    platform=platform,
+                    chat_type=chat_type,
+                    external_chat_id=external_chat_id,
+                    peer_sender_id=peer_sender_id,
+                )
             )
+            if auth_unavailable_after:
+                return DialogueTurnResult(ok=False, reason="trust_store_unavailable")
             if not still_authorized:
                 return result
             if (
@@ -2216,18 +2268,36 @@ class ExternalChannelAdapter:
                 return result
             semantic_key = f"reply:{channel_slug}:{last['event_id']}"
             batch_msg_ids = [int(item["id"]) for item in batch if isinstance(item.get("id"), int)]
-            await self.enqueue_outbound(
-                channel_slug=channel_slug,
-                plugin_id=plugin_id,
-                platform=platform,
-                external_chat_id=external_chat_id,
-                chat_type=chat_type,
-                peer_sender_id=peer_sender_id,
-                text=result.text,
-                reply_to_message_id=str(last.get("external_message_id") or ""),
-                semantic_key=semantic_key,
-                mark_dispatched_ids=batch_msg_ids,
-            )
+            max_enqueue_attempts = 3
+            for attempt in range(max_enqueue_attempts):
+                try:
+                    await self.enqueue_outbound(
+                        channel_slug=channel_slug,
+                        plugin_id=plugin_id,
+                        platform=platform,
+                        external_chat_id=external_chat_id,
+                        chat_type=chat_type,
+                        peer_sender_id=peer_sender_id,
+                        text=result.text,
+                        reply_to_message_id=str(last.get("external_message_id") or ""),
+                        semantic_key=semantic_key,
+                        mark_dispatched_ids=batch_msg_ids,
+                    )
+                    break
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - retry transient ledger persist without re-running model
+                    if self._closed or attempt + 1 >= max_enqueue_attempts:
+                        raise
+                    logger.warning(
+                        "[Messenger] enqueue_outbound attempt %d failed for %s (exc_type=%s); retrying",
+                        attempt + 1,
+                        channel_slug,
+                        type(exc).__name__,
+                    )
+                    delay = min(2.0, self._retry_base_delay * (2 ** attempt))
+                    if delay > 0:
+                        await asyncio.sleep(delay)
         return result
 
     # ------------------------------------------------------------------
@@ -2347,18 +2417,23 @@ class ExternalChannelAdapter:
         wire_item = {"outbox_id": outbox_id, "attempt_token": initial_lease_token, **payload}
         pushed = False
         if not deduped and self._downlink_pusher is not None:
+            push_result: bool | None
             try:
-                pushed = bool(await self._downlink_pusher(plugin_id, wire_item))
-            except Exception as exc:  # noqa: BLE001 - push transport failure never invalidates persisted outbox
+                push_result = await self._downlink_pusher(plugin_id, wire_item)
+            except Exception as exc:  # noqa: BLE001 - uncertain transport error keeps lease held
                 logger.warning(
-                    "[Messenger] downlink push failed after outbox persist for %s (exc_type=%s)",
+                    "[Messenger] downlink push uncertain after outbox persist for %s (exc_type=%s)",
                     plugin_id,
                     type(exc).__name__,
                 )
-                pushed = False
-            if not pushed:
-                # Push did not go out: release ONLY this push's initial lease via CAS so a late
-                # push failure can never clobber a newer Pull lease taken after expiry.
+                push_result = None
+            pushed = push_result is True
+            if push_result is False:
+                # Pusher explicitly confirmed the frame was NOT dispatched (e.g. plugin offline /
+                # missing sender): release ONLY this push's initial lease via CAS so Pull can
+                # deliver immediately on reconnect. On uncertain outcomes (None / timeout / error),
+                # keep the initial lease held to prevent duplicate delivery while a frame may be
+                # in flight; natural lease expiry recovers it if unacknowledged.
                 def release_lease(conn: sqlite3.Connection) -> None:
                     conn.execute(
                         "UPDATE channel_outbox SET next_attempt_at = ?, lease_token = '' "

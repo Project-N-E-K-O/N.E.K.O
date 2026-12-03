@@ -766,6 +766,47 @@ class WritePipelineMixin:
                 if memory_subject is not None:
                     hash_input = f"{memory_subject.key}\n{memory_subject.scope}\n{hash_input}"
                 content_hash = hashlib.sha256(hash_input.encode()).hexdigest()[:16]
+                upgrade_extra_keys = (
+                    self._SIGNAL_RESET_PENDING,
+                    'external_import',
+                    'tags',
+                    'event_start_at',
+                    'importance',
+                    'messenger_note',
+                )
+
+                def _snapshot_upgrade_extra(entry: dict) -> dict:
+                    return {
+                        k: (
+                            list(entry[k]) if isinstance(entry[k], list)
+                            else dict(entry[k]) if isinstance(entry[k], dict)
+                            else entry[k]
+                        )
+                        for k in upgrade_extra_keys
+                        if k in entry
+                    }
+
+                def _preserve_messenger_note_origin(survivor: dict | None) -> None:
+                    nonlocal upgraded_count
+                    if (
+                        survivor is None
+                        or source != 'messenger_note'
+                        or survivor.get('source') == 'messenger_note'
+                        or survivor.get('messenger_note') is True
+                        or survivor.get('absorbed') is True
+                        or survivor.get('subject_archived_at')
+                        or survivor.get('id') not in facts_by_id
+                    ):
+                        return
+                    upgraded_snapshots.append((
+                        survivor,
+                        survivor.get('source', self._SOURCE_DEFAULT),
+                        survivor.get('signal_processed'),
+                        _snapshot_upgrade_extra(survivor),
+                    ))
+                    survivor['messenger_note'] = True
+                    upgraded_count += 1
+
                 if content_hash in existing_hashes:
                     existing = hash_to_existing.get(content_hash)
                     _reconcile_existing_provenance(existing, dedup_stage='exact')
@@ -777,23 +818,7 @@ class WritePipelineMixin:
                         # Path A user messages confirm ai_disclosure facts previously written by path B:
                         # upgrade source and reenter Stage-2 evidence loop (when importance >= 5).
                         # Scoped facts and weak clues (importance < 5) stay signal_processed=True.
-                        extra_keys = (
-                            self._SIGNAL_RESET_PENDING,
-                            'external_import',
-                            'tags',
-                            'event_start_at',
-                            'importance',
-                            'messenger_note',
-                        )
-                        extra_snapshot = {
-                            k: (
-                                list(existing[k]) if isinstance(existing[k], list)
-                                else dict(existing[k]) if isinstance(existing[k], dict)
-                                else existing[k]
-                            )
-                            for k in extra_keys
-                            if k in existing
-                        }
+                        extra_snapshot = _snapshot_upgrade_extra(existing)
                         prev_source = existing.get('source', self._SOURCE_DEFAULT)
                         upgraded_snapshots.append((
                             existing,
@@ -830,6 +855,8 @@ class WritePipelineMixin:
                         if existing.get('signal_processed') is False:
                             existing[self._SIGNAL_RESET_PENDING] = True
                         upgraded_count += 1
+                    else:
+                        _preserve_messenger_note_origin(existing)
                     continue
 
                 # Stage 2: FTS5 near-duplicate retrieval (lightweight, no LLM).
@@ -959,6 +986,7 @@ class WritePipelineMixin:
                             _reconcile_existing_provenance(
                                 duplicate_hit, dedup_stage='semantic',
                             )
+                            _preserve_messenger_note_origin(duplicate_hit)
                         continue
 
                 if memory_subject is None and self._dedup_resolver is not None:

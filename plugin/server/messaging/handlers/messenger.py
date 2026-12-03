@@ -143,12 +143,16 @@ async def handle_messenger_outbound_ack(ctx: RpcContext, request: dict[str, obje
     return await bridge.ack_outbound(plugin_id, payload)
 
 
-async def push_messenger_outbound(plugin_id: str, payload: dict[str, Any]) -> bool:
+async def push_messenger_outbound(plugin_id: str, payload: dict[str, Any]) -> bool | None:
     """Best-effort ZMQ downlink push of a queued ``MESSENGER_OUTBOUND`` item.
 
-    Never raises: a failed or offline downlink simply leaves the outbox row
-    pending so the plugin retrieves it via ``MESSENGER_OUTBOUND_PULL`` after
-    reconnect or restart.
+    Return values:
+        ``True``: frame handed to the plugin downlink sender before timeout.
+        ``False``: definitively not dispatched (plugin offline, missing sender,
+            or missing bridge capability) — safe to release the initial outbox lease.
+        ``None``: uncertain transport outcome (timeout or error after invoking
+            ``sender(frame)``) — keep the initial lease held so ``PULL`` does not
+            immediately duplicate an in-flight frame.
     """
     clean_id = str(plugin_id or "").strip()
     if not clean_id:
@@ -173,10 +177,10 @@ async def push_messenger_outbound(plugin_id: str, payload: dict[str, Any]) -> bo
         return True
     except asyncio.CancelledError:
         raise
-    except Exception as exc:  # noqa: BLE001 - outbox pull/retry handles offline/busy plugins
+    except Exception as exc:  # noqa: BLE001 - outbox lease expiry handles uncertain delivery
         logger.debug(
-            "Messenger downlink push skipped for plugin=%s (exc_type=%s)",
+            "Messenger downlink push uncertain for plugin=%s (exc_type=%s)",
             clean_id,
             type(exc).__name__,
         )
-        return False
+        return None
