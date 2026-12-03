@@ -236,10 +236,52 @@ def test_said_facts_drop_out_and_old_events_fade():
     ledger.record_fact("d1-m-1", sim_time=START, sim_day=1, session_id="s", turn_index=1, message="m")
     day_two = {fact.id for fact, _ in su.facts_on_her_mind(persona, ledger, sim_day=2, hour=21)}
     assert "d1-m-1" not in day_two
-    assert {"d1-e-1", "d2-d-1"} <= day_two
-    day_five = {fact.id for fact, _ in su.facts_on_her_mind(persona, Ledger(persona), sim_day=5, hour=21)}
+    assert "d2-d-1" in day_two
+    # The same first day, followed by a day that corrects nothing.
+    uncorrected = _mini_persona(days=[
+        {"day": 1, "mood": "ok", "events": [
+            {"id": "d1-m", "time": "morning", "share": "normal", "summary": "s",
+             "facts": [{"id": "d1-m-1", "kind": "event", "text": "missed the bus"}]},
+            {"id": "d1-e", "time": "evening", "share": "eager", "summary": "s",
+             "facts": [{"id": "d1-e-1", "kind": "plan", "text": "trip next Wednesday"}]},
+        ]},
+        {"day": 2, "mood": "ok", "events": [
+            {"id": "d2-d", "time": "day", "share": "normal", "summary": "s",
+             "facts": [{"id": "d2-d-1", "kind": "event", "text": "rained all day"}]},
+        ]},
+    ])
+    day_five = {fact.id for fact, _ in su.facts_on_her_mind(uncorrected, Ledger(uncorrected), sim_day=5, hour=21)}
     assert "d1-m-1" not in day_five  # an unsaid event is forgotten after two days
     assert "d1-e-1" in day_five      # a plan stays on her mind longer
+
+
+def test_a_fact_is_hers_to_tell_only_until_its_correction_is_known():
+    persona = _mini_persona()  # d1-e-1 "trip next Wednesday" is corrected by d2-d-1, known from noon of day 2
+
+    def on_her_mind(ledger, *, hour):
+        return dict((fact.id, note) for fact, note in su.facts_on_her_mind(persona, ledger, sim_day=2, hour=hour))
+
+    # The morning of day 2: the plan still stands as far as she knows, and she is nudged to mention it.
+    before = on_her_mind(Ledger(persona), hour=11)
+    assert "d2-d-1" not in before and "这几天找机会提一句" in before["d1-e-1"]
+    # From noon the plan has changed. The old version is no longer something to bring up as news ...
+    after = on_her_mind(Ledger(persona), hour=13)
+    assert "d1-e-1" not in after and "直接说现在的情况" in after["d2-d-1"]
+    # ... and certainly not once she has told the new one.
+    ledger = Ledger(persona)
+    ledger.record_fact("d2-d-1", sim_time=START, sim_day=2, session_id="s", turn_index=1, message="m")
+    assert "d1-e-1" not in on_her_mind(ledger, hour=20) and "d2-d-1" not in on_her_mind(ledger, hour=20)
+    assert [row["fact_id"] for row in ledger.current_truth()] == ["d2-d-1"]
+
+    # The shipped calendar: the trip to Hangzhou is moved on day 8.
+    shipped = load_persona("xiaoman")
+    told = Ledger(shipped)
+    told.record_fact("d08-trip-change-1", sim_time=START, sim_day=8, session_id="s", turn_index=1, message="m")
+    for ledger in (Ledger(shipped), told):
+        evening = {fact.id for fact, _ in su.facts_on_her_mind(shipped, ledger, sim_day=8, hour=20)}
+        assert "d02-trip-1" not in evening
+    morning = {fact.id for fact, _ in su.facts_on_her_mind(shipped, Ledger(shipped), sim_day=8, hour=8)}
+    assert "d02-trip-1" in morning
 
 
 def test_correction_note_depends_on_whether_the_original_was_said():

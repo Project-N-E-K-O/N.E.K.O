@@ -104,6 +104,9 @@ def facts_on_her_mind(
 
     Only what has happened by this time of this day, and of earlier days only
     what she has not said yet and is still recent enough to be on her mind.
+    A fact that a later one corrects is hers to tell only until the correction
+    is known to her: after that it is the old version, and telling it as news
+    would contradict what the ledger holds as the truth.
     """
     disclosed = ledger.disclosed_ids()
     superseded_later = {fact.supersedes for fact in persona.facts_by_id.values() if fact.supersedes}
@@ -112,43 +115,46 @@ def facts_on_her_mind(
     now_minute = hour * 60 + minute
     if now_minute < rollover:
         now_minute += 24 * 60
+
+    def known_by_now(day_number: int, event: Any) -> bool:
+        if day_number != sim_day:
+            return day_number < sim_day
+        known_from = event.known_from_minute
+        if known_from < rollover:
+            known_from += 24 * 60  # "00:30" on a day's calendar is that day's late night
+        return now_minute >= known_from
+
+    known_events = [(day, event) for day in persona.days for event in day.events if known_by_now(day.day, event)]
+    outdated = {fact.supersedes for _day, event in known_events for fact in event.facts if fact.supersedes}
     offered: list[tuple[Fact, str]] = []
-    for day in persona.days:
-        if day.day > sim_day:
-            break
-        for event in day.events:
-            known_from = event.known_from_minute
-            if known_from < rollover:
-                known_from += 24 * 60  # "00:30" on a day's calendar is that day's late night
-            if day.day == sim_day and now_minute < known_from:
+    for day, event in known_events:
+        for fact in event.facts:
+            if fact.id in disclosed or fact.id in outdated:
                 continue
-            for fact in event.facts:
-                if fact.id in disclosed:
-                    continue
-                age = sim_day - day.day
-                if age > RECALL_DAYS.get(fact.kind, 2):
-                    continue
-                notes = []
-                if age == 0:
-                    notes.append("今天的事")
-                elif age == 1:
-                    notes.append("昨天的事")
+            age = sim_day - day.day
+            if age > RECALL_DAYS.get(fact.kind, 2):
+                continue
+            notes = []
+            if age == 0:
+                notes.append("今天的事")
+            elif age == 1:
+                notes.append("昨天的事")
+            else:
+                notes.append(f"{age} 天前的事")
+            if event.share == "eager":
+                notes.append("很想说")
+            elif event.share == "reluctant":
+                notes.append("不太想主动提")
+            if fact.supersedes:
+                original = persona.facts_by_id[fact.supersedes]
+                if original.id in disclosed:
+                    notes.append(f"改口：你之前跟它说过「{original.text}」，现在情况变了或者当时说错了，自然地改口")
                 else:
-                    notes.append(f"{age} 天前的事")
-                if event.share == "eager":
-                    notes.append("很想说")
-                elif event.share == "reluctant":
-                    notes.append("不太想主动提")
-                if fact.supersedes:
-                    original = persona.facts_by_id[fact.supersedes]
-                    if original.id in disclosed:
-                        notes.append(f"改口：你之前跟它说过「{original.text}」，现在情况变了或者当时说错了，自然地改口")
-                    else:
-                        notes.append("旧说法你没跟它提过，直接说现在的情况就行，不用说「之前说错了」")
-                    notes.append("这几天找机会说")
-                elif fact.id in superseded_later:
-                    notes.append("这几天找机会提一句")
-                offered.append((fact, "；".join(notes)))
+                    notes.append("旧说法你没跟它提过，直接说现在的情况就行，不用说「之前说错了」")
+                notes.append("这几天找机会说")
+            elif fact.id in superseded_later:
+                notes.append("这几天找机会提一句")
+            offered.append((fact, "；".join(notes)))
     return offered
 
 
