@@ -1429,14 +1429,20 @@ class CallbacksMixin:
 
     async def _find_eligible_call_evidence(self, commission_id: str) -> tuple[str, str, float] | None:
         """Return the newest eligible completed ``(kind, target, completed_at)`` from ``host_calls``."""
-        from nekopower.host.space.evidence import is_eligible_call_audit
+        from nekopower.host.space.evidence import ELIGIBLE_CALL_AUDIT_KINDS, is_eligible_call_audit
+
+        eligible_kinds = tuple(sorted(ELIGIBLE_CALL_AUDIT_KINDS))
+        placeholders = ", ".join("?" for _ in eligible_kinds)
 
         def query(db: Any) -> tuple[str, str, float] | None:
             rows = db.execute(
-                "SELECT kind, target, status, ended_at, started_at FROM host_calls "
-                "WHERE commission_id = ? AND status = 'completed' "
-                "ORDER BY COALESCE(ended_at, started_at) DESC, seq DESC LIMIT 32",
-                (commission_id,),
+                f"SELECT kind, target, status, ended_at, started_at FROM host_calls "
+                f"WHERE commission_id = ? AND status = 'completed' "
+                f"AND lower(trim(kind)) IN ({placeholders}) "
+                f"AND lower(target) NOT LIKE '%keyboard_mouse%' "
+                f"AND lower(trim(target)) NOT LIKE 'host:enable:%' "
+                f"ORDER BY COALESCE(ended_at, started_at) DESC, seq DESC LIMIT 32",
+                (commission_id, *eligible_kinds),
             ).fetchall()
             for row in rows:
                 if is_eligible_call_audit(row["kind"], row["target"], row["status"]):

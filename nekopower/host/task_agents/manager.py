@@ -1313,7 +1313,7 @@ class TaskAgentManager(
         so dialogue sessions benefit from learned prompt-cache TTL scheduling.
         Returns False if the free quota has been exhausted so the turn can halt cleanly.
         """
-        if self._model_capabilities is not None and model:
+        if count_request and self._model_capabilities is not None and model:
             await self._observe_prompt_cache_ttl(
                 session_id,
                 base_url=base_url,

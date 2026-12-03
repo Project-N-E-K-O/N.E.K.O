@@ -559,6 +559,59 @@ async def test_coderabbit_round2_dialogue_and_storage_regressions(tmp_path: Path
         assert len(host.task_agents._session_topics) == _LAST_REQUESTS_KEPT
         assert "s-lru-0" not in host.task_agents._session_topics
         assert f"s-lru-{_LAST_REQUESTS_KEPT + 9}" in host.task_agents._session_topics
+
+        # 9. Summary usage (count_request=False) MUST NOT pollute dialogue cache-TTL learning.
+        t_sum = clock.now
+        clock.now = t_sum + 1.0
+        await host.task_agents.record_dialogue_usage(
+            dlg_sess.id,
+            free=False,
+            input_tokens=100,
+            output_tokens=20,
+            cache_read=0,
+            cache_write=5000,
+            base_url="https://api.example.com/v1",
+            model="claude-summary-skip-test",
+            request_started_at=t_sum,
+        )
+        # Slow foreground compaction summary (600s later) reports cache_read with count_request=False.
+        clock.now = t_sum + 601.0
+        await host.task_agents.record_dialogue_usage(
+            dlg_sess.id,
+            free=False,
+            input_tokens=50,
+            output_tokens=100,
+            cache_read=4800,
+            cache_write=0,
+            count_request=False,
+            base_url="https://api.example.com/v1",
+            model="claude-summary-skip-test",
+        )
+        sum_info = await host.model_capabilities.cache_ttl_info(
+            "https://api.example.com/v1", "claude-summary-skip-test"
+        )
+        assert sum_info.get("ttl_low") is None
+
+        # 10. _find_eligible_call_evidence filters ineligible kinds/targets before LIMIT 32.
+        from nekopower.host import call_audit
+
+        c_many, _ = await host.ledger.create(
+            lanlan_name="Xiao8",
+            title="Many internal calls",
+            dispatch_text="poll helpers",
+            source="dispatch",
+            route="task_agent",
+        )
+        cid_many = c_many.id
+        async with call_audit.call(host.ledger, cid_many, "plugin", "billing:get_quota"):
+            pass
+        for idx in range(35):
+            async with call_audit.call(host.ledger, cid_many, "session_action", f"list_sessions:{idx}"):
+                pass
+        async with call_audit.call(host.ledger, cid_many, "device", "builtin:keyboard_mouse:click"):
+            pass
+        found_ev = await host.task_agents._find_eligible_call_evidence(cid_many)
+        assert found_ev is not None and found_ev[0] == "plugin" and found_ev[1] == "billing:get_quota"
     finally:
         await host.shutdown()
 
