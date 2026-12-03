@@ -54,7 +54,9 @@ from pathlib import Path
 DEFAULT_PROJECT = "_daily"
 DEFAULT_STRAY_TOPIC = "_general"
 STRAY_SCOPE_PREFIX = "stray:"
-STRAY_LAYER_SENTINEL = "_strays"
+# Virtual consolidation layer sentinel; uses characters rejected by ``safe_segment``
+# so it can never collide with a valid named project directory (such as ``_strays``).
+STRAY_LAYER_SENTINEL = "<strays>"
 
 # What was said in a session, in its directory. The runtime writes it and
 # names it (``nekopower.runtime.session.TRANSCRIPT_FILE``); the host only
@@ -137,6 +139,12 @@ def normalize_topic_slug(name: str | None) -> str:
         return _segment(cleaned, "topic")
     except ValueError:
         return DEFAULT_STRAY_TOPIC
+
+
+def normalize_topic_match_text(text: str) -> str:
+    """Normalize topic-unsafe separators and hyphens to spaces while keeping word letters intact."""
+    normalized = unicodedata.normalize("NFKC", str(text or ""))
+    return _TOPIC_UNSAFE.sub(" ", normalized).replace("-", " ")
 
 
 def stray_scope(topic: str | None = None) -> str:

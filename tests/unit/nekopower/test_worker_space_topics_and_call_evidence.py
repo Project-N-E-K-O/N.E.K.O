@@ -1122,5 +1122,151 @@ async def test_coderabbit_round2_space_and_call_audit_regressions(
     assert "call-one.md" in await space.read_index(stray_scope("two-calls"))
 
 
+async def test_coderabbit_round2_space_regressions(
+    space: TaskAgentSpace, root: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover CR Round 2 fixes across paths, projects, storage usage, refile, TTL, brief, and prefetch."""
+    # 1. Named project "_strays" does NOT collide with virtual STRAY_LAYER_SENTINEL.
+    await space.open_project("_strays")
+    await space.submit(
+        _commission(id="c-named-strays", project="_strays"),
+        _lesson("Real project note", "Lives inside projects/_strays/memory."),
+    )
+    await space.submit(
+        _commission(id="c-real-stray"),
+        _lesson("Actual stray note", "Lives inside strays/misc/memory.", topic="misc"),
+    )
+    named_layer = await space.read_layer("_strays")
+    virtual_layer = await space.read_layer(STRAY_LAYER_SENTINEL)
+    assert any(e.id == "real-project-note" for e in named_layer.entries)
+    assert not any(e.id == "actual-stray-note" for e in named_layer.entries)
+    assert any(e.id == "misc:actual-stray-note" for e in virtual_layer.entries)
+
+    # 2. Non-canonical stray directory (e.g. "strays/Tax 2026") is ignored rather than aliased/double-scanned.
+    bad_topic_dir = root / "strays" / "Tax 2026"
+    (bad_topic_dir / "memory").mkdir(parents=True, exist_ok=True)
+    assert "Tax 2026" not in space._active_stray_topics()
+
+    # 3. Topic matching normalizes punctuation like "Travel / Kyoto" -> "travel-kyoto" while keeping word bounds.
+    await space.submit(
+        _commission(id="c-kyoto"),
+        _lesson("Hotel check-in", "Check in after 15:00.", topic="Travel / Kyoto"),
+    )
+    assert await space.match_stray_topic(("Plan Travel / Kyoto itinerary",)) == "travel-kyoto"
+    await space.submit(_commission(id="c-app"), _lesson("App tip", "Use dark theme.", topic="app"))
+    assert await space.match_stray_topic(("I am happy today",)) is None
+
+    # 4. Reading legacy projects/_daily/memory/<id>.md MUST NOT corrupt strays/_general usage stats.
+    await space.submit(_commission(id="c-gen-u"), _lesson("Port rule", "Use 8080.", topic="_general"))
+    gen_file = root / "strays" / "_general" / "memory" / "port-rule.md"
+    await space.record_read(str(gen_file))
+    legacy_daily_file = root / "projects" / DEFAULT_PROJECT / "memory" / "port-rule.md"
+    legacy_daily_file.parent.mkdir(parents=True, exist_ok=True)
+    legacy_daily_file.write_text("---\nname: Port rule\n---\nOld content\n", encoding="utf-8")
+    await space.record_read(str(legacy_daily_file))
+    usage_after = await space.read_usage(stray_scope("_general"))
+    assert usage_after["port-rule"]["reads"] == 1
+
+    # 5. Second-exact call_audit TTL: entry completed at day 0 00:10 expires at day 60 23:00 on check_evidence().
+    day0_0010 = (int(clock.now) // 86400) * 86400 + 10 * 60
+    clock.now = float(day0_0010)
+    await space.submit(
+        _commission(id="c-sec-ttl"),
+        _lesson("Exact TTL note", "Expires after exact 60d seconds.", confidence="observed", topic="exact-ttl"),
+        call_evidence=("plugin", "ops:ping", clock.now),
+    )
+    # Day 60 23:00 UTC -> same UTC date as (now - 60d), yet > 60*86400 seconds elapsed.
+    clock.now = float(day0_0010 + SPACE_CALL_AUDIT_TTL_SECONDS + 22 * 3600)
+    res_exact = await space.check_evidence()
+    assert res_exact["expired"] >= 1
+    expired_exact = await space.read_entry("exact-ttl-note", stray_scope("exact-ttl"))
+    assert expired_exact is not None and expired_exact.status == ENTRY_EXPIRED
+
+    # 6. Brief filters out already-expired entries if index removal failed earlier, and overflow prefetch
+    #    preserves call_audit tag + hint.
+    await space.submit(
+        _commission(id="c-stale-brief"),
+        _lesson("Stale Call Entry", "Will expire with failed index removal.", confidence="observed", topic="stale-b"),
+        call_evidence=("plugin", "ops:ping", clock.now),
+    )
+    orig_index_remove = space._index_remove
+
+    def _fail_remove(*_a: Any, **_kw: Any) -> Any:
+        raise OSError("locked MEMORY.md")
+
+    monkeypatch.setattr(space, "_index_remove", _fail_remove)
+    clock.now += SPACE_CALL_AUDIT_TTL_SECONDS + 3600
+    await space.check_evidence()
+    monkeypatch.setattr(space, "_index_remove", orig_index_remove)
+    # MEMORY.md still contains the line, yet brief MUST omit the expired entry.
+    assert "stale-call-entry.md" in await space.read_index(stray_scope("stale-b"))
+    brief_stale = await space.brief(DEFAULT_PROJECT, topic="stale-b")
+    assert "Stale Call Entry" not in brief_stale
+
+    await space.submit(
+        _commission(id="c-pf-call"),
+        _lesson(
+            "Billing webhook retry policy",
+            "Retry webhook delivery with exponential backoff.",
+            confidence="observed",
+            topic="pf-call",
+        ),
+        call_evidence=("plugin", "billing:send", clock.now),
+    )
+    pf_text, pf_keys = await space.prefetch_overflow(
+        stray_scope("pf-call"),
+        "billing webhook retry policy",
+        overflowed_by_scope={stray_scope("pf-call"): {"billing-webhook-retry-policy"}},
+    )
+    from config.prompts.prompts_nekopower_space import SPACE_BRIEF_CALL_AUDIT_HINT
+
+    assert pf_keys and "[call-verified," in pf_text and SPACE_BRIEF_CALL_AUDIT_HINT in pf_text
+
+    # 7. Refiling a pending entry updates review references AND failed review write persists rewritten refs on rev_src.
+    await space.open_project("RefileDst")
+    await space.submit(
+        _commission(id="c-rf-exist", project="RefileDst"),
+        _lesson("Colliding Note", "Already in destination."),
+    )
+    await space.submit(
+        _commission(id="c-rf-pend"),
+        _lesson("Still Pending Note", "Unverified pending note.", confidence="inferred", topic="rf-src"),
+    )
+    await space.submit(
+        _commission(id="c-rf-pend"),
+        _lesson("Colliding Note", "Active note that collides on rename.", topic="rf-src"),
+    )
+    await space.write_review(
+        stray_scope("rf-src"),
+        _commission(id="c-rf-pend"),
+        "Review referencing both active and pending.",
+        entries=(
+            f"{stray_scope('rf-src')}/still-pending-note",
+            f"{stray_scope('rf-src')}/colliding-note",
+        ),
+    )
+    orig_put_text = space._put_text
+    dst_rev_path = root / "projects" / "RefileDst" / "reviews" / "c-rf-pend.md"
+    fail_once = [True]
+
+    def _fail_dst_review_once(path: Path, text: str) -> None:
+        if path == dst_rev_path and fail_once[0]:
+            fail_once[0] = False
+            raise OSError("temporary destination review lock")
+        orig_put_text(path, text)
+
+    monkeypatch.setattr(space, "_put_text", _fail_dst_review_once)
+    await space.refile_entries("c-rf-pend", stray_scope("rf-src"), "RefileDst")
+    # Retry after destination becomes writable: renamed active & pending refs MUST be preserved!
+    monkeypatch.setattr(space, "_put_text", orig_put_text)
+    await space.refile_entries("c-rf-pend", stray_scope("rf-src"), "RefileDst")
+    migrated_rev = await space.read_review("c-rf-pend")
+    assert migrated_rev is not None and migrated_rev.project == "RefileDst"
+    assert any(ref.startswith("RefileDst/still-pending-note") for ref in migrated_rev.entries)
+    assert any(ref.startswith("RefileDst/colliding-note-") for ref in migrated_rev.entries)
+    assert not any(ref.startswith(f"{stray_scope('rf-src')}/") for ref in migrated_rev.entries)
+
+
+
 
 

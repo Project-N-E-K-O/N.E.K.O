@@ -60,6 +60,7 @@ from .models import (
     ENTRY_EVIDENCE_KIND_KEY,
     EVIDENCE_KIND_CALL_AUDIT,
     CALL_VERIFIED_AT_KEY,
+    CALL_VERIFIED_TS_KEY,
     CALL_EVIDENCE_KEY,
     CALL_AUDIT_TTL_OUTDATED,
     _RULE_CONFLICT,
@@ -141,6 +142,8 @@ from .evidence import (
     _keep_known,
     is_eligible_call_audit,
     format_call_evidence,
+    format_call_verified_ts,
+    parse_call_verified_ts,
 )
 from .projects import ProjectsMixin
 from .storage import StorageMixin, _BeforeWriteError
@@ -421,6 +424,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             topic=parse_stray_topic(project),
             evidence_kind=document.get(ENTRY_EVIDENCE_KIND_KEY).strip().lower(),
             call_verified_at=document.get(CALL_VERIFIED_AT_KEY).strip(),
+            call_verified_ts=parse_call_verified_ts(document.get(CALL_VERIFIED_TS_KEY)),
             call_evidence=document.get(CALL_EVIDENCE_KEY).strip(),
         )
 
@@ -896,6 +900,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         ):
             document.set(ENTRY_EVIDENCE_KIND_KEY, EVIDENCE_KIND_CALL_AUDIT)
             document.set(CALL_VERIFIED_AT_KEY, known.call_verified_at or today)
+            if known.call_verified_ts is not None:
+                document.set(CALL_VERIFIED_TS_KEY, format_call_verified_ts(known.call_verified_ts))
             document.set(CALL_EVIDENCE_KEY, known.call_evidence)
         noted = _joined([], _not_among(known.noted, evidence), SPACE_EVIDENCE_MAX_PATHS) if known is not None else []
         _set_noted(document, noted)
@@ -1721,6 +1727,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             noted=tuple(_not_among(note.known.noted, evidence)),
             call_evidence=note.known.call_evidence,
             call_verified_at=note.known.call_verified_at,
+            call_verified_ts=note.known.call_verified_ts,
         )
         # A place of the commission is used by what it puts on file: a note
         # that begins to wait, or one that becomes an entry. Not by what is
@@ -1814,11 +1821,24 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         # downgrade markers so an entry corroborated by >= SPACE_SEEN_TO_TAKE_EFFECT
         # independent commissions is permanent even if call_evidence is also present.
         if not force_pending and seen >= SPACE_SEEN_TO_TAKE_EFFECT:
-            known = replace(known, clear_call_audit=True, call_vouched=False, call_evidence="", call_verified_at="")
+            known = replace(
+                known,
+                clear_call_audit=True,
+                call_vouched=False,
+                call_evidence="",
+                call_verified_at="",
+                call_verified_ts=None,
+            )
         elif not force_pending and call_vouched:
             known = replace(known, call_vouched=True)
         elif already_permanent_same:
-            known = replace(known, call_vouched=False, call_evidence="", call_verified_at="")
+            known = replace(
+                known,
+                call_vouched=False,
+                call_evidence="",
+                call_verified_at="",
+                call_verified_ts=None,
+            )
 
         def spoke(later: dict[str, bool | None]) -> tuple[str, ...]:
             # Of the files the note named, the ones that spoke for it in
@@ -2450,6 +2470,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     tainted_downgrade.append(True)
             verified_call_tag = ""
             verified_call_day = ""
+            verified_call_ts: float | None = None
             if (
                 not is_tainted
                 and project is not None
@@ -2468,6 +2489,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 )
                 if now_ts - call_ts <= SPACE_CALL_AUDIT_TTL_SECONDS:
                     verified_call_day = _date(call_ts)
+                    verified_call_ts = call_ts
                     verified_call_tag = format_call_evidence(call_evidence[0], call_evidence[1], verified_call_day)
             note = _Note(
                 title=str(lesson.get("title") or ""),
@@ -2483,6 +2505,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     observer=counted,
                     call_evidence=verified_call_tag,
                     call_verified_at=verified_call_day,
+                    call_verified_ts=verified_call_ts,
                 ),
                 files_vouch=files_vouch,
                 force_pending=force_pending,
@@ -3103,11 +3126,15 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             # What takes effect there at once is an entry of the project
             # like the ones that were moved.
             for entry in waiting:
-                for name in self._refile_pending(target, origin / f"{entry.id}.md", entry, allowed):
+                pending_targets: list[str] = []
+                for name in self._refile_pending(
+                    target, origin / f"{entry.id}.md", entry, allowed, refiled_out=pending_targets
+                ):
                     if name not in moved:
                         moved.append(name)
-                    if name not in refiled_ids.setdefault(entry.id, []):
-                        refiled_ids[entry.id].append(name)
+                for dst_name in pending_targets:
+                    if dst_name not in refiled_ids.setdefault(entry.id, []):
+                        refiled_ids[entry.id].append(dst_name)
             # Move matching commission review files alongside entries, rewriting
             # migrated entry references to their new scope and (possibly renamed) ids.
             src_reviews = paths.reviews_dir(source)
@@ -3127,12 +3154,12 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     rev_text = self._read_text(rev_src)
                     if rev_text is None:
                         continue
+                    changed_refs = False
                     if refiled_ids:
                         rev_doc = _parse_document(rev_text)
                         old_refs = _listed(rev_doc, "entries")
                         if old_refs:
                             new_refs: list[str] = []
-                            changed_refs = False
                             for ref in old_refs:
                                 if "/" in ref:
                                     ref_scope, ref_id = ref.split("/", 1)
@@ -3155,6 +3182,21 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                             rev_src.unlink()
                         except OSError:
                             logger.warning("a review could not be moved with refiled entries", exc_info=True)
+                            if changed_refs and rev_src.exists():
+                                # Persist rewritten target entry references on rev_src so a later
+                                # retry after target write failure still migrates accurate IDs.
+                                try:
+                                    self._put_text(rev_src, rev_text)
+                                except OSError:
+                                    logger.warning(
+                                        "could not persist updated entry references onto source review for retry",
+                                        exc_info=True,
+                                    )
+                    elif self._read_text(rev_dst) == rev_text:
+                        try:
+                            rev_src.unlink()
+                        except OSError:
+                            logger.warning("could not finish removing already-copied source review", exc_info=True)
             # Clean up an emptied stray topic directory once all its entries and reviews moved.
             if is_stray_scope(source) and source != target:
                 self._prune_empty_stray_dir(source)
@@ -3218,7 +3260,15 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         except OSError:
             return
 
-    def _refile_pending(self, target: str, path: Path, entry: Entry, allowed: bool) -> list[str]:
+    def _refile_pending(
+        self,
+        target: str,
+        path: Path,
+        entry: Entry,
+        allowed: bool,
+        *,
+        refiled_out: list[str] | None = None,
+    ) -> list[str]:
         """Take a pending entry of a commission along to the project the commission goes to.
 
         It is judged anew where it goes, text by text, as if it were filed
@@ -3276,6 +3326,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             except _LineNotAdded as exc:
                 # In its file there, with no line yet.
                 went.append(exc.entry_id)
+                if refiled_out is not None and exc.entry_id not in refiled_out:
+                    refiled_out.append(exc.entry_id)
                 gone, spoke = exc.gone, exc.spoke
             except (SpaceError, OSError, ValueError):
                 logger.warning("a pending entry could not go with its commission to its project", exc_info=True)
@@ -3283,6 +3335,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             else:
                 if taken.how != _HELD:
                     went.append(taken.entry.id)
+                if refiled_out is not None and taken.entry.id not in refiled_out:
+                    refiled_out.append(taken.entry.id)
                 gone, spoke = taken.gone, taken.spoke
             # The next text goes with what this one found: an entry it went
             # into is in effect by now and is not asked about its files
@@ -3511,6 +3565,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 doc.drop(ENTRY_RETIRED_KEY)
                 doc.drop(ENTRY_EVIDENCE_KIND_KEY)
                 doc.drop(CALL_VERIFIED_AT_KEY)
+                doc.drop(CALL_VERIFIED_TS_KEY)
                 doc.drop(CALL_EVIDENCE_KEY)
                 doc.drop(_RULE_CONFLICT)
                 doc.drop("tainted")
@@ -3868,10 +3923,11 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         from nekopower.host.detached import NoThread, run_detached
 
         allowed = await self._outside_allowed()
+        now_ts = self._clock()
         # A pending entry last filed before this day has waited long enough.
-        oldest = _date(self._clock() - SPACE_HELD_KEPT_SECONDS)
-        # A call-audit-backed active entry not corroborated since before this day expires (60d).
-        call_audit_oldest = _date(self._clock() - SPACE_CALL_AUDIT_TTL_SECONDS)
+        oldest = _date(now_ts - SPACE_HELD_KEPT_SECONDS)
+        # A call-audit-backed active entry not corroborated within SPACE_CALL_AUDIT_TTL_SECONDS expires (60d).
+        call_audit_oldest = _date(now_ts - SPACE_CALL_AUDIT_TTL_SECONDS)
         # The entries a look that was given up on is still at.
         unanswered = frozenset(self._evidence_unanswered)
 
@@ -3953,8 +4009,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     and _confidence(document.get("confidence")) != VERIFIED
                     and document.get(ENTRY_EVIDENCE_KIND_KEY).strip().lower() == EVIDENCE_KIND_CALL_AUDIT
                 ):
-                    verified_day = document.get(CALL_VERIFIED_AT_KEY).strip() or document.get("updated").strip()
-                    if verified_day and verified_day < call_audit_oldest:
+                    if self._is_call_audit_past_ttl(document, now_ts, call_audit_oldest, SPACE_CALL_AUDIT_TTL_SECONDS):
                         expired_calls.append((scope, path.stem))
                         continue
                 if not evidence or not _listed(document, "texts"):
@@ -3993,7 +4048,15 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 logger.warning("the line of an entry that is out of date could not be taken out", exc_info=True)
         for scope, entry_id in expired_calls:
             try:
-                if await self._write(self._expire_call_audit, scope, entry_id, call_audit_oldest):
+                if await self._write(
+                    lambda s=scope, eid=entry_id: self._expire_call_audit(
+                        s,
+                        eid,
+                        call_audit_oldest,
+                        now_ts=now_ts,
+                        ttl_seconds=SPACE_CALL_AUDIT_TTL_SECONDS,
+                    )
+                ):
                     outcome["expired"] += 1
             except (OSError, ValueError):
                 logger.warning("a call-audit entry past its TTL could not be expired", exc_info=True)
@@ -4261,11 +4324,34 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             return False
         return True
 
-    def _expire_call_audit(self, project: str | None, entry_id: str, oldest: str) -> bool:
-        """Expire a call-audit-backed entry whose last corroboration predates ``oldest``."""
+    @staticmethod
+    def _is_call_audit_past_ttl(
+        doc: _Document, now_ts: float, oldest_day: str, ttl_seconds: float
+    ) -> bool:
+        """Return True when a call-audit entry exceeded its TTL (second-exact when ts is stored, else UTC day)."""
+        verified_ts = parse_call_verified_ts(doc.get(CALL_VERIFIED_TS_KEY))
+        if verified_ts is not None:
+            return (now_ts - verified_ts) > ttl_seconds
+        verified_day = doc.get(CALL_VERIFIED_AT_KEY).strip() or doc.get("updated").strip()
+        return bool(verified_day and verified_day < oldest_day)
+
+    def _expire_call_audit(
+        self,
+        project: str | None,
+        entry_id: str,
+        oldest: str,
+        *,
+        now_ts: float | None = None,
+        ttl_seconds: float | None = None,
+    ) -> bool:
+        """Expire a call-audit-backed entry whose last corroboration exceeded its TTL."""
+        from config.nekopower_settings import SPACE_CALL_AUDIT_TTL_SECONDS
+
         paths = self._paths()
         path = paths.memory_dir(project) / f"{safe_segment(entry_id)}.md"
-        today = _date(self._clock())
+        effective_now = self._clock() if now_ts is None else now_ts
+        effective_ttl = float(SPACE_CALL_AUDIT_TTL_SECONDS if ttl_seconds is None else ttl_seconds)
+        today = _date(effective_now)
         changed = False
 
         def expire(raw: str) -> str:
@@ -4279,8 +4365,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 or doc.get(ENTRY_EVIDENCE_KIND_KEY).strip().lower() != EVIDENCE_KIND_CALL_AUDIT
             ):
                 return raw
-            verified_day = doc.get(CALL_VERIFIED_AT_KEY).strip() or doc.get("updated").strip()
-            if not verified_day or verified_day >= oldest:
+            if not self._is_call_audit_past_ttl(doc, effective_now, oldest, effective_ttl):
                 return raw
             doc.set("status", ENTRY_EXPIRED)
             doc.set("expired", today)
@@ -4598,19 +4683,22 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             return index_text
         return "\n".join(line for line in index_text.split("\n") if line not in blocked)
 
-    def _call_audit_dates_for_scope(
+    def _call_audit_and_expired_for_scope(
         self, scope: str | None, *, referenced_ids: set[str] | None = None
-    ) -> dict[str, str]:
-        """Return ``{entry_id: call_verified_at}`` for active call-audit entries in ``scope``. Blocking.
+    ) -> tuple[dict[str, str], set[str]]:
+        """Return ``(call_audit_dates, expired_ids)`` for entries in ``scope`` in a single pass. Blocking.
 
         When ``referenced_ids`` is provided, only those index-referenced entry files are
         opened so unindexed pending/expired notes add zero disk reads during brief rendering.
+        Confirmed-expired host entries whose index removal failed earlier are reported in
+        ``expired_ids`` so briefs omit them until upkeep cleans ``MEMORY.md``.
         """
         mem_dir = self._paths().memory_dir(scope)
         dates: dict[str, str] = {}
+        expired_ids: set[str] = set()
         if referenced_ids is not None:
             if not referenced_ids:
-                return dates
+                return dates, expired_ids
             files: list[Path] = []
             for eid in sorted(referenced_ids):
                 try:
@@ -4624,18 +4712,29 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             try:
                 files = sorted(item for item in mem_dir.iterdir() if item.suffix == ".md" and item.is_file())
             except OSError:
-                return dates
+                return dates, expired_ids
         for path in files:
             raw = self._read_text(path)
             if raw is None:
                 continue
             doc = _parse_document(raw)
+            status = _status_of(doc)
+            if status == ENTRY_EXPIRED and _listed(doc, "texts"):
+                expired_ids.add(path.stem)
+                continue
             if (
-                _status_of(doc) == ENTRY_ACTIVE
+                status == ENTRY_ACTIVE
                 and _confidence(doc.get("confidence")) != VERIFIED
                 and doc.get(ENTRY_EVIDENCE_KIND_KEY).strip().lower() == EVIDENCE_KIND_CALL_AUDIT
             ):
                 dates[path.stem] = doc.get(CALL_VERIFIED_AT_KEY).strip() or doc.get("updated").strip() or "unverified"
+        return dates, expired_ids
+
+    def _call_audit_dates_for_scope(
+        self, scope: str | None, *, referenced_ids: set[str] | None = None
+    ) -> dict[str, str]:
+        """Return ``{entry_id: call_verified_at}`` for active call-audit entries in ``scope``. Blocking."""
+        dates, _expired = self._call_audit_and_expired_for_scope(scope, referenced_ids=referenced_ids)
         return dates
 
     def _stray_topics_index_text(self) -> str:
@@ -4752,12 +4851,28 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         link_re = re.compile(r"\(<?memory/([^)>/]+)\.md>?\)")
         g_ref_ids = set(link_re.findall(g_index)) if (not rules_only and g_index) else set()
         p_ref_ids = set(link_re.findall(p_index)) if (not rules_only and p_index) else set()
-        global_call_dates = (
-            self._call_audit_dates_for_scope(None, referenced_ids=g_ref_ids) if g_ref_ids else {}
+        global_call_dates, global_expired_ids = (
+            self._call_audit_and_expired_for_scope(None, referenced_ids=g_ref_ids) if g_ref_ids else ({}, set())
         )
-        project_call_dates = (
-            self._call_audit_dates_for_scope(name, referenced_ids=p_ref_ids) if p_ref_ids else {}
+        project_call_dates, project_expired_ids = (
+            self._call_audit_and_expired_for_scope(name, referenced_ids=p_ref_ids) if p_ref_ids else ({}, set())
         )
+
+        def _strip_expired_lines(raw_text: str, expired_ids: set[str]) -> str:
+            if not expired_ids or not raw_text:
+                return raw_text
+            kept: list[str] = []
+            for line in raw_text.split("\n"):
+                match = link_re.search(line)
+                if match and match.group(1) in expired_ids:
+                    continue
+                kept.append(line)
+            return "\n".join(kept)
+
+        if global_expired_ids:
+            g_index = _strip_expired_lines(g_index, global_expired_ids)
+        if project_expired_ids:
+            p_index = _strip_expired_lines(p_index, project_expired_ids)
 
         def _annotate_call_audit(raw_text: str, call_dates: dict[str, str]) -> str:
             if not call_dates or not raw_text:
@@ -5162,6 +5277,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             candidates.sort(key=lambda item: (item[0], item[4].updated), reverse=True)
             blocks: list[str] = []
             picked_keys: list[str] = []
+            has_call_audit = False
+            call_audit_hint_cost = count_tokens(texts.SPACE_BRIEF_CALL_AUDIT_HINT) + 2
             used = count_tokens(texts.SPACE_PREFETCH_HEADER) + 2
             for _score, dedup_key, path, scope_project, _meta_entry in candidates:
                 if len(picked_keys) >= SPACE_PREFETCH_MAX_ENTRIES:
@@ -5169,20 +5286,35 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 full_entry = self._entry_from(path, scope_project, with_content=True)
                 if full_entry is None or full_entry.status != ENTRY_ACTIVE:
                     continue
+                is_call_audit = (
+                    full_entry.confidence != VERIFIED
+                    and full_entry.evidence_kind == EVIDENCE_KIND_CALL_AUDIT
+                )
                 body = full_entry.content.strip()
                 preview = truncate_to_tokens(body, SPACE_PREFETCH_ENTRY_MAX_TOKENS)
                 if len(preview) < len(body):
                     preview = f"{preview.rstrip()}\n{texts.SPACE_PREFETCH_TRUNCATED_NOTE.format(path=path)}"
-                block = f"- [{full_entry.title}] ({path}, updated {full_entry.updated}):\n{preview}"
+                tag_suffix = ""
+                if is_call_audit:
+                    tag_date = full_entry.call_verified_at or full_entry.updated or "unverified"
+                    tag_suffix = f" {texts.SPACE_BRIEF_CALL_AUDIT_TAG.format(date=tag_date)}"
+                block = f"- [{full_entry.title}] ({path}, updated {full_entry.updated}){tag_suffix}:\n{preview}"
                 cost = count_tokens(block) + 2
-                if used + cost > SPACE_PREFETCH_TOTAL_MAX_TOKENS:
+                extra_hint = call_audit_hint_cost if (is_call_audit and not has_call_audit) else 0
+                if used + cost + extra_hint > SPACE_PREFETCH_TOTAL_MAX_TOKENS:
                     continue
-                used += cost
+                used += cost + extra_hint
+                if is_call_audit:
+                    has_call_audit = True
                 blocks.append(block)
                 picked_keys.append(dedup_key)
             if not blocks:
                 return "", []
-            return "\n\n".join([texts.SPACE_PREFETCH_HEADER, *blocks]), picked_keys
+            parts = [texts.SPACE_PREFETCH_HEADER]
+            if has_call_audit:
+                parts.append(texts.SPACE_BRIEF_CALL_AUDIT_HINT)
+            parts.extend(blocks)
+            return "\n\n".join(parts), picked_keys
 
         try:
             return await self._read(collect)

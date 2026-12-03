@@ -455,14 +455,19 @@ class TidyMixin:
         if promote_permanent:
             best_call_ev = ""
             best_call_at = ""
+            best_call_ts: float | None = None
         else:
             best_call_ev = source.call_evidence
             best_call_at = source.call_verified_at
+            best_call_ts = source.call_verified_ts
             if target.call_evidence and (
-                not best_call_ev or (target.call_verified_at or "") > (best_call_at or "")
+                not best_call_ev
+                or (target.call_verified_ts or 0.0, target.call_verified_at or "")
+                > (best_call_ts or 0.0, best_call_at or "")
             ):
                 best_call_ev = target.call_evidence
                 best_call_at = target.call_verified_at
+                best_call_ts = target.call_verified_ts
         carried = _Known(
             confidence=source.confidence,
             evidence=tuple(rested),
@@ -475,6 +480,7 @@ class TidyMixin:
             noted=source.noted,
             call_evidence=best_call_ev,
             call_verified_at=best_call_at,
+            call_verified_ts=best_call_ts,
             call_vouched=bool(best_call_ev),
             clear_call_audit=promote_permanent,
         )

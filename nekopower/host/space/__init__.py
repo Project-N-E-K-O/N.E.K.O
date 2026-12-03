@@ -106,6 +106,7 @@ from .models import (
     ENTRY_EVIDENCE_KIND_KEY,
     EVIDENCE_KIND_CALL_AUDIT,
     CALL_VERIFIED_AT_KEY,
+    CALL_VERIFIED_TS_KEY,
     CALL_EVIDENCE_KEY,
     CALL_AUDIT_TTL_OUTDATED,
     _OUTDATED,
@@ -262,6 +263,8 @@ from .evidence import (
     ELIGIBLE_CALL_AUDIT_KINDS,
     is_eligible_call_audit,
     format_call_evidence,
+    format_call_verified_ts,
+    parse_call_verified_ts,
 )  # noqa: F401
 from .fs import (
     _is_project,

@@ -685,6 +685,7 @@ class StorageMixin:
         if (
             len(parts) == 4
             and parts[0] == "projects"
+            and parts[1] != DEFAULT_PROJECT
             and parts[2] == SpacePaths.MEMORY_DIR
             and parts[3].endswith(".md")
         ):

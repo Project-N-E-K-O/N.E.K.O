@@ -34,6 +34,7 @@ from .models import (
     ENTRY_EVIDENCE_KIND_KEY,
     EVIDENCE_KIND_CALL_AUDIT,
     CALL_VERIFIED_AT_KEY,
+    CALL_VERIFIED_TS_KEY,
     CALL_EVIDENCE_KEY,
     _OUTDATED,
     _SUPERSEDED_BY,
@@ -102,6 +103,25 @@ def is_eligible_call_audit(kind: Any, target: Any, status: Any) -> bool:
 def format_call_evidence(kind: str, target: str, day: str) -> str:
     """Format a metadata-only call-audit reference ``<kind>:<target>@<YYYY-MM-DD>``."""
     return f"{kind.strip()}:{target.strip()}@{day.strip()}"
+
+
+def format_call_verified_ts(ts: float) -> str:
+    """Format a finite Unix timestamp in seconds cleanly for entry frontmatter."""
+    return f"{float(ts):.3f}".rstrip("0").rstrip(".")
+
+
+def parse_call_verified_ts(raw: Any) -> float | None:
+    """Parse a persisted ``call_verified_ts`` frontmatter value to a positive finite float, or None."""
+    import math
+
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        val = float(text)
+    except ValueError:
+        return None
+    return val if math.isfinite(val) and val > 0 else None
 
 
 def _lexically_inside(path: str, base: str) -> bool:
@@ -761,10 +781,12 @@ def _keep_known(
         if (
             document.get(ENTRY_EVIDENCE_KIND_KEY)
             or document.get(CALL_VERIFIED_AT_KEY)
+            or document.get(CALL_VERIFIED_TS_KEY)
             or document.get(CALL_EVIDENCE_KEY)
         ):
             document.drop(ENTRY_EVIDENCE_KIND_KEY)
             document.drop(CALL_VERIFIED_AT_KEY)
+            document.drop(CALL_VERIFIED_TS_KEY)
             document.drop(CALL_EVIDENCE_KEY)
             changed = True
     elif known.call_vouched and known.call_evidence and not pending and not already_permanent_active:
@@ -773,6 +795,14 @@ def _keep_known(
             changed = True
         if known.call_verified_at and document.get(CALL_VERIFIED_AT_KEY) != known.call_verified_at:
             document.set(CALL_VERIFIED_AT_KEY, known.call_verified_at)
+            changed = True
+        if known.call_verified_ts is not None:
+            formatted_ts = format_call_verified_ts(known.call_verified_ts)
+            if document.get(CALL_VERIFIED_TS_KEY) != formatted_ts:
+                document.set(CALL_VERIFIED_TS_KEY, formatted_ts)
+                changed = True
+        elif document.get(CALL_VERIFIED_TS_KEY):
+            document.drop(CALL_VERIFIED_TS_KEY)
             changed = True
         if document.get(CALL_EVIDENCE_KEY) != known.call_evidence:
             document.set(CALL_EVIDENCE_KEY, known.call_evidence)

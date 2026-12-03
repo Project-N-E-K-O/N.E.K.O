@@ -961,19 +961,26 @@ class StorageManager:
                     ).fetchall()
                 ]
             )
+            busy_wd_entries: list[tuple[str, str | None, str | None, str | None, str | None]] = []
             for sid, project, status, last_active_at, kind, forked_from, workdir, session_dir in meta_rows:
                 all_sessions_meta[sid] = (status, last_active_at, kind, forked_from, project, workdir, session_dir)
                 if status in _BUSY_SESSION_STATUSES or self._task_agents._in_use(sid):
                     active_sessions.add(sid)
                     if workdir:
-                        live_workdirs.add(os.path.normcase(os.path.normpath(workdir)))
+                        busy_wd_entries.append((sid, kind, project, workdir, session_dir))
             for comm_sid, comm_workdir, comm_session_workdir in await self._active_commission_refs():
                 if comm_sid:
                     active_sessions.add(comm_sid)
-                if comm_workdir:
-                    live_workdirs.add(os.path.normcase(os.path.normpath(comm_workdir)))
-                if comm_session_workdir:
-                    live_workdirs.add(os.path.normcase(os.path.normpath(comm_session_workdir)))
+                smeta = all_sessions_meta.get(comm_sid) if comm_sid else None
+                for raw_wd in (comm_workdir, comm_session_workdir):
+                    if not raw_wd:
+                        continue
+                    if comm_sid and smeta is not None:
+                        busy_wd_entries.append((comm_sid, smeta[2], smeta[4], raw_wd, smeta[6]))
+                    else:
+                        live_workdirs.add(os.path.normcase(os.path.normpath(raw_wd)))
+            if busy_wd_entries:
+                live_workdirs.update(await self._collect_effective_workdirs(busy_wd_entries))
             trees = await self._ledger.trees()
             for row in trees:
                 for backing in (row.repo_root, row.project_dir, row.path, row.workdir):
@@ -1005,8 +1012,88 @@ class StorageManager:
             projects_readable,
         )
 
-    async def _all_session_rows(self) -> list[tuple[str, str | None, str, str | None]]:
-        """Return ``(id, project, status, workdir)`` for every session in the ledger without row-limit truncation."""
+    def _effective_session_workdirs(
+        self,
+        sid: str,
+        *,
+        kind: str | None,
+        project: str | None,
+        workdir: str | None,
+        session_dir: str | None,
+    ) -> tuple[str, ...]:
+        """Return recorded plus relocated effective workdirs for a session (matching ``_workdir_of``)."""
+        if not workdir:
+            return ()
+        paths: list[str] = [workdir]
+        recorded = Path(session_dir) if session_dir else None
+        if recorded is None:
+            return tuple(paths)
+        resolver = getattr(self._space_keeper, "_session_dir_of", None) or getattr(
+            self._task_agents, "_session_dir_of", None
+        )
+        resolved: Path | None = None
+        if callable(resolver):
+            try:
+                stub = SimpleNamespace(
+                    id=sid,
+                    kind=kind or "single",
+                    project=project,
+                    workdir=workdir,
+                    session_dir=session_dir,
+                )
+                resolved = Path(resolver(stub))
+            except (OSError, ValueError):
+                resolved = None
+        if resolved is None:
+            return tuple(paths)
+        if os.path.normcase(os.path.normpath(str(resolved))) == os.path.normcase(os.path.normpath(str(recorded))):
+            return tuple(paths)
+        wd_path = Path(workdir)
+        try:
+            among = wd_path.relative_to(recorded.parent)
+            relocated = str(resolved.parent / among)
+            if relocated not in paths:
+                paths.append(relocated)
+            return tuple(paths)
+        except ValueError:
+            pass
+        try:
+            if recorded.parents[3].name == "task_agents" and resolved.parents[3].name == "task_agents":
+                old_root = recorded.parents[4]
+                new_root = resolved.parents[4]
+                rel_ad_hoc = wd_path.relative_to(old_root)
+                if rel_ad_hoc.parts[:3] == ("workspaces", "_default", "tasks"):
+                    relocated = str(new_root / rel_ad_hoc)
+                    if relocated not in paths:
+                        paths.append(relocated)
+        except (IndexError, ValueError):
+            # Recorded path layout does not match host root; keep original recorded workdir only.
+            pass
+        return tuple(paths)
+
+    async def _collect_effective_workdirs(
+        self,
+        entries: list[tuple[str, str | None, str | None, str | None, str | None]],
+    ) -> set[str]:
+        """Resolve recorded and relocated effective workdirs off the event loop."""
+        if not entries:
+            return set()
+
+        def _resolve() -> set[str]:
+            out: set[str] = set()
+            for sid, kind, project, workdir, session_dir in entries:
+                for eff_wd in self._effective_session_workdirs(
+                    sid, kind=kind, project=project, workdir=workdir, session_dir=session_dir
+                ):
+                    out.add(os.path.normcase(os.path.normpath(eff_wd)))
+            return out
+
+        return await asyncio.to_thread(_resolve)
+
+    async def _all_session_rows(
+        self,
+    ) -> list[tuple[str, str | None, str, str | None, str | None, str | None]]:
+        """Return ``(id, project, status, workdir, kind, session_dir)`` for every session in the ledger."""
         return await self._ledger.run(
             lambda conn: [
                 (
@@ -1014,8 +1101,12 @@ class StorageManager:
                     str(row["project"]) if row["project"] is not None else None,
                     str(row["status"]),
                     str(row["workdir"]) if row["workdir"] is not None else None,
+                    str(row["kind"]) if row["kind"] is not None else None,
+                    str(row["session_dir"]) if row["session_dir"] is not None else None,
                 )
-                for row in conn.execute("SELECT id, project, status, workdir FROM sessions").fetchall()
+                for row in conn.execute(
+                    "SELECT id, project, status, workdir, kind, session_dir FROM sessions"
+                ).fetchall()
             ]
         )
 
@@ -1027,19 +1118,29 @@ class StorageManager:
                 (
                     int(row["rowid"]),
                     str(row["id"]),
+                    str(row["kind"]) if row["kind"] is not None else None,
                     str(row["project"]) if row["project"] is not None else None,
                     str(row["workdir"]) if row["workdir"] is not None else None,
+                    str(row["session_dir"]) if row["session_dir"] is not None else None,
                 )
                 for row in conn.execute(
-                    "SELECT rowid, id, project, workdir FROM sessions WHERE rowid > ? ORDER BY rowid ASC",
+                    "SELECT rowid, id, kind, project, workdir, session_dir FROM sessions "
+                    "WHERE rowid > ? ORDER BY rowid ASC",
                     (cursor,),
                 ).fetchall()
             ]
         )
         if rows:
             def _populate() -> None:
-                for rowid, sid, project, workdir in rows:
-                    index.add(rowid, sid, project, workdir)
+                for rowid, sid, kind, project, workdir, session_dir in rows:
+                    wds = self._effective_session_workdirs(
+                        sid, kind=kind, project=project, workdir=workdir, session_dir=session_dir
+                    )
+                    if not wds:
+                        index.add(rowid, sid, project, None)
+                    else:
+                        for wd in wds:
+                            index.add(rowid, sid, project, wd)
 
             await asyncio.to_thread(_populate)
 
@@ -1060,17 +1161,23 @@ class StorageManager:
 
     async def _active_session_rows(
         self, extra_ids: set[str] | frozenset[str] = frozenset()
-    ) -> list[tuple[str, str, str | None]]:
-        """Return ``(id, status, workdir)`` for busy sessions and ``extra_ids`` without scanning idle rows."""
+    ) -> list[tuple[str, str, str | None, str | None, str | None, str | None]]:
+        """Return ``(id, status, workdir, kind, project, session_dir)`` for busy sessions and ``extra_ids``."""
         statuses = tuple(sorted(_BUSY_SESSION_STATUSES))
         status_placeholders = ",".join("?" for _ in statuses)
         ids = tuple(sorted(extra_ids))
         if ids:
             id_placeholders = ",".join("?" for _ in ids)
-            sql = f"SELECT id, status, workdir FROM sessions WHERE status IN ({status_placeholders}) OR id IN ({id_placeholders})"
+            sql = (
+                "SELECT id, status, workdir, kind, project, session_dir FROM sessions "
+                f"WHERE status IN ({status_placeholders}) OR id IN ({id_placeholders})"
+            )
             params: tuple[str, ...] = (*statuses, *ids)
         else:
-            sql = f"SELECT id, status, workdir FROM sessions WHERE status IN ({status_placeholders})"
+            sql = (
+                "SELECT id, status, workdir, kind, project, session_dir FROM sessions "
+                f"WHERE status IN ({status_placeholders})"
+            )
             params = statuses
         return await self._ledger.run(
             lambda conn, q=sql, p=params: [
@@ -1078,6 +1185,9 @@ class StorageManager:
                     str(row["id"]),
                     str(row["status"]),
                     str(row["workdir"]) if row["workdir"] is not None else None,
+                    str(row["kind"]) if row["kind"] is not None else None,
+                    str(row["project"]) if row["project"] is not None else None,
+                    str(row["session_dir"]) if row["session_dir"] is not None else None,
                 )
                 for row in conn.execute(q, p).fetchall()
             ]
@@ -1129,29 +1239,42 @@ class StorageManager:
         live_workdirs: set[str] = set()
         active_project_workdirs: set[str] | None = set()
         if await asyncio.to_thread(self._paths.ledger_db().is_file):
+            busy_wd_entries: list[tuple[str, str | None, str | None, str | None, str | None]] = []
             in_use_ids_fn = getattr(self._task_agents, "_in_use_session_ids", None)
             if callable(in_use_ids_fn):
                 mem_in_use = set(in_use_ids_fn()) - excluded
-                for sid, _status, workdir in await self._active_session_rows(mem_in_use):
+                for sid, _status, workdir, kind, project, session_dir in await self._active_session_rows(mem_in_use):
                     active_sessions.add(sid)
                     if workdir:
-                        live_workdirs.add(os.path.normcase(os.path.normpath(workdir)))
+                        busy_wd_entries.append((sid, kind, project, workdir, session_dir))
             else:
-                for sid, _project, status, workdir in await self._all_session_rows():
+                for sid, project, status, workdir, kind, session_dir in await self._all_session_rows():
                     in_use = status in _BUSY_SESSION_STATUSES or (
                         sid not in excluded and self._task_agents._in_use(sid)
                     )
                     if in_use:
                         active_sessions.add(sid)
                         if workdir:
-                            live_workdirs.add(os.path.normcase(os.path.normpath(workdir)))
-            for comm_sid, comm_workdir, comm_session_workdir in await self._active_commission_refs():
+                            busy_wd_entries.append((sid, kind, project, workdir, session_dir))
+            comm_refs = await self._active_commission_refs()
+            comm_sids = {csid for csid, _cw, _csw in comm_refs if csid}
+            comm_sess_meta: dict[str, tuple[str | None, str | None, str | None]] = {}
+            if comm_sids:
+                for sid, _st, _wd, kind, project, session_dir in await self._active_session_rows(comm_sids):
+                    comm_sess_meta[sid] = (kind, project, session_dir)
+            for comm_sid, comm_workdir, comm_session_workdir in comm_refs:
                 if comm_sid:
                     active_sessions.add(comm_sid)
-                if comm_workdir:
-                    live_workdirs.add(os.path.normcase(os.path.normpath(comm_workdir)))
-                if comm_session_workdir:
-                    live_workdirs.add(os.path.normcase(os.path.normpath(comm_session_workdir)))
+                meta_tuple = comm_sess_meta.get(comm_sid) if comm_sid else None
+                for raw_wd in (comm_workdir, comm_session_workdir):
+                    if not raw_wd:
+                        continue
+                    if comm_sid and meta_tuple is not None:
+                        busy_wd_entries.append((comm_sid, meta_tuple[0], meta_tuple[1], raw_wd, meta_tuple[2]))
+                    else:
+                        live_workdirs.add(os.path.normcase(os.path.normpath(raw_wd)))
+            if busy_wd_entries:
+                live_workdirs.update(await self._collect_effective_workdirs(busy_wd_entries))
             for row in await self._ledger.trees():
                 for backing in (row.repo_root, row.project_dir, row.path, row.workdir):
                     if backing:
@@ -1973,6 +2096,7 @@ class StorageManager:
                         with os.scandir(_fs(d_sessions_dir)) as ds_entries:
                             ds_list = list(ds_entries)
                     except OSError:
+                        work_dirs_whole = False
                         transcript_whole = False
                         ta_other_whole = False
                         continue
@@ -2098,7 +2222,10 @@ class StorageManager:
                 ad_hoc_sess_index = _SessionWorkdirIndex()
                 for sid, meta in all_sessions_meta.items():
                     if meta[5]:
-                        ad_hoc_sess_index.add(0, sid, meta[4], meta[5])
+                        for eff_wd in self._effective_session_workdirs(
+                            sid, kind=meta[2], project=meta[4], workdir=meta[5], session_dir=meta[6]
+                        ):
+                            ad_hoc_sess_index.add(0, sid, meta[4], eff_wd)
                 try:
                     with os.scandir(_fs(ad_hoc_root)) as ah_entries:
                         ah_list = list(ah_entries)
@@ -2191,7 +2318,6 @@ class StorageManager:
                         and stats.whole
                         and (
                             is_empty
-                            or not in_ledger
                             or (last_at is not None and last_at <= work_dir_cutoff)
                         )
                     )

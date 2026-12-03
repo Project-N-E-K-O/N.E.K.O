@@ -706,6 +706,16 @@ async def test_dialogue_turn_waits_for_existing_cleanup_hold_before_opening_sess
         host.task_agents.dialogue_runtime = lambda: _FakeRuntime()  # type: ignore[method-assign]
 
         # Re-acquire cleanup hold and run full ChannelService.run_dialogue_turn concurrently.
+        # Wrap stop_dialogue_compacting with an asyncio.Event so we deterministically verify
+        # the turn actually entered the clearing wait before releasing the hold.
+        entered_wait = asyncio.Event()
+        orig_stop_compacting = host.task_agents.stop_dialogue_compacting
+
+        async def _tracked_stop_compacting(sid: str) -> bool:
+            entered_wait.set()
+            return await orig_stop_compacting(sid)
+
+        host.task_agents.stop_dialogue_compacting = _tracked_stop_compacting  # type: ignore[method-assign]
         assert host.task_agents.hold_files(sess.id) is True
         turn_task = asyncio.create_task(
             host.channels.run_dialogue_turn(
@@ -716,9 +726,10 @@ async def test_dialogue_turn_waits_for_existing_cleanup_hold_before_opening_sess
                 timeout_seconds=5.0,
             )
         )
-        await asyncio.sleep(0.08)
+        await asyncio.wait_for(entered_wait.wait(), timeout=2.0)
+        await asyncio.sleep(0.02)
         assert not turn_task.done()
-        assert opened_at == [], "runtime.open_session MUST NOT start while cleanup holds _clearing"
+        assert opened_at == [], "runtime.start MUST NOT run while cleanup holds _clearing"
         # Simulate cleaner removing session_dir & marking cleared before releasing hold.
         shutil.rmtree(sdir)
         await host.ledger.mark_session_cleared(sess.id)
@@ -749,6 +760,148 @@ async def test_dialogue_turn_waits_for_existing_cleanup_hold_before_opening_sess
             host.task_agents.release_files(sess.id)
     finally:
         await host.shutdown()
+
+
+async def test_coderabbit_round2_storage_keeper_and_task_agent_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover CR Round 2 fixes in storage.py, space_keeper.py, and task_agents."""
+    clock = Clock(1_800_000_000.0)
+    host = make_host(tmp_path, None, decision_llm=FakeDecisionLLM())
+    host.ledger._clock = clock
+    host.storage._clock = clock
+    host.space_keeper._clock = clock
+    try:
+        # 1. Orphan fresh ad-hoc workdir MUST NOT be marked stale while still can_clean=True.
+        fresh_orphan = host.paths.ad_hoc_work_dir("cid-fresh-orphan", "Fresh orphan", created_at=clock.now)
+        fresh_orphan.mkdir(parents=True, exist_ok=True)
+        fresh_orphan_f = fresh_orphan / "a.txt"
+        fresh_orphan_f.write_text("hello", encoding="utf-8")
+        os.utime(fresh_orphan_f, (clock.now - 60.0, clock.now - 60.0))
+        os.utime(fresh_orphan, (clock.now - 60.0, clock.now - 60.0))
+        ov1 = await host.storage.overview()
+        orphan_item = next(
+            i for i in ov1["work_dirs"] if i["id"] == format_work_dir_id("task", DEFAULT_PROJECT, fresh_orphan.name)
+        )
+        assert orphan_item["can_clean"] is True
+        assert orphan_item["stale"] is False
+
+        # 2. Relocated ad-hoc workdir (manual data-root move): session still matches effective path so
+        #    recent session activity protects old-mtime files from automatic reap.
+        old_file_ts = clock.now - (SPACE_WORK_DIR_KEPT_DAYS + 10) * 86400.0
+        relocated_sess = await host.ledger.create_session(
+            lanlan_name="Xiao8",
+            kind="single",
+            project=DEFAULT_PROJECT,
+            runtime="builtin",
+            status="closed",
+            title="Moved root job",
+        )
+        old_root = tmp_path / "old_moved_root"
+        new_root = host.paths.root()
+        old_sdir = old_root / "task_agents" / "projects" / DEFAULT_PROJECT / "sessions" / relocated_sess.id
+        new_sdir = new_root / "task_agents" / "projects" / DEFAULT_PROJECT / "sessions" / relocated_sess.id
+        new_sdir.mkdir(parents=True, exist_ok=True)
+        (new_sdir / TRANSCRIPT_NAME).write_text('{"role":"user","content":"ok"}\n', encoding="utf-8")
+        old_ad_hoc = old_root / "workspaces" / "_default" / "tasks" / "20261203-moved--cidm1"
+        new_ad_hoc = new_root / "workspaces" / "_default" / "tasks" / "20261203-moved--cidm1"
+        new_ad_hoc.mkdir(parents=True, exist_ok=True)
+        old_f = new_ad_hoc / "artifact.txt"
+        old_f.write_text("keep me", encoding="utf-8")
+        os.utime(old_f, (old_file_ts, old_file_ts))
+        os.utime(new_ad_hoc, (old_file_ts, old_file_ts))
+        await host.ledger.update_session(
+            relocated_sess.id,
+            session_dir=str(old_sdir),
+            workdir=str(old_ad_hoc),
+            status="closed",
+            last_active_at=clock.now - 60.0,
+        )
+        await host.storage.reap_work_dirs(clock.now, await host.space.read_state())
+        clock.now += SPACE_UPKEEP_INTERVAL_SECONDS + 10.0
+        await host.storage.reap_work_dirs(clock.now, await host.space.read_state())
+        assert new_ad_hoc.is_dir() and old_f.is_file()
+
+        # 3. clean_inactive_outputs_now cleans new dialogue layout outputs/ AND clean_transcripts("expired")
+        #    cleans legacy task_agents/dialogue/<session_id>/ in place.
+        dlg_new = await host.ledger.create_session(
+            lanlan_name="Xiao8", kind="dialogue", project=None, runtime="builtin", status="closed"
+        )
+        dlg_new_dir = host.paths.dialogue_session_dir(dlg_new.id, channel_slug="main")
+        (dlg_new_dir / "outputs").mkdir(parents=True, exist_ok=True)
+        (dlg_new_dir / "outputs" / "spill.txt").write_text("S" * 4096, encoding="utf-8")
+        await host.ledger.update_session(
+            dlg_new.id,
+            session_dir=str(dlg_new_dir),
+            workdir=str(dlg_new_dir / "work"),
+            status="closed",
+            last_active_at=clock.now - 3600.0,
+        )
+        out_clean = await host.space_keeper.clean_inactive_outputs_now()
+        assert out_clean["cleaned"] >= 1
+        assert not (dlg_new_dir / "outputs").exists()
+
+        dlg_leg = await host.ledger.create_session(
+            lanlan_name="Xiao8", kind="dialogue", project=None, runtime="builtin", status="closed"
+        )
+        dlg_leg_dir = host.paths.root() / "task_agents" / "dialogue" / dlg_leg.id
+        dlg_leg_dir.mkdir(parents=True, exist_ok=True)
+        (dlg_leg_dir / TRANSCRIPT_NAME).write_text("L" * 2048, encoding="utf-8")
+        await host.ledger.update_session(
+            dlg_leg.id,
+            session_dir=str(dlg_leg_dir),
+            workdir=str(dlg_leg_dir / "work"),
+            status="closed",
+            last_active_at=clock.now - SPACE_TRANSCRIPT_KEPT_SECONDS - 3600.0,
+        )
+        exp_clean = await host.storage.clean_transcripts("expired")
+        assert exp_clean["cleaned"] >= 1
+        assert not (dlg_leg_dir / TRANSCRIPT_NAME).exists()
+
+        # 4. record_dialogue_usage commits ledger add_usage BEFORE awaiting _observe_prompt_cache_ttl.
+        call_order: list[str] = []
+        orig_add_usage = host.ledger.add_usage
+        orig_observe = host.task_agents._observe_prompt_cache_ttl
+
+        async def _rec_add_usage(*args: Any, **kwargs: Any) -> Any:
+            call_order.append("add_usage")
+            return await orig_add_usage(*args, **kwargs)
+
+        async def _rec_observe(*args: Any, **kwargs: Any) -> Any:
+            call_order.append("observe_ttl")
+            return await orig_observe(*args, **kwargs)
+
+        monkeypatch.setattr(host.ledger, "add_usage", _rec_add_usage)
+        monkeypatch.setattr(host.task_agents, "_observe_prompt_cache_ttl", _rec_observe)
+        await host.task_agents.record_dialogue_usage(
+            dlg_new.id,
+            free=False,
+            input_tokens=10,
+            output_tokens=5,
+            base_url="https://api.example.com/v1",
+            model="order-check-model",
+        )
+        assert call_order == ["add_usage", "observe_ttl"]
+
+        # 5. _resolve_stray_topic_for_commission degrades gracefully on ledger.get failure for continues.
+        from types import SimpleNamespace
+
+        async def _boom_get(_cid: str) -> Any:
+            raise OSError("transient db busy")
+
+        monkeypatch.setattr(host.ledger, "get", _boom_get)
+        stub_comm = SimpleNamespace(
+            id="c-cont",
+            project=None,
+            session_id="s-cont-new",
+            continues="c-prev",
+            dispatch_text="nothing",
+            user_text="nothing",
+        )
+        assert await host.task_agents._resolve_stray_topic_for_commission(stub_comm) is None
+    finally:
+        await host.shutdown()
+
 
 
 

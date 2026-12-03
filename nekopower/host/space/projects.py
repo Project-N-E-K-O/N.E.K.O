@@ -21,6 +21,7 @@ Method-only mixin: every instance attribute is initialized in
 from __future__ import annotations
 
 import json
+import re
 import stat
 
 from dataclasses import replace
@@ -33,12 +34,15 @@ from nekopower.host.paths import (
     DEFAULT_STRAY_TOPIC,
     SpacePaths,
     is_stray_scope,
+    normalize_topic_match_text,
+    normalize_topic_slug,
     safe_segment,
     stray_scope,
 )
 
 from .models import (
     logger,
+    ENTRY_EXPIRED,
     PROJECT_ACTIVE,
     PROJECT_ARCHIVED,
     _PROJECT_FILE_VERSION,
@@ -48,7 +52,17 @@ from .models import (
     _LeftAside,
     _WorkdirClearing,
 )
-from .markdown import _one_line, _plain_lines, _date, normalize_name, name_occurs, _index_line
+from .markdown import (
+    _one_line,
+    _plain_lines,
+    _parse_document,
+    _status_of,
+    _listed,
+    _date,
+    normalize_name,
+    name_occurs,
+    _index_line,
+)
 from .fs import _is_project
 
 # Late-binding read point for symbols that tests rebind on
@@ -228,6 +242,9 @@ class ProjectsMixin:
                 safe_segment(item.name, "topic")
             except ValueError:
                 continue
+            if normalize_topic_slug(item.name) != item.name:
+                logger.debug("ignoring non-canonical stray topic directory %r", item.name)
+                continue
             topics.append(item.name)
         return topics
 
@@ -254,11 +271,24 @@ class ProjectsMixin:
             # Memory directory is optional for a freshly initialized topic.
             pass
         text = self._read_text(index_path) or ""
+        link_re = re.compile(r"\(<?memory/([^)>/]+)\.md>?\)")
         titles: list[str] = []
         for raw_line in text.split("\n"):
             line = raw_line.strip()
             if not line.startswith("- ["):
                 continue
+            match = link_re.search(line)
+            if match:
+                try:
+                    entry_file = mem_dir / f"{safe_segment(match.group(1), 'entry id')}.md"
+                except ValueError:
+                    entry_file = None
+                if entry_file is not None and entry_file.is_file():
+                    raw_entry = self._read_text(entry_file)
+                    if raw_entry is not None:
+                        doc = _parse_document(raw_entry)
+                        if _status_of(doc) == ENTRY_EXPIRED and _listed(doc, "texts"):
+                            continue
             end_bracket = line.find("](")
             if end_bracket > 3:
                 title = line[3:end_bracket].strip()
@@ -276,16 +306,22 @@ class ProjectsMixin:
         haystacks = [text for text in texts if text]
         if not haystacks:
             return None
+        normalized_haystacks = [normalize_topic_match_text(text) for text in haystacks]
         best: tuple[tuple[int, float], str] | None = None
         for topic in self._active_stray_topics():
             if topic == DEFAULT_STRAY_TOPIC:
                 continue
-            # Match either hyphenated slug or space-separated words.
-            variants = (topic, topic.replace("-", " "))
+            # Match slug, space-separated words, or topic-normalized punctuation
+            # (e.g. "Travel / Kyoto" -> "travel-kyoto") while preserving word boundaries.
+            spaced = topic.replace("-", " ")
             needle = normalize_name(topic)
             if len(needle) < SPACE_PROJECT_MATCH_MIN_CHARS:
                 continue
-            if not any(name_occurs(variant, text) for variant in variants for text in haystacks):
+            matched = any(
+                name_occurs(topic, text) or name_occurs(spaced, text)
+                for text in haystacks
+            ) or any(name_occurs(spaced, norm_text) for norm_text in normalized_haystacks)
+            if not matched:
                 continue
             _summary, newest = self._stray_topic_summary(topic)
             rank = (len(needle), newest)

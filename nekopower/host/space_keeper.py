@@ -2515,11 +2515,20 @@ class SpaceKeeper:
         ).fetchall()
 
     @staticmethod
+    def _is_trusted_session_dir(directory: Path, session_id: str) -> bool:
+        """Return whether ``directory`` matches a trusted project/dialogue or legacy dialogue session path."""
+        if directory.name != session_id:
+            return False
+        if directory.parent.name == "sessions":
+            return True
+        return directory.parent.name == "dialogue" and directory.parent.parent.name == "task_agents"
+
+    @staticmethod
     def _clean_session_with_bytes(
         directory: Path, session_id: str, *, measure_fn: Any = None
     ) -> tuple[str, int]:
         """Remove what was said in a session and report ``(outcome, freed_bytes)``. Blocking."""
-        if directory.name != session_id or directory.parent.name != "sessions":
+        if not SpaceKeeper._is_trusted_session_dir(directory, session_id):
             return _NOTHING, 0
         removed = failed = False
         freed = 0
@@ -2608,7 +2617,7 @@ class SpaceKeeper:
         """Remove what was said in a session, returning ``(outcome, freed_bytes)``."""
         outcome, freed = self._clean_session_with_bytes(directory, session_id, measure_fn=measure_fn)
         forget = self._forget_dsh_session
-        if forget is None or directory.name != session_id or directory.parent.name != "sessions":
+        if forget is None or not self._is_trusted_session_dir(directory, session_id):
             return outcome, freed
         try:
             if forget(directory) and outcome == _NOTHING:
@@ -2627,7 +2636,7 @@ class SpaceKeeper:
         """
         outcome = self._clean_session(directory, session_id)
         forget = self._forget_dsh_session
-        if forget is None or directory.name != session_id or directory.parent.name != "sessions":
+        if forget is None or not self._is_trusted_session_dir(directory, session_id):
             return outcome
         try:
             if forget(directory) and outcome == _NOTHING:
@@ -3048,12 +3057,16 @@ class SpaceKeeper:
     @staticmethod
     def _session_storage_root(directory: Path, session_id: str) -> Path | None:
         """Return the trusted ``task_agents`` root for a session directory, or ``None`` if layout does not match."""
-        if directory.name != session_id or directory.parent.name != "sessions":
+        if directory.name != session_id:
             return None
-        projects_dir = directory.parent.parent.parent
-        ta_root = projects_dir.parent
-        if projects_dir.name == "projects" and ta_root.name == "task_agents":
-            return ta_root
+        if directory.parent.name == "sessions":
+            group_dir = directory.parent.parent.parent
+            ta_root = group_dir.parent
+            if group_dir.name in ("projects", "dialogue") and ta_root.name == "task_agents":
+                return ta_root
+            return None
+        if directory.parent.name == "dialogue" and directory.parent.parent.name == "task_agents":
+            return directory.parent.parent
         return None
 
     async def clean_inactive_outputs_now(self) -> dict[str, Any]:

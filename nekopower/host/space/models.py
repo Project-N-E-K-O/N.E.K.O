@@ -67,6 +67,7 @@ ENTRY_RETIRED_KEY = "retired"
 ENTRY_EVIDENCE_KIND_KEY = "evidence_kind"
 EVIDENCE_KIND_CALL_AUDIT = "call_audit"
 CALL_VERIFIED_AT_KEY = "call_verified_at"
+CALL_VERIFIED_TS_KEY = "call_verified_ts"
 CALL_EVIDENCE_KEY = "call_evidence"
 CALL_AUDIT_TTL_OUTDATED = "call_audit_ttl_expired"
 
@@ -183,6 +184,8 @@ class Entry:
     evidence_kind: str = ""
     # YYYY-MM-DD when call-audit evidence was last corroborated.
     call_verified_at: str = ""
+    # Unix timestamp (seconds) when the qualifying host call completed; None for legacy entries.
+    call_verified_ts: float | None = None
     # Metadata-only call audit tag ``<kind>:<target>@<YYYY-MM-DD>`` (never raw command/URL args).
     call_evidence: str = ""
 
@@ -353,6 +356,8 @@ class _Known:
     call_evidence: str = ""
     # YYYY-MM-DD of the verified call-audit corroboration.
     call_verified_at: str = ""
+    # Unix timestamp (seconds) of the verified call completion for exact TTL checks.
+    call_verified_ts: float | None = None
     # True when this filing actively vouches for activation/corroboration via call-audit
     # (prevents downgrading already-active multi-witness/permanent entries to call_audit).
     call_vouched: bool = False

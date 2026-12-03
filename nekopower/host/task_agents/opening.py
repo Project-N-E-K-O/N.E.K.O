@@ -780,7 +780,13 @@ class OpeningMixin:
         if sid and sid in self._session_topics:
             return self._session_topics[sid]
         if commission.continues:
-            earlier = await self._ledger.get(commission.continues)
+            try:
+                earlier = await self._ledger.get(commission.continues)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - best-effort carry-over; fall through to the matcher
+                logger.warning("reading the continued commission's ledger record failed", exc_info=True)
+                earlier = None
             if earlier is not None and earlier.session_id and earlier.session_id in self._session_topics:
                 carried = self._session_topics[earlier.session_id]
                 self._remember_session_topic(sid, carried)

@@ -1313,17 +1313,6 @@ class TaskAgentManager(
         so dialogue sessions benefit from learned prompt-cache TTL scheduling.
         Returns False if the free quota has been exhausted so the turn can halt cleanly.
         """
-        if count_request and self._model_capabilities is not None and model:
-            await self._observe_prompt_cache_ttl(
-                session_id,
-                base_url=base_url,
-                model_name=model,
-                cache_read=cache_read,
-                cache_write=cache_write,
-                cache_write_1h=cache_write_1h,
-                request_started_at=request_started_at,
-                prefix_changed=prefix_changed,
-            )
         try:
             await self._ledger.add_usage(
                 session_id=session_id,
@@ -1339,37 +1328,49 @@ class TaskAgentManager(
             raise
         except Exception:  # noqa: BLE001 - best-effort ledger accounting
             logger.debug("recording dialogue session usage failed for %s", session_id, exc_info=True)
-        if not free:
-            return True
-        now = self._ledger._clock()
         still_allowed = True
-        explicit_denial = False
-        if count_request and self._meter is not None:
-            try:
-                if not await self._meter(f"dialogue:{session_id}"):
+        if free:
+            now = self._ledger._clock()
+            explicit_denial = False
+            if count_request and self._meter is not None:
+                try:
+                    if not await self._meter(f"dialogue:{session_id}"):
+                        still_allowed = False
+                        explicit_denial = True
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - fail safe for this turn without latching midnight lockout
                     still_allowed = False
-                    explicit_denial = True
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 - fail safe for this turn without latching midnight lockout
-                still_allowed = False
-        metered_input = max(0, int(input_tokens)) + max(0, int(cache_write))
-        metered_output = max(0, int(output_tokens))
-        if self._token_meter is not None and (metered_input > 0 or metered_output > 0):
-            try:
-                if not await self._token_meter(
-                    f"dialogue:{session_id}",
-                    metered_input,
-                    metered_output,
-                ):
+            metered_input = max(0, int(input_tokens)) + max(0, int(cache_write))
+            metered_output = max(0, int(output_tokens))
+            if self._token_meter is not None and (metered_input > 0 or metered_output > 0):
+                try:
+                    if not await self._token_meter(
+                        f"dialogue:{session_id}",
+                        metered_input,
+                        metered_output,
+                    ):
+                        still_allowed = False
+                        explicit_denial = True
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - fail safe for this turn without latching midnight lockout
                     still_allowed = False
-                    explicit_denial = True
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 - fail safe for this turn without latching midnight lockout
-                still_allowed = False
-        if explicit_denial:
-            self._note_quota(False, now=now)
+            if explicit_denial:
+                self._note_quota(False, now=now)
+        # Observe prompt-cache TTL only AFTER ledger usage and free quota metering commit,
+        # so turn-deadline cancellation during capability-store locking cannot drop billing.
+        if count_request and self._model_capabilities is not None and model:
+            await self._observe_prompt_cache_ttl(
+                session_id,
+                base_url=base_url,
+                model_name=model,
+                cache_read=cache_read,
+                cache_write=cache_write,
+                cache_write_1h=cache_write_1h,
+                request_started_at=request_started_at,
+                prefix_changed=prefix_changed,
+            )
         return still_allowed
 
     async def _pump_events(self) -> None:
