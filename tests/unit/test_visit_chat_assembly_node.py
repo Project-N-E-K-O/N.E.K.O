@@ -2444,9 +2444,14 @@ const report = {};
     h3.frame({ type: 'visit_invite', visit_id: VID3, peer_name: 'XiaoMing', peer_short_id: 'XYZ999', cross_region: false, expires_at: 1700000000 + 60 });
     h3.state('started', { visit_id: VID3, side: 'host', peer_name: 'XiaoMing', peer_short_id: 'XYZ999' });
     const badgeBeforeEmptySnapshot = h3.I.getVisitChatView().bar.badge;
+    // Stream a line while XiaoMing is still cached, then clear via authoritative empty snapshot before ended.
+    h3.frame({ type: 'visit_line_delta', visit_id: VID3, line_id: 'g:c3', lp: 1, i: 0, text: 'Hi', speaker: peerCat });
     await h3.chat.afterBind(h3.socket, '咪咪');
     await h3.settle();
     const badgeAfterEmptySnapshot = h3.I.getVisitChatView().bar.badge;
+    h3.state('ended', { visit_id: VID3, side: 'host', reason: 'user_end' });
+    h3.frame({ type: 'visit_line', visit_id: VID3, line_id: 'g:c3', lp: 1, text: 'Hi there!', final: true, truncated: false, speaker: peerCat });
+    const lateAuthorAfterClearedSnapshot = h3.lineMessage('g:c3').author;
 
     // Join preview dialog with neutralized host_display_name: ""
     const h2 = createHarness({ routes: {
@@ -2474,6 +2479,7 @@ const report = {};
       latePeerCatAuthor,
       badgeBeforeEmptySnapshot,
       badgeAfterEmptySnapshot,
+      lateAuthorAfterClearedSnapshot,
       endedText,
     };
   }
@@ -3307,4 +3313,5 @@ def test_empty_human_and_neutralized_peer_names_localize_via_frontend_keys_and_c
     assert res["latePeerCatAuthor"] == "Their neko ABC123"
     assert res["badgeBeforeEmptySnapshot"] == "XiaoMing is visiting"
     assert res["badgeAfterEmptySnapshot"] == "Their neko XYZ999 is visiting"
+    assert res["lateAuthorAfterClearedSnapshot"] == "Their neko XYZ999"
     assert res["endedText"] == "The visit with Their neko ABC123 has ended"

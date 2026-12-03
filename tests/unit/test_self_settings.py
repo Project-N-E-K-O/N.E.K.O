@@ -6709,7 +6709,6 @@ async def test_persona_reload_notice_uses_message_code_and_single_language_fallb
     """Guardrail: persona preset reload pushes RELOAD_PAGE_PERSONA with single-language fallback regardless of char lang."""
     from utils.persona_presets import list_persona_presets
 
-    mgr = isolated_env["mgr"]
     sm = isolated_env["sm"]
     ledger = isolated_env["ledger"]
     presets = list_persona_presets()

@@ -3826,8 +3826,15 @@
         }
         var peer = state.peer;
         if (peer && typeof peer === 'object') {
-            if (!onlyFill) visit.peerName = String(peer.cat_name || '');
-            else if (peer.cat_name && !visit.peerName) visit.peerName = String(peer.cat_name);
+            if (!onlyFill) {
+                visit.peerName = String(peer.cat_name || '');
+                // 权威名称变化时同步同场已缓存台词的 peerName，避免场次结束后的迟到终稿恢复旧名
+                lines.forEach(function (entry) {
+                    if (entry.visitId === visit.visitId) entry.peerName = visit.peerName;
+                });
+            } else if (peer.cat_name && !visit.peerName) {
+                visit.peerName = String(peer.cat_name);
+            }
             if (peer.short_id && (!onlyFill || !visit.peerShortId)) visit.peerShortId = String(peer.short_id);
             if (peer.human_label && (!onlyFill || !visit.peerHumanLabel)) visit.peerHumanLabel = String(peer.human_label);
             if (!onlyFill) visit.peerHidden = peer.hidden === true;
