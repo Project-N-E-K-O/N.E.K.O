@@ -40,7 +40,7 @@ Provider、backend 和 feature 路径必须保持结构对偶。一个同类 pro
 
 ## Prompt 与 i18n
 
-多语言 prompt 表应位于所属的 `config/prompts_*.py` 模块，并遵守 prompt budget 和 temperature 检查。翻译 system prompt 时必须原样保留水印片段 `======以上为`。
+前端 UI 展示文案（按钮标签、表单/选项名、卡片标题与提示、Toast/HUD 通知、面向用户的 API 错误）必须放在前端 locale 包（`static/locales/*.json` 或 `frontend/plugin-manager/src/i18n/`），后端接口只返回稳定结构化标识 + 插值参数。`config/prompts/prompts_*.py` 仅用于 LLM prompt、角色口吻台词、后端持久化文本和无前端 SPA 承载的独立回调页（由 `scripts/check_prompt_hygiene.py` 静态检查），并遵守 prompt budget 和 temperature 检查。翻译 system prompt 时必须原样保留水印片段 `======以上为`。
 
 ## Commit 与 PR
 

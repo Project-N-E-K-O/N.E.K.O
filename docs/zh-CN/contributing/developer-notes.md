@@ -23,7 +23,7 @@ uv run ruff check .
 en, ja, ko, zh-CN, zh-TW, ru, pt, es
 ```
 
-面向用户的 i18n 修改必须更新 `static/locales/` 中的全部文件。插件管理器 locale 使用自己的同步组。CI 会检查同步修改。
+面向用户的 i18n 修改必须更新 `static/locales/` 中的全部文件。插件管理器 locale 使用自己的同步组（`frontend/plugin-manager/src/i18n/locales/` 及按模块拆分的 `power/`、`authoring/` 等目录）。CI 会检查同步修改。禁止把前端 UI 文案或面向用户的 API 报错塞进后端 Python 或 `config/prompts/prompts_*.py`——后端只返回稳定结构化标识 + 插值参数，由前端渲染（`scripts/check_prompt_hygiene.py` 静态把关）。
 
 ### 隐私敏感输出
 

@@ -22,7 +22,7 @@ The runtime locale set is:
 en, ja, ko, zh-CN, zh-TW, ru, pt, es
 ```
 
-A user-visible i18n change updates every file in `static/locales/`. Plugin-manager locale changes follow their own synchronized locale group. CI enforces lockstep diffs.
+A user-visible i18n change updates every file in `static/locales/`. Plugin-manager locale changes follow their own synchronized locale groups (`frontend/plugin-manager/src/i18n/locales/` and per-module directories such as `power/` and `authoring/`). CI enforces lockstep diffs. Do not put frontend UI copy or user-facing API error prose into backend Python modules or `config/prompts/prompts_*.py` — return stable structured keys + interpolation params from the backend and localize them in the frontend (enforced by `scripts/check_prompt_hygiene.py`).
 
 ### Privacy-sensitive output
 

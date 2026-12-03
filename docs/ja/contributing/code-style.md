@@ -40,7 +40,7 @@ prefix 付き `APIRouter` では、文字どおりのサイトルートを除き
 
 ## Prompt と i18n
 
-多言語 prompt table は所有する `config/prompts_*.py` に置き、prompt budget／temperature の検査に従います。system prompt の翻訳では `======以上为` をそのまま保持します。
+フロントエンドの UI 文言（ボタンラベル、フォーム／選択肢ラベル、カードタイトル／ヒント、Toast／HUD 通知、ユーザー向け API エラー）はフロントエンドの locale バンドル（`static/locales/*.json` または `frontend/plugin-manager/src/i18n/`）に置き、バックエンドからは安定した構造化キーと補間パラメーターのみを返します。`config/prompts/prompts_*.py` は LLM prompt、キャラクター台詞、バックエンド永続テキスト、SPA を伴わない独立コールバックページ専用とし（`scripts/check_prompt_hygiene.py` で静的検査）、prompt budget／temperature の検査に従います。system prompt の翻訳では `======以上为` をそのまま保持します。
 
 ## Commit と PR
 

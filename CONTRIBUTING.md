@@ -53,10 +53,19 @@ When main_server and agent_server run as separate commands, plugin LLM tools reg
 
 Visit `http://localhost:48911` to configure API keys and start using.
 
+## AI Coding Agents
+
+This repository stores machine-readable engineering rules and domain guides under [`.agent/`](.agent/) (there is **no** root `CLAUDE.md` — do not assume an editor or agent loads these automatically):
+
+1. **Mandatory rules**: read [`.agent/rules/neko-guide.md`](.agent/rules/neko-guide.md) first for repository-wide invariants (uv usage, 8-locale sync, frontend/backend i18n boundary, prompt watermarks, no `temperature`, LLM budgets, non-blocking async, trailing-slash API paths, PR report gate).
+2. **Domain skills**: before editing a specific subsystem, check the matching folder under [`.agent/skills/`](.agent/skills/) and read its `SKILL.md` plus `references/` (for example: `i18n-pitfalls` for locales and frontend/backend copy boundaries, `llm-providers-and-prompts` for `config/prompts/`, `testing-pitfalls` before running/writing tests, `pr-workflow` before opening or updating PRs).
+3. **Full AI workflow guide**: see [`docs/contributing/ai-assisted-dev.md`](docs/contributing/ai-assisted-dev.md) (中文: [`docs/zh-CN/contributing/ai-assisted-dev.md`](docs/zh-CN/contributing/ai-assisted-dev.md), 日本語: [`docs/ja/contributing/ai-assisted-dev.md`](docs/ja/contributing/ai-assisted-dev.md)).
+
 ## Code Style
 
 - Follow existing patterns in the file you're editing
-- All user-facing strings must support i18n (Chinese, English, Japanese at minimum)
+- All user-facing UI strings must use i18n and update all **8 locales** in lockstep (`zh-CN`, `zh-TW`, `en`, `ja`, `ko`, `ru`, `es`, `pt`)
+- **Frontend vs. backend i18n boundary**: put all frontend UI copy (button labels, form field/option labels, card titles/hints, Toast/HUD notices, user-facing API error/validation messages) in frontend locale bundles (`static/locales/*.json` or `frontend/plugin-manager/src/i18n/`). Do **not** place frontend UI copy in backend Python modules or `config/prompts/prompts_*.py` — backend endpoints should return stable structured keys (`error_code` / `key` / `choice` / `reason`) + interpolation params (and an optional single-language English fallback). `config/prompts/prompts_*.py` is reserved for LLM prompts, character lines, persisted backend text, and standalone non-SPA callback pages (enforced by `scripts/check_prompt_hygiene.py`).
 - Add comments only where the logic isn't self-evident
 
 ## Required Reports in the PR Description
@@ -139,10 +148,19 @@ main_server 和 agent_server 分开启动时，两个进程要拿到同一个工
 
 访问 `http://localhost:48911` 配置 API Key 后即可使用。
 
+## AI 编程助手指南
+
+本仓库将可供机器读取的工程规范与领域踩坑文档统一放在 [`.agent/`](.agent/) 目录下（仓库根目录**没有** `CLAUDE.md`，也不要假设编辑器或 Agent 会自动加载）：
+
+1. **必读总则**：先读 [`.agent/rules/neko-guide.md`](.agent/rules/neko-guide.md)，了解全仓硬性规范（`uv run`、八语言同步、前后端多语言归属边界、系统提示词水印、禁设 `temperature`、LLM 预算与超时、异步零阻塞、API 路径无末尾斜杠、PR 必填报告）。
+2. **按领域查 Skill**：改动具体模块前，先在 [`.agent/skills/`](.agent/skills/) 找到对应目录，完整阅读其 `SKILL.md` 及 `references/`（例如：动 i18n 或多语言表读 `i18n-pitfalls`，动 `config/prompts/` 读 `llm-providers-and-prompts`，跑或写测试读 `testing-pitfalls`，开 PR 或处理评审读 `pr-workflow`）。
+3. **完整 AI 辅助开发说明**：见 [`docs/zh-CN/contributing/ai-assisted-dev.md`](docs/zh-CN/contributing/ai-assisted-dev.md)（English: [`docs/contributing/ai-assisted-dev.md`](docs/contributing/ai-assisted-dev.md)，日本語: [`docs/ja/contributing/ai-assisted-dev.md`](docs/ja/contributing/ai-assisted-dev.md)）。
+
 ## 代码风格
 
 - 遵循所修改文件的现有风格
-- 所有面向用户的字符串需支持 i18n（至少覆盖中文、英文、日文）
+- 所有面向用户的界面文案需接入 i18n，并同步更新全部 **8 种语言**（`zh-CN`、`zh-TW`、`en`、`ja`、`ko`、`ru`、`es`、`pt`）
+- **前后端多语言归属边界**：前端界面展示文案（按钮标签、表单字段/选项名、卡片标题与提示、Toast / HUD 通知、API 面向用户的错误与校验文案）一律放在前端 locale 包（`static/locales/*.json` 或 `frontend/plugin-manager/src/i18n/`），**不要**塞进后端 Python 模块或 `config/prompts/prompts_*.py`；后端只返回稳定结构化标识（`error_code` / `key` / `choice` / `reason`）+ 插值参数（及必要时的单语英文 fallback）。`config/prompts/prompts_*.py` 仅用于 LLM prompt、角色口吻台词、后端持久化文本和无前端 SPA 承载的独立回调页（由 `scripts/check_prompt_hygiene.py` 把关）。
 - 仅在逻辑不自明时添加注释
 
 ## PR 描述里的必填报告

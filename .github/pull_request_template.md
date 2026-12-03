@@ -5,6 +5,10 @@
     （新增文件、i18n locale 文件、测试文件不计入）
 不触发的那一节，写「不适用」或直接删除即可。
 维护者可对纯重命名/批量格式化/生成代码等打 `report-exempt` 标签豁免。
+
+另请注意前后端多语言边界（CI: scripts/check_prompt_hygiene.py）：
+  · 前端 UI 文案（按钮/表单/卡片/Toast/面向用户的 API 报错）一律放前端 8 语 locale，
+    后端只返回稳定 key/error_code + params，勿塞进后端业务代码或 config/prompts/。
 -->
 
 ## 改动概述 / Summary
