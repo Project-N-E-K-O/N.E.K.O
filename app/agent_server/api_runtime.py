@@ -497,6 +497,7 @@ def _resolve_session_language(session_language: Optional[str]) -> str:
 # again when its acknowledgement was slow; the check must not run twice.
 _TURN_CHECKS_REMEMBERED = 256
 _turn_checks_seen: "OrderedDict[str, None]" = OrderedDict()
+_turn_check_fallbacks_seen: "OrderedDict[str, None]" = OrderedDict()
 
 
 async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
@@ -523,6 +524,12 @@ async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
     external_intent = event.get("external_intent")
     if isinstance(external_intent, bool) or not isinstance(external_intent, (int, float)):
         external_intent = None
+    raw_write_gen = event.get("settings_write_generation")
+    settings_write_generation = (
+        raw_write_gen
+        if isinstance(raw_write_gen, int) and not isinstance(raw_write_gen, bool)
+        else None
+    )
     try:
         host = await ready_host()
         result = await host.check_turn(
@@ -533,13 +540,75 @@ async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
             source_message_ref=event.get("source_message_ref"),
             lang=_resolve_session_language(event.get("language")),
             external_intent=external_intent,
+            event_id=event_id or None,
+            settings_write_generation=settings_write_generation,
         )
         logger.info(
-            "[TurnCheck] lanlan=%s verdict=%s skipped=%s action=%s model_calls=%d",
-            lanlan_name, result.verdict, result.skipped or "-", result.action or "-", result.model_calls,
+            "[TurnCheck] lanlan=%s verdict=%s scope=%s skipped=%s action=%s model_calls=%d",
+            lanlan_name,
+            result.verdict,
+            getattr(result, "scope", "") or "-",
+            result.skipped or "-",
+            result.action or "-",
+            result.model_calls,
         )
     except Exception as e:
         logger.warning("[TurnCheck] failed (exc_type=%s)", type(e).__name__)
+
+
+async def _handle_turn_check_external_fallback(event: Dict[str, Any]) -> None:
+    """Finish a one-way external turn-check fallback bounced back from main_server."""
+    lanlan_name = event.get("lanlan_name")
+    event_id = str(event.get("event_id") or "")
+    if event_id:
+        _create_tracked_task(_emit_main_event("turn_check_ack", lanlan_name, event_id=event_id))
+        if event_id in _turn_check_fallbacks_seen:
+            return
+        _turn_check_fallbacks_seen[event_id] = None
+        while len(_turn_check_fallbacks_seen) > _TURN_CHECKS_REMEMBERED:
+            _turn_check_fallbacks_seen.popitem(last=False)
+    if not nekopower_on() or not lanlan_name:
+        return
+    verdict = str(event.get("verdict") or "").strip()
+    user_text = event.get("user_text")
+    task = event.get("task")
+    if verdict not in ("unable", "promised", "claimed_done") or not isinstance(user_text, str):
+        return
+    raw_gen = event.get("dispatch_generation")
+    try:
+        dispatch_generation = int(raw_gen) if raw_gen is not None else None
+    except (TypeError, ValueError):
+        dispatch_generation = None
+    raw_created = event.get("created_at")
+    try:
+        created_at = float(raw_created) if raw_created is not None else None
+    except (TypeError, ValueError):
+        created_at = None
+    try:
+        host = await ready_host()
+        result = await host.complete_external_turn_check(
+            lanlan_name=str(lanlan_name),
+            verdict=verdict,
+            task=task if isinstance(task, str) else "",
+            user_text=user_text,
+            reply_text=event.get("reply_text") if isinstance(event.get("reply_text"), str) else "",
+            conversation_id=event.get("conversation_id"),
+            source_message_ref=event.get("source_message_ref"),
+            lang=_resolve_session_language(event.get("language")),
+            dispatch_generation=dispatch_generation,
+            looked_up_status=bool(event.get("looked_up_status")),
+            created_at=created_at,
+        )
+        logger.info(
+            "[TurnCheckFallback] lanlan=%s verdict=%s skipped=%s action=%s model_calls=%d",
+            lanlan_name,
+            result.verdict,
+            result.skipped or "-",
+            result.action or "-",
+            result.model_calls,
+        )
+    except Exception as e:
+        logger.warning("[TurnCheckFallback] failed (exc_type=%s)", type(e).__name__)
 
 
 async def _on_session_event(event: Dict[str, Any]) -> None:
@@ -573,6 +642,9 @@ async def _on_session_event(event: Dict[str, Any]) -> None:
         return
     if event_type == "turn_check_request":
         _create_tracked_task(_handle_turn_check_request(event))
+        return
+    if event_type == "turn_check_external_fallback":
+        _create_tracked_task(_handle_turn_check_external_fallback(event))
 
 
 async def _settle_region() -> None:

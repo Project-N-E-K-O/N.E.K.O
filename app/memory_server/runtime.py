@@ -396,6 +396,11 @@ pinned_fact_store = None
 # the file under its per-character lock), so a reload or a cloud-save restore
 # has nothing of it to drop, and keeping the instance keeps those locks.
 experience_store = None
+# Shared cross-character user profile (memory/user_profile.py): derived,
+# rebuildable cache at memory/_user_profile.json (not cloudsave-managed).
+# Holds no long-lived in-process cache; every read inspects disk under a
+# module-level lock.
+user_profile_store = None
 
 # Lock protecting reloads.
 _reload_lock = asyncio.Lock()
@@ -539,7 +544,7 @@ async def reload_memory_components(
     extreme last-writer-wins case at most one cursor advance is lost — the next tick
     recovers it.
     """
-    global recent_history_manager, settings_manager, time_manager, fact_store, persona_manager, reflection_engine, cursor_store, outbox, event_log, reconciler, fact_dedup_resolver, pinned_fact_store, experience_store
+    global recent_history_manager, settings_manager, time_manager, fact_store, persona_manager, reflection_engine, cursor_store, outbox, event_log, reconciler, fact_dedup_resolver, pinned_fact_store, experience_store, user_profile_store
     requested_resume_names = set(resume_derived_task_names or ())
     capture_characters = None
     requested_resume_generations = dict(resume_derived_task_generations or {})
@@ -624,6 +629,16 @@ async def reload_memory_components(
             except Exception as e:
                 logger.warning(f"[MemoryServer] reload: pinned_fact_store 重建失败: {e}")
                 new_pinned_fact_store = None
+            try:
+                from memory.user_profile import UserProfileStore
+                new_user_profile_store = (
+                    user_profile_store
+                    if user_profile_store is not None
+                    else UserProfileStore(config_manager=_config_manager)
+                )
+            except Exception as e:
+                logger.warning(f"[MemoryServer] reload: user_profile_store 初始化失败: {e}")
+                new_user_profile_store = None
 
             # Then swap references atomically.
             recent_history_manager = new_recent
@@ -638,6 +653,7 @@ async def reload_memory_components(
             reconciler = new_reconciler
             fact_dedup_resolver = new_fact_dedup_resolver
             pinned_fact_store = new_pinned_fact_store
+            user_profile_store = new_user_profile_store
 
             if old_time_manager is not None and old_time_manager is not new_time:
                 _defer_time_manager_cleanup(old_time_manager)
@@ -1162,7 +1178,7 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
 
     global recent_history_manager, settings_manager, time_manager, fact_store
     global persona_manager, reflection_engine, cursor_store, outbox, event_log, reconciler
-    global embedding_warmup_worker, fact_dedup_resolver, pinned_fact_store, experience_store
+    global embedding_warmup_worker, fact_dedup_resolver, pinned_fact_store, experience_store, user_profile_store
     global _memory_runtime_init_completed, _memory_background_tasks_started, _recent_sync_wake_task
 
     if _memory_runtime_init_completed:
@@ -1216,6 +1232,12 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
         from memory.pinned_facts import PinnedFactStore
         pinned_fact_store = PinnedFactStore(persona_manager=persona_manager)
         fact_store.attach_pinned_fact_store(pinned_fact_store)
+        try:
+            from memory.user_profile import UserProfileStore
+            user_profile_store = UserProfileStore(config_manager=_config_manager)
+        except Exception as e:
+            logger.warning(f"[MemoryServer] user_profile_store 初始化失败（降级跳过）: {e}")
+            user_profile_store = None
         cursor_store = CursorStore()
         outbox = Outbox()
         reconciler = Reconciler(event_log)
@@ -1266,8 +1288,9 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
             character_data = await _config_manager.aload_characters()
             catgirl_names = list(character_data.get('猫娘', {}).keys())
             if catgirl_names:
-                # A Memory Browser restore interrupted by a crash is finished
-                # before the persona check below can rewrite persona.json
+                # A Memory Browser restore interrupted by a crash is finished,
+                # where it is still in effect, before the persona check below
+                # can rewrite persona.json
                 # (card sync, cold-copy drop); its replay handler would then
                 # see a third version and leave memories from two points in
                 # time. The full reconcile further down replays it again as a
@@ -1289,8 +1312,11 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
                 finished = await asyncio.gather(
                     *(_finish_pending_restore(n) for n in catgirl_names),
                 )
-                # Best effort: a character whose restore could not be finished
-                # skips this check, so it does not rewrite persona.json now.
+                # Best effort: a character whose restore raised skips this
+                # check, so it does not rewrite persona.json now. A False
+                # return is not a failure: no record was in effect (for
+                # instance a partly applied restore whose snapshot is gone,
+                # which is skipped rather than finished), and the check runs.
                 # Later steps (reconcile, migrations, card sync on first use)
                 # may still write it before the next start retries.
                 checked = [n for n, ok in zip(catgirl_names, finished) if ok]

@@ -953,8 +953,16 @@ EPHEMERAL_IN_FLIGHT_TOOL_PLACEHOLDER = (
     "(running, awaiting approval, or queued)]"
 )
 
+SIDE_CONVERSATION_BOUNDARY = (
+    "[SIDE CONVERSATION BOUNDARY — READ-ONLY]\n"
+    "All messages above are read-only reference history from the parent session. "
+    "Answer ONLY the user's side question below directly and concisely. "
+    "Do NOT continue parent plans, execute pending todos or goals, modify files, "
+    "run side-effecting commands, or spawn/message subagents."
+)
+
 EPHEMERAL_SIDE_QUESTION_REMINDER = (
-    "You are answering a quick, read-only side question about the ongoing conversation. "
+    f"{SIDE_CONVERSATION_BOUNDARY}\n"
     "The main agent is not interrupted and your answer will not be saved to the main transcript. "
     "You have NO tools available — do NOT call tools and do NOT say 'Let me check'. "
     "Answer concisely from the conversation context already above. If answering accurately requires "

@@ -62,6 +62,15 @@ _SUPERSEDED_BY = "superseded_by"
 # confirmation can still explicitly restore it.
 ENTRY_RETIRED_KEY = "retired"
 
+# Front-matter fields recorded when an active entry took effect via verified
+# ``host_calls`` audit evidence rather than local file evidence (Decision 2A).
+ENTRY_EVIDENCE_KIND_KEY = "evidence_kind"
+EVIDENCE_KIND_CALL_AUDIT = "call_audit"
+CALL_VERIFIED_AT_KEY = "call_verified_at"
+CALL_VERIFIED_TS_KEY = "call_verified_ts"
+CALL_EVIDENCE_KEY = "call_evidence"
+CALL_AUDIT_TTL_OUTDATED = "call_audit_ttl_expired"
+
 # Front-matter note written when consolidation flags an entry as potentially
 # newer than and contradicting AGENTS.md so the user can verify which is current.
 _RULE_CONFLICT = "rule_conflict"
@@ -169,6 +178,16 @@ class Entry:
     # True when an expired entry was explicitly retired via ``forget`` or
     # ``supersedes`` rather than auto-expiring due to missing evidence files.
     retired: bool = False
+    # Stray topic slug when the entry lives under ``strays/<topic>/``; None otherwise.
+    topic: str | None = None
+    # ``"call_audit"`` when activated via ``host_calls`` evidence without files; empty otherwise.
+    evidence_kind: str = ""
+    # YYYY-MM-DD when call-audit evidence was last corroborated.
+    call_verified_at: str = ""
+    # Unix timestamp (seconds) when the qualifying host call completed; None for legacy entries.
+    call_verified_ts: float | None = None
+    # Metadata-only call audit tag ``<kind>:<target>@<YYYY-MM-DD>`` (never raw command/URL args).
+    call_evidence: str = ""
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
@@ -213,6 +232,9 @@ class Project:
     # A summary written to archive it at a time it could not be moved:
     # ``{"for": the last_commission_at it was written at, "summary", "line"}``.
     pending_archive: dict[str, Any] | None = None
+    # Read-only paths of earlier ad-hoc working directories from stray commissions
+    # promoted into this project (never moved on disk to avoid open-handle issues).
+    prior_workdirs: tuple[str, ...] = ()
 
     def kept_summary(self) -> tuple[str, str] | None:
         """Return the summary and the one line kept from a try to archive it that failed, while they hold.
@@ -229,7 +251,9 @@ class Project:
         return summary, line if isinstance(line, str) else ""
 
     def to_json(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        data["prior_workdirs"] = list(self.prior_workdirs)
+        return data
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,6 +351,19 @@ class _Known:
     gone: tuple[str, ...] = ()
     # Files kept with it for reference only (``Entry.noted``).
     noted: tuple[str, ...] = ()
+    # Verified ``host_calls`` audit reference ``<kind>:<target>@<YYYY-MM-DD>``
+    # (Decision 2A: non-tainted completed host call, excluding keyboard_mouse).
+    call_evidence: str = ""
+    # YYYY-MM-DD of the verified call-audit corroboration.
+    call_verified_at: str = ""
+    # Unix timestamp (seconds) of the verified call completion for exact TTL checks.
+    call_verified_ts: float | None = None
+    # True when this filing actively vouches for activation/corroboration via call-audit
+    # (prevents downgrading already-active multi-witness/permanent entries to call_audit).
+    call_vouched: bool = False
+    # True when activation/corroboration rests on independent sightings rather
+    # than call-audit, so any stale call-audit TTL markers on the target must be dropped.
+    clear_call_audit: bool = False
 
 
 @dataclass(frozen=True, slots=True)

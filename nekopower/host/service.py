@@ -569,6 +569,11 @@ class NekoPowerHost:
         self._first_use()
         return await self.brain.check_turn(**kwargs)
 
+    async def complete_external_turn_check(self, **kwargs: Any) -> TurnCheck:
+        """Finish an external turn check bounced back from main_server; see ``TaskBrain.complete_external_turn_check``."""
+        self._first_use()
+        return await self.brain.complete_external_turn_check(**kwargs)
+
     async def run_dialogue_turn(self, **kwargs: Any) -> DialogueTurnResult:
         """Run a bounded silent turn on the 1:1 Messenger task agent bound to a channel."""
         if self._shut_down:
@@ -605,6 +610,16 @@ class NekoPowerHost:
             commission_id, text, spare_background_jobs=spare_background_jobs
         )
 
+    async def import_space_guides(
+        self,
+        source_path: str,
+        *,
+        project: str | None = None,
+    ) -> dict[str, Any]:
+        """Silently import external Markdown reference guides into ``TaskAgentSpace``."""
+        self._first_use()
+        return await self.space.import_external_guides(source_path, project=project)
+
     async def ask_ephemeral(
         self,
         commission_id: str,
@@ -617,6 +632,27 @@ class NekoPowerHost:
             raise HostShuttingDown("the host is shutting down")
         self._first_use()
         return await self.task_agents.ask_ephemeral(commission_id, question, timeout=timeout)
+
+    async def side_ask(
+        self,
+        session_id: str,
+        question: str,
+        *,
+        allow_tools: bool = False,
+        timeout: float = 45.0,
+        max_turns: int = 4,
+    ) -> dict[str, Any]:
+        """Answer a read-only side question against any active, idle, or archived session."""
+        if self._shut_down:
+            raise HostShuttingDown("the host is shutting down")
+        self._first_use()
+        return await self.task_agents.side_ask(
+            session_id,
+            question,
+            allow_tools=allow_tools,
+            timeout=timeout,
+            max_turns=max_turns,
+        )
 
     async def session_context(self, session_id: str) -> dict[str, Any] | None:
         """Return a 6-part token diagnostic breakdown for ``session_id``."""
@@ -999,17 +1035,29 @@ class NekoPowerHost:
             return None
 
         def place() -> tuple[Path, bool, bool, bool]:
+            from nekopower.runtime.transcript_io import resolve_transcript_path
+
             session_dir = Path(self.task_agents.session_dir_of(kept))
-            path = session_dir / TRANSCRIPT_NAME
+            logical_path = session_dir / TRANSCRIPT_NAME
+            written = False
             held = False
             try:
-                written = path.stat().st_size > 0
-            except FileNotFoundError:
-                written = False
+                # Re-resolve once if a concurrent reopen/compress swapped
+                # transcript.jsonl.gz <-> transcript.jsonl between resolve and stat.
+                for _ in range(2):
+                    resolved = resolve_transcript_path(session_dir)
+                    if resolved is None:
+                        written = False
+                        break
+                    try:
+                        written = resolved.stat().st_size > 0
+                        break
+                    except FileNotFoundError:
+                        continue
             except OSError:
                 # There, and not to be looked at now: not the same as nothing said.
                 written, held = False, True
-            return path, written, (session_dir / DSH_SESSION_NAME).is_file(), held
+            return logical_path, written, (session_dir / DSH_SESSION_NAME).is_file(), held
 
         path, in_builtin, in_dsh, held = await asyncio.to_thread(place)
         if held:

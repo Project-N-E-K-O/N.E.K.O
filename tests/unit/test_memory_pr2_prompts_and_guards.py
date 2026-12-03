@@ -522,10 +522,15 @@ async def test_f02_extract_facts_unwraps_valid_dict_wrapper_and_rejects_garbage(
         out = await fs._allm_extract_facts("Neko", [msg], treat_malformed_as_failure=True)
     assert out == valid_wrapped["facts"]
 
-    # Empty wrapper {"facts": []} lacks verified fact dicts and must still fail closed when strict.
+    # Legitimate empty wrapper {"facts": []} represents "no facts" and unwraps to [] in strict mode.
     with patch.object(fs, "_allm_call_with_retries", new=AsyncMock(return_value={"facts": []})):
         out_empty = await fs._allm_extract_facts("Neko", [msg], treat_malformed_as_failure=True)
-    assert out_empty is None
+    assert out_empty == []
+
+    # Empty wrapper with unexpected extra keys must still fail closed when strict.
+    with patch.object(fs, "_allm_call_with_retries", new=AsyncMock(return_value={"facts": [], "error": "x"})):
+        out_extra_keys = await fs._allm_extract_facts("Neko", [msg], treat_malformed_as_failure=True)
+    assert out_extra_keys is None
 
     # Mixed wrapper containing at least one valid fact dict unwraps and drops blank/non-string text items.
     mixed_wrapped = {

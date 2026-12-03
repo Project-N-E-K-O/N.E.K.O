@@ -636,6 +636,78 @@ def dispatch_text_user_message(
     return None
 
 
+async def _publish_analyze_reliably(
+    event_id: str,
+    event: Dict[str, Any],
+    *,
+    lanlan_name: str,
+    label: str,
+    ack_timeout_s: float = 0.8,
+    retries: int = 1,
+) -> bool:
+    """Publish a reliable request on ZMQ ``:48963`` and wait for ``turn_check_ack``."""
+    sent_at = time.perf_counter()
+
+    for attempt in range(max(retries, 0) + 1):
+        loop = asyncio.get_running_loop()
+        waiter: asyncio.Future = loop.create_future()
+        with _ack_waiters_lock:
+            _ack_waiters[event_id] = waiter
+
+        try:
+            bridge = _main_bridge_ref
+            if bridge is None or bridge.owner_loop is None:
+                return False
+
+            if threading.get_ident() == bridge.owner_thread_id:
+                sent = await bridge.publish_analyze_request(event)
+            else:
+                try:
+                    if bridge.owner_loop.is_closed():
+                        logger.debug("[EventBus] owner_loop closed, skipping publish")
+                        sent = False
+                    else:
+                        coro = bridge.publish_analyze_request(event)
+                        try:
+                            cf = asyncio.run_coroutine_threadsafe(coro, bridge.owner_loop)
+                            sent = await asyncio.wrap_future(cf)
+                        except Exception as e:
+                            coro.close()
+                            logger.debug("[EventBus] %s threadsafe publish failed: %s", label, e)
+                            sent = False
+                except Exception as e:
+                    logger.debug("[EventBus] %s threadsafe publish failed: %s", label, e)
+                    sent = False
+
+            if not sent:
+                continue
+
+            try:
+                await asyncio.wait_for(waiter, timeout=ack_timeout_s)
+                logger.debug(
+                    "[EventBus] %s acked: event_id=%s lanlan=%s latency_ms=%.1f",
+                    label,
+                    event_id,
+                    lanlan_name,
+                    (time.perf_counter() - sent_at) * 1000.0,
+                )
+                return True
+            except asyncio.TimeoutError:
+                logger.info(
+                    "[EventBus] %s ack timeout (attempt %d): event_id=%s lanlan=%s",
+                    label,
+                    attempt + 1,
+                    event_id,
+                    lanlan_name,
+                )
+        finally:
+            with _ack_waiters_lock:
+                if _ack_waiters.get(event_id) is waiter:
+                    _ack_waiters.pop(event_id, None)
+
+    return False
+
+
 async def publish_turn_check_reliably(
     lanlan_name: str,
     *,
@@ -647,6 +719,7 @@ async def publish_turn_check_reliably(
     external_intent: Optional[float] = None,
     language: Optional[str] = None,
     source_message_ref: Optional[str] = None,
+    settings_write_generation: Optional[int] = None,
 ) -> bool:
     """Reliably ask the agent process to check a finished turn: event_id + ack, with short retries.
 
@@ -669,88 +742,90 @@ async def publish_turn_check_reliably(
     agent falls back to its process-global value.
     """
     event_id = uuid.uuid4().hex
-    sent_at = time.perf_counter()
+    event: Dict[str, Any] = {
+        "event_type": "turn_check_request",
+        "event_id": event_id,
+        "lanlan_name": lanlan_name,
+        "user_text": user_text,
+        "reply_text": reply_text,
+    }
+    if conversation_id:
+        event["conversation_id"] = conversation_id
+    if source_message_ref:
+        event["source_message_ref"] = source_message_ref
+    # Only an optimization hint; omitted when None so the gate lets the turn through.
+    if external_intent is not None:
+        event["external_intent"] = external_intent
+    # Live session locale; omitted when unknown so the agent keeps its
+    # process-global fallback.
+    if language:
+        event["language"] = language
+    if isinstance(settings_write_generation, int) and not isinstance(settings_write_generation, bool):
+        event["settings_write_generation"] = settings_write_generation
 
-    for attempt in range(max(retries, 0) + 1):
-        event = {
-            "event_type": "turn_check_request",
-            "event_id": event_id,
-            "lanlan_name": lanlan_name,
-            "user_text": user_text,
-            "reply_text": reply_text,
-        }
-        if conversation_id:
-            event["conversation_id"] = conversation_id
-        if source_message_ref:
-            event["source_message_ref"] = source_message_ref
-        # Only an optimization hint; omitted when None so the gate lets the turn through.
-        if external_intent is not None:
-            event["external_intent"] = external_intent
-        # Live session locale; omitted when unknown so the agent keeps its
-        # process-global fallback.
-        if language:
-            event["language"] = language
+    return await _publish_analyze_reliably(
+        event_id,
+        event,
+        lanlan_name=lanlan_name,
+        label="turn_check_request",
+        ack_timeout_s=ack_timeout_s,
+        retries=retries,
+    )
 
-        loop = asyncio.get_running_loop()
-        waiter: asyncio.Future = loop.create_future()
-        with _ack_waiters_lock:
-            _ack_waiters[event_id] = waiter
 
-        bridge = _main_bridge_ref
-        if bridge is None:
-            with _ack_waiters_lock:
-                _ack_waiters.pop(event_id, None)
-            return False
-        if bridge.owner_loop is None:
-            with _ack_waiters_lock:
-                _ack_waiters.pop(event_id, None)
-            return False
+async def publish_turn_check_fallback_reliably(
+    lanlan_name: str,
+    *,
+    original_event_id: str,
+    verdict: str,
+    task: str,
+    user_text: str,
+    reply_text: str = "",
+    conversation_id: Optional[str] = None,
+    source_message_ref: Optional[str] = None,
+    language: Optional[str] = None,
+    dispatch_generation: int = 0,
+    looked_up_status: bool = False,
+    created_at: Optional[float] = None,
+    ack_timeout_s: float = 0.8,
+    retries: int = 1,
+) -> bool:
+    """Reliably bounce an unmatched settings turn check back to ``agent_server`` over ZMQ ``:48963``.
 
-        if threading.get_ident() == bridge.owner_thread_id:
-            sent = await bridge.publish_analyze_request(event)
-        else:
-            try:
-                if bridge.owner_loop.is_closed():
-                    logger.debug("[EventBus] owner_loop closed, skipping publish")
-                    sent = False
-                else:
-                    coro = bridge.publish_analyze_request(event)
-                    try:
-                        cf = asyncio.run_coroutine_threadsafe(coro, bridge.owner_loop)
-                        sent = await asyncio.wrap_future(cf)
-                    except Exception as e:
-                        coro.close()
-                        logger.debug("[EventBus] turn_check_request threadsafe publish failed: %s", e)
-                        sent = False
-            except Exception as e:
-                logger.debug("[EventBus] turn_check_request threadsafe publish failed: %s", e)
-                sent = False
+    Reuses ``turn_check_ack`` on ``:48962`` for delivery acknowledgement and
+    carries ``dispatch_generation``, ``looked_up_status``, and ``created_at``
+    so ``TaskBrain.complete_external_turn_check`` can enforce stop fences,
+    60s TTL, and status-lookup preservation without re-judging.
+    """
+    fallback_event_id = f"fb-{uuid.uuid4().hex}"
+    event: Dict[str, Any] = {
+        "event_type": "turn_check_external_fallback",
+        "event_id": fallback_event_id,
+        "original_event_id": original_event_id,
+        "lanlan_name": lanlan_name,
+        "verdict": verdict,
+        "task": task,
+        "user_text": user_text,
+        "reply_text": reply_text,
+        "dispatch_generation": int(dispatch_generation),
+        "looked_up_status": bool(looked_up_status),
+        "created_at": float(created_at if created_at is not None else time.time()),
+    }
+    if conversation_id:
+        event["conversation_id"] = conversation_id
+    if source_message_ref:
+        event["source_message_ref"] = source_message_ref
+    if language:
+        event["language"] = language
 
-        if not sent:
-            with _ack_waiters_lock:
-                _ack_waiters.pop(event_id, None)
-            continue
-
-        try:
-            await asyncio.wait_for(waiter, timeout=ack_timeout_s)
-            logger.debug(
-                "[EventBus] turn_check_request acked: event_id=%s lanlan=%s latency_ms=%.1f",
-                event_id,
-                lanlan_name,
-                (time.perf_counter() - sent_at) * 1000.0,
-            )
-            return True
-        except asyncio.TimeoutError:
-            with _ack_waiters_lock:
-                _ack_waiters.pop(event_id, None)
-            logger.info(
-                "[EventBus] turn_check_request ack timeout (attempt %d): event_id=%s lanlan=%s",
-                attempt + 1,
-                event_id,
-                lanlan_name,
-            )
-
-    return False
+    return await _publish_analyze_reliably(
+        fallback_event_id,
+        event,
+        lanlan_name=lanlan_name,
+        label="turn_check_external_fallback",
+        ack_timeout_s=ack_timeout_s,
+        retries=retries,
+    )
 
 
 async def publish_voice_transcript_observed_best_effort(

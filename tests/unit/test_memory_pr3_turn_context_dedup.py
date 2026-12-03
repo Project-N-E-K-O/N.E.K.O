@@ -1044,3 +1044,56 @@ def test_recall_render_appends_ellipsis_only_on_truncation_within_budget():
     ).text
     assert corrupt.endswith("…")
     assert count_tokens(corrupt) <= RECALL_RENDER_TOTAL_MAX_TOKENS
+
+
+def test_shadowed_doc_ids_precomputes_in_linear_passes():
+    from memory import experiences as exp_mod
+    from memory import turn_context as mtc
+
+    excluded_cards = [
+        {"id": f"card-{i}", "_tier": "experience", "title": f"作品{i}"}
+        for i in range(8)
+    ]
+    dated_match = {
+        "id": "f-match",
+        "_tier": "fact",
+        "event_when_raw": "2026-05-01",
+        "text": "昨晚一起追了《作品3》最新一集",
+    }
+    archive_match = {
+        "id": "a-match",
+        "_tier": "fact_archive",
+        "event_when_raw": "2026-04-01",
+        "text": "之前通关了《作品7》",
+    }
+    undated_same_title = {
+        "id": "f-undated",
+        "_tier": "fact",
+        "text": "最喜欢的作品是《作品3》",
+    }
+    dated_other = {
+        "id": "f-other",
+        "_tier": "fact",
+        "event_when_raw": "2026-05-02",
+        "text": "今天看了《无关电影》",
+    }
+    pool = [dated_match, archive_match, undated_same_title, dated_other, *excluded_cards]
+
+    real_norm = exp_mod.normalize_title
+    calls = 0
+
+    def _counting_norm(title: str) -> str:
+        nonlocal calls
+        calls += 1
+        return real_norm(title)
+
+    with patch.object(exp_mod, "normalize_title", side_effect=_counting_norm):
+        shadowed = mtc._shadowed_doc_ids(pool, excluded_cards)
+
+    assert id(dated_match) in shadowed
+    assert id(archive_match) in shadowed
+    assert id(undated_same_title) not in shadowed
+    assert id(dated_other) not in shadowed
+    # 8 excluded cards + 3 dated facts with 1 quoted title each = 11 calls (O(F + C)),
+    # not 3 * 8 * 2 = 48 calls from nested card loops.
+    assert calls == 11

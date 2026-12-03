@@ -1301,7 +1301,7 @@ async def test_generate_diverse_queries_sends_user_message(monkeypatch):
     def fake_create_chat_llm(*args, **kwargs):
         return FakeLLM(**kwargs)
 
-    monkeypatch.setattr(config_manager_module, "ConfigManager", FakeConfigManager)
+    monkeypatch.setattr(config_manager_module, "get_config_manager", lambda *args, **kwargs: FakeConfigManager())
     monkeypatch.setattr("utils.llm_client.create_chat_llm", fake_create_chat_llm)
     monkeypatch.setattr(window_context, "is_china_region", lambda: True)
 

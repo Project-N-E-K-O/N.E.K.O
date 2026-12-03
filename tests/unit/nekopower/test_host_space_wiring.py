@@ -147,9 +147,9 @@ async def test_what_was_kept_is_handed_to_the_next_task_agent(hosts, tmp_path):
     await wait_status(host, receipt.commission_id, "done")
 
     root = _space_root(tmp_path)
-    assert (root / "projects" / DEFAULT_PROJECT / "memory" / "photo-dates.md").is_file()
+    assert (root / "strays" / "_general" / "memory" / "photo-dates.md").is_file()
     # The task agent was told where it went.
-    assert "lesson submitted. kept in project _daily as photo-dates.md" in first.requests[1][-1]["content"]
+    assert "lesson submitted. kept in topic _general as photo-dates.md" in first.requests[1][-1]["content"]
     (lesson,) = [event for event in await host.ledger.events(receipt.commission_id) if event.type == "lesson"]
     assert (lesson.payload["entry"], lesson.payload["project"]) == ("photo-dates", DEFAULT_PROJECT)
     # The first one started before anything but the rules was there.
@@ -161,7 +161,7 @@ async def test_what_was_kept_is_handed_to_the_next_task_agent(hosts, tmp_path):
 
     system = _system(second)
     assert SPACE_NOTE in system and str(root) in system
-    assert "Index of project _daily:\n- [Photo dates](memory/photo-dates.md) — Use the EXIF date, not the file date." in system
+    assert "Index of topic _general:\n- [Photo dates](memory/photo-dates.md) — Use the EXIF date, not the file date." in system
     # After what the host says of whom the task agent works for, which is still whole.
     assert system.index("You work for Lan") < system.index(SPACE_NOTE)
     assert "rename the videos by date" not in system
@@ -221,7 +221,7 @@ async def test_a_lesson_rests_on_the_files_of_the_folder_the_task_agent_works_in
     assert (entry.id, entry.confidence, entry.seen_by) == ("photo-dates", "observed", (done.id,))
     assert entry.evidence == ((Path(done.workdir) / "notes.txt").as_posix(),)
     assert (
-        "lesson submitted. kept in project _daily as photo-dates.md. Not counted as evidence: missing.txt (not found)."
+        "lesson submitted. kept in topic _general as photo-dates.md. Not counted as evidence: missing.txt (not found)."
     ) in llm.requests[2][-1]["content"]
     # A guess is kept as a pending entry, in no index, and the task agent is told so.
     assert (
@@ -257,7 +257,7 @@ async def test_the_space_and_the_commission_each_keep_within_a_cap_of_their_own(
     said, language = opening.rsplit("\n\n", 1)
     assert said.startswith(f"Commission {receipt.commission_id}\nsort the photos")
     assert count_tokens(said) <= TASK_AGENT_BRIEF_MAX_TOKENS + 2 and language == REPLY_LANGUAGE_SENTENCE.replace("<<LANGUAGE>>", "English")
-    assert "Index of project _daily:\n- [Daily 149 d149]" in kept
+    assert "Index of topic _general:\n- [Daily 149 d149]" in kept
 
 
 async def test_a_space_that_cannot_be_read_does_not_keep_a_task_agent_from_starting(hosts, tmp_path, monkeypatch):
@@ -678,7 +678,7 @@ async def test_a_finished_commission_is_reviewed_in_the_background(hosts, tmp_pa
     await host.space_keeper.settle()
 
     root = _space_root(tmp_path)
-    review = (root / "projects" / DEFAULT_PROJECT / "reviews" / f"{done.id}.md").read_text(encoding="utf-8")
+    review = (root / "strays" / "_general" / "reviews" / f"{done.id}.md").read_text(encoding="utf-8")
     assert "It looked at the folder three times and sorted the photos." in review
     # What the review made of it names no file of the folder the task agent worked in: it is not in
     # effect yet, and waits as a pending entry to be found by another commission.

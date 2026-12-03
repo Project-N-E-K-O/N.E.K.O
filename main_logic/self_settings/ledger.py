@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sqlite3
@@ -344,6 +344,88 @@ class SelfSettingsLedger:
             self._latest_revertible_sync,
             lanlan_name=lanlan_name,
             setting_key=setting_key,
+        )
+
+    def _latest_recent_applied_change_sync(
+        self,
+        *,
+        lanlan_name: str,
+        setting_key: str,
+        within_seconds: float,
+        include_rollbacks: bool = False,
+        now_ts: float | None = None,
+    ) -> dict[str, Any] | None:
+        if not setting_key or within_seconds <= 0:
+            return None
+        anchor = float(now_ts) if now_ts is not None else datetime.now(timezone.utc).timestamp()
+        upper_dt = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=anchor)
+        cutoff_dt = upper_dt - timedelta(seconds=float(within_seconds))
+        upper = upper_dt.isoformat(timespec="microseconds").replace("+00:00", "Z")
+        cutoff = cutoff_dt.isoformat(timespec="microseconds").replace("+00:00", "Z")
+        clauses = ["status = 'applied'", "setting_key = ?", "created_at >= ?", "created_at <= ?"]
+        params: list[Any] = [setting_key, cutoff, upper]
+        if not include_rollbacks:
+            clauses.append("via != 'rollback'")
+        if lanlan_name:
+            clauses.append("(lanlan_name = ? OR target_scope IN ('global', 'user'))")
+            params.append(lanlan_name)
+        sql = (
+            f"SELECT * FROM setting_changes WHERE {' AND '.join(clauses)} "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1"
+        )
+        with closing(self._connect_sync()) as conn:
+            row = conn.execute(sql, params).fetchone()
+            return _row_to_dict(row) if row is not None else None
+
+    async def latest_recent_applied_change(
+        self,
+        lanlan_name: str,
+        setting_key: str,
+        *,
+        within_seconds: float,
+        include_rollbacks: bool = False,
+        now_ts: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Return the newest applied ledger row for ``setting_key`` within ``within_seconds``."""
+        return await asyncio.to_thread(
+            self._latest_recent_applied_change_sync,
+            lanlan_name=lanlan_name,
+            setting_key=setting_key,
+            within_seconds=within_seconds,
+            include_rollbacks=include_rollbacks,
+            now_ts=now_ts,
+        )
+
+    def _has_recent_applied_change_sync(
+        self,
+        *,
+        lanlan_name: str,
+        setting_key: str,
+        within_seconds: float,
+    ) -> bool:
+        return (
+            self._latest_recent_applied_change_sync(
+                lanlan_name=lanlan_name,
+                setting_key=setting_key,
+                within_seconds=within_seconds,
+                include_rollbacks=True,
+            )
+            is not None
+        )
+
+    async def has_recent_applied_change(
+        self,
+        lanlan_name: str,
+        setting_key: str,
+        *,
+        within_seconds: float,
+    ) -> bool:
+        """Return whether ``setting_key`` has an applied change (including rollbacks) within ``within_seconds``."""
+        return await asyncio.to_thread(
+            self._has_recent_applied_change_sync,
+            lanlan_name=lanlan_name,
+            setting_key=setting_key,
+            within_seconds=within_seconds,
         )
 
     def _mark_reverted_sync(self, change_id: str, reverted_by_change_id: str) -> bool:

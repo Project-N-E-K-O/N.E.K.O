@@ -37,7 +37,7 @@ from config.nekopower_settings import (
 )
 from config.prompts import prompts_nekopower_space as space_texts
 from nekopower.host.ledger import Commission, Ledger, LedgerEvent
-from nekopower.host.paths import DEFAULT_PROJECT, SpacePaths
+from nekopower.host.paths import DEFAULT_PROJECT, STRAY_LAYER_SENTINEL, SpacePaths
 from nekopower.host.preferences import PreferenceStore
 from nekopower.host.space import ENTRY_ACTIVE, ENTRY_EXPIRED, ENTRY_PENDING, TaskAgentSpace
 from nekopower.host.space_keeper import SpaceKeeper, account
@@ -948,7 +948,7 @@ async def test_rules_reconciliation_spans_multiple_budget_truncated_batches(tmp_
         # Round 1: budget only shows 1 entry's full text -> rules_mark MUST NOT advance yet!
         await keeper._consolidate(1_700_000_200.0, await space.read_state())
         assert len(seen_batches) == 1
-        state1 = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        state1 = (await space.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert "rules_mark" not in state1
         assert state1.get("rules_pending_mark")
         assert len(state1.get("rules_checked") or []) == 1
@@ -957,7 +957,7 @@ async def test_rules_reconciliation_spans_multiple_budget_truncated_batches(tmp_
         await keeper._consolidate(1_700_000_300.0, await space.read_state())
         assert len(seen_batches) == 2
         assert seen_batches[0] != seen_batches[1]
-        state2 = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        state2 = (await space.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert state2.get("rules_mark") == state1["rules_pending_mark"]
         assert "rules_pending_mark" not in state2
         assert set(state2.get("rules_checked") or ()) == {e1.id, e2.id}
@@ -983,8 +983,8 @@ async def test_tidy_now_does_not_mark_complete_on_unreadable_model_reply(tmp_pat
         res = await keeper.tidy_now(DEFAULT_PROJECT)
         assert res["ran"] is True
         assert res["layers"] == []
-        assert res.get("failed_layers") == [DEFAULT_PROJECT]
-        rec = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        assert res.get("failed_layers") == [STRAY_LAYER_SENTINEL]
+        rec = (await space.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert rec.get("parse_failures") == 1
         assert "rules_mark" not in rec
         assert "said" not in rec
@@ -1256,12 +1256,12 @@ async def test_tidy_now_rules_pending_prioritizes_unchecked_and_single_entry_che
     try:
         # Pass 1: e_pop (higher reads) is checked first; rules_mark stays pending with rules_checked=[e_pop.id].
         await keeper.tidy_now(DEFAULT_PROJECT)
-        st1 = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        st1 = (await space.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert "rules_mark" not in st1 and st1.get("rules_checked") == [e_pop.id]
 
         # Pass 2: e_other MUST be prioritized ahead of popular e_pop and finish rules_mark!
         await keeper.tidy_now(DEFAULT_PROJECT)
-        st2 = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        st2 = (await space.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert st2.get("rules_mark") == st1["rules_pending_mark"]
         assert "rules_pending_mark" not in st2
         assert e_other.title in seen_prompts[1]
@@ -1381,14 +1381,14 @@ async def test_space_keeper_parse_exhaustion_and_truncated_json_do_not_commit_ru
         # Exhaust retries on truncated JSON -> rules_mark MUST NOT be committed!
         for i in range(SPACE_CONSOLIDATE_MAX_PARSE_FAILURES):
             await keeper._consolidate(1_700_000_000.0 + i * 10, await space.read_state())
-        rec = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        rec = (await space.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert "rules_mark" not in rec
         assert rec.get("rules_failed_mark")
 
         # Manual tidy_now with valid {"operations": []} succeeds and commits rules_mark!
         res = await keeper.tidy_now(DEFAULT_PROJECT)
-        assert res["ran"] is True and DEFAULT_PROJECT in res["layers"]
-        rec2 = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        assert res["ran"] is True and STRAY_LAYER_SENTINEL in res["layers"]
+        rec2 = (await space.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert rec2.get("rules_mark") and "rules_failed_mark" not in rec2
     finally:
         await ledger.close()
@@ -1777,7 +1777,7 @@ async def test_round3_rules_reconcile_shows_long_bodies_whole_and_guards_oversiz
     try:
         await keeper._consolidate(1_700_000_000.0, await space.read_state())
         assert prompts_seen and "TAIL_CONFLICT_MARKER_8000" in prompts_seen[-1]
-        rec = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        rec = (await space.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert rec.get("rules_mark")
 
         # Now add an oversized >3000-token entry on disk and update rules -> must NOT commit rules_mark!
@@ -1791,7 +1791,7 @@ async def test_round3_rules_reconcile_shows_long_bodies_whole_and_guards_oversiz
         prompts_seen.clear()
         await keeper._consolidate(1_700_000_020.0, await space.read_state())
         await keeper._consolidate(1_700_000_040.0, await space.read_state())
-        rec2 = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        rec2 = (await space.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         look2 = await space.read_layer(DEFAULT_PROJECT)
         assert rec2.get("rules_mark") != look2.rules_mark
         assert rec2.get("rules_truncated_mark") == look2.rules_mark
@@ -2560,7 +2560,7 @@ async def test_round6_taint_clear_fork_descendants_dsh_rules_and_space_invariant
     try:
         # Round 1 succeeds -> rules_mark=R, rules_checked=[ek.id].
         await keeper_k._consolidate(1000.0, await space_k.read_state())
-        st1 = (await space_k.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        st1 = (await space_k.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert st1.get("rules_mark") and st1.get("rules_checked") == [ek.id]
         # Edit entry body -> A2; subsequent rounds fail JSON parsing until retries exhaust.
         ek_path = SpacePaths(root_k).memory_dir(DEFAULT_PROJECT) / f"{ek.id}.md"
@@ -2568,7 +2568,7 @@ async def test_round6_taint_clear_fork_descendants_dsh_rules_and_space_invariant
         ok_mode[0] = False
         await keeper_k._consolidate(2000.0, await space_k.read_state())
         await keeper_k._consolidate(3000.0, await space_k.read_state())
-        st_fail = (await space_k.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        st_fail = (await space_k.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert st_fail.get("rules_pending_mark") == st1["rules_mark"]
         assert st_fail.get("rules_checked") == []
         assert st_fail.get("rules_mark") != st1["rules_mark"]
@@ -2841,14 +2841,14 @@ async def test_round7_delayed_review_taint_nested_cap_rules_revert_supersede_and
         await space_k.write_rules("Rule R", project=DEFAULT_PROJECT)
         e1, _ = await space_k.file_entry(DEFAULT_PROJECT, title="KeepOne", content="Body one.")
         await keeper_k._consolidate(1000.0, await space_k.read_state())
-        st_r = (await space_k.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        st_r = (await space_k.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         r_mark = st_r["rules_mark"]
         # Add entry A, simulate partial check under S (rules_mark=R, rules_pending_mark=S, rules_checked=[eA]).
         ea, _ = await space_k.file_entry(DEFAULT_PROJECT, title="AddedDuringS", content="Added body A.")
-        layer_now = await space_k.read_layer(DEFAULT_PROJECT)
+        layer_now = await space_k.read_layer(STRAY_LAYER_SENTINEL)
         await space_k.write_state(
             consolidated={
-                DEFAULT_PROJECT: {
+                STRAY_LAYER_SENTINEL: {
                     "at": 1500.0,
                     "parse_failures": 1,
                     "parse_failures_rules_mark": r_mark,
@@ -2867,12 +2867,12 @@ async def test_round7_delayed_review_taint_nested_cap_rules_revert_supersede_and
         # parse_failures tied to rules_mark: 1 prior failure under R must NOT exhaust new rules S on S's 1st failure.
         await space_k.write_rules("Rule S fresh", project=DEFAULT_PROJECT)
         st_before_s = await space_k.read_state()
-        st_before_s["consolidated"][DEFAULT_PROJECT]["parse_failures"] = 1
-        st_before_s["consolidated"][DEFAULT_PROJECT]["parse_failures_rules_mark"] = r_mark
+        st_before_s["consolidated"][STRAY_LAYER_SENTINEL]["parse_failures"] = 1
+        st_before_s["consolidated"][STRAY_LAYER_SENTINEL]["parse_failures_rules_mark"] = r_mark
         await space_k.write_state(consolidated=st_before_s["consolidated"])
         fail_parse[0] = True
         await keeper_k._consolidate(3000.0, await space_k.read_state())
-        st_after_s1 = (await space_k.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        st_after_s1 = (await space_k.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert st_after_s1.get("parse_failures") == 1
         assert "rules_failed_mark" not in st_after_s1
     finally:
@@ -3242,7 +3242,7 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
         keeper_k = SpaceKeeper(ledger=ledger_k, space=space_k, llm=RejectedHandleLLM())
         await keeper_k.tidy_now(DEFAULT_PROJECT)
         st = await space_k.read_state()
-        rec = (st.get("consolidated") or {}).get("_daily") or {}
+        rec = (st.get("consolidated") or {}).get(STRAY_LAYER_SENTINEL) or {}
         assert rec.get("rules_mark") is None
         assert rec.get("parse_failures") == 1
 
@@ -3268,7 +3268,7 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
                 # Parse actual handle -> entry id mapping from the prompt so assertions verify
                 # exact sequential execution of n1..nN and skipping of n{N+1}.
                 prompt_text = "\n".join(str(m.get("content") or "") for m in messages)
-                for match in re.finditer(r"(?:^- |\n- )(n\d+):\s+([^\n(—]+)", prompt_text):
+                for match in re.finditer(r"(?:^- |\n- )(n\d+):\s+(?:\[topic:[^\]]+\]\s+)?([^\n(—]+)", prompt_text):
                     title_key = match.group(2).strip()
                     if title_key in title_to_id:
                         handle_to_id[match.group(1)] = title_to_id[title_key]
@@ -3304,7 +3304,7 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
         assert overflow_id not in expected_ids
         ov_untouched_after = await space_ov.read_entry(overflow_id, DEFAULT_PROJECT)
         assert ov_untouched_after is not None and "yesterday" in ov_untouched_after.content
-        rec_ov = ((await space_ov.read_state()).get("consolidated") or {}).get("_daily") or {}
+        rec_ov = ((await space_ov.read_state()).get("consolidated") or {}).get(STRAY_LAYER_SENTINEL) or {}
         assert rec_ov.get("rules_mark") is None
         assert rec_ov.get("parse_failures") == 1
 
@@ -3330,7 +3330,7 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
         finally:
             space_rj.tidy_entries = orig_tidy_entries  # type: ignore[method-assign]
         assert refused_called[0] is True
-        rec_rj = ((await space_rj.read_state()).get("consolidated") or {}).get("_daily") or {}
+        rec_rj = ((await space_rj.read_state()).get("consolidated") or {}).get(STRAY_LAYER_SENTINEL) or {}
         assert rec_rj.get("rules_mark") is None
         assert e_rj.id not in (rec_rj.get("rules_checked") or [])
     finally:
@@ -3674,7 +3674,7 @@ async def test_round11_review_regressions(tmp_path: Path) -> None:
         keeper_fail = SpaceKeeper(space=space_k, ledger=ledger_k, llm=_RefusedOpLLM())
         keeper_fail._layer_or_none = bad_layer  # type: ignore[method-assign]
         tidy_res = await keeper_fail.tidy_now(DEFAULT_PROJECT)
-        assert DEFAULT_PROJECT in (tidy_res.get("failed_layers") or [])
+        assert STRAY_LAYER_SENTINEL in (tidy_res.get("failed_layers") or [])
     finally:
         await ledger_k.close()
 
@@ -3926,7 +3926,7 @@ async def test_round12_review_regressions(tmp_path: Path) -> None:
         r1_mark = layer_r1.rules_mark
         await space_k.write_state(
             consolidated={
-                DEFAULT_PROJECT: {
+                STRAY_LAYER_SENTINEL: {
                     "at": 1.0,
                     "rules_mark": r1_mark,
                     "said": {e_k.id: layer_r1.said[e_k.id]},
@@ -3936,7 +3936,7 @@ async def test_round12_review_regressions(tmp_path: Path) -> None:
         # User changes rules to S and edits entry A1 -> A2; model keeps emitting an unapplied op until retries exhaust.
         await space_k.write_rules("Rule S.", DEFAULT_PROJECT)
         await space_k.edit_entry(e_k.id, DEFAULT_PROJECT, content="Body A2.")
-        layer_s = await space_k.read_layer(DEFAULT_PROJECT)
+        layer_s = await space_k.read_layer(STRAY_LAYER_SENTINEL)
         assert layer_s.rules_mark and layer_s.rules_mark != r1_mark
 
         class _AlwaysUnappliedLLM:
@@ -3946,7 +3946,7 @@ async def test_round12_review_regressions(tmp_path: Path) -> None:
         keeper_k = SpaceKeeper(space=space_k, ledger=ledger_k, llm=_AlwaysUnappliedLLM())
         for step in range(SPACE_CONSOLIDATE_MAX_PARSE_FAILURES):
             await keeper_k._consolidate(100.0 + step, await space_k.read_state())
-        rec_after = ((await space_k.read_state()).get("consolidated") or {}).get(DEFAULT_PROJECT) or {}
+        rec_after = ((await space_k.read_state()).get("consolidated") or {}).get(STRAY_LAYER_SENTINEL) or {}
         assert rec_after.get("rules_mark") == r1_mark
         assert rec_after.get("rules_checked") == []
         assert rec_after.get("rules_failed_mark") == layer_s.rules_mark

@@ -1505,4 +1505,37 @@ async def test_character_runtime_reload_pending_clears_ws_on_retained_manager(mo
     assert control_mgr._reload_pending is False
     assert control_mgr._reload_generation == 4
 
+    # Case 4: Implicit persona-switch path — old manager already has _reload_pending=True
+    # and init_one_catgirl(name, is_new=False) is called WITHOUT reload_pending kwarg
+    # (both is_starting and is_active branches must still clear dying WS).
+    implicit_starting_mgr = SimpleNamespace(
+        websocket=dying_ws,
+        is_active=False,
+        is_starting=True,
+        _reload_pending=True,
+        _reload_generation=5,
+    )
+    rs.session_manager = implicit_starting_mgr
+    await cr.init_one_catgirl("LanRetain", is_new=False)
+    assert rs.session_manager is implicit_starting_mgr
+    assert implicit_starting_mgr._reload_pending is True
+    assert implicit_starting_mgr._reload_generation == 5
+    assert implicit_starting_mgr.websocket is None
+
+    implicit_active_mgr = SimpleNamespace(
+        websocket=dying_ws,
+        is_active=True,
+        is_starting=False,
+        lanlan_prompt="old",
+        voice_id="old",
+        _reload_pending=True,
+        _reload_generation=6,
+    )
+    rs.session_manager = implicit_active_mgr
+    await cr.init_one_catgirl("LanRetain", is_new=False)
+    assert rs.session_manager is implicit_active_mgr
+    assert implicit_active_mgr._reload_pending is True
+    assert implicit_active_mgr._reload_generation == 6
+    assert implicit_active_mgr.websocket is None
+
 

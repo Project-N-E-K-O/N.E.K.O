@@ -670,5 +670,7 @@ async def test_arbitration_and_manual_merge_preserve_cold_and_archive_on_post_pu
     assert merged_fact is not None and merged_fact["text"] == "loves brewed tea"
     live_rows = await fs.aload_facts(NAME)
     assert [(row["id"], row["text"]) for row in live_rows] == [("keep", "loves brewed tea")]
-    archive_rows = _read_json(fs._facts_archive_path(NAME))
+    from memory.archive_shards import read_fact_archive_sync
+
+    archive_rows = read_fact_archive_sync(str(char_dir), legacy_path=fs._facts_archive_path(NAME))
     assert [row["id"] for row in archive_rows] == ["drop"]

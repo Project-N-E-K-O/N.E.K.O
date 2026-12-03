@@ -427,10 +427,12 @@ class ToolCallingMixin:
         return True
 
     async def _handle_self_settings_call(self, arguments: dict) -> object:
-        """Execute ``self_settings`` in-process and set ``_turn_acted_through_tools`` only on writes/cards.
+        """Execute ``self_settings`` in-process and mark ``_turn_acted_through_tools`` on authoritative outcomes.
 
         Card emission over ``self.websocket`` and ``CARD_SECONDS`` expiry withdrawal
         are owned by ``main_logic.self_settings.service.execute_tool_call``.
+        Read-only queries (``list``/``get``) and error outcomes (``invalid``/``unavailable``/``failed``)
+        do not set ``_turn_acted_through_tools`` so the turn-check sidecar still audits them.
         """
         try:
             from main_logic.self_settings import service as self_settings_service
@@ -471,12 +473,31 @@ class ToolCallingMixin:
             websocket=getattr(self, "websocket", None),
             session_manager={self.lanlan_name: self},
             abort_if_stale=_is_turn_stale,
+            return_result=True,
         )
-        if isinstance(raw_result, tuple) and len(raw_result) == 2:
+        action_name = str(args_dict.get("action") or "").strip().lower()
+        if isinstance(raw_result, dict):
+            text = str(raw_result.get("text") or "")
+            status = str(raw_result.get("status") or "").strip().lower()
+            acted = bool(raw_result.get("acted"))
+            definitive = acted or (
+                action_name in ("set", "undo")
+                and status in (
+                    "applied",
+                    "card_sent",
+                    "rolled_back",
+                    "unchanged",
+                    "denied",
+                    "guided",
+                    "blocked",
+                )
+            )
+        elif isinstance(raw_result, tuple) and len(raw_result) == 2:
             text, acted = raw_result
+            definitive = bool(acted)
         else:
-            text, acted = raw_result, False
-        if acted and not _is_turn_stale():
+            text, definitive = raw_result, False
+        if definitive and not _is_turn_stale():
             self._turn_acted_through_tools = True
         return text
 

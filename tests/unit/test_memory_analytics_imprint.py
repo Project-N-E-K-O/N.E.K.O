@@ -952,7 +952,9 @@ async def test_greptile_regression_guards_replay_stale_sha_and_correction_id(tmp
         edited = await fs.aedit_fact_manual(char_name, "f_cold", "新事实")
         assert edited is not None and edited["text"] == "新事实"
         assert await fs.aarchive_fact_manual(char_name, "f_cold") is True
-        archived = json.loads((char_dir / "facts_archive.json").read_text(encoding="utf-8"))
+        from memory.archive_shards import read_fact_archive_sync
+
+        archived = read_fact_archive_sync(str(char_dir), strict=True)
         assert archived and archived[0].get("arbitration_archived_at")
         assert archived[0].get("arbitration_reason") == "manual_forget"
 
@@ -1115,7 +1117,10 @@ async def test_round2_merges_snapshot_archives_directives_and_redaction(tmp_path
         merged_fact = await fs.amerge_facts_manual(char_name, "f_keep", "f_drop", "周六买了精品咖啡豆")
         assert merged_fact is not None and merged_fact["text"] == "周六买了精品咖啡豆"
         assert [f["id"] for f in await fs.aload_facts(char_name)] == ["f_keep"]
-        assert (char_dir / "facts_archive.json").is_file()
+        f_shards = list((char_dir / "fact_archive").glob("*.json"))
+        assert f_shards
+        f_archived = json.loads(f_shards[0].read_text(encoding="utf-8"))
+        assert any(f.get("id") == "f_drop" and f.get("merged_into") == "f_keep" for f in f_archived)
 
         merged_persona = await pm.amerge_persona_entries(char_name, "master", "p_keep", "p_drop", "很喜欢听爵士乐")
         assert merged_persona["text"] == "很喜欢听爵士乐"

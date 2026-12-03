@@ -36,6 +36,7 @@ idle cat1
 - CAT1 自主小移动复用原 runner，安全支撑上水平移动；无合适配对球时保持单猫，近球且双方可控时共同移动。两体目标先做只读约束，合法后经原 setter 同批提交，body、窗口状态和 DOM 同步；拒绝不绕过 owner。持按冻结进度，真实拖动、失稳、球换代/激活或外部位移取消，只结算猫已完成的自主路程一次。
 - 走向球和玩球复用原 journey 与 runner，只接受当前会话同一代真实物理球、相同支撑高度和水平可达路径；球物理目前落稳在工作区地面，高处猫不跨空隙。保留原延迟、到达后 25% 玩球/其余伸懒腰选择。玩球等实际首帧开始原周期，临时隐藏/暂停同一球，取消或结束归还，不移除 body、不展开聊天；catOnly 无球不造球。旧 dock 的入口、异步完成及恢复必须让出 Playground，具体接管合同见下文桌面边界；这项保护不开放 dock 表现。
 - 拖拽期间暂停对应物体的重力；释放后从当前位置继续。
+- 拖拽猫或毛线球时，每次 `pointermove` 的位移按 `_NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SWEEP_STEP_PX = 16` 拆成定步长子步（无步数上限，位移已先夹入边界），每个子步落位后调用原有的 body-body 碰撞解算，修复快速拖拽穿过对方的问题（#4243）。质量比让位、冲量、弹性和方向判定不变；子步期间只改物理坐标，每次指针事件里拖拽体和被推动的物体各发布一次位置，桌面毛线球 `pair-move` 也只派发一次。被推动的非拖拽猫发生位移时经 `collideDesktopBody` 检查桌面窗口边界。扫掠形成的接触按 `24px` 间距与 `56ms` 双上限保活，避免慢推时重复触发撞击形变；常量定义在 `core.js`，回归见 `tests/frontend/cat_playground_drag_collision.test.cjs`。
 - 猫手势共用普通模式轴向 `>5px` 门槛、pending/active、素材缓存、拖拽声音、rapid 和清理；只为猫发布带稳定 `activityId` 的既有手动移动事实。有效释放沿用三阶段降级，取消不成功降级，真实路程与互动由 Cat Mind 结算一次；毛线球、问号方块保留原移动门槛和物件语义。
 - 猫手势事实标明 `source: cat1-playground`，旧窗口重力监听与普通桌面桥接不重复处理位置；松手后的普通边缘探头、compact rearm 和普通 journey 恢复副作用不接入。模式退出和规范容器清理会取消未结束的手势，阻止旧 rapid timer 回写或补播。
 - 落地后的毛线球与桌面毛线球镜像使用独立的水平阻尼：以 60Hz 为基准每帧保留 `0.90`，并按真实 `dt` 归一化。该参数不直接修改猫、问号方块、空中抛掷、垂直弹跳或碰撞公式；毛线球更早减速后，与其他物体后续发生碰撞的次数和轨迹可以随之变化。
@@ -128,6 +129,8 @@ yarn short click
 
 窗口 scene 的 `pending/busy` 才表示“原生枚举尚未完成”，不能被 renderer 当作空桌面；此时保留松手时的最终位置，等这次枚举给出结果。真实 `unavailable/no-window` 表示当前没有可容纳窗口：释放时的失败请求必须清掉，不能在未来窗口出现时自动重放。手动拖动可跨入、跨出窗口且不发生碰撞或准入；抛掷不在释放后重新寻找窗口。已经在窗口内释放的 body 才按该窗口边界碰撞。
 
+置顶窗口是例外（#4332）：桌面窗口 scene 中 `kind: 'app'` 且带 `collisionOnly: true` 的窗口（由 N.E.K.O-PC 提供该标记，`static/app/app-desktop-window-sensing.js` 只透传）作为实心障碍，不接受 gravity 准入。猫可以撞到它的外沿或落在上沿，不能从边沿穿入，但已在内部时可以离开。手动拖动仍不受其限制；松手时猫与障碍重叠，或窗口变化后把猫盖住，就沿远离窗口中心的方向挤出（`ejectFromPinnedWindow`，减少动态效果时不播放挤出动画）；该方向超出当前屏幕时改用最近能完整露出的位置，置顶窗口盖满屏幕时等它缩小或移开后再处理。非置顶窗口沿用原有的重力、容纳和弹跳行为。
+
 Playground 会话与毛线球激活事务是两个生命周期。同一 `activationId` 的 BroadcastChannel 与 Electron IPC 重复送达只能恢复一次；确认成功只移除这一代毛线球 body 并清理激活事务，猫、问号方块和 Electron desktop bridge lock 继续属于当前 Playground。聊天再次最小化后，由权威 surface/minimized 状态创建新一代毛线球，旋转、形变和拖拽状态从零开始；上一代迟到的 ACK 不能删除新一代。renderer 重载、转发失败或有界超时只回滚当次激活，不能释放整个会话或让原生球与 Playground 镜像同时可交互。CAT1/CAT2/CAT3 之间切换保留会话、物理对象和会话锁，默认形象跟随当前阶段。点击猫、点击问号方块、退出猫形态、来源销毁或页面卸载等最终出口释放会话锁。
 
 进入前已经最小化的聊天在 Playground 最终退出后保持最小化；若最小化由本次 Playground 入口触发，只要该所有权尚未被一次实际展开消费，入口取消、创建失败或任何最终出口都恢复进入前 surface。待入口切换为 Visit 时直接转交所有权，不先广播退出回滚。毛线球激活成功或 Visit 中普通聊天球展开都会消费所有权；用户之后再次手动最小化属于新选择，后续退出不得反向展开。猫点击仍走原模型 return 语义，聊天是否展开仅取决于恢复所有权。重力皮肤退回普通 Web 毛线球时按普通球位置规则夹入视口。每个 body 自带可重复调用的 disposer，单独销毁毛线球不得清理猫或问号方块，也不得向会话级数组累积已失效的闭包。
@@ -147,7 +150,7 @@ Playground 会话与毛线球激活事务是两个生命周期。同一 `activat
 ```bash
 uv run pytest tests/unit/test_avatar_return_button_idle_tiers_static.py tests/unit/test_avatar_return_button_cat1_static.py tests/unit/test_react_chat_idle_dock_static.py -q
 node --test tests/frontend/desktop_window_gravity.test.cjs tests/frontend/desktop_window_sensing_cat1.test.cjs
-node --test tests/frontend/cat_playground_drag_semantics.test.cjs tests/frontend/cat_playground_legacy_consumers.test.cjs tests/frontend/cat_playground_basic_interactions.test.cjs
+node --test tests/frontend/cat_playground_drag_semantics.test.cjs tests/frontend/cat_playground_drag_collision.test.cjs tests/frontend/cat_playground_legacy_consumers.test.cjs tests/frontend/cat_playground_basic_interactions.test.cjs
 node --test tests/frontend/cat_playground_stationary_actions.test.cjs tests/frontend/cat_eat_action_variants.test.cjs tests/frontend/cat1_idle_random_scheduler.test.cjs tests/frontend/cat_mind_scheduler_recheck.test.cjs
 node --test tests/frontend/cat_playground_small_move.test.cjs tests/frontend/cat_small_move_provider_purity.test.cjs tests/frontend/cat_physical_activity_facts.test.cjs
 node --test tests/frontend/cat_playground_yarn_movement.test.cjs tests/frontend/cat_playground_yarn_action.test.cjs tests/frontend/step6_dock_boundary.test.cjs

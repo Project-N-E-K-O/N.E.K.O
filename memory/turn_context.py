@@ -381,6 +381,42 @@ def _same_thing(doc: dict, card: dict) -> bool:
     return _names_title(text, title)
 
 
+def _shadowed_doc_ids(pool: Sequence[dict], excluded_cards: Sequence[dict]) -> set[int]:
+    """Return ``id(doc)`` for dated facts in ``pool`` shadowed by any excluded card.
+
+    Normalizes excluded card titles once and scans each eligible dated fact's
+    quoted titles at most once (O(F + C)) instead of repeating regex and title
+    normalization across BM25, semantic candidates, and ``offer()``.
+    """
+    if not excluded_cards:
+        return set()
+    from memory.experiences import normalize_title
+
+    excluded_titles = {
+        norm
+        for card in excluded_cards
+        if isinstance(card.get('title'), str)
+        and (norm := normalize_title(card['title']))
+    }
+    if not excluded_titles:
+        return set()
+    shadowed: set[int] = set()
+    for doc in pool:
+        if doc.get('_tier') not in ('fact', 'fact_archive'):
+            continue
+        if not doc.get('event_when_raw'):
+            continue
+        text = doc.get('text')
+        if not isinstance(text, str):
+            continue
+        for match in _QUOTED_TITLE_RE.finditer(text):
+            named = next((group for group in match.groups() if group), "")
+            if normalize_title(named) in excluded_titles:
+                shadowed.add(id(doc))
+                break
+    return shadowed
+
+
 def _pick(
     ranked: list[dict],
     *,
@@ -402,6 +438,8 @@ def _pick(
             if cards >= TURN_CONTEXT_MAX_EXPERIENCES:
                 continue
             cards += 1
+        # _arecall already filters shadowed facts via _is_skipped; kept here as
+        # defense-in-depth for direct callers/unit tests of _pick().
         elif excluded_cards and any(_same_thing(doc, card) for card in excluded_cards):
             continue
         picked.append(doc)
@@ -687,15 +725,16 @@ async def _arecall(
             if excluded_ids
             else []
         )
+        shadowed_ids: set[int] = (
+            await in_worker(_shadowed_doc_ids, bm25_pool, excluded_cards)
+            if excluded_cards
+            else set()
+        )
+        if excluded_cards and superseded():
+            return finish("superseded")
 
         def _is_skipped(doc: dict) -> bool:
-            if _is_excluded(doc):
-                return True
-            return (
-                bool(excluded_cards)
-                and not _is_card(doc)
-                and any(_same_thing(doc, card) for card in excluded_cards)
-            )
+            return _is_excluded(doc) or id(doc) in shadowed_ids
 
         chosen: dict[int, tuple[int, float, dict]] = {}
 
