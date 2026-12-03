@@ -774,7 +774,7 @@ async def _periodic_idle_maintenance_loop():
             # user evidence fingerprint is unchanged. Re-check powerful_memory
             # here so toggling it off during earlier character steps blocks new
             # profile synthesis calls immediately.
-            if gates._is_idle() and await gates._ais_powerful_memory_enabled():
+            if await gates._ais_powerful_memory_enabled() and gates._is_idle():
                 try:
                     await _maintain_shared_user_profile()
                 except Exception as e:
@@ -796,7 +796,7 @@ async def _maintain_shared_user_profile() -> None:
     store = getattr(runtime, "user_profile_store", None)
     if store is None:
         return
-    if not (gates._is_idle() and await gates._ais_powerful_memory_enabled()):
+    if not await gates._ais_powerful_memory_enabled() or not gates._is_idle():
         return
     now_mono = time.monotonic()
     if (
@@ -807,7 +807,7 @@ async def _maintain_shared_user_profile() -> None:
         return
     _last_user_profile_idle_check_mono = now_mono
     await store.amaintain_incremental()
-    if gates._is_idle() and await gates._ais_powerful_memory_enabled():
+    if await gates._ais_powerful_memory_enabled() and gates._is_idle():
         await store.amaintain_weekly()
 
 

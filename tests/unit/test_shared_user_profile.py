@@ -1655,6 +1655,156 @@ def test_transient_unreadable_persona_or_facts_defers_purge_instead_of_deleting_
     assert store.load_profile(now=_T0 + 90)["identity"] == []
 
 
+def test_weekly_toctou_opt_out_blocks_expire_and_partial_purge_prunes_processed_keys(
+    tmp_path, monkeypatch,
+):
+    chars = {"主人": {"档案名": "阿明"}, "猫娘": {"小天": {}, "小雪": {}}}
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "a1", "text": "下周准备提交毕业论文"},
+                {"id": "a2", "text": "平时喜欢写 Rust 工具"},
+                {"id": "a3", "text": "周末去旧书店"},
+                {"id": "a4", "text": "喜欢喝手冲咖啡"},
+            ],
+        },
+    })
+    _write_char_json(tmp_path, "小雪", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "b1", "text": "毕业论文其实已经提前交完了"},
+                {"id": "b2", "text": "平时喜欢听爵士乐"},
+            ],
+        },
+    })
+    store = _make_store(tmp_path, characters=chars)
+    ev, _ = store.collect_private_user_evidence()
+    ev_thesis = next(it["id"] for it in ev if it["text"] == "下周准备提交毕业论文")
+    ev_jazz = next(it["id"] for it in ev if it["text"] == "平时喜欢听爵士乐")
+
+    class _IncLLM:
+        async def ainvoke(self, prompt):
+            return SimpleNamespace(content=json.dumps([
+                {"section": "active_concerns", "op": "add", "text": "下周提交毕业论文", "ttl_days": 14, "evidence_ids": [ev_thesis]},
+                {"section": "interests", "op": "add", "topic": "爵士乐", "polarity": "positive", "heat": 0.8, "why": "下班常听", "evidence_ids": [ev_jazz]},
+            ], ensure_ascii=False))
+
+        async def aclose(self):
+            return None
+
+    async def fake_create(*args, **kwargs):
+        return _IncLLM()
+
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", fake_create)
+    assert asyncio.run(store.amaintain_incremental(now=_T0))["saved"] is True
+    con_id = store.load_profile(now=_T0 + 10)["active_concerns"][0]["id"]
+
+    # Case 1: 小雪 opts out WHILE weekly LLM is in flight; model tries to expire 小天's concern
+    # based on 小雪's evidence -> MUST abort commit, keep 小天's concern, and purge 小雪!
+    async def fake_weekly_optout_midflight(api_config, prompt, **kwargs):
+        chars["猫娘"]["小雪"]["_reserved"] = {"share_user_profile": False}
+        return SimpleNamespace(content=json.dumps([
+            {"section": "active_concerns", "op": "expire", "target_id": con_id},
+        ], ensure_ascii=False)), 2048
+
+    monkeypatch.setattr("memory.thinking_llm.ainvoke_thinking", fake_weekly_optout_midflight)
+    t_week = _T0 + USER_PROFILE_WEEKLY_INTERVAL_DAYS * _DAY + 60
+    res_toctou = asyncio.run(store.amaintain_weekly(now=t_week))
+    assert res_toctou["skipped"] == "sources_changed"
+    prof_after = store.load_profile(now=t_week + 10)
+    # 小天's concern MUST survive; 小雪's interest and processed keys MUST be purged!
+    assert len(prof_after["active_concerns"]) == 1
+    assert prof_after["interests"] == []
+    assert all(not sk.startswith("小雪|") for sk in prof_after["meta"]["processed_source_keys"])
+    assert prof_after["meta"]["last_evidence_fingerprint"] == ""
+
+    # Case 2: Re-opt in 小雪, then opt out 小天 BEFORE weekly runs (profile still non-empty via 小雪):
+    # weekly returns [] -> partial purge MUST remove 小天's processed_source_keys so re-opt-in rebuilds!
+    chars["猫娘"]["小雪"]["_reserved"] = {"share_user_profile": True}
+    assert asyncio.run(store.amaintain_incremental(now=t_week + 120))["saved"] is True
+    chars["猫娘"]["小天"]["_reserved"] = {"share_user_profile": False}
+
+    async def fake_weekly_noop(api_config, prompt, **kwargs):
+        return SimpleNamespace(content="[]"), 2048
+
+    monkeypatch.setattr("memory.thinking_llm.ainvoke_thinking", fake_weekly_noop)
+    res_partial = asyncio.run(store.amaintain_weekly(now=t_week + 240))
+    assert res_partial["saved"] is True
+    assert res_partial["purged"] >= 1
+    prof_partial = store.load_profile(now=t_week + 250)
+    assert all(not sk.startswith("小天|") for sk in prof_partial["meta"]["processed_source_keys"])
+    assert prof_partial["meta"]["last_evidence_fingerprint"] == ""
+
+
+def test_interest_refine_omitting_why_clears_old_source_reason_and_nonclinical_depression_allowed():
+    profile = {
+        "identity": [],
+        "interests": [
+            {
+                "id": "int_coffee",
+                "topic": "咖啡",
+                "polarity": "positive",
+                "heat": 0.8,
+                "why": "来自角色A的理由：享受咖啡因",
+                "evidence_ids": ["ev_a"],
+                "source_keys": ["小天|persona:master|aaa"],
+                "updated_at": _T0,
+            },
+        ],
+        "communication_style": [],
+        "active_concerns": [],
+    }
+    ev_map = {"ev_b": ["小雪|persona:master|bbb"]}
+    counts = UserProfileStore._apply_ops_to_profile(
+        profile,
+        [
+            # Refine citing B without why MUST clear A's stale why.
+            {"section": "interests", "op": "refine", "target_id": "int_coffee", "heat": 0.9, "evidence_ids": ["ev_b"]},
+            # Non-clinical historical interest MUST be allowed.
+            {"section": "interests", "op": "add", "topic": "History of the Great Depression", "polarity": "positive", "heat": 0.8, "evidence_ids": ["ev_b"]},
+            # Clinical user diagnosis MUST still be rejected.
+            {"section": "identity", "op": "add", "text": "The user has depression", "evidence_ids": ["ev_b"]},
+        ],
+        allowed_ops=frozenset({"add", "refine"}),
+        evidence_id_to_source_keys=ev_map,
+        now=_T0 + 10,
+    )
+    assert counts["refined"] == 1
+    assert counts["added"] == 1
+    assert counts["rejected"] == 1
+    coffee = next(it for it in profile["interests"] if it["id"] == "int_coffee")
+    assert coffee["why"] == ""
+    assert coffee["source_keys"] == ["小雪|persona:master|bbb"]
+    assert any(it["topic"] == "History of the Great Depression" for it in profile["interests"])
+    assert profile["identity"] == []
+
+
+def test_idle_maintain_checks_is_idle_after_awaiting_powerful_memory_toggle(monkeypatch):
+    from app.memory_server import evidence_loops, gates, runtime
+
+    inc_mock = AsyncMock(return_value={"skipped": "cold_start"})
+    week_mock = AsyncMock(return_value={"skipped": "empty_profile"})
+    monkeypatch.setattr(runtime, "user_profile_store", SimpleNamespace(
+        amaintain_incremental=inc_mock,
+        amaintain_weekly=week_mock,
+    ))
+    monkeypatch.setattr(evidence_loops, "_last_user_profile_idle_check_mono", None)
+
+    idle_flag = [True]
+    monkeypatch.setattr(gates, "_is_idle", lambda: idle_flag[0])
+
+    async def _powerful_then_user_speaks():
+        # Simulate user message arriving while awaiting powerful-memory config check.
+        idle_flag[0] = False
+        return True
+
+    monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", _powerful_then_user_speaks)
+    asyncio.run(evidence_loops._maintain_shared_user_profile())
+    assert inc_mock.await_count == 0
+    assert week_mock.await_count == 0
+
+
+
 
 
 

@@ -139,7 +139,8 @@ _CLINICAL_LABEL_RE = re.compile(
     r"注意缺陷|多动症|多動症|心理疾病|精神疾病|"
     r"うつ病|鬱病|不安障害|双極性障害|統合失調症|パーソナリティ障害|境界性人格|回避型愛着|強迫性障害|精神疾患|"
     r"우울증|불안장애|양극성\s*장애|조현병|성격장애|회피형\s*애착|강박장애|정신질환|"
-    r"\b(?:clinical\s+depression|major\s+depressive|depressive\s+disorder|depression|"
+    r"\b(?:clinical\s+depression|major\s+depressive|depressive\s+disorder|"
+    r"(?<!great\s)(?<!economic\s)(?<!tropical\s)depression|"
     r"anxiety\s+disorder|bipolar(?:\s+disorder)?|borderline\s+personality|"
     r"narcissistic\s+personality|personality\s+disorder|avoidant\s+attachment|"
     r"anxious\s+attachment|attachment\s+styles?|schizophrenia|ptsd|adhd|ocd|"
@@ -1166,15 +1167,9 @@ class UserProfileStore:
                     topic = _clean_item_text(raw.get("topic") or target.get("topic"))
                     polarity_raw = str(raw.get("polarity") or target.get("polarity") or "positive").strip().lower()
                     polarity = polarity_raw if polarity_raw in _VALID_POLARITIES else target.get("polarity", "positive")
-                    if "why" in raw:
-                        why = _clean_item_text(raw.get("why"))
-                    elif (
-                        polarity != target.get("polarity")
-                        or topic.casefold() != str(target.get("topic") or "").casefold()
-                    ):
-                        why = ""
-                    else:
-                        why = _clean_item_text(target.get("why"))
+                    # Refine replaces provenance with the newly cited evidence,
+                    # so omit-why must not carry over an earlier source's why.
+                    why = _clean_item_text(raw.get("why")) if "why" in raw else ""
                     if not topic or _has_clinical_label(topic) or _has_clinical_label(why):
                         counts["rejected"] += 1
                         continue
@@ -1578,14 +1573,65 @@ class UserProfileStore:
                 await asyncio.to_thread(_record_inc_attempt)
                 return {"failed": True, "purged": purged}
 
+            latest_chars = (
+                characters_data
+                if characters_data is not None
+                else await asyncio.to_thread(self._load_characters_readonly)
+            )
+            if latest_chars is None:
+                return {"skipped": "characters_unreadable", "purged": purged}
+            _, _, latest_active_skeys, latest_recovering_chars = await asyncio.to_thread(
+                self._collect_private_evidence_with_state, characters_data=latest_chars,
+            )
+            latest_catgirls = (
+                latest_chars.get("猫娘") if isinstance(latest_chars, Mapping) else None
+            )
+            prompt_revoked = any(
+                (
+                    (owner := _source_key_character(sk))
+                    and (
+                        (isinstance(latest_catgirls, Mapping) and owner not in latest_catgirls)
+                        or not is_character_profile_shared(latest_chars, owner)
+                    )
+                )
+                or (
+                    sk not in latest_active_skeys
+                    and _source_key_character(sk) not in latest_recovering_chars
+                )
+                for skeys in shown_ev_map.values()
+                for sk in skeys
+            )
+            if prompt_revoked:
+                def _persist_revoked_purge() -> int:
+                    with _file_lock_for(self.profile_path):
+                        fresh = self._read_unlocked(now=ts)
+                        cleaned, removed = self._filter_profile_by_provenance(
+                            fresh,
+                            characters_data=latest_chars,
+                            active_source_keys=latest_active_skeys,
+                            recovering_chars=latest_recovering_chars,
+                        )
+                        if removed > 0:
+                            cleaned["meta"]["processed_source_keys"] = [
+                                sk for sk in cleaned["meta"].get("processed_source_keys", [])
+                                if sk in latest_active_skeys
+                                or _source_key_character(sk) in latest_recovering_chars
+                            ]
+                            cleaned["meta"]["last_evidence_fingerprint"] = ""
+                            self._write_unlocked(cleaned)
+                        return removed
+
+                extra_purged = await asyncio.to_thread(_persist_revoked_purge)
+                return {"skipped": "sources_changed", "purged": purged + extra_purged}
+
             def _commit() -> dict[str, Any]:
                 with _file_lock_for(self.profile_path):
                     fresh = self._read_unlocked(now=ts)
                     fresh, _ = self._filter_profile_by_provenance(
                         fresh,
-                        characters_data=chars,
-                        active_source_keys=active_skeys,
-                        recovering_chars=recovering_chars,
+                        characters_data=latest_chars,
+                        active_source_keys=latest_active_skeys,
+                        recovering_chars=latest_recovering_chars,
                     )
                     counts = self._apply_ops_to_profile(
                         fresh,
@@ -1603,7 +1649,8 @@ class UserProfileStore:
                     # instead of re-processing dropped tail keys every day.
                     kept_processed = sorted(
                         sk for sk in merged_processed
-                        if sk in active_skeys or _source_key_character(sk) in recovering_chars
+                        if sk in latest_active_skeys
+                        or _source_key_character(sk) in latest_recovering_chars
                     )
                     fresh["meta"]["last_incremental_at"] = ts
                     fresh["meta"]["last_incremental_attempt_at"] = ts
@@ -1613,7 +1660,7 @@ class UserProfileStore:
                     if fresh["meta"].get("last_weekly_at") is None:
                         fresh["meta"]["last_weekly_at"] = ts
                     fresh["meta"]["processed_source_keys"] = kept_processed
-                    if active_skeys.issubset(kept_processed):
+                    if latest_active_skeys.issubset(kept_processed):
                         fresh["meta"]["last_evidence_fingerprint"] = fingerprint
                     else:
                         fresh["meta"]["last_evidence_fingerprint"] = ""
@@ -1739,15 +1786,78 @@ class UserProfileStore:
                 await asyncio.to_thread(_record_weekly_attempt)
                 return {"failed": True, "purged": purged}
 
+            latest_chars = (
+                characters_data
+                if characters_data is not None
+                else await asyncio.to_thread(self._load_characters_readonly)
+            )
+            if latest_chars is None:
+                return {"skipped": "characters_unreadable", "purged": purged}
+            _, _, latest_active_skeys, latest_recovering_chars = await asyncio.to_thread(
+                self._collect_private_evidence_with_state, characters_data=latest_chars,
+            )
+            latest_catgirls = (
+                latest_chars.get("猫娘") if isinstance(latest_chars, Mapping) else None
+            )
+            prompt_revoked = any(
+                (
+                    (owner := _source_key_character(sk))
+                    and (
+                        (isinstance(latest_catgirls, Mapping) and owner not in latest_catgirls)
+                        or not is_character_profile_shared(latest_chars, owner)
+                    )
+                )
+                or (
+                    sk not in latest_active_skeys
+                    and _source_key_character(sk) not in latest_recovering_chars
+                )
+                for skeys in shown_ev_map.values()
+                for sk in skeys
+            )
+            if prompt_revoked:
+                def _persist_weekly_revoked_purge() -> int:
+                    with _file_lock_for(self.profile_path):
+                        fresh = self._read_unlocked(now=ts)
+                        cleaned, removed = self._filter_profile_by_provenance(
+                            fresh,
+                            characters_data=latest_chars,
+                            active_source_keys=latest_active_skeys,
+                            recovering_chars=latest_recovering_chars,
+                        )
+                        if removed > 0:
+                            cleaned["meta"]["processed_source_keys"] = [
+                                sk for sk in cleaned["meta"].get("processed_source_keys", [])
+                                if sk in latest_active_skeys
+                                or _source_key_character(sk) in latest_recovering_chars
+                            ]
+                            cleaned["meta"]["last_evidence_fingerprint"] = ""
+                            self._write_unlocked(cleaned)
+                        return removed
+
+                extra_purged = await asyncio.to_thread(_persist_weekly_revoked_purge)
+                return {"skipped": "sources_changed", "purged": purged + extra_purged}
+
             def _commit() -> dict[str, Any]:
                 with _file_lock_for(self.profile_path):
                     fresh = self._read_unlocked(now=ts)
-                    fresh, _ = self._filter_profile_by_provenance(
+                    fresh, removed = self._filter_profile_by_provenance(
                         fresh,
-                        characters_data=chars,
-                        active_source_keys=active_skeys,
-                        recovering_chars=recovering_chars,
+                        characters_data=latest_chars,
+                        active_source_keys=latest_active_skeys,
+                        recovering_chars=latest_recovering_chars,
                     )
+                    prev_processed = list(fresh["meta"].get("processed_source_keys") or [])
+                    cleaned_processed = [
+                        sk for sk in prev_processed
+                        if sk in latest_active_skeys
+                        or _source_key_character(sk) in latest_recovering_chars
+                    ]
+                    if removed > 0 or len(cleaned_processed) != len(prev_processed):
+                        # Remove invalidated keys from incremental progress so
+                        # re-opting-in later rebuilds purged traits cleanly,
+                        # without ever marking weekly's shown evidence processed.
+                        fresh["meta"]["processed_source_keys"] = cleaned_processed
+                        fresh["meta"]["last_evidence_fingerprint"] = ""
                     counts = self._apply_ops_to_profile(
                         fresh,
                         ops,
@@ -1761,7 +1871,7 @@ class UserProfileStore:
                     fresh["meta"]["last_weekly_at"] = ts
                     fresh["meta"]["last_weekly_attempt_at"] = ts
                     saved = self._write_unlocked(fresh)
-                    return {"saved": saved, "purged": purged, **counts}
+                    return {"saved": saved, "purged": max(purged, removed), **counts}
 
             outcome = await asyncio.to_thread(_commit)
             logger.info(
