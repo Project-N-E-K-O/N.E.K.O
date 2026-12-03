@@ -2510,7 +2510,7 @@ class TaskBrain:
             return TurnCheck("none", task="", model_calls=verdict.model_calls, scope="", raw_scope="")
 
         task = verdict.task or user_text
-        raw_scope = verdict.raw_scope or verdict.scope
+        raw_scope = verdict.raw_scope
         effective_scope = verdict.scope or "external"
         promoted_by_guard = False
         if effective_scope == "external" and looks_like_strict_neko_setting(user_text, task):
@@ -2597,7 +2597,10 @@ class TaskBrain:
                         looked_up_status=looked_up_status,
                         result=result,
                     )
-                if result.skipped != "stopped":
+                if (
+                    result.skipped != "stopped"
+                    and not (verdict.kind == "promised" and generation != self._dispatch_generation)
+                ):
                     await self._reporter.self_settings_turn_check(
                         lanlan_name,
                         event_id=resolved_event_id,
@@ -2618,6 +2621,13 @@ class TaskBrain:
                     )
                     if not result.action:
                         result.action = "handoff_settings"
+                elif (
+                    result.skipped != "stopped"
+                    and verdict.kind == "promised"
+                    and generation != self._dispatch_generation
+                    and not result.action
+                ):
+                    result.skipped = "stopped"
 
         logger.info(
             "[TurnCheckRoute] path=nekopower_on lanlan=%s gate=%s verdict=%s "

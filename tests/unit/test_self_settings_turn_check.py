@@ -956,3 +956,37 @@ async def test_real_zmq_roundtrip_turn_check_settings_fallback_to_external(
         bus.set_main_bridge(None)
         await agent_bridge.stop()
         await main_bridge.stop()
+
+
+@pytest.mark.asyncio
+async def test_promised_failed_superseded_conversation_marks_aborted_stale(env, monkeypatch) -> None:
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "proactiveVisionEnabled", "value": False, "user_requested_this_change": True},
+    )
+    orig_handle = service.handle_self_settings_action
+
+    async def _swap_conv_during_action(**kwargs):
+        res = await orig_handle(**kwargs)
+        # Simulate session restart / conversation switch before notice delivery.
+        env.mgr.conversation_id = "conv-live-2"
+        return res
+
+    monkeypatch.setattr(service, "handle_self_settings_action", _swap_conv_during_action)
+    out = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="关掉视觉搭话",
+        user_text="帮我关掉视觉搭话",
+        reply_text="好的我关掉了",
+        lang="zh",
+        event_id="ev-superseded-failed",
+        session_manager_getter=lambda name: env.managers.get(name),
+        conversation_id="conv-live-1",
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out.action == ""
+    assert out.reason == "superseded_conversation"
+    assert out.aborted_stale is True
+    assert env.mgr.proactive_callbacks == []

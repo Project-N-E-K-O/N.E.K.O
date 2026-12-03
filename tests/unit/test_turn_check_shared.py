@@ -184,18 +184,55 @@ async def test_judge_turn_with_llm_defaults_template_echo_scope_to_external() ->
         ("帮我关掉隐私模式", True, True),
         ("换个角色音色", True, True),
         ("把界面语言改成英文", True, True),
-        # C-class external traps MUST NOT trigger strict external -> settings promotion.
+        ("Please turn on edge peek", True, True),
+        ("帮我把subtitleEnabled打开", True, True),
+        ("把proactive.mode改成专注", True, True),
+        ("以后叫我阿明", True, False),
+        ("以後叫我阿明", True, False),
+        ("改叫我老大", True, False),
+        ("Call me Alex from now on", True, False),
+        ("Turn off catgirl visit", True, True),
+        ("Enable visit mode", True, False),
+        ("お出かけモードをオフにして", True, False),
+        ("Please undo your last setting change", True, False),
+        ("undo the last setting change", True, False),
+        # C-class external traps (including CJK + ASCII adjacency) MUST NOT trigger strict promotion.
         ("把Windows系统音量调小一点", False, False),
+        ("把Windows界面语言改成英文", True, False),
+        ("把Steam界面语言改成中文", True, False),
+        ("帮我改一下VSCode界面语言", True, False),
+        ("帮我开启OBS的语音降噪", True, False),
+        ("帮我打开Chrome的隐私模式", True, False),
+        ("帮我打开Edge隐私模式", True, False),
         ("帮我给这个视频压中文字幕", False, False),
+        ("帮我打开B站的字幕", True, False),
+        ("幫我打開嗶哩嗶哩的字幕", False, False),
+        ("帮我给这部电影打开字幕", True, False),
+        ("帮我打开播放器字幕", True, False),
         ("把Chrome浏览器设置打开", False, False),
         ("把OBS降噪打开", False, False),
         ("帮我给movie.mp4导出.srt字幕文件", False, False),
+        ("Chromeのプライバシーモードをオンにして", True, False),
+        ("OBSの音声ノイズ低減をオンにして", True, False),
+        ("YouTubeの字幕をオンにして", True, False),
+        ("Windowsの表示言語を英語にして", True, False),
+        ("Chrome의 프라이버시 모드를 켜줘", True, False),
+        ("YouTube의 자막을 켜줘", True, False),
         ("Turn on subtitles in YouTube browser", True, False),
         ("把客厅的灯关掉", False, False),
-        # Ordinary chitchat MUST NOT fire the pre-gate or strict guard.
+        # Ordinary chitchat & non-setting requests MUST NOT fire pre-gate or strict guard.
         ("今天好累啊", False, False),
         ("帮我订一张去东京的机票", False, False),
         ("明天上海天气怎么样", False, False),
+        ("I want to visit Japan next month", False, False),
+        ("Visit https://example.com and check the price", False, False),
+        ("我妈刚才叫我下去吃饭", False, False),
+        ("老板叫我明天早点到", False, False),
+        ("我媽剛才叫我下去吃飯", False, False),
+        ("今日はお出かけしたよ", False, False),
+        ("Call me when you get home", False, False),
+        ("Please call me later", False, False),
+        ("Call me back at 5", False, False),
     ],
 )
 def test_zero_token_setting_cues_gate_and_strict_guard(
@@ -205,6 +242,28 @@ def test_zero_token_setting_cues_gate_and_strict_guard(
 ) -> None:
     assert turn_check.looks_like_settings_request(text, "") is expected_gate
     assert turn_check.looks_like_strict_neko_setting(text, "") is expected_strict
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("帮我开启OBS的语音降噪", True),
+        ("帮我打开Chrome的隐私模式", True),
+        ("把Windows界面语言改成英文", True),
+        ("YouTubeの字幕をオンにして", True),
+        ("Chrome의 프라이버시 모드를 켜줘", True),
+        ("帮我打开B站字幕", True),
+        ("幫我打開嗶哩嗶哩的字幕", True),
+        ("帮我打开Edge隐私模式", True),
+        ("Please turn on edge peek", False),
+        ("帮我打开悬浮字幕", False),
+    ],
+)
+def test_has_external_subject_cue_handles_cjk_ascii_boundaries_and_edge_peek(
+    text: str,
+    expected: bool,
+) -> None:
+    assert turn_check.has_external_subject_cue(text) is expected
 
 
 @pytest.mark.parametrize("lang", LANGUAGES)

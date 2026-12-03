@@ -1798,3 +1798,50 @@ async def test_outbox_sender_drops_expired_self_settings_turn_check_rows(server,
     assert delivered == 1
     assert sent_ids == ["ev-fresh"]
     assert await outbox(host, "self_settings_turn_check") == []
+
+
+async def test_scope_both_rechecks_stop_generation_after_external_action_and_preserves_empty_raw_scope(
+    server, hosts, tmp_path, monkeypatch
+):
+    _weather(server)
+    llm = FakeDecisionLLM(
+        turn=[
+            {"verdict": "promised", "scope": "both", "task": "打开字幕并查天气"},
+            {"verdict": "promised", "scope": "settings|external|both", "task": "帮我查上海天气"},
+        ],
+        fine=[
+            pick_plugin("weather", "today", {"city": "Shanghai"}),
+            pick_plugin("weather", "today", {"city": "Shanghai"}),
+        ],
+    )
+    host = _host(hosts, tmp_path, server, llm)
+
+    # 1. Stop arriving during external dispatch suppresses the second-half settings handoff.
+    orig_external = host.brain._run_external_turn_check_action
+
+    async def _stop_mid_external(*args: Any, **kwargs: Any) -> None:
+        await orig_external(*args, **kwargs)
+        host.brain.drop_pending_dispatches()
+
+    monkeypatch.setattr(host.brain, "_run_external_turn_check_action", _stop_mid_external)
+    first = await _check(
+        host,
+        "帮我打开悬浮字幕并查上海天气",
+        "好的，我马上都处理",
+        external_intent=0.9,
+        event_id="ev-both-stop",
+    )
+    assert first.scope == "both"
+    assert await outbox(host, "self_settings_turn_check") == []
+
+    # 2. Invalid/template-echo scope keeps raw_scope="" while defaulting effective scope="external".
+    monkeypatch.setattr(host.brain, "_run_external_turn_check_action", orig_external)
+    second = await _check(
+        host,
+        "帮我查上海天气",
+        "好的，我这就去查",
+        external_intent=0.9,
+        event_id="ev-raw-empty",
+    )
+    assert second.raw_scope == ""
+    assert second.scope == "external"

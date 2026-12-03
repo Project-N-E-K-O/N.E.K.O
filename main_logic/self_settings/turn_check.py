@@ -589,12 +589,21 @@ async def handle_self_settings_turn_check(
                 outcome.model_calls = calls
             else:
                 # denied / guided / blocked / unavailable / drifted / failed / nothing_to_undo / invalid_value
-                if _is_same_live_conversation(
+                if not _is_same_live_conversation(
                     lanlan_name,
                     mgr,
                     conversation_id,
                     session_manager_getter=resolve_mgr,
                 ):
+                    outcome = SelfSettingsTurnCheckOutcome(
+                        verdict=verdict,
+                        action="",
+                        reason="superseded_conversation",
+                        setting_key=res_key,
+                        aborted_stale=True,
+                        model_calls=calls,
+                    )
+                else:
                     receipt = res_text or loc_self_settings(RESULT_INVALID_REQUEST, norm_lang)
                     _deliver_notice(
                         mgr,
@@ -605,13 +614,13 @@ async def handle_self_settings_turn_check(
                         reason="promised_failed",
                         event_id=resolved_event_id,
                     )
-                outcome = SelfSettingsTurnCheckOutcome(
-                    verdict=verdict,
-                    action="corrected",
-                    reason=str(res.get("reason") or status or "promised_failed"),
-                    setting_key=res_key,
-                    model_calls=calls,
-                )
+                    outcome = SelfSettingsTurnCheckOutcome(
+                        verdict=verdict,
+                        action="corrected",
+                        reason=str(res.get("reason") or status or "promised_failed"),
+                        setting_key=res_key,
+                        model_calls=calls,
+                    )
 
     # --- UNABLE ---
     elif verdict == "unable":
@@ -909,7 +918,7 @@ async def run_local_self_settings_turn_check(
         return outcome
 
     task = verdict.task or bounded_user
-    raw_scope = verdict.raw_scope or verdict.scope
+    raw_scope = verdict.raw_scope
     effective_scope = verdict.scope or "external"
     promoted_by_guard = False
     if effective_scope == "external" and looks_like_strict_neko_setting(bounded_user, task):
