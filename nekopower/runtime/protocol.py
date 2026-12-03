@@ -619,6 +619,8 @@ class EphemeralAnswerEvent(_SessionEvent):
     cancelled: bool = False
     needs_disk: bool = False
     model_attempted: bool = False
+    # Exact model name that failed when ``error`` stems from a model request.
+    error_model: str | None = None
 
 
 class ForkedEvent(_SessionEvent):
@@ -743,6 +745,8 @@ class EndedEvent(_SessionEvent):
     # True when ``reason == "error"`` was caused by a failed model request
     # (distinguishing upstream model failures from local runtime errors).
     model_error: bool = False
+    # Exact model name that produced the terminal model error (primary or fallback).
+    error_model: str | None = None
 
 
 class ErrorEvent(_SessionEvent):

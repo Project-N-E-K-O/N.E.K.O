@@ -763,6 +763,7 @@ class TaskAgentSession(SessionInbox):
         self._goal_sentinel_due = False
         self._last_error_kind: ErrorKind | None = None
         self._last_summary_model_error = False
+        self._last_summary_error_model: str | None = None
         self._ephemeral_tasks: dict[str, tuple[asyncio.Task[None], SimpleCancellationToken]] = {}
         self._precompute_task: asyncio.Task[None] | None = None
         self._precompact_sidecar: PrecompactSidecar | None = None
@@ -4069,12 +4070,18 @@ class TaskAgentSession(SessionInbox):
                 # itself: looked at here like any other failure.)
                 raise asyncio.CancelledError from None
             self._last_summary_model_error = True
+            self._last_summary_error_model = self._failed_model_name(exc)
             if isinstance(exc, ContextOverflowError) and exc.from_fallback:
                 # Never let a fallback summary overflow trigger on_summary_overflow
                 # and overwrite the primary model's learned context window.
-                raise ModelRequestError(str(exc)) from exc
+                raise ModelRequestError(
+                    str(exc),
+                    from_fallback=True,
+                    model=self._last_summary_error_model,
+                ) from exc
             raise
         self._last_summary_model_error = False
+        self._last_summary_error_model = None
         summary_fallback = (
             bool(fallback_flag[-1])
             if fallback_flag
@@ -5307,6 +5314,7 @@ class TaskAgentSession(SessionInbox):
         cancelled = False
         error: str | None = None
         model_attempted = False
+        error_model: str | None = None
         try:
             # Snapshot current in-memory transcript without mutating or persisting anything.
             snapshot: list[AgentMessage] = list(self.harness.message_list)
@@ -5391,6 +5399,8 @@ class TaskAgentSession(SessionInbox):
                 cancelled = True
             else:
                 error = str(exc)
+                if model_attempted:
+                    error_model = self._failed_model_name(exc)
         if emitted is not None:
             emitted[0] = True
         self._emit(
@@ -5402,8 +5412,18 @@ class TaskAgentSession(SessionInbox):
                 cancelled=cancelled,
                 error=error,
                 model_attempted=model_attempted,
+                error_model=error_model,
             )
         )
+
+    def _failed_model_name(self, exc: BaseException) -> str:
+        """Resolve which configured model (primary or fallback) produced ``exc``."""
+        explicit = getattr(exc, "model", None)
+        if isinstance(explicit, str) and explicit:
+            return explicit
+        if getattr(exc, "from_fallback", False) and self.spec.model.fallback_model is not None:
+            return self.spec.model.fallback_model.model
+        return self.spec.model.model
 
     def _force_stop(self, task: asyncio.Task[None]) -> None:
         self._abort_timer = None
@@ -5542,7 +5562,9 @@ class TaskAgentSession(SessionInbox):
         reason: protocol.EndReason = "completed"
         error: str | None = None
         model_error = False
+        error_model: str | None = None
         self._last_summary_model_error = False
+        self._last_summary_error_model = None
         # The conversation as it stands before anything is done to it: what
         # it goes back to when the record does not take the summary.
         as_it_was: list[Any] | None = None
@@ -5644,13 +5666,17 @@ class TaskAgentSession(SessionInbox):
             logger.exception("session %s: summing the conversation up failed", self.session_id)
             reason = "error"
             error = f"{type(exc).__name__}: {exc}"
-            model_error = (
-                isinstance(exc, (ModelRequestError, RequestRefusedError, ContextOverflowError))
-                or self._last_summary_model_error
-            )
+            if isinstance(exc, (ModelRequestError, RequestRefusedError, ContextOverflowError)):
+                model_error = True
+                error_model = self._failed_model_name(exc)
+            elif self._last_summary_model_error:
+                model_error = True
+                error_model = self._last_summary_error_model or self.spec.model.model
         if reason != "aborted" and self._last_summary_model_error:
             model_error = True
+            error_model = error_model or self._last_summary_error_model or self.spec.model.model
         self._last_summary_model_error = False
+        self._last_summary_error_model = None
         self._compacting = False
         self._abort_requested = False
         self._run_task = None
@@ -5660,6 +5686,7 @@ class TaskAgentSession(SessionInbox):
                 reason=reason,
                 error=error,
                 model_error=model_error,
+                error_model=error_model,
                 inputs=self._inputs,
             )
         )
@@ -5753,6 +5780,7 @@ class TaskAgentSession(SessionInbox):
         error: str | None = None
         error_kind: ErrorKind | None = None
         model_error = False
+        error_model: str | None = None
         self._last_assistant = None
         # Model requests made since something from outside set this off: the
         # text or notice the run began with, or a notice that came in as it
@@ -5797,6 +5825,7 @@ class TaskAgentSession(SessionInbox):
                 if last is not None and last.stop_reason == "error":
                     reason = "error"
                     model_error = True
+                    error_model = last.model or self.spec.model.model
                     error = last.error_message
                     error_kind = (
                         self._last_error_kind
@@ -5915,6 +5944,7 @@ class TaskAgentSession(SessionInbox):
             error_kind = classify_model_error(exc)
             if isinstance(exc, (ModelRequestError, RequestRefusedError, ContextOverflowError)):
                 model_error = True
+                error_model = self._failed_model_name(exc)
 
         if self._abort_timer is not None:
             self._abort_timer.cancel()
@@ -5952,6 +5982,7 @@ class TaskAgentSession(SessionInbox):
                 waking_jobs=len(self.jobs.waking()) + len(self.monitors.waking()),
                 redirected=will_redirect,
                 model_error=model_error,
+                error_model=error_model,
             )
         )
         if will_redirect and pending_redirect is not None:

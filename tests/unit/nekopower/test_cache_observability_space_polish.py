@@ -1879,3 +1879,149 @@ async def test_precompact_session_emits_model_error_and_idle_compact_records_it(
         )
     finally:
         await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_terminal_fallback_error_attributes_to_fallback_model_not_primary(tmp_path: Path) -> None:
+    """When primary fails and falls back, and fallback also fails, TokenTracker records 1 primary error
+    and 1 fallback error instead of double-counting the primary model."""
+    from nekopower.host.task_agents.manager import TaskAgentManager
+    from nekopower.runtime.loop.provider_events import AssistantErrorEvent
+    from nekopower.runtime.model import ModelRequestError
+
+    # 1. Runtime _run() carries last.model (fallback) on EndedEvent.error_model.
+    spec = make_spec(tmp_path, session_id="sess-fb-err")
+    session, recorder = await open_session(spec, ScriptedLLM([]), host=HostCallbacks(decide_permission=allow_all()))
+    try:
+        async def fail_on_fallback(**_kw: Any):
+            failure = AssistantMessage(
+                model="gpt-5-mini",
+                stop_reason="error",
+                error_message="HTTP 503 fallback unavailable",
+            )
+            yield AssistantErrorEvent(reason="error", error=failure, error_kind="server_error")
+
+        session._model.stream_response = fail_on_fallback  # type: ignore[method-assign]
+        recorder.events.clear()
+        session.prompt("Trigger fallback failure", opening=True)
+        await recorder.wait_ended()
+        ended = [e for e in recorder.events if e.get("type") == "ended"]
+        assert len(ended) == 1
+        assert ended[0].get("reason") == "error"
+        assert ended[0].get("model_error") is True
+        assert ended[0].get("error_model") == "gpt-5-mini"
+
+        # 2. Runtime _run_ephemeral() carries failed fallback model on EphemeralAnswerEvent.error_model.
+        async def fail_ephem(**_kw: Any) -> Any:
+            raise ModelRequestError("HTTP 502 fallback down", from_fallback=True, model="gpt-5-mini")
+
+        session._model.complete = fail_ephem  # type: ignore[method-assign]
+        recorder.events.clear()
+        session.ask_ephemeral("ask-fb-1", "quick status?")
+        await asyncio.sleep(0.05)
+        ephem = [e for e in recorder.events if e.get("type") == "ephemeral_answer" and e.get("ask_id") == "ask-fb-1"]
+        assert len(ephem) == 1
+        assert ephem[0].get("model_attempted") is True
+        assert ephem[0].get("error_model") == "gpt-5-mini"
+    finally:
+        await session.close()
+
+    # 3. Host _on_model_fallback + _act_on_end + ephemeral_answer + idle_compact attribute each failure
+    # to the exact model that failed (primary once on fallback, fallback once on terminal error).
+    paths = HostPaths(tmp_path / "nekopower")
+    ledger = Ledger(paths.ledger_db)
+    try:
+        mgr = TaskAgentManager(
+            ledger=ledger,
+            paths=paths,
+            preferences=MagicMock(),
+            permissions=MagicMock(),
+            runner=MagicMock(),
+            registry=MagicMock(),
+            reporter=MagicMock(),
+            model_config=AsyncMock(return_value=None),
+        )
+        sess = _Session(
+            commission_id="c-fb",
+            session_id="s-fb",
+            model=("https://api.example/v1", "claude-sonnet-4"),
+            fallback_model="gpt-5-mini",
+        )
+        sess.sent = 1
+        mgr._sessions["c-fb"] = sess
+        mgr._looked = AsyncMock(return_value=_dummy_commission("c-fb"))  # type: ignore[method-assign]
+        mgr._end = AsyncMock(return_value=True)  # type: ignore[method-assign]
+        mgr._fail = AsyncMock()  # type: ignore[method-assign]
+        mgr._keep_unsent = MagicMock()  # type: ignore[method-assign]
+        mgr._end_what_it_started = AsyncMock()  # type: ignore[method-assign]
+        mgr._close_session = AsyncMock()  # type: ignore[method-assign]
+
+        recorded: list[dict[str, Any]] = []
+        with patch.object(
+            tt.TokenTracker,
+            "get_instance",
+            return_value=SimpleNamespace(record=lambda **kw: recorded.append(kw)),
+        ):
+            await mgr._on_model_fallback(
+                sess,
+                {
+                    "type": "model_fallback",
+                    "session_id": "s-fb",
+                    "from_model": "claude-sonnet-4",
+                    "to_model": "gpt-5-mini",
+                    "reason": "server_error",
+                    "status_code": 503,
+                },
+            )
+            await mgr._act_on_end(
+                sess,
+                {
+                    "type": "ended",
+                    "session_id": "s-fb",
+                    "reason": "error",
+                    "stop_reason": "error",
+                    "error": "HTTP 503 fallback unavailable",
+                    "model_error": True,
+                    "error_model": "gpt-5-mini",
+                },
+            )
+            await mgr._handle(
+                {
+                    "type": "ephemeral_answer",
+                    "session_id": "s-fb",
+                    "ask_id": "ask-fb-1",
+                    "error": "HTTP 502 fallback down",
+                    "cancelled": False,
+                    "model_attempted": True,
+                    "error_model": "gpt-5-mini",
+                }
+            )
+            q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+            q.put_nowait(
+                {
+                    "type": "ended",
+                    "reason": "completed",
+                    "model_error": True,
+                    "error_model": "gpt-5-mini",
+                }
+            )
+            q.put_nowait({"type": "ended", "reason": "closed"})
+            fake_runtime = MagicMock()
+            fake_runtime.close = AsyncMock()
+            await mgr._end_service(
+                "s-precompact-fb",
+                fake_runtime,
+                q,
+                True,
+                model_name="claude-sonnet-4",
+                call_type="task_agent_precompact",
+            )
+
+        assert [(r["model"], r["call_type"], r["success"]) for r in recorded] == [
+            ("claude-sonnet-4", "task_agent", False),
+            ("gpt-5-mini", "task_agent", False),
+            ("gpt-5-mini", "task_agent_ephemeral", False),
+            ("gpt-5-mini", "task_agent_precompact", False),
+        ]
+    finally:
+        await ledger.close()

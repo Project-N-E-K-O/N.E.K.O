@@ -4014,8 +4014,8 @@ class TaskAgentManager(
                     (item for item in self._sessions.values() if item.session_id == spoken_of),
                     None,
                 )
-                eph_model = ""
-                if eph_session is not None and eph_session.model is not None and len(eph_session.model) >= 2:
+                eph_model = str(event.get("error_model") or "")
+                if not eph_model and eph_session is not None and eph_session.model is not None and len(eph_session.model) >= 2:
                     eph_model = str(eph_session.model[1] or "")
                 self._record_token_tracker_error(
                     model=eph_model or "task_agent",
@@ -5144,8 +5144,8 @@ class TaskAgentManager(
             if event.get("error") != PROCESS_EXITED_ERROR and (
                 event.get("model_error") is True or event.get("stop_reason") == "error"
             ):
-                err_model = ""
-                if session.model is not None and len(session.model) >= 2:
+                err_model = str(event.get("error_model") or "")
+                if not err_model and session.model is not None and len(session.model) >= 2:
                     err_model = str(session.model[1] or "")
                 self._record_token_tracker_error(
                     model=err_model or "task_agent",

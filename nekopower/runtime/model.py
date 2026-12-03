@@ -173,6 +173,17 @@ class RequestRefusedError(Exception):
 class ModelRequestError(Exception):
     """A one-shot model request (see ``complete``) failed."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        from_fallback: bool = False,
+        model: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.from_fallback: bool = from_fallback
+        self.model: str | None = model
+
 
 # The statuses a provider refuses a request that is too long with.
 OVERFLOW_STATUSES = (400, 413, 422)
@@ -2051,7 +2062,17 @@ class LLMClientProvider:
                 if isinstance(event, AssistantDoneEvent):
                     final = event.message
                 elif isinstance(event, AssistantErrorEvent):
-                    raise ModelRequestError(event.error.error_message or event.reason)
+                    err_model = event.error.model or None
+                    fb_cfg = self._config.fallback_model
+                    from_fb = bool(
+                        (use_fallback and fb_cfg is not None)
+                        or (fb_cfg is not None and err_model == fb_cfg.model and err_model != self._config.model)
+                    )
+                    raise ModelRequestError(
+                        event.error.error_message or event.reason,
+                        from_fallback=from_fb,
+                        model=err_model,
+                    )
         # (A request refused outright raises from the stream itself, as one
         # that is too long does: ``RequestRefusedError``, ``ContextOverflowError``.)
         if final is None:

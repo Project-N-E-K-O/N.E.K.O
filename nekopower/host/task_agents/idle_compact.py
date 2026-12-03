@@ -648,7 +648,7 @@ class IdleCompactMixin:
                             )
                         ):
                             self._record_token_tracker_error(
-                                model=compact_model_name or "task_agent",
+                                model=str(event.get("error_model") or compact_model_name or "task_agent"),
                                 call_type="task_agent_precompact",
                             )
                         return
@@ -894,7 +894,7 @@ class IdleCompactMixin:
                         )
                     ):
                         self._record_token_tracker_error(
-                            model=model_name or "task_agent",
+                            model=str(event.get("error_model") or model_name or "task_agent"),
                             call_type=call_type,
                         )
                     elif kind == "ended" and event.get("error") == PROCESS_EXITED_ERROR:
@@ -1157,7 +1157,7 @@ class IdleCompactMixin:
                             )
                         ):
                             self._record_token_tracker_error(
-                                model=compact_model_name or "task_agent",
+                                model=str(event.get("error_model") or compact_model_name or "task_agent"),
                                 call_type="task_agent_precompact",
                             )
                         return
