@@ -3557,8 +3557,14 @@ def test_proactive_new_dialog_omits_shared_profile_and_phase2_revalidates_both_s
     asyncio.run(routes.new_dialog("小天", include_user_profile=False))
     assert forwarded == [True, False]
 
-    # 4. handle_proactive_chat passes include_user_profile=0 to /new_dialog and refreshes Phase 2.
+    # 4. handle_proactive_chat safely defaults None locale params when passing
+    # include_user_profile=0 to /new_dialog and refreshes Phase 2 dual slices.
+    assert proactive_service._new_dialog_locale_params(
+        {},
+        SimpleNamespace(user_language=None),
+    ) is None
     src = inspect.getsource(proactive_service.handle_proactive_chat)
+    assert "_new_dialog_locale_params(command, mgr) or {}" in src
     assert '"include_user_profile": "0"' in src
     assert "_fetch_proactive_phase2_user_profile_slices(" in src
     assert "inner_thoughts=phase2_inner_thoughts" in src

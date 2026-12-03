@@ -1733,7 +1733,7 @@ async def handle_proactive_chat(
             resp = await _pt_client.get(
                 f"http://127.0.0.1:{MEMORY_SERVER_PORT}/new_dialog/{lanlan_name}",
                 params={
-                    **_new_dialog_locale_params(command, mgr),
+                    **(_new_dialog_locale_params(command, mgr) or {}),
                     "include_user_profile": "0",
                 },
                 timeout=5.0,
