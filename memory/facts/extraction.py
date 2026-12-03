@@ -173,10 +173,16 @@ class ExtractionMixin:
         to avoid self-cycling (the LLM quoting an existing reflection back as a
         new fact). Returns the raw LLM-extracted list, or None on terminal failure.
 
-        ``treat_malformed_as_failure``: a non-array payload (other than a
-        valid non-empty ``{"facts": [...]}`` wrapper with usable fact dicts,
-        which is deterministically unwrapped below) is a model-shape failure,
-        not a confirmed empty extraction.
+        ``treat_malformed_as_failure``: a non-array payload — other than a
+        wrapper dict whose only key is ``"facts"`` mapping to a list of dicts
+        that is either empty (unwrapped to ``[]``, treated as confirmed
+        no-facts rather than a retryable failure) or contains at least one
+        fact dict with a non-empty string ``text`` (unwrapped to those valid
+        fact dicts, dropping blank/non-string-text entries while preserving
+        valid fact fields such as ``importance`` or ``entity``) — is a
+        model-shape failure, not a confirmed empty extraction. Wrapper dicts
+        with extra top-level keys, non-dict elements, or non-empty lists with
+        zero usable fact dicts still return ``None`` when ``True``.
         Path A (``aextract_facts_and_detect_signals``) and daily import pass
         ``True`` so a malformed result becomes a retryable failure rather than
         advancing cursors or checkpointing a sidecar as fact-less (Codex P2).
@@ -255,15 +261,17 @@ class ExtractionMixin:
             isinstance(extracted, dict)
             and set(extracted.keys()) == {"facts"}
             and isinstance(extracted["facts"], list)
-            and extracted["facts"]
             and all(isinstance(item, dict) for item in extracted["facts"])
         ):
-            valid_facts = [
-                item for item in extracted["facts"]
-                if isinstance(item.get("text"), str) and bool(item["text"].strip())
-            ]
-            if valid_facts:
-                extracted = valid_facts
+            if not extracted["facts"]:
+                extracted = []
+            else:
+                valid_facts = [
+                    item for item in extracted["facts"]
+                    if isinstance(item.get("text"), str) and bool(item["text"].strip())
+                ]
+                if valid_facts:
+                    extracted = valid_facts
         if not isinstance(extracted, list):
             if treat_malformed_as_failure:
                 _facts_facade.logger.warning(
