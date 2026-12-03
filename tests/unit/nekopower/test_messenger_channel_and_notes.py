@@ -1,0 +1,1008 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""End-to-end and unit tests for PR 2: external channel closed loop, scoped notes, and console API."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.agent_server.api_console import TOKEN_HEADER, build_console_router
+from config.prompts.prompts_messenger import detect_sensitive_note_line
+from memory import fact_dedup, trust_store
+from memory.facts import FactStore
+from memory.introspection import arender_scoped_injected_memory
+from memory.persona import PersonaManager
+from memory.scopes import MemorySubject
+from memory.subject_identity import expand_cross_group_subjects, fold_participants
+from nekopower.host.channel import DialogueTurnResult
+from nekopower.host.channel_adapter import ExternalChannelAdapter, check_outbound_guard
+from nekopower.host.conversation import RecentConversation
+from nekopower.host.memory_bridge import (
+    CONTEXT_TIER_PRIVATE,
+    MemoryAccessPolicy,
+    MemorySubjectSpec,
+    SCOPE_SCOPED,
+    is_reserved_team_subject,
+    merge_policy_high_water,
+    policy_tightened,
+    reserved_team_subject,
+)
+from plugin.core.rpc import RpcContext
+from plugin.sdk.shared.permissions import PLUGIN_PERMISSION_DENIED
+from plugin.server.domain.errors import ServerDomainError
+from plugin.server.messaging.handlers import messenger as zmq_messenger
+from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+from utils import preferences
+
+pytestmark = pytest.mark.unit
+
+
+class _Clock:
+    def __init__(self, now: float = 1_800_000_000.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _InMemoryScopedBridge:
+    """In-process MemoryBridge backed by real ``trust_store`` + scoped note list."""
+
+    def __init__(self) -> None:
+        self.facts: list[dict[str, Any]] = []
+        self.scoped_calls: list[dict[str, Any]] = []
+        self.next_fact_id = 1
+        self.persona_store: dict[str, dict[str, Any]] = {}
+
+    async def get_persona(self, lanlan_name: str, *, policy: Any) -> dict[str, Any] | None:
+        del lanlan_name, policy
+        return None
+
+    async def query_memory(
+        self, lanlan_name: str, query: str, *, time_spec: str = "", budget_ms: int = 800,
+        language: str | None = None, policy: Any,
+    ) -> dict[str, Any]:
+        del lanlan_name, time_spec, budget_ms, language, policy
+        return {"results": [], "query": query, "candidates_total": 0, "elapsed_ms": 0.0}
+
+    async def get_turn_context(
+        self, lanlan_name: str, text: str, *, budget_ms: int = 800,
+        language: str | None = None, session_started_at: float | None = None, policy: Any,
+    ) -> dict[str, Any]:
+        del lanlan_name, text, budget_ms, language, session_started_at, policy
+        return {"result": "unavailable", "context": "", "memory_ids": [], "tokens": 0}
+
+    async def get_followup_topics(self, lanlan_name: str, *, policy: Any) -> dict[str, Any]:
+        del lanlan_name, policy
+        return {"topics": [], "commitment": None}
+
+    async def get_scoped_context(
+        self,
+        lanlan_name: str,
+        *,
+        language: str | None = None,
+        policy: Any,
+        expand_cross_group_participants: bool = False,
+    ) -> str:
+        norm = policy.normalized()
+        self.scoped_calls.append({
+            "lanlan_name": lanlan_name,
+            "subjects": norm.subjects,
+            "expand": expand_cross_group_participants,
+        })
+        if norm.scope != SCOPE_SCOPED or not norm.subjects:
+            return ""
+        domain_subjects = [
+            MemorySubject.create(s.subject_kind, s.subject_id, scope=s.scope)
+            for s in norm.subjects
+        ]
+        snap = trust_store.trust_snapshot()
+        known = {
+            MemorySubject.create(f["subject_kind"], f["subject_id"], scope=f.get("scope"))
+            for f in self.facts
+            if not f.get("absorbed")
+        }
+        groups = fold_participants(
+            domain_subjects,
+            snap,
+            expand_cross_group_participants=expand_cross_group_participants,
+            known_subjects=known,
+        )
+        resolved = [m for grp in groups for m in grp.members]
+
+        class _RealPersonaMgr(PersonaManager):
+            def __init__(self, data: dict[str, Any]) -> None:
+                super().__init__()
+                self._data = data
+
+            def ensure_persona(self, _name: str) -> dict[str, Any]:
+                return dict(self._data)
+
+            async def aensure_persona(self, _name: str) -> dict[str, Any]:
+                return dict(self._data)
+
+        class _FakeReflectionEng:
+            async def aupdate_suppressions(self, _name: str) -> None:
+                return None
+
+            async def aget_pending_reflections(self, _name: str, **_kwargs: Any) -> list[dict[str, Any]]:
+                return []
+
+            async def aget_confirmed_reflections(self, _name: str, **_kwargs: Any) -> list[dict[str, Any]]:
+                return []
+
+        return await arender_scoped_injected_memory(
+            _RealPersonaMgr(self.persona_store),
+            _FakeReflectionEng(),
+            lanlan_name,
+            resolved,
+            participant_groups=groups,
+            preloaded_scoped_notes=[dict(f) for f in self.facts if not f.get("absorbed")],
+        )
+
+    async def write_scoped_fact(
+        self,
+        lanlan_name: str,
+        *,
+        subject: Any,
+        text: str,
+        importance: int = 5,
+        source: str = "messenger_note",
+        display_name: str | None = None,
+        language: str | None = None,
+        policy: Any,
+        trust_tier: str = "T2",
+    ) -> dict[str, Any]:
+        del lanlan_name, language
+        if policy.normalized().scope != SCOPE_SCOPED:
+            return {"status": "refused", "created": 0, "fact_ids": []}
+        if is_reserved_team_subject(subject) and trust_tier not in ("T0", "T1"):
+            return {"status": "forbidden_reserved_subject", "created": 0, "fact_ids": []}
+        fid = f"f{self.next_fact_id}"
+        self.next_fact_id += 1
+        entry = {
+            "id": fid,
+            "text": text,
+            "importance": importance,
+            "source": source,
+            "subject_kind": subject.subject_kind,
+            "subject_id": subject.subject_id,
+            "scope": subject.scope or MemorySubject.create(subject.subject_kind, subject.subject_id).scope,
+            "absorbed": False,
+        }
+        if display_name:
+            entry["display_name"] = display_name
+        self.facts.append(entry)
+        return {"status": "stored", "created": 1, "fact_ids": [fid]}
+
+    async def get_trust_profile(self, account_id: str) -> dict[str, Any] | None:
+        return trust_store.trust_snapshot().profile(account_id)
+
+    async def get_owner_identity(self) -> dict[str, Any]:
+        return trust_store.trust_snapshot().owner_summary()
+
+    async def bind_owner_account(self, account_id: str, *, bound_by: str = "user_ui") -> dict[str, Any]:
+        return await trust_store.abind_owner_account(account_id, bound_by=bound_by)
+
+    async def unbind_owner_account(self, account_id: str) -> dict[str, Any]:
+        return await trust_store.aunbind_owner_account(account_id)
+
+
+class _FakeChannelService:
+    """Captures dialogue turns and invokes real registered custom tools without LLM calls."""
+
+    def __init__(self, ledger: Any, reply_fn: Any = None) -> None:
+        self._ledger = ledger
+        self.calls: list[dict[str, Any]] = []
+        self._reply_fn = reply_fn
+
+    async def run_dialogue_turn(self, **kwargs: Any) -> DialogueTurnResult:
+        # Mirror ChannelService policy rotation logic against channel_bindings.
+        lanlan_name = kwargs["lanlan_name"]
+        channel_kind = kwargs["channel_kind"]
+        session_key = kwargs["session_key"]
+        policy = MemoryAccessPolicy(
+            scope=kwargs["memory_scope"],
+            subjects=tuple(kwargs.get("subjects") or ()),
+            boundary_subjects=(
+                tuple(kwargs["boundary_subjects"])
+                if kwargs.get("boundary_subjects") is not None
+                else None
+            ),
+            allow_propose=False,
+            context_tier=kwargs.get("context_tier", CONTEXT_TIER_PRIVATE),
+            expand_cross_group=bool(kwargs.get("expand_cross_group", False)),
+        ).normalized()
+        existing = await self._ledger.get_channel_binding(lanlan_name, channel_kind, session_key)
+        rotate = False
+        stored_policy = policy
+        if existing is not None:
+            prev_policy = MemoryAccessPolicy.from_dict(existing.memory_policy())
+            if policy_tightened(prev_policy, policy):
+                rotate = True
+                stored_policy = policy
+            else:
+                stored_policy = merge_policy_high_water(prev_policy, policy)
+        _binding, session, _created = await self._ledger.bind_channel_session(
+            lanlan_name,
+            channel_kind,
+            session_key,
+            runtime_set="builtin",
+            memory_policy_json=json.dumps(stored_policy.to_dict(), ensure_ascii=False),
+            title=f"{channel_kind}:{session_key}",
+            duty="external channel dialogue",
+            rotate=rotate,
+        )
+        record = {**kwargs, "session_id": session.id, "rotated": rotate}
+        self.calls.append(record)
+        text = "ok"
+        if callable(self._reply_fn):
+            out = self._reply_fn(record)
+            text = await out if asyncio.iscoroutine(out) else str(out)
+        return DialogueTurnResult(ok=True, fallback=False, text=text, session_id=session.id)
+
+
+@pytest.fixture
+def isolated_trust_pool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    pool_path = tmp_path / "speaker_trust_pool.json"
+    monkeypatch.setattr(trust_store, "pool_path", lambda: str(pool_path))
+    trust_store.reset_for_tests()
+    yield pool_path
+    trust_store.reset_for_tests()
+
+
+# ---------------------------------------------------------------------------
+# 1. ZMQ bridge handler fail-closed permission & impersonation defense
+# ---------------------------------------------------------------------------
+
+
+async def test_zmq_messenger_handlers_fail_closed_and_enforce_from_plugin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[str, str, dict[str, Any]]] = []
+
+    class _DummyBridge:
+        async def handle_inbound(self, from_plugin: str, payload: dict[str, Any]) -> dict[str, Any]:
+            seen.append(("in", from_plugin, payload))
+            return {"accepted": True, "from_plugin": from_plugin}
+
+        async def pull_outbound(self, from_plugin: str, payload: dict[str, Any]) -> dict[str, Any]:
+            seen.append(("pull", from_plugin, payload))
+            return {"items": []}
+
+        async def ack_outbound(self, from_plugin: str, payload: dict[str, Any]) -> dict[str, Any]:
+            seen.append(("ack", from_plugin, payload))
+            return {"ok": True}
+
+    zmq_messenger.register_messenger_bridge(_DummyBridge())
+    ctx = RpcContext(
+        request_id="req-1",
+        from_plugin="real-plugin",
+        deadline=time.time() + 10.0,
+        trace_id="trace-1",
+        depth=0,
+    )
+    try:
+        # Missing from_plugin -> refused.
+        with pytest.raises(ServerDomainError) as exc_missing:
+            await zmq_messenger.handle_messenger_inbound(ctx, {"payload": {"plugin_id": "spoof"}})
+        assert exc_missing.value.code == "INVALID_REQUEST"
+
+        # Permission store unreadable -> fail closed with PLUGIN_PERMISSION_DENIED.
+        monkeypatch.setattr(zmq_messenger, "granted_capabilities", lambda _pid: (frozenset(), False))
+        with pytest.raises(ServerDomainError) as exc_unreadable:
+            await zmq_messenger.handle_messenger_inbound(ctx, {"from_plugin": "qq-bridge", "payload": {}})
+        assert exc_unreadable.value.code == PLUGIN_PERMISSION_DENIED
+
+        # Permission not granted -> refused.
+        monkeypatch.setattr(zmq_messenger, "granted_capabilities", lambda _pid: (frozenset({"system.network:connect"}), True))
+        with pytest.raises(ServerDomainError) as exc_denied:
+            await zmq_messenger.handle_messenger_outbound_pull(ctx, {"from_plugin": "qq-bridge", "payload": {}})
+        assert exc_denied.value.code == PLUGIN_PERMISSION_DENIED
+
+        # Permission granted -> forwards ONLY host-stamped from_plugin, ignoring payload spoof.
+        monkeypatch.setattr(
+            zmq_messenger,
+            "granted_capabilities",
+            lambda _pid: (frozenset({"plugin_sdk.messenger.channel:bridge"}), True),
+        )
+        res_in = await zmq_messenger.handle_messenger_inbound(
+            ctx,
+            {"from_plugin": "real-plugin", "payload": {"from_plugin": "spoofed", "text": "hi"}},
+        )
+        assert res_in["from_plugin"] == "real-plugin"
+        res_pull = await zmq_messenger.handle_messenger_outbound_pull(
+            ctx, {"from_plugin": "real-plugin", "payload": {"limit": 5}}
+        )
+        assert res_pull == {"items": []}
+        res_ack = await zmq_messenger.handle_messenger_outbound_ack(
+            ctx, {"from_plugin": "real-plugin", "payload": {"outbox_id": 1, "status": "delivered"}}
+        )
+        assert res_ack == {"ok": True}
+        assert [row[:2] for row in seen] == [
+            ("in", "real-plugin"),
+            ("pull", "real-plugin"),
+            ("ack", "real-plugin"),
+        ]
+    finally:
+        zmq_messenger.register_messenger_bridge(None)
+
+
+# ---------------------------------------------------------------------------
+# 2. Trust store owner_entity_id persistence & global actor_scope guard
+# ---------------------------------------------------------------------------
+
+
+async def test_trust_store_owner_entity_persistence_and_actor_scope_guard(
+    isolated_trust_pool: Path,
+) -> None:
+    del isolated_trust_pool
+    # Unbound -> False.
+    assert trust_store.trust_snapshot().is_owner_account("qq:10001") is False
+
+    # Bind owner account, but platform actor_scope not declared global yet -> fail-closed False.
+    res = await trust_store.abind_owner_account("qq:10001", bound_by="user_pairing_code")
+    assert res["persisted"] is True
+    assert res["owner_entity_id"]
+    assert trust_store.trust_snapshot().is_owner_account("qq:10001") is False
+
+    # Declare qq as per_conversation -> still fail-closed False.
+    await trust_store.adeclare_platform_identity_scope(
+        "qq", channel="napcat", actor_scope="per_conversation", conversation_scope="global", asserted_by="test"
+    )
+    assert trust_store.trust_snapshot().is_owner_account("qq:10001") is False
+
+    # Declare qq as global -> now is_owner_account returns True and survives cache reset (disk reload).
+    await trust_store.adeclare_platform_identity_scope(
+        "qq", channel="napcat", actor_scope="global", conversation_scope="global", asserted_by="test"
+    )
+    snap = trust_store.trust_snapshot()
+    assert snap.is_owner_account("qq:10001") is True
+    assert snap.profile("qq:10001")["is_owner"] is True
+    assert [a["account_id"] for a in snap.owner_summary()["accounts"]] == ["qq:10001"]
+
+    trust_store.reset_for_tests()
+    await trust_store.aload_pool()
+    reloaded = trust_store.trust_snapshot()
+    assert reloaded.is_owner_account("qq:10001") is True
+    assert reloaded.owner_summary()["owner_entity_id"] == res["owner_entity_id"]
+
+    # Bind a second platform account to the same owner entity.
+    await trust_store.adeclare_platform_identity_scope(
+        "telegram", channel="bot", actor_scope="global", conversation_scope="global", asserted_by="test"
+    )
+    res2 = await trust_store.abind_owner_account("telegram:777", bound_by="user_pairing_code")
+    assert res2["owner_entity_id"] == res["owner_entity_id"]
+    assert trust_store.trust_snapshot().is_owner_account("telegram:777") is True
+
+    # Unbind qq:10001 -> qq:10001 loses owner status while telegram:777 remains owner.
+    unb = await trust_store.aunbind_owner_account("qq:10001")
+    assert unb["persisted"] is True
+    snap_after = trust_store.trust_snapshot()
+    assert snap_after.is_owner_account("qq:10001") is False
+    assert snap_after.is_owner_account("telegram:777") is True
+
+
+# ---------------------------------------------------------------------------
+# 3. Full external channel loop: binding, quarantine, pairing, tools, diff, outbox
+# ---------------------------------------------------------------------------
+
+
+async def test_external_channel_e2e_quarantine_pairing_tools_diff_and_outbox(
+    tmp_path: Path,
+    isolated_trust_pool: Path,
+) -> None:
+    del isolated_trust_pool
+    await trust_store.adeclare_platform_identity_scope(
+        "qq", channel="napcat", actor_scope="global", conversation_scope="global", asserted_by="test"
+    )
+    clock = _Clock(1_800_000_000.0)
+    host = make_host(tmp_path, None, decision_llm=FakeDecisionLLM())
+    bridge = _InMemoryScopedBridge()
+    pushed_frames: list[tuple[str, dict[str, Any]]] = []
+
+    async def _push(plugin_id: str, payload: dict[str, Any]) -> bool:
+        pushed_frames.append((plugin_id, payload))
+        return True
+
+    tool_results: list[str] = []
+
+    async def _fake_reply(rec: dict[str, Any]) -> str:
+        tools = rec.get("extra_tools") or {}
+        if "SAVE_TEAM_NOTE" in rec["prompt_text"]:
+            tool_results.append(await tools["note"][1]({"text": "Use UTC timestamps", "about": "team"}))
+        if "SAVE_DM_PRIVATE" in rec["prompt_text"]:
+            tool_results.append(
+                await tools["note"][1]({"text": "Prefers green tea", "about": "channel", "keep_private": True})
+            )
+        if "SAVE_SENDER_NOTE" in rec["prompt_text"]:
+            tool_results.append(
+                await tools["note"][1]({"text": "Likes Rust", "about": "M1"})
+            )
+        if "SAVE_SECRET" in rec["prompt_text"]:
+            tool_results.append(
+                await tools["note"][1]({"text": "my key is sk-proj-1234567890abcdefghijklmnop", "about": "channel"})
+            )
+        if "SEARCH_HISTORY" in rec["prompt_text"]:
+            tool_results.append(
+                await tools["search_channel_messages"][1]({"query": "Rust", "days": 30})
+            )
+        if "LEAK_OUTBOUND" in rec["prompt_text"]:
+            return "Here is the token sk-proj-1234567890abcdefghijklmnop"
+        return "Reply acknowledged"
+
+    fake_channels = _FakeChannelService(host.ledger, reply_fn=_fake_reply)
+    prefilter_calls: list[list[dict[str, Any]]] = []
+
+    async def _prefilter(_lanlan: str, msgs: Any) -> bool:
+        prefilter_calls.append(list(msgs))
+        return any("question" in m["text"] for m in msgs)
+
+    adapter = ExternalChannelAdapter(
+        ledger=host.ledger,
+        paths=host.paths,
+        channels=fake_channels,  # type: ignore[arg-type]
+        memory_bridge=bridge,  # type: ignore[arg-type]
+        downlink_pusher=_push,
+        prefilter_fn=_prefilter,
+        debounce_seconds=0.0,
+        clock=clock,
+        default_lanlan_provider=lambda: "Xiao8",
+    )
+    try:
+        # Unbound plugin rejected.
+        r_unbound = await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "dm", "external_chat_id": "u1", "sender_id": "u1",
+             "external_message_id": "m0", "text": "hello"},
+        )
+        assert r_unbound == {"accepted": False, "reason": "plugin_not_bound"}
+
+        # 1:1 plugin <-> platform enforcement.
+        await adapter.bind_plugin_platform("qq-bridge", "qq")
+        with pytest.raises(ValueError, match="platform_already_bound"):
+            await adapter.bind_plugin_platform("other-bridge", "qq")
+        r_mismatch = await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "telegram", "chat_type": "dm", "external_chat_id": "u1", "sender_id": "u1",
+             "external_message_id": "m0", "text": "hello"},
+        )
+        assert r_mismatch == {"accepted": False, "reason": "platform_mismatch"}
+
+        # Pre-storage quarantine for unauthorized group: 0 rows in channel_messages, 1 rejection row.
+        r_quar = await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "g99", "sender_id": "alice",
+             "sender_name": "Alice", "external_message_id": "gq1", "text": "secret group chatter", "mentioned": True},
+        )
+        assert r_quar == {"accepted": False, "reason": "unauthorized_group"}
+        msg_count = await host.ledger.run(lambda c: c.execute("SELECT COUNT(*) FROM channel_messages").fetchone()[0])
+        assert msg_count == 0
+        rejs = await adapter.list_recent_rejections()
+        assert len(rejs) == 1 and rejs[0]["external_chat_id"] == "g99" and rejs[0]["reason"] == "unauthorized_group"
+
+        # Pairing code: Console issues 6-digit code -> DM claims -> STILL NOT owner until Console confirms.
+        pairing = await adapter.start_pairing_code()
+        code = pairing["code"]
+        r_claim = await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "dm", "external_chat_id": "owner1", "sender_id": "owner1",
+             "sender_name": "BossUser", "external_message_id": "mp1", "text": code, "speaker_is_owner": True},
+        )
+        assert r_claim["accepted"] is True and r_claim["pairing_claimed"] is True
+        assert trust_store.trust_snapshot().is_owner_account("qq:owner1") is False
+
+        # Console confirms -> owner bound in trust_store!
+        conf = await adapter.confirm_pairing_code(code)
+        assert conf["account_id"] == "qq:owner1"
+        assert trust_store.trust_snapshot().is_owner_account("qq:owner1") is True
+
+        # Owner DM now runs at T1 -> can write reserved 'team' note and DM-private note; secret blocked.
+        r_dm = await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "dm", "external_chat_id": "owner1", "sender_id": "owner1",
+             "sender_name": "BossUser", "external_message_id": "md1",
+             "text": "SAVE_TEAM_NOTE SAVE_DM_PRIVATE SAVE_SECRET"},
+        )
+        assert r_dm["accepted"] is True and r_dm["trust_tier"] == "T1" and r_dm["event_id"] == "M1"
+        await adapter.drain_pending_dispatches()
+        assert tool_results[0] == "Note saved to scoped memory."
+        assert tool_results[1] == "Note saved to scoped memory."
+        assert "restricted" in tool_results[2]
+        assert any(f["subject_id"] == "neko_team:shared" for f in bridge.facts)
+        assert any(f["scope"] == "dm" and f["text"] == "Prefers green tea" for f in bridge.facts)
+
+        # Duplicate external_message_id is deduplicated with same event_id.
+        r_dup = await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "dm", "external_chat_id": "owner1", "sender_id": "owner1",
+             "external_message_id": "md1", "text": "SAVE_TEAM_NOTE"},
+        )
+        assert r_dup["deduped"] is True and r_dup["event_id"] == "M1"
+
+        # Authorize group g99 in prefilter mode -> non-@ skipped unless prefilter says True.
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="g99", chat_type="group",
+            lanlan_name="Xiao8", authorized=True, respond_mode="prefilter",
+        )
+        r_g1 = await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "g99", "sender_id": "alice",
+             "sender_name": "Alice", "external_message_id": "mg1", "text": "just chatting", "mentioned": False},
+        )
+        assert r_g1["accepted"] is True and r_g1["trust_tier"] == "T2"
+        await adapter.drain_pending_dispatches()
+        assert len(prefilter_calls) == 1
+        assert len(fake_channels.calls) == 1  # only the DM turn ran; non-question group msg skipped
+
+        # Group @mention even by owner stays T2 -> cannot write 'team' note, CAN search history, CAN save sender note.
+        r_g2 = await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "g99", "sender_id": "owner1",
+             "sender_name": "BossUser", "external_message_id": "mg2",
+             "text": "SAVE_TEAM_NOTE Rust question SEARCH_HISTORY", "mentioned": True},
+        )
+        assert r_g2["trust_tier"] == "T2"
+        await adapter.drain_pending_dispatches()
+        # Team note rejected in T2 group!
+        assert "owner channel" in tool_results[3]
+        # search_channel_messages returns current group's message!
+        assert "Rust question" in tool_results[4]
+        # First group turn saw full 【档案】 (contains team note 'Use UTC timestamps', NOT DM private 'green tea'!)
+        group_turn_1 = fake_channels.calls[-1]
+        assert "【档案】" in group_turn_1["prompt_text"]
+        assert "Use UTC timestamps" in group_turn_1["prompt_text"]
+        assert "Prefers green tea" not in group_turn_1["prompt_text"]
+
+        # Second group turn with DIFFERENT speaker (bob) & unchanged profile:
+        # 1) NO session rotation (R2 §1.2.4 speaker-change stability!)
+        # 2) NO repeated 【档案】 block (memseen_state unchanged!)
+        r_g3 = await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "g99", "sender_id": "bob",
+             "sender_name": "Bob", "external_message_id": "mg3", "text": "hello from bob", "mentioned": True},
+        )
+        assert r_g3["accepted"] is True
+        await adapter.drain_pending_dispatches()
+        group_turn_2 = fake_channels.calls[-1]
+        assert group_turn_2["session_id"] == group_turn_1["session_id"]
+        assert group_turn_2["rotated"] is False
+        assert "【档案】" not in group_turn_2["prompt_text"]
+        assert "【档案更新】" not in group_turn_2["prompt_text"]
+
+        # Add a new note -> next turn sends ONLY 【档案更新】 delta (not old lines!).
+        bridge.facts.append({
+            "id": "f_new",
+            "text": "Group meets on Fridays",
+            "importance": 5,
+            "source": "messenger_note",
+            "subject_kind": "group_chat",
+            "subject_id": "qq:g99",
+            "scope": MemorySubject.create("group_chat", "qq:g99").scope,
+            "absorbed": False,
+        })
+        await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "g99", "sender_id": "bob",
+             "sender_name": "Bob", "external_message_id": "mg4", "text": "update check", "mentioned": True},
+        )
+        await adapter.drain_pending_dispatches()
+        group_turn_3 = fake_channels.calls[-1]
+        assert "【档案更新】" in group_turn_3["prompt_text"]
+        assert "Group meets on Fridays" in group_turn_3["prompt_text"]
+        assert "Use UTC timestamps" not in group_turn_3["prompt_text"]
+
+        # Idle compaction callback clears memseen_state -> next turn re-sends full 【档案】!
+        cleared = await adapter.forget_seen_for_session(group_turn_3["session_id"])
+        assert cleared >= 1
+        await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "g99", "sender_id": "bob",
+             "sender_name": "Bob", "external_message_id": "mg5", "text": "after compact", "mentioned": True},
+        )
+        await adapter.drain_pending_dispatches()
+        group_turn_4 = fake_channels.calls[-1]
+        assert "【档案】" in group_turn_4["prompt_text"]
+        assert "Group meets on Fridays" in group_turn_4["prompt_text"]
+
+        # Adding bob to share:no shrinks boundary_subjects -> rotates session!
+        await adapter.set_share_no("qq:bob", blocked=True, platform="qq", reason="privacy")
+        await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "g99", "sender_id": "bob",
+             "sender_name": "Bob", "external_message_id": "mg6", "text": "after share no", "mentioned": True},
+        )
+        await adapter.drain_pending_dispatches()
+        group_turn_5 = fake_channels.calls[-1]
+        assert group_turn_5["rotated"] is True
+        assert group_turn_5["session_id"] != group_turn_4["session_id"]
+
+        # OutboundGuard blocks secret leakage before outbox enqueue.
+        prev_outbox_len = len(pushed_frames)
+        await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "g99", "sender_id": "bob",
+             "sender_name": "Bob", "external_message_id": "mg7", "text": "LEAK_OUTBOUND", "mentioned": True},
+        )
+        await adapter.drain_pending_dispatches()
+        assert len(pushed_frames) == prev_outbox_len
+
+        # Outbox Pull & Ack: delivered, unknown_delivery (no blind retry), failed backoff, TTL expiry.
+        pulled = await adapter.pull_outbound("qq-bridge", {"limit": 20})
+        assert len(pulled["items"]) >= 3
+        first_id = pulled["items"][0]["outbox_id"]
+        second_id = pulled["items"][1]["outbox_id"]
+        third_id = pulled["items"][2]["outbox_id"]
+
+        # Wrong plugin cannot ack.
+        assert (await adapter.ack_outbound("other-plugin", {"outbox_id": first_id, "status": "delivered"}))["ok"] is False
+
+        # Delivered.
+        ack1 = await adapter.ack_outbound(
+            "qq-bridge", {"outbox_id": first_id, "status": "delivered", "external_msg_id": "ext-1"}
+        )
+        assert ack1["ok"] is True and ack1["status"] == "delivered"
+
+        # Unknown delivery -> NOT retried on next pull!
+        ack2 = await adapter.ack_outbound("qq-bridge", {"outbox_id": second_id, "status": "unknown_delivery"})
+        assert ack2["ok"] is True and ack2["status"] == "unknown_delivery"
+
+        # Failed -> exponential backoff pushes next_attempt_at into future.
+        ack3 = await adapter.ack_outbound("qq-bridge", {"outbox_id": third_id, "status": "failed", "error": "timeout"})
+        assert ack3["ok"] is True and ack3["status"] == "pending" and ack3["attempts"] == 1
+        pulled_now = await adapter.pull_outbound("qq-bridge", {"limit": 20})
+        pulled_ids = {item["outbox_id"] for item in pulled_now["items"]}
+        assert first_id not in pulled_ids
+        assert second_id not in pulled_ids
+        assert third_id not in pulled_ids
+
+        # Advance clock past 24h TTL -> remaining pending items expire.
+        clock.now += 90_000.0
+        pulled_expired = await adapter.pull_outbound("qq-bridge", {"limit": 20})
+        assert pulled_expired["items"] == []
+        ov = await adapter.overview()
+        assert ov["outbox"]["delivered"] >= 1
+        assert ov["outbox"]["unknown_delivery"] >= 1
+        assert ov["outbox"]["expired"] >= 1
+    finally:
+        await adapter.shutdown()
+        await host.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# 4. Scoped notes rendering, Decision 3B cross-group expansion, fact_dedup, L0 regexes
+# ---------------------------------------------------------------------------
+
+
+def test_l0_secret_filter_covers_all_seven_categories() -> None:
+    assert detect_sensitive_note_line("token sk-proj-1234567890abcdefghij") == "api_key"
+    assert detect_sensitive_note_line("call me at 13812345678") == "phone"
+    assert detect_sensitive_note_line("mail alice@example.com please") == "email"
+    assert detect_sensitive_note_line("id 11010519900101123X") == "id_or_card"
+    assert detect_sensitive_note_line("password: supersecret") == "secret_assignment"
+    assert detect_sensitive_note_line("-----BEGIN RSA PRIVATE KEY-----") == "private_key"
+    assert detect_sensitive_note_line("Bearer abcdefghijklmnopqrstuvwx") == "bearer_or_jwt"
+    assert detect_sensitive_note_line("Prefers oolong tea and dark mode") is None
+    assert check_outbound_guard("clean text").allowed is True
+    assert check_outbound_guard("Authorization: Bearer abcdefghijklmnopqrstuvwxyz").allowed is False
+
+
+async def test_decision_3b_cross_group_expansion_and_dm_isolation(isolated_trust_pool: Path) -> None:
+    del isolated_trust_pool
+    snap = trust_store.trust_snapshot()
+    g1_alice = MemorySubject.create("group_participant", "qq:g1:alice")
+    g2_alice = MemorySubject.create("group_participant", "qq:g2:alice")
+    dm_alice = MemorySubject.create("participant", "qq:alice", scope="dm")
+    known = {g1_alice, g2_alice, dm_alice}
+
+    # Default (expand=False): zero cross-group expansion.
+    groups_off = fold_participants([g1_alice], snap, known_subjects=known)
+    assert len(groups_off) == 1
+    assert groups_off[0].members == (g1_alice,)
+
+    # Explicit expand=True: folds g2_alice into same ParticipantGroup slot, NEVER leaks dm_alice!
+    groups_on = expand_cross_group_subjects([g1_alice], snap, known)
+    expanded_on = [m for grp in groups_on for m in grp.members]
+    assert len(groups_on) == 1
+    assert g1_alice in groups_on[0].members and g2_alice in groups_on[0].members
+    assert dm_alice not in groups_on[0].members
+    assert dm_alice not in expanded_on
+
+    # Notes render immediately under SCOPED_NOTES_RENDER_MAX_TOKENS and skip absorbed=True.
+    class _EmptyPersona(PersonaManager):
+        def ensure_persona(self, _n: str) -> dict[str, Any]:
+            return {}
+
+        async def aensure_persona(self, _n: str) -> dict[str, Any]:
+            return {}
+
+    class _EmptyRefl:
+        async def aupdate_suppressions(self, _n: str) -> None:
+            return None
+
+        async def aget_pending_reflections(self, _n: str, **_kwargs: Any) -> list[dict[str, Any]]:
+            return []
+
+        async def aget_confirmed_reflections(self, _n: str, **_kwargs: Any) -> list[dict[str, Any]]:
+            return []
+
+    notes = [
+        {
+            "id": "n1", "text": "Alice likes jazz in group 2", "source": "messenger_note",
+            "subject_kind": "group_participant", "subject_id": "qq:g2:alice",
+            "scope": MemorySubject.create("group_participant", "qq:g2:alice").scope, "absorbed": False,
+        },
+        {
+            "id": "n2", "text": "Already absorbed note", "source": "messenger_note",
+            "subject_kind": "group_participant", "subject_id": "qq:g2:alice",
+            "scope": MemorySubject.create("group_participant", "qq:g2:alice").scope, "absorbed": True,
+        },
+        {
+            "id": "n3", "text": "Private DM secret", "source": "messenger_note",
+            "subject_kind": "participant", "subject_id": "qq:alice",
+            "scope": "dm", "absorbed": False,
+        },
+    ]
+    rendered = await arender_scoped_injected_memory(
+        _EmptyPersona(), _EmptyRefl(), "Xiao8", expanded_on,
+        participant_groups=groups_on, preloaded_scoped_notes=notes,
+    )
+    assert "Alice likes jazz in group 2" in rendered
+    assert "Already absorbed note" not in rendered
+    assert "Private DM secret" not in rendered
+
+
+async def test_fact_dedup_protects_user_observation_from_messenger_note_and_blocks_legacy_private(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. FactStore._apersist_new_facts refuses source='messenger_note' when subject=None (never legacy_private),
+    #    and persists it cleanly when scoped to an explicit MemorySubject.
+    mem_dir = tmp_path / "memory"
+    mem_dir.mkdir(parents=True, exist_ok=True)
+    store = FactStore()
+    monkeypatch.setattr(store._config_manager, "memory_dir", mem_dir)
+    created_private = await store._apersist_new_facts(
+        "Xiao8_pr2_test",
+        [{"text": "orphan messenger note", "importance": 5, "source": "messenger_note"}],
+        subject=None,
+        semantic_dedup=False,
+    )
+    assert created_private == []
+    assert await store.aload_facts("Xiao8_pr2_test") == []
+
+    grp = MemorySubject.create("group_chat", "qq:g1")
+    created_scoped = await store._apersist_new_facts(
+        "Xiao8_pr2_test",
+        [
+            {"text": "Group uses UTC timestamps", "importance": 6, "source": "user_observation"},
+            {"text": "Group prefers UTC timestamps always", "importance": 9, "source": "messenger_note"},
+        ],
+        subject=grp,
+        semantic_dedup=False,
+    )
+    assert len(created_scoped) == 2
+    assert created_scoped[0]["source"] == "user_observation"
+    assert created_scoped[1]["source"] == "messenger_note"
+
+    # 2. FactDedupResolver protects existing user_observation from being replaced by messenger_note.
+    resolver = fact_dedup.FactDedupResolver(store)
+    exist_id = created_scoped[0]["id"]
+    cand_id = created_scoped[1]["id"]
+    decisions = [{"index": 0, "action": "replace", "reason": "test"}]
+    pairs = [{
+        "candidate_id": cand_id,
+        "existing_id": exist_id,
+        "candidate_subject_kind": grp.kind,
+        "candidate_subject_id": grp.subject_id,
+        "candidate_scope": grp.scope,
+        "existing_subject_kind": grp.kind,
+        "existing_subject_id": grp.subject_id,
+        "existing_scope": grp.scope,
+    }]
+    applied, _processed = await resolver._aapply_decisions("Xiao8_pr2_test", pairs, decisions)
+    assert applied == 1
+    facts_after = await store.aload_facts("Xiao8_pr2_test")
+    by_id = {f["id"]: f for f in facts_after}
+    # Replaced action was downgraded to merge: user_observation survived and absorbed messenger_note!
+    assert exist_id in by_id and by_id[exist_id]["source"] == "user_observation"
+    assert cand_id not in by_id
+
+
+# ---------------------------------------------------------------------------
+# 5. Fail-closed privacy_mode, Turn.is_voice, commissions.origin_trust_tier
+# ---------------------------------------------------------------------------
+
+
+async def test_privacy_mode_fail_closed_and_turn_is_voice_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_path = tmp_path / "user_preferences.json"
+    monkeypatch.setattr(preferences, "_get_active_preferences_path", lambda: str(cfg_path))
+
+    # Absent file -> False even with fail_closed=True.
+    assert await preferences.ais_privacy_mode_enabled(fail_closed=True) is False
+
+    # Corrupt JSON -> fail_closed=False returns False, fail_closed=True returns True!
+    cfg_path.write_text("{corrupt json", encoding="utf-8")
+    assert await preferences.ais_privacy_mode_enabled(fail_closed=False) is False
+    assert await preferences.ais_privacy_mode_enabled(fail_closed=True) is True
+
+    # Valid explicit True (privacy off) -> False; False (privacy on) -> True.
+    cfg_path.write_text(
+        json.dumps([{"model_path": preferences.GLOBAL_CONVERSATION_KEY, "proactiveVisionEnabled": True}]),
+        encoding="utf-8",
+    )
+    assert await preferences.ais_privacy_mode_enabled(fail_closed=True) is False
+    cfg_path.write_text(
+        json.dumps([{"model_path": preferences.GLOBAL_CONVERSATION_KEY, "proactiveVisionEnabled": False}]),
+        encoding="utf-8",
+    )
+    assert await preferences.ais_privacy_mode_enabled(fail_closed=True) is True
+
+    # Turn.is_voice fail-closed default.
+    conv = RecentConversation()
+    conv.note("Xiao8", "user", "voice by default")
+    conv.note_event({
+        "lanlan_name": "Xiao8",
+        "turn_type": "user_message",
+        "content": "text turn",
+        "metadata": {"is_voice": False},
+    })
+    conv.note_event({
+        "lanlan_name": "Xiao8",
+        "turn_type": "user_message",
+        "content": "weird metadata",
+        "metadata": {"is_voice": "false"},
+    })
+    turns = conv.recent("Xiao8")
+    assert [t.is_voice for t in turns] == [True, False, True]
+
+
+async def test_commission_origin_trust_tier_inheritance_immutability_and_t2_taint(tmp_path: Path) -> None:
+    host = make_host(tmp_path, None, decision_llm=FakeDecisionLLM())
+    try:
+        sess1 = await host.ledger.create_session(
+            lanlan_name="Xiao8", kind="single", project=None, runtime="builtin", status="closed"
+        )
+        # Create T2 commission with session_id -> marks session space_tainted=1.
+        c_t2, created = await host.ledger.create(
+            lanlan_name="Xiao8",
+            title="Group task",
+            dispatch_text="do something",
+            source="dispatch",
+            origin_trust_tier="T2",
+            session_id=sess1.id,
+        )
+        assert created is True and c_t2.origin_trust_tier == "T2"
+        s1_after = await host.ledger.get_session(sess1.id)
+        assert s1_after is not None and s1_after.space_tainted == 1
+        assert await host.ledger.commission_is_space_tainted(c_t2.id) is True
+        assert host.task_agents.is_commission_tainted(c_t2) is True
+
+        # Immutable: update() cannot downgrade origin_trust_tier.
+        with pytest.raises(ValueError, match="cannot be updated"):
+            await host.ledger.update(c_t2.id, origin_trust_tier="T0")
+
+        # Child commission inherits max risk tier (T2) even if caller asks for T0.
+        c_child, _ = await host.ledger.create(
+            lanlan_name="Xiao8",
+            title="Sub task",
+            dispatch_text="sub",
+            source="task_agent",
+            parent_id=c_t2.id,
+            origin_trust_tier="T0",
+        )
+        assert c_child.origin_trust_tier == "T2"
+        assert await host.ledger.commission_is_space_tainted(c_child.id) is True
+
+        # Assigning session later via give_session also sets space_tainted=1.
+        _c_bound, s_child = await host.ledger.give_session(
+            c_child.id, kind="single", name="sub-agent", preset="worker"
+        )
+        s_child_after = await host.ledger.get_session(s_child.id)
+        assert s_child_after is not None and s_child_after.space_tainted == 1
+    finally:
+        await host.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# 6. Console HTTP API routes (api_messenger.py)
+# ---------------------------------------------------------------------------
+
+
+def test_console_messenger_routes_crud_and_csrf(tmp_path: Path, isolated_trust_pool: Path) -> None:
+    del isolated_trust_pool
+    bridge = _InMemoryScopedBridge()
+    host = make_host(tmp_path, None, decision_llm=FakeDecisionLLM(), memory_bridge=bridge)
+    token = "test-csrf-token-pr2"
+    app = FastAPI()
+
+    async def _get_host() -> Any:
+        return host
+
+    async def _char() -> str:
+        return "Xiao8"
+
+    app.include_router(build_console_router(_get_host, lambda: token, character=_char))
+    headers = {TOKEN_HEADER: token}
+    try:
+        with TestClient(app) as client:
+            # Missing CSRF -> 403.
+            assert client.get("/console/messenger/overview").status_code == 403
+
+            ov = client.get("/console/messenger/overview", headers=headers)
+            assert ov.status_code == 200 and ov.json()["success"] is True
+
+            # Plugin 1:1 binding CRUD + 409 conflict.
+            b1 = client.post(
+                "/console/messenger/plugin-bindings",
+                json={"plugin_id": "qq-bridge", "platform": "qq"},
+                headers=headers,
+            )
+            assert b1.status_code == 200 and b1.json()["binding"]["platform"] == "qq"
+            b_conflict = client.post(
+                "/console/messenger/plugin-bindings",
+                json={"plugin_id": "other-bridge", "platform": "qq"},
+                headers=headers,
+            )
+            assert b_conflict.status_code == 409 and b_conflict.json()["detail"]["code"] == "platform_already_bound"
+
+            # Channel policy CRUD (character auto-filled from callback when omitted).
+            p1 = client.post(
+                "/console/messenger/channels/policy",
+                json={"platform": "qq", "external_chat_id": "g1", "chat_type": "group", "respond_mode": "mention_only"},
+                headers=headers,
+            )
+            assert p1.status_code == 200 and p1.json()["channel"]["lanlan_name"] == "Xiao8"
+
+            # Pairing start + reject.
+            st = client.post("/console/messenger/pairing/start", json={}, headers=headers)
+            assert st.status_code == 200
+            code = st.json()["pairing"]["code"]
+            assert len(code) == 6 and code.isdigit()
+            # Confirming unclaimed code -> 409.
+            c_fail = client.post(f"/console/messenger/pairing/{code}/confirm", json={}, headers=headers)
+            assert c_fail.status_code == 409 and c_fail.json()["detail"]["code"] == "pairing_not_claimed"
+            rej = client.post(f"/console/messenger/pairing/{code}/reject", json={}, headers=headers)
+            assert rej.status_code == 200 and rej.json()["rejected"] is True
+
+            # share:no toggle.
+            sn = client.post(
+                "/console/messenger/share-no",
+                json={"entity_key": "qq:12345", "blocked": True, "reason": "opt-out"},
+                headers=headers,
+            )
+            assert sn.status_code == 200 and sn.json()["entry"]["blocked"] is True
+
+            # Cleanup delete routes.
+            d_pol = client.delete(
+                "/console/messenger/channels/policy",
+                params={"platform": "qq", "external_chat_id": "g1"},
+                headers=headers,
+            )
+            assert d_pol.status_code == 200 and d_pol.json()["removed"] is True
+            d_bind = client.delete("/console/messenger/plugin-bindings/qq-bridge", headers=headers)
+            assert d_bind.status_code == 200 and d_bind.json()["removed"] is True
+    finally:
+        asyncio.run(host.shutdown())

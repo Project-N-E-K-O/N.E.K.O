@@ -47,6 +47,10 @@ class IdleCompactMixin:
 
     # -- summing up idle sessions -------------------------------------------
 
+    def set_dialogue_compacted_callback(self, callback: Callable[[str], Any] | None) -> None:
+        """Register an async callback invoked after a dialogue session completes idle compaction."""
+        self._on_dialogue_compacted = callback
+
     def _drop_idle_timer(self, session_id: str) -> None:
         self._idle_schedule_gen[session_id] = self._idle_schedule_gen.get(session_id, 0) + 1
         timer = self._idle_timers.pop(session_id, None)
@@ -894,6 +898,15 @@ class IdleCompactMixin:
                     await self._ledger.end_compacting(session_id, compacted=compacted)
                 except Exception:  # noqa: BLE001 - the status is for showing
                     logger.warning("noting that a session is no longer being summed up failed", exc_info=True)
+            if marked and (compacted or staged) and call_type == "task_agent_messenger_compact":
+                on_compacted = getattr(self, "_on_dialogue_compacted", None)
+                if callable(on_compacted):
+                    try:
+                        await on_compacted(session_id)
+                    except Exception:  # noqa: BLE001 - best-effort seen-state reset after compaction
+                        logger.warning(
+                            "dialogue post-compaction callback failed for session %s", session_id, exc_info=True
+                        )
         finally:
             if self._compacting.get(session_id) is task:
                 del self._compacting[session_id]

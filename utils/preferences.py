@@ -916,21 +916,35 @@ async def asave_global_entry_flags(values: Dict[str, Any]) -> bool:
     return await asyncio.to_thread(save_global_entry_flags, values)
 
 
-def is_privacy_mode_enabled() -> bool:
+def is_privacy_mode_enabled(*, fail_closed: bool = False) -> bool:
     """Whether the frontend "privacy mode" switch is on.
 
     The internally stored field is ``proactiveVisionEnabled`` (True=allow autonomous
     vision); privacy mode is its inverse. Defaults to False when not yet synced
     (matching the frontend's first-launch behavior: privacy mode off, autonomous
     vision on by default).
+
+    When ``fail_closed=True``, any disk-read or JSON-parse error raises under
+    ``strict=True`` and degrades to ``True`` (privacy mode ON) so untrusted
+    channels never receive ambient desktop cues on unreadable settings.
     """
-    settings = load_global_conversation_settings()
+    try:
+        settings = load_global_conversation_settings(strict=fail_closed)
+    except Exception:  # noqa: BLE001 - fail-closed guard on corrupt/unreadable preferences
+        if fail_closed:
+            return True
+        return False
     return not settings.get('proactiveVisionEnabled', True)
 
 
-async def ais_privacy_mode_enabled() -> bool:
+async def ais_privacy_mode_enabled(*, fail_closed: bool = False) -> bool:
     """Async version of ``is_privacy_mode_enabled``."""
-    settings = await aload_global_conversation_settings()
+    try:
+        settings = await aload_global_conversation_settings(strict=fail_closed)
+    except Exception:  # noqa: BLE001 - fail-closed guard on corrupt/unreadable preferences
+        if fail_closed:
+            return True
+        return False
     return not settings.get('proactiveVisionEnabled', True)
 
 

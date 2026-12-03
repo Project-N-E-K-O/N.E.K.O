@@ -672,10 +672,14 @@ class ChannelService:
         timeout_seconds: float = settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS,
         memory_scope: str = SCOPE_MAIN,
         subjects: Sequence[Any] = (),
+        boundary_subjects: Sequence[Any] | None = None,
+        expand_cross_group: bool = False,
         context_tier: str = CONTEXT_TIER_SCREEN,
         language: str | None = None,
         max_output_tokens: int = settings.DIALOGUE_TURN_DEFAULT_OUTPUT_TOKENS,
         max_requests: int = settings.DIALOGUE_TURN_MAX_REQUESTS,
+        max_requests_ceiling: int = settings.DIALOGUE_TURN_MAX_REQUESTS,
+        extra_tools: dict[str, tuple[dict[str, Any], CustomToolHandler]] | None = None,
     ) -> DialogueTurnResult:
         """Run one bounded silent dialogue turn on the 1:1 Messenger task agent for a channel."""
         if self._closing or self._closed:
@@ -703,18 +707,28 @@ class ChannelService:
             low=settings.DIALOGUE_TURN_MIN_OUTPUT_TOKENS,
             high=settings.DIALOGUE_TURN_MAX_OUTPUT_TOKENS,
         )
-        clamped_reqs = _clamp_int(
-            max_requests,
+        effective_ceiling = _clamp_int(
+            max_requests_ceiling,
             default=settings.DIALOGUE_TURN_MAX_REQUESTS,
             low=1,
-            high=settings.DIALOGUE_TURN_MAX_REQUESTS,
+            high=settings.DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS,
+        )
+        clamped_reqs = _clamp_int(
+            max_requests,
+            default=min(settings.DIALOGUE_TURN_MAX_REQUESTS, effective_ceiling),
+            low=1,
+            high=effective_ceiling,
         )
         policy = MemoryAccessPolicy(
             scope=str(memory_scope or SCOPE_MAIN).strip(),
             subjects=tuple(subjects or ()),
+            boundary_subjects=(
+                tuple(boundary_subjects) if boundary_subjects is not None else None
+            ),
             max_tokens=settings.DIALOGUE_MEMORY_RECALL_MAX_TOKENS,
             allow_propose=False,
             context_tier=str(context_tier or CONTEXT_TIER_SCREEN).strip(),
+            expand_cross_group=bool(expand_cross_group),
         ).normalized()
         validated_images = validate_inbound_images(images)
 
@@ -804,6 +818,7 @@ class ChannelService:
                     max_requests=clamped_reqs,
                     policy=policy,
                     language=language,
+                    extra_tools=extra_tools,
                 )
         finally:
             if current_task is not None:
@@ -824,6 +839,7 @@ class ChannelService:
         max_requests: int,
         policy: MemoryAccessPolicy,
         language: str | None,
+        extra_tools: dict[str, tuple[dict[str, Any], CustomToolHandler]] | None = None,
     ) -> DialogueTurnResult:
         from nekopower.host.templates import (
             MESSENGER_WITHHELD,
@@ -924,6 +940,10 @@ class ChannelService:
         disabled_tools = sorted(template.withheld() | baseline_withheld | {"report"})
         turn_id = f"dialogue:{session.id}:{uuid.uuid4().hex[:12]}"
         custom_tools = self._build_dialogue_tools(lanlan_name=lanlan_name, language=language, policy=policy)
+        if extra_tools:
+            for tool_name, tool_entry in extra_tools.items():
+                if tool_name not in custom_tools:
+                    custom_tools[tool_name] = tool_entry
         budget_state: dict[str, Any] = {
             "free": bool(is_free),
             "usage_limit_tokens": usage_limit_tokens,

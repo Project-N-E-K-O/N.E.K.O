@@ -61,6 +61,7 @@ from typing import Any, Literal
 from nekopower.host.board import Board
 from nekopower.host.capabilities import BuiltinCapabilities, CapabilityRegistry
 from nekopower.host.channel import ChannelService, DialogueTurnResult
+from nekopower.host.channel_adapter import DownlinkPusher, ExternalChannelAdapter, PrefilterFn
 from nekopower.host.cron import CronScheduler
 from nekopower.host.decision import ConfiguredDecisionLLM, DecisionLLM, DecisionModel, LexicalDecisionModel
 from nekopower.host.memory_bridge import MemoryBridge, NullMemoryBridge
@@ -188,6 +189,9 @@ class NekoPowerHost:
         model_slots: Any = None,
         capability_enabler: Any = None,
         memory_bridge: MemoryBridge | None = None,
+        downlink_pusher: DownlinkPusher | None = None,
+        channel_prefilter: PrefilterFn | None = None,
+        default_lanlan_provider: Callable[[], str] | None = None,
     ) -> None:
         self.paths = HostPaths(root)
         # What she and the user said lately, from which a commission that
@@ -407,6 +411,17 @@ class NekoPowerHost:
             usage_limit_store=self.usage_limit_store,
             enabled=enabled,
         )
+        # External messaging channel bridge (ZMQ plugins, outbox, notes, seen-state).
+        self.channel_adapter = ExternalChannelAdapter(
+            ledger=self.ledger,
+            paths=self.paths,
+            channels=self.channels,
+            memory_bridge=self.memory_bridge,
+            downlink_pusher=downlink_pusher,
+            prefilter_fn=channel_prefilter,
+            default_lanlan_provider=default_lanlan_provider,
+        )
+        self.task_agents.set_dialogue_compacted_callback(self.channel_adapter.forget_seen_for_session)
         # Set when shutting down starts; the task finishes when it is done.
         self._shut_down = False
         # Changes of where a project works that are under way: kept so that they are carried through.
@@ -3214,6 +3229,7 @@ class NekoPowerHost:
             # What waits stays on record for the next run.
             ("wakes", self.wakes.close),
             ("cron", self.cron.close),
+            ("external channels", self.channel_adapter.shutdown),
             ("dialogue channels", self.channels.close),
             ("task brain", self.brain.close),
             ("task_agents", self.task_agents.shutdown),

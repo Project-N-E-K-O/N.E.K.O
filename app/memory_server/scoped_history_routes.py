@@ -1036,21 +1036,58 @@ async def _get_scoped_context(lanlan_name: str, req: ScopedContextRequest):
         )
     if not req.subjects or len(req.subjects) > 8:
         raise HTTPException(status_code=422, detail="subjects must contain 1..8 items")
-    # Fold FIRST, then expand: the ``1..8`` check above runs on the raw request
-    # and folding can only shrink the slot list, so the wire contract still
-    # holds. Authorization uses the flattened expansion, while rendering gets
-    # the participant groups so budget, heading and id stay one-per-person.
-    groups, subjects = _fold_request_subjects(req.subjects)
-    # The render the weekly scoped review reads too (one definition, so the
-    # two cannot drift). It refreshes suppressions first: their expiry only
-    # happens there, and group-only deployments never reach /new_dialog, so
-    # without it a scoped reflection stays invisible after its first
-    # suppression.
-    from memory.introspection import arender_scoped_injected_memory
+    from memory.introspection import arender_scoped_injected_memory, _filter_live_messenger_notes
+
+    preloaded_notes: list[dict] | None = None
+    if req.expand_cross_group_participants:
+        from memory.scopes import persona_subject_from_section, subject_from_entry
+
+        known_subjects = set()
+        persona = await _routes.runtime.persona_manager.aensure_persona(lanlan_name)
+        for sec_key, section in (persona or {}).items():
+            if not isinstance(section, dict):
+                continue
+            sec_subj = persona_subject_from_section(sec_key, section)
+            if sec_subj is not None:
+                known_subjects.add(sec_subj)
+            for fact in section.get("facts") or ():
+                if isinstance(fact, dict):
+                    s = subject_from_entry(fact)
+                    if s is not None:
+                        known_subjects.add(s)
+        for refl in (
+            await _routes.runtime.reflection_engine.aget_pending_reflections(lanlan_name)
+            + await _routes.runtime.reflection_engine.aget_confirmed_reflections(lanlan_name)
+        ):
+            if isinstance(refl, dict):
+                s = subject_from_entry(refl)
+                if s is not None:
+                    known_subjects.add(s)
+        if _routes.runtime.fact_store is not None:
+            try:
+                raw_facts = await _routes.runtime.fact_store.aload_facts(lanlan_name)
+                preloaded_notes = _filter_live_messenger_notes(raw_facts)
+                for note in preloaded_notes:
+                    s = subject_from_entry(note)
+                    if s is not None:
+                        known_subjects.add(s)
+            except Exception as exc:  # noqa: BLE001 - degrade cleanly if fact_store unreadable
+                _routes.logger.warning(f"[scoped] 跨群展开读取笔记失败（降级跳过）: {exc}")
+                preloaded_notes = []
+        groups, subjects = _fold_request_subjects(
+            req.subjects,
+            expand_cross_group_participants=True,
+            known_subjects=known_subjects,
+        )
+    else:
+        groups, subjects = _fold_request_subjects(req.subjects)
 
     rendered = await arender_scoped_injected_memory(
         _routes.runtime.persona_manager, _routes.runtime.reflection_engine, lanlan_name,
-        subjects, participant_groups=groups,
+        subjects,
+        participant_groups=groups,
+        fact_store=_routes.runtime.fact_store,
+        preloaded_scoped_notes=preloaded_notes,
     )
     return PlainTextResponse(rendered)
 

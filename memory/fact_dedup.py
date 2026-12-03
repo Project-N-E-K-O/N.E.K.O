@@ -1476,14 +1476,16 @@ class FactDedupResolver:
             source_trust_protected = False
             if (
                 preference is None
-                and is_private_pair
                 and action == 'replace'
                 and exist_source == 'user_observation'
-                and cand_source == 'ai_disclosure'
+                and (
+                    (is_private_pair and cand_source == 'ai_disclosure')
+                    or cand_source == 'messenger_note'
+                )
             ):
                 logger.info(
-                    "[FactDedup] %s: source 信任保护保留 user_observation existing=%s，覆盖 ai_disclosure replace=%s",
-                    name, exist_id, cand_id,
+                    "[FactDedup] %s: source 信任保护保留 user_observation existing=%s，覆盖 %s replace=%s",
+                    name, exist_id, cand_source, cand_id,
                 )
                 action = 'merge'
                 source_trust_protected = True

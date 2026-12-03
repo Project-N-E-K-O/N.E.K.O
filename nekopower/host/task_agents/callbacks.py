@@ -1263,7 +1263,8 @@ class CallbacksMixin:
         parent_id = commission.parent_id
         parent_sid = self._session_of.get(parent_id) if parent_id else None
         return (
-            commission.id in self._tainted_commissions
+            getattr(commission, "origin_trust_tier", "T0") == "T2"
+            or commission.id in self._tainted_commissions
             or bool(self._pending_input_taint.get(commission.id))
             or bool(parent_id and self._pending_input_taint.get(parent_id))
             or bool(commission.session_id and commission.session_id in self._tainted_sessions)

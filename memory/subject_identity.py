@@ -294,8 +294,89 @@ def canonical_subject(subject: MemorySubject, snap: Any = None) -> MemorySubject
     return built if built is not None else subject
 
 
+def expand_cross_group_subjects(
+    subjects: Iterable[MemorySubject] | None,
+    snap: Any = None,
+    known_subjects: Iterable[MemorySubject] | None = None,
+) -> tuple[ParticipantGroup, ...]:
+    """Expand default-scope ``group_participant`` subjects across groups on the same platform.
+
+    Decision 3B contract:
+    - Strictly obeys N-1: only default-scope ``group_participant`` subjects expand;
+      any custom scope (such as ``scope="dm"``) stays isolated verbatim.
+    - Strictly obeys N-2: never calls ``dataclasses.replace``; uses existing valid
+      ``MemorySubject`` objects from ``known_subjects`` or constructor-built subjects.
+    - Zero extra disk IO: callers pass the already-loaded ``known_subjects`` keys.
+    - Collapses all groups of the same person on the same platform into ONE
+      ``ParticipantGroup`` slot so per-person budgets and the 1..8 slot cap hold.
+    """
+    loaded_known = [
+        ks for ks in (known_subjects or ())
+        if isinstance(ks, MemorySubject)
+        and ks.kind == SUBJECT_GROUP_PARTICIPANT
+        and _is_default_scope(ks)
+    ]
+    known_by_platform_actor: dict[tuple[str, str], list[MemorySubject]] = {}
+    for ks in loaded_known:
+        ks_platform, _ks_conv, ks_actor = _split_subject(ks)
+        if ks_actor is not None:
+            known_by_platform_actor.setdefault((ks_platform, ks_actor), []).append(ks)
+
+    groups: list[ParticipantGroup] = []
+    index: dict[tuple, int] = {}
+    pool_loaded = bool(snap is not None and getattr(snap, "loaded", False))
+
+    for subject in subjects or ():
+        if subject.kind == SUBJECT_GROUP_PARTICIPANT and _is_default_scope(subject):
+            platform, _conversation, actor = _split_subject(subject)
+            entity_id = None
+            allowed_actors: list[str] = []
+            if actor is not None:
+                allowed_actors.append(actor)
+                if pool_loaded:
+                    account_id = _account_of(subject, platform, actor)
+                    if account_id is not None:
+                        entity_id = snap.entity_of(account_id)
+                        if entity_id is not None:
+                            for member_account in snap.accounts_of(account_id):
+                                mp, _, ma = str(member_account).partition(":")
+                                if mp == platform and ma and ma not in allowed_actors:
+                                    allowed_actors.append(ma)
+            slot_key: tuple = (SUBJECT_PARTICIPANT, entity_id or actor or subject.subject_id, platform)
+            members_list: list[MemorySubject] = list(expand_subject(subject, snap))
+            seen_markers = {(m.key, m.scope) for m in members_list}
+            for act in allowed_actors:
+                for matched in known_by_platform_actor.get((platform, act), ()):
+                    marker = (matched.key, matched.scope)
+                    if marker not in seen_markers:
+                        seen_markers.add(marker)
+                        members_list.append(matched)
+            members = tuple(members_list)
+        else:
+            slot_key = participant_key(subject, snap)
+            members = expand_subject(subject, snap)
+
+        position = index.get(slot_key)
+        if position is None:
+            index[slot_key] = len(groups)
+            primary = canonical_subject(subject, snap)
+            if (primary.key, primary.scope) not in {(m.key, m.scope) for m in members}:
+                primary = subject
+            groups.append(ParticipantGroup.of(primary, members))
+            continue
+        existing = groups[position]
+        groups[position] = ParticipantGroup.of(
+            existing.primary, (*existing.members, *members, subject),
+        )
+    return tuple(groups)
+
+
 def fold_participants(
-    subjects: Iterable[MemorySubject] | None, snap: Any = None,
+    subjects: Iterable[MemorySubject] | None,
+    snap: Any = None,
+    *,
+    expand_cross_group_participants: bool = False,
+    known_subjects: Iterable[MemorySubject] | None = None,
 ) -> tuple[ParticipantGroup, ...]:
     """Fold a request's subject list into one slot per participant.
 
@@ -311,6 +392,8 @@ def fold_participants(
     render budget priority. Folding can only SHRINK the slot list, so the wire's
     ``1..8`` check (which runs before folding) still holds.
     """
+    if expand_cross_group_participants:
+        return expand_cross_group_subjects(subjects, snap, known_subjects)
     groups: list[ParticipantGroup] = []
     index: dict[tuple, int] = {}
     for subject in subjects or ():

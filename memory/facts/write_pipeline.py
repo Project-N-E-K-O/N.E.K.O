@@ -39,10 +39,10 @@ from ._shared import (
 
 class WritePipelineMixin:
     # Source-tier whitelist. 'user_observation' = ground truth from path A user messages;
-    # 'ai_disclosure' = path B AI disclosures/screen context (lower trust tier).
-    # Legacy facts without source fall back to 'user_observation' (backward-compatible: all facts
-    # before this PR came from user messages).
-    _SOURCE_VALUES = frozenset({'user_observation', 'ai_disclosure'})
+    # 'ai_disclosure' = path B AI disclosures/screen context (lower trust tier);
+    # 'messenger_note' = scoped real-time notes filed by external messenger channels
+    # (never allowed on legacy_private rows).
+    _SOURCE_VALUES = frozenset({'user_observation', 'ai_disclosure', 'messenger_note'})
 
     _SOURCE_DEFAULT = 'user_observation'
 
@@ -744,6 +744,9 @@ class WritePipelineMixin:
                     source = raw_source
                 else:
                     source = default_source
+                # Fail-closed: messenger_note is strictly scoped and must never enter legacy_private.
+                if source == 'messenger_note' and memory_subject is None:
+                    continue
 
                 # Stage 1: SHA-256 exact dedup（+ source monotonic upgrade）。
                 # Daily import uses event_date + text as exact key: same-day retries remain idempotent,
