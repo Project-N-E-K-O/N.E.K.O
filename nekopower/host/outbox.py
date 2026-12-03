@@ -28,6 +28,8 @@ Kinds of rows the host writes:
 * ``question``    - a commission waits for the user to answer or approve.
 * ``correction``  - the second round overturned the receipt she was given.
 * ``receipt``     - a first round that took longer than its budget concluded.
+* ``self_settings_turn_check`` - a settings-scoped turn check handed off to
+  ``main_server`` (dropped if older than ``SELF_SETTINGS_TURN_CHECK_TTL_SECONDS``).
 
 Without a ``send`` callable nothing is sent and rows stay in the table; the
 callable is attached when the host is connected to the main dialogue.
@@ -111,6 +113,18 @@ class OutboxSender:
                 if state == "stale":
                     # Stored after the commission stopped waiting, when
                     # nothing removed it: out of date, and dropped here.
+                    await self._ledger.outbox_drop(item.id)
+                    continue
+            if item.kind == "self_settings_turn_check":
+                from config.nekopower_settings import SELF_SETTINGS_TURN_CHECK_TTL_SECONDS
+
+                raw_created = (item.payload or {}).get("created_at")
+                try:
+                    created_at = float(raw_created) if raw_created is not None else float(item.created_at)
+                except (TypeError, ValueError):
+                    created_at = float(item.created_at)
+                if self._clock() - created_at > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS:
+                    # Drop expired turn-check handoffs (including after a cold restart).
                     await self._ledger.outbox_drop(item.id)
                     continue
             try:

@@ -189,6 +189,11 @@ async def _record_ledger_change_shielded(
     return change, None
 
 
+def get_settings_write_generation() -> int:
+    """Return the current monotonic settings-write generation counter."""
+    return _settings_write_generation
+
+
 def bump_settings_write_generation() -> int:
     """Advance the monotonic settings-write generation after any setting mutation or card emission."""
     global _settings_write_generation
@@ -2785,6 +2790,96 @@ async def rollback_change(
     return rollback_resp
 
 
+async def collect_extractor_hints(
+    lang: str,
+    *,
+    config_manager: Any = None,
+) -> tuple[str, str, dict[str, dict[str, Any]] | None]:
+    """Collect available voice and persona preset hints for the recognition-tier extractor."""
+    norm_lang = normalize_self_settings_lang(lang)
+    cm = config_manager or _get_config_manager()
+    voice_catalog: dict[str, dict[str, Any]] | None = None
+    voices_text = ""
+    presets_text = ""
+    try:
+        voice_catalog = await _collect_available_voices(cm)
+        entries: list[str] = []
+        for vid, meta in list(voice_catalog.items())[:20]:
+            display = ""
+            if isinstance(meta, dict):
+                display = str(
+                    meta.get("display_name")
+                    or meta.get("name")
+                    or meta.get("title")
+                    or meta.get("voice_name")
+                    or ""
+                ).strip()
+            entries.append(f"{vid}({display})" if display and display != vid else vid)
+        voices_text = ", ".join(entries)
+    except Exception:
+        voices_text = ""
+    try:
+        presets = list_persona_presets(lang=normalize_language_code(norm_lang, format="full"))
+        presets_text = ", ".join(f"{p.get('preset_id')}({p.get('display_name')})" for p in presets[:12])
+    except Exception:
+        presets_text = ""
+    return voices_text, presets_text, voice_catalog
+
+
+async def inspect_setting_for_unable(
+    spec: SettingSpec,
+    *,
+    lanlan_name: str,
+    lang: str,
+    session_manager: dict | None = None,
+    config_manager: Any = None,
+) -> tuple[bool, str]:
+    """Return ``(is_blocked, summary)`` for a turn-check ``unable`` verdict on ``spec``.
+
+    Non-writable specs (``DENIED``/``GUIDED``), remote-backend screenshot saves,
+    active voice-session startup blocks (C4), and empty voice catalogs all block
+    ``can_do`` so valid refusals are accepted silently.
+    """
+    norm_lang = normalize_self_settings_lang(lang)
+    if not spec.is_writable:
+        report = _conflict_checker.check(spec, None, lang=norm_lang)
+        summary = report.blocks[0].summary_for_character if report.blocks else ""
+        return True, summary
+    if spec.storage == "screenshot" and is_remote_backend_deployment():
+        return True, loc_self_settings(RESULT_REMOTE_ONLY_LOCAL, norm_lang)
+
+    state = await _read_current_setting_state(spec, lanlan_name, session_manager=session_manager)
+    voice_valid: bool | None = None
+    if spec.key == "character.voice_id":
+        cm = config_manager or _get_config_manager()
+        try:
+            catalog = await _collect_available_voices(cm)
+            if not catalog:
+                voice_valid = False
+        except Exception:
+            voice_valid = None
+
+    report = _conflict_checker.check(
+        spec,
+        None,
+        lang=norm_lang,
+        conversation_settings=state.get("conversation_settings"),
+        character_payload=state.get("character_payload"),
+        voice_valid=voice_valid,
+        voice_session_starting=bool(state.get("voice_session_starting")),
+    )
+    if report.has_block:
+        return True, report.blocks[0].summary_for_character
+    return False, ""
+
+
+def inspect_non_writable_block(spec: SettingSpec, *, lang: str) -> str:
+    """Return the character-facing block summary for a ``DENIED``/``GUIDED`` spec."""
+    norm_lang = normalize_self_settings_lang(lang)
+    report = _conflict_checker.check(spec, None, lang=norm_lang)
+    return report.blocks[0].summary_for_character if report.blocks else ""
+
+
 async def handle_self_settings_action(
     *,
     lanlan_name: str,
@@ -2797,6 +2892,8 @@ async def handle_self_settings_action(
     session_manager: dict | None = None,
     ledger: SelfSettingsLedger | None = None,
     abort_if_stale: Callable[[], bool] | None = None,
+    pre_extracted: Any = None,
+    cached_voice_catalog: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Structured core handler returning text for the LLM, write flag, and metadata."""
     norm_lang = normalize_self_settings_lang(lang)
@@ -2805,48 +2902,30 @@ async def handle_self_settings_action(
     has_user_utterance = bool((raw_user_text or "").strip())
 
     # Lazily collect available voices and persona presets only when LLM extractor runs.
-    cached_voice_catalog: dict[str, dict[str, Any]] | None = None
+    resolved_voice_catalog: dict[str, dict[str, Any]] | None = cached_voice_catalog
 
     async def _load_extractor_hints() -> tuple[str, str]:
-        nonlocal cached_voice_catalog
+        nonlocal resolved_voice_catalog
         if (action or "").strip().lower() not in ("set", "get"):
             return "", ""
-        voices_text = ""
-        presets_text = ""
-        try:
-            cached_voice_catalog = await _collect_available_voices(cm)
-            entries: list[str] = []
-            for vid, meta in list(cached_voice_catalog.items())[:20]:
-                display = ""
-                if isinstance(meta, dict):
-                    display = str(
-                        meta.get("display_name")
-                        or meta.get("name")
-                        or meta.get("title")
-                        or meta.get("voice_name")
-                        or ""
-                    ).strip()
-                entries.append(f"{vid}({display})" if display and display != vid else vid)
-            voices_text = ", ".join(entries)
-        except Exception:
-            voices_text = ""
-        try:
-            presets = list_persona_presets(lang=normalize_language_code(norm_lang, format="full"))
-            presets_text = ", ".join(f"{p.get('preset_id')}({p.get('display_name')})" for p in presets[:12])
-        except Exception:
-            presets_text = ""
+        voices_text, presets_text, voice_catalog = await collect_extractor_hints(norm_lang, config_manager=cm)
+        resolved_voice_catalog = voice_catalog
         return voices_text, presets_text
 
-    parsed = await extract_self_settings_intent(
-        action=action,
-        request=request,
-        raw_user_text=raw_user_text,
-        hints_provider=_load_extractor_hints,
-        config_manager=cm,
-    )
+    if pre_extracted is not None:
+        parsed = pre_extracted
+    else:
+        parsed = await extract_self_settings_intent(
+            action=action,
+            request=request,
+            raw_user_text=raw_user_text,
+            hints_provider=_load_extractor_hints,
+            config_manager=cm,
+        )
     if parsed is None:
         return {
             "status": "invalid",
+            "reason": "no_setting_match",
             "text": loc_self_settings(RESULT_INVALID_REQUEST, norm_lang),
             "acted": False,
         }
@@ -2863,6 +2942,7 @@ async def handle_self_settings_action(
             if named_spec is None:
                 return {
                     "status": "invalid",
+                    "reason": "no_setting_match",
                     "text": loc_self_settings(RESULT_INVALID_REQUEST, norm_lang),
                     "acted": False,
                 }
@@ -3057,6 +3137,7 @@ async def handle_self_settings_action(
     if spec is None:
         return {
             "status": "invalid",
+            "reason": "no_setting_match",
             "text": loc_self_settings(RESULT_INVALID_REQUEST, norm_lang),
             "acted": False,
         }
@@ -3125,6 +3206,8 @@ async def handle_self_settings_action(
     if not ok:
         return {
             "status": "invalid",
+            "reason": "invalid_value",
+            "setting_key": spec.key,
             "text": loc_self_settings(RESULT_INVALID_REQUEST, norm_lang),
             "acted": False,
         }
@@ -3135,7 +3218,7 @@ async def handle_self_settings_action(
         resolved_voice, voice_valid = await _resolve_voice_candidate(
             cm,
             str(target_value),
-            catalog=cached_voice_catalog,
+            catalog=resolved_voice_catalog,
         )
         target_value = resolved_voice
     elif spec.key == "character.persona_preset":
@@ -3143,6 +3226,8 @@ async def handle_self_settings_action(
         if not preset_ok:
             return {
                 "status": "invalid",
+                "reason": "invalid_value",
+                "setting_key": spec.key,
                 "text": loc_self_settings(RESULT_INVALID_REQUEST, norm_lang),
                 "acted": False,
             }
@@ -3314,8 +3399,9 @@ async def execute_tool_call(
     websocket: Any = None,
     session_manager: dict | None = None,
     abort_if_stale: Callable[[], bool] | None = None,
-) -> tuple[str, bool]:
-    """Main-session 2-param tool entry point returning ``(text_for_llm, acted_write_or_card)``."""
+    return_result: bool = False,
+) -> tuple[str, bool] | dict[str, Any]:
+    """Main-session 2-param tool entry point returning ``(text_for_llm, acted_write_or_card)`` or the full result dict."""
     args = arguments if isinstance(arguments, dict) else {}
     action = str(args.get("action") or "").strip().lower()
     request = str(args.get("request") or "").strip()
@@ -3331,4 +3417,6 @@ async def execute_tool_call(
         session_manager=session_manager,
         abort_if_stale=abort_if_stale,
     )
+    if return_result:
+        return res
     return str(res.get("text") or ""), bool(res.get("acted"))

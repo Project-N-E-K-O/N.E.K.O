@@ -1313,6 +1313,50 @@ def _get_session_render_language(name):
     return getattr(manager, "_conversation_render_language", None)
 
 
+def _is_session_agent_enabled(name) -> bool:
+    """Return whether NekoPower is enabled for ``name``'s live session."""
+    manager = _get_session_manager(name)
+    if manager is None:
+        return False
+    check = getattr(manager, "_is_agent_enabled", None)
+    if callable(check):
+        try:
+            return bool(check())
+        except Exception:
+            return False
+    return bool((getattr(manager, "agent_flags", None) or {}).get("agent_enabled", False))
+
+
+def _get_session_conversation_id(name) -> Optional[str]:
+    """Return the active conversation identifier for ``name``'s live session."""
+    from main_logic.self_settings.turn_check import get_live_conversation_id
+
+    return get_live_conversation_id(_get_session_manager(name))
+
+
+_self_settings_turn_check_tasks: set[asyncio.Task] = set()
+
+
+def _spawn_self_settings_turn_check_task(coro) -> asyncio.Task:
+    """Track an in-flight self-settings turn-check coroutine without blocking the ZMQ dispatcher."""
+    task = asyncio.create_task(coro)
+    _self_settings_turn_check_tasks.add(task)
+
+    def _done(done_task: asyncio.Task) -> None:
+        _self_settings_turn_check_tasks.discard(done_task)
+        if done_task.cancelled():
+            return
+        exc = done_task.exception()
+        if exc is not None:
+            logger.warning(
+                "[EventBus] self_settings_turn_check task failed (exc_type=%s)",
+                type(exc).__name__,
+            )
+
+    task.add_done_callback(_done)
+    return task
+
+
 try:
     from main_logic.topic.delivery import register_topic_session_manager_getter
 
@@ -1501,6 +1545,17 @@ async def _handle_agent_event(event: dict):
                 lanlan,
             )
             notify_turn_check_ack(str(event.get("event_id") or ""))
+            return
+
+        if event_type == "self_settings_turn_check":
+            from main_logic.self_settings.turn_check import handle_self_settings_turn_check_event
+
+            _spawn_self_settings_turn_check_task(
+                handle_self_settings_turn_check_event(
+                    event,
+                    session_manager_getter=_get_session_manager,
+                )
+            )
             return
 
         if event_type == "voice_bridge_result":
@@ -3010,6 +3065,12 @@ async def _init_character_resources(
                     ),
                     tool_names_provider=(
                         lambda _name=k: _get_session_tool_names(_name)
+                    ),
+                    agent_enabled_provider=(
+                        lambda _name=k: _is_session_agent_enabled(_name)
+                    ),
+                    conversation_id_provider=(
+                        lambda _name=k: _get_session_conversation_id(_name)
                     ),
                 ),
                 name=f"SyncConnector-{k}",

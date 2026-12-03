@@ -346,6 +346,51 @@ class SelfSettingsLedger:
             setting_key=setting_key,
         )
 
+    def _has_recent_applied_change_sync(
+        self,
+        *,
+        lanlan_name: str,
+        setting_key: str,
+        within_seconds: float,
+    ) -> bool:
+        if not setting_key or within_seconds <= 0:
+            return False
+        cutoff = (
+            datetime.fromtimestamp(
+                datetime.now(timezone.utc).timestamp() - float(within_seconds),
+                tz=timezone.utc,
+            )
+            .isoformat(timespec="microseconds")
+            .replace("+00:00", "Z")
+        )
+        clauses = ["status = 'applied'", "setting_key = ?", "created_at >= ?"]
+        params: list[Any] = [setting_key, cutoff]
+        if lanlan_name:
+            clauses.append("(lanlan_name = ? OR target_scope IN ('global', 'user'))")
+            params.append(lanlan_name)
+        sql = (
+            f"SELECT 1 FROM setting_changes WHERE {' AND '.join(clauses)} "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1"
+        )
+        with closing(self._connect_sync()) as conn:
+            row = conn.execute(sql, params).fetchone()
+            return row is not None
+
+    async def has_recent_applied_change(
+        self,
+        lanlan_name: str,
+        setting_key: str,
+        *,
+        within_seconds: float,
+    ) -> bool:
+        """Return whether ``setting_key`` has an applied change (including rollbacks) within ``within_seconds``."""
+        return await asyncio.to_thread(
+            self._has_recent_applied_change_sync,
+            lanlan_name=lanlan_name,
+            setting_key=setting_key,
+            within_seconds=within_seconds,
+        )
+
     def _mark_reverted_sync(self, change_id: str, reverted_by_change_id: str) -> bool:
         with closing(self._connect_sync()) as conn:
             cursor = conn.execute(

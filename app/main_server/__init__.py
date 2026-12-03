@@ -1829,6 +1829,19 @@ async def on_shutdown():
             except Exception as e:
                 logger.debug(f"decision_http_client 清理失败: {e}", exc_info=True)
 
+            try:
+                from utils.turn_check import aclose_turn_check_llm
+
+                shutdown_cancellation = await _run_shutdown_step(
+                    aclose_turn_check_llm,
+                    what="turn_check_llm 清理",
+                    deadline_monotonic=time.monotonic() + 2.0,
+                    pending_cancellation=shutdown_cancellation,
+                    cancellation_budget=cancellation_budget,
+                )
+            except Exception as e:
+                logger.debug(f"turn_check_llm 清理失败: {e}", exc_info=True)
+
         if shutdown_cancellation is not None:
             raise shutdown_cancellation
 

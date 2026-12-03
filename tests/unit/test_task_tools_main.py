@@ -1253,3 +1253,133 @@ async def test_the_end_of_a_reports_speech_is_only_for_its_own_turn(given):
         await manager.handle_proactive_complete(expected_speech_id=given, expected_user_engagement_time=100.0)
 
     assert asked == ["speech-1" if given is None else given]
+
+
+# ---------------------------------------------------------------------------
+# PR 4: Fable §8.2 self_settings definitive status & cross_server ON/OFF split
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "status", "acted", "expected"),
+    [
+        ("set", "applied", True, True),
+        ("set", "card_sent", True, True),
+        ("undo", "rolled_back", True, True),
+        ("set", "unchanged", False, True),
+        ("set", "denied", False, True),
+        ("set", "guided", False, True),
+        ("set", "blocked", False, True),
+        ("undo", "denied", False, True),
+        # Read-only queries and error outcomes must NOT suppress turn-check.
+        ("list", "listed", False, False),
+        ("get", "got", False, False),
+        ("get", "denied", False, False),
+        ("set", "invalid", False, False),
+        ("set", "unavailable", False, False),
+        ("set", "failed", False, False),
+        ("undo", "nothing_to_undo", False, False),
+    ],
+)
+async def test_self_settings_tool_marks_acted_on_definitive_write_outcomes_only(
+    monkeypatch, action, status, acted, expected
+):
+    from main_logic.self_settings import service as self_settings_service
+
+    manager = _manager()
+    manager._register_builtin_tools()
+    manager._latest_user_utterance = "帮我打开字幕"
+    manager.current_speech_id = "speech-def"
+    manager._turn_acted_through_tools = False
+
+    async def _fake_exec(**kwargs):
+        if kwargs.get("return_result"):
+            return {"status": status, "text": "ok", "acted": acted}
+        return ("ok", acted)
+
+    monkeypatch.setattr(self_settings_service, "execute_tool_call", _fake_exec)
+    await manager._on_tool_call(
+        ToolCall(
+            call_id="ss-1",
+            name="self_settings",
+            arguments={"action": action, "request": "字幕"},
+            reply_owner=SimpleNamespace(speech_id="speech-def"),
+        )
+    )
+    assert manager._turn_acted_through_tools is expected
+
+    # Stale turn NEVER marks _turn_acted_through_tools even for definitive statuses.
+    manager._turn_acted_through_tools = False
+    await manager._on_tool_call(
+        ToolCall(
+            call_id="ss-stale",
+            name="self_settings",
+            arguments={"action": "set", "request": "字幕"},
+            reply_owner=SimpleNamespace(speech_id="older-speech"),
+        )
+    )
+    assert manager._turn_acted_through_tools is False
+
+
+@pytest.mark.asyncio
+async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight_supersession(monkeypatch):
+    async def memory(endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+        return True, "", {}
+
+    on_calls: list[str] = []
+    off_calls: list[dict] = []
+    first_started = asyncio.Event()
+    first_cancelled = asyncio.Event()
+    allow_finish = asyncio.Event()
+
+    async def fake_on(lanlan_name, trigger, messages, *, conversation_id=None, language=None):
+        on_calls.append(trigger)
+        return True
+
+    async def fake_off(lanlan_name, *, user_text, reply_text, conversation_id=None, language=None, source_message_ref=None):
+        off_calls.append({"user_text": user_text, "conversation_id": conversation_id})
+        if len(off_calls) == 1:
+            first_started.set()
+            try:
+                await allow_finish.wait()
+            except asyncio.CancelledError:
+                first_cancelled.set()
+                raise
+
+    monkeypatch.setattr(cross_server, "_post_memory_server", memory)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", fake_on)
+    monkeypatch.setattr(cross_server, "_run_local_self_settings_turn_check", fake_off)
+
+    queue: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(
+        cross_server.run_sync_connector(
+            queue,
+            "Lan",
+            config={"monitor": False, "bullet": False},
+            agent_enabled_provider=lambda: False,
+            conversation_id_provider=lambda: "conv-off-1",
+        )
+    )
+    try:
+        # 1. Ordinary chitchat while OFF: 0 calls to ON or OFF sidecar.
+        for item in (_said("今天好累啊"), _replied("辛苦啦"), {"type": "system", "data": "turn end"}):
+            queue.put_nowait(item)
+        await _drained(queue)
+        assert on_calls == []
+        assert off_calls == []
+
+        # 2. Setting cue while OFF: spawns local sidecar ONLY (strictly mutually exclusive with ON).
+        for item in (_said("帮我打开悬浮字幕"), _replied("好，这就开"), {"type": "system", "data": "turn end"}):
+            queue.put_nowait(item)
+        await asyncio.wait_for(first_started.wait(), timeout=2.0)
+        assert on_calls == []
+        assert len(off_calls) == 1 and off_calls[0]["conversation_id"] == "conv-off-1"
+
+        # 3. Newer user input supersedes and cancels the older in-flight OFF sidecar immediately.
+        queue.put_nowait(_said("等等先别管"))
+        await asyncio.wait_for(first_cancelled.wait(), timeout=2.0)
+    finally:
+        allow_finish.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

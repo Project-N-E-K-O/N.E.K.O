@@ -527,6 +527,12 @@ async def send_report(item: Any) -> bool:
             if found is not None:
                 payload["familiar"] = found
         return await _send_main_event({"event_type": "task_result", **payload, "timestamp": _now_iso()})
+    if item.kind == "self_settings_turn_check":
+        return await _send_main_event({
+            "event_type": "self_settings_turn_check",
+            **payload,
+            "timestamp": _now_iso(),
+        })
     text = str(payload.get("text") or "").strip()
     if not text:
         # Nothing to say; a row like this is not worth retrying.

@@ -2271,7 +2271,7 @@ async def test_turn_check_is_one_call_of_the_small_model(answer, kind, task):
 
 @pytest.mark.parametrize("lang", LANGUAGES)
 async def test_turn_check_request_is_the_prompt_and_the_two_sentences(lang):
-    from config.prompts.prompts_nekopower_brain import TURN_CHECK_PROMPT, TURN_CHECK_VERDICTS
+    from config.prompts.prompts_nekopower_brain import TURN_CHECK_PROMPT, TURN_CHECK_SCOPES, TURN_CHECK_VERDICTS
 
     llm = FakeDecisionLLM(turn=[{"verdict": "none"}])
 
@@ -2280,9 +2280,22 @@ async def test_turn_check_request_is_the_prompt_and_the_two_sentences(lang):
     system, user = llm.last("turn_check")
     assert system == {"role": "system", "content": TURN_CHECK_PROMPT[lang]}
     assert user == {"role": "user", "content": "USER: USER-SENTENCE\nREPLY: REPLY-SENTENCE"}
+    assert TURN_CHECK_SCOPES == ("settings", "external", "both")
     # The identifiers the answer is parsed by are in the prompt of every language.
-    for needle in (*TURN_CHECK_VERDICTS, '"verdict"', '"task"'):
+    for needle in (*TURN_CHECK_VERDICTS, *TURN_CHECK_SCOPES, '"verdict"', '"scope"', '"task"'):
         assert needle in system["content"], f"{lang}: {needle} missing"
+
+
+_TURN_CHECK_PROMPT_MAX_TOKENS_BY_LANG = {
+    "zh": 295,
+    "zh-TW": 340,
+    "en": 305,
+    "ja": 410,
+    "ko": 355,
+    "ru": 330,
+    "es": 320,
+    "pt": 305,
+}
 
 
 @pytest.mark.parametrize("lang", LANGUAGES)
@@ -2290,9 +2303,8 @@ def test_fixed_part_of_the_turn_check_stays_small(lang):
     from config.prompts.prompts_nekopower_brain import TURN_CHECK_PROMPT
     from utils.tokenize import count_tokens
 
-    # With both sentences capped at 300 tokens each, one check stays below
-    # 950 tokens of input; a usual one is around 0.4k.
-    assert count_tokens(TURN_CHECK_PROMPT[lang]) <= 340
+    # Per-locale ceilings with ~30 token headroom over Clean-C measurements.
+    assert count_tokens(TURN_CHECK_PROMPT[lang]) <= _TURN_CHECK_PROMPT_MAX_TOKENS_BY_LANG[lang]
 
 
 async def test_answer_with_also_new_carries_unrelated_task_and_preserves_choice_isolation():

@@ -166,6 +166,28 @@ async def _publish_turn_check_with_fallback(lanlan_name: str, trigger: str, mess
     return False
 
 
+async def _run_local_self_settings_turn_check(
+    lanlan_name: str,
+    *,
+    user_text: str,
+    reply_text: str,
+    conversation_id: str | None = None,
+    language: str | None = None,
+    source_message_ref: str | None = None,
+):
+    """Run the NekoPower-OFF in-process self-settings turn check."""
+    from main_logic.self_settings.turn_check import run_local_self_settings_turn_check
+
+    return await run_local_self_settings_turn_check(
+        lanlan_name=lanlan_name,
+        user_text=user_text,
+        reply_text=reply_text,
+        lang=language or "en",
+        conversation_id=conversation_id,
+        source_message_ref=source_message_ref,
+    )
+
+
 def normalize_text(text):  # Perform basic text preprocessing.
     text = text.strip()
     text = replace_blank(text)
@@ -976,6 +998,8 @@ async def run_sync_connector(
     render_language_provider=None,
     monitor_auth_token: str | None = MONITOR_TOKEN or None,
     tool_names_provider=None,
+    agent_enabled_provider=None,
+    conversation_id_provider=None,
 ):
     """Async-native sync connector, running on the caller's main event loop.
 
@@ -1032,6 +1056,79 @@ async def run_sync_connector(
             logger.debug("[%s] render language provider failed: %s", lanlan_name, exc)
             return None
         return selected if is_supported_language_code(selected) else None
+
+    def _is_agent_enabled() -> bool:
+        if not callable(agent_enabled_provider):
+            # Default True preserves legacy unit tests that run cross_server without a session manager.
+            return True
+        try:
+            return bool(agent_enabled_provider())
+        except Exception as exc:
+            logger.debug("[%s] agent_enabled provider failed: %s", lanlan_name, exc)
+            return False
+
+    def _current_conversation_id() -> str | None:
+        if not callable(conversation_id_provider):
+            return None
+        try:
+            cid = conversation_id_provider()
+        except Exception as exc:
+            logger.debug("[%s] conversation_id provider failed: %s", lanlan_name, exc)
+            return None
+        return cid.strip() if isinstance(cid, str) and cid.strip() else None
+
+    local_turn_check_task: asyncio.Task[Any] | None = None
+
+    def _cancel_local_turn_check() -> None:
+        nonlocal local_turn_check_task
+        task, local_turn_check_task = local_turn_check_task, None
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _start_local_self_settings_turn_check(messages: list[dict], *, conversation_id: str | None, language: str | None) -> bool:
+        nonlocal local_turn_check_task
+        _cancel_local_turn_check()
+        turn = _turn_to_check(messages)
+        if turn is None:
+            return False
+        user_text, reply_text, _has_attachments, source_ref = turn
+        if not user_text.strip():
+            return False
+        from utils.turn_check import looks_like_settings_request
+
+        if not looks_like_settings_request(user_text, reply_text):
+            return False
+
+        async def _runner() -> None:
+            try:
+                await _run_local_self_settings_turn_check(
+                    lanlan_name,
+                    user_text=user_text,
+                    reply_text=reply_text,
+                    conversation_id=conversation_id,
+                    language=language,
+                    source_message_ref=source_ref,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("[%s] local self_settings turn check failed: %s", lanlan_name, type(exc).__name__)
+
+        task = asyncio.create_task(_runner(), name=f"LocalSelfSettingsTurnCheck-{lanlan_name}")
+        local_turn_check_task = task
+
+        def _clear_slot(done_task: asyncio.Task[Any]) -> None:
+            nonlocal local_turn_check_task
+            if local_turn_check_task is done_task:
+                local_turn_check_task = None
+            if done_task.cancelled():
+                return
+            exc = done_task.exception()
+            if exc is not None:
+                logger.debug("[%s] local self_settings turn check raised: %s", lanlan_name, type(exc).__name__)
+
+        task.add_done_callback(_clear_slot)
+        return True
 
     def _normalized_reply(text: str) -> str:
         tool_names = None
@@ -1423,6 +1520,7 @@ async def run_sync_connector(
                             if user_input_cache == '':
                                 user_input_proof = message['data'].get('chat_original_source')
                                 await _try_send_json(sync_slot, {'type': 'user_activity'})  # Interrupt frontend audio playback.
+                            _cancel_local_turn_check()
                             user_input_cache += data
                             # Send user transcripts to monitor for secondary-terminal display.
                             if data:
@@ -1479,6 +1577,7 @@ async def run_sync_connector(
                                 ))
 
                             if message["data"] == "renew session":
+                                _cancel_local_turn_check()
                                 # Check shutdown state.
                                 if shutdown_event.is_set():
                                     logger.info(f"[{lanlan_name}] 进程正在关闭，跳过renew session处理")
@@ -1699,15 +1798,25 @@ async def run_sync_connector(
                                             and not is_agent_callback_turn_end
                                             and not acted_through_tools
                                         ):
-                                            sent = await _publish_turn_check_with_fallback(
-                                                lanlan_name=lanlan_name,
-                                                trigger="turn_end",
-                                                messages=recent,
-                                                conversation_id=uuid.uuid4().hex,
-                                                language=_current_analyze_language(),
-                                            )
-                                            if sent:
-                                                logger.debug(f"[{lanlan_name}] turn check sent (turn_end), messages={len(recent)}")
+                                            if _is_agent_enabled():
+                                                _cancel_local_turn_check()
+                                                sent = await _publish_turn_check_with_fallback(
+                                                    lanlan_name=lanlan_name,
+                                                    trigger="turn_end",
+                                                    messages=recent,
+                                                    conversation_id=_current_conversation_id() or uuid.uuid4().hex,
+                                                    language=_current_analyze_language(),
+                                                )
+                                                if sent:
+                                                    logger.debug(f"[{lanlan_name}] turn check sent (turn_end), messages={len(recent)}")
+                                            else:
+                                                _start_local_self_settings_turn_check(
+                                                    recent,
+                                                    conversation_id=_current_conversation_id(),
+                                                    language=_current_analyze_language(),
+                                                )
+                                        elif acted_through_tools:
+                                            _cancel_local_turn_check()
                                     except asyncio.TimeoutError:
                                         logger.debug(f"[{lanlan_name}] 发送轮次核对请求超时")
                                     except RuntimeError as e:
@@ -1733,6 +1842,7 @@ async def run_sync_connector(
                                     ))
 
                             elif message["data"] == 'session end': # Current session ended.
+                                _cancel_local_turn_check()
                                 is_context_reset_barrier = callable(
                                     message.get("_after_memory_settlement")
                                 )
@@ -1798,15 +1908,16 @@ async def run_sync_connector(
                                             # her words now could dispatch the same task again.
                                             logger.debug(f"[{lanlan_name}] turn check skipped (acted through a tool before session end)")
                                         elif recent and has_user and cut_off_mid_turn:
-                                            sent = await _publish_turn_check_with_fallback(
-                                                lanlan_name=lanlan_name,
-                                                trigger="session_end",
-                                                messages=recent,
-                                                conversation_id=uuid.uuid4().hex,
-                                                language=_current_analyze_language(),
-                                            )
-                                            if sent:
-                                                logger.debug(f"[{lanlan_name}] turn check sent (session_end), messages={len(recent)}")
+                                            if _is_agent_enabled():
+                                                sent = await _publish_turn_check_with_fallback(
+                                                    lanlan_name=lanlan_name,
+                                                    trigger="session_end",
+                                                    messages=recent,
+                                                    conversation_id=_current_conversation_id() or uuid.uuid4().hex,
+                                                    language=_current_analyze_language(),
+                                                )
+                                                if sent:
+                                                    logger.debug(f"[{lanlan_name}] turn check sent (session_end), messages={len(recent)}")
                                     except asyncio.TimeoutError:
                                         logger.debug(f"[{lanlan_name}] 发送轮次核对请求超时 (session end)")
                                     except RuntimeError as e:
@@ -1886,6 +1997,11 @@ async def run_sync_connector(
     except asyncio.CancelledError:
         raise
     finally:
+        # Cancel any in-flight NekoPower-OFF local turn check before tearing down.
+        pending_local = local_turn_check_task
+        _cancel_local_turn_check()
+        if pending_local is not None:
+            await asyncio.gather(pending_local, return_exceptions=True)
         # Give queued writes (a session-end settlement, say) a bounded chance to go out. The
         # character stop path waits 3 s for this task, so leave room for the cleanup below; what
         # is still queued after that is dropped, and a pending barrier falls back to its caller's

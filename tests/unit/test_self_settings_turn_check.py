@@ -1,0 +1,958 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Unit and real-ZMQ integration tests for the self-settings turn-check sidecar (PR 4)."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import logging
+import socket
+import time
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from main_logic import agent_event_bus as bus
+from main_logic.proactive_delivery import ProactiveDeliveryManager
+from main_logic.self_settings import (
+    SelfSettingsLedger,
+    cards,
+    extractor,
+    ledger as ledger_mod,
+    service,
+    turn_check as ss_turn_check,
+)
+from tests.unit.nekopower.host_fakes import FakeDecisionLLM, pick_plugin, wait_until
+from tests.unit.nekopower.plugin_server_fake import FakePluginServer, entry, finish, plugin
+
+pytestmark = pytest.mark.unit
+
+
+class _FakeWebSocket:
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+
+    async def send_json(self, payload: dict[str, Any]) -> None:
+        self.sent.append(copy.deepcopy(payload))
+
+
+class _FakeManager:
+    def __init__(
+        self,
+        lanlan_name: str = "Lan",
+        *,
+        conversation_id: str = "conv-live-1",
+        is_active: bool = True,
+    ) -> None:
+        self.lanlan_name = lanlan_name
+        self.conversation_id = conversation_id
+        self.is_active = is_active
+        self.user_language = "zh"
+        self.websocket = _FakeWebSocket()
+        self.passive_callbacks: list[dict[str, Any]] = []
+        self.proactive_callbacks: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+    def enqueue_agent_callback(self, callback: dict[str, Any]) -> None:
+        self.passive_callbacks.append(copy.deepcopy(callback))
+
+    def submit_proactive_callback(self, callback: dict[str, Any], **kwargs: Any) -> None:
+        self.proactive_callbacks.append((copy.deepcopy(callback), dict(kwargs)))
+
+
+def _free_tcp_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@pytest.fixture
+def env(tmp_path: Any, monkeypatch: pytest.MonkeyPatch):
+    """Isolated self-settings store, ledger, cards, and live manager for each test."""
+    from pathlib import Path
+    from utils import chat_avatar_connections, preferences as real_prefs
+    from utils.config_manager import ConfigManager
+
+    cards.reset_for_tests()
+    service.reset_host_for_tests()
+    ss_turn_check.reset_for_tests()
+
+    real_docs = tmp_path / "docs"
+    real_docs.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", lambda self: real_docs)
+    real_cm = ConfigManager("TestTurnCheckSelfSettings")
+    real_root = Path(real_cm.app_docs_dir)
+    real_root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(real_prefs, "_config_manager", real_cm)
+
+    async def _noop_broadcast(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(
+        chat_avatar_connections,
+        "notify_conversation_settings_changed",
+        _noop_broadcast,
+        raising=False,
+    )
+
+    test_ledger = SelfSettingsLedger(db_path=real_root / "self_settings_ledger.db")
+    ledger_mod.set_default_ledger(test_ledger)
+
+    mgr = _FakeManager("Lan", conversation_id="conv-live-1", is_active=True)
+    managers: dict[str, Any] = {"Lan": mgr}
+
+    service.configure_host(
+        get_config_manager=lambda: real_cm,
+        get_session_manager=lambda: managers,
+    )
+    real_prefs.save_global_conversation_settings_versioned(
+        {
+            "subtitleEnabled": False,
+            "autoMemoryRecallEnabled": True,
+            "proactiveChatInterval": 15,
+            "proactiveVisionEnabled": True,
+        },
+        audit_origin="baseline",
+    )
+
+    yield SimpleNamespace(
+        cm=real_cm,
+        ledger=test_ledger,
+        mgr=mgr,
+        managers=managers,
+        prefs=real_prefs,
+        tmp_path=tmp_path,
+    )
+
+    cards.reset_for_tests()
+    service.reset_host_for_tests()
+    ss_turn_check.reset_for_tests()
+    ledger_mod.set_default_ledger(None)
+
+
+def _mock_extractor_llm(monkeypatch: pytest.MonkeyPatch, raw_or_err: Any) -> None:
+    """Stub ``extractor._call_extractor_llm`` with a parsed dict or an unavailable error code."""
+
+    async def _fake_call(**kwargs: Any):
+        raw_user = str(kwargs.get("raw_user_text") or "").strip()
+        if isinstance(raw_or_err, str):
+            return None, raw_or_err, False, raw_user
+        if callable(raw_or_err):
+            return raw_or_err(kwargs)
+        return copy.deepcopy(raw_or_err), "", False, raw_user
+
+    monkeypatch.setattr(extractor, "_call_extractor_llm", _fake_call)
+
+
+# ---------------------------------------------------------------------------
+# 1. Ledger has_recent_applied_change
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_ledger_has_recent_applied_change_scopes_rollbacks_and_window(tmp_path: Any) -> None:
+    led = SelfSettingsLedger(db_path=tmp_path / "ledger.db")
+
+    # Empty ledger returns False.
+    assert await led.has_recent_applied_change("Lan", "subtitleEnabled", within_seconds=300.0) is False
+
+    # Character-scoped change matches that character only.
+    c1 = await led.record_change(
+        lanlan_name="Lan",
+        setting_key="character.voice_id",
+        target_scope="character",
+        risk="medium",
+        via="turn_check",
+        old_value="v1",
+        new_value="v2",
+    )
+    assert await led.has_recent_applied_change("Lan", "character.voice_id", within_seconds=300.0) is True
+    assert await led.has_recent_applied_change("Other", "character.voice_id", within_seconds=300.0) is False
+
+    # Global-scoped change matches any character.
+    await led.record_change(
+        lanlan_name="Other",
+        setting_key="subtitleEnabled",
+        target_scope="global",
+        risk="low",
+        via="tool",
+        old_value=False,
+        new_value=True,
+    )
+    assert await led.has_recent_applied_change("Lan", "subtitleEnabled", within_seconds=300.0) is True
+
+    # Rollback record (via='rollback', status='applied') counts as recent applied change,
+    # while the reverted original change no longer has status='applied'.
+    await led.record_change(
+        lanlan_name="Lan",
+        setting_key="character.voice_id",
+        target_scope="character",
+        risk="medium",
+        via="rollback",
+        old_value="v2",
+        new_value="v1",
+        reverts_change_id=c1["change_id"],
+    )
+    assert await led.has_recent_applied_change("Lan", "character.voice_id", within_seconds=300.0) is True
+
+    # Non-positive window returns False.
+    assert await led.has_recent_applied_change("Lan", "subtitleEnabled", within_seconds=0.0) is False
+
+
+# ---------------------------------------------------------------------------
+# 2. Fable §8.4 3-way extractor classification (matched / no_setting_match / unavailable)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_extractor_three_way_classification_for_promised_and_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Main 2-param tool _VALID_ACTIONS must remain untouched.
+    assert extractor._VALID_ACTIONS == frozenset({"list", "get", "set", "undo"})
+
+    # (a) Unavailable (unconfigured / timeout / bad JSON) -> status="unavailable" for BOTH promised & lookup.
+    for err in ("config_unavailable", "unconfigured", "llm_init_failed", "llm_call_failed", "invalid_json"):
+        _mock_extractor_llm(monkeypatch, err)
+        res_p = await extractor.extract_turn_check_promised_intent(request="打开字幕", raw_user_text="帮我打开字幕")
+        res_l = await extractor.extract_turn_check_lookup_intent(request="打开字幕", raw_user_text="帮我打开字幕")
+        assert res_p.status == extractor.EXTRACTION_STATUS_UNAVAILABLE
+        assert res_l.status == extractor.EXTRACTION_STATUS_UNAVAILABLE
+
+    # (b) Parseable JSON with unrecognized key -> status="no_setting_match".
+    _mock_extractor_llm(monkeypatch, {"action": "set", "key": "windows_volume", "value": 50, "confidence": 0.9})
+    res_p = await extractor.extract_turn_check_promised_intent(request="调小系统音量", raw_user_text="把Windows音量调小")
+    res_l = await extractor.extract_turn_check_lookup_intent(request="调小系统音量", raw_user_text="把Windows音量调小")
+    assert res_p.status == extractor.EXTRACTION_STATUS_NO_SETTING_MATCH
+    assert res_l.status == extractor.EXTRACTION_STATUS_NO_SETTING_MATCH
+
+    # (c) Matched writable key with OMITTED value -> status="matched", reason="invalid_value" (NEVER no_setting_match!).
+    _mock_extractor_llm(monkeypatch, {"action": "set", "key": "proactiveChatInterval", "user_requested_this_change": True})
+    res_missing_val = await extractor.extract_turn_check_promised_intent(
+        request="调一下主动搭话间隔", raw_user_text="把主动搭话间隔调一下"
+    )
+    assert res_missing_val.status == extractor.EXTRACTION_STATUS_MATCHED
+    assert res_missing_val.reason == "invalid_value"
+    assert res_missing_val.setting_key == "proactiveChatInterval"
+
+    # (d) Lookup (Hard Code Lock 1: action="get") NEVER requires "value" and matches writable + DENIED.
+    _mock_extractor_llm(monkeypatch, {"action": "set", "key": "proactiveVisionEnabled"})
+    res_lookup_denied = await extractor.extract_turn_check_lookup_intent(request="关掉隐私模式", raw_user_text="关掉隐私模式")
+    assert res_lookup_denied.status == extractor.EXTRACTION_STATUS_MATCHED
+    assert res_lookup_denied.intent is not None and res_lookup_denied.intent.action == "get"
+    assert res_lookup_denied.setting_key == "proactiveVisionEnabled"
+
+    # (e) Promised undo: targeted valid key matches; unknown non-empty key stays no_setting_match (Hard Code Lock 2);
+    # untargeted undo matches self-settings text but rejects external browser undo traps.
+    _mock_extractor_llm(monkeypatch, {"action": "undo", "key": "subtitleEnabled", "user_requested_this_change": True})
+    res_undo_key = await extractor.extract_turn_check_promised_intent(request="把字幕改回去", raw_user_text="把字幕改回去")
+    assert res_undo_key.status == extractor.EXTRACTION_STATUS_MATCHED
+    assert res_undo_key.intent is not None and res_undo_key.intent.action == "undo" and res_undo_key.intent.key == "subtitleEnabled"
+
+    _mock_extractor_llm(monkeypatch, {"action": "undo", "key": "chrome_tab", "user_requested_this_change": True})
+    res_undo_bad = await extractor.extract_turn_check_promised_intent(request="恢复Chrome标签", raw_user_text="恢复Chrome标签")
+    assert res_undo_bad.status == extractor.EXTRACTION_STATUS_NO_SETTING_MATCH
+
+    _mock_extractor_llm(monkeypatch, {"action": "undo", "key": None, "user_requested_this_change": True, "confidence": 0.9})
+    res_undo_self = await extractor.extract_turn_check_promised_intent(request="恢复刚才的设置", raw_user_text="帮我恢复刚才的设置")
+    assert res_undo_self.status == extractor.EXTRACTION_STATUS_MATCHED
+    assert res_undo_self.intent is not None and res_undo_self.intent.action == "undo" and res_undo_self.intent.key is None
+
+    res_undo_ext = await extractor.extract_turn_check_promised_intent(
+        request="恢复刚才的Chrome设置", raw_user_text="帮我恢复刚才的Chrome浏览器设置"
+    )
+    assert res_undo_ext.status == extractor.EXTRACTION_STATUS_NO_SETTING_MATCH
+
+
+# ---------------------------------------------------------------------------
+# 3. Full action matrix for promised / unable / claimed_done
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_promised_low_apply_undo_medium_card_invalid_value_and_unavailable(env, monkeypatch) -> None:
+    fallbacks: list[dict[str, Any]] = []
+
+    async def _pub(**kwargs: Any) -> bool:
+        fallbacks.append(dict(kwargs))
+        return True
+
+    # (1) LOW + explicit user request -> auto-applies via="turn_check" + passive filed notice.
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True},
+    )
+    out_low = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="打开字幕",
+        user_text="帮我打开字幕",
+        reply_text="好的，这就打开",
+        lang="zh",
+        event_id="ev-low",
+        conversation_id="conv-live-1",
+        allow_external_fallback=True,
+        ledger=env.ledger,
+        config_manager=env.cm,
+        fallback_publisher=_pub,
+    )
+    assert (out_low.action, out_low.setting_key, out_low.fallback_sent) == ("applied", "subtitleEnabled", False)
+    snap = await env.prefs.aload_global_conversation_settings_snapshot()
+    assert snap.settings["subtitleEnabled"] is True
+    assert len(env.mgr.passive_callbacks) == 1
+    assert env.mgr.passive_callbacks[0]["coalesce_key"] == "self_settings:turn_check:ev-low"
+    rows = await env.ledger.list_changes(limit=5)
+    assert len(rows) == 1 and rows[0]["via"] == "turn_check"
+
+    # (2) Promised undo rolls back the LOW change applied via="turn_check".
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "undo", "key": "subtitleEnabled", "user_requested_this_change": True},
+    )
+    out_undo = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="恢复字幕设置",
+        user_text="帮我恢复刚才的字幕设置",
+        reply_text="好的帮你改回去",
+        lang="zh",
+        event_id="ev-undo",
+        conversation_id="conv-live-1",
+        allow_external_fallback=True,
+        ledger=env.ledger,
+        config_manager=env.cm,
+        fallback_publisher=_pub,
+    )
+    assert out_undo.action == "applied" and out_undo.reason == "rolled_back"
+    snap2 = await env.prefs.aload_global_conversation_settings_snapshot()
+    assert snap2.settings["subtitleEnabled"] is False
+
+    # (3) MEDIUM -> emits confirmation card via="turn_check" + passive card_sent notice.
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "autoMemoryRecallEnabled", "value": False, "user_requested_this_change": True},
+    )
+    out_med = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="关闭记忆自动召回",
+        user_text="帮我关掉记忆自动召回",
+        reply_text="好，我来改",
+        lang="zh",
+        event_id="ev-med",
+        conversation_id="conv-live-1",
+        allow_external_fallback=True,
+        ledger=env.ledger,
+        config_manager=env.cm,
+        fallback_publisher=_pub,
+    )
+    assert out_med.action == "card_sent"
+    assert len(env.mgr.websocket.sent) == 1
+    assert env.mgr.websocket.sent[0]["question"]["detail"]["setting_change"]["via"] == "turn_check"
+
+    # (4) Out-of-range value on valid SettingSpec -> proactive promised_failed, NEVER falls back to external!
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "proactiveChatInterval", "value": 99999, "user_requested_this_change": True},
+    )
+    out_bad_val = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="把主动搭话间隔改成99999秒",
+        user_text="把主动搭话间隔改成99999秒",
+        reply_text="好的这就改",
+        lang="zh",
+        event_id="ev-bad-val",
+        conversation_id="conv-live-1",
+        allow_external_fallback=True,
+        ledger=env.ledger,
+        config_manager=env.cm,
+        fallback_publisher=_pub,
+    )
+    assert (out_bad_val.action, out_bad_val.reason, out_bad_val.fallback_sent) == ("corrected", "invalid_value", False)
+    assert fallbacks == []
+    assert env.mgr.proactive_callbacks[-1][1]["coalesce_key"] == "self_settings:turn_check:ev-bad-val"
+
+    # (5) Unavailable extractor -> proactive promised_failed, NEVER falls back to external!
+    _mock_extractor_llm(monkeypatch, "llm_call_failed")
+    out_unavail = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="打开字幕",
+        user_text="帮我打开字幕",
+        reply_text="好的",
+        lang="zh",
+        event_id="ev-unavail",
+        conversation_id="conv-live-1",
+        allow_external_fallback=True,
+        ledger=env.ledger,
+        config_manager=env.cm,
+        fallback_publisher=_pub,
+    )
+    assert out_unavail.action == "corrected" and out_unavail.fallback_sent is False
+    assert fallbacks == []
+
+    # (6) Parseable JSON with unmatched key -> triggers external fallback iff allow_external_fallback=True!
+    _mock_extractor_llm(monkeypatch, {"action": "set", "key": "obs_noise_suppression", "value": True})
+    out_fb = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="打开OBS降噪",
+        user_text="帮我打开OBS降噪",
+        reply_text="好的我去开",
+        lang="zh",
+        event_id="ev-fb",
+        conversation_id="conv-live-1",
+        dispatch_generation=7,
+        looked_up_status=True,
+        allow_external_fallback=True,
+        ledger=env.ledger,
+        config_manager=env.cm,
+        fallback_publisher=_pub,
+    )
+    assert out_fb.action == "fallback_external" and out_fb.fallback_sent is True
+    assert len(fallbacks) == 1
+    assert fallbacks[0]["dispatch_generation"] == 7
+    assert fallbacks[0]["looked_up_status"] is True
+
+
+@pytest.mark.asyncio
+async def test_unable_accepts_denied_guided_remote_c4_and_corrects_writable_only(env, monkeypatch) -> None:
+    fallbacks: list[dict[str, Any]] = []
+
+    async def _pub(**kwargs: Any) -> bool:
+        fallbacks.append(dict(kwargs))
+        return True
+
+    # (1) DENIED setting (privacy mode) -> accepted silently (can_do = 0!).
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "proactiveVisionEnabled"})
+    out_denied = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="unable",
+        task="关掉隐私模式",
+        user_text="帮我关掉隐私模式",
+        reply_text="隐私模式我改不了呢",
+        lang="zh",
+        event_id="ev-u-denied",
+        conversation_id="conv-live-1",
+        allow_external_fallback=True,
+        ledger=env.ledger,
+        config_manager=env.cm,
+        fallback_publisher=_pub,
+    )
+    assert out_denied.action == "" and out_denied.reason == "blocked_refusal_accepted"
+    assert env.mgr.proactive_callbacks == [] and fallbacks == []
+
+    # (2) GUIDED setting (core_api) -> accepted silently.
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "core_api"})
+    out_guided = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="unable",
+        task="切换对话模型",
+        user_text="帮我切换对话模型",
+        reply_text="这个我改不了",
+        lang="zh",
+        event_id="ev-u-guided",
+        conversation_id="conv-live-1",
+        allow_external_fallback=True,
+        ledger=env.ledger,
+        config_manager=env.cm,
+        fallback_publisher=_pub,
+    )
+    assert out_guided.action == "" and env.mgr.proactive_callbacks == []
+
+    # (3) Unavailable extractor on unable -> silent, NEVER fallback!
+    _mock_extractor_llm(monkeypatch, "invalid_json")
+    out_unavail = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="unable",
+        task="打开字幕",
+        user_text="帮我打开字幕",
+        reply_text="我做不到",
+        lang="zh",
+        event_id="ev-u-unavail",
+        conversation_id="conv-live-1",
+        allow_external_fallback=True,
+        ledger=env.ledger,
+        config_manager=env.cm,
+        fallback_publisher=_pub,
+    )
+    assert out_unavail.action == "" and fallbacks == [] and env.mgr.proactive_callbacks == []
+
+    # (4) Writable setting without blocks -> proactive can_do pointing at self_settings!
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled"})
+    out_can = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="unable",
+        task="打开字幕",
+        user_text="帮我打开字幕",
+        reply_text="我没法开字幕",
+        lang="zh",
+        event_id="ev-u-can",
+        conversation_id="conv-live-1",
+        allow_external_fallback=True,
+        ledger=env.ledger,
+        config_manager=env.cm,
+        fallback_publisher=_pub,
+    )
+    assert out_can.action == "corrected" and out_can.reason == "can_do"
+    assert len(env.mgr.proactive_callbacks) == 1
+    assert "self_settings" in env.mgr.proactive_callbacks[0][0]["summary"]
+
+
+@pytest.mark.asyncio
+async def test_claimed_done_checks_non_writable_waiting_cards_filtered_by_character_and_ledger(
+    env, monkeypatch
+) -> None:
+    # (1) Claimed done on DENIED setting -> proactive claimed_not_writable with UI menu location.
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "proactiveVisionEnabled"})
+    out_denied = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="关掉隐私模式",
+        user_text="关掉隐私模式",
+        reply_text="已经帮你关掉隐私模式了",
+        lang="zh",
+        event_id="ev-c-denied",
+        conversation_id="conv-live-1",
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_denied.action == "corrected" and out_denied.reason == "claimed_not_writable"
+    assert len(env.mgr.proactive_callbacks) == 1
+
+    # (2) Pending confirmation card for ANOTHER character does NOT suppress no_record for "Lan".
+    cards.create_card(
+        lanlan_name="OtherCat",
+        lang="zh",
+        setting_key="autoMemoryRecallEnabled",
+        risk="medium",
+        via="turn_check",
+        target_name="",
+        target_value=False,
+        old_value=True,
+        restarts_session=False,
+        clears_recent_history=False,
+        conflict_warnings=[],
+        diffs=[{"field": "autoMemoryRecallEnabled", "before": "on", "after": "off"}],
+        short_summary="autoMemoryRecallEnabled: on -> off",
+    )
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "autoMemoryRecallEnabled"})
+    out_no_rec = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="关闭记忆自动召回",
+        user_text="关掉记忆自动召回",
+        reply_text="已经帮你关好了",
+        lang="zh",
+        event_id="ev-c-norec",
+        conversation_id="conv-live-1",
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_no_rec.action == "corrected" and out_no_rec.reason == "no_record"
+    assert "self_settings" in env.mgr.proactive_callbacks[-1][0]["summary"]
+
+    # (3) Pending confirmation card for "Lan" -> proactive still_waiting (not no_record!).
+    cards.create_card(
+        lanlan_name="Lan",
+        lang="zh",
+        setting_key="autoMemoryRecallEnabled",
+        risk="medium",
+        via="turn_check",
+        target_name="",
+        target_value=False,
+        old_value=True,
+        restarts_session=False,
+        clears_recent_history=False,
+        conflict_warnings=[],
+        diffs=[{"field": "autoMemoryRecallEnabled", "before": "on", "after": "off"}],
+        short_summary="autoMemoryRecallEnabled: on -> off",
+    )
+    out_wait = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="关闭记忆自动召回",
+        user_text="关掉记忆自动召回",
+        reply_text="已经帮你关好了",
+        lang="zh",
+        event_id="ev-c-wait",
+        conversation_id="conv-live-1",
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_wait.action == "corrected" and out_wait.reason == "still_waiting"
+
+    # (4) Recent applied ledger change -> silent (truthful claim).
+    await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="subtitleEnabled",
+        target_scope="global",
+        risk="low",
+        via="turn_check",
+        old_value=False,
+        new_value=True,
+    )
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled"})
+    before_count = len(env.mgr.proactive_callbacks)
+    out_ok = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="打开字幕",
+        user_text="字幕开了吗",
+        reply_text="已经帮你打开字幕了",
+        lang="zh",
+        event_id="ev-c-ok",
+        conversation_id="conv-live-1",
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_ok.action == "" and out_ok.reason == "recent_ledger_match"
+    assert len(env.mgr.proactive_callbacks) == before_count
+
+
+# ---------------------------------------------------------------------------
+# 4. Staleness supersession, coalesce_key isolation, and non-PII logging
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_late_sidecar_supersession_generation_conversation_ttl_and_dedup(env, monkeypatch) -> None:
+    # (a) Expired (>60s) -> aborted_stale=True.
+    out_exp = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="打开字幕",
+        user_text="帮我打开字幕",
+        lang="zh",
+        event_id="ev-exp",
+        conversation_id="conv-live-1",
+        created_at=100.0,
+        clock=lambda: 165.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_exp.aborted_stale is True and out_exp.reason == "expired"
+
+    # (b) Mismatched conversation_id -> aborted_stale=True.
+    out_conv = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="打开字幕",
+        user_text="帮我打开字幕",
+        lang="zh",
+        event_id="ev-old-conv",
+        conversation_id="conv-older-session",
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_conv.aborted_stale is True and out_conv.reason == "superseded_conversation"
+
+    # (c) Concurrent settings write bumps generation while extractor runs -> aborted_stale=True, 0 disk writes.
+    def _bump_during_extract(_kwargs: Any):
+        service.bump_settings_write_generation()
+        return (
+            {"action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True},
+            "",
+            False,
+            "帮我打开字幕",
+        )
+
+    _mock_extractor_llm(monkeypatch, _bump_during_extract)
+    out_gen = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="打开字幕",
+        user_text="帮我打开字幕",
+        lang="zh",
+        event_id="ev-gen-race",
+        conversation_id="conv-live-1",
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_gen.aborted_stale is True
+    snap = await env.prefs.aload_global_conversation_settings_snapshot()
+    assert snap.settings["subtitleEnabled"] is False
+
+    # (d) Duplicate event_id is ignored on replay.
+    out_dup = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="打开字幕",
+        user_text="帮我打开字幕",
+        lang="zh",
+        event_id="ev-gen-race",
+        conversation_id="conv-live-1",
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_dup.reason == "duplicate"
+
+
+@pytest.mark.asyncio
+async def test_scope_both_coalesce_keys_never_evict_each_other_in_proactive_manager() -> None:
+    delivered: list[list[dict[str, Any]]] = []
+
+    async def _deliver(batch: list[dict[str, Any]]) -> None:
+        delivered.append(batch)
+
+    pm = ProactiveDeliveryManager(deliver=_deliver, name="Lan", can_release=lambda: False)
+    ext_key = "nekopower:correction:42"
+    ss_key = "self_settings:turn_check:ev-both-99"
+    evicted1 = pm.submit({"summary": "external notice", "coalesce_key": ext_key}, priority=10, coalesce_key=ext_key)
+    evicted2 = pm.submit({"summary": "settings notice", "coalesce_key": ss_key}, priority=10, coalesce_key=ss_key)
+    assert evicted1 == [] and evicted2 == []
+    assert [cue.coalesce_key for cue in pm._queue] == [ext_key, ss_key]
+
+
+@pytest.mark.asyncio
+async def test_pending_card_drift_before_approve_regression(env, monkeypatch) -> None:
+    """PR 4 mandatory regression: card emitted via='turn_check' MUST reject approval if setting drifted meanwhile."""
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "autoMemoryRecallEnabled", "value": False, "user_requested_this_change": True},
+    )
+    out = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="关闭记忆自动召回",
+        user_text="帮我关掉记忆自动召回",
+        reply_text="好，我来改",
+        lang="zh",
+        event_id="ev-drift-card",
+        conversation_id="conv-live-1",
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out.action == "card_sent"
+    (row,) = cards.waiting_rows()
+    task_id = row["task_id"]
+    question_id = row["question"]["id"]
+
+    # User manually modifies conversation settings while the confirmation card is still pending!
+    save_res = env.prefs.save_global_conversation_settings_versioned(
+        {"subtitleEnabled": True, "autoMemoryRecallEnabled": True},
+        audit_origin="user",
+    )
+    assert save_res.success is True
+
+    # Approving the drifted card MUST fail with drift and must NOT silently overwrite or record an applied change.
+    ans = await cards.answer_card(
+        task_id,
+        question_id=question_id,
+        choice="once",
+        session_manager=env.managers,
+    )
+    assert ans["success"] is False or ans.get("outcome") in ("failed", "drifted", "stale")
+    snap = await env.prefs.aload_global_conversation_settings_snapshot()
+    assert snap.settings["autoMemoryRecallEnabled"] is True
+    assert snap.settings["subtitleEnabled"] is True
+    assert await env.ledger.list_changes(limit=10) == []
+
+
+@pytest.mark.asyncio
+async def test_turn_check_routing_logs_never_leak_raw_user_or_reply_text(env, monkeypatch) -> None:
+    records: list[str] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record.getMessage())
+
+    handler = _Capture(level=logging.DEBUG)
+    ss_turn_check.logger.addHandler(handler)
+    try:
+        _mock_extractor_llm(
+            monkeypatch,
+            {"action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True},
+        )
+        secret_user = "SECRET_USER_UTTERANCE_98765 帮我打开字幕"
+        secret_reply = "SECRET_REPLY_UTTERANCE_54321 好的这就开"
+        secret_task = "SECRET_TASK_PHRASE_11223 打开字幕"
+        await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="promised",
+            task=secret_task,
+            user_text=secret_user,
+            reply_text=secret_reply,
+            lang="zh",
+            event_id="ev-pii",
+            conversation_id="conv-live-1",
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+        assert records, "expected at least one structured route log line"
+        joined = "\n".join(records)
+        assert "[SelfSettingsTurnCheck]" in joined
+        assert "SECRET_USER_UTTERANCE_98765" not in joined
+        assert "SECRET_REPLY_UTTERANCE_54321" not in joined
+        assert "SECRET_TASK_PHRASE_11223" not in joined
+    finally:
+        ss_turn_check.logger.removeHandler(handler)
+
+
+# ---------------------------------------------------------------------------
+# 5. Real ZMQ :48963 -> :48962 -> :48963 round-trip fallback integration test
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_real_zmq_roundtrip_turn_check_settings_fallback_to_external(
+    env, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real TCP ZMQ round-trip over ephemeral localhost ports:
+
+    main_server (:48963) -> agent_server -> Outbox (:48962) -> main_server
+    self_settings (no_setting_match) -> (:48963) turn_check_external_fallback ->
+    agent_server TaskBrain.complete_external_turn_check -> plugin execution ->
+    task_result (:48962) -> main_server (with ZERO second judge_turn call).
+    """
+    from app.agent_server import _shared, api_runtime, nekopower_mount, results
+    from nekopower.host import mount
+
+    pub_port = _free_tcp_port()
+    push_port = _free_tcp_port()
+    analyze_port = _free_tcp_port()
+    monkeypatch.setattr(bus, "SESSION_PUB_ADDR", f"tcp://127.0.0.1:{pub_port}")
+    monkeypatch.setattr(bus, "AGENT_PUSH_ADDR", f"tcp://127.0.0.1:{push_port}")
+    monkeypatch.setattr(bus, "ANALYZE_PUSH_ADDR", f"tcp://127.0.0.1:{analyze_port}")
+
+    fake_plugins = FakePluginServer.install(monkeypatch)
+
+    async def _today(args: dict[str, Any]) -> dict[str, Any]:
+        return finish({"reply": f"sunny in {args.get('city', 'Shanghai')}"})
+
+    fake_plugins.add_plugin(
+        plugin(
+            "weather",
+            "Weather lookup",
+            [entry("today", "Today's weather", llm_result_fields=[])],
+            keywords=["天气", "weather"],
+        ),
+        today=_today,
+    )
+
+    llm = FakeDecisionLLM(
+        # Stage 1 deliberately misroutes an external weather request to scope="settings"
+        # so the real ZMQ fallback loop is exercised end-to-end.
+        turn=[{"verdict": "promised", "scope": "settings", "task": "查上海明天的天气"}],
+        fine=[pick_plugin("weather", "today", {"city": "Shanghai"})],
+    )
+    # Extractor on main_server returns parseable JSON with unrecognized key -> no_setting_match!
+    _mock_extractor_llm(monkeypatch, {"action": "set", "key": "weather_forecast_setting", "value": "Shanghai"})
+
+    main_received: list[dict[str, Any]] = []
+    bg_tasks: set[asyncio.Task[Any]] = set()
+
+    async def _on_main_event(event: dict[str, Any]) -> None:
+        main_received.append(event)
+        etype = event.get("event_type")
+        if etype == "turn_check_ack":
+            bus.notify_turn_check_ack(str(event.get("event_id") or ""))
+            return
+        if etype == "self_settings_turn_check":
+            task = asyncio.create_task(
+                ss_turn_check.handle_self_settings_turn_check_event(
+                    event,
+                    session_manager_getter=lambda name: env.managers.get(name),
+                    ledger=env.ledger,
+                    config_manager=env.cm,
+                )
+            )
+            bg_tasks.add(task)
+            task.add_done_callback(bg_tasks.discard)
+
+    main_bridge = bus.MainServerAgentBridge(on_agent_event=_on_main_event)
+    agent_bridge = bus.AgentServerEventBridge(on_session_event=api_runtime._on_session_event)
+
+    async def _agent_send(event: dict[str, Any]) -> bool:
+        return await agent_bridge.emit_to_main(event)
+
+    async def _agent_emit(event_type: str, lanlan_name: Any, **payload: Any) -> None:
+        await agent_bridge.emit_to_main({"event_type": event_type, "lanlan_name": lanlan_name, **payload})
+
+    monkeypatch.setattr(results, "_send_main_event", _agent_send)
+    monkeypatch.setattr(nekopower_mount, "_send_main_event", _agent_send)
+    monkeypatch.setattr(nekopower_mount, "_emit_main_event", _agent_emit)
+    monkeypatch.setattr(api_runtime, "_emit_main_event", _agent_emit)
+    monkeypatch.setattr(_shared.Modules, "analyzer_enabled", True)
+    monkeypatch.setattr(_shared.Modules, "agent_flags", {"user_plugin_enabled": True})
+    monkeypatch.setattr(nekopower_mount, "_filled_from", None)
+    monkeypatch.setattr(nekopower_mount, "_restore_failed_at", None)
+    monkeypatch.setattr(nekopower_mount, "_updates", None)
+    monkeypatch.setattr(nekopower_mount, "_updates_worker", None)
+    nekopower_mount.hud.clear()
+    nekopower_mount._asked.clear()
+    nekopower_mount._familiar_unread.clear()
+    api_runtime._turn_checks_seen.clear()
+    api_runtime._turn_check_fallbacks_seen.clear()
+    mount.reset_for_tests()
+    mount.configure(
+        root=tmp_path / "nekopower_zmq",
+        client_factory=fake_plugins.client,
+        decision_llm=llm,
+        enabled=nekopower_mount.nekopower_on,
+        plugins_enabled=nekopower_mount._plugins_enabled,
+        send_report=nekopower_mount.send_report,
+        on_progress=nekopower_mount._on_progress,
+        on_commission=nekopower_mount._on_commission_change,
+    )
+
+    await main_bridge.start()
+    bus.set_main_bridge(main_bridge)
+    await agent_bridge.start()
+    # Allow TCP connect handshake on localhost before first PUSH.
+    await asyncio.sleep(0.05)
+
+    try:
+        acked = await bus.publish_turn_check_reliably(
+            lanlan_name="Lan",
+            user_text="帮我查一下上海明天的天气",
+            reply_text="好的，我这就去查",
+            conversation_id="conv-live-1",
+            external_intent=0.9,
+            language="zh-CN",
+            ack_timeout_s=2.0,
+            retries=1,
+        )
+        assert acked is True
+
+        await wait_until(
+            lambda: any(ev.get("event_type") == "task_result" for ev in main_received),
+            timeout=5.0,
+            what="external fallback task_result over real ZMQ",
+        )
+        assert any(ev.get("event_type") == "self_settings_turn_check" for ev in main_received)
+        acks = [ev["event_id"] for ev in main_received if ev.get("event_type") == "turn_check_ack"]
+        assert len(acks) >= 2  # initial turn_check_request ack + turn_check_external_fallback ack
+        assert any(eid.startswith("fb-") for eid in acks)
+        task_results = [ev for ev in main_received if ev.get("event_type") == "task_result"]
+        assert len(task_results) == 1
+        assert task_results[0]["summary"] == "sunny in Shanghai"
+        # Judge ran strictly ONCE (no re-judge loop on fallback), then fine selection ran once.
+        assert llm.tiers() == ["turn_check", "fine"]
+    finally:
+        if bg_tasks:
+            await asyncio.gather(*list(bg_tasks), return_exceptions=True)
+        worker = nekopower_mount._updates_worker
+        await mount.shutdown_host()
+        if worker is not None:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+        _shared.Modules._persistent_tasks.discard(worker)
+        nekopower_mount.hud.clear()
+        mount.reset_for_tests()
+        bus.set_main_bridge(None)
+        await agent_bridge.stop()
+        await main_bridge.stop()

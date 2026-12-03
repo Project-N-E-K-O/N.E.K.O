@@ -1,0 +1,270 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Unit tests for the shared L1 turn-check core in ``utils/turn_check.py`` and L0 prompt contracts."""
+
+from __future__ import annotations
+
+import json
+import re
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from config.prompts.prompts_nekopower_brain import (
+    TURN_CHECK_DECISION_INSTRUCTIONS,
+    TURN_CHECK_PROMPT,
+    TURN_CHECK_SCOPES,
+    TURN_CHECK_VERDICTS,
+)
+from config.prompts.prompts_self_settings import (
+    SELF_SETTINGS_EXTERNAL_SUBJECT_CUES,
+    SELF_SETTINGS_TURN_CHECK_CUES,
+    SELF_SETTINGS_TURN_CHECK_STRICT_CUES,
+    SELF_SETTINGS_TURN_CHECK_TEXTS,
+)
+from config.prompts.prompts_visit import VISIT_FORBIDDEN_TERMS
+from nekopower.host import decision
+from utils import turn_check
+
+pytestmark = pytest.mark.unit
+
+LANGUAGES = ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
+
+
+class _StubLLM:
+    def __init__(self, chat_raw: str, *, decided: Any = None) -> None:
+        self.chat_raw = chat_raw
+        self.decided = decided
+        self.calls: list[tuple[str, list[dict[str, Any]]]] = []
+        self.decide_calls: list[dict[str, Any]] = []
+
+    async def complete(self, tier: str, messages: list[dict[str, Any]]) -> str:
+        self.calls.append((tier, messages))
+        return self.chat_raw
+
+    async def decide(
+        self,
+        tier: str,
+        site: str,
+        *,
+        state: str,
+        questions: dict[str, Any],
+        rehost: bool = True,
+    ) -> dict[str, Any] | None:
+        self.decide_calls.append({"tier": tier, "site": site, "state": state, "questions": questions, "rehost": rehost})
+        if isinstance(self.decided, Exception):
+            raise self.decided
+        return self.decided
+
+
+def test_decision_module_reexports_shared_turn_check_symbols() -> None:
+    assert decision.TIER_TURN_CHECK == turn_check.TIER_TURN_CHECK
+    assert decision.TURN_CHECK_NONE_WEIGHT == turn_check.TURN_CHECK_NONE_WEIGHT
+    assert decision.TurnVerdict is turn_check.TurnVerdict
+    assert decision.parse_json_object is turn_check.parse_json_object
+    assert decision.turn_verdict_from is turn_check.turn_verdict_from
+
+
+@pytest.mark.parametrize(
+    ("raw_scope", "expected"),
+    [
+        ("settings", "settings"),
+        ("  EXTERNAL  ", "external"),
+        ("both", "both"),
+        ("settings (app settings)", "settings"),
+        ("settings（本应用设置）", "settings"),
+        ("external: weather lookup", "external"),
+        ("both - settings and task", "both"),
+        # Literal template echoes and slash-delimited multi-values MUST be rejected.
+        ("settings|external|both", ""),
+        ("settings | external | both", ""),
+        ("settings|external", ""),
+        ("settings/external", ""),
+        ("settings/external/both", ""),
+        ("settings (app/external)", ""),
+        ("settings_extra", ""),
+        ("settings extra", ""),
+        ("unknown", ""),
+        ("", ""),
+        (None, ""),
+        (123, ""),
+    ],
+)
+def test_parse_turn_check_scope_rejects_template_echoes_and_multi_values(raw_scope: Any, expected: str) -> None:
+    assert turn_check.parse_turn_check_scope(raw_scope) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw_scope", "verdict", "expected"),
+    [
+        # verdict == "none" ALWAYS forces scope == "".
+        ("settings", "none", ""),
+        ("external", "none", ""),
+        ("both", "none", ""),
+        # Non-none valid scopes survive normalization.
+        ("settings", "promised", "settings"),
+        ("settings（本应用设置）", "unable", "settings"),
+        ("both", "claimed_done", "both"),
+        # Missing, invalid, or template-echo scope defaults explicitly to "external".
+        ("", "promised", "external"),
+        (None, "unable", "external"),
+        ("settings|external|both", "promised", "external"),
+        ("settings/external", "claimed_done", "external"),
+        ("bogus", "promised", "external"),
+    ],
+)
+def test_normalize_turn_check_scope_defaults_and_none_clearing(raw_scope: Any, verdict: str, expected: str) -> None:
+    assert turn_check.normalize_turn_check_scope(raw_scope, verdict) == expected
+
+
+@pytest.mark.asyncio
+async def test_judge_turn_with_llm_clears_scope_and_task_when_d28_overturns_to_none() -> None:
+    llm = _StubLLM(
+        json.dumps({"verdict": "promised", "scope": "settings", "task": "打开字幕"}),
+        decided={"verdict": SimpleNamespace(probabilities={"chat": 0.9, "will_do": 0.1})},
+    )
+    verdict = await turn_check.judge_turn_with_llm(llm, "字幕真好看", "哈哈是呀", "zh")
+    assert (verdict.kind, verdict.scope, verdict.raw_scope, verdict.task, verdict.model_calls) == ("none", "", "", "", 2)
+
+
+@pytest.mark.asyncio
+async def test_judge_turn_with_llm_preserves_scope_when_d28_confirms_non_none() -> None:
+    llm = _StubLLM(
+        json.dumps({"verdict": "promised", "scope": "settings（本应用设置）", "task": "打开字幕"}),
+        decided={"verdict": SimpleNamespace(probabilities={"done_action": 0.85, "chat": 0.15})},
+    )
+    verdict = await turn_check.judge_turn_with_llm(llm, "帮我打开字幕", "字幕已经开好啦", "zh")
+    assert (verdict.kind, verdict.scope, verdict.raw_scope, verdict.task, verdict.model_calls) == (
+        "claimed_done",
+        "settings",
+        "settings",
+        "打开字幕",
+        2,
+    )
+
+
+@pytest.mark.asyncio
+async def test_judge_turn_with_llm_defaults_template_echo_scope_to_external() -> None:
+    llm = _StubLLM(json.dumps({"verdict": "promised", "scope": "settings|external|both", "task": "查天气"}))
+    verdict = await turn_check.judge_turn_with_llm(llm, "查天气", "好的我去查", "zh")
+    assert (verdict.kind, verdict.scope, verdict.raw_scope, verdict.task, verdict.model_calls) == (
+        "promised",
+        "external",
+        "",
+        "查天气",
+        1,
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_gate", "expected_strict"),
+    [
+        # All 8 locales positive N.E.K.O. setting requests.
+        ("帮我打开悬浮字幕", True, True),
+        ("幫我把主動搭話模式調成專注模式", True, True),
+        ("Please turn on floating subtitles", True, True),
+        ("字幕表示をオンにして", True, True),
+        ("능동 대화 모드를 켜줘", True, True),
+        ("Включи субтитры пожалуйста", True, True),
+        ("Activa los subtítulos por favor", True, True),
+        ("Ative as legendas por favor", True, True),
+        ("帮我关掉隐私模式", True, True),
+        ("换个角色音色", True, True),
+        ("把界面语言改成英文", True, True),
+        # C-class external traps MUST NOT trigger strict external -> settings promotion.
+        ("把Windows系统音量调小一点", False, False),
+        ("帮我给这个视频压中文字幕", False, False),
+        ("把Chrome浏览器设置打开", False, False),
+        ("把OBS降噪打开", False, False),
+        ("帮我给movie.mp4导出.srt字幕文件", False, False),
+        ("Turn on subtitles in YouTube browser", True, False),
+        ("把客厅的灯关掉", False, False),
+        # Ordinary chitchat MUST NOT fire the pre-gate or strict guard.
+        ("今天好累啊", False, False),
+        ("帮我订一张去东京的机票", False, False),
+        ("明天上海天气怎么样", False, False),
+    ],
+)
+def test_zero_token_setting_cues_gate_and_strict_guard(
+    text: str,
+    expected_gate: bool,
+    expected_strict: bool,
+) -> None:
+    assert turn_check.looks_like_settings_request(text, "") is expected_gate
+    assert turn_check.looks_like_strict_neko_setting(text, "") is expected_strict
+
+
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_clean_c_prompts_preserve_structure_watermark_and_scope_schema(lang: str) -> None:
+    prompt = TURN_CHECK_PROMPT[lang]
+    lines = prompt.splitlines()
+    assert len(lines) == 7, f"{lang}: expected 7 lines, got {len(lines)}"
+    assert "automation assessment agent, " in lines[0]
+    for needle in (*TURN_CHECK_VERDICTS, *TURN_CHECK_SCOPES, '"verdict"', '"scope"', '"task"'):
+        assert needle in prompt, f"{lang}: missing {needle}"
+    assert "settings|external|both" in lines[-1]
+
+
+def test_en_clean_c_l7_has_no_double_meaning_both_and_decision_instructions_updated() -> None:
+    l7_en = TURN_CHECK_PROMPT["en"].splitlines()[-1]
+    assert "for none leave scope and task empty" in l7_en
+    assert "both empty for none" not in l7_en
+    assert "changing this app's or the character's own settings." in TURN_CHECK_DECISION_INSTRUCTIONS
+
+
+def test_self_settings_turn_check_tables_cover_all_8_locales_and_respect_i18n_rules() -> None:
+    required_keys = {"can_do", "no_record", "still_waiting", "claimed_not_writable", "filed", "card_sent", "promised_failed"}
+    assert set(SELF_SETTINGS_TURN_CHECK_CUES) == set(LANGUAGES)
+    assert set(SELF_SETTINGS_TURN_CHECK_STRICT_CUES) == set(LANGUAGES)
+    assert set(SELF_SETTINGS_EXTERNAL_SUBJECT_CUES) == set(LANGUAGES)
+    assert set(SELF_SETTINGS_TURN_CHECK_TEXTS) == set(LANGUAGES)
+
+    for lang in LANGUAGES:
+        table = SELF_SETTINGS_TURN_CHECK_TEXTS[lang]
+        assert set(table) == required_keys
+        assert "self_settings" in table["can_do"]
+        assert "self_settings" in table["no_record"]
+        for key, text in table.items():
+            assert "dispatch_task" not in text, f"{lang}.{key} leaked dispatch_task"
+            assert "任务派发" not in text and "任務派發" not in text, f"{lang}.{key} leaked task dispatch wording"
+            for forbidden in VISIT_FORBIDDEN_TERMS.get(lang, ()):
+                if lang in ("zh", "zh-TW", "ja", "ko"):
+                    assert forbidden.lower() not in text.lower(), f"{lang}.{key} contains forbidden term {forbidden!r}"
+                else:
+                    assert re.search(rf"\b{re.escape(forbidden)}\b", text, re.IGNORECASE) is None, (
+                        f"{lang}.{key} contains forbidden term {forbidden!r}"
+                    )
+
+    # Verify zh-TW entries contain no common Simplified-only characters.
+    for simplified in ("应用", "设置", "记录", "确认", "刚才", "实际", "调用", "没能", "无法", "说明"):
+        for text in SELF_SETTINGS_TURN_CHECK_TEXTS["zh-TW"].values():
+            assert simplified not in text
+        assert simplified not in TURN_CHECK_PROMPT["zh-TW"]
+
+
+@pytest.mark.asyncio
+async def test_aclose_turn_check_llm_closes_and_resets_singleton() -> None:
+    closed: list[str] = []
+
+    class _FakeClient:
+        async def aclose(self) -> None:
+            closed.append("closed")
+
+    llm = turn_check.get_turn_check_llm()
+    llm._clients[("recognition", "k", "u", "m", None, 120)] = _FakeClient()
+    await turn_check.aclose_turn_check_llm()
+    assert closed == ["closed"]
+    assert turn_check._default_turn_check_llm is None

@@ -75,6 +75,20 @@ from nekopower.host.selection import (
     stage1_filter,
     visible_entries,
 )
+from utils.turn_check import (
+    TIER_TURN_CHECK,
+    TURN_CHECK_NONE_WEIGHT,
+    TurnVerdict,
+    _drop_trailing_commas,
+    _loads,
+    _option_probabilities,
+    _strip_fences,
+    judge_turn_with_llm,
+    normalize_turn_check_scope,
+    parse_json_object,
+    parse_turn_check_scope,
+    turn_verdict_from,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -91,8 +105,7 @@ TIER_FINE = "fine"
 # on the tier the settings name (``ORCHESTRATOR_MODEL_SLOT``), metered under
 # a name of its own.
 TIER_ORCHESTRATE = "orchestrate"
-# The turn check: the small model again, with a budget of its own.
-TIER_TURN_CHECK = "turn_check"
+# ``TIER_TURN_CHECK`` is re-exported from ``utils.turn_check``.
 # What a dispatched sentence does with the work there is: answers what waits
 # for the user, stops some of it, adds to it, or is new
 # (``LexicalDecisionModel.read_under_way``). On the tier the settings name
@@ -252,17 +265,6 @@ class Selection:
     reason: str = ""
     # The plugins the fine selection was shown; a task agent starts with these.
     shown_plugin_ids: list[str] = field(default_factory=list)
-    model_calls: int = 0
-
-
-@dataclass(slots=True)
-class TurnVerdict:
-    """What the turn check concluded about one finished turn."""
-
-    # "none", "unable", "promised" or "claimed_done".
-    kind: str
-    # The action the turn was about, in one sentence; empty for "none".
-    task: str = ""
     model_calls: int = 0
 
 
@@ -921,81 +923,8 @@ def find_duplicate(dispatch_text: str, user_text: str, active: Sequence[Commissi
     return best
 
 
-# ---------------------------------------------------------------------------
-# Parsing a model's JSON answer
-# ---------------------------------------------------------------------------
-
-_EMBEDDED_OBJECT_RE = re.compile(r"\{[^{}]*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}[^{}]*)*\}")
-_OPENING_FENCE_RE = re.compile(r"\A```[A-Za-z0-9_-]*[ \t]*\r?\n?")
-_CLOSING_FENCE_RE = re.compile(r"\r?\n?[ \t]*```\Z")
-
-
-def _strip_fences(text: str) -> str:
-    """Remove a Markdown fence around the whole answer; fences inside it stay."""
-    text = text.strip()
-    if text.startswith("```"):
-        text = _CLOSING_FENCE_RE.sub("", _OPENING_FENCE_RE.sub("", text, count=1), count=1).strip()
-    return text
-
-
-def _drop_trailing_commas(text: str) -> str:
-    """Remove commas right before a closing brace or bracket, outside strings."""
-    out: list[str] = []
-    in_string = False
-    escaped = False
-    index = 0
-    while index < len(text):
-        char = text[index]
-        if in_string:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                in_string = False
-        elif char == '"':
-            in_string = True
-        elif char == ",":
-            ahead = index + 1
-            while ahead < len(text) and text[ahead] in " \t\r\n":
-                ahead += 1
-            if ahead < len(text) and text[ahead] in "}]":
-                index += 1
-                continue
-        out.append(char)
-        index += 1
-    return "".join(out)
-
-
-def _loads(text: str) -> Any:
-    """Parse ``text`` as it is; only when that fails, again without trailing commas."""
-    try:
-        return json.loads(text)
-    except ValueError:
-        return json.loads(_drop_trailing_commas(text))
-
-
-def parse_json_object(raw: str) -> dict[str, Any] | None:
-    """Return the JSON object in a model answer, tolerating fences and trailing commas.
-
-    The answer is parsed as it is first. Only when that fails are trailing
-    commas removed, and never inside a string: what the model wrote into an
-    argument reaches the plugin unchanged.
-    """
-    text = _strip_fences(raw)
-    if not text:
-        return None
-    try:
-        value = _loads(text)
-    except ValueError:
-        match = _EMBEDDED_OBJECT_RE.search(text)
-        if match is None:
-            return None
-        try:
-            value = _loads(match.group(0))
-        except ValueError:
-            return None
-    return value if isinstance(value, dict) else None
+# JSON parsing helpers (``parse_json_object`` et al.) are imported from
+# ``utils.turn_check`` above and re-exported here for callers and tests.
 
 
 def _count(name: str, **dims: Any) -> None:
@@ -1023,20 +952,8 @@ SIDE_QUESTION_LOOK_THRESHOLD = 0.5
 # when that option holds at least this share of the candidate's.
 BELONGS_ATTACH_THRESHOLD = 0.3
 BELONGS_RECURRENCE_SHARE = 0.4
-# The turn check's second look scales the probability of "nothing to act on" by
-# this before the verdicts are compared.
-TURN_CHECK_NONE_WEIGHT = 0.75
-
-
-def _option_probabilities(answer: Any) -> dict[str, float]:
-    """An answer's option probabilities; empty without them (a bare choice is not read)."""
-    probs: dict[str, float] = {}
-    for key, value in (getattr(answer, "probabilities", None) or {}).items():
-        try:
-            probs[str(key)] = float(value)
-        except (TypeError, ValueError):
-            continue
-    return probs
+# ``TURN_CHECK_NONE_WEIGHT``, ``_option_probabilities``, and
+# ``turn_verdict_from`` are imported from ``utils.turn_check`` above.
 
 
 def _candidate_count(request_text: str) -> int:
@@ -1065,22 +982,6 @@ def belongs_answer_from(answer: Any, candidates: int) -> str | None:
     share = probs.get(f"c{best}_recurrence", 0.0) / mass[best] if mass[best] > 0 else 0.0
     relation = "recurrence" if share >= BELONGS_RECURRENCE_SHARE else "follow_up"
     return json.dumps({"goes_to": best, "relation": relation})
-
-
-def turn_verdict_from(answer: Any) -> str | None:
-    """The turn check verdict the second look gives, or None without probabilities."""
-    from config.prompts.prompts_nekopower_brain import TURN_CHECK_DECISION_VERDICT_OF, TURN_CHECK_VERDICTS
-
-    probs = _option_probabilities(answer)
-    if not probs:
-        return None
-    mass = {verdict: 0.0 for verdict in TURN_CHECK_VERDICTS}
-    for option, p in probs.items():
-        verdict = TURN_CHECK_DECISION_VERDICT_OF.get(option)
-        if verdict is not None:
-            mass[verdict] += p
-    mass["none"] *= TURN_CHECK_NONE_WEIGHT
-    return max(TURN_CHECK_VERDICTS, key=lambda verdict: mass[verdict])
 
 
 class LexicalDecisionModel:
@@ -1942,63 +1843,8 @@ class LexicalDecisionModel:
     # -- turn check -------------------------------------------------------
 
     async def judge_turn(self, user_text: str, reply_text: str, lang: str) -> TurnVerdict:
-        """Ask the small model once; anything unreadable counts as "none"."""
-        from config.nekopower_settings import TURN_CHECK_TASK_MAX_TOKENS
-        from config.prompts.prompts_nekopower_brain import (
-            TURN_CHECK_INPUT_TEMPLATE,
-            TURN_CHECK_PROMPT,
-            TURN_CHECK_VERDICTS,
-        )
-        from config.prompts.prompts_sys import _loc
-        from utils.tokenize import truncate_to_tokens
-
-        messages = [
-            {"role": "system", "content": _loc(TURN_CHECK_PROMPT, lang)},
-            {"role": "user", "content": TURN_CHECK_INPUT_TEMPLATE.format(user_text=user_text, reply_text=reply_text)},
-        ]
-        try:
-            raw = await self._llm.complete(TIER_TURN_CHECK, messages)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - an unanswered check changes nothing
-            logger.warning("turn check failed: %s", type(exc).__name__)
-            return TurnVerdict(kind="none", model_calls=1)
-        answer = parse_json_object(raw) or {}
-        kind = str(answer.get("verdict") or "").strip().lower()
-        if kind not in TURN_CHECK_VERDICTS:
-            kind = "none"
-        task = answer.get("task")
-        task = " ".join(task.split()) if isinstance(task, str) else ""
-        calls = 1
-        if kind != "none":
-            # A second look on a decision model (or rehosted on a chat model
-            # with token probabilities) before anything is acted on: its
-            # verdict stands, with the task the chat wrote (owner decision D28).
-            asked, checked = await self._turn_second_look(messages[1]["content"])
-            if asked:
-                calls = 2  # counted whether or not its answer could be read
-            if checked is not None:
-                kind = checked
-        return TurnVerdict(
-            kind=kind,
-            task="" if kind == "none" else truncate_to_tokens(task, TURN_CHECK_TASK_MAX_TOKENS),
-            model_calls=calls,
-        )
-
-    async def _turn_second_look(self, state: str) -> tuple[bool, str | None]:
-        """Whether the turn check's decision question was sent, and its verdict (None when not sent or not read)."""
-        from config.prompts.prompts_nekopower_brain import TURN_CHECK_DECISION_INSTRUCTIONS, TURN_CHECK_DECISION_OPTIONS
-        from utils.decision_client import ChoiceQuestion
-        from utils.decision_client.routing import SITE_TURN_CHECK
-
-        answers = await self._decided(
-            TIER_TURN_CHECK,
-            SITE_TURN_CHECK,
-            state,
-            {"verdict": ChoiceQuestion(instructions=TURN_CHECK_DECISION_INSTRUCTIONS, criteria=dict(TURN_CHECK_DECISION_OPTIONS))},
-            rehost=True,
-        )
-        return answers is not None, turn_verdict_from((answers or {}).get("verdict"))
+        """Ask the small model once (plus D28 second look); anything unreadable counts as "none"."""
+        return await judge_turn_with_llm(self._llm, user_text, reply_text, lang)
 
     # -- second round -----------------------------------------------------
 
