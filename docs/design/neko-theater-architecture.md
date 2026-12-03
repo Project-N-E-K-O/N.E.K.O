@@ -267,7 +267,7 @@ character_state可含temporal_context={anchor, relation_to_previous}作者入幕
 | `static/app/app-theater-runtime.js` | 本体剧场控制器：启动与恢复、真实输入框接管、历史投影、内容块播放、TTS、结束与刷新恢复、主动搭话抑制。 |
 | `static/app/app-proactive.js` | 主动搭话调度；读取剧场控制器的临时抑制并随 leader 心跳传播（第 8.6 节）。 |
 | `frontend/react-neko-chat/src/*` | 胶囊 `theaterPresentation` 投影、独立剧场草稿、历史面板剧场模式、Galgame 推荐槽复用。 |
-| `app/memory_server/routes.py`、`memory/recent.py`、`memory/timeindex.py`、`main_routers/memory_router.py` | 接收剧场单集归档、维护有界周目记忆与时间索引，隔离普通 Prompt；记忆浏览器保存时原样保留剧场胶囊。 |
+| `app/memory_server/routes.py`、`app/memory_server/experience_routes.py`、`memory/recent.py`、`memory/timeindex.py`、`main_routers/memory_router.py` | 接收剧场单集归档、维护有界周目记忆与时间索引，隔离普通 Prompt；记忆浏览器保存时原样保留剧场胶囊。 |
 | `utils/llm_client/messages.py` | 消息来源元数据与剧场记忆识别（`is_theater_memory_message`）；发送给供应商前剥离元数据。 |
 
 ### 2.3 剧本工坊 SDK（`services/theater_workshop/`）
@@ -747,6 +747,7 @@ Evaluator 在近期上下文与本地检索不足以回答既往事实时返回 
 | 公开冷档案 | `numeric_v2/public_archives/<sha256(session_id)>.json` | 玩家可见的开场、输入、旁白、转场、动作、对白和公开结局 | 否 |
 | 单集工作记忆 | 当前猫娘 `recent.json` | 每个 Session 一条 `system` 摘要胶囊 | 是，只以虚构剧场上下文渲染 |
 | 时间索引 | 当前猫娘 `time_indexed.db` | 每个 Story 一个稳定事件 | 同样受剧场来源隔离 |
+| 共同经历卡片 | 当前猫娘 `shared_experiences.json` | 每个 Session 一张 `kind=theater` 卡片，键 `theater:<story_id>:<session_id>` | 否，只供记忆召回读取（2026-12-02 起，#4357） |
 
 - 冷档案 schema `neko.theater.numeric.v2.public-archive`，`parts.kind` 只允许 `scene_narration / action / dialogue`；隐藏数值、band、阈值、路线条件、Evaluator 输出、推荐、内部节点 ID 和 Ledger 一律排除。
 - 胶囊元数据：`source=theater_numeric_v2`、`memory_tier=episode_summary`、Story/Session、标题、`paused | completed`、公开结局、确定性摘要和 revision 范围。暂停与结束均从最近已提交公开演出取摘要，沿用最多 360 字符及忘记水位；不使用作者 `ending.summary` 代替实际经历，也不宣称摘录是完整剧情总结。memory server 补充 `run_index`、`story_run_count`、`ending_titles_seen`。同 Session 归档 upsert 原胶囊；新 Session 是新周目。每个 Story 在 recent 保留持久 `run_index` 最大的 3 个周目，迟到的已编号旧 Session 不挤掉较新周目；仅全剧本计数/结局集合变化的同内容重试不改变胶囊位置。尚未持久化过编号的首次归档仍按首次登记顺序分配，不猜测丢失的实际演绎顺序。全部 Story 合计最多 30 条；冷档案按 Story × 角色保留最近 5 份未收藏记录，收藏额外保留。
@@ -759,6 +760,7 @@ Evaluator 在近期上下文与本地检索不足以回答既往事实时返回 
 - 独立预算：剧场热记忆有独立的 6,000 token 额度，与普通聊天的 `RECENT_HARD_CAP_TOKENS` 分开计算。入库按最新胶囊优先，在额度内保留正文及元数据，仍遵守每剧本 3 集、总计 30 集上限；超额胶囊从热记忆淘汰，公开冷档案遵循自己的保留规则。两个上下文入口对实际渲染后的剧场文本再次检查 6,000 token 上限，包括虚构说明、标题和结局列表。普通聊天硬裁剪只计算普通消息，不能因为剧场胶囊增加而减少普通尾部。两部分仍共同受模型总上下文容量约束。
 - 记忆隔离：`BaseMessage.metadata` 在 recent 与 SQL 中保留、发送给供应商前剥离；普通压缩保留剧场胶囊，硬裁剪按上述独立预算分别处理；剧场胶囊不参与用户事实、自我披露、反馈、复读、人格提取、证据信号、反思合成或 `review_history`；完整冷档案不进入 recent、时间召回或普通 Prompt。记忆浏览器把剧场胶囊显示为只读条目（不可编辑、删除，清空对话时保留），服务端保存时也按原样合并回剧场消息，浏览器不能把胶囊改写成普通记忆。
 - 长期记忆边界：这里的“记下”是持久化有界单集工作记忆与公开冷档案，并未调用 LLM 对整部剧情做长期总结或升格为现实 Fact、Persona、Reflection。完成时优先用公开结局 summary，其他情况从最近一轮公开演绎取截短正文；不是完整剧情概括。超出热预算或周目上限的旧内容仅留在冷档案，不会自动进入普通聊天上下文。
+- 共同经历卡片（#4357）：memory server `/cache` 在 settle 锁内提交胶囊与时间索引之后，由 `app/memory_server/experience_routes.py` 的 `record_theater_experience` 按同一 Session 写入或更新一张卡片；卡片只取胶囊元数据里的标题、`episode_summary`（缺省用 `ending_summary`）、结局标题、`completed / ongoing` 与演绎时间，不新增模型调用。写卡失败只记日志，不影响胶囊。撤回归档后，若同 Session 仍有恢复的较早胶囊，卡片改回该胶囊的内容与时间，否则删除卡片；“忘记该剧本”删除该剧本前缀下的全部卡片。这两处改不了卡片时接口报失败，可重试。卡片不进系统提示，也不喂给反思、人格和证据流水线；经历库本身的设计见[共同经历记忆](./shared-experience-memory.md)。
 - “忘记该剧本”：先在 `numeric_v2/forget_transactions/` 记录冻结清单与 Session revision，写入 `forgotten_through_revision` 水位后请求记忆服务删除，再清理本地档案与回执；记忆服务删除前先在同一 `theater_retractions.json` 的 `forgotten_stories` 记下剧本级墓碑 `{story_id, forgotten_at, forget_marker}`（settle 锁内；每次遗忘生成新的随机 `forget_marker` 并替换旧墓碑，`forgotten_at` 只用于 7 天保留期，过期墓碑不再生效）并随响应返回该标记；剧场在完成遗忘意图前把标记写入 `numeric_v2/forget_markers/`（按剧本与 `character_id`，随角色删除清除），之后每次 `/cache` 归档请求在持故事级记忆锁时附带 `theater_forget_marker`。遗忘同样持该锁直到标记落盘，因此遗忘前发出、超时后迟到的写入只可能带旧标记或不带标记，返回 `retracted` 被丢弃；遗忘后新开周目的归档带当前标记照常写入，重启后仍有效。判定不比较任何时钟，系统时间回拨不会拒绝合法归档；若记忆服务已删除而剧场未落盘标记即中断，遗忘意图仍在、归档仍被阻止，重试遗忘会生成并采用新标记；同时遗忘流程尽力按请求 ID 撤回冻结回执自身未决的尝试与其 `pending_retractions`，失败只记日志不阻断遗忘；失败保留记录可显式重试，期间禁止重新归档。候选提交在锁内沿用磁盘上最新遗忘水位。删除剧本不撤销待完成遗忘；选剧页保留“已删除 · 记忆管理”条目，只读现有公开摘要，可显式遗忘，不能开演。
 - 重新开始前，已 `written` 的周目必须已有公开冷档案；缺失则先从旧 Session 补写，失败不替换旧 Session。
 

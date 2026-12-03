@@ -1,5 +1,7 @@
 # Plugin model slots
 
+**Status: current contract.**
+
 The host stores plugin-only model settings in the selected runtime root's
 `config/plugin_models.json`. This configuration is independent of Main/Agent
 model slots and does not trigger `/api/config/core_api` session reloads.
@@ -47,6 +49,8 @@ capability declarations are `text`, `image_input`, `tool_calling`, and `streamin
 Omitted capabilities default to `text`; omitted `required` defaults to true.
 Declarations come from the installed manifest, not plugin runtime overrides.
 Existing plugins without declarations continue to work.
+`neko-plugin check` validates `[plugin.models.*]` with the same schema the
+server reads declarations with and reports a mismatch as an error (#3887).
 
 ## Storage and management API
 
@@ -167,6 +171,11 @@ is the built-in free one, and the credential (kept out of `repr`). Failures
 raise `ModelSlotUnavailable` with `slot_not_found`, `model_config_unreadable`,
 `host_api_not_configured`, `host_api_unsupported` or `capability_missing`.
 Both read files synchronously; async callers use a worker thread.
+
+NekoPower's per-preset model settings (`role_models.json`, #3991) use this
+resolver: a preset can point at a slot only if the slot declares
+`tool_calling` (`nekopower/host/role_models.py`). When the slot cannot be
+resolved, the session uses the preset's default and keeps the failure code.
 
 All endpoints are served by the plugin HTTP app under `/api/model-config` and
 use its existing management access policy.

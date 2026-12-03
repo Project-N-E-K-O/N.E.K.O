@@ -7,6 +7,10 @@ construction plan. For the user-facing lifecycle, start with
 
 ## Status and scope
 
+**Status: implemented design record** (last checked against code on
+2026-12-03; see [2026-12-03 status](#_2026-12-03-status)). Where this page and
+the code disagree, the code and tests win.
+
 Each character can have an `events.ndjson` journal and an
 `events_applied.json` replay sentinel beside its JSON views. Writers only ever
 append. The unapplied part of the journal (the sentinel's line and everything
@@ -60,21 +64,25 @@ must be treated as user-sensitive data.
 
 ## Current event coverage
 
-`memory/event_log.py` declares 15 event names, but production startup currently
-registers replay handlers for only these five:
+`memory/event_log.py` declares 17 event names (`ALL_EVENT_TYPES`). Production
+startup and hot reload (`app/memory_server/runtime.py`) register replay
+handlers for these eight:
 
-| Event | Current use |
-|---|---|
-| `reflection.evidence_updated` | Evidence counters, decay bookkeeping, and promotion retry state |
-| `persona.evidence_updated` | Persona evidence counters and archive countdown state |
-| `persona.entry_updated` | Merge-on-promote text rewrite, evidence snapshot, and `merged_from_ids` |
-| `reflection.state_changed` | Reflection lifecycle changes and reflection archive recovery |
-| `persona.fact_added` | Persona archive recovery when the payload contains an archive snapshot |
+| Event | Current use | Registered by |
+|---|---|---|
+| `reflection.evidence_updated` | Evidence counters, decay bookkeeping, and promotion retry state | `memory/evidence_handlers.py` |
+| `persona.evidence_updated` | Persona evidence counters and archive countdown state | `memory/evidence_handlers.py` |
+| `persona.entry_updated` | Merge-on-promote text rewrite, evidence snapshot, and `merged_from_ids` | `memory/evidence_handlers.py` |
+| `persona.suppressed` | Weekly introspection's `permanent_suppression` marker (full-marker assignment) | `memory/evidence_handlers.py` |
+| `reflection.state_changed` | Reflection lifecycle changes and reflection archive recovery | `memory/evidence_handlers.py` |
+| `persona.fact_added` | Persona archive recovery when the payload contains an archive snapshot | `memory/evidence_handlers.py` |
+| `memory.long_term_replaced` | Long-term sync inbox import (`consume` journals a reference to the inbox); replay re-applies the staged inbox only while its digest still matches (old events carry the whole snapshot), otherwise it is a no-op so the journal can drain | `app/memory_server/long_term_sync.py` |
+| `memory.snapshot_restored` | Memory Browser snapshot restore (the whole set of managed files replaced); also a tail cut, see [Startup recovery](#startup-recovery) | `memory/analytics/snapshots.py` |
 
 The remaining declared names are reserved or legacy vocabulary:
 `fact.added`, `fact.absorbed`, `fact.archived`, `reflection.synthesized`,
 `reflection.surfaced`, `reflection.rebutted`, `persona.fact_mentioned`,
-`persona.suppressed`, `correction.queued`, and `correction.resolved`.
+`correction.queued`, and `correction.resolved`.
 They do not currently have production replay handlers. New code must not emit one
 of these names merely because it appears in `ALL_EVENT_TYPES`; a recoverable
 writer requires both a producer and a registered, idempotent handler.
@@ -109,9 +117,15 @@ During memory-server startup, the runtime:
 
 1. creates the managers, `EventLog`, and `Reconciler`;
 2. registers the current evidence/lifecycle handlers;
-3. reconciles every configured character, awaited to completion;
-4. scans pending outbox work and spawns replay tasks;
-5. runs evidence and archive migrations, then starts the staggered background
+3. finishes any interrupted Memory Browser snapshot restore
+   (`Reconciler.arun_pending_ahead(name, "memory.snapshot_restored")`) before
+   the persona check can rewrite `persona.json`; a character whose restore
+   cannot be finished skips that persona check for this start. This runs the
+   handler without moving the sentinel, so the full reconcile replays the
+   record again in order as a no-op;
+4. reconciles every configured character, awaited to completion;
+5. scans pending outbox work and spawns replay tasks;
+6. runs evidence and archive migrations, then starts the staggered background
    loops.
 
 Reconciliation before outbox replay is deliberate and load-bearing. Both write the
@@ -140,16 +154,29 @@ replay stops for that character and leaves the sentinel at the last successful
 event. It does not skip ahead, because later transitions may depend on the failed
 one. Restarting retries the same tail after the underlying problem is fixed.
 
+**Snapshot-restore tail cut.** A `memory.snapshot_restored` record replaced
+every managed file, so unapplied events in front of it describe a state that no
+longer exists. The reconciler (`register_tail_cut` / `_cut_tail` in
+`memory/event_log.py`) starts the tail at the newest such record that is in
+effect; a restore that was rolled back or never took effect is passed over and
+an earlier one is tried. If none is in effect, the tail stays whole. This also
+applies to a full replay.
+
 A missing, malformed, or no-longer-present sentinel falls back to replaying the
 current journal body. Handlers therefore have to tolerate duplicate application.
 That fallback is a last resort, **not** a safe operation: replaying old events
-over newer views is only as safe as every handler's idempotence, and two are
-not. `persona.entry_updated` raises when the view's text hash no longer matches
-the event (so replay stops there, after the events before it have already been
-re-applied), and the `reflection.state_changed` status branch ignores `from`
-and re-applies an old `to`. Evidence snapshots from weeks ago are re-applied
-too. `read_sentinel` currently folds a transient read error (`OSError`) into
-"no sentinel", so a single failed read at startup can trigger it. Compaction
+over newer views is only as safe as every handler's idempotence. Two handlers
+now guard against stale events: `persona.entry_updated` logs and skips an
+event whose rewrite the entry has already moved past, instead of raising
+(PR #3956), and the `reflection.state_changed` status branch skips an event
+whose `from` matches neither the current status nor `to`, and for legacy
+events without `from` refuses to move a terminal status (`promoted`, `merged`,
+`denied`, `promote_blocked`, `archived`) back to a non-terminal one
+(PR #4358). Evidence snapshots from weeks ago are still re-applied.
+`read_sentinel` retries transient Windows replace/sharing errors and treats
+only a missing file or undecodable/malformed content as "no sentinel"; a persistent
+`OSError` other than "file not found" propagates instead of triggering this
+fallback (PR #4358). Compaction
 never removes the sentinel's line, so compaction itself never causes this
 fallback; it only shortens the history that such a replay would push back over
 the views.
@@ -169,6 +196,12 @@ still **after** the sentinel. The sentinel advances inside `record_and_save`,
 before the shard append, and callers only log a failed append; a crash or an
 append failure at that point therefore leaves no replay to self-heal from, and
 the event's `entry_snapshot` is the only remaining copy of that archival.
+
+If the named target shard exists but is corrupt (`ShardCorruptError`), both
+archive handlers leave the active view untouched and return `False` instead of
+raising, so replay continues with the following events rather than pausing
+(PR #4334). The entry then stays in the active view; only entries that match
+`_periodic_archive_sweep_loop` criteria are re-archived automatically later.
 
 Compaction accounts for this: an archive event is dropped only when some shard
 of its side (reflection or persona) holds a record with the same entry id **and**
@@ -214,6 +247,11 @@ front of the anchor:
   events are no-ops once their inbox is consumed, and old head-style events
   carried a whole long-term snapshot;
 - archive events that may be the only copy are pinned (see above);
+- `memory.snapshot_restored` records: the newest 3 (`_KEEP_RESTORE_RECORDS`)
+  that were not cancelled (rolled back) are kept, plus the newest one whose
+  swap completed if it is not among them; older ones are dropped. They are
+  counted in `kept_restore`, not `pinned`, and must outlive the lines the
+  tail cut hides;
 - other events are kept while their `ts` is within the last 7 days, capped at
   256 KiB, evicting the oldest first; a missing or unparseable `ts` counts as
   old, and timezone-aware values are compared in local time;
@@ -390,7 +428,7 @@ same process, once it falls out of the window.
 - Outbox recovery and event replay solve different failure windows: the outbox
   retries background operations; the journal repairs covered mutations after the
   operation has chosen a concrete state transition.
-- Events outside the five registered production handlers are not currently a
+- Events outside the eight registered production handlers are not currently a
   general audit/rebuild mechanism.
 
 ## Current code entry points
@@ -409,6 +447,30 @@ same process, once it falls out of the window.
 - `memory/persona/facts.py` — persona evidence, merge, and archive producers
 - `memory/archive_shards.py` — sharded archive append behavior
 - `memory/outbox.py` — operation retry layer, separate from the event journal
+- `memory/analytics/snapshots.py` — Memory Browser snapshot restore producer,
+  `register_snapshot_restore_replay` (handler and tail cut), and the
+  cancelled/completed checks compaction uses
+- `app/memory_server/long_term_sync.py` — `memory.long_term_replaced` replay
+  registration
+
+## 2026-12-03 status
+
+Changes merged in the last 21 days that affect this record:
+
+- PR #3956 (Memory Browser follow-ups): added `memory.snapshot_restored`, its
+  replay handler and tail cut, the startup step that finishes an interrupted
+  restore before the persona check, compaction retention for restore records,
+  and the non-raising `persona.entry_updated` behaviour on drifted entries.
+- PR #4334 (memory P0 hardening): archive handlers return `False` on a corrupt
+  target shard so replay continues.
+- PR #4358 (refine guards, locks, event log): `read_sentinel` and `read_since`
+  no longer create the character directory; `read_sentinel` retries transient
+  replace errors and lets persistent `OSError` propagate; the
+  `reflection.state_changed` status branch skips stale transitions.
+
+Still not implemented, as described above: the unapplied-tail orphaning by a
+later live write, the shard append happening after the sentinel advance, and
+cross-process locking (locks remain per character and in process).
 
 ## Non-goals
 

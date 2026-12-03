@@ -106,6 +106,26 @@ The Stage-2 prompt is capped by the configured observation and token budgets.
 Failures leave unprocessed facts eligible for a later retry instead of silently
 advancing the batch marker.
 
+Pipeline guards (PR #4354, merged 2026-12-02):
+
+- Stage-1 input is token-capped: per message and per conversation
+  (`FACT_EXTRACTION_PER_MESSAGE_MAX_TOKENS`, `FACT_EXTRACTION_CONVERSATION_MAX_TOKENS`),
+  plus the Path-B known-fact pool (`FACT_EXTRACTION_KNOWN_POOL_MAX_TOKENS`), all in
+  `config/memory_settings.py`. Capping shortens message bodies instead of dropping
+  messages, and numbered rendering keeps each message's original 1-based
+  `[SOURCE n]` index.
+- Weak clues (`importance < 5`) are written with `signal_processed=True` and never
+  reach Stage-2; `adetect_pending_signals` also dequeues older unprocessed weak
+  clues without an LLM call. If a later dedup merge lifts a clue to importance 5
+  or higher, it is reopened for Stage-2.
+- Stage-2 output is filtered: a signal whose `source_fact_id` is not in the
+  current batch is dropped; a signal missing `source_fact_id` is attributed to the
+  fact when the batch has exactly one, and dropped otherwise;
+  duplicate `(source_fact_id, target, signal)` items are collapsed; and a pair that
+  receives both `reinforces` and `negates` in one response is dropped entirely.
+- The negative-keyword hook deduplicates target `full_id`s, so one turn cannot
+  dispute the same observation twice.
+
 Separately, post-turn processing checks the user's response to surfaced
 reflections. Confirmation, denial, and ignore decisions update evidence; denial
 also moves the reflection to the denied lifecycle state. A local negative-keyword
@@ -151,6 +171,12 @@ hourly sweep checks non-protected entries:
 Reflection and persona archives use the event journal so a crash between active
 view removal and shard append can be repaired from the event snapshot on the next
 startup.
+
+The same hourly sweep also calls `FactStore.aarchive_stale_weak_facts`, which moves
+private weak clues (`importance < 5`) that are unabsorbed, already past Stage-2,
+not referenced by a pending dedup pair, and not seen for 30 days (creation, update,
+or a refreshed source timestamp) into `facts_archive.json` (PR #4354). This
+is fact archival, not evidence-based archival of reflections or persona entries.
 
 ## Rendering and repetition control
 
@@ -219,7 +245,8 @@ all fact, reflection, or persona writes; see
 
 - `config/memory_settings.py` — thresholds, weights, schedules, budgets, and model tiers
 - `memory/evidence.py` — decay, score, derived status, seed, and snapshot math
-- `memory/facts.py` — Stage-1 extraction and Stage-2 signal mapping
+- `memory/facts/` — Stage-1 extraction (`extraction.py`, `write_pipeline.py`),
+  Stage-2 signal mapping (`signals.py`), and weak-clue archival (`forget_archive.py`)
 - `memory/recall.py` — internal evidence-candidate pre-rank/rerank
 - `app/memory_server/signal_extraction.py` — background scheduling and signal dispatch
 - `app/memory_server/post_turn.py` — surfaced feedback and per-turn gates

@@ -1,5 +1,7 @@
 # Phase 1/2 ASR client
 
+> **文档状态：已实现的设计记录。** 下文的实时 Session 公共契约仍由 `main_logic/asr_client/` 的代码和测试执行；之后新增的公共导出、离线 ASR 和「语音识别」槽位见文末「2026-12-03 状态」。代码与本文不一致时以代码为准。
+
 Phase 1 冻结一条只负责“实时 PCM 输入、整轮文本输出”的公共链路：
 
 ```text
@@ -80,3 +82,13 @@ dummy 不进入持久化 Core 配置和设置 UI，也不会成为未实现 Core
 Phase 1/2 原本不修改小游戏、`game_router`、`websocket_router.py`、现有 `streaming.py`、`OmniRealtimeClient`、普通语音链路或生产开关；这是历史阶段边界，不是当前集成状态。Phase 3 已接入独立 ASR 会话生命周期和 Realtime Arbiter，并将有效 final 通过既有 Omni 文本入口注入一次、请求一次响应；小游戏与 `game_router` 仍不在本阶段范围内。
 
 Phase 3 已接入独立 ASR 云服务，以及用于 GLM/Gemini 分段 ASR 的 Smart Turn；Silero/RNNoise 检测能力只负责无人说话时的本地节流和智能启停，不取得流式 ASR 的逻辑断句权。声纹和跨会话全局节流仍不在本阶段，且 ASR Session 本身不持有 LLM 回复、TTS、工具调用或产品路由。后续真实服务继续通过新增 worker 实现相同的 request/response 合同，不改变上述公共调用方式。
+
+## 2026-12-03 状态
+
+以下是本文写成后合并、改变了上文部分表述的内容：
+
+- **公共导出变多了**：`main_logic.asr_client` 的 `__all__` 现在除 `AsrSessionConfig`、`RealtimeAsrSession`、`create_asr_session` 外，还有 `AsrConfigRead`、`AsrCoreCapabilities`、`VoiceIdentityActivationResult`、`get_asr_core_capabilities`、`get_asr_slot_override`、`is_local_asr_available`、`read_asr_config`。上文「只稳定导出」三项的说法已不完整。
+- **离线 ASR（#4104）**：新增 `main_logic/asr_client/offline.py`，与实时 Session 并列：输入一整段 16 kHz PCM16 录音，返回一条转写文本（入口 `transcribe_recording()` / `resolve_offline_transcriber()`）。它复用实时侧的 provider 选择，但不经过 `IndependentAsrRuntime`，没有麦克风令牌、断句、声纹。每个 provider 在注册表的 `AsrProviderMeta.offline` 里声明做法：`request`（GLM、Gemini、faster-whisper、OpenAI、xAI 按文件请求）、`session`（Qwen、Soniox、dummy 用 manual 模式的实时 Session 回放）或 `unsupported`（报 `ASR_OFFLINE_NOT_SUPPORTED`）。超过 provider `max_segment_ms` 的录音在这一层切段后拼接；失败统一抛带机器码的 `AsrOfflineError`。
+- **第一个离线调用方：聊天窗语音消息（#4111）**：`main_routers/audio_message_router.py` 提供 `/api/audio-message/status` 和 `/api/audio-message/transcribe`。聊天窗最多录 30 秒，转写结果走普通文字消息发送，录音不保存。
+- **「语音识别」槽位（#4200）**：`main_logic/asr_client/slot.py`。开启自定义 API 且 `asrModelProvider` 不为空/不是跟随 Core 时，槽位覆盖所有 Core（含免费 Core）的 ASR 路由，优先级高于 Core 路由和用户选的本地 provider。可选 `openai`、`grok`、`glm`、`gemini`、`qwen`、`qwen_intl` 和自定义 OpenAI 兼容端点；目前只有 `request` 传输（每个 Smart Turn 切出的 utterance 一次非流式 HTTP 请求），对应注册表里独立的键（各厂商的 `*_request` 与自定义端点的 `custom`），不复用 Core 的流式键。槽位已选但配置不全或缺凭据时直接失败，不回落到 Core 的 provider。因此上文「生产 ASR 跟随 `core_type` 路由」只在槽位未启用时成立。
+- Soniox worker 目前使用 `stt-rt-v6` 模型，API key 在 WebSocket 握手时以 `Authorization: Bearer` 头发送（#3396）。
