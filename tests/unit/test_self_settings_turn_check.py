@@ -2583,27 +2583,33 @@ async def test_r6_1_sidecar_noop_turn_watermark_ordering_and_key_isolation(env, 
                 config_manager=env.cm,
             )
         )
-        await older_paused.wait()
+        try:
+            await asyncio.wait_for(older_paused.wait(), timeout=5.0)
 
-        newer_noop = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
-            verdict="promised",
-            task="关闭字幕",
-            user_text="算了别开字幕",
-            reply_text="好，保持关闭",
-            lang="zh",
-            event_id="ev-r6-1-a-newer-noop",
-            conversation_id="conv-live-1",
-            created_at=102.0,
-            clock=lambda: 105.0,
-            ledger=env.ledger,
-            config_manager=env.cm,
-        )
-        assert newer_noop.reason == "unchanged"
-        assert service.get_settings_write_generation("Lan") == gen_before
+            newer_noop = await ss_turn_check.handle_self_settings_turn_check(
+                lanlan_name="Lan",
+                verdict="promised",
+                task="关闭字幕",
+                user_text="算了别开字幕",
+                reply_text="好，保持关闭",
+                lang="zh",
+                event_id="ev-r6-1-a-newer-noop",
+                conversation_id="conv-live-1",
+                created_at=102.0,
+                clock=lambda: 105.0,
+                ledger=env.ledger,
+                config_manager=env.cm,
+            )
+            assert newer_noop.reason == "unchanged"
+            assert service.get_settings_write_generation("Lan") == gen_before
 
-        resume_older.set()
-        older_out = await older_task
+            resume_older.set()
+            older_out = await older_task
+        finally:
+            resume_older.set()
+            if not older_task.done():
+                older_task.cancel()
+            await asyncio.gather(older_task, return_exceptions=True)
         assert older_out.aborted_stale is True
         assert older_out.reason == "stale"
         snap_a = await env.prefs.aload_global_conversation_settings_snapshot()
@@ -2695,26 +2701,32 @@ async def test_r6_1_sidecar_noop_turn_watermark_ordering_and_key_isolation(env, 
                 config_manager=env.cm,
             )
         )
-        await older_paused.wait()
+        try:
+            await asyncio.wait_for(older_paused.wait(), timeout=5.0)
 
-        other_key_noop = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
-            verdict="promised",
-            task="保持主动搭话间隔15分钟",
-            user_text="主动搭话间隔保持15分钟就好",
-            reply_text="好的",
-            lang="zh",
-            event_id="ev-r6-1-c-newer-other-key",
-            conversation_id="conv-live-1",
-            created_at=302.0,
-            clock=lambda: 305.0,
-            ledger=env.ledger,
-            config_manager=env.cm,
-        )
-        assert other_key_noop.reason == "unchanged"
+            other_key_noop = await ss_turn_check.handle_self_settings_turn_check(
+                lanlan_name="Lan",
+                verdict="promised",
+                task="保持主动搭话间隔15分钟",
+                user_text="主动搭话间隔保持15分钟就好",
+                reply_text="好的",
+                lang="zh",
+                event_id="ev-r6-1-c-newer-other-key",
+                conversation_id="conv-live-1",
+                created_at=302.0,
+                clock=lambda: 305.0,
+                ledger=env.ledger,
+                config_manager=env.cm,
+            )
+            assert other_key_noop.reason == "unchanged"
 
-        resume_older.set()
-        older_sub_out = await older_sub_task
+            resume_older.set()
+            older_sub_out = await older_sub_task
+        finally:
+            resume_older.set()
+            if not older_sub_task.done():
+                older_sub_task.cancel()
+            await asyncio.gather(older_sub_task, return_exceptions=True)
         assert older_sub_out.action == "applied"
         assert older_sub_out.aborted_stale is False
         snap_c = await env.prefs.aload_global_conversation_settings_snapshot()
@@ -2787,3 +2799,528 @@ async def test_r6_2_unable_validates_requested_voice_before_can_do(env, monkeypa
     assert out_generic.action == "corrected"
     assert out_generic.reason == "can_do"
     assert len(env.mgr.proactive_callbacks) == 1
+
+
+@pytest.mark.asyncio
+async def test_r7_1_concurrent_duplicate_confirmation_card_waits_for_slot_lock(env) -> None:
+    # Pre-seed an older pending card on MEDIUM setting autoMemoryRecallEnabled so A sends a closed_frame first.
+    _, old_card = cards.create_card(
+        lanlan_name="Lan",
+        lang="zh",
+        setting_key="autoMemoryRecallEnabled",
+        risk="medium",
+        via="tool",
+        target_name="",
+        target_value=True,
+        old_value=False,
+        restarts_session=False,
+        clears_recent_history=False,
+        conflict_warnings=[],
+        diffs=[{"field": "autoMemoryRecallEnabled", "before": "off", "after": "on"}],
+        short_summary="old",
+    )
+
+    close_paused = asyncio.Event()
+    resume_close = asyncio.Event()
+    sent_frames: list[dict[str, Any]] = []
+
+    class _PausingWS:
+        async def send_json(self, frame: dict[str, Any]) -> None:
+            sent_frames.append(frame)
+            if frame.get("question") is None and frame.get("question_id") == old_card.question_id:
+                close_paused.set()
+                await resume_close.wait()
+
+    ws = _PausingWS()
+    env.mgr.websocket = ws
+    gen_before = service.get_settings_write_generation("Lan")
+
+    intent_false = extractor.ExtractedIntent(
+        action="set",
+        key="autoMemoryRecallEnabled",
+        value=False,
+        user_requested_this_change=True,
+        confidence=1.0,
+        raw_request="关闭记忆自动召回",
+        used_llm=False,
+        value_provided=True,
+    )
+
+    # A is a turn_check request whose abort_if_stale watches settings_write_generation;
+    # duplicate B arriving while A awaits close-frame send MUST wait on slot_lock instead of
+    # returning WAITING early and bumping generation before A sends its card_frame!
+    task_a = asyncio.create_task(
+        service.handle_self_settings_action(
+            lanlan_name="Lan",
+            lang="zh",
+            action="set",
+            request="关闭记忆自动召回",
+            raw_user_text="帮我关闭记忆自动召回",
+            via="turn_check",
+            websocket=ws,
+            session_manager=env.managers,
+            ledger=env.ledger,
+            abort_if_stale=lambda: service.get_settings_write_generation("Lan") != gen_before,
+            pre_extracted=intent_false,
+        )
+    )
+    task_b: asyncio.Task[dict[str, Any]] | None = None
+    try:
+        await asyncio.wait_for(close_paused.wait(), timeout=5.0)
+
+        task_b = asyncio.create_task(
+            service.handle_self_settings_action(
+                lanlan_name="Lan",
+                lang="zh",
+                action="set",
+                request="关闭记忆自动召回",
+                raw_user_text="帮我关闭记忆自动召回",
+                via="tool",
+                websocket=ws,
+                session_manager=env.managers,
+                ledger=env.ledger,
+                pre_extracted=intent_false,
+            )
+        )
+        await asyncio.sleep(0.05)
+
+        # B MUST still be blocked on slot_lock and MUST NOT have bumped write generation prematurely!
+        assert not task_b.done()
+        assert service.get_settings_write_generation("Lan") == gen_before
+
+        resume_close.set()
+        res_a = await task_a
+        res_b = await task_b
+    finally:
+        resume_close.set()
+        pending = [t for t in (task_a, task_b) if t is not None and not t.done()]
+        for t in pending:
+            t.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    assert res_a["status"] == "card_sent"
+    assert res_b["status"] == "card_sent"
+    assert res_a["card"].question_id == res_b["card"].question_id
+    card_frames = [f for f in sent_frames if f.get("question") is not None]
+    close_frames = [f for f in sent_frames if f.get("question") is None]
+    assert len(close_frames) == 1
+    assert len(card_frames) == 1
+    assert card_frames[0]["question_id"] == res_a["card"].question_id
+
+
+@pytest.mark.asyncio
+async def test_r7_2_stale_card_caller_preserves_existing_and_closes_superseded_when_stale_mid_send(env) -> None:
+    sent_frames: list[dict[str, Any]] = []
+    stale_b = [False]
+
+    class _TrackingWS:
+        async def send_json(self, frame: dict[str, Any]) -> None:
+            sent_frames.append(frame)
+            if frame.get("question") is None:
+                stale_b[0] = True
+
+    ws = _TrackingWS()
+    env.mgr.websocket = ws
+
+    # 1. Card A is active for autoMemoryRecallEnabled; already-stale B MUST NOT remove Card A.
+    _, card_a = cards.create_card(
+        lanlan_name="Lan",
+        lang="zh",
+        setting_key="autoMemoryRecallEnabled",
+        risk="medium",
+        via="tool",
+        target_name="",
+        target_value=True,
+        old_value=False,
+        restarts_session=False,
+        clears_recent_history=False,
+        conflict_warnings=[],
+        diffs=[{"field": "autoMemoryRecallEnabled", "before": "off", "after": "on"}],
+        short_summary="card A",
+    )
+    res_already_stale = await service.handle_self_settings_action(
+        lanlan_name="Lan",
+        lang="zh",
+        action="set",
+        request="关闭记忆自动召回",
+        raw_user_text="帮我关闭记忆自动召回",
+        via="turn_check",
+        websocket=ws,
+        session_manager=env.managers,
+        ledger=env.ledger,
+        abort_if_stale=lambda: True,
+        pre_extracted=extractor.ExtractedIntent(
+            action="set",
+            key="autoMemoryRecallEnabled",
+            value=False,
+            user_requested_this_change=True,
+            confidence=1.0,
+            raw_request="关闭记忆自动召回",
+            used_llm=False,
+            value_provided=True,
+        ),
+    )
+    assert res_already_stale["status"] == "stale"
+    assert [r["question"]["id"] for r in cards.waiting_rows()] == [card_a.question_id]
+    assert sent_frames == []
+
+    # 2. Fresh caller B supersedes Card A, then becomes stale DURING closed_frame await:
+    # closed_frame for Card A MUST still be sent, Card B's frame MUST NOT be sent, and Card B MUST be withdrawn.
+    gen_before = service.get_settings_write_generation("Lan")
+    res_mid_stale = await service.handle_self_settings_action(
+        lanlan_name="Lan",
+        lang="zh",
+        action="set",
+        request="关闭记忆自动召回",
+        raw_user_text="帮我关闭记忆自动召回",
+        via="turn_check",
+        websocket=ws,
+        session_manager=env.managers,
+        ledger=env.ledger,
+        abort_if_stale=lambda: stale_b[0],
+        pre_extracted=extractor.ExtractedIntent(
+            action="set",
+            key="autoMemoryRecallEnabled",
+            value=False,
+            user_requested_this_change=True,
+            confidence=1.0,
+            raw_request="关闭记忆自动召回",
+            used_llm=False,
+            value_provided=True,
+        ),
+    )
+    assert res_mid_stale["status"] == "stale"
+    assert service.get_settings_write_generation("Lan") == gen_before
+    assert cards.waiting_rows() == []
+    assert len(sent_frames) == 1
+    assert sent_frames[0]["question"] is None
+    assert sent_frames[0]["question_id"] == card_a.question_id
+
+
+@pytest.mark.asyncio
+async def test_r7_3_proactive_mode_and_field_level_noop_watermark_overlap(env, monkeypatch) -> None:
+    from main_logic.self_settings.registry import PROACTIVE_PRESETS
+
+    # Seed baseline so proactive.mode == "off" is already a no-op while proactiveChatInterval == 15.
+    seed_off = dict(PROACTIVE_PRESETS["off"])
+    seed_off["proactiveChatInterval"] = 15
+    assert env.prefs.save_global_conversation_settings_versioned(seed_off, audit_origin="user").success is True
+
+    # 1. Newer proactive.mode="off" no-op (created_at=102.0) records watermarks on the 10 bool fields ONLY.
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "proactive.mode", "value": "off", "user_requested_this_change": True},
+    )
+    out_off_noop = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="关闭主动搭话模式",
+        user_text="把主动搭话模式设为关闭",
+        reply_text="好，保持关闭",
+        lang="zh",
+        event_id="ev-r7-3-mode-off-noop",
+        conversation_id="conv-live-1",
+        created_at=102.0,
+        clock=lambda: 105.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_off_noop.reason == "unchanged"
+
+    # Older proactiveChatEnabled=True write (created_at=100.0) overlaps "off" -> MUST abort as stale!
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "proactiveChatEnabled", "value": True, "user_requested_this_change": True},
+    )
+    out_older_bool = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="开启主动搭话",
+        user_text="帮我开启主动搭话",
+        reply_text="好，这就开",
+        lang="zh",
+        event_id="ev-r7-3-older-chat-enabled",
+        conversation_id="conv-live-1",
+        created_at=100.0,
+        clock=lambda: 105.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_older_bool.aborted_stale is True
+    assert out_older_bool.reason == "stale"
+    snap1 = await env.prefs.aload_global_conversation_settings_snapshot()
+    assert snap1.settings["proactiveChatEnabled"] is False
+
+    # Older proactiveChatInterval=30 write (created_at=101.0) does NOT overlap "off" -> MUST apply!
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "proactiveChatInterval", "value": 30, "user_requested_this_change": True},
+    )
+    out_older_interval = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="把主动搭话间隔改成30分钟",
+        user_text="帮我把主动搭话间隔改成30分钟",
+        reply_text="好，这就改",
+        lang="zh",
+        event_id="ev-r7-3-older-interval",
+        conversation_id="conv-live-1",
+        created_at=101.0,
+        clock=lambda: 105.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_older_interval.action == "applied"
+    assert out_older_interval.aborted_stale is False
+    snap2 = await env.prefs.aload_global_conversation_settings_snapshot()
+    assert snap2.settings["proactiveChatInterval"] == 30
+
+    # 2. Reverse overlap: newer single-field proactiveChatEnabled=False no-op (created_at=202.0)
+    # MUST supersede older proactive.mode="frequent" write (created_at=200.0)!
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "proactiveChatEnabled", "value": False, "user_requested_this_change": True},
+    )
+    out_field_noop = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="关闭主动搭话",
+        user_text="主动搭话保持关闭",
+        reply_text="好的",
+        lang="zh",
+        event_id="ev-r7-3-field-noop",
+        conversation_id="conv-live-1",
+        created_at=202.0,
+        clock=lambda: 205.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_field_noop.reason == "unchanged"
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "proactive.mode", "value": "frequent", "user_requested_this_change": True},
+    )
+    out_older_preset = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="切换为高频主动搭话模式",
+        user_text="帮我把主动搭话模式改成高频",
+        reply_text="好，这就改高频",
+        lang="zh",
+        event_id="ev-r7-3-older-frequent",
+        conversation_id="conv-live-1",
+        created_at=200.0,
+        clock=lambda: 205.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_older_preset.aborted_stale is True
+    assert out_older_preset.reason == "stale"
+    snap3 = await env.prefs.aload_global_conversation_settings_snapshot()
+    assert snap3.settings["proactiveChatEnabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_r7_4_untargeted_undo_drift_returns_setting_key_and_suppresses_superseded_notice(
+    env, monkeypatch
+) -> None:
+    # Record a ledger change subtitleEnabled: False -> True while disk stays False (drifted).
+    await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="subtitleEnabled",
+        target_scope="global",
+        risk="low",
+        via="tool",
+        old_value=False,
+        new_value=True,
+    )
+    snap0 = await env.prefs.aload_global_conversation_settings_snapshot()
+    assert snap0.settings["subtitleEnabled"] is False
+
+    # 1. Without any newer watermark, untargeted undo drifts, returns setting_key="subtitleEnabled",
+    # and emits proactive promised_failed drift notice.
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "undo", "key": None, "confidence": 0.95, "user_requested_this_change": True},
+    )
+    env.mgr.proactive_callbacks.clear()
+    out_drift = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="撤销刚才改的设置",
+        user_text="帮我撤销刚才改的设置",
+        reply_text="好，我来帮你撤销",
+        lang="zh",
+        event_id="ev-r7-4-undo-drift-active",
+        conversation_id="conv-live-1",
+        created_at=400.0,
+        clock=lambda: 405.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_drift.action == "corrected"
+    assert out_drift.setting_key == "subtitleEnabled"
+    assert len(env.mgr.proactive_callbacks) == 1
+
+    # 2. Newer sidecar no-op on subtitleEnabled=False (created_at=502.0) records watermark;
+    # older untargeted undo (created_at=500.0) drifting on subtitleEnabled MUST suppress promised_failed!
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "subtitleEnabled", "value": False, "user_requested_this_change": True},
+    )
+    out_noop = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="关闭字幕",
+        user_text="字幕保持关闭就好",
+        reply_text="好的",
+        lang="zh",
+        event_id="ev-r7-4-newer-noop",
+        conversation_id="conv-live-1",
+        created_at=502.0,
+        clock=lambda: 505.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_noop.reason == "unchanged"
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "undo", "key": None, "confidence": 0.95, "user_requested_this_change": True},
+    )
+    env.mgr.proactive_callbacks.clear()
+    out_superseded = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="撤销刚才改的设置",
+        user_text="帮我撤销刚才改的设置",
+        reply_text="好，我来帮你撤销",
+        lang="zh",
+        event_id="ev-r7-4-undo-drift-superseded",
+        conversation_id="conv-live-1",
+        created_at=500.0,
+        clock=lambda: 505.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_superseded.aborted_stale is True
+    assert out_superseded.reason == "stale"
+    assert out_superseded.setting_key == "subtitleEnabled"
+    assert env.mgr.proactive_callbacks == []
+
+
+@pytest.mark.asyncio
+async def test_r7_5_stale_cross_value_turn_check_waits_for_slot_lock_and_preserves_tool_card(
+    env, monkeypatch
+) -> None:
+    fake_catalog = {
+        "Puck": {"display_name": "Puck"},
+        "Leda": {"display_name": "Leda"},
+    }
+
+    async def _fake_collect_voices(_cm: Any) -> dict[str, dict[str, Any]]:
+        return dict(fake_catalog)
+
+    monkeypatch.setattr(service, "_collect_available_voices", _fake_collect_voices)
+    monkeypatch.setattr(env.cm, "validate_voice_id", lambda vid: vid in fake_catalog)
+
+    card_a_sending = asyncio.Event()
+    resume_card_a = asyncio.Event()
+    sent_frames: list[dict[str, Any]] = []
+
+    class _PausingCardWS:
+        async def send_json(self, frame: dict[str, Any]) -> None:
+            sent_frames.append(frame)
+            if frame.get("question") is not None and not card_a_sending.is_set():
+                card_a_sending.set()
+                await resume_card_a.wait()
+
+    ws = _PausingCardWS()
+    env.mgr.websocket = ws
+    gen_before = service.get_settings_write_generation("Lan")
+
+    # Authoritative tool A (abort_if_stale=None, value="Puck") holds slot_lock awaiting card_frame(A).
+    task_a = asyncio.create_task(
+        service.handle_self_settings_action(
+            lanlan_name="Lan",
+            lang="zh",
+            action="set",
+            request="把音色换成 Puck",
+            raw_user_text="帮我换成 Puck 音色",
+            via="tool",
+            websocket=ws,
+            session_manager=env.managers,
+            ledger=env.ledger,
+            pre_extracted=extractor.ExtractedIntent(
+                action="set",
+                key="character.voice_id",
+                value="Puck",
+                user_requested_this_change=True,
+                confidence=1.0,
+                raw_request="把音色换成 Puck",
+                used_llm=False,
+                value_provided=True,
+            ),
+            cached_voice_catalog=fake_catalog,
+        )
+    )
+    task_b: asyncio.Task[dict[str, Any]] | None = None
+    try:
+        await asyncio.wait_for(card_a_sending.wait(), timeout=5.0)
+        rows_mid = cards.waiting_rows()
+        assert len(rows_mid) == 1
+        card_a_qid = rows_mid[0]["question"]["id"]
+
+        # Earlier turn_check B (different value="Leda", stale-guarded) arrives while A is mid-send:
+        # B MUST block on slot_lock WITHOUT calling create_card or removing Tool A's card!
+        task_b = asyncio.create_task(
+            service.handle_self_settings_action(
+                lanlan_name="Lan",
+                lang="zh",
+                action="set",
+                request="把音色换成 Leda",
+                raw_user_text="帮我换成 Leda 音色",
+                via="turn_check",
+                websocket=ws,
+                session_manager=env.managers,
+                ledger=env.ledger,
+                abort_if_stale=lambda: service.get_settings_write_generation("Lan") != gen_before,
+                pre_extracted=extractor.ExtractedIntent(
+                    action="set",
+                    key="character.voice_id",
+                    value="Leda",
+                    user_requested_this_change=True,
+                    confidence=1.0,
+                    raw_request="把音色换成 Leda",
+                    used_llm=False,
+                    value_provided=True,
+                ),
+                cached_voice_catalog=fake_catalog,
+            )
+        )
+        await asyncio.sleep(0.05)
+
+        assert not task_b.done()
+        assert [r["question"]["id"] for r in cards.waiting_rows()] == [card_a_qid]
+
+        # Release Tool A -> A finishes sending & bumps generation INSIDE slot_lock;
+        # B then acquires slot_lock and aborts as stale WITHOUT touching or closing Card A!
+        resume_card_a.set()
+        res_a = await task_a
+        res_b = await task_b
+    finally:
+        resume_card_a.set()
+        pending = [t for t in (task_a, task_b) if t is not None and not t.done()]
+        for t in pending:
+            t.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    assert res_a["status"] == "card_sent"
+    assert res_b["status"] == "stale"
+    assert [r["question"]["id"] for r in cards.waiting_rows()] == [res_a["card"].question_id]
+    assert len(sent_frames) == 1
+    assert sent_frames[0]["question"] is not None
+    assert sent_frames[0]["question_id"] == res_a["card"].question_id

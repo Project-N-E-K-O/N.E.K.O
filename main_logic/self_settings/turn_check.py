@@ -777,6 +777,7 @@ async def handle_self_settings_turn_check(
                             lanlan_name,
                             setting_key=res_key,
                             order=turn_order,
+                            target_value=res.get("target_value"),
                         )
                     )
                 ):

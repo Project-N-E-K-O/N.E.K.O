@@ -65,6 +65,7 @@ from main_logic.self_settings.ledger import SelfSettingsLedger, get_default_ledg
 from main_logic.self_settings.registry import (
     CONVERSATION_SETTING_DEFAULTS,
     PROACTIVE_PRESETS,
+    PROACTIVE_WRITABLE_FIELDS,
     RiskTier,
     SETTING_SPECS,
     SettingSpec,
@@ -210,21 +211,39 @@ def _noop_watermark_bucket(lanlan_name: str | None, *, scope: str = "global") ->
     return name
 
 
+def _noop_watermark_fields(setting_key: str, target_value: Any = None) -> tuple[str, ...]:
+    """Expand composite settings into the concrete field keys used for no-op watermarks."""
+    key = (setting_key or "").strip()
+    if not key:
+        return ()
+    if key == "proactive.mode":
+        if isinstance(target_value, str) and target_value in PROACTIVE_PRESETS:
+            return tuple(PROACTIVE_PRESETS[target_value].keys())
+        if isinstance(target_value, Mapping):
+            matched = tuple(k for k in target_value if k in PROACTIVE_WRITABLE_FIELDS)
+            return matched or tuple(PROACTIVE_WRITABLE_FIELDS)
+        return tuple(PROACTIVE_WRITABLE_FIELDS)
+    return (key,)
+
+
 def record_turn_check_noop_order(
     lanlan_name: str | None,
     *,
     scope: str = "global",
     setting_key: str,
     order: tuple[float, int],
+    target_value: Any = None,
 ) -> None:
     """Record a monotonic originating-turn watermark for a sidecar no-op on ``setting_key``."""
-    key = (setting_key or "").strip()
-    if not key:
+    fields = _noop_watermark_fields(setting_key, target_value)
+    if not fields:
         return
-    watermark_key = (_noop_watermark_bucket(lanlan_name, scope=scope), key)
-    prev = _settings_noop_turn_watermarks.get(watermark_key)
-    if prev is None or order > prev:
-        _settings_noop_turn_watermarks[watermark_key] = order
+    bucket = _noop_watermark_bucket(lanlan_name, scope=scope)
+    for field_key in fields:
+        watermark_key = (bucket, field_key)
+        prev = _settings_noop_turn_watermarks.get(watermark_key)
+        if prev is None or order > prev:
+            _settings_noop_turn_watermarks[watermark_key] = order
 
 
 def is_turn_check_superseded_by_noop(
@@ -232,19 +251,21 @@ def is_turn_check_superseded_by_noop(
     *,
     setting_key: str,
     order: tuple[float, int],
+    target_value: Any = None,
 ) -> bool:
-    """Return True if a newer sidecar no-op on ``setting_key`` supersedes ``order``."""
-    key = (setting_key or "").strip()
-    if not key:
+    """Return True if a newer sidecar no-op on any overlapping field supersedes ``order``."""
+    fields = _noop_watermark_fields(setting_key, target_value)
+    if not fields:
         return False
-    global_mark = _settings_noop_turn_watermarks.get(("__global__", key))
-    if global_mark is not None and global_mark > order:
-        return True
     name = lanlan_name.strip() if isinstance(lanlan_name, str) else ""
-    if name:
-        char_mark = _settings_noop_turn_watermarks.get((name, key))
-        if char_mark is not None and char_mark > order:
+    for field_key in fields:
+        global_mark = _settings_noop_turn_watermarks.get(("__global__", field_key))
+        if global_mark is not None and global_mark > order:
             return True
+        if name:
+            char_mark = _settings_noop_turn_watermarks.get((name, field_key))
+            if char_mark is not None and char_mark > order:
+                return True
     return False
 
 
@@ -2669,78 +2690,107 @@ async def _emit_confirmation_card(
     if ws is None:
         return loc_self_settings(RESULT_CARD_UNAVAILABLE, lang), False, None
 
-    if callable(abort_if_stale) and abort_if_stale():
-        return "", False, None
+    def _create_slot_card() -> tuple[str, cards.PendingSettingCard]:
+        return cards.create_card(
+            lanlan_name=lanlan_name,
+            lang=lang,
+            setting_key=spec.key,
+            risk=spec.risk.value,
+            via=via,
+            target_name=str(state.get("target_name") or ""),
+            target_value=target_value,
+            old_value=old_value,
+            restarts_session=spec.restarts_session,
+            clears_recent_history=spec.clears_recent_history,
+            conflict_warnings=conflict_warnings,
+            diffs=diffs,
+            short_summary=short_summary,
+            cas_revision=state.get("cas_revision"),
+            cas_hash=state.get("cas_hash"),
+            character_uid=state.get("character_uid"),
+            rollback_change_id=rollback_change_id,
+            ledger=ledger,
+        )
 
-    outcome, card = cards.create_card(
-        lanlan_name=lanlan_name,
-        lang=lang,
-        setting_key=spec.key,
-        risk=spec.risk.value,
-        via=via,
-        target_name=str(state.get("target_name") or ""),
-        target_value=target_value,
-        old_value=old_value,
-        restarts_session=spec.restarts_session,
-        clears_recent_history=spec.clears_recent_history,
-        conflict_warnings=conflict_warnings,
-        diffs=diffs,
-        short_summary=short_summary,
-        cas_revision=state.get("cas_revision"),
-        cas_hash=state.get("cas_hash"),
-        character_uid=state.get("character_uid"),
-        rollback_change_id=rollback_change_id,
-        ledger=ledger,
-    )
-    if outcome == cards.WAITING:
-        return loc_self_settings(RESULT_CARD_WAITING, lang).format(label=label), True, card
+    gen_scope = str(state.get("target_scope") or spec.scope)
+    slot_lock = _CARD_SEND_LOCKS.setdefault((lanlan_name or "", spec.key), asyncio.Lock())
+    has_stale_guard = callable(abort_if_stale)
+    outcome = ""
+    card: cards.PendingSettingCard | None = None
+    if not has_stale_guard:
+        # Authoritative callers (no stale guard) create outside slot_lock so a newer
+        # superseding card can preempt an in-flight sender before it pushes its frame.
+        outcome, card = _create_slot_card()
 
     sent = False
     superseded_before_send = False
-    slot_lock = _CARD_SEND_LOCKS.setdefault((lanlan_name or "", spec.key), asyncio.Lock())
-    try:
-        async with slot_lock:
-            if not (callable(abort_if_stale) and abort_if_stale()):
-                for old_qid in card.superseded_question_ids:
-                    try:
-                        async with asyncio.timeout(_CARD_FRAME_SEND_TIMEOUT_SECONDS):
-                            await ws.send_json(cards.closed_frame(lanlan_name, old_qid))
-                    except TimeoutError:
-                        logger.warning(
-                            "[%s] self_settings supersede close send timed out after %.1fs (question_id=%s)",
-                            lanlan_name,
-                            _CARD_FRAME_SEND_TIMEOUT_SECONDS,
-                            old_qid,
-                        )
-                    except Exception as exc:
-                        logger.debug(
-                            "[%s] self_settings supersede close send failed: %s",
-                            lanlan_name,
-                            type(exc).__name__,
-                        )
+    async with slot_lock:
+        if has_stale_guard:
+            # Stale-guarded callers (sidecar turn_check) acquire slot_lock BEFORE create_card
+            # so a stale check can never remove an authoritative card while it is mid-send.
+            if abort_if_stale():
+                return "", False, None
+            outcome, card = _create_slot_card()
+            if outcome == cards.WAITING:
+                bump_settings_write_generation(lanlan_name, scope=gen_scope)
+                return loc_self_settings(RESULT_CARD_WAITING, lang).format(label=label), True, card
+        elif outcome == cards.WAITING:
+            # Wait for any in-flight sender holding ``slot_lock`` to finish sending or
+            # withdraw on failure/staleness before reporting WAITING or bumping generation.
+            assert card is not None
+            active_card = cards.get_card(card.task_id)
+            if active_card is not None and active_card.question_id == card.question_id:
+                bump_settings_write_generation(lanlan_name, scope=gen_scope)
+                return loc_self_settings(RESULT_CARD_WAITING, lang).format(label=label), True, active_card
+            outcome, card = _create_slot_card()
+            if outcome == cards.WAITING:
+                bump_settings_write_generation(lanlan_name, scope=gen_scope)
+                return loc_self_settings(RESULT_CARD_WAITING, lang).format(label=label), True, card
 
-                # Re-verify that ``card`` is still the active pending card for this slot
-                # before emitting its frame so a superseded card can never render over its successor.
-                active_card = cards.get_card(card.task_id)
-                if active_card is None or active_card.question_id != card.question_id:
-                    superseded_before_send = True
-                elif not (callable(abort_if_stale) and abort_if_stale()):
-                    try:
-                        async with asyncio.timeout(_CARD_FRAME_SEND_TIMEOUT_SECONDS):
-                            await ws.send_json(cards.card_frame(card))
-                        sent = True
-                    except TimeoutError:
-                        logger.warning(
-                            "[%s] self_settings card send timed out after %.1fs (question_id=%s)",
-                            lanlan_name,
-                            _CARD_FRAME_SEND_TIMEOUT_SECONDS,
-                            card.question_id,
-                        )
-                    except Exception as exc:
-                        logger.warning("[%s] self_settings card send failed: %s", lanlan_name, type(exc).__name__)
-    finally:
-        if not sent and not superseded_before_send:
-            cards.withdraw(lanlan_name, card.question_id)
+        assert card is not None
+        try:
+            for old_qid in card.superseded_question_ids:
+                try:
+                    async with asyncio.timeout(_CARD_FRAME_SEND_TIMEOUT_SECONDS):
+                        await ws.send_json(cards.closed_frame(lanlan_name, old_qid))
+                except TimeoutError:
+                    logger.warning(
+                        "[%s] self_settings supersede close send timed out after %.1fs (question_id=%s)",
+                        lanlan_name,
+                        _CARD_FRAME_SEND_TIMEOUT_SECONDS,
+                        old_qid,
+                    )
+                except Exception as exc:
+                    logger.debug(
+                        "[%s] self_settings supersede close send failed: %s",
+                        lanlan_name,
+                        type(exc).__name__,
+                    )
+
+            # Re-verify that ``card`` is still the active pending card for this slot
+            # before emitting its frame so a superseded card can never render over its successor.
+            active_card = cards.get_card(card.task_id)
+            if active_card is None or active_card.question_id != card.question_id:
+                superseded_before_send = True
+            elif not (has_stale_guard and abort_if_stale()):
+                try:
+                    async with asyncio.timeout(_CARD_FRAME_SEND_TIMEOUT_SECONDS):
+                        await ws.send_json(cards.card_frame(card))
+                    sent = True
+                except TimeoutError:
+                    logger.warning(
+                        "[%s] self_settings card send timed out after %.1fs (question_id=%s)",
+                        lanlan_name,
+                        _CARD_FRAME_SEND_TIMEOUT_SECONDS,
+                        card.question_id,
+                    )
+                except Exception as exc:
+                    logger.warning("[%s] self_settings card send failed: %s", lanlan_name, type(exc).__name__)
+        finally:
+            if sent:
+                bump_settings_write_generation(lanlan_name, scope=gen_scope)
+            elif not superseded_before_send:
+                cards.withdraw(lanlan_name, card.question_id)
 
     if not sent:
         return loc_self_settings(RESULT_CARD_UNAVAILABLE, lang), False, None
@@ -3057,7 +3107,7 @@ async def handle_self_settings_action(
     active_ledger = ledger or get_default_ledger()
     has_user_utterance = bool((raw_user_text or "").strip())
 
-    def _is_stale(target_key: str = "") -> bool:
+    def _is_stale(target_key: str = "", target_val: Any = None) -> bool:
         if callable(abort_if_stale) and abort_if_stale():
             return True
         if (
@@ -3068,6 +3118,7 @@ async def handle_self_settings_action(
                 lanlan_name,
                 setting_key=target_key,
                 order=turn_check_order,
+                target_value=target_val,
             )
         ):
             return True
@@ -3146,6 +3197,7 @@ async def handle_self_settings_action(
                 "text": loc_self_settings(RESULT_NOTHING_TO_UNDO, norm_lang),
                 "acted": False,
             }
+        undo_target_val = latest.get("old_value")
         state = await _read_current_setting_state(spec, lanlan_name, session_manager=session_manager)
         drift_item = _conflict_checker.check_drift(
             expected_value=latest["new_value"],
@@ -3157,6 +3209,8 @@ async def handle_self_settings_action(
             return {
                 "status": "drifted",
                 "code": drift_item.code,
+                "setting_key": spec.key,
+                "target_value": undo_target_val,
                 "text": drift_item.summary_for_character,
                 "acted": False,
             }
@@ -3171,6 +3225,8 @@ async def handle_self_settings_action(
                 return {
                     "status": "drifted",
                     "code": "setting_drifted",
+                    "setting_key": spec.key,
+                    "target_value": undo_target_val,
                     "text": loc_self_settings(CONFLICT_DRIFT, norm_lang),
                     "acted": False,
                 }
@@ -3187,6 +3243,8 @@ async def handle_self_settings_action(
                     return {
                         "status": "drifted",
                         "code": "setting_drifted",
+                        "setting_key": spec.key,
+                        "target_value": undo_target_val,
                         "text": loc_self_settings(CONFLICT_DRIFT, norm_lang),
                         "acted": False,
                     }
@@ -3200,6 +3258,8 @@ async def handle_self_settings_action(
                         return {
                             "status": "drifted",
                             "code": "setting_drifted",
+                            "setting_key": spec.key,
+                            "target_value": undo_target_val,
                             "text": loc_self_settings(CONFLICT_DRIFT, norm_lang),
                             "acted": False,
                         }
@@ -3217,6 +3277,8 @@ async def handle_self_settings_action(
                             if not _hook_accepts_kwarg(apply_hook, "expected_language"):
                                 return {
                                     "status": "failed",
+                                    "setting_key": spec.key,
+                                    "target_value": undo_target_val,
                                     "text": loc_self_settings(RESULT_INVALID_REQUEST, norm_lang),
                                     "acted": False,
                                 }
@@ -3225,11 +3287,13 @@ async def handle_self_settings_action(
                             return {
                                 "status": "drifted",
                                 "code": "setting_drifted",
+                                "setting_key": spec.key,
+                                "target_value": undo_target_val,
                                 "text": loc_self_settings(CONFLICT_DRIFT, norm_lang),
                                 "acted": False,
                             }
 
-        if _is_stale(spec.key):
+        if _is_stale(spec.key, undo_target_val):
             return {"status": "stale", "setting_key": spec.key, "text": "", "acted": False}
 
         if (
@@ -3243,7 +3307,7 @@ async def handle_self_settings_action(
                 lang=norm_lang,
                 session_manager=session_manager,
                 ledger=active_ledger,
-                abort_if_stale=lambda: _is_stale(spec.key),
+                abort_if_stale=lambda: _is_stale(spec.key, undo_target_val),
             )
             if not rb.get("success"):
                 if rb.get("code") == "stale":
@@ -3252,11 +3316,15 @@ async def handle_self_settings_action(
                     return {
                         "status": "drifted",
                         "code": "concurrent_drift",
+                        "setting_key": spec.key,
+                        "target_value": undo_target_val,
                         "text": loc_self_settings(CONFLICT_DRIFT, norm_lang),
                         "acted": False,
                     }
                 return {
                     "status": "failed",
+                    "setting_key": spec.key,
+                    "target_value": undo_target_val,
                     "text": loc_self_settings(RESULT_INVALID_REQUEST, norm_lang),
                     "acted": False,
                 }
@@ -3275,6 +3343,7 @@ async def handle_self_settings_action(
             ).strip()
             undo_result: dict[str, Any] = {
                 "status": "rolled_back",
+                "setting_key": spec.key,
                 "text": text,
                 "acted": True,
                 "change": rb.get("change"),
@@ -3283,30 +3352,35 @@ async def handle_self_settings_action(
                 undo_result["runtime_sync_failed"] = True
             return undo_result
 
+        has_stale_guard = callable(abort_if_stale) or (
+            via == "turn_check" and turn_check_order is not None
+        )
         card_text, emitted, card = await _emit_confirmation_card(
             spec=spec,
             lanlan_name=lanlan_name,
             lang=norm_lang,
             via="rollback",
-            target_value=latest["old_value"],
+            target_value=undo_target_val,
             state=state,
             conflict_warnings=[],
             websocket=websocket,
             session_manager=session_manager,
             rollback_change_id=latest["change_id"],
             ledger=ledger,
-            abort_if_stale=lambda: _is_stale(spec.key),
+            abort_if_stale=(lambda: _is_stale(spec.key, undo_target_val)) if has_stale_guard else None,
         )
-        if not emitted and _is_stale(spec.key):
+        if not emitted and _is_stale(spec.key, undo_target_val):
             return {"status": "stale", "setting_key": spec.key, "text": "", "acted": False}
-        if emitted:
-            bump_settings_write_generation(lanlan_name, scope=spec.scope)
-        return {
+        undo_card_result: dict[str, Any] = {
             "status": "card_sent" if emitted else "unavailable",
+            "setting_key": spec.key,
             "text": card_text,
             "acted": emitted,
             "card": card,
         }
+        if not emitted:
+            undo_card_result["target_value"] = undo_target_val
+        return undo_card_result
 
     spec = resolve_setting_spec(parsed.key)
     if spec is None:
@@ -3436,7 +3510,7 @@ async def handle_self_settings_action(
         is_noop = value_matches(state.get("value"), target_value)
 
     if is_noop and not (spec.key == "character.voice_id" and voice_valid is False):
-        if _is_stale(spec.key):
+        if _is_stale(spec.key, target_value):
             if via == "turn_check":
                 return {"status": "stale", "setting_key": spec.key, "text": "", "acted": False}
         else:
@@ -3448,14 +3522,15 @@ async def handle_self_settings_action(
                     scope=str(state.get("target_scope") or spec.scope),
                 )
             elif turn_check_order is not None:
-                # Record a monotonic per-setting originating-turn watermark BEFORE awaiting
-                # card withdrawal so earlier sidecar turns for this key abort as stale while
-                # newer turns and unrelated keys stay unaffected.
+                # Record a monotonic per-field originating-turn watermark BEFORE awaiting
+                # card withdrawal so earlier sidecar turns on overlapping fields abort as stale
+                # while newer turns and unrelated keys stay unaffected.
                 record_turn_check_noop_order(
                     lanlan_name,
                     scope=str(state.get("target_scope") or spec.scope),
                     setting_key=spec.key,
                     order=turn_check_order,
+                    target_value=target_value,
                 )
             await _withdraw_pending_cards_for_slot(
                 lanlan_name,
@@ -3489,11 +3564,12 @@ async def handle_self_settings_action(
             "code": block.code,
             "ui_location_id": block.ui_location_id,
             "setting_key": spec.key,
+            "target_value": target_value,
             "text": block.summary_for_character,
             "acted": False,
         }
 
-    if _is_stale(spec.key):
+    if _is_stale(spec.key, target_value):
         return {"status": "stale", "setting_key": spec.key, "text": "", "acted": False}
 
     # Direct apply ONLY for LOW risk when the extractor verified that the current-turn
@@ -3515,7 +3591,7 @@ async def handle_self_settings_action(
             expected_character_uid=state.get("character_uid"),
             session_manager=session_manager,
             ledger=active_ledger,
-            abort_if_stale=lambda: _is_stale(spec.key),
+            abort_if_stale=lambda: _is_stale(spec.key, target_value),
         )
         if apply_res.get("stale"):
             return {"status": "stale", "setting_key": spec.key, "text": "", "acted": False}
@@ -3523,12 +3599,16 @@ async def handle_self_settings_action(
             return {
                 "status": "drifted",
                 "code": "concurrent_drift",
+                "setting_key": spec.key,
+                "target_value": target_value,
                 "text": loc_self_settings(CONFLICT_DRIFT, norm_lang),
                 "acted": False,
             }
         if not apply_res.get("success"):
             return {
                 "status": "failed",
+                "setting_key": spec.key,
+                "target_value": target_value,
                 "text": str(apply_res.get("error_summary") or loc_self_settings(RESULT_INVALID_REQUEST, norm_lang)),
                 "acted": False,
             }
@@ -3559,6 +3639,9 @@ async def handle_self_settings_action(
         return applied_result
 
     # Medium, Persona, C3 confirm_card, or unverified/missing user request -> ask-user confirmation card.
+    has_stale_guard = callable(abort_if_stale) or (
+        via == "turn_check" and turn_check_order is not None
+    )
     card_text, emitted, card = await _emit_confirmation_card(
         spec=spec,
         lanlan_name=lanlan_name,
@@ -3570,19 +3653,20 @@ async def handle_self_settings_action(
         websocket=websocket,
         session_manager=session_manager,
         ledger=ledger,
-        abort_if_stale=lambda: _is_stale(spec.key),
+        abort_if_stale=(lambda: _is_stale(spec.key, target_value)) if has_stale_guard else None,
     )
-    if not emitted and _is_stale(spec.key):
+    if not emitted and _is_stale(spec.key, target_value):
         return {"status": "stale", "setting_key": spec.key, "text": "", "acted": False}
-    if emitted:
-        bump_settings_write_generation(lanlan_name, scope=spec.scope)
-    return {
+    set_card_result: dict[str, Any] = {
         "status": "card_sent" if emitted else "unavailable",
         "setting_key": spec.key,
         "text": card_text,
         "acted": emitted,
         "card": card,
     }
+    if not emitted:
+        set_card_result["target_value"] = target_value
+    return set_card_result
 
 
 async def execute_tool_call(
