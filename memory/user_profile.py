@@ -108,6 +108,7 @@ logger = get_module_logger(__name__, "Memory")
 _SCHEMA_VERSION = 1
 _DAY_SECONDS = 86400.0
 _HOUR_SECONDS = 3600.0
+_PRECONDITION_CANCELLED = object()
 
 _PRIVATE_EVIDENCE_ENTITIES = frozenset({"master"})
 _VALID_SECTIONS = frozenset(
@@ -911,17 +912,20 @@ class UserProfileStore:
                                 unreadable = True
                                 persona = None
                         if not unreadable and isinstance(persona, dict):
-                            raw_section = persona.get("master")
-                            if raw_section is not None and not isinstance(raw_section, dict):
-                                unreadable = True
-                                facts = []
-                            elif isinstance(raw_section, dict):
-                                raw_facts = raw_section.get("facts")
-                                if raw_facts is not None and not isinstance(raw_facts, list):
+                            if "master" in persona:
+                                raw_section = persona["master"]
+                                if not isinstance(raw_section, dict):
                                     unreadable = True
                                     facts = []
+                                elif "facts" in raw_section:
+                                    raw_facts = raw_section["facts"]
+                                    if not isinstance(raw_facts, list):
+                                        unreadable = True
+                                        facts = []
+                                    else:
+                                        facts = raw_facts
                                 else:
-                                    facts = raw_facts or []
+                                    facts = []
                             else:
                                 facts = []
                             if not unreadable:
@@ -1574,6 +1578,59 @@ class UserProfileStore:
                 return True
         return False
 
+    async def _areverify_prompt_sources(
+        self,
+        prompt_skeys: set[str],
+        *,
+        characters_data: Mapping[str, Any] | None = None,
+    ) -> str | None:
+        """Re-check authoritative sharing and evidence right before sending a prompt.
+
+        Returns a skip reason (``'characters_unreadable'`` or ``'sources_changed'``)
+        when any source rendered into ``CURRENT_PROFILE`` or ``NEW_EVIDENCE`` is
+        no longer verified, preventing revoked private data from being transmitted
+        to an external LLM.
+        """
+        if not prompt_skeys:
+            return None
+        latest_chars = (
+            characters_data
+            if characters_data is not None
+            else await asyncio.to_thread(self._load_characters_readonly)
+        )
+        if latest_chars is None:
+            return "characters_unreadable"
+        _, _, latest_active_skeys, _ = await asyncio.to_thread(
+            self._collect_private_evidence_with_state, characters_data=latest_chars,
+        )
+        if self._has_unverified_prompt_source(prompt_skeys, latest_chars, latest_active_skeys):
+            return "sources_changed"
+        return None
+
+    @staticmethod
+    async def _invoke_model_wrapper(
+        caller: Callable[..., Awaitable[Any]],
+        prompt: str,
+        *,
+        should_call_model: Callable[[], Awaitable[bool]] | None = None,
+    ) -> Any:
+        """Invoke a model wrapper, forwarding ``should_call_model`` when accepted."""
+        if should_call_model is not None:
+            try:
+                params = inspect.signature(caller).parameters
+                accepts_gate = (
+                    "should_call_model" in params
+                    or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in params.values()
+                    )
+                )
+            except (TypeError, ValueError):
+                accepts_gate = False
+            if accepts_gate:
+                return await caller(prompt, should_call_model=should_call_model)
+        return await caller(prompt)
+
     async def amaintain_incremental(
         self,
         *,
@@ -1598,14 +1655,17 @@ class UserProfileStore:
 
             # Deterministic 0-LLM provenance reconciliation: purge traits or rhythm
             # buckets belonging to opted-out characters or retired/suppressed facts,
-            # even if the remaining evidence count falls below cold start.
+            # and persist in-place source_keys trims even when no full entry was
+            # removed, so downstream CURRENT_PROFILE serialization never carries
+            # stale revoked keys.
             pruned_profile, purged = self._filter_profile_by_provenance(
                 profile,
                 characters_data=chars,
                 active_source_keys=active_skeys,
                 recovering_chars=recovering_chars,
             )
-            if purged > 0:
+            profile_changed = purged > 0 or pruned_profile != profile
+            if profile_changed:
                 def _persist_purge() -> None:
                     with _file_lock_for(self.profile_path):
                         fresh = self._read_unlocked(now=ts)
@@ -1615,19 +1675,25 @@ class UserProfileStore:
                             active_source_keys=active_skeys,
                             recovering_chars=recovering_chars,
                         )
-                        if removed > 0:
+                        prev_processed = list(cleaned["meta"].get("processed_source_keys") or [])
+                        cleaned_processed = [
+                            sk for sk in prev_processed
+                            if sk in active_skeys or _source_key_character(sk) in recovering_chars
+                        ]
+                        if (
+                            removed > 0
+                            or cleaned != fresh
+                            or len(cleaned_processed) != len(prev_processed)
+                        ):
                             # Retain only still-active (or recovering) processed keys
                             # and clear the legacy full-corpus fingerprint so later
                             # re-opt-in cleanly re-synthesizes restored sources.
-                            cleaned["meta"]["processed_source_keys"] = [
-                                sk for sk in cleaned["meta"].get("processed_source_keys", [])
-                                if sk in active_skeys or _source_key_character(sk) in recovering_chars
-                            ]
+                            cleaned["meta"]["processed_source_keys"] = cleaned_processed
                             cleaned["meta"]["last_evidence_fingerprint"] = ""
                             self._write_unlocked(cleaned)
 
                 await asyncio.to_thread(_persist_purge)
-                profile = pruned_profile
+            profile = pruned_profile
 
             last_at = _as_float(profile["meta"].get("last_incremental_at"))
             last_attempt = _as_float(profile["meta"].get("last_incremental_attempt_at"))
@@ -1672,10 +1738,25 @@ class UserProfileStore:
                     "TODAY": datetime.fromtimestamp(ts).strftime("%Y-%m-%d"),
                 },
             )
+            prompt_skeys: set[str] = {
+                sk for skeys in shown_ev_map.values() for sk in skeys
+            } | shown_profile_skeys
+
+            pre_send_skip = await self._areverify_prompt_sources(
+                prompt_skeys, characters_data=characters_data,
+            )
+            if pre_send_skip is not None:
+                return {"skipped": pre_send_skip, "purged": purged}
             if should_call_model is not None and not await should_call_model():
                 return {"skipped": "precondition_cancelled", "purged": purged}
 
-            ops = await self._acall_incremental_model(prompt)
+            ops = await self._invoke_model_wrapper(
+                self._acall_incremental_model,
+                prompt,
+                should_call_model=should_call_model,
+            )
+            if ops is _PRECONDITION_CANCELLED:
+                return {"skipped": "precondition_cancelled", "purged": purged}
             if ops is None:
                 def _record_inc_attempt() -> None:
                     with _file_lock_for(self.profile_path):
@@ -1685,10 +1766,6 @@ class UserProfileStore:
 
                 await asyncio.to_thread(_record_inc_attempt)
                 return {"failed": True, "purged": purged}
-
-            prompt_skeys: set[str] = {
-                sk for skeys in shown_ev_map.values() for sk in skeys
-            } | shown_profile_skeys
 
             def _commit() -> dict[str, Any]:
                 with _file_lock_for(self.profile_path):
@@ -1703,7 +1780,7 @@ class UserProfileStore:
                         self._collect_private_evidence_with_state(characters_data=latest_chars)
                     )
                     fresh = self._read_unlocked(now=ts)
-                    fresh, removed = self._filter_profile_by_provenance(
+                    cleaned, removed = self._filter_profile_by_provenance(
                         fresh,
                         characters_data=latest_chars,
                         active_source_keys=latest_active_skeys,
@@ -1712,17 +1789,23 @@ class UserProfileStore:
                     if self._has_unverified_prompt_source(
                         prompt_skeys, latest_chars, latest_active_skeys,
                     ):
-                        prev_processed = list(fresh["meta"].get("processed_source_keys") or [])
+                        prev_processed = list(cleaned["meta"].get("processed_source_keys") or [])
                         cleaned_processed = [
                             sk for sk in prev_processed
                             if sk in latest_active_skeys
                             or _source_key_character(sk) in latest_recovering_chars
                         ]
-                        if removed > 0 or len(cleaned_processed) != len(prev_processed):
-                            fresh["meta"]["processed_source_keys"] = cleaned_processed
-                            fresh["meta"]["last_evidence_fingerprint"] = ""
-                            self._write_unlocked(fresh)
+                        if (
+                            removed > 0
+                            or cleaned != fresh
+                            or len(cleaned_processed) != len(prev_processed)
+                        ):
+                            cleaned["meta"]["processed_source_keys"] = cleaned_processed
+                            cleaned["meta"]["last_evidence_fingerprint"] = ""
+                            self._write_unlocked(cleaned)
                         return {"skipped": "sources_changed", "purged": purged + removed}
+
+                    fresh = cleaned
 
                     counts = self._apply_ops_to_profile(
                         fresh,
@@ -1796,6 +1879,12 @@ class UserProfileStore:
         (``processed_source_keys`` / ``last_evidence_fingerprint``), because
         weekly calibration only performs ``refine / weaken / expire`` and cannot
         add new traits from unseen evidence.
+
+        Also intentionally exempt from ``USER_PROFILE_COLD_START_MIN_EVIDENCE``:
+        the cold-start threshold gates creating new traits from sparse facts in
+        ``amaintain_incremental``, whereas weekly calibration only refines,
+        weakens, or expires already-existing profile traits (and skips with
+        ``empty_profile`` whenever no traits survive provenance filtering).
         """
         ts = float(now if now is not None else _now())
         async with _synthesis_alock_for(self.profile_path):
@@ -1822,15 +1911,17 @@ class UserProfileStore:
             evidence, _, active_skeys, recovering_chars = await asyncio.to_thread(
                 self._collect_private_evidence_with_state, characters_data=chars,
             )
-            profile, purged = self._filter_profile_by_provenance(
+            pruned_profile, purged = self._filter_profile_by_provenance(
                 profile,
                 characters_data=chars,
                 active_source_keys=active_skeys,
                 recovering_chars=recovering_chars,
             )
+            profile_changed = purged > 0 or pruned_profile != profile
+            profile = pruned_profile
             has_items = any(profile.get(sec) for sec in _VALID_SECTIONS)
             if not has_items:
-                if purged > 0:
+                if profile_changed:
                     def _persist_weekly_purge() -> None:
                         with _file_lock_for(self.profile_path):
                             fresh = self._read_unlocked(now=ts)
@@ -1840,11 +1931,17 @@ class UserProfileStore:
                                 active_source_keys=active_skeys,
                                 recovering_chars=recovering_chars,
                             )
-                            if removed > 0:
-                                cleaned["meta"]["processed_source_keys"] = [
-                                    sk for sk in cleaned["meta"].get("processed_source_keys", [])
-                                    if sk in active_skeys or _source_key_character(sk) in recovering_chars
-                                ]
+                            prev_processed = list(cleaned["meta"].get("processed_source_keys") or [])
+                            cleaned_processed = [
+                                sk for sk in prev_processed
+                                if sk in active_skeys or _source_key_character(sk) in recovering_chars
+                            ]
+                            if (
+                                removed > 0
+                                or cleaned != fresh
+                                or len(cleaned_processed) != len(prev_processed)
+                            ):
+                                cleaned["meta"]["processed_source_keys"] = cleaned_processed
                                 cleaned["meta"]["last_evidence_fingerprint"] = ""
                                 self._write_unlocked(cleaned)
 
@@ -1868,10 +1965,25 @@ class UserProfileStore:
                     "TODAY": datetime.fromtimestamp(ts).strftime("%Y-%m-%d"),
                 },
             )
+            prompt_skeys: set[str] = {
+                sk for skeys in shown_ev_map.values() for sk in skeys
+            } | shown_profile_skeys
+
+            pre_send_skip = await self._areverify_prompt_sources(
+                prompt_skeys, characters_data=characters_data,
+            )
+            if pre_send_skip is not None:
+                return {"skipped": pre_send_skip, "purged": purged}
             if should_call_model is not None and not await should_call_model():
                 return {"skipped": "precondition_cancelled", "purged": purged}
 
-            ops = await self._acall_weekly_model(prompt)
+            ops = await self._invoke_model_wrapper(
+                self._acall_weekly_model,
+                prompt,
+                should_call_model=should_call_model,
+            )
+            if ops is _PRECONDITION_CANCELLED:
+                return {"skipped": "precondition_cancelled", "purged": purged}
             if ops is None:
                 def _record_weekly_attempt() -> None:
                     with _file_lock_for(self.profile_path):
@@ -1881,10 +1993,6 @@ class UserProfileStore:
 
                 await asyncio.to_thread(_record_weekly_attempt)
                 return {"failed": True, "purged": purged}
-
-            prompt_skeys: set[str] = {
-                sk for skeys in shown_ev_map.values() for sk in skeys
-            } | shown_profile_skeys
 
             def _commit() -> dict[str, Any]:
                 with _file_lock_for(self.profile_path):
@@ -1899,13 +2007,13 @@ class UserProfileStore:
                         self._collect_private_evidence_with_state(characters_data=latest_chars)
                     )
                     fresh = self._read_unlocked(now=ts)
-                    fresh, removed = self._filter_profile_by_provenance(
+                    cleaned, removed = self._filter_profile_by_provenance(
                         fresh,
                         characters_data=latest_chars,
                         active_source_keys=latest_active_skeys,
                         recovering_chars=latest_recovering_chars,
                     )
-                    prev_processed = list(fresh["meta"].get("processed_source_keys") or [])
+                    prev_processed = list(cleaned["meta"].get("processed_source_keys") or [])
                     cleaned_processed = [
                         sk for sk in prev_processed
                         if sk in latest_active_skeys
@@ -1914,12 +2022,17 @@ class UserProfileStore:
                     if self._has_unverified_prompt_source(
                         prompt_skeys, latest_chars, latest_active_skeys,
                     ):
-                        if removed > 0 or len(cleaned_processed) != len(prev_processed):
-                            fresh["meta"]["processed_source_keys"] = cleaned_processed
-                            fresh["meta"]["last_evidence_fingerprint"] = ""
-                            self._write_unlocked(fresh)
+                        if (
+                            removed > 0
+                            or cleaned != fresh
+                            or len(cleaned_processed) != len(prev_processed)
+                        ):
+                            cleaned["meta"]["processed_source_keys"] = cleaned_processed
+                            cleaned["meta"]["last_evidence_fingerprint"] = ""
+                            self._write_unlocked(cleaned)
                         return {"skipped": "sources_changed", "purged": max(purged, removed)}
 
+                    fresh = cleaned
                     if removed > 0 or len(cleaned_processed) != len(prev_processed):
                         # Remove invalidated keys from incremental progress so
                         # re-opting-in later rebuilds purged traits cleanly,
@@ -1955,7 +2068,12 @@ class UserProfileStore:
             )
             return outcome
 
-    async def _acall_incremental_model(self, prompt: str) -> list[dict[str, Any]] | None:
+    async def _acall_incremental_model(
+        self,
+        prompt: str,
+        *,
+        should_call_model: Callable[[], Awaitable[bool]] | None = None,
+    ) -> Any:
         from utils.llm_client import create_chat_llm_async
         from utils.token_tracker import set_call_type
 
@@ -1972,6 +2090,8 @@ class UserProfileStore:
                 provider_type=api_config.get("provider_type"),
             )
             try:
+                if should_call_model is not None and not await should_call_model():
+                    return _PRECONDITION_CANCELLED
                 resp = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # current profile capped at USER_PROFILE_SYNTHESIS_CURRENT_MAX_TOKENS and evidence at USER_PROFILE_SYNTHESIS_EVIDENCE_MAX_TOKENS.
             finally:
                 await llm.aclose()
@@ -1982,13 +2102,20 @@ class UserProfileStore:
             )
             return None
 
-    async def _acall_weekly_model(self, prompt: str) -> list[dict[str, Any]] | None:
+    async def _acall_weekly_model(
+        self,
+        prompt: str,
+        *,
+        should_call_model: Callable[[], Awaitable[bool]] | None = None,
+    ) -> Any:
         from memory.thinking_llm import ainvoke_thinking
         from utils.token_tracker import set_call_type
 
         try:
             set_call_type("memory_user_profile_weekly")
             api_config = await self._config_manager.aget_model_api_config("memory")
+            if should_call_model is not None and not await should_call_model():
+                return _PRECONDITION_CANCELLED
             resp, _ = await ainvoke_thinking(  # noqa: LLM_INPUT_BUDGET  # current profile and evidence are token-capped before prompt assembly.
                 api_config,
                 prompt,

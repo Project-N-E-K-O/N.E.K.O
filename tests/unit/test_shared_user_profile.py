@@ -1944,13 +1944,28 @@ def test_utf8_decode_error_and_malformed_master_facts_mark_character_recovering(
     _, _, _, rec_f = store._collect_private_evidence_with_state()
     assert "小雪" in rec_f
 
-    # 3. Malformed master.facts (dict instead of list) marks 小雪 recovering without purging.
+    # 3. Malformed master.facts (dict or explicit JSON null) marks 小雪 recovering without purging,
+    # while missing optional sections remain valid empty evidence.
     (tmp_path / "小雪" / "facts.json").unlink()
     _write_char_json(tmp_path, "小雪", "persona.json", {"master": {"facts": {}}})
     _, _, _, rec_m = store._collect_private_evidence_with_state()
     assert "小雪" in rec_m
     assert asyncio.run(store.amaintain_incremental(now=_T0 + 120))["purged"] == 0
     assert len(store.load_profile(now=_T0 + 120)["interests"]) == 1
+
+    _write_char_json(tmp_path, "小雪", "persona.json", {"master": {"facts": None}})
+    _, _, _, rec_null_facts = store._collect_private_evidence_with_state()
+    assert "小雪" in rec_null_facts
+    assert asyncio.run(store.amaintain_incremental(now=_T0 + 150))["purged"] == 0
+    assert len(store.load_profile(now=_T0 + 150)["interests"]) == 1
+
+    _write_char_json(tmp_path, "小雪", "persona.json", {"master": None})
+    _, _, _, rec_null_master = store._collect_private_evidence_with_state()
+    assert "小雪" in rec_null_master
+
+    _write_char_json(tmp_path, "小雪", "persona.json", {"master": {}})
+    _, _, _, rec_missing_facts = store._collect_private_evidence_with_state()
+    assert "小雪" not in rec_missing_facts
 
 
 def test_pre_llm_gate_cancels_after_disk_scan_without_recording_failure_cooldown(
@@ -2080,6 +2095,141 @@ def test_commit_blocks_stale_ops_on_current_profile_revocation_or_recovering_sou
     prof_after = store.load_profile(now=_T0 + 9 * _DAY + 10)
     assert len(prof_after["active_concerns"]) == 1
     assert prof_after["interests"] == []
+
+
+def test_partial_source_key_trim_persists_and_unblocks_incremental_progress(
+    tmp_path, monkeypatch,
+):
+    chars = {"主人": {"档案名": "阿明"}, "猫娘": {"小天": {}, "小雪": {}}}
+    store = _make_store(tmp_path, characters=chars)
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "a1", "text": "喜欢手工咖啡"},
+                {"id": "a2", "text": "在学习 Rust"},
+                {"id": "a3", "text": "平时早起慢跑"},
+                {"id": "a4", "text": "喜欢科幻小说"},
+            ],
+        },
+    })
+    _write_char_json(tmp_path, "小雪", "persona.json", {
+        "master": {"facts": [{"id": "b1", "text": "喜欢手工咖啡"}]},
+    })
+    ev, _ = store.collect_private_user_evidence()
+    coffee_item = next(it for it in ev if it["text"] == "喜欢手工咖啡")
+    assert len(coffee_item["source_keys"]) == 2
+
+    # Seed an entry backed by BOTH 小天 and 小雪, with only coffee processed so far.
+    prof = store.load_profile(now=_T0)
+    prof["interests"].append({
+        "id": "int_coffee",
+        "topic": "手工咖啡",
+        "polarity": "positive",
+        "heat": 0.8,
+        "why": "",
+        "source_keys": list(coffee_item["source_keys"]),
+        "updated_at": _T0,
+    })
+    with open(store.profile_path, "w", encoding="utf-8") as f:
+        json.dump(prof, f, ensure_ascii=False)
+
+    # 小雪 opts out -> entry survives (purged == 0) with 小天's key only!
+    chars["猫娘"]["小雪"] = {"_reserved": {"share_user_profile": False}}
+    inc_calls = [0]
+
+    async def _inc_model(prompt):
+        inc_calls[0] += 1
+        return []
+
+    monkeypatch.setattr(store, "_acall_incremental_model", _inc_model)
+    res = asyncio.run(store.amaintain_incremental(now=_T0 + 25 * _HOUR))
+    assert res["saved"] is True
+    assert inc_calls[0] == 1
+    saved = store.load_profile(now=_T0 + 25 * _HOUR + 10)
+    assert len(saved["interests"]) == 1
+    assert all(sk.startswith("小天|") for sk in saved["interests"][0]["source_keys"])
+
+
+def test_pre_send_opt_out_and_real_idle_loop_gate_block_llm_dispatch(
+    tmp_path, monkeypatch,
+):
+    from app.memory_server import evidence_loops, gates, runtime
+
+    chars = {"主人": {"档案名": "阿明"}, "猫娘": {"小天": {}, "小雪": {}}}
+    store = _make_store(tmp_path, characters=chars)
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "a1", "text": "喜欢写编译器"},
+                {"id": "a2", "text": "周末去书店"},
+                {"id": "a3", "text": "习惯喝美式"},
+            ],
+        },
+    })
+    _write_char_json(tmp_path, "小雪", "persona.json", {
+        "master": {"facts": [{"id": "b1", "text": "私密偏好条目"}]},
+    })
+
+    # 1. Pre-send revocation: 小雪 opts out during prompt serialization -> LLM is NEVER called.
+    llm_invoked = [0]
+    llm_closed = [0]
+
+    class _TrackingLLM:
+        async def ainvoke(self, prompt):
+            llm_invoked[0] += 1
+            return SimpleNamespace(content="[]")
+
+        async def aclose(self):
+            llm_closed[0] += 1
+
+    async def fake_create(*args, **kwargs):
+        return _TrackingLLM()
+
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", fake_create)
+    orig_ser = store._serialize_evidence_for_prompt
+
+    def _opt_out_during_serialize(*args, **kwargs):
+        out = orig_ser(*args, **kwargs)
+        chars["猫娘"]["小雪"] = {"_reserved": {"share_user_profile": False}}
+        return out
+
+    monkeypatch.setattr(store, "_serialize_evidence_for_prompt", _opt_out_during_serialize)
+    res_revoked = asyncio.run(store.amaintain_incremental(now=_T0))
+    assert res_revoked["skipped"] == "sources_changed"
+    assert llm_invoked[0] == 0
+
+    # Restore serialization & opt 小雪 back in for idle-loop real-store gate tests.
+    monkeypatch.setattr(store, "_serialize_evidence_for_prompt", orig_ser)
+    chars["猫娘"]["小雪"] = {}
+
+    # 2. Idle flips False inside aget_model_api_config -> client closes cleanly, 0 LLM calls, no failure cooldown.
+    idle_flag = [True]
+    orig_get_cfg = store._config_manager.aget_model_api_config
+
+    async def _cfg_then_user_speaks(tier):
+        cfg = await orig_get_cfg(tier)
+        idle_flag[0] = False
+        return cfg
+
+    monkeypatch.setattr(store._config_manager, "aget_model_api_config", _cfg_then_user_speaks)
+    monkeypatch.setattr(runtime, "user_profile_store", store)
+    monkeypatch.setattr(gates, "_is_idle", lambda: idle_flag[0])
+    monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(evidence_loops, "_last_user_profile_idle_check_mono", None)
+
+    asyncio.run(evidence_loops._maintain_shared_user_profile())
+    assert llm_invoked[0] == 0
+    assert llm_closed[0] == 1
+    assert store.load_profile(now=_T0 + 10)["meta"]["last_incremental_attempt_at"] is None
+
+    # 3. Control run staying idle through the scheduler -> real store executes LLM call.
+    idle_flag[0] = True
+    monkeypatch.setattr(store._config_manager, "aget_model_api_config", orig_get_cfg)
+    monkeypatch.setattr(evidence_loops, "_last_user_profile_idle_check_mono", None)
+    asyncio.run(evidence_loops._maintain_shared_user_profile())
+    assert llm_invoked[0] == 1
+    assert llm_closed[0] == 2
+
 
 
 
