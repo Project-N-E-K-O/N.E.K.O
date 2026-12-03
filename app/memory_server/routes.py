@@ -2045,20 +2045,21 @@ async def new_dialog(
     chat passes False so Phase 2 can fetch and revalidate both the shared dialog slice
     and rhythm slice right before dispatch without stale traits baked into ``inner_thoughts``."""
     request_language = language if is_supported_language_code(language) else render_language
+    profile_kwargs = {} if include_user_profile else {"include_user_profile": False}
     with language_context(_activate_request_language(request_language)):
         if not preempt_summary:
             return await _new_dialog(
                 lanlan_name,
                 language,
                 render_language,
-                include_user_profile=include_user_profile,
+                **profile_kwargs,
             )
         with runtime._preempting_summaries(validate_lanlan_name(lanlan_name)):
             return await _new_dialog(
                 lanlan_name,
                 language,
                 render_language,
-                include_user_profile=include_user_profile,
+                **profile_kwargs,
             )
 
 
