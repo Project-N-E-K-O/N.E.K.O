@@ -4893,7 +4893,95 @@
             "heavyPlanHint": "方案较长，请到聊天窗或使魔详文审批",
             "heavyPermissionHint": "需查看完整内容后再决定",
             "heavyQuestionsHint": "包含多项选择，请在聊天窗中完成",
-            "heavyQuestionsSummary": "{{count}} 个问题待确认"
+            "heavyQuestionsSummary": "{{count}} 个问题待确认",
+            "settings": {
+                "title": "调整设置",
+                "categories": {
+                    "self_setting": "自身设置",
+                    "self_persona": "档案与人设"
+                },
+                "risk": {
+                    "low": "低风险",
+                    "medium": "中风险",
+                    "persona": "档案与人设"
+                },
+                "before": "改前",
+                "after": "改后",
+                "diffToggleShow": "查看变更内容",
+                "diffToggleHide": "收起变更内容",
+                "diffMissing": "缺少变更前后对比，为安全起见已禁止批准。",
+                "emptyValue": "（空）",
+                "valueOn": "开启",
+                "valueOff": "关闭",
+                "restartsSession": "此更改会结束当前的语音或对话会话。",
+                "clearsRecentHistory": "此更改会清空近期对话记录（撤销无法恢复已清空的对话）。",
+                "conflicts": {
+                    "privacy_mode_blocks_vision": "当前已开启隐私模式，视觉主动搭话不会生效。如需关闭隐私模式，请前往「{{location}}」手动调整。",
+                    "proactive_main_switch_off": "主动搭话总开关当前处于关闭状态，此子项将在开启主动搭话后生效（不会自动打开总开关）。",
+                    "custom_prompt_conflicts_with_preset": "当前角色卡包含自定义设定，人设预设可能会与手写设定冲突或部分覆盖。如需修改原始设定，请前往「{{location}}」。",
+                    "voice_incompatible_or_starting": "该音色与当前语音线路不兼容，或语音会话正在启动中。请检查「{{location}}」或稍后重试。",
+                    "independent_asr_disabled": "独立 ASR 当前未开启，此识别引擎偏好将在开启独立 ASR 后生效。",
+                    "concurrent_drift": "等待确认期间该设置已被其他地方修改，已中止覆盖以避免冲突。"
+                },
+                "uiLocations": {
+                    "permissions": "使魔运行时 → 权限",
+                    "usage_limit": "使魔运行时 → 上下文与压缩 → 用量上限",
+                    "landing_settings": "使魔运行时 → 权限 → 合回",
+                    "api_settings": "API密钥",
+                    "privacy": "隐私模式",
+                    "visit": "串门 → 允许串门",
+                    "character_editor": "角色设置 → 通用设置（角色卡管理）",
+                    "memory_manager": "记忆浏览",
+                    "storage": "存储位置选择",
+                    "plugin_manager": "插件管理",
+                    "remote_access": "设置 → 高级 → 远程访问",
+                    "widget_mode": "设置 → 启用贴边探身",
+                    "desktop_settings": "系统托盘 → 设置"
+                },
+                "settingKeys": {
+                    "proactive": {
+                        "mode": "主动搭话模式"
+                    },
+                    "proactiveChatEnabled": "主动搭话",
+                    "proactiveVisionChatEnabled": "屏幕分享",
+                    "proactiveNewsChatEnabled": "新闻网站",
+                    "proactiveCommunityChatEnabled": "喵宇宙",
+                    "proactiveVideoChatEnabled": "视频网站",
+                    "proactivePersonalChatEnabled": "个人动态",
+                    "proactiveMusicEnabled": "音乐推荐",
+                    "proactiveMemeEnabled": "表情包分享",
+                    "proactiveMiniGameInviteEnabled": "小游戏邀请",
+                    "proactiveTheaterInviteEnabled": "小剧场",
+                    "proactiveChatInterval": "主动搭话间隔",
+                    "proactiveVisionInterval": "视觉搭话间隔",
+                    "subtitleEnabled": "实时字幕",
+                    "mergeMessagesEnabled": "合并消息",
+                    "avatarReactionBubbleEnabled": "表情气泡",
+                    "slopFilterEnabled": "自然表达",
+                    "focusModeEnabled": "专注模式",
+                    "focusCognitionEnabled": "凝神模式",
+                    "noiseReductionEnabled": "降噪",
+                    "voiceInputResourceOptimizationEnabled": "智能资源优化",
+                    "screenshot": {
+                        "local_save_enabled": "保存截图到本地"
+                    },
+                    "character": {
+                        "voice_id": "角色音色",
+                        "language_preference": "角色语言偏好",
+                        "persona_preset": "人设预设"
+                    },
+                    "ui": {
+                        "language": "界面语言"
+                    },
+                    "autoMemoryRecallEnabled": "自动想起记忆",
+                    "independentAsrEnabled": "独立 ASR",
+                    "independentAsrProviderPreference": "独立 ASR 引擎偏好",
+                    "user": {
+                        "profile": "我的档案",
+                        "rename": "我的称呼"
+                    }
+                }
+            }
         },
         "taskOutcome": {
             "statusCompleted": "已完成",

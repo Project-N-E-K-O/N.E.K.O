@@ -64,12 +64,18 @@ class TurnContextMixin:
             started = None
             if isinstance(ingress_time, (int, float)):
                 started = time.monotonic() - max(time.time() - float(ingress_time), 0.0)
+            exclude_memory_ids = (
+                session.excluded_turn_context_memory_ids()
+                if hasattr(session, "excluded_turn_context_memory_ids")
+                else ()
+            )
             job = _providers.start_turn_context(
                 port=self.memory_server_port,
                 lanlan_name=self.lanlan_name,
                 text=text,
                 language=getattr(self, "user_language", None),
                 exclude_card_ids=session.resident_turn_context_ids(),
+                exclude_memory_ids=exclude_memory_ids,
                 knowledge_available=public_knowledge.tool_available(),
                 session_started_at=started_at.timestamp() if started_at else None,
                 settings_loader=_core_facade.aload_global_conversation_settings,

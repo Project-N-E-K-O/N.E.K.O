@@ -519,4 +519,296 @@ describe('what the task agents a task agent started ask', () => {
     head('c1', 'c2').click();
     expect(pressed).not.toHaveBeenCalled();
   });
+
+  it('routes disruptive/persona/warned self-settings to heavy HUD tier (no quick-approve), expands light diffs by default, suppresses detail 404, and strips always', () => {
+    const words = {
+      'agent.ask.settings.settingKeys.character.persona_preset': 'Persona preset',
+      'agent.ask.settings.settingKeys.proactive.mode': 'Proactive mode',
+      'agent.ask.settings.uiLocations.character_editor': 'Character Card Manager',
+      'agent.ask.settings.conflicts.custom_prompt_conflicts_with_preset': 'Conflicts with custom prompt in {{location}}',
+      'agent.ask.settings.before': 'Before',
+      'agent.ask.settings.after': 'After',
+    };
+    window.t = key => words[key] || key;
+    try {
+      // 1. Persona / clears_recent_history / restarts_session / conflict_warnings MUST classify as 'heavy'
+      //    in HUD: no one-click approve ('once'), only open-chat + deny (and zero CommissionDetail 404 link).
+      const heavyCases = [
+        {
+          id: 'self-settings:Lan:persona',
+          question: {
+            kind: 'permission',
+            id: 'q-hud-persona',
+            category: 'self_persona',
+            options: ['always', 'once', 'deny'],
+            question: 'Switch persona preset?',
+            detail: {
+              setting_change: {
+                setting_key: 'character.persona_preset',
+                risk: 'persona',
+                restarts_session: true,
+                clears_recent_history: true,
+                conflict_warnings: [{ code: 'custom_prompt_conflicts_with_preset', ui_location_id: 'character_editor' }],
+                diffs: [{ field: 'character.persona_preset', before: 'default\nline2', after: 'tsundere\nline2' }],
+              },
+            },
+          },
+        },
+        {
+          id: 'self-settings:Lan:restart',
+          question: {
+            kind: 'permission',
+            id: 'q-hud-restart',
+            category: 'self_setting',
+            options: ['once', 'deny'],
+            line: 'Change voice?',
+            detail: {
+              setting_change: {
+                setting_key: 'character.voice_id',
+                risk: 'medium',
+                restarts_session: true,
+                clears_recent_history: false,
+                conflict_warnings: [],
+                diffs: [{ field: 'character.voice_id', before: 'v1', after: 'v2' }],
+              },
+            },
+          },
+        },
+        {
+          id: 'self-settings:Lan:history',
+          question: {
+            kind: 'permission',
+            id: 'q-hud-history',
+            category: 'self_setting',
+            options: ['once', 'deny'],
+            line: 'Change language?',
+            detail: {
+              setting_change: {
+                setting_key: 'character.language_preference',
+                risk: 'medium',
+                restarts_session: false,
+                clears_recent_history: true,
+                conflict_warnings: [],
+                diffs: [{ field: 'character.language_preference', before: 'zh', after: 'en' }],
+              },
+            },
+          },
+        },
+        {
+          id: 'self-settings:Lan:conflict',
+          question: {
+            kind: 'permission',
+            id: 'q-hud-conflict',
+            category: 'self_setting',
+            options: ['once', 'deny'],
+            line: 'Enable vision?',
+            detail: {
+              setting_change: {
+                setting_key: 'proactive.vision_enabled',
+                risk: 'medium',
+                restarts_session: false,
+                clears_recent_history: false,
+                conflict_warnings: [{ code: 'custom_prompt_conflicts_with_preset', ui_location_id: 'character_editor' }],
+                diffs: [{ field: 'proactive.vision_enabled', before: false, after: true }],
+              },
+            },
+          },
+        },
+      ];
+      for (const item of heavyCases) {
+        expect(window.NekoPowerAsk.buildDetailRef({ taskId: item.id }, window.NekoPowerAsk.view(item.question))).toBeNull();
+        show([task(item.id, { status: 'waiting_user', question: item.question })]);
+        const c = card(item.id);
+        expect(c.querySelector('.task-ask')?.dataset.tier, item.id).toBe('heavy');
+        expect([...c.querySelectorAll('[data-choice]')].map(n => n.dataset.choice), item.id).toEqual(['deny']);
+        expect(c.querySelector('[data-ask-action="focus-chat"]'), item.id).toBeTruthy();
+        expect(c.querySelector('[data-ask-action="open-detail"]'), item.id).toBeNull();
+      }
+
+      // 2. Clean non-disruptive setting classifies as 'light' with ['once', 'deny'],
+      //    and even a long diff is expanded by default whenever an approve button is shown!
+      const cleanLongSetting = {
+        kind: 'permission',
+        id: 'q-setting-hud-light',
+        category: 'self_setting',
+        options: [],
+        choices: ['always', 'once', 'deny'],
+        line: 'Update proactive mode?',
+        detail: {
+          setting_change: {
+            setting_key: 'proactive.mode',
+            risk: 'medium',
+            restarts_session: false,
+            clears_recent_history: false,
+            conflict_warnings: [],
+            diffs: [{ field: 'proactive.mode', before: 'x'.repeat(100) + '\nline2', after: 'y'.repeat(100) + '\nline2' }],
+          },
+        },
+      };
+      show([task('self-settings:Lan:light', { status: 'waiting_user', question: cleanLongSetting })]);
+      const cLight = card('self-settings:Lan:light');
+      expect(cLight.querySelector('.task-ask')?.dataset.tier).toBe('light');
+      expect(cLight.querySelector('.task-ask-line')?.textContent).toBe('Update proactive mode?');
+      expect([...cLight.querySelectorAll('[data-choice]')].map(n => n.dataset.choice)).toEqual(['once', 'deny']);
+      expect(cLight.querySelector('[data-ask-action="open-detail"]')).toBeNull();
+      const diffsBox = cLight.querySelector('[data-ask-setting-diffs]');
+      expect(diffsBox.style.display).not.toBe('none');
+      expect(diffsBox.textContent).toContain('x'.repeat(100) + '\nline2');
+      cLight.querySelector('[data-ask-setting-diff="toggle"]').click();
+      expect(diffsBox.style.display).toBe('none');
+      cLight.querySelector('[data-ask-setting-diff="toggle"]').click();
+      expect(diffsBox.style.display).not.toBe('none');
+
+      // 3. Non-self-setting permission card keeps command/whole precedence over questionText,
+      //    and empty options array falls back to choices.
+      const cmdView = window.NekoPowerAsk.view({
+        kind: 'permission',
+        id: 'q-cmd-prec',
+        options: [],
+        choices: ['once', 'deny'],
+        question: 'Friendly description',
+        detail: { command: 'pytest -q' },
+      });
+      expect(cmdView.line).toBe('pytest -q');
+      expect(cmdView.options).toEqual(['once', 'deny']);
+    } finally {
+      delete window.t;
+    }
+  });
+
+  it('passes interpolation vars, default conflict locations, and missing-location fallback through real i18next-like safeT/t', () => {
+    const words = {
+      'agent.ask.settings.uiLocations.privacy': 'Privacy Settings',
+      'agent.ask.settings.uiLocations.character_editor': 'Character Card Manager',
+      'agent.ask.settings.conflicts.privacy_mode_blocks_vision': 'Privacy mode is active; change it manually in {{location}}.',
+      'agent.ask.settings.conflicts.custom_prompt_conflicts_with_preset': 'Conflicts with custom prompt in {{location}}.',
+      'agent.ask.settings.conflicts.proactive_main_switch_off': 'Proactive Chat is currently turned off.',
+      'agent.ask.settings.conflicts.custom_loc_only': 'Change it manually in {{location}}.',
+    };
+    // Mimics real i18next.t(key, arg): replaces every {{var}} using arg[var] ?? '' BEFORE returning.
+    const i18nextLikeT = (key, arg) => {
+      const params = arg && typeof arg === 'object' ? arg : null;
+      const fallback = typeof arg === 'string' ? arg : (params && typeof params.defaultValue === 'string' ? params.defaultValue : key);
+      const template = Object.prototype.hasOwnProperty.call(words, key) ? words[key] : fallback;
+      return String(template).replace(/\{\{(\w+)\}\}/g, (_, name) =>
+        params && Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : '');
+    };
+    window.t = i18nextLikeT;
+    window.safeT = (key, arg) => i18nextLikeT(key, arg);
+    try {
+      const cases = [
+        {
+          id: 'self-settings:Lan:i18next-default-loc',
+          warning: { code: 'privacy_mode_blocks_vision' },
+          expected: 'Privacy mode is active; change it manually in Privacy Settings.',
+        },
+        {
+          id: 'self-settings:Lan:i18next-explicit-loc',
+          warning: { code: 'custom_prompt_conflicts_with_preset', ui_location_id: 'character_editor' },
+          expected: 'Conflicts with custom prompt in Character Card Manager.',
+        },
+        {
+          id: 'self-settings:Lan:i18next-main-switch',
+          warning: { code: 'proactive_main_switch_off' },
+          expected: 'Proactive Chat is currently turned off.',
+        },
+        {
+          id: 'self-settings:Lan:i18next-missing-loc',
+          warning: { code: 'custom_loc_only', message: 'Voice session is currently starting.' },
+          expected: 'Voice session is currently starting.',
+        },
+      ];
+      for (const item of cases) {
+        show([task(item.id, {
+          status: 'waiting_user',
+          question: {
+            kind: 'permission',
+            id: `q-${item.id}`,
+            category: 'self_setting',
+            options: ['once', 'deny'],
+            line: 'Enable setting?',
+            detail: {
+              setting_change: {
+                setting_key: 'proactive.vision_enabled',
+                risk: 'medium',
+                conflict_warnings: [item.warning],
+                diffs: [{ field: 'proactive.vision_enabled', before: false, after: true }],
+              },
+            },
+          },
+        })]);
+        const c = card(item.id);
+        expect(c.querySelector('.task-ask')?.dataset.tier).toBe('heavy');
+        expect(c.querySelector(`[data-setting-warning="${item.warning.code}"]`)?.textContent).toBe(item.expected);
+      }
+    } finally {
+      delete window.safeT;
+      delete window.t;
+    }
+  });
+
+  it('falls back to /api/agent/questions?local_only=1 on HTTP 502 and preserves existing task cards while surfacing local self-settings cards', async () => {
+    const existingTask = task('c-running', { status: 'waiting_user', question: permission('q-running') });
+    show([existingTask]);
+    const localCard = {
+      task_id: 'self-settings:Lan:q-502',
+      title: 'Change setting',
+      question: {
+        kind: 'permission',
+        id: 'q-502',
+        category: 'self_setting',
+        options: ['once', 'deny'],
+        line: 'Update proactive mode?',
+        detail: {
+          setting_change: {
+            setting_key: 'proactive.mode',
+            risk: 'medium',
+            restarts_session: false,
+            clears_recent_history: false,
+            conflict_warnings: [],
+            diffs: [{ field: 'proactive.mode', before: 'chat', after: 'silent' }],
+          },
+        },
+      },
+    };
+    const seenUrls = [];
+    const seenSignals = [];
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      seenUrls.push(String(url));
+      seenSignals.push(init && init.signal);
+      if (String(url) === '/api/agent/questions') {
+        return { ok: false, status: 502, json: async () => ({ detail: 'agent_unreachable' }) };
+      }
+      if (String(url) === '/api/agent/questions?local_only=1') {
+        return { ok: true, status: 200, json: async () => ({ questions: [localCard], agent_unreadable: true }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    }));
+    const appended = [];
+    const updated = [];
+    window.reactChatWindowHost = {
+      appendMessage: (msg) => appended.push(msg),
+      updateMessage: (id, patch) => updated.push({ id, patch }),
+      getState: () => ({ messages: appended }),
+    };
+    try {
+      // Seed an existing agent task ask card before sync so we prove 502 fallback does not close it.
+      window.NekoPowerAsk.receive({ task_id: 'c-running', title: 'Running task', question: permission('q-running') });
+      expect(appended.some(m => m.blocks?.[0]?.taskId === 'c-running')).toBe(true);
+      updated.length = 0;
+
+      await window.NekoPowerAsk.sync();
+      expect(seenUrls).toEqual(['/api/agent/questions', '/api/agent/questions?local_only=1']);
+      expect(seenSignals[0]).toBeTruthy();
+      expect(seenSignals[1]).toBe(seenSignals[0]);
+      // Local self-settings card was surfaced to the chat window host.
+      expect(appended.some(m => m.blocks?.[0]?.taskId === 'self-settings:Lan:q-502' && m.blocks?.[0]?.state === 'pending')).toBe(true);
+      // Existing agent task card was NOT closed or wiped even though agent_server returned 502.
+      expect(updated.some(u => u.patch?.blocks?.[0]?.taskId === 'c-running' && u.patch?.blocks?.[0]?.state === 'closed')).toBe(false);
+      expect(card('c-running')).toBeTruthy();
+      expect(card('c-running').querySelector('[data-question-id="q-running"]')).toBeTruthy();
+    } finally {
+      delete window.reactChatWindowHost;
+    }
+  });
 });
