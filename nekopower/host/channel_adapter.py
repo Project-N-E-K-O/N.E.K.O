@@ -622,6 +622,13 @@ class ExternalChannelAdapter:
                     "WHERE platform = ? AND external_chat_id = ? AND status = 'pending'",
                     (clean_platform, clean_chat),
                 )
+            else:
+                # Changing a channel's chat_type (e.g. group -> dm) invalidates pending outbox rows of the old type.
+                conn.execute(
+                    "UPDATE channel_outbox SET status = 'expired', last_error = 'channel_type_changed' "
+                    "WHERE platform = ? AND external_chat_id = ? AND status = 'pending' AND chat_type != ?",
+                    (clean_platform, clean_chat, clean_type),
+                )
             return {
                 "platform": clean_platform,
                 "external_chat_id": clean_chat,
@@ -805,12 +812,14 @@ class ExternalChannelAdapter:
         if not _PAIRING_CODE_RE.fullmatch(code):
             return False
         now = self._clock()
-        sender_key = f"{platform}:{sender_id}".lower()
+        sender_key = _canonical_account_id(f"{platform}:{sender_id}")
         fail_window = self._pairing_fail_windows[sender_key]
         while fail_window and (now - fail_window[0]) > 600.0:
             fail_window.popleft()
         if len(fail_window) >= 5:
             return False
+        # Reserve an attempt slot BEFORE awaiting the ledger so concurrent guesses cannot bypass the limit.
+        fail_window.append(now)
 
         def work(conn: sqlite3.Connection) -> bool:
             cur = conn.execute(
@@ -824,8 +833,6 @@ class ExternalChannelAdapter:
         claimed = await self._ledger.run(work)
         if claimed:
             self._pairing_fail_windows.pop(sender_key, None)
-        else:
-            fail_window.append(now)
         return claimed
 
     async def _live_owner_status(self, platform: str, sender_id: str) -> tuple[bool, bool]:
@@ -914,6 +921,9 @@ class ExternalChannelAdapter:
         # so compensation can never mistakenly strip a pre-existing owner binding.
         try:
             pre_owner = await self._memory_bridge.get_owner_identity()
+        except asyncio.CancelledError:
+            await self._ledger.run(revert_confirming)
+            raise
         except Exception as exc:  # noqa: BLE001 - abort before mutating trust_store on unreadable snapshot
             logger.warning("[Messenger] owner pre-check failed for %s (exc_type=%s)", account_id, type(exc).__name__)
             await self._ledger.run(revert_confirming)
@@ -1033,10 +1043,19 @@ class ExternalChannelAdapter:
         try:
             confirmed_ok = await self._ledger.run(mark_confirmed)
         except BaseException:
-            await _compensate_unbind(added_accounts)
+            if await _compensate_unbind(added_accounts):
+                try:
+                    await self._ledger.run(revert_confirming)
+                except Exception as revert_exc:  # noqa: BLE001 - best-effort unlock after verified unbind
+                    logger.warning(
+                        "[Messenger] failed to revert confirming after rollback for %s (exc_type=%s)",
+                        account_id,
+                        type(revert_exc).__name__,
+                    )
             raise
         if not confirmed_ok:
-            await _compensate_unbind(added_accounts)
+            if await _compensate_unbind(added_accounts):
+                await self._ledger.run(revert_confirming)
             raise RuntimeError("owner_bind_failed")
         return {
             "code": clean_code,
@@ -1069,7 +1088,7 @@ class ExternalChannelAdapter:
     async def set_share_no(
         self, entity_key: str, *, blocked: bool, platform: str = "", reason: str = ""
     ) -> dict[str, Any]:
-        clean_key = str(entity_key or "").strip().lower()
+        clean_key = _canonical_account_id(entity_key)
         if not clean_key:
             raise ValueError("invalid entity_key")
         now = self._clock()
@@ -1117,7 +1136,7 @@ class ExternalChannelAdapter:
     async def _share_no_set(self) -> set[str]:
         def work(conn: sqlite3.Connection) -> set[str]:
             rows = conn.execute("SELECT entity_key FROM share_no_entities").fetchall()
-            return {str(r["entity_key"]).lower() for r in rows}
+            return {k for r in rows if (k := _canonical_account_id(r["entity_key"]))}
 
         return await self._ledger.run(work)
 
@@ -1317,16 +1336,49 @@ class ExternalChannelAdapter:
         channel_slug = _channel_storage_key(lanlan_name, channel_kind, session_key)
         now = self._clock()
 
-        def insert_message(conn: sqlite3.Connection) -> tuple[int, bool]:
+        def insert_message(conn: sqlite3.Connection) -> tuple[int, bool, str]:
             if self._closed:
-                return 0, False
+                return 0, False, "host_shutting_down"
+            # Atomically re-verify plugin binding and channel authorization inside the write
+            # transaction so a concurrent revoke/disable never persists message text.
+            brow = conn.execute(
+                "SELECT platform FROM plugin_platform_bindings WHERE plugin_id = ? AND enabled = 1",
+                (clean_plugin,),
+            ).fetchone()
+            if brow is None or str(brow["platform"]) != platform:
+                return 0, False, "plugin_not_bound"
+            prow = conn.execute(
+                "SELECT chat_type, authorized FROM channel_policies WHERE platform = ? AND external_chat_id = ?",
+                (platform, external_chat_id),
+            ).fetchone()
+            if chat_type == "group":
+                if prow is None or str(prow["chat_type"]) != "group" or int(prow["authorized"]) != 1:
+                    conn.execute(
+                        "INSERT INTO channel_inbound_rejections "
+                        "(plugin_id, platform, external_chat_id, chat_type, sender_id, sender_name, reason, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, 'unauthorized_group', ?)",
+                        (clean_plugin, platform, external_chat_id, chat_type, sender_id, sender_name, now),
+                    )
+                    return 0, False, "unauthorized_group"
+            elif chat_type == "dm":
+                if prow is not None:
+                    if str(prow["chat_type"]) != "dm" or int(prow["authorized"]) != 1:
+                        return 0, False, "channel_disabled"
+                elif not is_owner:
+                    conn.execute(
+                        "INSERT INTO channel_inbound_rejections "
+                        "(plugin_id, platform, external_chat_id, chat_type, sender_id, sender_name, reason, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, 'unauthorized_dm', ?)",
+                        (clean_plugin, platform, external_chat_id, chat_type, sender_id, sender_name, now),
+                    )
+                    return 0, False, "unauthorized_dm"
             existing = conn.execute(
                 "SELECT id FROM channel_messages "
                 "WHERE plugin_id = ? AND platform = ? AND external_chat_id = ? AND external_message_id = ?",
                 (clean_plugin, platform, external_chat_id, external_message_id),
             ).fetchone()
             if existing is not None:
-                return int(existing["id"]), True
+                return int(existing["id"]), True, ""
             cur = conn.execute(
                 "INSERT INTO channel_messages "
                 "(channel_slug, plugin_id, platform, external_chat_id, external_message_id, direction, "
@@ -1347,11 +1399,11 @@ class ExternalChannelAdapter:
                     now,
                 ),
             )
-            return int(cur.lastrowid), False
+            return int(cur.lastrowid), False, ""
 
-        msg_id, deduped = await self._ledger.run(insert_message)
-        if msg_id <= 0:
-            return {"accepted": False, "reason": "host_shutting_down"}
+        msg_id, deduped, reject_reason = await self._ledger.run(insert_message)
+        if reject_reason or msg_id <= 0:
+            return {"accepted": False, "reason": reject_reason or "host_shutting_down"}
         event_id = f"M{msg_id}"
         if deduped:
             return {
@@ -1381,8 +1433,15 @@ class ExternalChannelAdapter:
             "lanlan_name": lanlan_name,
             "respond_mode": policy_row["respond_mode"] if policy_row is not None else "always",
         }
-        if not self._closed:
-            self._schedule_batch_dispatch(channel_slug, item)
+        if self._closed:
+            # Host began shutting down before this message entered dispatch: roll back the
+            # freshly inserted dedup row and reject so the plugin retries cleanly after restart.
+            def rollback_unscheduled(conn: sqlite3.Connection) -> None:
+                conn.execute("DELETE FROM channel_messages WHERE id = ?", (msg_id,))
+
+            await self._ledger.run(rollback_unscheduled)
+            return {"accepted": False, "reason": "host_shutting_down"}
+        self._schedule_batch_dispatch(channel_slug, item)
         return {
             "accepted": True,
             "event_id": event_id,
@@ -1502,7 +1561,7 @@ class ExternalChannelAdapter:
         account_id = _canonical_account_id(f"{platform}:{sender_id}")
         if account_id in cache:
             return cache[account_id]
-        if account_id in blocked or account_id.lower() in blocked:
+        if account_id in blocked:
             cache[account_id] = True
             return True
         matched = False
@@ -1517,12 +1576,12 @@ class ExternalChannelAdapter:
             cache[account_id] = True
             return True
         ent = str(profile.get("entity_id") or "").strip()
-        if ent and (ent in blocked or ent.lower() in blocked):
+        if ent and ent in blocked:
             matched = True
         else:
             for linked in profile.get("entity_accounts") or ():
                 linked_key = _canonical_account_id(linked)
-                if linked_key and (linked_key in blocked or linked_key.lower() in blocked):
+                if linked_key and linked_key in blocked:
                     matched = True
                     break
         cache[account_id] = matched
@@ -1563,6 +1622,15 @@ class ExternalChannelAdapter:
         all_speakers = list(dict.fromkeys([*known_speakers, *batch_speakers]))
         blocked_cache: dict[str, bool] = {}
 
+        if blocked and len(all_speakers) > 1:
+            sem = asyncio.Semaphore(8)
+
+            async def _probe_speaker(sid: str) -> None:
+                async with sem:
+                    await self._speaker_is_share_no(platform, sid, blocked, blocked_cache)
+
+            await asyncio.gather(*(_probe_speaker(sid) for sid in all_speakers))
+
         boundary: list[MemorySubjectSpec] = [group_subj, team_subj]
         for sid in all_speakers:
             boundary.append(_subject_group_participant(platform, external_chat_id, sid))
@@ -1597,9 +1665,12 @@ class ExternalChannelAdapter:
         chat_type: str,
         external_chat_id: str,
         peer_sender_id: str,
+        batch_speakers: Sequence[str],
         trust_tier: str,
         policy: MemoryAccessPolicy,
     ) -> dict[str, tuple[dict[str, Any], CustomToolHandler]]:
+        team_check_senders = tuple(batch_speakers) if batch_speakers else ((peer_sender_id,) if peer_sender_id else ())
+
         async def _note(args: dict[str, Any]) -> str:
             raw_text = str(args.get("text") or "").strip()
             about = str(args.get("about") or "").strip()
@@ -1618,7 +1689,7 @@ class ExternalChannelAdapter:
             about_lower = about.lower()
             if about_lower == "team":
                 effective_tier = await self._resolve_live_trust_tier(
-                    platform=platform, chat_type=chat_type, sender_ids=[peer_sender_id]
+                    platform=platform, chat_type=chat_type, sender_ids=team_check_senders
                 )
                 if effective_tier not in ("T0", "T1"):
                     return "Note rejected: shared team conventions can only be updated from an owner channel."
@@ -1661,7 +1732,7 @@ class ExternalChannelAdapter:
             assert target_subject is not None
             if is_reserved_team_subject(target_subject):
                 effective_tier = await self._resolve_live_trust_tier(
-                    platform=platform, chat_type=chat_type, sender_ids=[peer_sender_id]
+                    platform=platform, chat_type=chat_type, sender_ids=team_check_senders
                 )
                 if effective_tier not in ("T0", "T1"):
                     return "Note rejected: reserved team subject requires owner channel."
@@ -1802,7 +1873,11 @@ class ExternalChannelAdapter:
         if not authorized_now:
             return None
         if live_policy_row is not None and live_policy_row.get("lanlan_name"):
-            lanlan_name = str(live_policy_row["lanlan_name"])
+            live_lanlan = str(live_policy_row["lanlan_name"])
+            if live_lanlan != lanlan_name:
+                # Admin reassigned this channel to another character during debounce; drop the
+                # stale-character batch instead of mixing old channel_slug history with the new character.
+                return None
         respond_mode = (
             str(live_policy_row["respond_mode"])
             if live_policy_row is not None
@@ -1912,6 +1987,7 @@ class ExternalChannelAdapter:
             chat_type=chat_type,
             external_chat_id=external_chat_id,
             peer_sender_id=peer_sender_id,
+            batch_speakers=batch_speakers,
             trust_tier=trust_tier,
             policy=policy,
         )
@@ -2086,12 +2162,13 @@ class ExternalChannelAdapter:
         if not deduped and self._downlink_pusher is not None:
             pushed = await self._downlink_pusher(plugin_id, wire_item)
             if not pushed:
-                # Push did not go out: release the initial push lease immediately so Pull can retrieve it.
+                # Push did not go out: release ONLY this push's initial lease via CAS so a late
+                # push failure can never clobber a newer Pull lease taken after expiry.
                 def release_lease(conn: sqlite3.Connection) -> None:
                     conn.execute(
                         "UPDATE channel_outbox SET next_attempt_at = ? "
-                        "WHERE id = ? AND status = 'pending'",
-                        (self._clock(), outbox_id),
+                        "WHERE id = ? AND status = 'pending' AND next_attempt_at = ?",
+                        (self._clock(), outbox_id, initial_next_attempt),
                     )
 
                 await self._ledger.run(release_lease)
@@ -2145,7 +2222,6 @@ class ExternalChannelAdapter:
             return {"items": []}
         now = self._clock()
         ttl_cutoff = now - float(settings.MESSENGER_OUTBOX_TTL_SECONDS)
-        lease_until = now + self._outbox_lease_seconds
 
         def expire_stale(conn: sqlite3.Connection) -> None:
             conn.execute(
@@ -2240,11 +2316,34 @@ class ExternalChannelAdapter:
             if brow is None or str(brow["platform"]) != bound_platform:
                 return []
             items: list[dict[str, Any]] = []
+            lease_now = self._clock()
+            lease_until = lease_now + self._outbox_lease_seconds
             for r in approved_rows:
+                # Re-verify current channel policy & chat_type atomically inside the lease transaction
+                # so a concurrent type flip (e.g. group -> dm) cannot leak an old-type reply.
+                row_type = str(r.get("chat_type") or "group")
+                prow = conn.execute(
+                    "SELECT chat_type, authorized FROM channel_policies "
+                    "WHERE platform = ? AND external_chat_id = ?",
+                    (str(r["platform"]), str(r["external_chat_id"])),
+                ).fetchone()
+                policy_revoked = False
+                if prow is not None:
+                    if str(prow["chat_type"]) != row_type or int(prow["authorized"]) != 1:
+                        policy_revoked = True
+                elif row_type == "group":
+                    policy_revoked = True
+                if policy_revoked:
+                    conn.execute(
+                        "UPDATE channel_outbox SET status = 'expired', last_error = 'authorization_revoked' "
+                        "WHERE id = ? AND plugin_id = ? AND status = 'pending'",
+                        (int(r["id"]), clean_plugin),
+                    )
+                    continue
                 cur = conn.execute(
                     "UPDATE channel_outbox SET next_attempt_at = ? "
                     "WHERE id = ? AND plugin_id = ? AND status = 'pending' AND next_attempt_at <= ?",
-                    (lease_until, int(r["id"]), clean_plugin, now),
+                    (lease_until, int(r["id"]), clean_plugin, lease_now),
                 )
                 if cur.rowcount == 0:
                     continue

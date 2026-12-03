@@ -1585,6 +1585,23 @@ class FactDedupResolver:
                 # when the surviving side is represented by ``merge``.  The
                 # rejected contradiction is not corroborating provenance;
                 # keep the selected winner attributable for later disputes.
+                # Preserve live-note rendering eligibility on the survivor when a corroborated
+                # (non-contradiction) scoped merge involves an unabsorbed messenger_note, even
+                # when source-trust protection converted a replace into a merge.
+                if (
+                    not is_private_pair
+                    and preference != 'old'
+                    and not existing.get('absorbed')
+                    and (
+                        exist_source == 'messenger_note'
+                        or existing.get('messenger_note') is True
+                        or (
+                            not cand.get('absorbed')
+                            and (cand_source == 'messenger_note' or cand.get('messenger_note') is True)
+                        )
+                    )
+                ):
+                    existing['messenger_note'] = True
                 if preference != 'old' and not source_trust_protected:
                     _fold_survivor_provenance(existing, cand)
                     if exist_source == 'messenger_note' and cand_source == 'user_observation':
@@ -1672,6 +1689,13 @@ class FactDedupResolver:
                 if preference != 'new':
                     old = safe_importance(existing)
                     cand['importance'] = max(cur, old)
+                    if (
+                        not is_private_pair
+                        and not cand.get('absorbed')
+                        and not existing.get('absorbed')
+                        and (exist_source == 'messenger_note' or existing.get('messenger_note') is True)
+                    ):
+                        cand['messenger_note'] = True
                 if (
                     is_private_pair
                     and cand_source == 'user_observation'

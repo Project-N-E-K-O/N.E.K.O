@@ -726,7 +726,10 @@ def load_global_conversation_settings_snapshot(
         PREFERENCES_FILE = _get_active_preferences_path()
         if os.path.exists(PREFERENCES_FILE):
             with open(PREFERENCES_FILE, 'r', encoding='utf-8') as f:
-                return _snapshot_from_preferences_data(json.load(f))
+                raw_data = json.load(f)
+            if strict and not isinstance(raw_data, list):
+                raise ValueError(f"Expected preferences list, got {type(raw_data).__name__}")
+            return _snapshot_from_preferences_data(raw_data)
     except Exception as e:
         if strict:
             raise

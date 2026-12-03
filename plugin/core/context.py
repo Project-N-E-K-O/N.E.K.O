@@ -529,8 +529,16 @@ class PluginContext:
             self._messenger_outbound_handlers.append(handler)
             backlog = list(self._messenger_outbound_queue)
             self._messenger_outbound_queue.clear()
-        for item in backlog:
-            self._invoke_messenger_outbound_handler(handler, item)
+        undelivered: list[Dict[str, Any]] = []
+        for idx, item in enumerate(backlog):
+            if not self._invoke_messenger_outbound_handler(handler, item):
+                undelivered = backlog[idx:]
+                break
+        if undelivered:
+            with self._runtime_lock:
+                if not self._rpc_closed:
+                    for item in reversed(undelivered):
+                        self._messenger_outbound_queue.appendleft(item)
 
         def _unsubscribe() -> None:
             with self._runtime_lock:
@@ -548,26 +556,37 @@ class PluginContext:
 
     def _invoke_messenger_outbound_handler(
         self, handler: Callable[[Dict[str, Any]], Any], payload: Dict[str, Any]
-    ) -> None:
+    ) -> bool:
         try:
             outcome = handler(dict(payload))
         except Exception as exc:  # noqa: BLE001 - isolate plugin handler errors from downlink loop
             self.logger.warning("Messenger outbound handler raised {}", type(exc).__name__)
-            return
+            return True
         if not inspect.isawaitable(outcome):
-            return
+            return True
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             if inspect.iscoroutine(outcome):
                 outcome.close()
             self.logger.warning("Async messenger outbound handler invoked without a running event loop")
-            return
-        task = loop.create_task(outcome)
+            return False
+
+        async def _await_outcome(awaitable: Any) -> Any:
+            return await awaitable
+
+        coro = outcome if inspect.iscoroutine(outcome) else _await_outcome(outcome)
+        try:
+            task = loop.create_task(coro)
+        except Exception as exc:  # noqa: BLE001 - isolate scheduling failures from other subscribers
+            if inspect.iscoroutine(coro):
+                coro.close()
+            self.logger.warning("Scheduling messenger outbound handler failed ({})", type(exc).__name__)
+            return False
         with self._runtime_lock:
             if self._rpc_closed:
                 task.cancel()
-                return
+                return True
             self._messenger_outbound_tasks.add(task)
 
         def _on_done(done_task: asyncio.Task[Any]) -> None:
@@ -580,6 +599,7 @@ class PluginContext:
                 self.logger.warning("Async messenger outbound handler failed ({})", type(exc).__name__)
 
         task.add_done_callback(_on_done)
+        return True
 
     def _dispatch_messenger_outbound(self, payload: Dict[str, Any]) -> None:
         item = dict(payload)

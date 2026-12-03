@@ -148,7 +148,14 @@ def register_messenger_console_routes(
             raise refuse(400, "bad_account_id")
         host = await get_host()
         result = await host.memory_bridge.unbind_owner_account(account_id)
-        if not result.get("persisted"):
+        already_unbound = (
+            isinstance(result, dict)
+            and result.get("changed") is False
+            and result.get("is_owner") is False
+            and "status_code" not in result
+            and "reason" not in result
+        )
+        if not (isinstance(result, dict) and (result.get("persisted") or already_unbound)):
             raise refuse(503, "owner_unbind_failed")
         await host.channel_adapter.expire_outbox_for_owner_unbind(account_id)
         return {"success": True, "result": result}

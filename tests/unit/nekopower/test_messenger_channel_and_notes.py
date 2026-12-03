@@ -2007,7 +2007,7 @@ async def test_round3_codex_fixes_downlink_pagination_default_char_and_pairing_r
             },
         )
         assert inbound_dm["accepted"] is True
-        await asyncio.sleep(0.05)
+        await adapter.drain_pending_dispatches()
         assert any(call["lanlan_name"] == "AsyncNeko" for call in fake_channels.calls)
 
         from app.agent_server import nekopower_mount
@@ -2336,20 +2336,27 @@ async def test_round5_messenger_bridge_marshals_cross_loop_calls_onto_host_loop(
 
         result_holder: dict[str, Any] = {}
         err_holder: list[BaseException] = []
+        plugin_loop_ref: list[asyncio.AbstractEventLoop] = []
+        plugin_task_ref: list[asyncio.Task[Any]] = []
 
         def _plugin_thread_worker() -> None:
             plugin_loop = asyncio.new_event_loop()
             asyncio.set_event_loop(plugin_loop)
+            plugin_loop_ref.append(plugin_loop)
             try:
                 rpc_ctx = RpcContext(
                     request_id="req-cross-1",
                     from_plugin="qq-bridge",
-                    deadline=time.time() + 10.0,
+                    deadline=time.monotonic() + 10.0,
                     trace_id="trace-cross",
                     depth=0,
                 )
-                resp = plugin_loop.run_until_complete(
-                    zmq_messenger.handle_messenger_inbound(
+
+                async def _run_rpc() -> Any:
+                    current = asyncio.current_task()
+                    if current is not None:
+                        plugin_task_ref.append(current)
+                    return await zmq_messenger.handle_messenger_inbound(
                         rpc_ctx,
                         {
                             "from_plugin": "qq-bridge",
@@ -2363,7 +2370,8 @@ async def test_round5_messenger_bridge_marshals_cross_loop_calls_onto_host_loop(
                             },
                         },
                     )
-                )
+
+                resp = plugin_loop.run_until_complete(_run_rpc())
                 result_holder["resp"] = resp
             except BaseException as exc:  # noqa: BLE001 - propagate thread exception to test
                 err_holder.append(exc)
@@ -2372,8 +2380,14 @@ async def test_round5_messenger_bridge_marshals_cross_loop_calls_onto_host_loop(
 
         worker = threading.Thread(target=_plugin_thread_worker, daemon=True)
         worker.start()
-        while worker.is_alive():
+        wait_deadline = time.monotonic() + 5.0
+        while worker.is_alive() and time.monotonic() < wait_deadline:
             await asyncio.sleep(0.01)
+        if worker.is_alive():
+            if plugin_loop_ref and plugin_task_ref and not plugin_loop_ref[0].is_closed():
+                plugin_loop_ref[0].call_soon_threadsafe(plugin_task_ref[0].cancel)
+            worker.join(timeout=2.0)
+            pytest.fail("plugin thread stalled waiting on cross-loop RPC")
         worker.join(timeout=2.0)
 
         assert not err_holder, f"plugin thread raised: {err_holder[0]!r}"
@@ -2402,4 +2416,184 @@ async def test_round5_messenger_bridge_marshals_cross_loop_calls_onto_host_loop(
         nekopower_mount.nekopower_on = orig_nekopower_on  # type: ignore[assignment]
         monkeypatch.setattr(host_mount, "configure", orig_configure)
         zmq_messenger.register_messenger_bridge(None)
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_round6_coderabbit_hardening_null_prefs_case_share_no_cas_and_context_tasks(
+    tmp_path: Path, isolated_trust_pool: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify round-6 CodeRabbit hardening across preferences, memory_bridge, channel_adapter, rendering, and context."""
+    import logging
+    from memory.persona import PersonaManager
+    from memory.scopes import MemorySubject
+    from nekopower.host.memory_bridge import (
+        SCOPE_NONE,
+        SCOPE_SCOPED,
+        MemoryAccessPolicy,
+        MemorySubjectSpec,
+        merge_policy_high_water,
+    )
+    from nekopower.host.service import NekoPowerHost
+    from plugin.core.context import PluginContext
+    from utils import preferences
+
+    del isolated_trust_pool
+    await trust_store.adeclare_platform_identity_scope(
+        "qq", channel="napcat", actor_scope="global", conversation_scope="global", asserted_by="test"
+    )
+
+    # 1. Corrupt JSON null preferences file fails closed under strict=True, while missing file defaults False.
+    null_prefs = tmp_path / "null_prefs.json"
+    monkeypatch.setattr(preferences, "_get_active_preferences_path", lambda: str(null_prefs))
+    assert preferences.is_privacy_mode_enabled(fail_closed=True) is False
+    null_prefs.write_text("null", encoding="utf-8")
+    assert preferences.is_privacy_mode_enabled(fail_closed=True) is True
+    assert await preferences.ais_privacy_mode_enabled(fail_closed=True) is True
+
+    # 2. merge_policy_high_water ignores subjects from previous SCOPE_NONE policy.
+    prev_none = MemoryAccessPolicy(scope=SCOPE_NONE, subjects=(MemorySubjectSpec("group_chat", "qq:old"),))
+    curr_scoped = MemoryAccessPolicy(
+        scope=SCOPE_SCOPED,
+        subjects=(MemorySubjectSpec("group_chat", "qq:new"),),
+        boundary_subjects=(MemorySubjectSpec("group_chat", "qq:new"),),
+    )
+    merged = merge_policy_high_water(prev_none, curr_scoped)
+    assert merged.boundary_subjects == (MemorySubjectSpec("group_chat", "qq:new"),)
+
+    # 3. Non-string note text is safely skipped without TypeError during persona rendering.
+    mem_dir = tmp_path / "mem_round6"
+    mem_dir.mkdir(parents=True, exist_ok=True)
+    pm = PersonaManager()
+    monkeypatch.setattr(pm._config_manager, "memory_dir", mem_dir)
+    subj = MemorySubject.create("group_chat", "qq:grp_r6")
+    rendered = await pm.arender_persona_markdown(
+        "Xiao8Round6",
+        pending_reflections=[],
+        confirmed_reflections=[],
+        subjects=[subj],
+        include_legacy_private=False,
+        scoped_notes=[
+            {
+                "text": ["unhashable_list"],
+                "source": "messenger_note",
+                "absorbed": False,
+                **subj.as_entry_fields(),
+            },
+            {
+                "text": "valid note text",
+                "source": "messenger_note",
+                "absorbed": False,
+                **subj.as_entry_fields(),
+            },
+        ],
+    )
+    assert "valid note text" in rendered
+
+    # 4. PluginContext isolates a sync callback returning an existing Task without failing other subscribers.
+    ctx = PluginContext(
+        plugin_id="qq-bridge",
+        config_path=tmp_path / "plugin.toml",
+        logger=logging.getLogger("test.messenger.r6"),  # type: ignore[arg-type]
+        status_queue=None,
+    )
+    try:
+        seen_second: list[int] = []
+
+        async def _inner_task_work() -> str:
+            return "done"
+
+        ctx.on_messenger_outbound(lambda _p: asyncio.create_task(_inner_task_work()))
+        ctx.on_messenger_outbound(lambda p: seen_second.append(int(p["outbox_id"])))
+        assert ctx._dispatch_rpc_response({"type": "MESSENGER_OUTBOUND", "payload": {"outbox_id": 77}}) is True
+        await asyncio.sleep(0.02)
+        assert seen_second == [77]
+    finally:
+        ctx.close()
+
+    # 5. Case-preserved share:no, mixed DM batch team-note rejection, role-switch batch drop, and chat_type flip expiry.
+    host = NekoPowerHost(root=tmp_path / "host_r6")
+    bridge = _InMemoryScopedBridge()
+    team_note_results: list[str] = []
+
+    async def _reply_r6(rec: dict[str, Any]) -> str:
+        tools = rec.get("extra_tools") or {}
+        if "MIXED_TEAM" in rec["prompt_text"]:
+            team_note_results.append(await tools["note"][1]({"text": "sneaky team rule", "about": "team"}))
+        return "ok"
+
+    fake_channels = _FakeChannelService(host.ledger, reply_fn=_reply_r6)
+    adapter = ExternalChannelAdapter(
+        ledger=host.ledger,
+        paths=host.paths,
+        channels=fake_channels,  # type: ignore[arg-type]
+        memory_bridge=bridge,  # type: ignore[arg-type]
+        downlink_pusher=None,
+        debounce_seconds=0.0,
+        default_lanlan_provider=lambda: "Xiao8",
+    )
+    try:
+        await adapter.bind_plugin_platform("qq-bridge", "qq")
+        await adapter.set_share_no("qq:Alice", blocked=True, platform="qq")
+        blocked = await adapter._share_no_set()
+        assert await adapter._speaker_is_share_no("qq", "Alice", blocked, {}) is True
+        assert await adapter._speaker_is_share_no("qq", "alice", blocked, {}) is False
+
+        # Mixed-sender DM batch (non-owner + owner last) must NOT allow team note write.
+        await trust_store.abind_owner_account("qq:owner_mix", bound_by="user_pairing_code")
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="dm_mix", chat_type="dm",
+            lanlan_name="Xiao8", authorized=True, respond_mode="always",
+        )
+        await adapter.process_batch([
+            {
+                "id": 1, "event_id": "M1", "channel_slug": "ext_qq_dm-mix", "channel_kind": "ext_qq_dm",
+                "session_key": "dm_mix", "plugin_id": "qq-bridge", "platform": "qq", "chat_type": "dm",
+                "external_chat_id": "dm_mix", "sender_id": "stranger_mix", "sender_name": "S",
+                "text": "MIXED_TEAM", "lanlan_name": "Xiao8",
+            },
+            {
+                "id": 2, "event_id": "M2", "channel_slug": "ext_qq_dm-mix", "channel_kind": "ext_qq_dm",
+                "session_key": "dm_mix", "plugin_id": "qq-bridge", "platform": "qq", "chat_type": "dm",
+                "external_chat_id": "dm_mix", "sender_id": "owner_mix", "sender_name": "O",
+                "text": "ok", "lanlan_name": "Xiao8",
+            },
+        ])
+        assert team_note_results and "rejected" in team_note_results[0].lower()
+
+        # Role switch during debounce drops stale-character batch instead of mixing channel_slug.
+        calls_before = len(fake_channels.calls)
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="grp_switch", chat_type="group",
+            lanlan_name="CharB", authorized=True, respond_mode="always",
+        )
+        res_stale = await adapter.process_batch([
+            {
+                "id": 3, "event_id": "M3", "channel_slug": "ext_qq_group-charA", "channel_kind": "ext_qq_group",
+                "session_key": "grp_switch", "plugin_id": "qq-bridge", "platform": "qq", "chat_type": "group",
+                "external_chat_id": "grp_switch", "sender_id": "u1", "sender_name": "U1",
+                "text": "for CharA", "lanlan_name": "CharA", "mentioned": True,
+            },
+        ])
+        assert res_stale is None and len(fake_channels.calls) == calls_before
+
+        # Flipping authorized group -> authorized dm expires pending group outbox rows.
+        enq_grp = await adapter.enqueue_outbound(
+            channel_slug="ext_qq_group-flip",
+            plugin_id="qq-bridge",
+            platform="qq",
+            external_chat_id="grp_switch",
+            chat_type="group",
+            text="group msg before flip",
+            semantic_key="sem:flip-1",
+        )
+        assert enq_grp["queued"] is True
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="grp_switch", chat_type="dm",
+            lanlan_name="CharB", authorized=True, respond_mode="always",
+        )
+        pulled_after_flip = await adapter.pull_outbound("qq-bridge", {"limit": 20})
+        assert all(it["semantic_key"] != "sem:flip-1" for it in pulled_after_flip["items"])
+    finally:
+        await adapter.shutdown()
         await host.shutdown()

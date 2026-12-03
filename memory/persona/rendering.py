@@ -1673,8 +1673,10 @@ class RenderingMixin:
                     continue
                 if note_entry.get('absorbed') is True or note_entry.get('subject_archived_at'):
                     continue
-                raw_note_text = note_entry.get('text', '')
-                note_text = str(raw_note_text or '').strip()
+                raw_note_text = note_entry.get('text')
+                if not isinstance(raw_note_text, str):
+                    continue
+                note_text = raw_note_text.strip()
                 if not note_text or raw_note_text in suppressed_text_set or note_text in suppressed_text_set:
                     continue
                 if retired_hides({

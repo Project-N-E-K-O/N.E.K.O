@@ -269,9 +269,14 @@ def merge_policy_high_water(previous: MemoryAccessPolicy, current: MemoryAccessP
     )
     merged_boundary = curr.boundary_subjects
     if curr.scope == SCOPE_SCOPED and (
-        prev.boundary_subjects is not None or curr.boundary_subjects is not None
+        (prev.scope == SCOPE_SCOPED and prev.boundary_subjects is not None)
+        or curr.boundary_subjects is not None
     ):
-        eff_prev = prev.boundary_subjects if prev.boundary_subjects is not None else prev.subjects
+        eff_prev = (
+            (prev.boundary_subjects if prev.boundary_subjects is not None else prev.subjects)
+            if prev.scope == SCOPE_SCOPED
+            else ()
+        )
         eff_curr = curr.boundary_subjects if curr.boundary_subjects is not None else curr.subjects
         merged_list = list(eff_prev)
         seen = set(merged_list)
@@ -287,7 +292,10 @@ def merge_policy_high_water(previous: MemoryAccessPolicy, current: MemoryAccessP
         allow_propose=curr.allow_propose,
         context_tier=tier,
         boundary_subjects=merged_boundary,
-        expand_cross_group=bool(prev.expand_cross_group or curr.expand_cross_group)
+        expand_cross_group=bool(
+            (prev.expand_cross_group if prev.scope == SCOPE_SCOPED else False)
+            or curr.expand_cross_group
+        )
         if curr.scope == SCOPE_SCOPED
         else False,
     ).normalized()

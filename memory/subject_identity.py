@@ -330,10 +330,19 @@ def expand_cross_group_subjects(
     groups: list[ParticipantGroup] = []
     index: dict[tuple, int] = {}
     pool_loaded = bool(snap is not None and getattr(snap, "loaded", False))
+    def _norm_exclusion_key(raw: Any) -> str:
+        text = str(raw or "").strip()
+        if not text:
+            return ""
+        if ":" in text:
+            plat, actor = text.split(":", 1)
+            return f"{plat.strip().lower()}:{actor.strip()}"
+        return text
+
     excluded_norm: set[str] = {
-        str(item).strip().lower()
+        key
         for item in (excluded_accounts or ())
-        if isinstance(item, str) and str(item).strip()
+        if isinstance(item, str) and (key := _norm_exclusion_key(item))
     }
     excluded_entities: set[str] = set()
     if excluded_norm and pool_loaded:
@@ -358,17 +367,17 @@ def expand_cross_group_subjects(
             else:
                 entity_id = None
                 allowed_actors: list[str] = [actor]
-                blocked_cross_group = f"{platform}:{actor}".lower() in excluded_norm
+                blocked_cross_group = _norm_exclusion_key(f"{platform}:{actor}") in excluded_norm
                 account_id = _account_of(subject, platform, actor)
                 if account_id is not None:
-                    if account_id.lower() in excluded_norm:
+                    if _norm_exclusion_key(account_id) in excluded_norm:
                         blocked_cross_group = True
                     entity_id = snap.entity_of(account_id)
                     if entity_id is not None:
-                        if entity_id in excluded_entities or entity_id.lower() in excluded_norm:
+                        if entity_id in excluded_entities or entity_id in excluded_norm:
                             blocked_cross_group = True
                         for member_account in snap.accounts_of(account_id):
-                            if str(member_account).lower() in excluded_norm:
+                            if _norm_exclusion_key(member_account) in excluded_norm:
                                 blocked_cross_group = True
                             mp, _, ma = str(member_account).partition(":")
                             if mp == platform and ma and ma not in allowed_actors:

@@ -500,6 +500,18 @@ function labelFor(kind: 'actorScope' | 'rejection', code: string): string {
   return te(key) ? t(key) : code
 }
 
+function syncChannelLocally(updated: MessengerChannelPolicy | undefined) {
+  if (!updated || !overview.value) return
+  const idx = overview.value.channels.findIndex(
+    (c) => c.platform === updated.platform && c.external_chat_id === updated.external_chat_id,
+  )
+  if (idx >= 0) {
+    overview.value.channels.splice(idx, 1, updated)
+  } else {
+    overview.value.channels.unshift(updated)
+  }
+}
+
 function savePolicy() {
   const rawChat = policyForm.external_chat_id
   const platform = policyForm.platform.trim()
@@ -509,7 +521,7 @@ function savePolicy() {
     (c) => c.platform === platform && c.external_chat_id === external_chat_id,
   )
   void runAction('policy:save', async () => {
-    await setMessengerChannelPolicy({
+    const res = await setMessengerChannelPolicy({
       platform,
       external_chat_id,
       chat_type: policyForm.chat_type,
@@ -519,6 +531,7 @@ function savePolicy() {
       display_name: existing?.display_name ?? '',
       expand_cross_group: policyForm.chat_type === 'group' ? Boolean(existing?.expand_cross_group) : false,
     })
+    syncChannelLocally(res.channel)
     if (policyForm.external_chat_id === rawChat) policyForm.external_chat_id = ''
   })
 }
@@ -528,7 +541,7 @@ function updateChannel(
   patch: { authorized?: boolean; respond_mode?: MessengerRespondMode; expand_cross_group?: boolean },
 ) {
   void runAction(`policy:upd:${ch.platform}:${ch.external_chat_id}`, async () => {
-    await setMessengerChannelPolicy({
+    const res = await setMessengerChannelPolicy({
       platform: ch.platform,
       external_chat_id: ch.external_chat_id,
       chat_type: (ch.chat_type === 'dm' ? 'dm' : 'group') as MessengerChatType,
@@ -538,6 +551,7 @@ function updateChannel(
       display_name: ch.display_name,
       expand_cross_group: patch.expand_cross_group ?? Boolean(ch.expand_cross_group),
     })
+    syncChannelLocally(res.channel)
   })
 }
 

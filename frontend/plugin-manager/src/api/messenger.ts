@@ -131,8 +131,15 @@ export const deleteMessengerChannelPolicy = (platform: string, externalChatId: s
     external_chat_id: externalChatId,
   })
 
+export interface MessengerPairingStartResult {
+  code: string
+  status: string
+  created_at: number
+  expires_at: number
+}
+
 export const startMessengerPairing = () =>
-  send<{ pairing: MessengerPairingCode }>('post', '/console/messenger/pairing/start', {})
+  send<{ pairing: MessengerPairingStartResult }>('post', '/console/messenger/pairing/start', {})
 
 export const confirmMessengerPairing = (code: string) =>
   send<{ confirmed: Record<string, unknown> }>('post', `/console/messenger/pairing/${encodeURIComponent(code)}/confirm`, {})
