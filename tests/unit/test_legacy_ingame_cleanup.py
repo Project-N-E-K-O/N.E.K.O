@@ -2418,6 +2418,8 @@ def test_split_clauses_handles_nul_bytes_and_extract_ignores_game_words_inside_q
         ("g1_ach_en", 'unlocked all achievements in "Hades"'),
         ("g1_ach_en2", 'unlocked an achievement in "Hades"'),
         ("g1_ach_en3", 'unlocked a hidden achievement in "Hades"'),
+        ("g1_ach_en4", 'I unlocked the "No Escape" achievement in Hades.'),
+        ("g1_ach_en5", 'I unlocked the "No Escape" achievement in "Hades".'),
     ):
         batch_game_quote = [
             _fact("g0", "在 Terraria 里建了传送塔", created=day_quoted),
@@ -2432,6 +2434,48 @@ def test_split_clauses_handles_nul_bytes_and_extract_ignores_game_words_inside_q
         out_game_quote = legacy_ingame_cleanup.validate_batch_decisions(batch_game_quote, raw_game_quote)
         assert out_game_quote is not None
         assert out_game_quote["g2"]["action"] == "keep" and out_game_quote["g2"]["unknown_title"] is True
+
+    assert legacy_ingame_cleanup._extract_keep_row_game_titles(
+        {"text": 'I unlocked the "No Escape" achievement in Terraria.'},
+        {"action": "keep", "title": ""},
+    ) == ["Terraria"]
+    assert legacy_ingame_cleanup._extract_keep_row_game_titles(
+        {"text": 'I unlocked the "No Escape" achievement in "Terraria".'},
+        {"action": "keep", "title": ""},
+    ) == ["Terraria"]
+    assert legacy_ingame_cleanup._extract_keep_row_game_titles(
+        {"text": 'I unlocked the "No Escape" achievement in Terraria on Steam.'},
+        {"action": "keep", "title": ""},
+    ) == ["Terraria"]
+    assert legacy_ingame_cleanup._extract_keep_row_game_titles(
+        {"text": "在《Terraria》解锁了「无路可逃」成就"},
+        {"action": "keep", "title": ""},
+    ) == ["Terraria"]
+    assert legacy_ingame_cleanup._extract_keep_row_game_titles(
+        {"text": 'I unlocked the "No Escape" achievement in Steam.'},
+        {"action": "keep", "title": ""},
+    ) == []
+
+    batch_terraria_ach = [
+        _fact("t0", "在 Terraria 里建了传送塔", created=day_quoted),
+        _fact("t1", 'I unlocked the "No Escape" achievement in Terraria.', created=day_quoted),
+        _fact("t2", 'I unlocked the "No Escape" achievement on Steam.', created=day_quoted),
+        _fact("t3", 'I unlocked the "No Escape" achievement in Steam.', created=day_quoted),
+        _fact("t4", "在《Terraria》解锁了「无路可逃」成就", created=day_quoted),
+        _fact("t5", "在游戏里击败了地下城 Boss", created=day_quoted),
+    ]
+    raw_terraria_ach = [
+        {"index": 0, "action": "archive_cold", "title": "Terraria", "title_source": "explicit", "unknown_title": False},
+        {"index": 1, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
+        {"index": 2, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
+        {"index": 3, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
+        {"index": 4, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
+        {"index": 5, "action": "archive_cold", "title": "Terraria", "title_source": "same_day_context", "unknown_title": False},
+    ]
+    out_terraria_ach = legacy_ingame_cleanup.validate_batch_decisions(batch_terraria_ach, raw_terraria_ach)
+    assert out_terraria_ach is not None
+    assert out_terraria_ach["t5"]["action"] == "archive_cold"
+    assert out_terraria_ach["t5"]["title"] == "Terraria"
 
 
 def test_upsert_keyed_enforces_legacy_capacity_atomically_under_store_lock(tmp_path, monkeypatch):

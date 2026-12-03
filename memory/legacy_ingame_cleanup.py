@@ -104,7 +104,7 @@ _GAME_CONTEXT_CUE_RE = re.compile(
     r"\b(?:play(?:ing|ed)?|beat(?:en)?|finish(?:ed|ing)?|grind(?:ing)?|stream(?:ing)?|game|gaming|minigame|"
     r"gacha|ranked\s+(?:match|game|mode|queue)|solo\s+queue|raid(?:ed|ing)?|dungeon|quest|loot|craft(?:ed|ing)?|"
     r"boss\s*(?:fight|battle|rush|raid)|(?:final|mini|raid|world|dungeon)\s+boss|beat(?:en)?\s+(?:the\s+)?boss|"
-    r"speedrun|(?:unlock(?:ed|ing)?\s+(?:[a-z0-9'\x1a]+\s+){0,3}|100%\s+)achievements?|dlc|co-?op|multiplayer|singleplayer|rpg|mmo|fps|moba)\b|"
+    r"speedrun|(?:unlock(?:ed|ing)?\s+(?:(?:[a-z0-9'-]+|\x1a)\s+){0,3}|100%\s+)achievements?|dlc|co-?op|multiplayer|singleplayer|rpg|mmo|fps|moba)\b|"
     r"ゲーム|遊ん|プレイ|ガチャ|クリア|게임|플레이|가챠|과금|클리어|игр|juego|jugando|jogo|jogando)",
     re.I,
 )
@@ -121,6 +121,18 @@ _EN_UNQUOTED_PLAY_TITLE_RE = re.compile(
     r"\b(?:play(?:ing|ed)?|beat(?:en)?|finish(?:ed|ing)?|grind(?:ing)?|stream(?:ing)?|into)\s+"
     r"(?:the\s+game\s+)?"
     r"([A-Z][A-Za-z0-9:+'&-]{1,40}(?:\s+(?:[A-Z0-9][A-Za-z0-9:+'&-]{0,30}|of|the|and|in|on|to|for)){0,5})"
+)
+_EN_UNQUOTED_ACHIEVEMENT_GAME_RE = re.compile(
+    r"\b(?i:(?:unlock(?:ed|ing)?\s+(?:(?:[a-z0-9'-]+|\x1a)\s+){0,3}|100%\s+)achievements?\s+in\s+"
+    r"(?:the\s+game\s+)?)"
+    r"([A-Z][A-Za-z0-9:+'&-]{1,40}(?:\s+(?:(?:of|the|and)\s+){0,2}[A-Z0-9][A-Za-z0-9:+'&-]{0,30}){0,4})"
+)
+_ACHIEVEMENT_QUOTE_SUFFIX_RE = re.compile(
+    r"^\s*(?:achievement|trophy)\b",
+    re.I,
+)
+_CJK_ACHIEVEMENT_QUOTE_SUFFIX_RE = re.compile(
+    r"^\s*(?:成就|[奖獎]杯)"
 )
 _CJK_UNQUOTED_LATIN_TITLE_RE = re.compile(
     r"(?:在玩|玩[过過着著]?|爱玩|愛玩|想玩|沉迷[于於]?|通[关關]|入坑)\s*"
@@ -150,6 +162,36 @@ _UNQUOTED_NON_TITLE_STOP = frozenset({
     "代碼",
     "程序",
     "程式",
+})
+_EN_UNQUOTED_NON_GAME_STOP = frozenset({
+    "steam",
+    "switch",
+    "ps4",
+    "ps5",
+    "xbox",
+    "pc",
+    "playstation",
+    "epic",
+    "gog",
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
 })
 
 # Generic placeholders or vague labels that must never become a card title.
@@ -531,8 +573,13 @@ def _extract_keep_row_game_titles(row: dict, item: dict) -> list[str]:
             if not _GAME_CONTEXT_CUE_RE.search(unquoted_clause):
                 continue
             clause_quotes: list[str] = []
-            for groups in _QUOTED_TITLE_RE.findall(clause):
-                raw_quote = next((part for part in groups if part), "")
+            for match in _QUOTED_TITLE_RE.finditer(clause):
+                trailing = clause[match.end():]
+                if _ACHIEVEMENT_QUOTE_SUFFIX_RE.match(trailing):
+                    continue
+                if match.group(1) is None and _CJK_ACHIEVEMENT_QUOTE_SUFFIX_RE.match(trailing):
+                    continue
+                raw_quote = next((part for part in match.groups() if part), "")
                 cleaned = clean_game_title(raw_quote)
                 if is_meaningful_game_title(cleaned):
                     clause_quotes.append(cleaned)
@@ -543,6 +590,13 @@ def _extract_keep_row_game_titles(row: dict, item: dict) -> list[str]:
             ):
                 cleaned = clean_game_title(candidate)
                 if is_meaningful_game_title(cleaned):
+                    found.append(cleaned)
+            for candidate in _EN_UNQUOTED_ACHIEVEMENT_GAME_RE.findall(unquoted_clause):
+                cleaned = clean_game_title(candidate)
+                if (
+                    cleaned.casefold() not in _EN_UNQUOTED_NON_GAME_STOP
+                    and is_meaningful_game_title(cleaned)
+                ):
                     found.append(cleaned)
             if not clause_quotes:
                 for candidate in _CJK_UNQUOTED_TITLE_RE.findall(clause):
