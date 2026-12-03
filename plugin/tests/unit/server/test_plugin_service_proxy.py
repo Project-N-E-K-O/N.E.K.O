@@ -307,7 +307,7 @@ def test_http_forwarding_streaming_range_etag_head_headers_and_redirects(live_se
 
         r_redir_url_for = client.get("/plugin/demo/service/redirect/url_for", headers=headers, follow_redirects=False)
         assert r_redir_url_for.status_code == 302
-        assert r_redir_url_for.headers.get("location") == "/plugin/demo/service/range"
+        assert r_redir_url_for.headers.get("location") == f"{origin}/plugin/demo/service/range"
 
         r_redir_ext = client.get("/plugin/demo/service/redirect/external", headers=headers, follow_redirects=False)
         assert r_redir_ext.status_code == 302
@@ -828,17 +828,17 @@ def test_permission_read_fallback_backoff_and_remote_bare_read_guard(
     permission_service.forget_remembered_permissions("denied_plug")
 
     calls: list[tuple[str, bool]] = []
-    mode = {"failed": True, "status": "undecided"}
+    orig_resolved = permission_service.resolved_states
 
-    def _fake_resolved(pid: str, *, read: bool = True):
+    def _spy_resolved(pid: str, *, read: bool = True):
         calls.append((pid, read))
-        return (
-            1,
-            {LISTEN_PERMISSION: PermissionState(mode["status"], background=False, enforced=False)},
-            mode["failed"],
-        )
+        return orig_resolved(pid, read=read)
 
-    monkeypatch.setattr(permission_service, "resolved_states", _fake_resolved)
+    def _failing_record(_plugin_id: str):
+        raise RuntimeError("disk locked")
+
+    monkeypatch.setattr(permission_service, "permission_record", _failing_record)
+    monkeypatch.setattr(permission_service, "resolved_states", _spy_resolved)
     try:
         # 1. Cold-start read failure remains fail-closed when no path has cached a record.
         assert permission_service.has_cached_record("cold_plug") is False
@@ -856,8 +856,6 @@ def test_permission_read_fallback_backoff_and_remote_bare_read_guard(
                 {"permissions": {LISTEN_PERMISSION: {"state": "granted"}}},
             )
         assert permission_service.has_cached_record("warm_plug") is True
-        mode["failed"] = True
-        mode["status"] = "granted"
         assert proxy_module._is_listen_permission_denied("warm_plug") is False
         calls.clear()
         assert proxy_module._is_listen_permission_denied("warm_plug") is False
@@ -876,8 +874,6 @@ def test_permission_read_fallback_backoff_and_remote_bare_read_guard(
                 1,
                 {"permissions": {LISTEN_PERMISSION: {"state": "denied"}}},
             )
-        mode["failed"] = True
-        mode["status"] = "denied"
         assert proxy_module._is_listen_permission_denied("denied_plug") is True
     finally:
         permission_service.forget_remembered_permissions("cold_plug")
@@ -895,3 +891,39 @@ def test_permission_read_fallback_backoff_and_remote_bare_read_guard(
         proxy_module._require_service_read_access(remote_req)  # type: ignore[arg-type]
     assert exc_info.value.status_code == 403
     assert exc_info.value.headers["X-Error-Code"] == "origin_not_allowed"
+
+
+def test_rewrite_location_header_supports_https_loopback_and_default_ports() -> None:
+    assert (
+        proxy_module._rewrite_location_header(
+            "https://127.0.0.1:5005/next?step=2#done",
+            plugin_id="demo",
+            upstream_port=5005,
+        )
+        == "/plugin/demo/service/next?step=2#done"
+    )
+    assert (
+        proxy_module._rewrite_location_header(
+            "https://localhost/login",
+            plugin_id="demo",
+            upstream_port=443,
+        )
+        == "/plugin/demo/service/login"
+    )
+    # Default HTTPS port (443) must not match a non-443 upstream HTTP/HTTPS port, and vice versa.
+    assert (
+        proxy_module._rewrite_location_header(
+            "https://127.0.0.1/login",
+            plugin_id="demo",
+            upstream_port=80,
+        )
+        == "https://127.0.0.1/login"
+    )
+    assert (
+        proxy_module._rewrite_location_header(
+            "https://testserver/plugin/demo/service/range",
+            plugin_id="demo",
+            upstream_port=5005,
+        )
+        == "https://testserver/plugin/demo/service/range"
+    )

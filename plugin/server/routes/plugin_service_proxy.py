@@ -432,7 +432,9 @@ def _rewrite_location_header(
     raw = value.strip()
     try:
         parsed = urlsplit(raw)
-        port = parsed.port if parsed.port is not None else 80
+        scheme = parsed.scheme.lower()
+        default_port = 443 if scheme == "https" else 80
+        port = parsed.port if parsed.port is not None else default_port
     except ValueError:
         return value
     if not parsed.scheme and not parsed.netloc:
@@ -455,7 +457,7 @@ def _rewrite_location_header(
             rewritten += f"#{resolved.fragment}"
         return rewritten
     host = (parsed.hostname or "").lower()
-    if parsed.scheme.lower() != "http" or host not in _LOCALHOST_HOSTS:
+    if scheme not in {"http", "https"} or host not in _LOCALHOST_HOSTS:
         return value
     if port != upstream_port:
         return value

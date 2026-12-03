@@ -18,7 +18,7 @@ import sys
 import threading
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any, TypeVar
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 F = TypeVar("F", bound=Callable[..., object])
 
@@ -94,6 +94,36 @@ def _extract_header(headers: Iterable[tuple[bytes, bytes]] | None, target_name: 
     return ""
 
 
+def _extract_valid_forwarded_host(headers: Iterable[tuple[bytes, bytes]] | None) -> bytes | None:
+    raw = _extract_header(headers, b"x-forwarded-host")
+    if not raw:
+        return None
+    candidate = raw.split(",", 1)[0].strip()
+    if not candidate:
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in candidate):
+        return None
+    if any(ch in candidate for ch in ("/", "\\", "@", "?", "#")):
+        return None
+    try:
+        parsed = urlsplit(f"http://{candidate}")
+        _ = parsed.port
+        host_bytes = candidate.encode("latin-1")
+    except (ValueError, UnicodeEncodeError):
+        return None
+    if not parsed.hostname or parsed.netloc != candidate:
+        return None
+    return host_bytes
+
+
+def _extract_forwarded_proto(headers: Iterable[tuple[bytes, bytes]] | None) -> str | None:
+    raw = _extract_header(headers, b"x-forwarded-proto")
+    if not raw:
+        return None
+    candidate = raw.split(",", 1)[0].strip().lower()
+    return candidate or None
+
+
 class TokenAuthAsgiMiddleware:
     """Enforce per-instance ``X-Neko-Plugin-Token`` and inject ``root_path``."""
 
@@ -134,12 +164,29 @@ class TokenAuthAsgiMiddleware:
             await self._deny(scope_type, send, method=str(scope.get("method") or ""))
             return
 
-        stripped_headers = [
-            (k, v)
-            for k, v in raw_headers
-            if k.lower() != b"x-neko-plugin-token"
-        ]
+        forwarded_host = _extract_valid_forwarded_host(raw_headers)
+        forwarded_proto = _extract_forwarded_proto(raw_headers)
+        stripped_headers: list[tuple[bytes, bytes]] = []
+        replaced_host = False
+        for k, v in raw_headers:
+            kl = k.lower()
+            if kl == b"x-neko-plugin-token":
+                continue
+            if kl == b"host" and forwarded_host is not None:
+                if not replaced_host:
+                    stripped_headers.append((b"host", forwarded_host))
+                    replaced_host = True
+                continue
+            stripped_headers.append((k, v))
+        if forwarded_host is not None and not replaced_host:
+            stripped_headers.append((b"host", forwarded_host))
+
         updated_scope = {**scope, "headers": stripped_headers}
+        if forwarded_proto is not None:
+            if scope_type == "http" and forwarded_proto in {"http", "https"}:
+                updated_scope["scheme"] = forwarded_proto
+            elif scope_type == "websocket" and forwarded_proto in {"http", "https", "ws", "wss"}:
+                updated_scope["scheme"] = "wss" if forwarded_proto in {"https", "wss"} else "ws"
         if self._root_path and not str(scope.get("root_path") or ""):
             updated_scope["root_path"] = self._root_path
 

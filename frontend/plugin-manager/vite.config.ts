@@ -105,7 +105,8 @@ export default defineConfig({
       '/plugin/': {
         target: BACKEND_TARGET,
         changeOrigin: true,
-        secure: false
+        secure: false,
+        ws: true
       },
       '^/plugin-consent(?:/.*)?(?:\\?.*)?$': {
         target: BACKEND_TARGET,

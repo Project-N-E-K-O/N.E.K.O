@@ -109,6 +109,82 @@ async def test_token_auth_asgi_middleware_websocket_rejects_bad_token() -> None:
 
 
 @pytest.mark.asyncio
+async def test_token_auth_asgi_middleware_restores_forwarded_host_and_scheme() -> None:
+    async def target(request):
+        return JSONResponse({"url": str(request.url_for("target"))})
+
+    app = Starlette(routes=[Route("/target", target, name="target", methods=["GET"])])
+    wrapped = TokenAuthAsgiMiddleware(
+        app,
+        expected_token="secret-fwd",
+        root_path="/plugin/demo/service",
+    )
+
+    transport = httpx.ASGITransport(app=wrapped)
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:50001") as client:
+        ok = await client.get(
+            "/target",
+            headers={
+                SERVICE_TOKEN_HEADER: "secret-fwd",
+                "X-Forwarded-Host": "neko.example.com:8443, internal.proxy",
+                "X-Forwarded-Proto": "https, http",
+            },
+        )
+        assert ok.status_code == 200
+        assert ok.json()["url"] == "https://neko.example.com:8443/plugin/demo/service/target"
+
+        for bad_host in ("evil.com/path", "user@evil.com", "bad host", "bad.host:99999"):
+            bad = await client.get(
+                "/target",
+                headers={
+                    SERVICE_TOKEN_HEADER: "secret-fwd",
+                    "X-Forwarded-Host": bad_host,
+                    "X-Forwarded-Proto": "https",
+                },
+            )
+            assert bad.status_code == 200
+            assert bad.json()["url"] == "https://127.0.0.1:50001/plugin/demo/service/target"
+
+    seen_ws_scopes: list[dict] = []
+
+    async def ws_capture(scope, receive, send):
+        seen_ws_scopes.append(scope)
+
+    ws_wrapped = TokenAuthAsgiMiddleware(
+        ws_capture,
+        expected_token="secret-fwd",
+        root_path="/plugin/demo/service",
+    )
+
+    async def noop_receive():
+        return {"type": "websocket.connect"}
+
+    async def noop_send(_msg: dict):
+        return None
+
+    await ws_wrapped(
+        {
+            "type": "websocket",
+            "scheme": "ws",
+            "path": "/ws",
+            "headers": [
+                (b"host", b"127.0.0.1:50001"),
+                (b"x-neko-plugin-token", b"secret-fwd"),
+                (b"x-forwarded-host", b"neko.example.com:8443"),
+                (b"x-forwarded-proto", b"https"),
+            ],
+        },
+        noop_receive,
+        noop_send,
+    )
+    assert len(seen_ws_scopes) == 1
+    assert seen_ws_scopes[0]["scheme"] == "wss"
+    ws_headers = dict(seen_ws_scopes[0]["headers"])
+    assert ws_headers[b"host"] == b"neko.example.com:8443"
+    assert b"x-neko-plugin-token" not in ws_headers
+
+
+@pytest.mark.asyncio
 async def test_managed_asgi_server_starts_serves_and_stops() -> None:
     server = ManagedAsgiServer(
         _make_demo_app(),
