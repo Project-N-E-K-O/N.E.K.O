@@ -320,7 +320,7 @@ _FENCE_LINE_CLOSE_RE = re.compile(
     re.MULTILINE,
 )
 _FENCE_LINE_ANY_RE = re.compile(
-    r'^[ \t]*(?P<fence>`{3,})[ \t]*(?P<info>[^\r\n]*)\r?$',
+    r'^[ \t]*(?P<fence>`{3,})(?!`)(?P<info>[^\r\n]*)\r?$',
     re.MULTILINE,
 )
 _SAME_LINE_JSON_INFO_RE = re.compile(
