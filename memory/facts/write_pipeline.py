@@ -806,8 +806,10 @@ class WritePipelineMixin:
                         or survivor.get('messenger_note') is True
                         or survivor.get('absorbed') is True
                         or survivor.get('subject_archived_at')
-                        or survivor.get('id') not in facts_by_id
                     ):
+                        return
+                    survivor_id = _readable_fact_id(survivor)
+                    if survivor_id is None or survivor_id not in facts_by_id:
                         return
                     upgraded_snapshots.append((
                         survivor,

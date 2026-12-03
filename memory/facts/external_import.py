@@ -754,8 +754,9 @@ class ExternalImportMixin:
         for item in extracted:
             source = item.get('source') if isinstance(item, dict) else None
             # A list or dict source is unhashable: check the type first, or a
-            # malformed item would crash the whole path-B call.
-            known = isinstance(source, str) and source in self._SOURCE_VALUES
+            # malformed item would crash the whole path-B call. Only count Path B's
+            # own tracked labels so new sources (e.g. messenger_note) never KeyError.
+            known = isinstance(source, str) and source in labels and source != 'unlabeled'
             labels[source if known else 'unlabeled'] += 1
         written = {'user_observation': 0, 'ai_disclosure': 0}
         for fact in persisted or ():

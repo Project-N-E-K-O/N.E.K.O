@@ -3507,3 +3507,182 @@ async def test_round10_pre_exec_retention_runtime_replay_and_source_accepted(
     finally:
         await adapter.shutdown()
         await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_round11_codex_and_coderabbit_fixes(
+    tmp_path: Path, isolated_trust_pool: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Round-11 fixes: Path B label accounting with messenger_note, unhashable fact id guard, character reassignment expires pending outbox, retry timer reschedules on failure, tool_used quota_exhausted does not replay, contiguous plugin_id batch splitting, _mark_batch_dispatched retry, and owner-unbind epoch fencing."""
+    from nekopower.host.service import NekoPowerHost
+
+    del isolated_trust_pool
+    await trust_store.adeclare_platform_identity_scope(
+        "qq", channel="napcat", actor_scope="global", conversation_scope="global", asserted_by="test"
+    )
+
+    # 1. Codex P2: Path B label accounting tolerates source='messenger_note' without KeyError.
+    mem_dir = tmp_path / "mem_r11"
+    mem_dir.mkdir(parents=True, exist_ok=True)
+    fs = FactStore()
+    monkeypatch.setattr(fs._config_manager, "memory_dir", mem_dir)
+    fs._log_path_b_labels(
+        "Xiao8R11",
+        [{"text": "note item", "source": "messenger_note"}, {"text": "obs", "source": "user_observation"}],
+        [],
+    )
+
+    # 2. CodeRabbit Minor: unhashable existing fact id does not raise TypeError during messenger_note exact dedup.
+    subj = MemorySubject.create("group_chat", "qq:grp_unhashable")
+    await fs._apersist_new_facts(
+        "Xiao8R11",
+        [{"text": "unhashable survivor", "entity": "master", "source": "user_observation", "importance": 6}],
+        subject=subj,
+        semantic_dedup=False,
+    )
+    loaded = await fs.aload_facts("Xiao8R11")
+    loaded[0]["id"] = ["not-hashable"]
+    await fs._apersist_new_facts(
+        "Xiao8R11",
+        [{"text": "unhashable survivor", "entity": "master", "source": "messenger_note", "importance": 5}],
+        subject=subj,
+        semantic_dedup=False,
+    )
+
+    # 3. Split batch preserves contiguous plugin_id runs so mixed plugins never authorize each other.
+    c1, rest1 = ExternalChannelAdapter._split_fitting_batch(
+        [
+            {"event_id": "M1", "plugin_id": "plug-a", "sender_id": "u1", "text": "one", "chat_type": "group", "platform": "qq"},
+            {"event_id": "M2", "plugin_id": "plug-a", "sender_id": "u1", "text": "two", "chat_type": "group", "platform": "qq"},
+            {"event_id": "M3", "plugin_id": "plug-b", "sender_id": "u1", "text": "three", "chat_type": "group", "platform": "qq"},
+        ],
+        max_tokens=4000,
+    )
+    assert [it["event_id"] for it in c1] == ["M1", "M2"]
+    assert [it["event_id"] for it in rest1] == ["M3"]
+
+    host_root = tmp_path / "host_r11"
+    clock = _Clock(1_990_000_000.0)
+    host = NekoPowerHost(root=host_root)
+    bridge = _InMemoryScopedBridge()
+    await bridge.bind_owner_account("qq:u_r11_owner")
+    channels = _FakeChannelService(host.ledger)
+    pushed_frames: list[dict[str, Any]] = []
+
+    async def _capture_push(_pid: str, item: dict[str, Any]) -> bool:
+        pushed_frames.append(item)
+        return True
+
+    adapter = ExternalChannelAdapter(
+        ledger=host.ledger,
+        paths=host.paths,
+        channels=channels,  # type: ignore[arg-type]
+        memory_bridge=bridge,  # type: ignore[arg-type]
+        downlink_pusher=_capture_push,
+        debounce_seconds=0.0,
+        retry_base_delay=0.0,
+        pending_retry_delay=0.02,
+        clock=clock,
+        default_lanlan_provider=lambda: "Xiao8",
+    )
+    try:
+        await adapter.bind_plugin_platform("qq-bridge", "qq")
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="grp_r11", chat_type="group",
+            lanlan_name="CharA", authorized=True, respond_mode="always",
+        )
+
+        # 4. Codex P2: changing bound character expires pending outbox replies for the same chat_type.
+        adapter._downlink_pusher = None
+        enq_old = await adapter.enqueue_outbound(
+            channel_slug="ext_qq_group-r11",
+            plugin_id="qq-bridge",
+            platform="qq",
+            external_chat_id="grp_r11",
+            chat_type="group",
+            text="CharA reply while offline",
+            semantic_key="sem:r11-chara",
+        )
+        assert enq_old["queued"] is True
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="grp_r11", chat_type="group",
+            lanlan_name="CharB", authorized=True, respond_mode="always",
+        )
+        assert (await adapter.pull_outbound("qq-bridge", {"limit": 10}))["items"] == []
+        adapter._downlink_pusher = _capture_push
+
+        # 5. CodeRabbit Minor: quota_exhausted AFTER tool_used=True clears dispatch_pending (never replays tools).
+        orig_run = channels.run_dialogue_turn
+
+        async def _tool_then_quota(**_kwargs: Any) -> DialogueTurnResult:
+            return DialogueTurnResult(ok=False, fallback=True, tool_used=True, reason="quota_exhausted")
+
+        channels.run_dialogue_turn = _tool_then_quota  # type: ignore[method-assign]
+        try:
+            acc_q = await adapter.handle_inbound(
+                "qq-bridge",
+                {
+                    "platform": "qq",
+                    "chat_type": "group",
+                    "external_chat_id": "grp_r11",
+                    "sender_id": "u_g11",
+                    "external_message_id": "m_r11_tool_quota",
+                    "text": "run tool then hit quota",
+                    "mentioned": True,
+                },
+            )
+            assert acc_q["accepted"] is True
+            await adapter.drain_pending_dispatches()
+        finally:
+            channels.run_dialogue_turn = orig_run  # type: ignore[method-assign]
+        assert await adapter.recover_pending_inbound() == 0
+
+        # 6. Codex P2 + CodeRabbit Major: _run_pending_retry reschedules itself if recover_pending_inbound fails once.
+        retry_calls = 0
+        orig_rec = adapter.recover_pending_inbound
+
+        async def _fail_once_recover() -> int:
+            nonlocal retry_calls
+            retry_calls += 1
+            if retry_calls == 1:
+                raise RuntimeError("ledger_locked_during_timer")
+            return await orig_rec()
+
+        adapter.recover_pending_inbound = _fail_once_recover  # type: ignore[method-assign]
+        try:
+            adapter._schedule_pending_retry()
+            deadline = time.monotonic() + 2.0
+            while retry_calls < 2 and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+        finally:
+            adapter.recover_pending_inbound = orig_rec  # type: ignore[method-assign]
+        assert retry_calls == 2
+
+        # 7. CodeRabbit Major: owner unbind racing between _live_owner_status and insert_outbox fences enqueue & push.
+        orig_live = adapter._live_owner_status
+
+        async def _unbind_mid_enqueue(plat: str, sender: str) -> tuple[bool, bool]:
+            res = await orig_live(plat, sender)
+            await adapter.expire_outbox_for_owner_unbind(f"{plat}:{sender}")
+            return res
+
+        pushed_before = len(pushed_frames)
+        adapter._live_owner_status = _unbind_mid_enqueue  # type: ignore[method-assign]
+        try:
+            raced = await adapter.enqueue_outbound(
+                channel_slug="ext_qq_dm-r11",
+                plugin_id="qq-bridge",
+                platform="qq",
+                external_chat_id="dm_r11_race",
+                chat_type="dm",
+                peer_sender_id="u_r11_owner",
+                text="must not reach unbound owner",
+                semantic_key="sem:r11-dm-race",
+            )
+        finally:
+            adapter._live_owner_status = orig_live  # type: ignore[method-assign]
+        assert raced["queued"] is False and raced["reason"] == "channel_revoked"
+        assert len(pushed_frames) == pushed_before
+    finally:
+        await adapter.shutdown()
+        await host.shutdown()

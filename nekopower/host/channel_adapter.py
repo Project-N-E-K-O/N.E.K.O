@@ -484,6 +484,7 @@ class ExternalChannelAdapter:
         self._recovery_task: asyncio.Task[Any] | None = None
         self._retry_timer_task: asyncio.Task[Any] | None = None
         self._pending_retry_streak: int = 0
+        self._owner_unbind_epoch: dict[tuple[str, str], int] = defaultdict(int)
         self._inflight_inbound: int = 0
         self._inbound_idle = asyncio.Event()
         self._inbound_idle.set()
@@ -617,6 +618,7 @@ class ExternalChannelAdapter:
         self._retry_timer_task = asyncio.create_task(self._run_pending_retry(delay))
 
     async def _run_pending_retry(self, delay: float) -> None:
+        failed = False
         try:
             if delay > 0:
                 await asyncio.sleep(delay)
@@ -626,6 +628,7 @@ class ExternalChannelAdapter:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - background retry timer must never crash loop
+            failed = True
             logger.warning(
                 "[Messenger] deferred inbound replay failed (exc_type=%s)",
                 type(exc).__name__,
@@ -633,6 +636,8 @@ class ExternalChannelAdapter:
         finally:
             if self._retry_timer_task is asyncio.current_task():
                 self._retry_timer_task = None
+        if failed and not self._closed:
+            self._schedule_pending_retry()
 
     async def shutdown(self) -> None:
         """Stop accepting inbound writes and cancel pending debounce/dispatch tasks cleanly.
@@ -775,6 +780,11 @@ class ExternalChannelAdapter:
         effective_expand = bool(expand_cross_group) if clean_type == "group" else False
 
         def work(conn: sqlite3.Connection) -> dict[str, Any]:
+            prev_row = conn.execute(
+                "SELECT lanlan_name FROM channel_policies WHERE platform = ? AND external_chat_id = ?",
+                (clean_platform, clean_chat),
+            ).fetchone()
+            prev_lanlan = str(prev_row["lanlan_name"] or "") if prev_row is not None else ""
             conn.execute(
                 "INSERT INTO channel_policies "
                 "(platform, external_chat_id, chat_type, lanlan_name, authorized, respond_mode, "
@@ -810,6 +820,13 @@ class ExternalChannelAdapter:
                     "WHERE platform = ? AND external_chat_id = ? AND status = 'pending' AND chat_type != ?",
                     (clean_platform, clean_chat, clean_type),
                 )
+                # Reassigning a channel to another character invalidates pending outbox replies from the old character.
+                if prev_lanlan and clean_lanlan and prev_lanlan != clean_lanlan:
+                    conn.execute(
+                        "UPDATE channel_outbox SET status = 'expired', last_error = 'channel_character_changed' "
+                        "WHERE platform = ? AND external_chat_id = ? AND status = 'pending'",
+                        (clean_platform, clean_chat),
+                    )
             return {
                 "platform": clean_platform,
                 "external_chat_id": clean_chat,
@@ -1660,7 +1677,24 @@ class ExternalChannelAdapter:
                 tuple(msg_ids),
             )
 
-        await self._ledger.run(work)
+        max_attempts = 3
+        for attempt in range(max_attempts):
+            try:
+                await self._ledger.run(work)
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - retry transient completion write without rerunning batch
+                logger.warning(
+                    "[Messenger] _mark_batch_dispatched attempt %d failed (exc_type=%s)",
+                    attempt + 1,
+                    type(exc).__name__,
+                )
+                if self._closed or attempt + 1 >= max_attempts:
+                    break
+                delay = min(2.0, self._retry_base_delay * (2 ** attempt))
+                if delay > 0:
+                    await asyncio.sleep(delay)
         for mid in msg_ids:
             self._scheduled_msg_ids.discard(mid)
 
@@ -1668,12 +1702,13 @@ class ExternalChannelAdapter:
     def _split_fitting_batch(
         pending: list[dict[str, Any]], *, max_tokens: int
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """Split a queued batch at message boundaries so overflow runs in subsequent turns."""
+        """Split a queued batch at plugin or token boundaries so overflow runs in subsequent turns."""
         from utils.tokenize import count_tokens
 
         if len(pending) <= 1:
             return list(pending), []
         sample = pending[0]
+        first_plugin = str(sample.get("plugin_id") or "")
         intro = CHANNEL_INCOMING_INTRO_TEMPLATE.format(
             chat_type=sample.get("chat_type", "group"),
             platform=sample.get("platform", ""),
@@ -1682,6 +1717,8 @@ class ExternalChannelAdapter:
         chunk: list[dict[str, Any]] = []
         used = 0
         for idx, item in enumerate(pending):
+            if chunk and str(item.get("plugin_id") or "") != first_plugin:
+                return chunk, list(pending[idx:])
             line = f"[{item['event_id']}] {item.get('sender_name') or item['sender_id']}: {item['text']}"
             line_tokens = count_tokens(line) + 1
             if chunk and (used + line_tokens) > budget:
@@ -1739,7 +1776,10 @@ class ExternalChannelAdapter:
                     keep_pending = self._closed or (
                         outcome is not None
                         and not outcome.ok
-                        and _is_retriable_pre_execution_reason(fail_reason)
+                        and (
+                            fail_reason == "host_shutting_down"
+                            or (not outcome.tool_used and _is_retriable_pre_execution_reason(fail_reason))
+                        )
                     )
                     if keep_pending:
                         for it in batch:
@@ -2400,6 +2440,8 @@ class ExternalChannelAdapter:
         effective_peer = str(peer_sender_id or "").strip()
         expected_lanlan = str(expected_lanlan_name or "").strip()
         dispatched_ids = [int(mid) for mid in mark_dispatched_ids if isinstance(mid, int)]
+        dm_epoch_key = (platform, effective_peer)
+        dm_epoch_before = self._owner_unbind_epoch.get(dm_epoch_key, 0)
         if clean_type == "dm" and effective_peer:
             dm_owner_allowed, dm_owner_loaded = await self._live_owner_status(platform, effective_peer)
         else:
@@ -2418,7 +2460,7 @@ class ExternalChannelAdapter:
         }
         payload_json = json.dumps(payload, ensure_ascii=False)
 
-        def insert_outbox(conn: sqlite3.Connection) -> tuple[int, bool, str]:
+        def insert_outbox(conn: sqlite3.Connection) -> tuple[int, bool, str, bool]:
             def _clear_pending() -> None:
                 if dispatched_ids:
                     placeholders = ",".join("?" for _ in dispatched_ids)
@@ -2432,30 +2474,35 @@ class ExternalChannelAdapter:
             ).fetchone()
             if existing is not None:
                 _clear_pending()
-                return int(existing["id"]), True, ""
+                return int(existing["id"]), True, "", False
             # Atomically re-check plugin binding, channel policy, and character ownership inside the insert transaction.
             brow = conn.execute(
                 "SELECT platform FROM plugin_platform_bindings WHERE plugin_id = ? AND enabled = 1",
                 (plugin_id,),
             ).fetchone()
             if brow is None or str(brow["platform"]) != platform:
-                return 0, False, "channel_revoked"
+                return 0, False, "channel_revoked", False
             prow = conn.execute(
                 "SELECT chat_type, authorized, lanlan_name FROM channel_policies "
                 "WHERE platform = ? AND external_chat_id = ?",
                 (platform, external_chat_id),
             ).fetchone()
+            used_unconfigured_dm = False
             if prow is not None:
                 if str(prow["chat_type"]) != clean_type or int(prow["authorized"]) != 1:
-                    return 0, False, "channel_revoked"
+                    return 0, False, "channel_revoked", False
                 if expected_lanlan and prow["lanlan_name"] and str(prow["lanlan_name"]) != expected_lanlan:
-                    return 0, False, "channel_revoked"
+                    return 0, False, "channel_revoked", False
             elif clean_type == "group":
-                return 0, False, "channel_revoked"
+                return 0, False, "channel_revoked", False
+            elif self._owner_unbind_epoch.get(dm_epoch_key, 0) != dm_epoch_before:
+                return 0, False, "channel_revoked", False
             elif not dm_owner_loaded:
-                return 0, False, "trust_store_unavailable"
+                return 0, False, "trust_store_unavailable", False
             elif not dm_owner_allowed:
-                return 0, False, "channel_revoked"
+                return 0, False, "channel_revoked", False
+            else:
+                used_unconfigured_dm = True
             cur = conn.execute(
                 "INSERT INTO channel_outbox "
                 "(channel_slug, plugin_id, platform, external_chat_id, chat_type, peer_sender_id, "
@@ -2488,13 +2535,23 @@ class ExternalChannelAdapter:
             # Atomically clear dispatch_pending in the same transaction as outbox persistence
             # so a crash/shutdown after enqueue can never replay an already-replied message.
             _clear_pending()
-            return int(cur.lastrowid), False, ""
+            return int(cur.lastrowid), False, "", used_unconfigured_dm
 
-        outbox_id, deduped, reject_reason = await self._ledger.run(insert_outbox)
+        outbox_id, deduped, reject_reason, used_unconfigured_dm = await self._ledger.run(insert_outbox)
         if reject_reason:
             return {"queued": False, "reason": reject_reason}
         for mid in dispatched_ids:
             self._scheduled_msg_ids.discard(mid)
+        if used_unconfigured_dm and self._owner_unbind_epoch.get(dm_epoch_key, 0) != dm_epoch_before:
+            def _expire_raced_dm(conn: sqlite3.Connection) -> None:
+                conn.execute(
+                    "UPDATE channel_outbox SET status = 'expired', last_error = 'owner_unbound' "
+                    "WHERE id = ? AND status = 'pending'",
+                    (outbox_id,),
+                )
+
+            await self._ledger.run(_expire_raced_dm)
+            return {"queued": False, "reason": "channel_revoked"}
         wire_item = {"outbox_id": outbox_id, "attempt_token": initial_lease_token, **payload}
         pushed = False
         if not deduped and self._downlink_pusher is not None:
@@ -2547,8 +2604,12 @@ class ExternalChannelAdapter:
         peer_id = _normalize_safe_id(raw_sender)
         if not platform or not peer_id:
             return 0
+        # Advance revocation epoch before and inside the serialized SQLite transaction so any
+        # concurrent unconfigured-DM enqueue/push racing with owner unbind is atomically fenced.
+        self._owner_unbind_epoch[(platform, peer_id)] += 1
 
         def work(conn: sqlite3.Connection) -> int:
+            self._owner_unbind_epoch[(platform, peer_id)] += 1
             cur = conn.execute(
                 "UPDATE channel_outbox "
                 "SET status = 'expired', last_error = 'owner_unbound' "
