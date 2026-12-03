@@ -630,7 +630,7 @@ class PromotionMergeMixin:
                         )
                     ) is True
                 if awaiting_clarification:
-                    logger.info(
+                    logger.debug(
                         f"[Promote] {lanlan_name}/{R['id']}: awaiting user "
                         f"clarification with no new positive evidence; "
                         f"pausing retry without consuming attempt budget"

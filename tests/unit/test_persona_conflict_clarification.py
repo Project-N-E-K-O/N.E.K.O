@@ -163,7 +163,10 @@ def test_resolve_corrections_transitions_private_conflict_to_needs_confirm_and_s
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("case", ["scoped", "neko_entity", "old_missing", "new_already_live", "truncated", "reopened"])
+@pytest.mark.parametrize(
+    "case",
+    ["scoped", "neko_entity", "old_missing", "new_already_live", "truncated", "old_live_and_retired", "reopened"],
+)
 def test_needs_confirm_fails_closed_for_disallowed_cases(tmp_path, case):
     pm = _make_pm(tmp_path)
     if case == "scoped":
@@ -233,6 +236,30 @@ def test_needs_confirm_fails_closed_for_disallowed_cases(tmp_path, case):
             "new_text": "住在上海",
             "clarification_reopened": True,
         }
+    elif case == "old_live_and_retired":
+        from memory.introspection import PERMANENT_SUPPRESSION_KEY, build_permanent_suppression
+
+        entity = "master"
+        persona = {
+            "master": {
+                "facts": [
+                    {
+                        "id": "m_ret",
+                        "text": "喜欢喝咖啡",
+                        PERMANENT_SUPPRESSION_KEY: build_permanent_suppression(
+                            "stale", "2026-10-01T00:00:00", issue="stale",
+                        ),
+                    },
+                    {"id": "m_live", "text": "喜欢喝咖啡"},
+                ],
+            },
+        }
+        row = {
+            "id": "corr_live_and_retired",
+            "entity": "master",
+            "old_text": "喜欢喝咖啡",
+            "new_text": "讨厌喝咖啡",
+        }
     else:  # truncated
         entity = "master"
         persona = {"master": {"facts": [{"id": "m1", "text": "平时不喝咖啡"}]}}
@@ -257,15 +284,14 @@ def test_needs_confirm_fails_closed_for_disallowed_cases(tmp_path, case):
     assert _read_corrections(tmp_path, _NAME) == []
     assert pm.get_due_clarification(_NAME, now=_T0) is None
 
-    updated_persona = json.loads(
-        open(os.path.join(str(tmp_path), _NAME, "persona.json"), encoding="utf-8").read()
-    )
+    with open(os.path.join(str(tmp_path), _NAME, "persona.json"), encoding="utf-8") as f:
+        updated_persona = json.load(f)
     texts = [
         f["text"] if isinstance(f, dict) else str(f)
         for f in updated_persona[entity]["facts"]
     ]
-    if case in ("scoped", "neko_entity"):
-        # Disallowed domains with a live contradicting old claim fail closed to keep_old.
+    if case in ("scoped", "neko_entity", "truncated", "old_live_and_retired"):
+        # Disallowed domains/states with a live contradicting old claim fail closed to keep_old.
         assert row["old_text"] in texts
         assert row["new_text"] not in texts
     elif case == "reopened":
@@ -882,10 +908,15 @@ def test_snapshot_recovery_fence_aborts_clarification_selection_and_pruning(tmp_
     with open(journal_path, "w", encoding="utf-8") as f:
         json.dump({"state": "pending"}, f)
 
-    # Both selection and pruning must abort without deleting the correction row.
+    # Selection, surfacing mutation, and pruning must all abort without touching the row.
     assert pm.get_due_clarification(_NAME, now=_T0 + _HOUR) is None
+    assert asyncio.run(
+        pm.amark_clarification_surfaced(_NAME, ["clr_recovery"], count_ask=True, now=_T0 + _HOUR)
+    ) == []
     assert asyncio.run(pm.aprune_settled_clarifications(_NAME, now=_T0 + _HOUR)) == 0
-    assert [row["correction_id"] for row in _read_corrections(tmp_path, _NAME)] == ["clr_recovery"]
+    rows_after = _read_corrections(tmp_path, _NAME)
+    assert [row["correction_id"] for row in rows_after] == ["clr_recovery"]
+    assert rows_after[0]["clarification_ask_count"] == 0
 
 
 def test_reopening_and_consuming_offered_clarification_preserves_character_cooldown(tmp_path):
@@ -1456,7 +1487,8 @@ def test_promotion_merge_pauses_retries_while_awaiting_clarification_without_blo
         outcome = asyncio.run(engine._apromote_with_merge(_NAME, dict(reflection)))
         assert outcome == "skip_retry_pending"
     assert llm_mock.await_count == 0
-    saved_refs = json.loads(open(ref_path, encoding="utf-8").read())
+    with open(ref_path, encoding="utf-8") as f:
+        saved_refs = json.load(f)
     assert saved_refs[0]["status"] == "confirmed"
     assert saved_refs[0]["promote_attempt_count"] == 1
 
@@ -1648,6 +1680,129 @@ def test_ai_disclosure_counted_facts_do_not_reopen_and_edited_reflection_unpause
     after_user = _read_corrections(tmp_path, _NAME)
     assert after_user[0].get("status") != "needs_confirm"
     assert after_user[0].get("clarification_reopened") is True
+
+
+def test_reopened_settled_conflict_advances_watermark_so_keep_old_is_not_overturned(tmp_path):
+    import time as _time
+
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "住在北京"}]},
+    })
+    ref_v1 = {
+        "id": "ref_adv",
+        "entity": "master",
+        "text": "住在上海",
+        "user_fact_reinforce_count": 1,
+        "user_confirm_count": 1,
+        "fact_source_counts": {"user": 1, "ai": 0},
+        "confirmed_at": "2026-11-01T10:00:00",
+    }
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_adv",
+        new_initial_evidence=ref_v1,
+    ))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+
+    # Quietly settle via TTL expiry so watermark moves into clarification_state.json.
+    expired_now = _time.time() + (PERSONA_CLARIFICATION_TTL_DAYS + 2) * _DAY
+    assert asyncio.run(pm.aprune_settled_clarifications(_NAME, now=expired_now)) == 1
+    assert _read_corrections(tmp_path, _NAME) == []
+
+    # Fresh confirmation reopens the conflict, and arbitration chooses keep_old.
+    ref_v2 = {**ref_v1, "user_confirm_count": 2}
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_adv",
+        new_initial_evidence=ref_v2,
+    ))
+    reopened_rows = _read_corrections(tmp_path, _NAME)
+    assert len(reopened_rows) == 1
+    assert reopened_rows[0].get("clarification_reopened") is True
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, reopened_rows, {0}, [{"index": 0, "action": "keep_old"}],
+    )) == 1
+    assert _read_corrections(tmp_path, _NAME) == []
+
+    # Re-queuing the EXACT SAME ref_v2 evidence MUST now skip instead of spawning
+    # a second reopened row that could overturn keep_old into keep_new.
+    assert pm.has_pending_clarification_for_source(
+        _NAME, source="reflection", source_id="ref_adv", initial_evidence=ref_v2,
+    ) is True
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_adv",
+        new_initial_evidence=ref_v2,
+    ))
+    assert _read_corrections(tmp_path, _NAME) == []
+
+
+def test_unconfirmed_legacy_or_aliased_reflection_does_not_spuriously_reopen(tmp_path):
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "住在北京"}]},
+    })
+
+    # 1. Pre-upgrade legacy needs_confirm row without watermarks + zero-confirmation dict.
+    _write_corrections(tmp_path, _NAME, [{
+        "correction_id": "clr_legacy_no_wm",
+        "entity": "master",
+        "old_text": "住在北京",
+        "new_text": "住在上海",
+        "status": "needs_confirm",
+        "clarification_marked_at": _T0,
+    }])
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_zero",
+        new_initial_evidence={"id": "ref_zero", "text": "住在上海"},
+    ))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert rows[0]["status"] == "needs_confirm"
+    assert not rows[0].get("clarification_reopened")
+
+    # 2. Same reflection ID switching source label (reflection -> reflection_time_driven)
+    # with unchanged confirmation counters MUST NOT reopen.
+    ref_v1 = {
+        "id": "ref_alias",
+        "entity": "master",
+        "text": "养了一只橘猫",
+        "user_fact_reinforce_count": 1,
+        "user_confirm_count": 1,
+        "confirmed_at": "2026-11-01T10:00:00",
+    }
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "养了一只蓝猫"}]},
+    })
+    _write_corrections(tmp_path, _NAME, [])
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "养了一只蓝猫", "养了一只橘猫", "master",
+        new_source="reflection",
+        new_source_id="ref_alias",
+        new_initial_evidence=ref_v1,
+    ))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "养了一只蓝猫", "养了一只橘猫", "master",
+        new_source="reflection_time_driven",
+        new_source_id="ref_alias",
+        new_initial_evidence=ref_v1,
+    ))
+    after_alias = _read_corrections(tmp_path, _NAME)
+    assert after_alias[0]["status"] == "needs_confirm"
+    assert not after_alias[0].get("clarification_reopened")
+
 
 
 

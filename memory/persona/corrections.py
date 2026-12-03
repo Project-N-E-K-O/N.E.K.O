@@ -625,6 +625,23 @@ def _row_seen_evidence_tokens(row: dict) -> list[str]:
     return seen_tokens
 
 
+_REFLECTION_SOURCE_ALIASES = frozenset({'reflection', 'reflection_time_driven'})
+
+
+def _source_key_lookup_candidates(source_key: str) -> tuple[str, ...]:
+    """Return exact source key plus reflection source-label aliases for the same ID."""
+    if ':' not in source_key:
+        return (source_key,)
+    src, sid = source_key.split(':', 1)
+    if src in _REFLECTION_SOURCE_ALIASES and sid:
+        return tuple(
+            dict.fromkeys(
+                [source_key, *(f"{alias}:{sid}" for alias in sorted(_REFLECTION_SOURCE_ALIASES))]
+            )
+        )
+    return (source_key,)
+
+
 def _source_has_new_positive_evidence(
     existing: dict,
     source: str | None,
@@ -641,17 +658,30 @@ def _source_has_new_positive_evidence(
     if incoming_token in seen_tokens:
         return False
     watermarks = existing.get('seen_source_watermarks')
-    if isinstance(watermarks, dict) and isinstance(watermarks.get(source_key), dict):
-        prev = watermarks[source_key]
-        prev_ufr = safe_int_field(prev, 'ufr')
-        prev_uc = safe_int_field(prev, 'uc')
-        prev_ufc = safe_int_field(prev, 'ufc')
-        prev_confirmed = str(prev.get('confirmed_at') or '').strip()
+    if isinstance(watermarks, dict):
+        prev = None
+        for cand_key in _source_key_lookup_candidates(source_key):
+            wm = watermarks.get(cand_key)
+            if isinstance(wm, dict):
+                prev = wm
+                break
+        if isinstance(prev, dict):
+            prev_ufr = safe_int_field(prev, 'ufr')
+            prev_uc = safe_int_field(prev, 'uc')
+            prev_ufc = safe_int_field(prev, 'ufc')
+            prev_confirmed = str(prev.get('confirmed_at') or '').strip()
+            return bool(
+                state['ufr'] > prev_ufr
+                or state['uc'] > prev_uc
+                or state['ufc'] > prev_ufc
+                or (state['confirmed_at'] and state['confirmed_at'] != prev_confirmed)
+            )
+    if isinstance(initial_evidence, dict):
         return bool(
-            state['ufr'] > prev_ufr
-            or state['uc'] > prev_uc
-            or state['ufc'] > prev_ufc
-            or (state['confirmed_at'] and state['confirmed_at'] != prev_confirmed)
+            state['ufr'] > 0
+            or state['uc'] > 0
+            or state['ufc'] > 0
+            or state['confirmed_at']
         )
     return True
 
@@ -939,6 +969,17 @@ class CorrectionsMixin:
             target=f"memory/{name}/persona_corrections.json",
         )
         atomic_write_json(self._corrections_path(name), updated, indent=2, ensure_ascii=False)
+        if settled_state == 'reopened':
+            self._advance_settled_clarification_source_sync(
+                name,
+                entity=entity,
+                scope=scope_key,
+                old_text=old_text,
+                new_text=new_text,
+                source=new_source,
+                source_id=new_source_id,
+                initial_evidence=new_initial_evidence,
+            )
         logger.info(f"[Persona] {name}: 发现潜在矛盾，加入审视队列")
 
     async def _aqueue_correction(
@@ -1026,6 +1067,18 @@ class CorrectionsMixin:
             target=f"memory/{name}/persona_corrections.json",
         )
         await atomic_write_json_async(self._corrections_path(name), updated, indent=2, ensure_ascii=False)
+        if settled_state == 'reopened':
+            await asyncio.to_thread(
+                self._advance_settled_clarification_source_sync,
+                name,
+                entity=entity,
+                scope=scope_key,
+                old_text=old_text,
+                new_text=new_text,
+                source=new_source,
+                source_id=new_source_id,
+                initial_evidence=new_initial_evidence,
+            )
         logger.info(f"[Persona] {name}: 发现潜在矛盾，加入审视队列")
 
     def load_pending_corrections(self, name: str) -> list[dict]:
@@ -1578,10 +1631,10 @@ class CorrectionsMixin:
                         f"new_speaker={new_speaker_id} action={action!r}->{forced}"
                     )
                 action = forced
+            is_truncated = bool(truncated_indices and idx in truncated_indices)
             if (
-                truncated_indices
-                and idx in truncated_indices
-                and action != 'keep_both'
+                is_truncated
+                and action not in ('keep_both', 'needs_confirm')
             ):
                 logger.warning(
                     f"[Persona] {name}: 截断矛盾条目的 {action!r} 决策降级为 'keep_both' "
@@ -1767,6 +1820,7 @@ class CorrectionsMixin:
                 old_retired = _is_blocked_by_retirement(old_text)
                 can_clarify = (
                     item_subject is None
+                    and not is_truncated
                     and not item.get('clarification_reopened')
                     and _is_legacy_private_clarification_row(item)
                     and _renderable_clarification_pair(item) is not None
@@ -1781,7 +1835,11 @@ class CorrectionsMixin:
                         and isinstance(live_old[1], dict)
                         and bool(live_old[1].get('protected'))
                     )
-                    if item.get('clarification_reopened') and not old_is_protected:
+                    if (
+                        item.get('clarification_reopened')
+                        and not old_is_protected
+                        and not is_truncated
+                    ):
                         # Reopened rows already received fresh confirming
                         # evidence for new_text; converge cleanly instead of
                         # keeping contradictory claims live side-by-side.
@@ -1790,17 +1848,18 @@ class CorrectionsMixin:
                             "[Persona] %s: reopened needs_confirm converged to keep_new (index=%d entity=%s)",
                             name, idx, entity,
                         )
-                    elif live_old is None or old_retired:
+                    elif live_old is None:
                         # No live contradicting old claim exists; safe to add new.
                         action = 'keep_both'
                         logger.info(
-                            "[Persona] %s: needs_confirm with missing/retired old degraded to keep_both (index=%d entity=%s)",
+                            "[Persona] %s: needs_confirm with missing old degraded to keep_both (index=%d entity=%s)",
                             name, idx, entity,
                         )
                     else:
                         # Disallowed domain (neko / scoped / unrenderable /
-                        # protected) with live old claim: match the prompt's
-                        # promise to leave existing memory untouched.
+                        # truncated / protected / retired-duplicate old) with a
+                        # live old claim: match the prompt's promise to leave
+                        # existing memory untouched.
                         action = 'keep_old'
                         logger.info(
                             "[Persona] %s: needs_confirm degraded to keep_old (index=%d entity=%s)",
@@ -2760,12 +2819,14 @@ class CorrectionsMixin:
 
     @staticmethod
     def _row_tracks_source_key(row: dict, source_key: str) -> bool:
+        candidates = _source_key_lookup_candidates(source_key)
         watermarks = row.get('seen_source_watermarks')
-        if isinstance(watermarks, dict) and source_key in watermarks:
+        if isinstance(watermarks, dict) and any(k in watermarks for k in candidates):
             return True
         seen_tokens = _row_seen_evidence_tokens(row)
         return any(
-            tok == source_key or tok.startswith(f"{source_key}|")
+            tok == cand or tok.startswith(f"{cand}|")
+            for cand in candidates
             for tok in seen_tokens
         )
 
@@ -2817,6 +2878,49 @@ class CorrectionsMixin:
         ):
             return 'skip'
         return 'reopened'
+
+    def _advance_settled_clarification_source_sync(
+        self,
+        name: str,
+        *,
+        entity: str,
+        scope: str | None,
+        old_text: str,
+        new_text: str,
+        source: str | None,
+        source_id: str | None,
+        initial_evidence: dict | None,
+    ) -> None:
+        """Merge reopened positive evidence into the settled sidecar marker.
+
+        Prevents the same evidence from reopening a conflict a second time if
+        arbitration resolves the reopened row as ``keep_old``.
+        """
+        path = self._clarification_state_path_readonly(name)
+        if not path or not os.path.exists(path):
+            return
+        state = self._read_clarification_state_dict(name)
+        settled = state.get('settled_sources')
+        if not isinstance(settled, dict):
+            return
+        marker_key = f"{entity}|{scope or ''}|{old_text.casefold()}|{new_text.casefold()}"
+        marker = settled.get(marker_key)
+        if not isinstance(marker, dict):
+            return
+        if not _record_seen_positive_evidence(marker, source, source_id, initial_evidence):
+            return
+        try:
+            assert_cloudsave_writable(
+                self._config_manager,
+                operation="save",
+                target=f"memory/{name}/clarification_state.json",
+            )
+            atomic_write_json(path, state, indent=2, ensure_ascii=False)
+        except (MaintenanceModeError, OSError) as exc:
+            logger.debug(
+                "[Persona] %s: advance settled_sources write skipped: %s",
+                name, type(exc).__name__,
+            )
 
     def _record_settled_clarification_rows_sync(
         self,
@@ -3243,12 +3347,12 @@ class CorrectionsMixin:
 
         async with self._get_alock(name):
             path = self._corrections_path_readonly(name)
-            if not path or not await asyncio.to_thread(os.path.exists, path):
+            if not path:
                 return []
-            try:
-                raw = await read_json_async(path)
-            except (json.JSONDecodeError, OSError):
-                return []
+            # Honor the long-term snapshot recovery fence before mutating
+            # persona_corrections.json so a partial recovery view is never
+            # rewritten back to disk.
+            raw = await asyncio.to_thread(self._read_corrections_readonly, name)
             if not isinstance(raw, list):
                 return []
 
