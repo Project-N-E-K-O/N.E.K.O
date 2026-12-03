@@ -8377,10 +8377,10 @@
         "handoverBlocked": "即将交给其他终端",
         "becameReadonly": "焦点在其他终端，此终端只读",
         "gainedControl": "已获取焦点",
-        "unsavedPrompt": "有其他终端申请焦点。有未保存的设置，是否保存？",
+        "unsavedPrompt": "有其他终端申请焦点，有未保存的设置。保存后切换吗？",
         "unsavedTitle": "切换终端",
-        "save": "保存",
-        "dontSave": "不保存",
+        "save": "保存并切换",
+        "dontSave": "暂不切换",
         "saveFailed": "保存未完成，暂不切换"
     }
 }

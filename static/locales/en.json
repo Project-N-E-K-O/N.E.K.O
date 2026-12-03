@@ -8377,10 +8377,10 @@
         "handoverBlocked": "Handing over to another terminal",
         "becameReadonly": "Another terminal has control; this one is read-only",
         "gainedControl": "You now have control",
-        "unsavedPrompt": "Another terminal is asking for control. You have unsaved settings. Save them?",
+        "unsavedPrompt": "Another terminal is asking for control, and you have unsaved settings. Save them and switch?",
         "unsavedTitle": "Switch terminal",
-        "save": "Save",
-        "dontSave": "Don't save",
+        "save": "Save and switch",
+        "dontSave": "Not now",
         "saveFailed": "Saving didn't finish; staying on this terminal"
     }
 }

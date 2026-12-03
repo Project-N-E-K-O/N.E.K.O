@@ -18,6 +18,7 @@ import pytest
 import main_routers.websocket_router as websocket_router
 from main_routers import terminal_control
 from utils import external_route_registry
+from utils.visit_route_state import VISIT_SOCKET_BOUND_ATTR
 
 
 @pytest.fixture(autouse=True)
@@ -302,6 +303,7 @@ async def test_second_terminal_is_readonly_and_its_input_is_dropped(monkeypatch)
 @pytest.mark.asyncio
 async def test_controller_display_frames_are_copied_by_type(monkeypatch) -> None:
     manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    setattr(b, VISIT_SOCKET_BOUND_ATTR, True)  # passed visit_bind
 
     await manager.websocket.send_json({"type": "gemini_response", "text": "hi", "isNewMessage": True})
     await manager.websocket.send_json({"type": "plugin_view", "view": {"id": "v1"}})
@@ -318,6 +320,29 @@ async def test_controller_display_frames_are_copied_by_type(monkeypatch) -> None
     # Byte-identical copy of what the controller received.
     assert a.sent_text[0] in b.sent_text
     await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_visit_frames_reach_only_readers_that_passed_visit_bind(monkeypatch) -> None:
+    # Visit frames (invite codes, transcripts) go only to sockets that passed
+    # visit_bind; a read-only page that did not must not get them as copies.
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    c = _LiveSocket("tid-c", "pid-c")
+    c_task = _connect(c)
+    await _until(lambda: c.control("role"))
+    setattr(c, VISIT_SOCKET_BOUND_ATTR, True)
+
+    await manager.websocket.send_text(json.dumps({"type": "visit_line", "text": "hello"}))
+    await manager.websocket.send_json({"type": "gemini_response", "text": "hi", "isNewMessage": True})
+    await _until(lambda: [f for f in b.frames() if f.get("type") == "gemini_response"]
+                 and [f for f in c.frames() if f.get("type") == "gemini_response"])
+    await _settle()
+
+    assert [f["type"] for f in b.frames() if f.get("type") != terminal_control.CONTROL_TYPE] == ["gemini_response"]
+    assert [f["type"] for f in c.frames() if f.get("type") != terminal_control.CONTROL_TYPE] == [
+        "visit_line", "gemini_response"]
+    assert c.closed is False and b.closed is False
+    await _close((a, a_task), (b, b_task), (c, c_task))
 
 
 @pytest.mark.asyncio
@@ -779,10 +804,10 @@ async def test_controller_leaving_hands_control_to_the_queued_terminal(monkeypat
     _request(b)
     await _until(lambda: a.control("check"))
     await _close((a, a_task))
-    await _until(lambda: manager.websocket is b)
+    await _until(lambda: b.control("role") and b.control("role")[-1]["role"] == "controller")
 
+    assert manager.websocket is b
     assert manager.cleanup_calls == 1
-    assert b.control("role")[-1]["role"] == "controller"
     await _close((b, b_task))
 
 
@@ -807,8 +832,8 @@ async def test_lapsed_reservation_hands_control_to_the_earliest_readonly(monkeyp
     manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
 
     await _close((a, a_task))
-    await _until(lambda: manager.websocket is b)
-    assert b.control("role")[-1]["role"] == "controller"
+    await _until(lambda: b.control("role") and b.control("role")[-1]["role"] == "controller")
+    assert manager.websocket is b
     await _close((b, b_task))
 
 
@@ -1289,3 +1314,341 @@ def test_gaining_control_does_not_resend_the_pages_goodbye_state() -> None:
     start = source.index("window.nekoResendConnectHandshake = function")
     end = source.index("\n    };", start)
     assert "goodbye_state" not in source[start:end]
+
+
+# ---------------------------------------------------------------------------
+# Handover edge cases: waits, queues, sends
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_cancel_while_take_now_waits_for_the_voice_reply_keeps_the_controller(monkeypatch) -> None:
+    # The switch waits for A's voice reply; B cancels meanwhile and A is told
+    # the handover is off. When the wait ends nothing may be handed over.
+    manager = _Manager()
+    manager.input_mode = "audio"
+    manager.session = SimpleNamespace(_is_responding=True)
+    manager, session_ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+    a_id = session_ids["Lan"]
+    await _approved_and_switching(a, b, "take_now")
+    await _until(lambda: terminal_control._rosters["Lan"].switching)
+
+    _request(b, "cancel")
+    await _until(lambda: a.control("handover_cleared"))
+    manager.session._is_responding = False
+    await _until(lambda: not terminal_control._rosters["Lan"].switching)
+
+    assert session_ids["Lan"] == a_id
+    assert manager.websocket is a
+    assert terminal_control._rosters["Lan"].holder.websocket is a
+    assert not a.control("role")
+    assert [r["role"] for r in b.control("role")] == ["readonly"]
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_config_reload_while_the_switch_waits_binds_no_dying_page(monkeypatch) -> None:
+    manager, session_ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    a_id = session_ids["Lan"]
+    await manager.websocket_lock.acquire()
+    await _approved_and_switching(a, b)
+    await _until(lambda: terminal_control._rosters["Lan"].switching)
+
+    await manager.websocket.send_json({"type": "reload_page"})
+    manager._reload_pending = True
+    manager.websocket_lock.release()
+    await _until(lambda: not terminal_control._rosters["Lan"].switching)
+
+    assert session_ids["Lan"] == a_id
+    assert manager.websocket is a
+    assert manager._reload_pending is True
+    assert [r["role"] for r in b.control("role")] == ["readonly"]
+    await _close((a, a_task), (b, b_task))
+
+
+class _SlowDemotionManager(_Manager):
+    """Demotion cleanup that waits (the router revokes the microphone lease)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.revoke_started = asyncio.Event()
+        self.revoke_gate = asyncio.Event()
+
+    async def _revoke_voice_input_connection(self, _session_id) -> None:
+        self.revoke_started.set()
+        await self.revoke_gate.wait()
+
+
+@pytest.mark.asyncio
+async def test_request_during_the_switch_callbacks_is_not_dropped(monkeypatch) -> None:
+    # A third terminal asks while the old controller's demotion cleanup is
+    # still running: it is asked about by the new controller, after that
+    # controller has been told its role, and is not silently cleared.
+    manager = _SlowDemotionManager()
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+    c = _LiveSocket("tid-c", "pid-c")
+    c_task = _connect(c)
+    await _until(lambda: c.control("role"))
+    await _approved_and_switching(a, b)
+    try:
+        await _until(lambda: manager.revoke_started.is_set())
+        await _until(lambda: b.control("role")[-1]["role"] == "controller")
+        _request(c)
+        await _until(lambda: b.control("check"))
+    finally:
+        manager.revoke_gate.set()
+    await _until(lambda: not terminal_control._rosters["Lan"].switching)
+    await _settle()
+
+    events = [f["event"] for f in b.control() if f["event"] in ("role", "check")]
+    assert events.index("check") > len(events) - 1 - events[::-1].index("role")
+    assert terminal_control._rosters["Lan"].waiting[0].websocket is c
+    assert c.control("queue")[-1]["state"] == "queued"
+    assert not c.control("denied")
+    await _close((a, a_task), (b, b_task), (c, c_task))
+
+
+class _SlowCleanupManager(_Manager):
+    def __init__(self) -> None:
+        super().__init__()
+        self.cleanup_gate = asyncio.Event()
+
+    async def cleanup(self, expected_websocket=None, **kwargs) -> None:
+        await self.cleanup_gate.wait()
+        await super().cleanup(expected_websocket=expected_websocket, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_queued_terminal_keeps_its_turn_when_the_controller_leaves(monkeypatch) -> None:
+    # A leaves while B is queued; until A's disconnect is handled, control is
+    # kept for B. C asking in that gap is told so instead of taking it.
+    manager = _SlowCleanupManager()
+    manager.session = SimpleNamespace(_is_responding=True)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+    c = _LiveSocket("tid-c", "pid-c")
+    c_task = _connect(c)
+    await _until(lambda: c.control("role"))
+    _request(b)
+    await _until(lambda: a.control("check"))
+
+    a.hang_up()
+    try:
+        await _until(lambda: terminal_control._rosters["Lan"].holder is None)
+        _request(c)
+        await _until(lambda: c.control("denied"))
+        assert c.control("denied")[-1]["reason"] == "another_request"
+    finally:
+        manager.cleanup_gate.set()
+    await asyncio.wait_for(a_task, 2)
+    await _until(lambda: b.control("role")[-1]["role"] == "controller")
+    assert manager.websocket is b
+    assert [r["role"] for r in c.control("role")] == ["readonly"]
+    await _close((b, b_task), (c, c_task))
+
+
+@pytest.mark.asyncio
+async def test_controller_send_timeout_closes_its_socket(monkeypatch) -> None:
+    # A control frame that cannot reach the controller is lost; the socket is
+    # closed so the page reconnects and its role is set again, instead of
+    # every later frame piling up unsent.
+    monkeypatch.setattr(terminal_control, "SEND_TIMEOUT_S", 0.05)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    stuck = asyncio.Event()
+
+    async def never_sends(_payload):
+        await stuck.wait()
+
+    a.send_text = never_sends
+    _request(b)
+    try:
+        await _until(lambda: a.closed)
+    finally:
+        stuck.set()
+
+    assert a.close_code == terminal_control.CLOSE_CODE_TRY_AGAIN
+    await asyncio.wait_for(a_task, 2)
+    await _until(lambda: b.control("role")[-1]["role"] == "controller")
+    assert manager.websocket is b
+    await _close((b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_attachments_and_text_of_a_send_opened_before_the_handover_all_go_through(monkeypatch) -> None:
+    # A typed send with two images and a screenshot: each attachment goes out
+    # as its own stream_data before the text. All of them belong to the send
+    # that opened before the handover was approved.
+    monkeypatch.setattr(terminal_control, "REPLY_START_GRACE_S", 0.05)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    a.push({"action": "start_session", "input_type": "text"})
+    await _until(lambda: any(c[0] == "start_session" for c in manager.calls))
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: a.control("handover_pending"))
+
+    for input_type, data in (("user_image", "img-1"), ("user_image", "img-2"),
+                             ("screen", "shot"), ("text", "words")):
+        a.push({"action": "stream_data", "input_type": input_type, "data": data})
+    await _until(lambda: len([c for c in manager.calls if c[0] == "stream_data"]) == 4)
+
+    a.push({"action": "stream_data", "input_type": "user_image", "data": "next turn"})
+    await _until(lambda: len(a.control("check")) == 2)
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: b.control("role")[-1]["role"] == "controller")
+    assert [c[1]["data"] for c in manager.calls if c[0] == "stream_data"] == [
+        "img-1", "img-2", "shot", "words"]
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_text_after_a_slow_session_start_still_goes_through(monkeypatch) -> None:
+    # The session start outlasts TEXT_OPENING_S: the handover keeps waiting
+    # for it, so its text must not be dropped either.
+    monkeypatch.setattr(terminal_control, "TEXT_OPENING_S", 0.05)
+    monkeypatch.setattr(terminal_control, "REPLY_START_GRACE_S", 0.05)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    manager.is_starting = True
+
+    a.push({"action": "start_session", "input_type": "text"})
+    await _until(lambda: any(c[0] == "start_session" for c in manager.calls))
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: a.control("handover_pending"))
+    await asyncio.sleep(0.1)
+
+    a.push({"action": "stream_data", "input_type": "text", "data": "late text"})
+    await _until(lambda: any(c[0] == "stream_data" for c in manager.calls))
+    manager.is_starting = False
+    await _until(lambda: len(a.control("check")) == 2)
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: b.control("role")[-1]["role"] == "controller")
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_voice_session_still_starting_is_not_handed_over(monkeypatch) -> None:
+    # Mid-start the session binds the controller's socket once it is up, so
+    # handing over before then would point it back at the old page.
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    manager.is_starting = True
+
+    a.push({"action": "start_session", "input_type": "audio"})
+    await _until(lambda: any(c[0] == "start_session" for c in manager.calls))
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: a.control("handover_pending"))
+    await asyncio.sleep(0.1)
+    assert len(a.control("check")) == 1
+
+    manager.is_starting = False
+    await _until(lambda: len(a.control("check")) == 2)
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: b.control("role")[-1]["role"] == "controller")
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_take_now_waits_for_a_starting_voice_session_and_ends_it(monkeypatch) -> None:
+    manager = _Manager()
+    manager.input_mode = "audio"
+    manager.is_starting = True
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+
+    await _approved_and_switching(a, b, "take_now")
+    await _until(lambda: terminal_control._rosters["Lan"].switching)
+    await asyncio.sleep(0.1)
+    assert manager.websocket is a
+
+    manager.session = SimpleNamespace(_is_responding=False)
+    manager.is_starting = False
+    await _until(lambda: b.control("role")[-1]["role"] == "controller")
+    assert ("end_session", None) in manager.calls
+    assert manager.websocket is b
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_copies_queued_for_a_promoted_reader_are_not_copied_again(monkeypatch) -> None:
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    c = _LiveSocket("tid-c", "pid-c")
+    c_task = _connect(c)
+    await _until(lambda: c.control("role"))
+    gate = asyncio.Event()
+    deliver = b.send_text
+
+    async def slow(payload):
+        await gate.wait()
+        await deliver(payload)
+
+    b.send_text = slow
+    # The first copy is already being sent when B is promoted; the second
+    # still waits in B's queue and goes out through B's new controller hook.
+    await manager.websocket.send_json({"type": "gemini_response", "text": "one", "isNewMessage": True})
+    await manager.websocket.send_json({"type": "gemini_response", "text": "two", "isNewMessage": False})
+    try:
+        await _approved_and_switching(a, b)
+        await _until(lambda: terminal_control._rosters["Lan"].holder.websocket is b)
+    finally:
+        gate.set()
+    await _until(lambda: b.control("role") and b.control("role")[-1]["role"] == "controller")
+    await _settle()
+
+    def replies(socket):
+        return [f for f in socket.frames() if f.get("type") == "gemini_response"]
+
+    assert len(replies(a)) == 2  # its own originals only
+    assert len(replies(b)) == 2
+    assert len(replies(c)) == 2
+    await _close((a, a_task), (b, b_task), (c, c_task))
+
+
+@pytest.mark.asyncio
+async def test_avatar_interaction_is_blocked_while_handing_over(monkeypatch) -> None:
+    manager = _Manager()
+    manager.session = SimpleNamespace(_is_responding=True)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+    touch = {"action": "avatar_interaction", "interactionId": "i-1", "toolId": "lollipop",
+             "actionId": "offer", "target": "avatar"}
+
+    a.push(touch)
+    await _until(lambda: any(c[0] == "avatar_interaction" for c in manager.calls))
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: a.control("handover_pending"))
+
+    a.push({**touch, "interactionId": "i-2"})
+    a.push({"action": "end_session"})
+    await _until(lambda: ("end_session", None) in manager.calls)
+    await _settle()
+    assert len([c for c in manager.calls if c[0] == "avatar_interaction"]) == 1
+    await _close((a, a_task), (b, b_task))
+
+
+class _PlaybackManager(_Manager):
+    def __init__(self) -> None:
+        super().__init__()
+        self.playback_signals: list[tuple[bool, str]] = []
+
+    def on_voice_playback_signal(self, *, playing: bool, **meta) -> None:
+        self.voice_playing = playing
+        self.playback_signals.append((playing, meta.get("source")))
+
+
+@pytest.mark.asyncio
+async def test_demotion_ends_the_old_pages_playback(monkeypatch) -> None:
+    # The demoted page stops its audio, but its voice_play_end is a read-only
+    # frame by then and dropped: the handover ends the playback itself.
+    manager = _PlaybackManager()
+    manager.voice_playing = True
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+
+    await _approved_and_switching(a, b, "take_now")
+    await _until(lambda: b.control("role")[-1]["role"] == "controller")
+
+    assert manager.voice_playing is False
+    assert manager.playback_signals == [(False, "terminal_demoted")]
+    await _close((a, a_task), (b, b_task))

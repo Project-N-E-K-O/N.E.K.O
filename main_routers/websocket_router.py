@@ -1260,7 +1260,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 continue
             action = message.get("action")
 
-            if action in ("start_session", "stream_data"):
+            if action in ("start_session", "stream_data", "avatar_interaction"):
                 if _terminals.input_blocked(_terminal, message):
                     # Another terminal is queued and this one is finishing its
                     # turn before handing over: no new turn may start. Control

@@ -8377,10 +8377,10 @@
         "handoverBlocked": "곧 다른 단말로 넘어갑니다",
         "becameReadonly": "제어권이 다른 단말에 있습니다. 이 단말은 보기 전용입니다",
         "gainedControl": "제어권을 가져왔습니다",
-        "unsavedPrompt": "다른 단말이 제어권을 요청했습니다. 저장하지 않은 설정이 있습니다. 저장할까요?",
+        "unsavedPrompt": "다른 단말이 제어권을 요청했습니다. 저장하지 않은 설정이 있습니다. 저장하고 전환할까요?",
         "unsavedTitle": "단말 전환",
-        "save": "저장",
-        "dontSave": "저장 안 함",
+        "save": "저장하고 전환",
+        "dontSave": "지금은 전환 안 함",
         "saveFailed": "저장이 완료되지 않아 전환하지 않습니다"
     }
 }

@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import itertools
 import json
 import re
@@ -107,6 +108,7 @@ IDLE_POLL_S = 1.0
 RESERVATION_S = 10.0
 VOICE_REPLY_WAIT_S = 10.0
 END_SESSION_WAIT_S = 5.0
+START_WAIT_S = 10.0
 QUEUE_MAX = 1000
 SEND_TIMEOUT_S = 10.0
 CLOSE_TIMEOUT_S = 2.0
@@ -121,10 +123,17 @@ _SEEN_TIDS_MAX = 64
 TEXT_OPENING_S = 20.0
 REPLY_START_GRACE_S = 3.0
 _TEXT_INPUT_TYPES = frozenset({"text", "avatar_drop_image", "user_image"})
+# A typed send sends each attachment as its own stream_data before its text
+# (screenshots as screen / camera); while the text is still to come these are
+# part of the same send.
+_ATTACHMENT_INPUT_TYPES = frozenset({"avatar_drop_image", "user_image", "screen", "camera"})
 
 _ID_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _connect_seq = itertools.count(1)
 _bg_tasks: set[asyncio.Task] = set()
+# Set inside every pump task: what a pump sends (control frames, copies) is
+# never itself copied, even once its socket has become the controller's.
+_in_pump: contextvars.ContextVar[bool] = contextvars.ContextVar("neko_terminal_pump", default=False)
 
 
 def _spawn(coro) -> asyncio.Task:
@@ -222,6 +231,9 @@ class _Roster:
     opening_waits_text: bool = False
     # Connection sequence number taken when reload_page last went out.
     reload_seq: int = 0
+    # Bumped whenever a handover attempt is abandoned (cancel, denial, config
+    # reload, character switch): a switch that was waiting gives up.
+    handover_gen: int = 0
 
     def readers(self) -> list[Terminal]:
         return [t for t in self.terminals if t.role == ROLE_READONLY]
@@ -300,6 +312,7 @@ def _send_control(terminal: Terminal | None, event: str, **fields: Any) -> None:
 
 
 async def _pump(terminal: Terminal) -> None:
+    _in_pump.set(True)
     queue = terminal.queue
     while queue is not None:
         text = await queue.get()
@@ -310,12 +323,27 @@ async def _pump(terminal: Terminal) -> None:
         except asyncio.TimeoutError:
             if terminal.role == ROLE_READONLY:
                 _kick(terminal, "send timeout")
+            else:
+                # A control frame (check, role) is lost and the socket is not
+                # getting through: close it. Its page reconnects as the same
+                # page and takes its role back in step with the roster.
+                logger.warning("[%s] controller terminal disconnected (send timeout)", terminal.lanlan_name)
+                _drop_queue(terminal, queue)
+                _spawn(_close_quietly(terminal.websocket))
             return
         except asyncio.CancelledError:
             raise
         except Exception:
-            # The socket is closing; the endpoint's finally removes it.
+            # The socket is closing; the endpoint's finally removes it. A later
+            # frame starts a fresh pump rather than piling up in this queue.
+            _drop_queue(terminal, queue)
             return
+
+
+def _drop_queue(terminal: Terminal, queue: asyncio.Queue) -> None:
+    if terminal.queue is queue:
+        terminal.queue = None
+        terminal.pump = None
 
 
 def _kick(terminal: Terminal, reason: str) -> None:
@@ -416,6 +444,8 @@ def _install_mirror(roster: _Roster, websocket: Any) -> None:
 
 
 def _mirror_text(lanlan_name: str, websocket: Any, text: str) -> None:
+    if _in_pump.get():
+        return  # a copy or control frame from this socket's own queue
     try:
         roster = _rosters.get(lanlan_name)
         if roster is None or roster.holder is None or roster.holder.websocket is not websocket:
@@ -436,10 +466,23 @@ def _mirror_text(lanlan_name: str, websocket: Any, text: str) -> None:
             _on_character_switch(roster, payload)
         elif message_type == "reload_page":
             _on_config_reload(roster)
-        for reader in roster.readers():
+        readers = roster.readers()
+        if message_type.startswith(MIRRORED_TYPE_PREFIXES):
+            # Visit frames go only to sockets that passed visit_bind (loopback,
+            # Origin and CSRF), as the visit module itself sends them.
+            readers = [reader for reader in readers if _visit_bound(reader.websocket)]
+        for reader in readers:
             _enqueue(reader, text)
     except Exception as exc:
         logger.debug("[%s] read-only copy failed: %s", lanlan_name, exc)
+
+
+def _visit_bound(websocket: Any) -> bool:
+    try:
+        from main_routers.visit_router.display_socket import is_bound
+        return is_bound(websocket)
+    except Exception:
+        return False
 
 
 def _run_on_loop(roster: _Roster, callback: Callable[[], None]) -> None:
@@ -553,12 +596,22 @@ async def _reservation_lapsed(roster: _Roster, reservation: _Reservation) -> Non
     if not readers:
         _maybe_forget(roster)
         return
+    # Pages about to reload are skipped; they come back as new connections.
+    manager = roster.manager()
+    readers = [t for t in readers if not _reload_stale(roster, t, manager)]
+    if not readers:
+        return
     # The reserved terminal if it is here and read-only (a queued terminal
     # whose handover did not finish), otherwise the one waiting longest.
     target = next((t for t in readers if reservation.matches(t)), None)
     if target is None:
         target = min(readers, key=lambda t: t.seq)
     await _switch(roster, target, old=None)
+
+
+def _reload_stale(roster: _Roster, terminal: Terminal, manager: Any) -> bool:
+    """``terminal`` connected before reload_page went out and is about to reload."""
+    return terminal.seq <= roster.reload_seq and getattr(manager, "_reload_pending", False) is True
 
 
 def _remember_tid(roster: _Roster, tid: str) -> None:
@@ -768,28 +821,47 @@ def input_blocked(terminal: Terminal | None, message: dict | None = None) -> boo
     if roster is None or roster.holder is not terminal or not roster.approved:
         return False
     if (message is not None and message.get("action") == "stream_data"
-            and roster.opening_waits_text
-            and message.get("input_type") in _TEXT_INPUT_TYPES
-            and time.monotonic() < roster.opening_until):
+            and message.get("input_type") in (_TEXT_INPUT_TYPES | _ATTACHMENT_INPUT_TYPES)
+            and _opening(roster, roster.manager())):
         return False
     return True
+
+
+def _opening(roster: _Roster, manager: Any) -> bool:
+    """A typed send opened with start_session and its text has not arrived yet.
+
+    Its attachments and text are still let through: within TEXT_OPENING_S, or
+    for as long as the session is still starting (a slow start).
+    """
+    if not roster.opening_waits_text:
+        return False
+    if time.monotonic() < roster.opening_until:
+        return True
+    return getattr(manager, "is_starting", False) is True
 
 
 def note_input(terminal: Terminal | None, message: dict) -> None:
     """Record a typed send the controller has begun (accepted input only)."""
     if terminal is None or terminal.role != ROLE_CONTROLLER:
         return
-    if message.get("input_type") not in _TEXT_INPUT_TYPES:
-        return
     roster = _rosters.get(terminal.lanlan_name)
     if roster is None or roster.holder is not terminal:
         return
-    if message.get("action") == "start_session":
-        roster.opening_waits_text = True
-        roster.opening_until = time.monotonic() + TEXT_OPENING_S
-    else:
-        roster.opening_waits_text = False
-        roster.opening_until = time.monotonic() + REPLY_START_GRACE_S
+    action = message.get("action")
+    input_type = message.get("input_type")
+    now = time.monotonic()
+    if action == "start_session":
+        if input_type in _TEXT_INPUT_TYPES:
+            roster.opening_waits_text = True
+            roster.opening_until = now + TEXT_OPENING_S
+    elif action == "stream_data":
+        if input_type == "text":
+            roster.opening_waits_text = False
+            roster.opening_until = now + REPLY_START_GRACE_S
+        elif input_type in _ATTACHMENT_INPUT_TYPES and (
+                roster.opening_waits_text or input_type in _TEXT_INPUT_TYPES):
+            # An attachment: its text may still follow, so the opening stays.
+            roster.opening_until = max(roster.opening_until, now + REPLY_START_GRACE_S)
 
 
 def _clear_opening(roster: _Roster) -> None:
@@ -848,6 +920,7 @@ def _end_cycle(roster: _Roster, *, notify_holder: bool) -> None:
     """Abandon the current handover attempt; the waiting list is left to the caller."""
     check = roster.check
     approved = roster.approved
+    roster.handover_gen += 1
     _stop_cycle_timers(roster)
     roster.check = None
     roster.approved = False
@@ -899,13 +972,14 @@ def _holder_idle(roster: _Roster) -> bool:
     ``voice_play_start/end``), and the proactive state machine idle. Read only.
     A typed send still opening (see TEXT_OPENING_S) also counts as a turn.
     """
-    if time.monotonic() < roster.opening_until:
-        return False
     manager = roster.manager()
+    if time.monotonic() < roster.opening_until or _opening(roster, manager):
+        return False
     if manager is None:
         return True
-    if roster.opening_waits_text and getattr(manager, "is_starting", False) is True:
-        # A slow session start that outlasts TEXT_OPENING_S: its text is still to come.
+    if getattr(manager, "is_starting", False) is True:
+        # A session still starting (typed or voice): it binds the controller's
+        # socket once it is up, so it has to finish before the handover.
         return False
     try:
         is_voice_playing = getattr(manager, "_is_voice_playing", None)
@@ -987,7 +1061,15 @@ async def _request(roster: _Roster, terminal: Terminal, *, take_now: bool) -> No
         logger.info("[%s] control request ignored: the page is reloading", roster.lanlan_name)
         return
     if roster.holder is None:
-        await _switch(roster, terminal, old=None)
+        reservation = _reservation_valid(roster)
+        if (reservation is not None and not reservation.matches(terminal)
+                and any(reservation.matches(t) for t in roster.readers())):
+            # Control is kept for the terminal that was queued when the
+            # controller left; it gets control once the disconnect is handled.
+            _send_control(terminal, "denied", reason="another_request")
+            return
+        if not await _switch(roster, terminal, old=None) and terminal.role == ROLE_READONLY:
+            _send_control(terminal, "denied", reason="another_request")
         return
     if roster.waiting and terminal not in roster.waiting:
         # One request at a time (user 2026-12-01): another terminal is already
@@ -1113,6 +1195,12 @@ def _voice_session_active(manager: Any) -> bool:
 
 
 async def _end_old_voice_session(roster: _Roster, manager: Any, *, wait_for_reply: bool) -> None:
+    # A session still starting binds the controller's socket once it is up:
+    # let it finish first, then end it like any other voice session.
+    deadline = time.monotonic() + START_WAIT_S
+    while (manager is not None and getattr(manager, "is_starting", False) is True
+           and time.monotonic() < deadline):
+        await asyncio.sleep(0.2)
     if not _voice_session_active(manager):
         return
     if wait_for_reply:
@@ -1141,11 +1229,14 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
     the manager's websocket lock). The roster is then checked again and the
     shared state written inside that lock with no await in between, so a
     terminal that left or arrived during a wait is never overwritten and the
-    session never points at a socket that is already gone.
+    session never points at a socket that is already gone. A handover
+    abandoned during the wait (cancelled, denied, a config reload) is not
+    carried out.
     """
     if roster.switching or new.role != ROLE_READONLY:
         return False
     roster.switching = True
+    gen = roster.handover_gen
     try:
         manager = roster.manager()
         if old is not None and old.role == ROLE_CONTROLLER:
@@ -1170,6 +1261,12 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
                 # during the wait, and then nobody else would hand over.
                 if new.role != ROLE_READONLY or not (roster.holder is None or roster.holder is old):
                     return False
+                if roster.handover_gen != gen:
+                    return False  # abandoned while waiting
+                if _reload_stale(roster, new, manager):
+                    # ``new`` is one of the pages about to reload; binding it
+                    # would undo the reload guard (see _request).
+                    return False
                 if roster.session_id_map is not None:
                     roster.session_id_map[roster.lanlan_name] = new.session_uuid
                 if manager is not None:
@@ -1182,8 +1279,11 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
                 roster.holder = new
                 new.role = ROLE_CONTROLLER
                 break
-        if new in roster.waiting:
-            roster.waiting.remove(new)
+        # Settle the roster before any await: a request arriving during the
+        # callbacks below is then judged against the new controller, and its
+        # check reaches ``new`` after the role frame.
+        dropped = [t for t in roster.waiting if t is not new]
+        roster.waiting.clear()
         _cancel_reservation(roster)
         _stop_cycle_timers(roster)
         roster.check = None
@@ -1191,19 +1291,25 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
         roster.take_now = False
         _clear_opening(roster)
         _install_mirror(roster, new.websocket)
-        if previous is not None and previous.role == ROLE_CONTROLLER:
+        demoted = previous is not None and previous.role == ROLE_CONTROLLER
+        if demoted:
             previous.role = ROLE_READONLY
             _send_control(previous, "role", role=ROLE_READONLY)
-            if previous.on_demoted is not None:
-                try:
-                    await previous.on_demoted()
-                except Exception as exc:
-                    logger.debug("[%s] demoted terminal cleanup failed: %s", roster.lanlan_name, exc)
+            # The demoted page stops its audio, but its voice_play_end is now
+            # a read-only frame and dropped: close the playback gate here, or
+            # proactive delivery waits for the watchdog. ``new`` was read-only
+            # and played nothing, so this only ends the old page's playback.
+            _end_playback(roster, manager)
         _send_control(new, "role", role=ROLE_CONTROLLER)
+        for terminal in dropped:
+            _send_control(terminal, "denied", reason="another_request")
         logger.info("[%s] input control handed to another terminal (%d read-only)",
                     roster.lanlan_name, len(roster.readers()))
-        # Only one terminal ever asks at a time, so nobody else is waiting.
-        roster.waiting.clear()
+        if demoted and previous.on_demoted is not None:
+            try:
+                await previous.on_demoted()
+            except Exception as exc:
+                logger.debug("[%s] demoted terminal cleanup failed: %s", roster.lanlan_name, exc)
         if new.on_promoted is not None:
             try:
                 await new.on_promoted()
@@ -1212,3 +1318,12 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
         return True
     finally:
         roster.switching = False
+
+
+def _end_playback(roster: _Roster, manager: Any) -> None:
+    try:
+        is_voice_playing = getattr(manager, "_is_voice_playing", None)
+        if callable(is_voice_playing) and is_voice_playing():
+            manager.on_voice_playback_signal(playing=False, turn_id="", source="terminal_demoted")
+    except Exception as exc:
+        logger.debug("[%s] clearing playback on demotion failed: %s", roster.lanlan_name, exc)

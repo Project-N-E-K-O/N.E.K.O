@@ -8377,10 +8377,10 @@
         "handoverBlocked": "Passando o controle para outro terminal",
         "becameReadonly": "Outro terminal tem o controle; este é somente leitura",
         "gainedControl": "Agora você tem o controle",
-        "unsavedPrompt": "Outro terminal está pedindo o controle. Há configurações não salvas. Salvar?",
+        "unsavedPrompt": "Outro terminal está pedindo o controle e há configurações não salvas. Salvar e trocar?",
         "unsavedTitle": "Trocar de terminal",
-        "save": "Salvar",
-        "dontSave": "Não salvar",
+        "save": "Salvar e trocar",
+        "dontSave": "Agora não",
         "saveFailed": "O salvamento não terminou; o terminal não será trocado"
     }
 }

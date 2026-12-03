@@ -8377,10 +8377,10 @@
         "handoverBlocked": "即將交給其他終端",
         "becameReadonly": "焦點在其他終端，此終端唯讀",
         "gainedControl": "已取得焦點",
-        "unsavedPrompt": "有其他終端申請焦點。有未儲存的設定，是否儲存？",
+        "unsavedPrompt": "有其他終端申請焦點，有未儲存的設定。儲存後切換嗎？",
         "unsavedTitle": "切換終端",
-        "save": "儲存",
-        "dontSave": "不儲存",
+        "save": "儲存並切換",
+        "dontSave": "暫不切換",
         "saveFailed": "儲存未完成，暫不切換"
     }
 }

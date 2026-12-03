@@ -501,9 +501,9 @@
         var save = false;
         try {
             save = await win.showConfirm(
-                tr('unsavedPrompt', '有其他终端申请焦点。有未保存的设置，是否保存？'),
+                tr('unsavedPrompt', '有其他终端申请焦点，有未保存的设置。保存后切换吗？'),
                 tr('unsavedTitle', '切换终端'),
-                { okText: tr('save', '保存'), cancelText: tr('dontSave', '不保存') }
+                { okText: tr('save', '保存并切换'), cancelText: tr('dontSave', '暂不切换') }
             );
         } catch (_) {
             save = false;
