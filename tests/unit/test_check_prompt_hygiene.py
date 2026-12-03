@@ -258,6 +258,43 @@ def test_prompt_ui_copy_function_body_noqa_does_not_suppress_function_name(tmp_p
             "def route(lang: str):\n"
             "    raise HTTPException(status_code=400, detail=ps.AGENT_TASKS_HEADER[lang])\n"
         ),
+        (
+            "from fastapi import HTTPException\n"
+            "import config.prompts.prompts_self_settings\n"
+            "import config\n"
+            "def route(lang: str):\n"
+            "    raise HTTPException(400, detail=config.prompts.prompts_self_settings.RESULT_CARD_FAILED[lang])\n"
+        ),
+        (
+            "from config.prompts import prompts_sys as p\n"
+            "class Handler:\n"
+            "    p = None\n"
+            "    def route(self, lang: str):\n"
+            '        return {"ui_error": p.AGENT_TASKS_HEADER[lang]}\n'
+        ),
+        (
+            "def error(lang: str):\n"
+            '    return {"ui_error": p.AGENT_TASKS_HEADER[lang]}\n'
+            "from config.prompts import prompts_sys as p\n"
+        ),
+        (
+            "from config.prompts import prompts_sys as p\n"
+            "def route(lang: str):\n"
+            "    label = p.AGENT_TASKS_HEADER[lang]\n"
+            '    return {"button_label": label}\n'
+        ),
+        (
+            "from config.prompts import prompts_sys as p\n"
+            "def route(lang: str):\n"
+            "    label: str = p.AGENT_TASKS_HEADER[lang]\n"
+            '    return {"button_label": label}\n'
+        ),
+        (
+            "from fastapi import HTTPException\n"
+            "from config.prompts.prompts_self_settings import RESULT_CARD_FAILED\n"
+            "def route():\n"
+            "    raise HTTPException(400, detail=[x for x in RESULT_CARD_FAILED])\n"
+        ),
     ],
 )
 def test_prompt_ui_copy_catches_router_http_exception_and_ui_payload_refs(
@@ -330,6 +367,43 @@ def test_prompt_ui_copy_catches_router_http_exception_and_ui_payload_refs(
         ),
         (
             "from fastapi import HTTPException\n"
+            "from config.prompts.prompts_self_settings import RESULT_CARD_FAILED\n"
+            "def route():\n"
+            '    raise HTTPException(400, detail=[RESULT_CARD_FAILED for RESULT_CARD_FAILED in ["Invalid input"]])\n'
+        ),
+        (
+            "from fastapi import HTTPException\n"
+            "from config.prompts.prompts_self_settings import RESULT_CARD_FAILED\n"
+            "def RESULT_CARD_FAILED() -> str:\n"
+            '    return "Invalid input"\n'
+            "def route():\n"
+            "    raise HTTPException(400, detail=RESULT_CARD_FAILED())\n"
+        ),
+        (
+            "from fastapi import HTTPException\n"
+            "from config.prompts.prompts_self_settings import RESULT_CARD_FAILED\n"
+            "class RESULT_CARD_FAILED:\n"
+            '    msg = "Invalid input"\n'
+            "def route():\n"
+            "    raise HTTPException(400, detail=RESULT_CARD_FAILED.msg)\n"
+        ),
+        (
+            "from config.prompts import prompts_sys as p\n"
+            "def route(lang: str):\n"
+            "    label = p.AGENT_TASKS_HEADER[lang]\n"
+            '    label = "Save"\n'
+            '    return {"button_label": label}\n'
+        ),
+        (
+            "from fastapi import HTTPException\n"
+            "from config.prompts import prompts_sys as p\n"
+            "class Handler:\n"
+            '    p = "Invalid input"\n'
+            "    def route(self, err=HTTPException(400, detail=p)):\n"
+            "        return err\n"
+        ),
+        (
+            "from fastapi import HTTPException\n"
             "from config.prompts.prompts_sys import _loc\n"
             "def route(lang: str):\n"
             "    raise HTTPException(400, detail=_loc({}, lang))  # noqa: PROMPT_UI_COPY\n"
@@ -346,6 +420,23 @@ def test_prompt_ui_copy_allows_structured_keys_and_llm_usage_in_routers(
 
     violations, _stats = mod.scan_paths([router_file])
     assert violations == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'def f(cache, model, result):\n    cache[model.invoke("请用中文完整总结这段历史对话并输出报告")] = result\n',
+        'def f(cache, model, result):\n    cache[model.invoke("请用中文完整总结这段历史对话并输出报告")]: int = result\n',
+    ],
+)
+def test_assign_targets_still_scanned_for_inline_non_en_prompts(tmp_path: Path, source: str) -> None:
+    mod = _load_hygiene_module()
+    target = tmp_path / "calls.py"
+    target.write_text(source, encoding="utf-8")
+
+    violations, _stats = mod.scan_paths([target])
+    assert len(violations) == 1
+    assert violations[0][3] == mod.CODE_INLINE
 
 
 def test_external_nested_config_prompts_targets_preserve_prompt_config_mode(tmp_path: Path) -> None:
