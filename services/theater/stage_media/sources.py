@@ -68,9 +68,10 @@ class SourcesMixin(object):
     def _music_status(self):
         ace = self.ace_settings()
         ok = bool(ace) and os.path.isfile(ace['worker']) and os.path.isfile(ace['python'])
-        out = {'available': ok, 'plugin': '为她而唱'}
+        # A stable plugin id, not a display name: the curtain localizes the name itself.
+        out = {'available': ok, 'plugin': 'music_synth'}
         if not ok:
-            out['why'] = '没检测到「为她而唱」插件（或它的作曲环境）'
+            out['why'] = 'music_synth plugin or its composer environment was not found'
         return out
 
     def source_allows(self, what):

@@ -202,6 +202,9 @@ class StageMediaService(SourcesMixin, SceneMediaMixin, SceneCGMixin, ExprBinding
         if not config:
             raise RuntimeError('model_not_configured')
         from utils.llm_client import create_chat_llm
+        from utils.token_tracker import set_call_type
+        # Tagged like the other theater calls, so token accounting can tell stage media apart.
+        set_call_type('theater_stage_media')
         max_tokens = min(int(options.get('max_tokens') or self.max_output_tokens), self.max_output_tokens)
         # Only role and content go out; the callers built and framed each message.
         payload = [{k: m.get(k) for k in ('role', 'content')} for m in messages]

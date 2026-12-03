@@ -616,8 +616,8 @@ def test_peer_wait_is_bounded_by_a_limit(media, monkeypatch, tmp_path):
     job = _job('md-wait', 'k1', ['bgm'], {'bg': peer})
     st['jobs']['md-wait'] = job
     media._media_take_from_peers(job)
-    # Gave up without hanging; a note explains which kind was skipped.
-    assert any('超时' in n for n in job['notes']), job['notes']
+    # Gave up without hanging; an English note explains which kind was skipped (round 17, C).
+    assert any('timed out' in n for n in job['notes']), job['notes']
     assert 'bg' not in job['result']   # the stuck peer contributed nothing
 
 

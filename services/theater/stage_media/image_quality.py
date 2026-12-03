@@ -141,15 +141,16 @@ def score_image(raw):
     colors = round(ImageStat.Stat(sat.filter(ImageFilter.FIND_EDGES)).mean[0], 1)
     why = []
     if sharp < 1000:
-        why.append('发糊')
+        why.append('blurry')
     if highlight > 0.015:
-        why.append('高光过多')
+        why.append('too_many_highlights')
     # Low-saturation images (rain / night / memories) naturally score low; only judge colourful ones.
     mean_sat = ImageStat.Stat(sat).mean[0]
     if colors < 14 and mean_sat > 70:
-        why.append('颜色融成一片')
+        why.append('colors_merged')
+    # English codes joined by commas: a diagnostic string, never user-facing copy.
     return {'sharp': round(sharp), 'highlight': round(highlight * 100, 2), 'colors': colors, 'sat': round(mean_sat),
-            'ok': not why, 'why': '、'.join(why)}
+            'ok': not why, 'why': ','.join(why)}
 
 
 def better(a, b):
