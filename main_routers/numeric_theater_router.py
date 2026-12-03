@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import sys
+import time
 from contextlib import contextmanager, nullcontext
 import functools
 import json
@@ -82,6 +84,7 @@ from services.theater.numeric_v2_workflow import (
 )
 from services.theater.tts_bridge import speak_committed_line
 from utils.cloudsave_runtime import (
+    WRITE_BLOCKING_MODES,
     MaintenanceModeError,
     assert_cloudsave_writable,
     cloudsave_writable_transaction,
@@ -225,10 +228,30 @@ def _numeric_write_transaction(config_manager: Any, root: Path):
 
     @contextmanager
     def transaction():
-        with cloudsave_writable_transaction(config_manager, operation="save", target="theater/numeric_v2"):
+        # The cloud-apply lock is also taken briefly by memory writes in this
+        # process; a theater save that lands in that window used to fail at
+        # once (CLOUDSAVE_WRITE_FENCE_ACTIVE in mode=normal). Retry for a few
+        # seconds before giving up. A real maintenance mode still fails fast.
+        deadline = time.monotonic() + 8.0
+        while True:
+            try:
+                ctx = cloudsave_writable_transaction(config_manager, operation="save", target="theater/numeric_v2")
+                ctx.__enter__()
+            except MaintenanceModeError as exc:
+                if exc.mode in WRITE_BLOCKING_MODES or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.15)
+                continue
+            break
+        try:
             if _numeric_root(config_manager).resolve() != expected_root:
                 raise NumericV2StoreRevisionConflictError("numeric_storage_root_changed")
             yield
+        except BaseException:
+            if not ctx.__exit__(*sys.exc_info()):
+                raise
+        else:
+            ctx.__exit__(None, None, None)
 
     return transaction
 

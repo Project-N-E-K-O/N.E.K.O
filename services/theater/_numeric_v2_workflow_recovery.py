@@ -370,6 +370,58 @@ def _cited_dialogue_recovery(candidate, findings, *, author_rules, dialogue_poli
     return recovered
 
 
+def _cited_player_authority_crop(candidate, findings, *, rules, dialogue_policy):
+    """Drop only the uniquely cited passages behind the remaining findings; a fresh audit must still pass.
+
+    The rewrite budget is already spent when this runs. Without it a single
+    overreaching clause (e.g. "you pick up the box and walk to the door", or
+    "we have already set off") discards the whole reply and the player only sees the safe pause.
+    Nothing is added; facts, suggestions and offers from the rejected draft are dropped.
+    """
+    if not findings or candidate.get("segments") or candidate.get("fixed_narrations"):
+        return None
+    fields = {key: candidate.get(key) for key in ("performance", "scene_narration")
+              if isinstance(candidate.get(key), str)}
+    cuts = []
+    rules = set(rules)
+    if not rules or not rules <= {finding.get("rule") for finding in findings}:
+        return None   # every remaining problem must be located by a citation
+    for finding in findings:
+        quote = finding.get("quote")
+        if finding.get("rule") not in rules:
+            continue
+        if not isinstance(quote, str) or not quote.strip():
+            return None
+        quote = quote.strip()
+        if any(quote == old or quote in old or old in quote for _, old in cuts):
+            # Two rules citing the same / overlapping words: cut the longer passage once.
+            cuts = [(k, old) for k, old in cuts if not (old in quote and old != quote)]
+            if any(quote in old for _, old in cuts):
+                continue
+        hits = [key for key, text in fields.items() if text.count(quote) == 1]
+        if len(hits) != 1 or sum(text.count(quote) for text in fields.values()) != 1:
+            return None
+        cuts.append((hits[0], quote))
+    for key, quote in cuts:
+        text = fields[key]
+        start = text.find(quote)
+        if start < 0:
+            return None
+        end = start + len(quote)
+        # An action quote may omit its parentheses: take the whole bracketed action.
+        if start > 0 and text[start - 1] in "（(" and end < len(text) and text[end] in "）)":
+            start, end = start - 1, end + 1
+        fields[key] = (text[:start] + text[end:]).strip()
+    recovered = {**candidate, **fields, "suggested_inputs": [], "fact_candidates": [], "transition_offered": False}
+    for key in ("_published_transition_offer", "_transition_offer_provided", "transition_offer_presented"):
+        recovered.pop(key, None)
+    if not recovered.get("scene_narration"):
+        recovered.pop("scene_narration", None)
+    if not valid_mixed_performance_policy(recovered, dialogue_policy):
+        return None
+    return recovered
+
+
 def _unmarked_authored_offer(
     runtime: NumericV2Runtime, current: NumericV2StoredSession,
 ) -> str:

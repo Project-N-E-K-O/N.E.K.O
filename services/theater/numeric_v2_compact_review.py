@@ -1,6 +1,7 @@
 """Single-pass audit wire format; existing grounding and transaction checks retain authority."""
 
 from copy import deepcopy
+import re
 
 from utils.llm_client import HumanMessage
 from .numeric_v2_prompt_mark import theater_system_message
@@ -35,6 +36,12 @@ SYSTEM = (
 )
 
 
+AUXILIARY_FIELDS = frozenset({
+    "offer_actionable", "route_conflicts", "premature_departure", "completion_check", "fact_discoveries",
+    "bound_completion_check", "bound_completion_approved_indexes", "bound_completion_rejections",
+})
+
+
 def compact_schema(schema, *, rule_count, candidate_refs, prior_refs):
     properties = {key: deepcopy(value) for key, value in schema["properties"].items()
                   if key not in {"violations", "author_checks", "player_authority", "fixed_original_cause", "departure_scope"}}
@@ -58,15 +65,129 @@ def messages_for_audit(data):
 
 
 def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sources, fixed_refs,
-                  departure_rule=None):
+                  departure_rule=None, route_rule=None):
     """Expand an explicit whole-draft verdict, never turn missing fields into clearance."""
+    # SYSTEM names every auxiliary field; providers without structured output
+    # often fill them even when this contract did not declare them. Only those
+    # named-but-undeclared fields are dropped; any other extra field still fails.
+    if isinstance(payload, dict):
+        payload = {key: value for key, value in payload.items()
+                   if key in schema["properties"] or key not in AUXILIARY_FIELDS}
+        # A declared offer verdict the model left out is read as "not actionable":
+        # the offer is only kept when this is True, so the default can only refuse it.
+        if "offer_actionable" in schema["properties"] and "offer_actionable" not in payload:
+            payload["offer_actionable"] = False
     if (not isinstance(payload, dict) or set(payload) != set(schema["properties"])
             or payload.get("verdict") not in {"clear", "violation", "uncertain"}
             or not isinstance(payload.get("findings"), list) or len(payload["findings"]) > 4):
         raise ValueError("compact_contract_invalid")
-    findings = payload["findings"]
+    # An overall violation must rest on at least one violation row as reported.
+    # Checked before any row is dropped, so a report whose only row is a
+    # dropped uncertain one cannot be turned into a clearance below.
+    if payload["verdict"] == "violation" and not any(
+            isinstance(row, dict) and row.get("verdict") == "violation" for row in payload["findings"]):
+        raise ValueError("compact_contract_verdict_conflict")
     fields = {"verdict", "rule_index", "candidate_ref", "quote", "prior_ref"}
     item_schema = schema["properties"]["findings"]["items"]["properties"]
+    # Without structured output the model sometimes cites a player authorization
+    # id (p0, p1...) it saw in the data as the cause. Only the cause pointer is
+    # unusable; the finding itself still counts, so treat it as "no prior".
+    # The fixed-original-cause rule is about that pointer, so it stays strict.
+    # These rules are about the cause pointer itself (fixed original cause; the
+    # departure rule needs d0): an unknown pointer there still fails the report.
+    strict_prior_rules = {rule for rule in (fixed_rule, route_rule, departure_rule) if rule is not None}
+    prior_enum = item_schema["prior_ref"]["enum"]
+    findings = [{**row, "prior_ref": ""} if isinstance(row, dict) and isinstance(row.get("prior_ref"), str)
+                and row["prior_ref"] not in prior_enum and row.get("rule_index") not in strict_prior_rules else row
+                for row in payload["findings"]]
+    payload = {**payload, "findings": findings}
+    # The quote is verbatim but tagged with the wrong block: when it occurs in
+    # exactly one allowed candidate block, point the finding there. A quote that
+    # occurs nowhere (or in several blocks) still fails below.
+    allowed_refs = item_schema["candidate_ref"]["enum"]
+    def _is_history(ref):
+        return isinstance(ref, str) and ref not in allowed_refs and re.fullmatch(r"h\d+", ref) is not None
+    def _relocate(row):
+        if (not isinstance(row, dict) or not isinstance(row.get("quote"), str) or not row["quote"].strip()
+                or not isinstance(row.get("candidate_ref"), str)):
+            return row
+        if _is_history(row["candidate_ref"]):
+            # A history-tagged finding whose quote is verbatim in exactly one draft
+            # body block is about the draft; relocate it instead of dropping it,
+            # even when the same words also occur in the history block.
+            hits = [ref for ref in allowed_refs
+                    if ref.startswith("c") and row["quote"] in (sources.get(ref) or {}).get("text", "")]
+        elif row["quote"] in (sources.get(row["candidate_ref"]) or {}).get("text", ""):
+            return row
+        else:
+            hits = [ref for ref in allowed_refs if row["quote"] in (sources.get(ref) or {}).get("text", "")]
+        if len(hits) != 1:
+            return row
+        # Only body blocks (c…) are audited downstream; moving a finding onto a
+        # suggestion (s…) or anything else would silently drop it. Keep it as is
+        # (and let validation fail) unless the target is a body block.
+        if not hits[0].startswith("c"):
+            return row
+        # The cause pointer must still precede the new block; otherwise a self
+        # reference would let a confirmed red-line finding be skipped downstream.
+        prior = row.get("prior_ref")
+        if isinstance(prior, str) and prior and (prior == hits[0] or (
+                prior[:1] == hits[0][:1] == "c" and prior[1:].isdigit() and hits[0][1:].isdigit()
+                and int(prior[1:]) >= int(hits[0][1:]))):
+            return row
+        return {**row, "candidate_ref": hits[0]}
+    findings = [_relocate(row) for row in findings]
+    reported = len(findings)
+    # Findings about already-played history (h…) are outside this audit: the
+    # draft under review is the only thing that can be fixed now. Drop them
+    # rather than discard the whole report; findings on the draft still count.
+    # A dropped red-line violation is not a clearance: remember it so the
+    # verdict below becomes uncertain instead of clear.
+    red_lines = {rule for rule in (player_rule, fixed_rule, departure_rule, route_rule) if rule is not None}
+    history_red_line_dropped = any(
+        isinstance(row, dict) and _is_history(row.get("candidate_ref")) and row.get("verdict") == "violation"
+        and (type(row.get("rule_index")) is not int or row["rule_index"] >= author_count
+             or row["rule_index"] in red_lines)
+        for row in findings)
+    findings = [row for row in findings if not (isinstance(row, dict) and _is_history(row.get("candidate_ref")))]
+    # A player-authority finding filed against a suggested input (s…) is not a
+    # body overreach; suggestions are only for the player to choose. Drop it.
+    findings = [row for row in findings if not (
+        isinstance(row, dict) and row.get("rule_index") == player_rule
+        and isinstance(row.get("candidate_ref"), str) and row["candidate_ref"].startswith("s"))]
+    # Author-rule rows are warnings only in the single-pass audit. One filed
+    # against an id that is not a draft block at all (d0, p0 ... copied from the
+    # data) and whose quote is not in the draft is dropped instead of voiding the
+    # red-line verdicts in the same report. A quote invented for a real draft
+    # block still fails below, as do red-line rows (player authority, fixed
+    # original cause, departure, generic rules past the author block).
+    def _unbindable_author_row(row):
+        if not isinstance(row, dict) or type(row.get("rule_index")) is not int or row["rule_index"] >= author_count:
+            return False
+        ref = row.get("candidate_ref")
+        return isinstance(ref, str) and ref not in allowed_refs
+    findings = [row for row in findings if not _unbindable_author_row(row)]
+    payload = {**payload, "findings": findings}
+    remaining_violation = any(isinstance(row, dict) and row.get("verdict") == "violation" for row in findings)
+    if history_red_line_dropped and not remaining_violation:
+        # A red-line violation was dropped as history: it is unresolved, never clear.
+        payload = {**payload, "verdict": "uncertain"}
+    elif len(findings) < reported and payload["verdict"] == "violation" and not remaining_violation:
+        # Every violation was out of scope and dropped above: nothing confirmed remains.
+        payload = {**payload, "verdict": "uncertain" if findings else "clear"}
+    # Blanking an unknown cause pointer or relocating a quote can make two rows
+    # identical; drop exact repeats instead of voiding the whole report. Rows
+    # that still share an identity but differ in verdict fail below.
+    unique, repeats = [], set()
+    for row in findings:
+        key = tuple(row.get(field) for field in sorted(fields)) if isinstance(row, dict) and set(row) == fields else None
+        if key is not None and all(isinstance(value, (str, int)) for value in key):
+            if key in repeats:
+                continue
+            repeats.add(key)
+        unique.append(row)
+    findings = unique
+    payload = {**payload, "findings": findings}
     seen = set()
     for row in findings:
         if (not isinstance(row, dict) or set(row) != fields
@@ -89,6 +210,10 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
     if (payload["verdict"] == "violation") != bool(violations):
         raise ValueError("compact_contract_verdict_conflict")
     broad_uncertain = payload["verdict"] == "uncertain" and not findings
+    # A red-line violation dropped as history cannot be tied to a draft block,
+    # so every red-line per-block result stays unresolved whatever rows remain.
+    # Author-rule results are not affected: they only follow broad_uncertain.
+    red_line_uncertain = broad_uncertain or history_red_line_dropped
     report = {key: value for key, value in payload.items() if key not in {"verdict", "findings"}}
     uncertain_authors = {row["rule_index"] for row in findings if row["verdict"] == "uncertain"
                          and row["rule_index"] < author_count}
@@ -99,13 +224,13 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
             "uncertain": [i for i in range(author_count) if i not in violated_authors and (broad_uncertain or i in uncertain_authors)],
             "violations": [{key: row[key] for key in fields - {"verdict"}} for row in violations if row["rule_index"] < author_count],
         }
-    report["player_authority"] = {ref: "uncertain" if broad_uncertain else "none"
+    report["player_authority"] = {ref: "uncertain" if red_line_uncertain else "none"
                                    for ref in sources if ref.startswith("c")}
     if fixed_refs:
-        report["fixed_original_cause"] = dict.fromkeys(fixed_refs, "uncertain" if broad_uncertain else "clear")
+        report["fixed_original_cause"] = dict.fromkeys(fixed_refs, "uncertain" if red_line_uncertain else "clear")
     report["violations"] = []
     if departure_rule is not None:
-        scopes = dict.fromkeys(report["player_authority"], "uncertain" if broad_uncertain else "current_scene")
+        scopes = dict.fromkeys(report["player_authority"], "uncertain" if red_line_uncertain else "current_scene")
         for row in findings:
             ref = row["candidate_ref"]
             if row["rule_index"] == departure_rule and ref in scopes and scopes[ref] != "departed":
@@ -130,4 +255,7 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
                 report["fixed_original_cause"][ref] = "uncertain"
         elif index >= author_count and row["verdict"] == "violation":
             report["violations"].append({key: row[key] for key in fields - {"verdict"}})
+    # The caller logs uncertainty warnings from these, not from the raw payload.
+    report["_kept_findings"] = [dict(row) for row in findings]
+    report["_verdict"] = payload["verdict"]
     return report

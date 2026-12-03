@@ -498,7 +498,8 @@ async def _verify_contract_boundaries(
             str(config["base_url"]),
             config.get("api_key"),
             provider_type=config.get("provider_type"),
-            timeout=_ev.NUMERIC_V2_CONTRACT_CHECK_TIMEOUT_SECONDS,
+            timeout=(_ev.NUMERIC_V2_SINGLE_PASS_CONTRACT_TIMEOUT_SECONDS if compact
+                     else _ev.NUMERIC_V2_CONTRACT_CHECK_TIMEOUT_SECONDS),
             max_retries=0,
             max_completion_tokens=(512 if compact and not (discover or approve_bound) else
                 720 if session is not None and (not confirmation or confirm_departure)
@@ -515,11 +516,15 @@ async def _verify_contract_boundaries(
                 fixed_rule=required.index(_ev._FIXED_ORIGINAL_CAUSE_RULE) if fixed_originals_present else None,
                 sources={row["id"]: row for row in source_catalog()},
                 fixed_refs=[f"c{i}" for i, block in enumerate(candidates) if block.get("program_fixed_original")],
-                departure_rule=route_rule_index if check_departure_scope else None)
-            for row in payload["findings"]:
+                departure_rule=route_rule_index if check_departure_scope else None,
+                route_rule=route_rule_index if has_route_rule else None)
+            # Warn from the rows expand_report kept: dropped side rows (history,
+            # suggestions, unbindable author rows) may be malformed or off-draft.
+            kept = expanded.pop("_kept_findings", [])
+            for row in kept:
                 if row["verdict"] == "uncertain":
                     warn_uncertain("single_pass", rule_index=row["rule_index"], candidate_ref=row["candidate_ref"])
-            if payload["verdict"] == "uncertain" and not payload["findings"]:
+            if expanded.pop("_verdict", payload.get("verdict")) == "uncertain" and not kept:
                 warn_uncertain("single_pass")
             reply = copy(reply)
             reply.content = json.dumps(expanded, ensure_ascii=False, separators=(",", ":"))
@@ -1016,15 +1021,27 @@ async def _verify_contract_boundaries(
         return publish_discovery(problems)
 
     try:
-        response = await asyncio.wait_for(call(messages), timeout=_ev.NUMERIC_V2_CONTRACT_CHECK_TIMEOUT_SECONDS)
+        response = await asyncio.wait_for(call(messages), timeout=(
+            _ev.NUMERIC_V2_SINGLE_PASS_CONTRACT_TIMEOUT_SECONDS if single_pass and session is not None
+            else _ev.NUMERIC_V2_CONTRACT_CHECK_TIMEOUT_SECONDS))
         if session is not None:
             findings, first_departure, departure_scope = verified_findings(getattr(response, "content", ""))
             if diagnostics is not None:
                 diagnostics["grounded_findings"] = len(findings)
             if single_pass:
                 if (audit_quote_errors or player_authority_bad_refs or player_authority_unrepairable
-                        or author_protocol_invalid or scope_protocol_invalid):
+                        or scope_protocol_invalid):
                     raise _ev.NumericV2EvaluatorOutputError("numeric_v2_contract_check_invalid")
+                if author_protocol_invalid or unresolved_author_rules:
+                    # In single-pass mode author rules only produce nonblocking warnings
+                    # (see ``blocking`` below). A malformed or unresolved author check is
+                    # recorded as such a warning; it must not come back as a blocking
+                    # problem through publish_discovery, nor void the red-line verdicts.
+                    for rule in unresolved_author_rules:
+                        warn_uncertain("author_protocol", rule_index=required.index(rule))
+                    if author_protocol_invalid and not unresolved_author_rules:
+                        warn_uncertain("author_protocol")
+                    unresolved_author_rules = ()
                 blocking = {_ev._PLAYER_AUTHORITY_RULE, _ev._UNREVEALED_STORY_RULE}
                 if has_route_rule:
                     blocking.add(required[route_rule_index])
