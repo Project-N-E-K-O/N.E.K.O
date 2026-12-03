@@ -1429,6 +1429,41 @@ class CallbacksMixin:
         result["workspace_brief_unavailable"] = False
         return result
 
+    async def _find_eligible_call_evidence(self, commission_id: str) -> tuple[str, str, float] | None:
+        """Return the newest eligible completed ``(kind, target, completed_at)`` from ``host_calls``."""
+        from nekopower.host.space.evidence import ELIGIBLE_CALL_AUDIT_KINDS, is_eligible_call_audit
+
+        eligible_kinds = tuple(sorted(ELIGIBLE_CALL_AUDIT_KINDS))
+        placeholders = ", ".join("?" for _ in eligible_kinds)
+
+        def query(db: Any) -> tuple[str, str, float] | None:
+            rows = db.execute(
+                f"SELECT kind, target, status, ended_at, started_at FROM host_calls "
+                f"WHERE commission_id = ? AND status = 'completed' "
+                f"AND lower(trim(kind)) IN ({placeholders}) "
+                f"AND substr(lower(trim(target)), 1, 23) != 'builtin:keyboard_mouse:' "
+                f"AND lower(trim(target)) NOT LIKE 'host:enable:%' "
+                f"ORDER BY COALESCE(ended_at, started_at) DESC, seq DESC LIMIT 32",
+                (commission_id, *eligible_kinds),
+            ).fetchall()
+            for row in rows:
+                if is_eligible_call_audit(row["kind"], row["target"], row["status"]):
+                    completed_at = row["ended_at"] if row["ended_at"] is not None else row["started_at"]
+                    if completed_at is None:
+                        continue
+                    return str(row["kind"]), str(row["target"]), float(completed_at)
+            return None
+
+        run_fn = getattr(self._ledger, "run", None)
+        if not callable(run_fn):
+            return None
+        try:
+            return await run_fn(query)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - best-effort call-audit lookup
+            return None
+
     async def _cb_note_lesson(
         self, session_id: str, payload: dict[str, Any], action: _SessionAction | None = None,
     ) -> dict[str, Any] | None:
@@ -1472,6 +1507,17 @@ class CallbacksMixin:
         tainted = tainted or self._is_externally_tainted(commission)
         if action is not None:
             action.require()
+        call_ev: tuple[str, str, float] | None = None
+        if not tainted and not payload.get("evidence"):
+            call_ev = await self._find_eligible_call_evidence(commission.id)
+        if action is not None:
+            action.require()
+        session_topic = self._get_session_topic(commission.session_id or session_id)
+        raw_topic = payload.get("topic")
+        if isinstance(raw_topic, str) and raw_topic.strip() and (commission.session_id or session_id):
+            from nekopower.host.paths import normalize_topic_slug
+
+            self._remember_session_topic(commission.session_id or session_id, normalize_topic_slug(raw_topic))
         if self._lessons is self._space and self._space is not None:
             message = await self._space.submit(
                 commission,
@@ -1479,6 +1525,8 @@ class CallbacksMixin:
                 external_tainted=tainted,
                 before_write=action.require if action is not None else None,
                 check_tainted=lambda: self._is_externally_tainted(commission),
+                call_evidence=call_ev,
+                default_topic=session_topic,
             )
         else:
             message = await self._lessons.submit(commission, payload)

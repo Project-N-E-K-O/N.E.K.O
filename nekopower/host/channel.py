@@ -386,6 +386,7 @@ class ChannelService:
         self._active_tasks: set[asyncio.Task[Any]] = set()
         self._cleanup_tasks: set[asyncio.Future[Any]] = set()
         self._session_turn_gen: dict[str, int] = {}
+        self._last_dialogue_prefix_sig: dict[str, str] = {}
         self._closing = False
         self._closed = False
 
@@ -437,6 +438,40 @@ class ChannelService:
 
         task = asyncio.create_task(_settle())
         self._track_cleanup_task(task)
+
+    def _schedule_idle_after_close_write(
+        self,
+        session_id: str,
+        turn_gen: int,
+        close_write: asyncio.Future[Any],
+        stops: int | None,
+    ) -> None:
+        """Wait for a shielded close write to finish, then re-arm idle compaction if still the latest turn."""
+        if self._closing or self._closed:
+            return
+        schedule_idle = getattr(self._task_agents, "schedule_dialogue_idle_compact", None)
+        if not callable(schedule_idle):
+            return
+
+        async def _after() -> None:
+            try:
+                await asyncio.shield(close_write)
+            except Exception:  # noqa: BLE001 - close write failed; do not schedule against a running row
+                return
+            if self._closing or self._closed or self._session_turn_gen.get(session_id) != turn_gen:
+                return
+            try:
+                if stops is not None:
+                    try:
+                        await schedule_idle(session_id, stops=stops)
+                    except TypeError:
+                        await schedule_idle(session_id)
+                else:
+                    await schedule_idle(session_id)
+            except Exception:  # noqa: BLE001 - best-effort deferred idle timer scheduling
+                pass
+
+        self._track_cleanup_task(asyncio.create_task(_after()))
 
     async def close(self) -> None:
         """Prevent new dialogue turns, cancel active turns, and drain deferred status cleanup."""
@@ -567,8 +602,10 @@ class ChannelService:
             tools["space_notes"] = (_SPACE_NOTES_TOOL_DEF, _space_notes)
         return tools
 
-    async def _prepare_session_dirs(self, session_id: str) -> tuple[str, str]:
-        session_dir = self._paths.dialogue_session_dir(session_id)
+    async def _prepare_session_dirs(
+        self, session_id: str, *, channel_slug: str = "main"
+    ) -> tuple[str, str]:
+        session_dir = self._paths.dialogue_session_dir(session_id, channel_slug=channel_slug)
         work_dir = session_dir / "work"
 
         def _mkdirs() -> None:
@@ -757,6 +794,7 @@ class ChannelService:
                 return await self._execute_locked_turn(
                     session=session,
                     lanlan_name=clean_name,
+                    channel_slug=self._paths.dialogue_channel_slug(clean_name, clean_channel, clean_key),
                     prompt_text=clean_prompt,
                     system_context=str(system_context or "").strip(),
                     images=validated_images,
@@ -776,6 +814,7 @@ class ChannelService:
         *,
         session: Any,
         lanlan_name: str,
+        channel_slug: str = "main",
         prompt_text: str,
         system_context: str,
         images: list[dict[str, str]],
@@ -862,20 +901,6 @@ class ChannelService:
                     raise
                 except Exception:  # noqa: BLE001 - default to no extra per-turn token stop if unreadable
                     usage_limit_tokens = 0
-
-            session_dir = session.session_dir
-            work_dir = session.workdir
-            if not session_dir or not work_dir:
-                session_dir, work_dir = await _await_with_deadline(
-                    self._prepare_session_dirs(session.id), deadline
-                )
-            else:
-                await _await_with_deadline(
-                    asyncio.to_thread(lambda: Path(session_dir).mkdir(parents=True, exist_ok=True)), deadline
-                )
-                await _await_with_deadline(
-                    asyncio.to_thread(lambda: Path(work_dir).mkdir(parents=True, exist_ok=True)), deadline
-                )
         except asyncio.TimeoutError:
             return DialogueTurnResult(ok=False, fallback=True, session_id=session.id, reason="timeout")
 
@@ -924,6 +949,9 @@ class ChannelService:
         ledger_marked_running = False
         token_issued = False
         listener_registered = False
+        turn_claimed = False
+        compaction_still_running = False
+        turn_idle_stops: int | None = None
         event_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         runtime: Any = None
         start_requested = False
@@ -952,6 +980,36 @@ class ChannelService:
                     await _record_model_cap(queued)
 
         try:
+            # Synchronously claim the session before stopping compaction so an
+            # in-flight ``_idle_compact`` awaiting settings cannot register into
+            # ``_compacting`` after ``stop_dialogue_compacting`` returns.
+            claim_turn = getattr(self._task_agents, "claim_dialogue_turn", None)
+            if callable(claim_turn):
+                turn_idle_stops = claim_turn(session.id)
+                turn_claimed = True
+            stop_compacting = getattr(self._task_agents, "stop_dialogue_compacting", None)
+            if callable(stop_compacting):
+                free_now = await _await_with_deadline(stop_compacting(session.id), deadline)
+                if not free_now:
+                    compaction_still_running = True
+                    return DialogueTurnResult(
+                        ok=False, fallback=True, session_id=session.id, reason="session_busy"
+                    )
+            # Prepare or recreate session/work directories only AFTER any in-flight
+            # cleanup hold (``_clearing``) and idle compaction have finished.
+            session_dir = session.session_dir
+            work_dir = session.workdir
+            if not session_dir or not work_dir:
+                session_dir, work_dir = await _await_with_deadline(
+                    self._prepare_session_dirs(session.id, channel_slug=channel_slug), deadline
+                )
+            else:
+                await _await_with_deadline(
+                    asyncio.to_thread(lambda: Path(session_dir).mkdir(parents=True, exist_ok=True)), deadline
+                )
+                await _await_with_deadline(
+                    asyncio.to_thread(lambda: Path(work_dir).mkdir(parents=True, exist_ok=True)), deadline
+                )
             running_write = asyncio.ensure_future(
                 self._ledger.update_session(
                     session.id,
@@ -1004,6 +1062,22 @@ class ChannelService:
                 # Hard-enforce dialogue prompt profile regardless of any custom template override.
                 spec_kwargs["prompt_profile"] = "dialogue"
             spec = TaskAgentSpec(**spec_kwargs)
+            custom_tools_sig = sorted((name, schema) for name, (schema, _handler) in custom_tools.items())
+            turn_prefix_sig = hashlib.sha256(
+                json.dumps(
+                    [
+                        instructions or "",
+                        disabled_tools,
+                        custom_tools_sig,
+                        str(work_dir),
+                        str(spec_kwargs.get("prompt_profile") or ""),
+                    ],
+                    sort_keys=True,
+                    ensure_ascii=False,
+                    default=str,
+                ).encode("utf-8")
+            ).hexdigest()
+            first_counted_usage_seen = False
 
             self._task_agents.register_dialogue_listener(
                 session.id, event_queue.put_nowait, budget_state=budget_state
@@ -1013,7 +1087,7 @@ class ChannelService:
 
             async def _drive_turn() -> None:
                 nonlocal start_requested, ended_text, ended_stop_reason, turn_tokens_used
-                nonlocal quota_exhausted, ended_reason, error_reason
+                nonlocal quota_exhausted, ended_reason, error_reason, first_counted_usage_seen
                 start_requested = True
                 await runtime.start(spec)
                 while True:
@@ -1073,6 +1147,23 @@ class ChannelService:
                         is_summary = bool(ev.get("summary"))
                         turn_tokens_used += max(0, in_tok) + max(0, out_tok) + max(0, cache_r) + max(0, cache_w)
                         budget_state["tokens_used"] = turn_tokens_used
+                        cache_w_1h = ev.get("cache_write_1h")
+                        raw_req_started = ev.get("request_started_at")
+                        req_started_val = (
+                            float(raw_req_started)
+                            if isinstance(raw_req_started, (int, float))
+                            and not isinstance(raw_req_started, bool)
+                            else None
+                        )
+                        prefix_changed_val = bool(ev.get("prefix_changed"))
+                        is_fallback = bool(ev.get("fallback"))
+                        is_first_counted_usage = (
+                            not is_summary and not is_fallback and not first_counted_usage_seen
+                        )
+                        if is_first_counted_usage:
+                            prev_sig = self._last_dialogue_prefix_sig.get(session.id)
+                            if prev_sig is not None and prev_sig != turn_prefix_sig:
+                                prefix_changed_val = True
                         still_ok = await self._task_agents.record_dialogue_usage(
                             session.id,
                             free=is_free,
@@ -1080,13 +1171,26 @@ class ChannelService:
                             output_tokens=out_tok,
                             cache_read=cache_r,
                             cache_write=cache_w,
+                            cache_write_1h=int(cache_w_1h) if isinstance(cache_w_1h, int) else None,
                             context_tokens=int(ctx_tok) if isinstance(ctx_tok, int) and ctx_tok > 0 else None,
                             count_request=not is_summary,
+                            base_url=getattr(model_cfg, "base_url", None),
                             model=str(getattr(model_cfg, "model", "") or ""),
+                            request_started_at=req_started_val,
+                            prefix_changed=prefix_changed_val,
                             summary=is_summary,
-                            fallback=bool(ev.get("fallback")),
+                            fallback=is_fallback,
                             fallback_model=str(getattr(getattr(model_cfg, "fallback_model", None), "model", "") or ""),
                         )
+                        if is_first_counted_usage:
+                            first_counted_usage_seen = True
+                            self._last_dialogue_prefix_sig.pop(session.id, None)
+                            self._last_dialogue_prefix_sig[session.id] = turn_prefix_sig
+                            while len(self._last_dialogue_prefix_sig) > 64:
+                                oldest_sid = next(iter(self._last_dialogue_prefix_sig))
+                                if oldest_sid == session.id:
+                                    break
+                                self._last_dialogue_prefix_sig.pop(oldest_sid, None)
                         if not still_ok:
                             quota_exhausted = True
                             budget_state["quota_exhausted"] = True
@@ -1183,9 +1287,53 @@ class ChannelService:
                         self._track_cleanup_task(close_write)
                     except asyncio.CancelledError:
                         self._track_cleanup_task(close_write)
+                        if turn_claimed:
+                            release_turn = getattr(self._task_agents, "release_dialogue_turn", None)
+                            if callable(release_turn):
+                                release_turn(session.id)
+                        self._schedule_idle_after_close_write(
+                            session.id, turn_gen, close_write, turn_idle_stops
+                        )
                         raise
                     except Exception:  # noqa: BLE001 - best-effort status settle
                         pass
+                    if turn_claimed:
+                        release_turn = getattr(self._task_agents, "release_dialogue_turn", None)
+                        if callable(release_turn):
+                            release_turn(session.id)
+                    schedule_idle = getattr(self._task_agents, "schedule_dialogue_idle_compact", None)
+                    if callable(schedule_idle) and not self._closing and not self._closed:
+                        try:
+                            if turn_idle_stops is not None:
+                                try:
+                                    await schedule_idle(session.id, stops=turn_idle_stops)
+                                except TypeError:
+                                    await schedule_idle(session.id)
+                            else:
+                                await schedule_idle(session.id)
+                        except Exception:  # noqa: BLE001 - best-effort idle timer scheduling
+                            pass
+                elif turn_claimed:
+                    release_turn = getattr(self._task_agents, "release_dialogue_turn", None)
+                    if callable(release_turn):
+                        release_turn(session.id)
+                    schedule_idle = getattr(self._task_agents, "schedule_dialogue_idle_compact", None)
+                    if (
+                        callable(schedule_idle)
+                        and not compaction_still_running
+                        and not self._closing
+                        and not self._closed
+                    ):
+                        try:
+                            if turn_idle_stops is not None:
+                                try:
+                                    await schedule_idle(session.id, stops=turn_idle_stops)
+                                except TypeError:
+                                    await schedule_idle(session.id)
+                            else:
+                                await schedule_idle(session.id)
+                        except Exception:  # noqa: BLE001 - best-effort idle timer scheduling
+                            pass
 
         if quota_exhausted or bool(budget_state.get("quota_exhausted")):
             return DialogueTurnResult(

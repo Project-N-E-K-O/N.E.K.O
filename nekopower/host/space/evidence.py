@@ -27,8 +27,15 @@ from typing import Any
 from .models import (
     logger,
     T,
+    VERIFIED,
+    ENTRY_ACTIVE,
     ENTRY_PENDING,
     ENTRY_EXPIRED,
+    ENTRY_EVIDENCE_KIND_KEY,
+    EVIDENCE_KIND_CALL_AUDIT,
+    CALL_VERIFIED_AT_KEY,
+    CALL_VERIFIED_TS_KEY,
+    CALL_EVIDENCE_KEY,
     _OUTDATED,
     _SUPERSEDED_BY,
     _Document,
@@ -68,6 +75,53 @@ from .markdown import (
 # from-import those names here: a from-import snapshots the value at
 # import time and the facade patch would silently miss this module.
 from nekopower.host import space as _space_facade
+
+# ``host_calls`` kinds that represent concrete host-executed actions rather than
+# self-referential space/task-control/session-forwarding metadata (Decision 2A).
+ELIGIBLE_CALL_AUDIT_KINDS: frozenset[str] = frozenset({"runtime", "device", "plugin", "gateway", "plugin_dev"})
+
+
+def is_eligible_call_audit(kind: Any, target: Any, status: Any) -> bool:
+    """Return True when a ``host_calls`` row qualifies as call-audit evidence (Decision 2A).
+
+    Excludes incomplete calls, internal/control/metadata kinds, ``builtin:keyboard_mouse:*``
+    desktop input calls, and ``host:enable:*`` capability activation meta-calls.
+    """
+    if str(status or "").strip().lower() != "completed":
+        return False
+    clean_kind = str(kind or "").strip()
+    clean_target = str(target or "").strip()
+    if clean_kind not in ELIGIBLE_CALL_AUDIT_KINDS or not clean_target:
+        return False
+    if clean_target.startswith("builtin:keyboard_mouse:"):
+        return False
+    if clean_target.startswith("host:enable:"):
+        return False
+    return True
+
+
+def format_call_evidence(kind: str, target: str, day: str) -> str:
+    """Format a metadata-only call-audit reference ``<kind>:<target>@<YYYY-MM-DD>``."""
+    return f"{kind.strip()}:{target.strip()}@{day.strip()}"
+
+
+def format_call_verified_ts(ts: float) -> str:
+    """Format a finite Unix timestamp in seconds cleanly for entry frontmatter."""
+    return f"{float(ts):.3f}".rstrip("0").rstrip(".")
+
+
+def parse_call_verified_ts(raw: Any) -> float | None:
+    """Parse a persisted ``call_verified_ts`` frontmatter value to a positive finite float, or None."""
+    import math
+
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        val = float(text)
+    except ValueError:
+        return None
+    return val if math.isfinite(val) and val > 0 else None
 
 
 def _lexically_inside(path: str, base: str) -> bool:
@@ -660,6 +714,8 @@ def _keep_known(
     # And the ones not found gone here (there, or not told of): on
     # record, though the look a moment before found them gone.
     not_gone_now: set[str] = set()
+    # Files explicitly confirmed present on disk by ``_stood`` during this write.
+    confirmed_now: set[str] = set()
     status = _status_of(document)
     waited = status == ENTRY_PENDING
     if status == ENTRY_EXPIRED or (status == ENTRY_PENDING and not pending):
@@ -681,6 +737,7 @@ def _keep_known(
             raise _Rewritten("a file the note was judged with does not speak for it by now", told=answers)
         gone_now = {path for path, stands in answers.items() if stands is False}
         not_gone_now = {path for path, stands in answers.items() if stands is not False}
+        confirmed_now = {path for path, stands in answers.items() if stands is True}
         if told is not None:
             told.update(answers)
         _set_evidence(document, [path for path in rested if path not in gone_now], apart)
@@ -701,6 +758,55 @@ def _keep_known(
     if evidence != before or outside != apart:
         _set_evidence(document, evidence, outside)
         changed = True
+    # Call-audit evidence metadata (Decision 2A):
+    # - Only count files as proof when the entry was ALREADY active with non-call-audit
+    #   file evidence, or a file was confirmed present now (not pending+untold).
+    # - Never downgrade an already-active permanent (non-call-audit) entry to call_audit.
+    # - Drop call_audit downgrade markers once stronger proof (confirmed file proof,
+    #   verified confidence, or independent multi-witness activation) holds.
+    existing_active_file_proof = (
+        status == ENTRY_ACTIVE
+        and bool(before)
+        and document.get(ENTRY_EVIDENCE_KIND_KEY).strip().lower() != EVIDENCE_KIND_CALL_AUDIT
+    )
+    incoming_file_proof = any(
+        path not in known.untold for path in known.evidence if path not in gone_now
+    )
+    has_file_proof = existing_active_file_proof or bool(confirmed_now) or incoming_file_proof
+    already_permanent_active = (
+        status == ENTRY_ACTIVE
+        and document.get(ENTRY_EVIDENCE_KIND_KEY).strip().lower() != EVIDENCE_KIND_CALL_AUDIT
+    )
+    if has_file_proof or confidence == VERIFIED or (known.clear_call_audit and not pending):
+        if (
+            document.get(ENTRY_EVIDENCE_KIND_KEY)
+            or document.get(CALL_VERIFIED_AT_KEY)
+            or document.get(CALL_VERIFIED_TS_KEY)
+            or document.get(CALL_EVIDENCE_KEY)
+        ):
+            document.drop(ENTRY_EVIDENCE_KIND_KEY)
+            document.drop(CALL_VERIFIED_AT_KEY)
+            document.drop(CALL_VERIFIED_TS_KEY)
+            document.drop(CALL_EVIDENCE_KEY)
+            changed = True
+    elif known.call_vouched and known.call_evidence and not pending and not already_permanent_active:
+        if document.get(ENTRY_EVIDENCE_KIND_KEY) != EVIDENCE_KIND_CALL_AUDIT:
+            document.set(ENTRY_EVIDENCE_KIND_KEY, EVIDENCE_KIND_CALL_AUDIT)
+            changed = True
+        if known.call_verified_at and document.get(CALL_VERIFIED_AT_KEY) != known.call_verified_at:
+            document.set(CALL_VERIFIED_AT_KEY, known.call_verified_at)
+            changed = True
+        if known.call_verified_ts is not None:
+            formatted_ts = format_call_verified_ts(known.call_verified_ts)
+            if document.get(CALL_VERIFIED_TS_KEY) != formatted_ts:
+                document.set(CALL_VERIFIED_TS_KEY, formatted_ts)
+                changed = True
+        elif document.get(CALL_VERIFIED_TS_KEY):
+            document.drop(CALL_VERIFIED_TS_KEY)
+            changed = True
+        if document.get(CALL_EVIDENCE_KEY) != known.call_evidence:
+            document.set(CALL_EVIDENCE_KEY, known.call_evidence)
+            changed = True
     # For reference only: none that it rests on by now (that one says more).
     # The ones it rests on are left out before the cap, so that a file it
     # rests on does not push out one it notes and is then dropped itself.

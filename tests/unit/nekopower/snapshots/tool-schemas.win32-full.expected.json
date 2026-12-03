@@ -372,6 +372,10 @@
       "type": "string"
      }
     },
+    "topic": {
+     "type": "string",
+     "description": "Optional short topic name when filing a note outside a named project (pick an existing topic from the brief or name a new one; omit for default)."
+    },
     "supersedes": {
      "type": "string",
      "description": "Optional id or exact title of an outdated active note that this verified correction replaces. Requires confidence='verified'."
