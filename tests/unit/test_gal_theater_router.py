@@ -14,7 +14,7 @@ def client(monkeypatch):
 
     def fake_ensure():
         calls['ensure'] += 1
-        return True
+        return 4321
 
     async def fake_forward(method, url, body, headers, timeout):
         calls['forward'].append({'method': method, 'url': url, 'body': body, 'headers': headers})
@@ -22,7 +22,7 @@ def client(monkeypatch):
 
     monkeypatch.setattr(gtr, 'ensure_service', fake_ensure)
     monkeypatch.setattr(gtr, '_forward', fake_forward)
-    monkeypatch.setattr(gtr, '_gen_port', 4321)
+    monkeypatch.setattr(gtr, '_gen_port', 0)   # the forwarder must use the port ensure_service returned
     app = FastAPI()
     app.include_router(gtr.router)
     with TestClient(app, base_url='http://testserver') as c:
@@ -94,7 +94,54 @@ def test_fallback_origin_check_accepts_only_loopback(client, monkeypatch):
 
 def test_unavailable_service_answers_503(client, monkeypatch):
     c, calls = client
-    monkeypatch.setattr(gtr, 'ensure_service', lambda: False)
+    monkeypatch.setattr(gtr, 'ensure_service', lambda: 0)
     r = c.get('/theater-gen/sources')
     assert r.status_code == 503 and r.json()['reason'] == 'gen_unavailable'
     assert calls['forward'] == []
+
+
+class _Alive:
+    pid = 1
+
+    def poll(self):
+        return None
+
+
+def test_live_child_survives_one_failed_probe(monkeypatch):
+    probes = iter([False, True])
+    monkeypatch.setattr(gtr, '_proc', _Alive())
+    monkeypatch.setattr(gtr, '_gen_port', 5555)
+    monkeypatch.setattr(gtr, '_port_open', lambda port: next(probes))
+    from tests.fake_clock import patch_module_clock
+    patch_module_clock(monkeypatch, gtr, sleep=lambda s: None)
+    monkeypatch.setattr(gtr, '_stop_service', lambda: pytest.fail('a live child was restarted'))
+    assert gtr.ensure_service() == 5555
+
+
+def test_data_root_fallback_is_absolute(monkeypatch):
+    import utils.config_manager as cm
+
+    def boom():
+        raise RuntimeError('no config')
+
+    monkeypatch.setattr(cm, 'get_config_manager', boom)
+    root = gtr._data_root()
+    assert root.is_absolute() and root.parts[-3:] == ('data', 'theater', 'gal')
+
+
+def test_music_config_that_is_not_an_object_is_skipped(tmp_path, monkeypatch):
+    plugin = tmp_path / '.neko-plugin-installations' / 'plugins' / 'music_synth'
+    (plugin / 'workers').mkdir(parents=True)
+    (plugin / 'workers' / 'ace_worker.py').write_text('', encoding='utf-8')
+    (plugin / 'data').mkdir()
+    compute = tmp_path / 'compute'
+    (compute / 'acestep').mkdir(parents=True)
+    py = tmp_path / 'python.exe'
+    py.write_text('', encoding='utf-8')
+    (plugin / 'data' / 'config.json').write_text(
+        '{"compute_root": "%s", "synth_python": "%s"}' % (compute.as_posix(), py.as_posix()), encoding='utf-8')
+    preferred = tmp_path / 'plugins' / 'music_synth' / 'data'
+    preferred.mkdir(parents=True)
+    (preferred / 'config.json').write_text('[1]', encoding='utf-8')
+    monkeypatch.setattr(gtr, '_user_root', lambda: str(tmp_path))
+    assert gtr._music_synth_env()['NEKO_GAL_ACE_PY'] == str(py)

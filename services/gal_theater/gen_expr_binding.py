@@ -20,6 +20,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
+import threading
 import time
 
 import gal_paths
@@ -27,6 +29,9 @@ import gal_paths
 BIND_DIR = os.path.join(gal_paths.DATA, 'expr_bindings')
 KEY_RE = re.compile(r'^mb-[a-z0-9]{6,16}$')
 CATS = ('happy', 'sad', 'angry', 'surprised')
+# Read, manual-binding check and replace run as one step, so an automatic save that
+# read an empty record cannot overwrite a manual binding committed in between.
+_write_lock = threading.Lock()
 
 
 def _path(key):
@@ -39,7 +44,10 @@ def _clean_bind(b):
         return out
     for cat in CATS:
         items = []
-        for it in (b.get(cat) or [])[:6]:
+        raw = b.get(cat)
+        if not isinstance(raw, list):   # a non-list category is skipped like a missing one
+            continue
+        for it in raw[:6]:
             if not isinstance(it, dict):
                 continue
             src = str(it.get('src') or '')
@@ -77,12 +85,19 @@ class ExprBindingMixin(object):
         if not KEY_RE.match(key or ''):
             return 400, {'ok': False, 'reason': 'bad_key'}
         p = payload if isinstance(payload, dict) else {}
+        with _write_lock:
+            return self._expr_binding_write(key, p)
+
+    @staticmethod
+    def _expr_binding_write(key, p):
         old = {}
         try:
             with open(_path(key), 'r', encoding='utf-8') as f:
                 old = json.load(f)
         except Exception:
             pass
+        if not isinstance(old, dict):
+            old = {}
         auto = bool(p.get('auto', True))
         # A manual binding is never overwritten by the automatic flow.
         if auto and old and old.get('auto') is False and not p.get('force'):
@@ -95,8 +110,16 @@ class ExprBindingMixin(object):
         if isinstance(v, dict):
             rec['verify'] = {str(k)[:20]: round(float(x), 4) for k, x in list(v.items())[:20] if isinstance(x, (int, float))}
         os.makedirs(BIND_DIR, exist_ok=True)
-        tmp = _path(key) + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(rec, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, _path(key))
+        # A temp file of its own per save: a shared name could be moved away by another save.
+        fd, tmp = tempfile.mkstemp(prefix=key + '.', suffix='.tmp', dir=BIND_DIR)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                json.dump(rec, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, _path(key))
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
         return 200, dict(rec, ok=True, key=key)

@@ -71,10 +71,13 @@
     // She starts off screen and enters on the first line with an entrance that fits the mood.
     // Hide her first, then let lines through: otherwise a line could make her enter and this
     // step would hide her again for the rest of the show.
+    // A stale call cleans up only when no newer begin() has taken over (S.began is then true
+    // again and the motion session belongs to the new show).
+    function drop() { if (!S.began) safe(function () { M().end(); }); return false; }
     beginP = summon().then(function () { return live() ? safe(function () { return M().begin(); }, false) : false; }).then(function (ok) {
-      if (!live()) { safe(function () { M().end(); }); return false; }
+      if (!live()) return drop();
       return Promise.resolve(safe(function () { return M().shot('W', { duration: 0 }); }, false)).then(function () {
-        if (!live()) { safe(function () { M().end(); }); return false; }
+        if (!live()) return drop();
         return ok;
       });
     });
@@ -164,11 +167,19 @@
     }
   }, 1500);
 
+  // Runs fn once this show's begin() has finished, unless that show ended (or a newer one
+  // started) in the meantime: a late callback of show A must not touch show B.
+  function whenBegun(fn) {
+    var p = begin(), gen = showGen;
+    p.then(function () { if (gen === showGen && S.began) fn(); });
+  }
   global.addEventListener('neko:gal-stage', function (ev) {
     var d = (ev && ev.detail) || {};
-    if (d.kind === 'begin') begin();
-    else if (d.kind === 'scene') { begin().then(function () { if (S.began) scene(d.scene || {}); }); }
-    else if (d.kind === 'line') { begin().then(function () { if (S.began) line(d.type, d.text); }); }
+    // A resumed show (saved show continued, or restored after a reload) replays no lines,
+    // so nothing would bring her in: enter right after begin().
+    if (d.kind === 'begin') { if (d.resumed) whenBegun(function () { enterIfNeeded(S.lastEmo || 'neutral'); }); else begin(); }
+    else if (d.kind === 'scene') whenBegun(function () { scene(d.scene || {}); });
+    else if (d.kind === 'line') whenBegun(function () { line(d.type, d.text); });
     else if (d.kind === 'cg') hideForCg(!!d.full);
     else if (d.kind === 'end') end();
   });

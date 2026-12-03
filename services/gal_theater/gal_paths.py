@@ -50,9 +50,12 @@ def use_system_proxy():
     The main app may run with NO_PROXY=*, which leaves this child unable to reach an
     overseas image API. Only in this process: if the environment has no proxy but the
     system proxy is enabled and reachable, use it for external hosts; loopback still
-    connects directly.
+    connects directly. A proxy set explicitly for a scheme is kept (only a missing
+    scheme gets the system proxy), and so are the user's direct-connect hosts in NO_PROXY.
     """
-    if os.environ.get('HTTPS_PROXY') or os.environ.get('https_proxy'):
+    missing = [scheme for scheme in ('http', 'https')
+               if not (os.environ.get(scheme.upper() + '_PROXY') or os.environ.get(scheme + '_proxy'))]
+    if not missing:
         return None
     try:
         import socket
@@ -66,10 +69,16 @@ def use_system_proxy():
         with socket.create_connection((host, int(port)), timeout=0.8):
             pass
         url = server if '://' in server else 'http://' + server
+        # NO_PROXY=* (set by the main app) is what this replaces; other hosts the user
+        # listed for direct connection stay on the list.
+        loopback = ['localhost', '127.0.0.1', '::1']
+        listed = os.environ.get('NO_PROXY') or os.environ.get('no_proxy') or ''
+        hosts = [h.strip() for h in listed.split(',') if h.strip() and h.strip() != '*']
+        no_proxy = ','.join(dict.fromkeys(loopback + hosts))
         for k in ('NO_PROXY', 'no_proxy'):
-            os.environ[k] = 'localhost,127.0.0.1,::1'
-        for k in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
-            os.environ[k] = url
+            os.environ[k] = no_proxy
+        for scheme in missing:
+            os.environ[scheme.upper() + '_PROXY'] = os.environ[scheme + '_proxy'] = url
         return url
     except Exception:  # noqa: BLE001
         return None

@@ -161,8 +161,16 @@ def better(a, b):
 
 
 # ---------------------------------------------------------------- character references
+def _plain_cid(cid):
+    """True for a bare directory name under CAST_DIR (no separators, no '..')."""
+    return (isinstance(cid, str) and cid not in ('', '.', '..') and os.path.basename(cid) == cid
+            and not any(sep in cid for sep in ('/', '\\')))
+
+
 def cast_ref(cast_id):
     """Reference sheet of one character (turnaround preferred), or None."""
+    if not _plain_cid(cast_id):
+        return None
     for fn in ('turnaround.png', 'fullbody.png'):
         p = os.path.join(CAST_DIR, cast_id, fn)
         if os.path.exists(p):
@@ -213,6 +221,8 @@ def image_edit_call(cfg, prompt, ref_path, size):
 
 def read_card(cid):
     """card.json of one character reference directory, or None."""
+    if not _plain_cid(cid):
+        return None
     try:
         with open(os.path.join(CAST_DIR, cid, 'card.json'), 'r', encoding='utf-8') as f:
             return json.load(f)

@@ -92,6 +92,7 @@
     var css = p.css && p.css !== 'none' ? p.css : '';
     var ccss = p.char_css && p.char_css !== 'none' ? p.char_css : '';
     var apply = function (t, v) {
+      cancelPulse(t);   // an older pulse must not restore the previous scene's filter over this one
       t.style.transition = 'filter ' + dur + 'ms ease';
       t.style.filter = v;
       t.removeAttribute('data-vnfx-base');   // temporary camera-fx filters rebase on the new base filter
@@ -205,10 +206,21 @@
 
   // ---------------------------------------------------------------- Transitions
   // Mask in -> (mid callback, used to swap the background) -> mask out. Returns a Promise.
+  // The running transition: a newer transition or clear() cancels its timers and settles its Promise,
+  // so its callbacks never touch the shared mask after it has been replaced
+  var transRun = null;
+  function cancelTransition() {
+    var r = transRun;
+    if (!r) return;
+    transRun = null;
+    clearTimeout(r.t1); clearTimeout(r.t2);
+    r.resolve(false);
+  }
   function transition(id, mid) {
     ensureLayers();
     var p = preset('transition', id);
     if (!p) { if (typeof mid === 'function') mid(); return Promise.resolve(false); }
+    cancelTransition();
     var half = Math.max(80, Math.round((p.ms || 800) / 2));
     mask.className = 'vnfx-mask vnfx-t-' + p.id;
     mask.style.setProperty('--vnfx-ms', half + 'ms');
@@ -216,11 +228,16 @@
     void mask.offsetWidth;
     mask.classList.add('vnfx-in');
     return new Promise(function (resolve) {
-      setTimeout(function () {
+      var run = { t1: 0, t2: 0, resolve: resolve };
+      transRun = run;
+      run.t1 = setTimeout(function () {
+        if (transRun !== run) return;
         try { if (typeof mid === 'function') mid(); } catch (e) {}
         mask.classList.remove('vnfx-in');
         mask.classList.add('vnfx-out');
-        setTimeout(function () {
+        run.t2 = setTimeout(function () {
+          if (transRun !== run) return;
+          transRun = null;
           mask.className = 'vnfx-mask';
           resolve(true);
         }, half + 40);
@@ -281,6 +298,7 @@
 
   // ---- Camera effects: overlay layer ----
   var fxLayer = null, fxHold = Object.create(null);
+  var camfxTimers = [];   // delayed camera-fx nodes (the second flash of flash2)
   function ensureFxLayer() {
     ensureLayers();
     if (fxLayer) return fxLayer;
@@ -301,13 +319,30 @@
     if (fxHold[key] && fxHold[key].parentNode) fxHold[key].parentNode.removeChild(fxHold[key]);
     fxHold[key] = n;
   }
+  // Pending pulse restores, one per target; a newer scene filter / effect / cleanup cancels them
+  var pulseTimers = [];
+  function cancelPulse(t) {
+    pulseTimers = pulseTimers.filter(function (x) {
+      if (t && x.t !== t) return true;
+      clearTimeout(x.timer);
+      return false;
+    });
+  }
   function stageFilterPulse(css, ms, hold) {
     stageTargets().forEach(function (t) {
+      cancelPulse(t);
       var base = t.getAttribute('data-vnfx-base');
       if (base === null) { base = t.style.filter || ''; t.setAttribute('data-vnfx-base', base); }
       t.style.transition = 'filter ' + Math.round(ms / (hold ? 1 : 2)) + 'ms ease';
       t.style.filter = (base && base !== 'none' ? base + ' ' : '') + css;
-      if (!hold) setTimeout(function () { t.style.filter = base; }, Math.round(ms / 2));
+      if (!hold) {
+        var job = { t: t, timer: 0 };
+        job.timer = setTimeout(function () {
+          pulseTimers = pulseTimers.filter(function (x) { return x !== job; });
+          t.style.filter = base;
+        }, Math.round(ms / 2));
+        pulseTimers.push(job);
+      }
     });
   }
   function camfx(id) {
@@ -318,7 +353,11 @@
       case 'flash': addNode('vnfx-cf-flash', 'background:' + p.color + ';--vnfx-peak:' + (p.peak || 0.9), ms); break;
       case 'flash2':
         addNode('vnfx-cf-flash', 'background:' + p.color + ';--vnfx-peak:' + (p.peak || 0.9), ms / 2);
-        setTimeout(function () { addNode('vnfx-cf-flash', 'background:' + p.color + ';--vnfx-peak:' + (p.peak || 0.9), ms / 2); }, ms / 2);
+        var second = setTimeout(function () {
+          camfxTimers = camfxTimers.filter(function (x) { return x !== second; });
+          addNode('vnfx-cf-flash', 'background:' + p.color + ';--vnfx-peak:' + (p.peak || 0.9), ms / 2);
+        }, ms / 2);
+        camfxTimers.push(second);   // cancelled by clearCamfx()
         break;
       case 'vignette': {
         var size = p.size !== undefined ? p.size : 0.45;
@@ -371,6 +410,7 @@
   }
   function releaseStageFilter(ms) {
     stageTargets().forEach(function (t) {
+      cancelPulse(t);
       var base = t.getAttribute('data-vnfx-base');
       t.style.transition = 'filter ' + (ms || 600) + 'ms ease';
       t.style.filter = base || '';
@@ -378,6 +418,7 @@
     });
   }
   function clearCamfx() {
+    camfxTimers.forEach(clearTimeout); camfxTimers = [];
     Object.keys(fxHold).forEach(function (k) { if (fxHold[k] && fxHold[k].parentNode) fxHold[k].parentNode.removeChild(fxHold[k]); delete fxHold[k]; });
     if (fxLayer) fxLayer.innerHTML = '';
     releaseStageFilter(300);
@@ -447,8 +488,12 @@
   }
 
   // ---------------------------------------------------------------- Cleanup
+  var sfxTimers = [];   // delayed performance sound effects
   function clear() {
+    // Sound-only shows may never have created the effect layers, so cancel pending sounds first
+    sfxTimers.forEach(clearTimeout); sfxTimers = [];
     if (!overlay) return;
+    cancelTransition();
     filter('none', 300);
     particles('none');
     cur.cinema = false;
@@ -484,7 +529,10 @@
     vn.registerHook('sfx', function (a) {
       if (!a || !a.id || !window.DemoVNAudio || !window.DemoVNAudio.play) return [];
       var go = function () { window.DemoVNAudio.play(a.id, { gain: a.gain }); };
-      if (a.delay) setTimeout(go, a.delay); else go();
+      if (a.delay) {
+        var t = setTimeout(function () { sfxTimers = sfxTimers.filter(function (x) { return x !== t; }); go(); }, a.delay);
+        sfxTimers.push(t);
+      } else go();
       return [];
     });
     return true;

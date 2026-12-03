@@ -7,14 +7,21 @@ const vm = require('node:vm');
 const projectRoot = path.resolve(__dirname, '..', '..');
 const loaderSource = fs.readFileSync(path.join(projectRoot, 'static', 'gal', 'gal-loader.js'), 'utf8');
 
-function createHarness({ curtainOff = false, pet = false } = {}) {
+function createHarness({ curtainOff = false, pet = false, failOnce = '' } = {}) {
     const added = [];
     const listeners = new Map();
     const channels = [];
+    let failed = false;
     const head = {
         appendChild(node) {
             added.push(node);
-            if (node.tag === 'script') queueMicrotask(() => node.onload && node.onload());
+            if (node.tag !== 'script') return;
+            // failOnce: that script fails the first time; the curtain sets its global when it runs.
+            if (failOnce && node.src.startsWith(failOnce + '?') && !failed) { failed = true; queueMicrotask(() => node.onerror()); return; }
+            queueMicrotask(() => {
+                if (node.src.startsWith('/static/gal/gal-curtain.js?')) window.nekoGalCurtain = {};
+                if (node.onload) node.onload();
+            });
         },
     };
     const document = {
@@ -57,6 +64,7 @@ test('nothing from the staging stack loads with the page', async () => {
 test('a stage message that starts a show loads the stack in order, versioned', async () => {
     const h = createHarness();
     h.stage({ kind: 'snapshot', storyId: 's1' });
+    h.stage({ kind: 'line', text: 'x' });
     await flush();
     const scripts = h.scripts();
     assert.equal(scripts.length, 11);
@@ -65,7 +73,6 @@ test('a stage message that starts a show loads the stack in order, versioned', a
     assert.ok(h.added.filter((n) => n.tag === 'script').every((n) => n.async === false));
     assert.equal(h.added.filter((n) => n.tag === 'link').length, 2);
     // The messages that arrived before the curtain existed are handed to it.
-    h.stage({ kind: 'line', text: 'x' });
     assert.deepEqual(Array.from(h.window.nekoGalLoader.drain(), (d) => d.kind), ['snapshot', 'line']);
 });
 
@@ -88,14 +95,27 @@ test('with the curtain switched off nothing loads', async () => {
     assert.deepEqual(h.added, []);
 });
 
-test('desktop pet window: an active mirror request from the theater also loads it', async () => {
+test('desktop pet window: stage messages are the only trigger (no mirror listener)', async () => {
     const h = createHarness({ pet: true });
-    const mirror = h.channels.find((c) => c.name === 'neko-gal-mirror');
-    assert.ok(mirror);
-    mirror.onmessage({ data: { t: 'alive' } });
-    await flush();
-    assert.deepEqual(h.added, []);
-    mirror.onmessage({ data: { t: 'props', props: { theaterPresentation: { active: true } } } });
+    assert.equal(h.channels.find((c) => c.name === 'neko-gal-mirror'), undefined);
+    h.stage({ kind: 'snapshot' });
     await flush();
     assert.equal(h.scripts().length, 11);
+});
+
+test('a failed script is retried on the next show start; loaded ones are not added again', async () => {
+    const h = createHarness({ failOnce: '/static/gal/gal-curtain.js' });
+    h.stage({ kind: 'snapshot', storyId: 's1' });
+    await flush();
+    assert.equal(h.scripts().length, 11);
+    assert.equal(h.window.nekoGalLoader.loaded(), false);
+    // Messages that do not start a show are no longer queued for nobody.
+    h.stage({ kind: 'waiting', on: true });
+    assert.deepEqual(Array.from(h.window.nekoGalLoader.drain(), (d) => d.kind), []);
+    // The next show-start message loads only the script that failed.
+    h.stage({ kind: 'line', text: 'x' });
+    await flush();
+    assert.deepEqual(h.scripts().slice(11), ['/static/gal/gal-curtain.js?v=abc']);
+    assert.equal(h.window.nekoGalLoader.loaded(), true);
+    assert.deepEqual(Array.from(h.window.nekoGalLoader.drain(), (d) => d.kind), ['line']);
 });

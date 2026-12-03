@@ -41,8 +41,10 @@ class SourcesMixin(object):
     def _sources_prefs(self):
         try:
             with open(PREFS_FILE, 'r', encoding='utf-8') as f:
-                d = json.load(f) or {}
+                d = json.load(f)
         except Exception:
+            d = {}
+        if not isinstance(d, dict):   # e.g. [1]: treat as an invalid file and use the defaults
             d = {}
         out = dict(DEFAULTS)
         for k, opts in CHOICES.items():

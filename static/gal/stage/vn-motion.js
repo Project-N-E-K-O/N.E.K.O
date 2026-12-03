@@ -132,6 +132,7 @@
   // ---------------------------------------------------------------- Tween pool
 
   var activeTweens = [];
+  var relayoutPending = false;   // a resize landed during an animation; re-lay out once it ends
 
   function stopTweens() {
     for (var i = 0; i < activeTweens.length; i++) activeTweens[i].cancelled = true;
@@ -165,6 +166,8 @@
           var idx = activeTweens.indexOf(token);
           if (idx >= 0) activeTweens.splice(idx, 1);
           if (onDone) { try { onDone(); } catch (e3) { /* ignore */ } }
+          // a resize arrived mid-animation: re-lay out now that the last animation has finished
+          if (relayoutPending && activeTweens.length === 0) { relayoutPending = false; rescheduleForResize(); }
           resolve(true);
           return;
         }
@@ -227,7 +230,10 @@
     poseFrame.t = tNow;
     var writes = poseFrame.writes = {};
     var realSet = coreModel.setParameterValueById;
+    // __core: the real model, for lookups that need parameter metadata (indexes, ranges, the
+    // adapter's per-core profile cache); values are still read and written through this wrapper
     var cm = {
+      __core: coreModel,
       getParameterValueById: function (id) { return id in writes ? writes[id] : coreModel.getParameterValueById(id); },
       setParameterValueById: function (id, v) { writes[id] = v; return realSet.call(coreModel, id, v); }
     };
@@ -302,8 +308,10 @@
   function updateMouthMute(t) {
     var dt = mouthMuteT ? Math.min(100, Math.max(0, t - mouthMuteT)) : 16;
     mouthMuteT = t;
-    var goal = mouthYielded ? 1 : 0;
-    var step = dt / (mouthYielded ? 180 : 320);
+    // Desktop voice (host lip sync) also frees the mouth, so the whole-mouth switches must fade out then too
+    var speaking = mouthYielded || hostLipSync();
+    var goal = speaking ? 1 : 0;
+    var step = dt / (speaking ? 180 : 320);
     mouthMute = goal > mouthMute ? Math.min(goal, mouthMute + step) : Math.max(goal, mouthMute - step);
   }
   var faceOwnToken = null;
@@ -552,21 +560,32 @@
   /** Non-Yui models: write one value computed by the rig (Yui units: +-1 / 0..1, eye open 0..1.5 default 1) to the matching channel */
   function foreignWrite(coreModel, pid, v, w) {
     var A = window.NekoParamAdapter;
+    // Resolve channels / ranges on the real model (the per-frame pose wrapper has no metadata),
+    // but write through coreModel so the frame's second override call replays the same values
+    var core = coreModel.__core || coreModel;
     if (EYE_OPEN[pid]) {
-      // Eye open: almost every model has the standard ID; clamp to this model's own range (max 1 on some models, 1.3 on others)
+      // Eye open: clamp to this model's own range (max 1 on some models, 1.3 on others). The adapter's
+      // binding is the standard ID when it really exists, else the EyeBlink group's eye for that side.
       try {
-        var idx = coreModel.getParameterIndex ? coreModel.getParameterIndex(pid) : 0;
-        if (idx < 0) return;
-        var lo = coreModel.getParameterMinimumValue ? coreModel.getParameterMinimumValue(idx) : 0;
-        var hi = coreModel.getParameterMaximumValue ? coreModel.getParameterMaximumValue(idx) : 1;
+        var em = A && A.profile ? A.profile(core) : null;
+        em = em && em.map && em.map[EYE_OPEN[pid]];
+        var eid = pid, lo, hi;
+        if (em) { eid = em.id; lo = em.lo; hi = em.hi; }
+        else {
+          if (A) return;   // the adapter found no real eye parameter (missing IDs may get virtual indexes)
+          var idx = core.getParameterIndex ? core.getParameterIndex(pid) : 0;
+          if (idx < 0) return;
+          lo = core.getParameterMinimumValue ? core.getParameterMinimumValue(idx) : 0;
+          hi = core.getParameterMaximumValue ? core.getParameterMaximumValue(idx) : 1;
+        }
         var raw = Math.max(lo, Math.min(hi, v));
-        coreModel.setParameterValueById(pid, w >= 0.999 ? raw : lerp(coreModel.getParameterValueById(pid) || 0, raw, w));
+        coreModel.setParameterValueById(eid, w >= 0.999 ? raw : lerp(coreModel.getParameterValueById(eid) || 0, raw, w));
       } catch (e) { /* ignore */ }
       return;
     }
     var ch = RIG_CHANNEL[pid];
     if (!ch || !A) return;
-    var r = A.rawOf(coreModel, ch, v);   // [real parameter ID, value]; null when this model lacks the channel
+    var r = A.rawOf(core, ch, v);   // [real parameter ID, value]; null when this model lacks the channel
     if (!r) return;
     try { coreModel.setParameterValueById(r[0], w >= 0.999 ? r[1] : lerp(coreModel.getParameterValueById(r[0]) || 0, r[1], w)); } catch (e) { /* ignore */ }
   }
@@ -1139,12 +1158,20 @@
     });
   };
 
+  // Show generation: bumped by begin(), so the fade-out of an earlier end() (the caller does not
+  // await it) can never reset the show that started after it.
+  var showGen = 0;
+  var endPending = false;   // an end() whose fade-out has not reset the stage yet
+
   /** Enter VN mode: disable mouse tracking, install the pose hook, compose at 62%. */
   api.begin = function () {
+    showGen++;
     return api.ready().then(function (ok) {
       if (!ok) return false;
       var g = getManager();
       if (!getStage()) return false;
+      // The previous show is still fading out: finish its cleanup now (this also cancels that fade)
+      if (endPending) api.reset();
 
       try {
         // Capture only once, when no session holds the original value.
@@ -1198,15 +1225,17 @@
     var g = window.live2dManager;
     var s = getStage();
     var canAnimate = !!(g && s && s.alpha !== undefined);
+    var gen = showGen;
+    endPending = true;
 
     var p = canAnimate
       ? tween(420, function (t) {
           try { s.alpha = lerp(s.alpha, 0, t); } catch (e) { /* ignore */ }
-        }).then(function () { return api.reset(); })
+        }).then(function () { return gen === showGen ? api.reset() : false; })   // a newer show owns the stage now
       : api.reset();
 
     return p.then(function () {
-      started = false;
+      if (gen === showGen) started = false;
       return true;
     });
   };
@@ -1232,6 +1261,8 @@
    */
   api.reset = function () {
     stopTweens();
+    endPending = false;
+    relayoutPending = false;
     clearTrail();
     currentExpression = null;
     currentGesture = null;
@@ -1903,10 +1934,11 @@
     resizeTimer = setTimeout(function () {
       resizeTimer = null;
       if (!started) return;
-      // running animations are not interrupted; they finish on their own
-      if (activeTweens.length > 0) return;
+      // running animations are not interrupted; they finish on their own, then the re-layout runs
+      if (activeTweens.length > 0) { relayoutPending = true; return; }
       requestAnimationFrame(function () {
-        if (!started || !getStage() || activeTweens.length > 0) return;
+        if (!started || !getStage()) return;
+        if (activeTweens.length > 0) { relayoutPending = true; return; }
         // the engine has relaid out the model for the new viewport, so calibration must be redone
         var keepShot = currentShot;
         var keepDx = view.dx;

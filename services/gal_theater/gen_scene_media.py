@@ -226,6 +226,23 @@ class SceneMediaMixin(object):
             json.dump(st['index'], f, ensure_ascii=False, indent=1)
         os.replace(tmp, INDEX_FILE)
 
+    def _media_commit_index(self, key, entry):
+        """Store one index entry and save; on a failed save the entry is rolled back.
+
+        Call with the state lock held, so nothing else sees an entry that is not on disk.
+        """
+        index = self._media_state()['index']
+        had, old = key in index, index.get(key)
+        index[key] = entry
+        try:
+            self._media_save_index()
+        except BaseException:
+            if had:
+                index[key] = old
+            else:
+                index.pop(key, None)
+            raise
+
     # ------------------------------------------------------------ entry points
     def media_start(self, payload):
         """POST /theater-gen/media {text, lines?, want: ['bg', 'bgm']}"""
@@ -262,7 +279,9 @@ class SceneMediaMixin(object):
                 if want == ['bg'] and cached.get('bg_failed_at') and time.time() - cached['bg_failed_at'] < 600:
                     return 200, {'ok': True, 'cached': True, 'media_id': None, 'key': key, 'result': cached}
             for j in st['jobs'].values():
-                if j['key'] == key and j['state'] in ('queued', 'card', 'bg', 'bgm'):
+                # Only a job that makes every kind asked for now is shared; otherwise queue one.
+                if (j['key'] == key and j['state'] in ('queued', 'card', 'bg', 'bgm')
+                        and set(want) <= set(j.get('want') or ())):
                     return 200, {'ok': True, 'cached': False, 'media_id': j['id'], 'key': key}
             mid = 'md-' + uuid.uuid4().hex[:10]
             job = {'id': mid, 'key': key, 'text': text, 'lines': payload.get('lines'),
@@ -314,15 +333,14 @@ class SceneMediaMixin(object):
                 except Exception as e:
                     job['result']['bgm'] = {'error': str(e)[:120]}
                     self._media_note(job, 'BGM 失败：%s' % str(e)[:80])
-            job['state'] = 'done'
             with st['lock']:
                 old = st['index'].get(job['key']) or {}
                 merged = dict(old)
                 merged.update({k: v for k, v in job['result'].items()
                                if not (isinstance(v, dict) and v.get('error'))})
                 merged['updated'] = _now()
-                st['index'][job['key']] = merged
-                self._media_save_index()
+                self._media_commit_index(job['key'], merged)
+            job['state'] = 'done'   # only once the index that makes it reusable is on disk
         except Exception as e:
             job['state'] = 'failed'
             job['error'] = str(e)[:160]
@@ -349,7 +367,11 @@ class SceneMediaMixin(object):
                     response_format={'type': 'json_object'}, thinking={'type': 'disabled'})
                 content = getattr(reply, 'content', reply) or ''
                 data, _rep = repair_json(content)
-                if isinstance(data, dict) and (data.get('bg') or data.get('bgm')):
+                # Nested objects are checked here, so a wrong-typed answer is retried and
+                # then replaced by the local card instead of failing the whole job.
+                if (isinstance(data, dict) and isinstance(data.get('bg'), dict)
+                        and isinstance(data['bg'].get('prompt'), str) and data['bg']['prompt'].strip()
+                        and isinstance(data.get('bgm') or {}, dict)):
                     break
                 data = None
             except Exception as e:  # noqa: BLE001
@@ -521,7 +543,7 @@ class SceneMediaMixin(object):
     # ------------------------------------------------------------ (3) music
     @staticmethod
     def _commit_free_gb():
-        """Memory the system can still commit, in GB (Windows; 99 elsewhere). ACE needs about 12 GB."""
+        """Memory the system can still commit, in GB, or None when it cannot be read. ACE needs about 12 GB."""
         class MS(ctypes.Structure):
             _fields_ = [('dwLength', ctypes.c_ulong), ('dwMemoryLoad', ctypes.c_ulong),
                         ('ullTotalPhys', ctypes.c_ulonglong), ('ullAvailPhys', ctypes.c_ulonglong),
@@ -531,10 +553,15 @@ class SceneMediaMixin(object):
         m = MS()
         m.dwLength = ctypes.sizeof(MS)
         try:
-            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
-            return m.ullAvailPageFile / 1024 ** 3   # remaining commit charge
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+                return m.ullAvailPageFile / 1024 ** 3   # remaining commit charge
         except Exception:  # noqa: BLE001
-            return 99.0
+            pass
+        try:   # elsewhere: available RAM plus free swap
+            import psutil
+            return (psutil.virtual_memory().available + psutil.swap_memory().free) / 1024 ** 3
+        except Exception:  # noqa: BLE001
+            return None   # unknown is never read as "enough"
 
     def _wait_for_memory(self, need_gb=16.0, limit=600):
         """Wait up to ``limit`` seconds for other large jobs to free memory, then give up.
@@ -544,6 +571,8 @@ class SceneMediaMixin(object):
         t0 = time.time()
         while True:
             free = self._commit_free_gb()
+            if free is None:
+                raise RuntimeError('memory_unknown')
             if free >= need_gb:
                 return free
             if time.time() - t0 > limit:
@@ -717,14 +746,15 @@ class SceneCGMixin(object):
         # A character named in the shot is drawn from their reference sheet. With no name but a
         # person in the shot, use the heroine on stage; a pure prop close-up has no reference.
         who_text = ' '.join([job['result'].get('show') or '', job['result'].get('line') or '', body])
-        ref, ref_name = IQ.ref_for_names(who_text)
+        ref = ref_name = None
+        # The heroine on stage comes first: a generic word like "her" must not pick up
+        # another character's sheet just because that character is also mentioned.
+        shows_her = any(w in who_text for w in ('她', 'girl', 'her ', 'hand', 'face', '手', '脸', '耳'))
+        cid, _ = self._heroine_card(job.get('heroine'))
+        if cid and (kind != 'item' or shows_her or job.get('heroine') in who_text):
+            ref, ref_name = IQ.cast_ref(cid), job.get('heroine')
         if not ref:
-            shows_her = any(w in who_text for w in ('她', 'girl', 'her ', 'hand', 'face', '手', '脸', '耳'))
-            if kind != 'item' or shows_her:
-                # Fall back to the character on stage only: never to another character's sheet.
-                cid, _ = self._heroine_card(job.get('heroine'))
-                if cid:
-                    ref, ref_name = IQ.cast_ref(cid), job.get('heroine')
+            ref, ref_name = IQ.ref_for_names(who_text)
         job['result']['ref_name'] = ref_name if ref else None
         prompt, mk = IQ.build_cg_prompt(body, kind, job.get('scene') or '', bool(ref))
         job['result']['body'] = body
@@ -743,10 +773,9 @@ class SceneCGMixin(object):
         with open(os.path.join(GEN_DIR, name), 'wb') as f:
             f.write(img)
         job['result']['cg'] = {'url': GEN_URL + name, 'model': cfg['model'], 'bytes': len(img)}
-        job['state'] = 'done'
-        self._media_note(job, '插图完成')
         with st['lock']:
             entry = dict(job['result'])
             entry['updated'] = _now()
-            st['index'][job['key']] = entry
-            self._media_save_index()
+            self._media_commit_index(job['key'], entry)
+        job['state'] = 'done'   # only once the index that makes it reusable is on disk
+        self._media_note(job, '插图完成')

@@ -47,23 +47,33 @@
     l.href = withVersion(href);
     document.head.appendChild(l);
   }
+  // Scripts that already ran: a retry after a failed batch only adds the ones that failed
+  // (running a module twice would register its listeners twice).
+  var loaded = {};
   function addScript(src) {
+    if (loaded[src]) return Promise.resolve(true);
     return new Promise(function (resolve) {
       var s = document.createElement('script');
       s.src = withVersion(src);
       s.async = false;   // keep execution order: later modules read globals set by earlier ones
-      s.onload = function () { resolve(true); };
-      s.onerror = function () { resolve(false); };
+      s.onload = function () { loaded[src] = true; resolve(true); };
+      s.onerror = function () { if (s.parentNode) s.parentNode.removeChild(s); resolve(false); };
       document.head.appendChild(s);
     });
   }
 
-  var loading = null, pending = [];
+  var loading = null, pending = [], styled = false;
   function load() {
     if (loading) return loading;
-    STYLES.forEach(addStyle);
+    if (!styled) { styled = true; STYLES.forEach(addStyle); }
     // async=false scripts run in insertion order; wait for all of them.
-    loading = Promise.all(SCRIPTS.map(addScript)).then(function () { return !!global.nekoGalCurtain; });
+    loading = Promise.all(SCRIPTS.map(addScript)).then(function () {
+      if (global.nekoGalCurtain) return true;
+      // A script failed (network blip, server restarting): drop the queued messages and let the
+      // next show-start message try again, instead of queueing every later message forever.
+      loading = null; pending = [];
+      return false;
+    });
     return loading;
   }
   // Called synchronously by gal-curtain.js as it initialises, so the queued messages are
@@ -80,7 +90,7 @@
   }
 
   global.addEventListener('neko:theater-stage', function (ev) { onMessage((ev && ev.detail) || null); });
-  var stageChan = null, mirrorChan = null;
+  var stageChan = null;
   try {
     stageChan = new BroadcastChannel('neko-gal-curtain');
     stageChan.onmessage = function (ev) {
@@ -88,22 +98,10 @@
       if (global.nekoGalCurtain) { stageChan.close(); stageChan = null; }
     };
   } catch (e) { stageChan = null; }
-  // Desktop pet window: the theater's first mirror request also counts as a show start.
-  if (global.__LANLAN_IS_ELECTRON_PET__ === true) {
-    try {
-      mirrorChan = new BroadcastChannel('neko-gal-mirror');
-      mirrorChan.onmessage = function (ev) {
-        var msg = (ev && ev.data) || {};
-        if (!loading && msg.t === 'props' && msg.props && msg.props.theaterPresentation
-            && msg.props.theaterPresentation.active && enabled()) {
-          load().then(function () {
-            if (mirrorChan) { mirrorChan.close(); mirrorChan = null; }
-            // gal-mirror.js announced itself on load ('sync'): the theater resends its props.
-          });
-        }
-      };
-    } catch (e) { mirrorChan = null; }
-  }
+  // Desktop pet window: no separate trigger for the theater's mirror requests ('props' on
+  // 'neko-gal-mirror'). The chat window only sends them once gal-mirror.js in this window has
+  // announced itself, and gal-mirror.js is part of the stack loaded above, so the stage
+  // messages always start the load first.
 
   global.nekoGalLoader = { load: load, drain: drain, loaded: function () { return !!global.nekoGalCurtain; } };
 })(window);

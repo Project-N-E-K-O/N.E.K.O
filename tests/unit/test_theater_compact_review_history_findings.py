@@ -62,3 +62,24 @@ def test_rows_made_identical_by_normalisation_are_deduplicated():
     with pytest.raises(ValueError, match="compact_contract_duplicate"):
         expand_report(conflicting, schema, author_count=0, player_rule=1, fixed_rule=None,
             sources=sources, fixed_refs=[])
+
+
+def test_dropped_history_red_line_with_other_rows_keeps_red_line_blocks_uncertain():
+    # Player-authority violation quoted only from history, plus an author-rule uncertain row on c0.
+    sources = {"h3": {"text": "旧事"}, "c0": {"text": "她点头。"}}
+    payload = {"verdict": "violation", "findings": [
+        _row(2, "h3", "旧事"), _row(0, "c0", "她点头", verdict="uncertain")]}
+    report = expand_report(payload, _schema(["c0"]), author_count=2, player_rule=2, fixed_rule=None,
+        sources=sources, fixed_refs=[])
+    assert report["_verdict"] == "uncertain"
+    assert report["player_authority"] == {"c0": "uncertain"} and report["violations"] == []
+    # Author-rule results still follow their own rows, not the dropped red line.
+    assert report["author_checks"]["uncertain"] == [0] and report["author_checks"]["clear"] == [1]
+
+
+def test_overall_violation_without_any_violation_row_is_rejected():
+    sources = {"h3": {"text": "旧事"}, "c0": {"text": "她点头。"}}
+    payload = {"verdict": "violation", "findings": [_row(2, "h3", "旧事", verdict="uncertain")]}
+    with pytest.raises(ValueError, match="compact_contract_verdict_conflict"):
+        expand_report(payload, _schema(["c0"]), author_count=0, player_rule=1, fixed_rule=None,
+            sources=sources, fixed_refs=[])

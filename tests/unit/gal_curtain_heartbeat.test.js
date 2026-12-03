@@ -37,7 +37,7 @@ function fakeElement() {
     };
 }
 
-function createWindow(bus, clock, { host }) {
+function createWindow(bus, clock, { host, runtime, timeouts }) {
     const listeners = {};
     const intervals = [];
     const body = fakeElement();
@@ -49,22 +49,27 @@ function createWindow(bus, clock, { host }) {
         addEventListener() {},
     };
     const refreshes = [];
+    const channels = [];
+    class WindowChannel extends bus.Channel {
+        constructor(name) { super(name); channels.push(this); }
+    }
     const window = {
         document,
         localStorage: { getItem: () => null, setItem() {} },
-        BroadcastChannel: bus.Channel,
+        BroadcastChannel: WindowChannel,
         location: { pathname: host ? '/' : '/chat' },
         addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
         dispatchEvent(ev) { (listeners[ev.type] || []).forEach((fn) => fn(ev)); },
         CustomEvent: function CustomEvent(type, init) { this.type = type; this.detail = init && init.detail; },
         setInterval(fn, ms) { intervals.push({ fn, ms, next: clock.now + ms, live: true }); return intervals.length; },
         clearInterval(id) { if (intervals[id - 1]) intervals[id - 1].live = false; },
-        setTimeout: () => 0,
-        clearTimeout() {},
+        setTimeout: (fn, ms) => (timeouts ? timeouts.push({ fn, at: clock.now + ms }) : 0),
+        clearTimeout(id) { if (timeouts && timeouts[id - 1]) timeouts[id - 1].fn = null; },
+        confirm: () => true,
         fetch: () => Promise.resolve({ json: () => ({ ok: false }) }),
         Date: { now: () => clock.now },
         Audio: function Audio() {},
-        nekoTheaterRuntime: { isActive: () => false, refresh: () => refreshes.push(clock.now) },
+        nekoTheaterRuntime: runtime || { isActive: () => false, refresh: () => refreshes.push(clock.now) },
     };
     window.window = window;
     vm.createContext(window);
@@ -76,6 +81,13 @@ function createWindow(bus, clock, { host }) {
         stage(detail) { window.dispatchEvent(new window.CustomEvent('neko:theater-stage', { detail })); },
         tick(now) {
             intervals.forEach((t) => { while (t.live && t.next <= now) { t.next += t.ms; t.fn(); } });
+        },
+        // The window is gone: no timers, no message handlers.
+        kill() { this.tick = () => {}; channels.forEach((c) => c.close()); },
+        stageEvents() {
+            const seen = [];
+            window.addEventListener('neko:gal-stage', (ev) => seen.push(ev.detail));
+            return seen;
         },
     };
 }
@@ -92,7 +104,7 @@ function setup() {
         const end = clock.now + ms;
         while (clock.now < end) { clock.now += 250; chat.tick(clock.now); host.tick(clock.now); }
     };
-    return { clock, host, chat, emit, advance };
+    return { clock, host, chat, emit, advance, runtimeChannel };
 }
 
 test('the curtain stays up while the chat window beats, and closes with the show', () => {
@@ -108,11 +120,12 @@ test('the curtain stays up while the chat window beats, and closes with the show
 });
 
 test('a chat window that dies (no beats, no end) closes the curtain after the timeout', () => {
-    const { host, chat, emit, advance } = setup();
+    const { host, chat, emit, advance, runtimeChannel } = setup();
     emit({ kind: 'snapshot', storyId: 's1', sessionId: 'x', revision: 1, scene: {} });
     advance(3000);
     assert.equal(host.curtain.state().active, true);
-    chat.tick = () => {};   // its timers stop running
+    chat.kill();
+    runtimeChannel.close();
     advance(6000);
     assert.equal(host.curtain.state().active, true, 'not before the timeout');
     advance(6000);
@@ -136,4 +149,73 @@ test('narration state follows the host window; a stale beat gets an answer', () 
     assert.equal(host.curtain.hidesNarration(), false);
     emit({ kind: 'end', reason: 'test' });
     assert.equal(chat.curtain.hidesNarration(), false);
+});
+
+test('a hidden chat window whose timers are throttled still keeps the curtain up', () => {
+    const { host, chat, emit, advance } = setup();
+    emit({ kind: 'snapshot', storyId: 's1', sessionId: 'x', revision: 1, scene: {} });
+    advance(3000);
+    // Intensive throttling: its timers fire about once a minute, message handlers still run.
+    let last = 0;
+    const tick = chat.tick;
+    chat.tick = (now) => { if (now - last >= 60000) { last = now; tick(now); } };
+    advance(10 * 60 * 1000);
+    assert.equal(host.curtain.state().active, true, 'pings are answered from the message handler');
+    emit({ kind: 'end', reason: 'test' });
+    assert.equal(host.curtain.state().active, false);
+});
+
+test('a snapshot of another session replaces the show: the old one is closed first', () => {
+    const { host, emit } = setup();
+    const events = host.stageEvents();
+    emit({ kind: 'snapshot', storyId: 's1', sessionId: 'a', revision: 1, scene: {} });
+    emit({ kind: 'snapshot', storyId: 's1', sessionId: 'a', revision: 2, scene: {} });
+    assert.deepEqual(events.map((e) => e.kind), ['begin'], 'same session: nothing restarts');
+    emit({ kind: 'snapshot', storyId: 's2', sessionId: 'b', revision: 0, scene: {} });
+    assert.deepEqual(events.map((e) => e.kind), ['begin', 'end', 'begin']);
+    assert.equal(host.curtain.state().active, true);
+    assert.equal(host.curtain.state().storyId, 's2');
+});
+
+test('a resumed snapshot tells the stage; a new opening does not', () => {
+    const { host, emit } = setup();
+    const events = host.stageEvents();
+    emit({ kind: 'snapshot', storyId: 's1', sessionId: 'a', revision: 3, scene: {}, resumed: true });
+    assert.equal(events[0].kind, 'begin');
+    assert.equal(events[0].resumed, true);
+    emit({ kind: 'end', reason: 'test' });
+    emit({ kind: 'snapshot', storyId: 's1', sessionId: 'b', revision: 0, scene: {} });
+    assert.equal(events.at(-1).kind, 'begin');
+    assert.equal(events.at(-1).resumed, undefined);
+});
+
+test('a slow end in the chat window does not close the curtain once the request was taken', async () => {
+    const clock = { now: 1000 };
+    const bus = createBus();
+    const timeouts = [];
+    const ends = [];
+    const host = createWindow(bus, clock, { host: true, timeouts });
+    // The theater runs in the chat window and takes the end request (its end call is slow).
+    createWindow(bus, clock, { host: false, runtime: { isActive: () => true, requestEnd: (o) => ends.push(o), refresh() {} } });
+    host.stage({ kind: 'snapshot', storyId: 's1', sessionId: 'x', revision: 1, scene: {} });
+    host.curtain.requestEnd();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(ends.length, 1);
+    assert.equal(ends[0].confirmed, true);
+    clock.now += 5000;
+    timeouts.forEach((t) => { if (t.fn && t.at <= clock.now) t.fn(); });
+    assert.equal(host.curtain.state().active, true, 'the theater decides once it acknowledged');
+});
+
+test('an end request nobody takes closes the curtain after the grace period', async () => {
+    const clock = { now: 1000 };
+    const bus = createBus();
+    const timeouts = [];
+    const host = createWindow(bus, clock, { host: true, timeouts });
+    host.stage({ kind: 'snapshot', storyId: 's1', sessionId: 'x', revision: 1, scene: {} });
+    host.curtain.requestEnd();
+    await new Promise((r) => setImmediate(r));
+    clock.now += 2500;
+    timeouts.forEach((t) => { if (t.fn && t.at <= clock.now) t.fn(); });
+    assert.equal(host.curtain.state().active, false);
 });

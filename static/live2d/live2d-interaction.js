@@ -2460,8 +2460,9 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
             // 长按但没有发生真实移动，不得被当作拖拽结算或重新触发 Peek。
             if (!hasMoved) return;
             // GAL show: the drag was blocked (staging owns her position); nothing to settle or save,
-            // even if the show ended before the button was released.
-            if (galDragBlocked || (document.body && document.body.classList.contains('neko-gal-curtain-on'))) return;
+            // even if the show ended before the button was released. A drag that moved before the
+            // curtain came up and was never blocked settles and saves as usual.
+            if (galDragBlocked) return;
 
             const settlementOptions = {
                 startScreenPoint: dragHintStartPointer

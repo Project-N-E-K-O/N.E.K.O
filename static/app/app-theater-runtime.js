@@ -647,7 +647,7 @@
     // Desktop: static/gal/gal-mirror.js in the pet window shows this same furball box on
     // her layer while a GAL show runs (no curtain hole, no trail when dragged). While it is
     // alive this window mirrors its view props there and stays hidden; input comes back.
-    var mirrorChan = null, mirrorAliveAt = 0, mirrorHidden = false, mirrorLast = '';
+    var mirrorChan = null, mirrorAliveAt = 0, mirrorHidden = false, mirrorLast = '', mirrorWatch = 0;
     try { mirrorChan = new BroadcastChannel('neko-gal-mirror'); } catch (_) { mirrorChan = null; }
     function mirrorActive() {
         var c = window.nekoGalCurtain;
@@ -664,11 +664,20 @@
         if (!mirrorHidden && state.phase !== 'loading') {
             mirrorHidden = true;
             window.__nekoGalChatHidden = true;
+            // The pet window may go silent (renderer hung or crashed, no 'alive' with on: false)
+            // while the show waits for input or a click, when nothing renders: bring this window
+            // back on its own instead of leaving it hidden. releaseMirror() is idempotent and sends 'stop'.
+            window.clearInterval(mirrorWatch);
+            mirrorWatch = window.setInterval(function () {
+                if (!mirrorHidden) { window.clearInterval(mirrorWatch); mirrorWatch = 0; return; }
+                if (!mirrorActive()) releaseMirror();
+            }, 1000);
             try { var c = window.nekoChatWindow; if (c && typeof c.hide === 'function') c.hide(); } catch (_) {}
         }
     }
     function releaseMirror() {
         mirrorLast = '';
+        window.clearInterval(mirrorWatch); mirrorWatch = 0;
         if (mirrorChan) { try { mirrorChan.postMessage({ t: 'stop' }); } catch (_) {} }
         if (!mirrorHidden) return;
         mirrorHidden = false;
@@ -683,6 +692,7 @@
             // The pet window dropped the box (curtain closed there): bring this window back.
             if (m.on === false && mirrorHidden && state.active) {
                 mirrorHidden = false; window.__nekoGalChatHidden = false; mirrorLast = '';
+                window.clearInterval(mirrorWatch); mirrorWatch = 0;
                 try { var cw = window.nekoChatWindow; if (cw && typeof cw.show === 'function') cw.show(); } catch (_) {}
             }
             if (state.active && !was && mirrorActive()) { mirrorLast = ''; render(); }
@@ -770,7 +780,9 @@
             }, 100);
         });
     }
-    function applySnapshot(snapshot) {
+    // options.resumed: a saved session continued or restored after a reload; no opening
+    // performance follows, so the GAL stage brings her in at once instead of waiting for a line.
+    function applySnapshot(snapshot, options) {
         var session = snapshot.session || {};
         var participants = snapshot.participants || {};
         state.storyId = String(session.story_package_id || state.storyId);
@@ -785,7 +797,8 @@
         state.activityCatgirlName = String(participants.catgirl_name || '').trim();
         state.scene = snapshot.scene || null;
         emitStage('snapshot', { storyId: state.storyId, sessionId: state.sessionId, storyTitle: String(snapshot.story_title || state.storyTitle || ''),
-                                scene: state.scene, catgirlName: String(participants.catgirl_name || '') });
+                                scene: state.scene, catgirlName: String(participants.catgirl_name || ''),
+                                resumed: !!(options && options.resumed) });
         state.storyTitle = String(snapshot.story_title || state.storyTitle || state.storyId);
         state.suggestedInputs = Array.isArray(snapshot.suggested_inputs) ? snapshot.suggested_inputs.map(String) : [];
         state.invitationAcceptanceAvailable = snapshot.invitation_acceptance_available === true;
@@ -1118,7 +1131,7 @@
         var nextSessionId = String(message.session_id);
         if (!isCurrentLaunch(launchToken, nextStoryId, nextSessionId)) return false;
         state.tokenUsage = message.token_usage || null;
-        applySnapshot(snapshot);
+        applySnapshot(snapshot, { resumed: message.launch_action === 'continue' });
         state.history = buildCommittedHistory(snapshot);
         if (snapshot.end_receipt_id) state.pendingEnd = {
             story_id: state.storyId, session_id: state.sessionId, revision: state.revision,
@@ -1757,7 +1770,7 @@
             }
             if (restoreLaunchEpoch !== launchEpoch) return;
             if (!snapshot.ok || !snapshot.session) { try { window.sessionStorage.removeItem(POINTER_KEY); } catch (_) {} return; }
-            applySnapshot(snapshot);
+            applySnapshot(snapshot, { resumed: true });
             if (snapshot.end_receipt_id) state.pendingEnd = {
                 story_id: state.storyId,
                 session_id: state.sessionId,

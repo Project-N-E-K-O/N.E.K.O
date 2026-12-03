@@ -250,9 +250,15 @@ class GenService(SourcesMixin, SceneMediaMixin, SceneCGMixin, ExprBindingMixin):
         except ValueError:
             raise RuntimeError('model_bad_response')
 
-        choices = body.get('choices') or []
+        # Valid JSON of the wrong shape (e.g. {"choices": [null]}) is a bad response too.
+        choices = (body.get('choices') or []) if isinstance(body, dict) else None
+        if not isinstance(choices, list) or choices and not (
+                isinstance(choices[0], dict) and isinstance(choices[0].get('message') or {}, dict)):
+            raise RuntimeError('model_bad_response')
         content = (choices[0].get('message') or {}).get('content') if choices else ''
         usage = body.get('usage') or {}
+        if not isinstance(usage, dict):
+            usage = {}
         reply_usage = {k: usage.get(k) for k in ('prompt_tokens', 'completion_tokens', 'total_tokens')
                        if isinstance(usage.get(k), int)}
         reply = _Reply(content or '', body.get('model') or config['model'], reply_usage)

@@ -211,7 +211,8 @@
     if (!opts._loaded && !/^url\(/.test(url)) {
       return new Promise(function (res) {
         var img = new Image();
-        img.onload = img.onerror = function () { res(bg(url, id, Object.assign({}, opts, { _loaded: true }))); };
+        img.onload = function () { res(bg(url, id, Object.assign({}, opts, { _loaded: true }))); };
+        img.onerror = function () { res(false); };   // keep the old background rather than fade to a broken one
         img.src = url;
       });
     }
@@ -224,7 +225,8 @@
     old.style.transition = 'none';
     layer.parentNode.insertBefore(old, layer.nextSibling);
     layer.style.transition = 'none';
-    layer.style.backgroundImage = 'url("' + url + '")';
+    // A ready-made CSS url(...) value is used as is; anything else is wrapped
+    layer.style.backgroundImage = /^url\(/.test(url) ? url : 'url("' + url + '")';
     layer.style.opacity = String(opts.dim || 1);
     var anim = null, newAnim = null, D = { duration: ms, easing: 'cubic-bezier(.65,0,.35,1)', fill: 'forwards' };
     switch (id) {

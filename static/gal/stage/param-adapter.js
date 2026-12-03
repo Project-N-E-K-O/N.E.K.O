@@ -52,7 +52,7 @@
     browLForm:  { kind: 'bi', ids: ['ParamBrowLForm'], names: /左眉.*(变形|形)|brow\s*l.*form/i },
     browRForm:  { kind: 'bi', ids: ['ParamBrowRForm'], names: /右眉.*(变形|形)|brow\s*r.*form/i },
     mouthOpen:  { kind: 'uni', ids: ['ParamMouthOpenY', 'ParamMouthOpen'], group: 'LipSync',
-                  names: /嘴.*(张开|開閉|开合)|口.*開閉|mouth\s*open/i, alt: ['ParamA'] },
+                  names: /嘴.*(张开|開閉|开合)|口.*開閉|mouth\s*open/i, alt: ['ParamA'], shareAlt: true },
     mouthForm:  { kind: 'bi', ids: ['ParamMouthForm'], names: /嘴.*变形|口.*変形|mouth\s*form/i },
     // Vowel mouth shapes (common on VTube Studio / face-tracking models; otherwise only open + form are used)
     vowelA:     { kind: 'uni', ids: ['ParamA'], names: /^(口\s*)?(あ|啊|vowel\s*a)$/i },
@@ -228,7 +228,17 @@
           if (spec.names.test(n) && take(ch, id, 'name')) return;
         }
       }
-      if (spec.alt) for (k = 0; k < spec.alt.length; k++) if (take(ch, spec.alt[k], 'alt')) return;
+      if (spec.alt) for (k = 0; k < spec.alt.length; k++) {
+        if (take(ch, spec.alt[k], 'alt')) return;
+        // shareAlt: with no parameter of its own the channel may share another channel's alias
+        // (a model with only ParamA: vowel A keeps it and mouth open drives the same parameter)
+        var owner = used[spec.alt[k]];
+        if (spec.shareAlt && owner && map[owner]) {
+          map[ch] = Object.assign({}, map[owner], { kind: spec.kind });
+          via[ch] = 'shared:' + owner;
+          return;
+        }
+      }
       missing.push(ch);
     });
 
@@ -505,7 +515,9 @@
     var dict = {};
     ((physJson.Meta && physJson.Meta.PhysicsDictionary) || []).forEach(function (d) { dict[d.Id] = String(d.Name || ''); });
     var seen = {}, earGroupNo = 0, pairedNames = {};
-    physJson.PhysicsSettings.forEach(function (s) { pairedNames[dict[s.Id] || ''] = 1; });
+    // One normalisation for indexing and lookup: "Cat Ears (2)" and "Cat Ears(2)" are the same pair name
+    var pairKey = function (n) { return String(n || '').trim().replace(/\s*\((\d+)\)$/, '($1)'); };
+    physJson.PhysicsSettings.forEach(function (s) { pairedNames[pairKey(dict[s.Id] || String(s.Id || ''))] = 1; });
     physJson.PhysicsSettings.forEach(function (s) {
       var gname = dict[s.Id] || String(s.Id || '');
       Object.keys(RIG_PARTS).forEach(function (part) {
@@ -541,10 +553,11 @@
             var twin = picked.filter(function (y) { return y !== x && y.side && stem(y) === stem(x); })[0];
             if (twin) x.side = twin.side === 'L' ? 'R' : 'L';
           });
-          // Alternate only for paired groups: the name ends in (2), or a sibling "<name>(2)" exists
-          var base = gname.replace(/\s*\(\d+\)$/, '');
-          var paired = base !== gname || pairedNames[base + '(2)'];
-          if (paired && picked.every(function (x) { return !x.side; })) fallbackSide = base !== gname ? 'L' : 'R';
+          // Alternate only for paired groups, i.e. when the twin really exists ("name" next to "name (2)")
+          var key = pairKey(gname), base = key.replace(/\(\d+\)$/, '');
+          var numbered = base !== key;
+          var paired = numbered ? !!pairedNames[base] : !!pairedNames[base + '(2)'];
+          if (paired && picked.every(function (x) { return !x.side; })) fallbackSide = numbered ? 'L' : 'R';
           earGroupNo++;
         }
         picked.forEach(function (x) {

@@ -583,7 +583,8 @@
     }
     if (!env.bg && !env.fxbg) env.fxbg = has(MEMORY_OR_DREAM, m) ? 'fog' : 'light';
 
-    if (has(MEMORY, m + sc.title)) { env.filter = 'memory'; env.why.push('「回忆」→ 褐色回忆滤镜，与现在的时间线区分'); }
+    // Fields are joined with a space so English whole-word rules still match ("memory Home", not "memoryHome")
+    if (has(MEMORY, str(m) + ' ' + str(sc.title))) { env.filter = 'memory'; env.why.push('「回忆」→ 褐色回忆滤镜，与现在的时间线区分'); }
     else if (has(DREAM, m)) { env.filter = 'dream'; env.why.push('梦境 → 柔光滤镜'); }
     else if (has(NIGHT_FILTER, t)) { env.filter = 'night'; env.why.push('时间是「' + t + '」→ 夜晚冷色调'); }
     else if (has(TENSE, m)) { env.filter = 'tension'; env.why.push('氛围「' + m + '」→ 高对比暗角'); }
@@ -597,7 +598,7 @@
       if (has(HEAVY_RAIN, w) && rain) env.particles = 'heavy_rain';
       else if (rain) env.particles = 'rain';
       else if (has(SNOW, w) && !has(SNOW_STOP, w)) env.particles = 'snow';
-      else if (has(SAKURA, w + where)) env.particles = 'sakura';
+      else if (has(SAKURA, str(w) + ' ' + str(where))) env.particles = 'sakura';
       else if (has(LEAVES, w)) env.particles = 'leaves';
       else if (has(FIREFLY, w) && night) env.particles = 'fireflies';   // fireflies only at night
       // Covered (eaves / doorway / platform): rain and snow fall in the background behind her, not in
@@ -841,8 +842,9 @@
       else if (rule.fx || rule.shake) r.why = '';   // cooling down: don't repeat the same effect
       return r;
     }
-    var memoryMood = has(/回忆|梦/, node.mood) || env.filter === 'memory';
-    var tenseMood = has(/紧张|危机|恐|不安/, node.mood);
+    // Same multilingual rules as the environment (mood "dream" / "nervous" as well as 梦 / 紧张)
+    var memoryMood = has(MEMORY_OR_DREAM, node.mood) || env.filter === 'memory';
+    var tenseMood = has(TENSE, node.mood);
 
     // Her replies in free talk continue the same scene: no transition, no background change, no title card
     if (node._cont) env = ctx.prevEnv || env;

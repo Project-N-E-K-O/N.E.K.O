@@ -220,6 +220,17 @@
           try { var c0 = core(), ix = c0.getParameterIndex(b.id); if (ix >= 0) { var lo = c0.getParameterMinimumValue(ix), hi = c0.getParameterMaximumValue(ix), df = c0.getParameterDefaultValue(ix); v = (hi - df) >= (df - lo) ? hi - df : lo - df; } } catch (e) { /* ignore */ }
           hit = { file: 'param:' + b.id, name: b.name, ps: [{ id: b.id, v: v, b: 'Add' }], via: 'bound', text: b.name };
         }
+        if (!hit && b.src === 'synth' && /^synth:/.test(b.file || '')) {
+          // Saved synthesized expression: this load's classification may not have produced it (it found the
+          // file that verification rejected), so rebuild it from the standard parameters this model really has
+          var scat = b.file.slice(6), c1 = core(), cnt = 0;
+          try { cnt = c1.getParameterCount(); } catch (e) { cnt = 0; }
+          var sps = (FX_SYNTH[scat] || []).filter(function (p) {
+            // Cubism may hand out a virtual index (>= count) for an unknown ID
+            try { var ix = c1.getParameterIndex(p[0]); return ix >= 0 && (!(cnt > 0) || ix < cnt); } catch (e) { return false; }
+          }).map(function (p) { return { id: p[0], v: p[1], b: 'Add' }; });
+          if (sps.length >= 2) hit = { file: b.file, name: b.name || '合成', ps: sps, via: 'synth', text: '' };
+        }
         if (hit) (out[cat] = out[cat] || []).push(Object.assign({}, hit, { kmul: b.k === undefined ? 1 : b.k }));
       });
     });
@@ -302,15 +313,25 @@
       try { raw.update(); } catch (e2) { /* ignore */ }
     }
     if (!report) return Promise.resolve(null);
+    var rejected = {};
     Object.keys(cats).forEach(function (cat) {
-      var keep = cats[cat].filter(function (x) { return x.score > 0.002; });
+      var keep = cats[cat].filter(function (x) { if (!(x.score > 0.002)) rejected[x.file] = 1; return x.score > 0.002; });
       keep.sort(function (a, b) { return b.score - a.score; });
       if (keep.length) cats[cat] = keep; else delete cats[cat];
     });
     FX_CATS.forEach(function (cat) {   // category empty after verification -> synthesize it
-      if (cats[cat]) return;
+      if (cats[cat] || rejected['synth:' + cat]) return;   // never re-add the synth candidate verification just dropped
       var ps = FX_SYNTH[cat].filter(function (p) { return idIndex[p[0]] !== undefined; }).map(function (p) { return { id: p[0], v: p[1], b: 'Add' }; });
-      if (ps.length >= 2) cats[cat] = [{ file: 'synth:' + cat, name: '合成', ps: ps, via: 'synth', text: '' }];
+      if (ps.length < 2) return;
+      // A new fallback candidate goes through the same check and threshold; with none visible the category stays empty
+      var x = { file: 'synth:' + cat, name: '合成', ps: ps, via: 'synth', text: '' };
+      try { reset(); apply(ps); x.score = diff(base, snap()); } catch (e) { x.score = 0; }
+      finally {
+        for (var r2 = 0; r2 < P.count; r2++) P.values[r2] = saved[r2];
+        try { raw.update(); } catch (e3) { /* ignore */ }
+      }
+      report[cat + ':合成'] = Math.round(x.score * 10000) / 10000;
+      if (x.score > 0.002) cats[cat] = [x];
     });
     return Promise.resolve(report);
   }
@@ -372,7 +393,7 @@
     b[cat] = items;
     return fetch(BIND_API + lib.key, { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: decodeURIComponent(modelUrl(m)), name: modelName(m), bind: b, auto: false }) })
-      .then(function () { lib.model = null; return ensure(); });
+      .then(reloadIfSaved, function () { return false; });
   }
   /** Re-run auto binding (discard manual edits, re-classify + verify) */
   function rebind() {
@@ -382,7 +403,13 @@
     return build(m).then(function (r) { return verify(m, r.cats).then(function (rep) {
       return fetch(BIND_API + key, { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: decodeURIComponent(modelUrl(m)), name: modelName(m), bind: toBinding(r.cats), verify: rep || {}, auto: true, force: true }) });
-    }); }).then(function () { lib.model = null; return ensure(); });
+    }); }).then(reloadIfSaved, function () { return false; });
+  }
+  /** Reload the bindings only after the server stored them; on failure keep the current ones and report false */
+  function reloadIfSaved(res) {
+    if (!res || !res.ok) return false;
+    lib.model = null;
+    return ensure();
   }
   /** All candidate expressions for this model (for the manual binding panel) */
   function candidates() {

@@ -53,9 +53,11 @@ def _data_root() -> Path:
     try:
         from utils.config_manager import get_config_manager
         from services.theater.paths import theater_root
-        return Path(theater_root(get_config_manager())) / 'gal'
+        return (Path(theater_root(get_config_manager())) / 'gal').absolute()
     except Exception:  # noqa: BLE001
-        return Path('data') / 'theater' / 'gal'
+        # Absolute, so the mounts here and the child (which runs from _SERVICE_DIR)
+        # use the same directory and the same port file.
+        return (Path('data') / 'theater' / 'gal').absolute()
 
 
 def _user_root() -> str:
@@ -84,10 +86,12 @@ def _music_synth_env() -> dict:
     for p in (Path(root) / 'plugins' / 'music_synth' / 'data' / 'config.json', plugin / 'data' / 'config.json'):
         try:
             import json as _json
-            cfg = _json.loads(p.read_text(encoding='utf-8')) or {}
-            break
+            loaded = _json.loads(p.read_text(encoding='utf-8'))
         except Exception:  # noqa: BLE001
             continue
+        if isinstance(loaded, dict):   # a non-object file is skipped like a missing one
+            cfg = loaded
+            break
     compute = str(cfg.get('compute_root') or '').strip()
     if not compute:
         return {}
@@ -155,23 +159,31 @@ def _stop_service():
                 pass
 
 
-def ensure_service():
-    """Start the generation service if this process has not started it yet."""
+def ensure_service() -> int:
+    """Start the generation service if needed; return its ready port, or 0 if unavailable."""
     global _proc, _gen_port
     with _proc_lock:
-        if _proc is not None and _proc.poll() is None and _gen_port and _port_open(_gen_port):
-            return True
+        if _proc is not None and _proc.poll() is None and _gen_port:
+            # A busy child can miss one short probe; only a child that stays
+            # unreachable is replaced, so other requests' long calls survive.
+            for attempt in range(3):
+                if _port_open(_gen_port):
+                    return _gen_port
+                if _proc.poll() is not None:
+                    break
+                if attempt < 2:
+                    time.sleep(0.2)
         # Anything else left from an earlier attempt (still starting, or port not listening)
         # is stopped before a new child is started: at most one service per main process.
         _stop_service()
         if not _is_packaged() and not (_SERVICE_DIR / 'gen_service.py').is_file():
             logger.warning('gal theater: services/gal_theater/gen_service.py missing')
-            return False
+            return 0
         try:
             d = _dirs()
         except OSError as e:
             logger.warning('gal theater: data dirs unavailable: %s', e)
-            return False
+            return 0
         port = _main_port()
         env = dict(os.environ)
         env.pop('NEKO_STORAGE_SELECTED_ROOT', None)   # the service resolves the user's root itself
@@ -204,7 +216,7 @@ def ensure_service():
                                      stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
         except OSError as e:
             logger.warning('gal theater: gen service failed to start: %s', e)
-            return False
+            return 0
         finally:
             if log is not None:
                 log.close()   # the child has its own handle; keeping ours leaked one per restart
@@ -212,17 +224,17 @@ def ensure_service():
         _gen_port = 0
         for _ in range(80):
             if _proc.poll() is not None:
-                return False
+                return 0
             try:
                 _gen_port = int(port_file.read_text(encoding='utf-8').strip() or 0)
             except (OSError, ValueError):
                 _gen_port = 0
             if _gen_port and _port_open(_gen_port):
-                return True
+                return _gen_port
             time.sleep(0.25)
         logger.warning('gal theater: gen service not ready in time; stopping it')
         _stop_service()
-        return False
+        return 0
 
 
 atexit.register(_stop_service)
@@ -267,10 +279,13 @@ async def theater_gen(rest: str, request: Request):
         return JSONResponse({'ok': False, 'reason': 'bad_path'}, status_code=400)
     if request.method == 'POST' and not _origin_ok(request):
         return JSONResponse({'ok': False, 'reason': 'csrf_validation_failed'}, status_code=403)
-    if not await _run(ensure_service):
+    # Use the port that passed the readiness check (read under _proc_lock), never the
+    # global again: a concurrent restart may have reset it while the body is read.
+    gen_port = await _run(ensure_service)
+    if not gen_port:
         return JSONResponse({'ok': False, 'reason': 'gen_unavailable'}, status_code=503)
     body = await request.body() if request.method == 'POST' else None
-    url = 'http://127.0.0.1:%d' % _gen_port + path + (('?' + request.url.query) if request.url.query else '')
+    url = 'http://127.0.0.1:%d' % gen_port + path + (('?' + request.url.query) if request.url.query else '')
     try:
         resp = await _forward(request.method, url, body, {'Content-Type': 'application/json', 'Accept': '*/*',
                                                           _TOKEN_HEADER: _HOST_TOKEN}, 30.0)

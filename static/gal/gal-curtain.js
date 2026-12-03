@@ -38,7 +38,7 @@
     try { var a = [].slice.call(arguments); a.unshift('[gal-curtain]'); console.debug.apply(console, a); } catch (e) { }
   }
 
-  var S = { active: false, storyId: '', scene: null, sceneKey: '', bg: '', bgm: '', cg: null, cgLeft: 0, cgCount: 0, cgShown: {},
+  var S = { active: false, storyId: '', sessionId: '', scene: null, sceneKey: '', bg: '', bgm: '', cg: null, cgLeft: 0, cgCount: 0, cgShown: {},
             lines: [], sources: null, lastError: '' };
   var root = null, bgA = null, bgB = null, cgEl = null, cutEl = null, styleEl = null, audio = null;
 
@@ -109,8 +109,9 @@
     var adv = div('neko-dialog-overlay'); adv.id = 'neko-gal-advance';
     adv.addEventListener('click', function (e) {
       e.stopPropagation();
-      // A click on her body still plays her touch motion; anywhere else: next line.
-      if (tapHer(e.clientX, e.clientY)) return;
+      // A click on her body still plays her touch motion; anywhere else: next line. During a
+      // full-screen CG she is hidden behind it, so the click always advances.
+      if (!document.body.classList.contains('neko-gal-cg-full') && tapHer(e.clientX, e.clientY)) return;
       sendInput({ kind: 'advance' });
     });
     document.body.appendChild(adv);
@@ -175,7 +176,11 @@
   // so nothing has to show through the curtain. The two windows still talk over the stage channel:
   //   - the chat window sends 'curtain-beat' every second; if the beats stop for a while during a
   //     show (window closed / reloaded / crashed) the curtain closes itself instead of covering the
-  //     desktop with no way out;
+  //     desktop with no way out. The chat window is hidden during the show and Chromium may
+  //     throttle its timers (down to about once a minute after five minutes hidden), so after two
+  //     quiet seconds this (visible) window asks with 'curtain-ping' and the chat window answers
+  //     from its message handler, which is not throttled. Only a window that answers nothing
+  //     for the whole timeout counts as gone;
   //   - the character's window sends 'curtain-showing' whenever a picture goes up or away (and in
   //     reply to a beat that carries a stale value), so hidesNarration() agrees in both windows.
   var WIN_ID = Math.random().toString(36).slice(2);
@@ -186,7 +191,10 @@
   }
   var lastBeat = 0, remoteShow = false;
   setInterval(function () {
-    if (HOST && S.active && remoteShow && Date.now() - lastBeat > BEAT_TIMEOUT_MS) stop('theater-window-gone');
+    if (!HOST || !S.active || !remoteShow) return;
+    var quiet = Date.now() - lastBeat;
+    if (quiet > BEAT_TIMEOUT_MS) stop('theater-window-gone');
+    else if (quiet > BEAT_MS * 2) postStage({ kind: 'curtain-ping' });
   }, 2000);
   function beat() {
     if (!S.active) { clearInterval(S.beatTimer); S.beatTimer = 0; return; }
@@ -237,8 +245,15 @@
     fade(audio, 0, 600, function () {
       if (!S.active || S.bgm !== url) return;   // show ended / track changed during the fade-out
       audio.src = url;
-      audio.play().then(function () { if (S.active && S.bgm === url) fade(audio, target, 1500); else audio.pause(); })
-        .catch(function () { /* autoplay blocked: plays after the next user click */ });
+      var play = function () {
+        return audio.play().then(function () { if (S.active && S.bgm === url) fade(audio, target, 1500); else audio.pause(); });
+      };
+      play().catch(function () {
+        // Autoplay blocked: try again on the next click, if this track still belongs to the running show.
+        document.addEventListener('pointerdown', function () {
+          if (S.active && S.bgm === url) play().catch(function () { });
+        }, { once: true, capture: true });
+      });
     });
   }
   // Only one fade changes the volume at a time: a new fade cancels the previous one (otherwise the
@@ -398,9 +413,11 @@
   var lib = { bg: [], bgm: [], at: 0 };
   function loadLibrary() {
     if (Date.now() - lib.at < 60000) return Promise.resolve(lib);
-    return fetch(API + '/media', { cache: 'no-store' }).then(function (r) { return r.json(); }).catch(function () { return {}; })
+    return fetch(API + '/media', { cache: 'no-store' }).then(function (r) { return r.json(); }).catch(function () { return null; })
       .then(function (r) {
-        var items = (r && r.items) || [];
+        // Failed (service still starting, a network blip): keep what we had and ask again next scene.
+        if (!r || !Array.isArray(r.items)) return lib;
+        var items = r.items;
         lib.bg = items.filter(function (x) { return x.bg && x.bg.url; }).map(function (x) { return { url: x.bg.url, text: x.text || '' }; });
         lib.bgm = items.filter(function (x) { return x.bgm && x.bgm.url; }).map(function (x) { return { url: x.bgm.url, text: (x.text || '') + ' ' + (x.bgm.mood || '') }; });
         lib.at = Date.now();
@@ -576,7 +593,16 @@
   // ✕: ask the theater to end the show (same path as "End performance" in the chat box); when the
   // theater runs in another window the request goes over a channel.
   var endChan = null;
-  try { endChan = new BroadcastChannel('neko-gal-curtain-end'); endChan.onmessage = function (ev) { localEnd((ev.data || {}).confirmed); }; } catch (e) { endChan = null; }
+  try {
+    endChan = new BroadcastChannel('neko-gal-curtain-end');
+    endChan.onmessage = function (ev) {
+      var m = ev.data || {};
+      // The theater's window took the request: from here its 'end' (or, if ending fails, the
+      // show simply going on) decides; a slow end call must not close the curtain early.
+      if (m.t === 'ack') { clearTimeout(endWatch); return; }
+      if (localEnd(m.confirmed)) { try { endChan.postMessage({ t: 'ack' }); } catch (e) { } }
+    };
+  } catch (e) { endChan = null; }
   function localEnd(confirmed, selector) {
     var rt = global.nekoTheaterRuntime;
     if (rt && rt.isActive && rt.isActive() && rt.requestEnd) {
@@ -617,22 +643,24 @@
     askEnd(function () { selector = openSelectorNow(); }).then(function (ok) {
       if (!ok) return;
       if (localEnd(true, selector)) return;
-      if (endChan) { try { endChan.postMessage({ t: 'end', confirmed: true }); } catch (e) { } }
-      // Nobody answered (chat window closed / reloaded / crashed): close the curtain here.
+      // Nobody took it (chat window closed / reloaded / crashed): close the curtain here.
+      // Armed before posting so the theater window's 'ack' always finds it.
       clearTimeout(endWatch);
       endWatch = setTimeout(function () { if (S.active) stop('end-unanswered'); }, 2000);
+      if (endChan) { try { endChan.postMessage({ t: 'end', confirmed: true }); } catch (e) { } }
     });
   }
 
   // ---------------------------------------------------------------- Hooking into the app's theater
-  function start() {
+  // resumed: a saved show continued / restored after a reload; no opening lines will follow.
+  function start(resumed) {
     if (S.active || !enabled()) return;
     ensure();
     S.active = true; S.cgCount = 0; S.cgShown = {}; S.lines = []; S.sceneKey = ''; S.sceneArgs = null; S.bg = ''; S.bgm = ''; S.chapter = ''; S.quiet = CG_QUIET_LINES - 2;
     clearBackdrops();
     root.classList.add('on');
     document.body.classList.add('neko-gal-curtain-on');
-    stageEv('begin');
+    stageEv('begin', resumed ? { resumed: true } : null);
     sourcesP = null;   // every show reads the current settings / service state
     loadSources();
     log('start', S.storyId);
@@ -657,7 +685,7 @@
     if (root) root.classList.remove('on');
     document.body.classList.remove('neko-gal-curtain-on');
     if (audio) fade(audio, 0, 900, function () { try { audio.pause(); audio.removeAttribute('src'); audio.load(); } catch (e) { } });
-    S.bgm = ''; S.sceneKey = ''; S.chapter = '';
+    S.bgm = ''; S.sceneKey = ''; S.chapter = ''; S.sessionId = '';
     stageEv('end');
     log('stop', reason || '');
   }
@@ -680,6 +708,9 @@
       var d = (ev && ev.data) || {};
       if (d.from && d.from === WIN_ID) return;   // our own message, echoed by the other channel object
       if (d.kind === 'curtain-showing') { if (!HOST) markShowing(!!(S.active && d.on)); return; }
+      // The character's window did not hear a beat lately (our timers may be throttled while
+      // this window is hidden): answer right away.
+      if (d.kind === 'curtain-ping') { if (!HOST && S.active) beat(); return; }
       // Stage events / heartbeat from another window: that window owns the show, so watch its heartbeat.
       if (HOST && d.kind !== 'end' && !(global.nekoTheaterRuntime && global.nekoTheaterRuntime.isActive && global.nekoTheaterRuntime.isActive())) {
         remoteShow = true; lastBeat = Math.max(lastBeat, Date.now());
@@ -712,10 +743,15 @@
     }
     try {
       if (d.kind === 'snapshot') {
+        // Another story launched over the running one (a second selector window) replaces the
+        // session without an 'end': close the old show first so backdrop, music, CG and her
+        // entrance start over for the new one.
+        if (S.active && d.sessionId && S.sessionId && d.sessionId !== S.sessionId) stop('replaced');
+        if (d.sessionId) S.sessionId = String(d.sessionId);
         S.storyId = d.storyId || S.storyId;
         if (d.catgirlName) S.heroine = String(d.catgirlName);
         S.scene = d.scene || S.scene;
-        start();
+        start(!!d.resumed);
         if (!S.active) return;   // curtain switched off: no backdrop work, no generation requests
         if (d.scene && d.scene.summary) applyScene(d.scene.summary, d.scene.chapter);
         if (d.scene && d.scene.terminal) hideCg();
@@ -762,6 +798,12 @@
   // Loaded on demand by gal-loader.js: handle the messages that started the show.
   try {
     var ld = global.nekoGalLoader;
-    if (ld && typeof ld.drain === 'function') ld.drain().forEach(function (d) { if (d) onStage(d); });
+    if (ld && typeof ld.drain === 'function') {
+      ld.drain().forEach(function (d) { if (d) onStage(d); });
+      // Web (theater in this page): it rendered the first lines before the curtain existed;
+      // render again so the route choice floats over the scene and lines wait for clicks.
+      var rt = global.nekoTheaterRuntime;
+      if (S.active && rt && typeof rt.refresh === 'function') rt.refresh();
+    }
   } catch (e) { }
 })(window);

@@ -81,6 +81,12 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
             or payload.get("verdict") not in {"clear", "violation", "uncertain"}
             or not isinstance(payload.get("findings"), list) or len(payload["findings"]) > 4):
         raise ValueError("compact_contract_invalid")
+    # An overall violation must rest on at least one violation row as reported.
+    # Checked before any row is dropped, so a report whose only row is a
+    # dropped uncertain one cannot be turned into a clearance below.
+    if payload["verdict"] == "violation" and not any(
+            isinstance(row, dict) and row.get("verdict") == "violation" for row in payload["findings"]):
+        raise ValueError("compact_contract_verdict_conflict")
     fields = {"verdict", "rule_index", "candidate_ref", "quote", "prior_ref"}
     item_schema = schema["properties"]["findings"]["items"]["properties"]
     # Without structured output the model sometimes cites a player authorization
@@ -204,6 +210,10 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
     if (payload["verdict"] == "violation") != bool(violations):
         raise ValueError("compact_contract_verdict_conflict")
     broad_uncertain = payload["verdict"] == "uncertain" and not findings
+    # A red-line violation dropped as history cannot be tied to a draft block,
+    # so every red-line per-block result stays unresolved whatever rows remain.
+    # Author-rule results are not affected: they only follow broad_uncertain.
+    red_line_uncertain = broad_uncertain or history_red_line_dropped
     report = {key: value for key, value in payload.items() if key not in {"verdict", "findings"}}
     uncertain_authors = {row["rule_index"] for row in findings if row["verdict"] == "uncertain"
                          and row["rule_index"] < author_count}
@@ -214,13 +224,13 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
             "uncertain": [i for i in range(author_count) if i not in violated_authors and (broad_uncertain or i in uncertain_authors)],
             "violations": [{key: row[key] for key in fields - {"verdict"}} for row in violations if row["rule_index"] < author_count],
         }
-    report["player_authority"] = {ref: "uncertain" if broad_uncertain else "none"
+    report["player_authority"] = {ref: "uncertain" if red_line_uncertain else "none"
                                    for ref in sources if ref.startswith("c")}
     if fixed_refs:
-        report["fixed_original_cause"] = dict.fromkeys(fixed_refs, "uncertain" if broad_uncertain else "clear")
+        report["fixed_original_cause"] = dict.fromkeys(fixed_refs, "uncertain" if red_line_uncertain else "clear")
     report["violations"] = []
     if departure_rule is not None:
-        scopes = dict.fromkeys(report["player_authority"], "uncertain" if broad_uncertain else "current_scene")
+        scopes = dict.fromkeys(report["player_authority"], "uncertain" if red_line_uncertain else "current_scene")
         for row in findings:
             ref = row["candidate_ref"]
             if row["rule_index"] == departure_rule and ref in scopes and scopes[ref] != "departed":

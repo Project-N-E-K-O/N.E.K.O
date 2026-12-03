@@ -20,6 +20,7 @@ sys.path.insert(0, str(SERVICE_DIR))
 import gen_service  # noqa: E402
 
 from main_routers import gal_theater_router as gtr  # noqa: E402
+from tests.process_isolation import child_process_env  # noqa: E402
 
 
 # ---------------------------------------------------------------- token on every request
@@ -119,7 +120,7 @@ def test_ensure_service_gives_the_child_a_stdin_pipe(tmp_path, monkeypatch):
     monkeypatch.setattr(gtr, '_user_root', lambda: '')
     monkeypatch.setattr(gtr, '_proc', None)
     monkeypatch.setattr(gtr.subprocess, 'Popen', fake_popen)
-    assert gtr.ensure_service() is False
+    assert gtr.ensure_service() == 0
     assert seen['kwargs']['stdin'] is subprocess.PIPE
     assert seen['cmd'][seen['cmd'].index('--parent-pid') + 1] == str(os.getpid())
     assert seen['kwargs']['env']['NEKO_GAL_HOST_TOKEN'] == gtr._HOST_TOKEN
@@ -171,6 +172,8 @@ def test_child_exits_when_the_main_app_is_killed(tmp_path):
     env.update({'NEKO_GAL_DATA': str(tmp_path / 'data'), 'NEKO_GAL_HOME': str(tmp_path / 'home'),
                 'NEKO_GAL_GEN_IMG': str(tmp_path / 'gen'), 'NEKO_GAL_CAST_IMG': str(tmp_path / 'cast'),
                 'NEKO_GAL_HOST_TOKEN': 'test-token', 'PYTHONUTF8': '1'})
+    # Storage roots point at the test directory: no ConfigManager the child builds reads the real config.
+    env = child_process_env(tmp_path / 'runtime', base=env)
     parent = subprocess.Popen([sys.executable, '-c', _PARENT, str(SERVICE_DIR / 'gen_service.py'), str(port_file)],
                               stdout=subprocess.PIPE, env=env, cwd=str(tmp_path))
     child_pid = None

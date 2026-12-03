@@ -161,11 +161,16 @@
     return fetch(url, { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
+        // The model changed while this request was in flight: drop the stale response
+        if (safe(modelKey, null) !== key) return null;
         bindings = (data && data.bindings) || {};
         lastBindingKey = key;
         return bindings;
       })
-      .catch(function () { bindings = {}; return null; });
+      .catch(function () {
+        if (safe(modelKey, null) === key) bindings = {};   // never clear the current model's bindings
+        return null;
+      });
   }
 
   // Reload bindings once the model has loaded (it is often not ready at first init)
@@ -301,16 +306,34 @@
   // ---------------------------------------------------------------
   // Pose override: priority 40, the only write point
   // ---------------------------------------------------------------
+  // The engine calls the override twice per frame: the first call blends and records, the second replays
+  var poseFrame = { t: -1, writes: null };
   function applyPose(cm) {
     if (!cm || weight <= 0) return;
     var ad = adapter();
-    if (!ad || typeof ad.set !== 'function') return;
+    if (!ad || typeof ad.rawOf !== 'function') return;
+    var t = (window.performance && performance.now) ? performance.now() : Date.now();
+    var id;
+    if (poseFrame.writes && t - poseFrame.t <= 8) {
+      for (id in poseFrame.writes) safe(function () { cm.setParameterValueById(id, poseFrame.writes[id]); });
+      return;
+    }
+    poseFrame.t = t;
+    var writes = poseFrame.writes = {};
     var w = weight < 0 ? 0 : (weight > 1 ? 1 : weight);
     for (var ch in targets) {
       var v = targets[ch];
       if (!v) continue;
-      // 0 = model default for both bipolar (center) and unipolar channels, so scaling by weight is the fade
-      safe(function () { ad.set(cm, ch, v * w); });
+      // Resolve the full target on the real model, then blend from the engine's current value
+      // (idle motion may have the head elsewhere), so the fade starts where she actually is
+      safe(function () {
+        var r = ad.rawOf(cm, ch, v);
+        if (!r) return;
+        var cur = Number(cm.getParameterValueById(r[0]));
+        var out = (w >= 0.999 || !isFinite(cur)) ? r[1] : cur + (r[1] - cur) * w;
+        cm.setParameterValueById(r[0], out);
+        writes[r[0]] = out;
+      });
     }
   }
 
@@ -394,7 +417,7 @@
   // ---------------------------------------------------------------
   // Main playback
   // ---------------------------------------------------------------
-  function execCompose(step, token) {
+  function execCompose(step, token, depth) {
     if (token !== seqToken) return;
     var mm = motion();
     if (!mm) return;
@@ -416,8 +439,18 @@
     } else if (use === 'shot' && typeof mm.shot === 'function') {
       safe(function () { mm.shot(name || 'MS', { duration: 400 }); });
     } else if (use === 'action') {
-      var nested = libIndex[name];
-      if (nested) runPose(nested, null, token);
+      // Library steps reference the nested action by id; run its pose and its own compose steps
+      // (gestures, expressions...) under the same token, with a depth guard against cycles
+      var nested = libIndex[step.id || name];
+      var d = depth || 0;
+      if (nested && d < 3) {
+        runPose(nested, null, token);
+        (nested.compose || []).forEach(function (sub) {
+          var at = Math.max(0, Number(sub.at_ms) || 0);
+          if (!at) { execCompose(sub, token, d + 1); return; }
+          later(at, function () { execCompose(sub, token, d + 1); });
+        });
+      }
     }
   }
 
@@ -764,10 +797,16 @@
 
   function match(text) {
     if (!text) return [];
-    var segs = String(text).split(SEG_SPLIT);
-    var chosen = [];
+    var src = String(text);
+    var segs = src.split(SEG_SPLIT);
+    var chosen = [], pos = 0;
     segs.forEach(function (seg) {
-      if (seg) Array.prototype.push.apply(chosen, matchSegment(seg));
+      if (!seg) return;
+      // Hit positions are segment-relative; shift them to full-text offsets so ordering follows the text
+      var off = src.indexOf(seg, pos);
+      if (off < 0) off = pos;
+      pos = off + seg.length;
+      matchSegment(seg).forEach(function (h) { h.at += off; chosen.push(h); });
     });
     var seen = {}, out = [];
     chosen.sort(function (x, y) { return x.at - y.at; });
