@@ -129,15 +129,28 @@ _SECTION_LIMITS = {
     "active_concerns": USER_PROFILE_MAX_ACTIVE_CONCERNS,
 }
 
-# Conservative denylist against clinical/diagnostic labeling in synthesized traits.
+# Conservative denylist against clinical/diagnostic labeling in synthesized traits
+# covering all eight supported prompt locales while allowing ordinary mood/stress descriptions.
 _CLINICAL_LABEL_RE = re.compile(
     r"(?:"
-    r"抑郁症|憂鬱症|焦虑症|焦慮症|双相情感障碍|雙相情感障礙|精神分裂|边缘型人格|邊緣型人格|"
-    r"回避型依恋|迴避型依戀|回避型人格|迴避型人格|自恋型人格|自戀型人格|强迫症|強迫症|"
-    r"创伤后应激|創傷後壓力|注意缺陷|多动症|多動症|心理疾病|精神疾病|"
-    r"\b(?:clinical\s+depression|major\s+depressive|anxiety\s+disorder|bipolar\s+disorder|"
-    r"borderline\s+personality|narcissistic\s+personality|avoidant\s+attachment|"
-    r"schizophrenia|ptsd|adhd|ocd|mental\s+illness|psychiatric\s+disorder)\b"
+    r"抑郁症|憂鬱症|重度抑郁|重度憂鬱|焦虑症|焦慮症|双相情感障碍|雙相情感障礙|精神分裂|"
+    r"边缘型人格|邊緣型人格|回避型依恋|迴避型依戀|焦虑型依恋|焦慮型依戀|回避型人格|迴避型人格|"
+    r"自恋型人格|自戀型人格|人格障碍|人格障礙|强迫症|強迫症|创伤后应激|創傷後壓力|"
+    r"注意缺陷|多动症|多動症|心理疾病|精神疾病|"
+    r"うつ病|鬱病|不安障害|双極性障害|統合失調症|パーソナリティ障害|境界性人格|回避型愛着|強迫性障害|精神疾患|"
+    r"우울증|불안장애|양극성\s*장애|조현병|성격장애|회피형\s*애착|강박장애|정신질환|"
+    r"\b(?:clinical\s+depression|major\s+depressive|depressive\s+disorder|depression|"
+    r"anxiety\s+disorder|bipolar(?:\s+disorder)?|borderline\s+personality|"
+    r"narcissistic\s+personality|personality\s+disorder|avoidant\s+attachment|"
+    r"anxious\s+attachment|attachment\s+styles?|schizophrenia|ptsd|adhd|ocd|"
+    r"mental\s+illness|psychiatric\s+disorder|"
+    r"депресси\w*|тревожн\w*\s+расстройств\w*|биполярн\w*\s+расстройств\w*|шизофрени\w*|"
+    r"расстройств\w*\s+личности|избегающ\w*\s+тип\w*\s+привязанности|"
+    r"психическ\w*\s+(?:заболевани\w*|расстройств\w*)|"
+    r"depresi[oó]n|trastorno\s+de\s+ansiedad|trastorno\s+bipolar|esquizofrenia|"
+    r"trastorno\s+de\s+la\s+personalidad|apego\s+evitativo|enfermedad\s+mental|"
+    r"depress[aã]o|transtorno\s+de\s+ansiedade|transtorno\s+bipolar|"
+    r"transtorno\s+de\s+personalidade|doen[cç]a\s+mental)\b"
     r")",
     re.IGNORECASE,
 )
@@ -229,15 +242,16 @@ def _iso_date_prefix(raw: Any) -> str:
     return match.group(1) if match else ""
 
 
-def _format_entry_timing(entry: Mapping[str, Any] | None) -> str:
-    """Format resolved event/recording dates for synthesis evidence lines.
+def _extract_entry_timing(entry: Mapping[str, Any] | None) -> tuple[str, tuple[str, str]]:
+    """Extract formatted timing label and structured freshness sort key.
 
     Preserves ``event_start_at`` / ``event_end_at`` / ``created_at`` so
     incremental synthesis and weekly calibration can tell already-finished
-    dated plans from active concerns and order historical changes chronologically.
+    dated plans from active concerns and rank records chronologically by
+    parsed date rather than display-string prefix order.
     """
     if not isinstance(entry, Mapping):
-        return ""
+        return "", ("", "")
     rec = _iso_date_prefix(entry.get("created_at"))
     start = _iso_date_prefix(entry.get("event_start_at"))
     end = _iso_date_prefix(entry.get("event_end_at"))
@@ -251,7 +265,14 @@ def _format_entry_timing(entry: Mapping[str, Any] | None) -> str:
         parts.append(f"event=..{end}")
     if rec and (not parts or rec != start):
         parts.append(f"recorded={rec}")
-    return ", ".join(parts)
+    event_date = end or start
+    effective_date = rec or event_date
+    return ", ".join(parts), (effective_date, event_date)
+
+
+def _format_entry_timing(entry: Mapping[str, Any] | None) -> str:
+    """Format resolved event/recording dates for synthesis evidence lines."""
+    return _extract_entry_timing(entry)[0]
 
 
 def _fill_template(template: str, values: Mapping[str, str]) -> str:
@@ -275,6 +296,7 @@ def _default_rhythm() -> dict[str, Any]:
         "total_samples": 0,
         "last_recorded_at": None,
         "by_character": {},
+        "recent_op_ids": [],
     }
 
 
@@ -304,7 +326,12 @@ def _normalize_hour_buckets(raw: Any) -> list[int]:
     return [max(0, _as_int(v, 0)) for v in raw]
 
 
-def _normalize_str_list(raw: Any, *, limit: int = 8) -> list[str]:
+def _normalize_str_list(
+    raw: Any,
+    *,
+    limit: int | None = 8,
+    keep_tail: bool = False,
+) -> list[str]:
     if not isinstance(raw, list):
         return []
     seen: set[str] = set()
@@ -316,8 +343,10 @@ def _normalize_str_list(raw: Any, *, limit: int = 8) -> list[str]:
         if cleaned and cleaned not in seen:
             seen.add(cleaned)
             out.append(cleaned)
-            if len(out) >= limit:
+            if limit is not None and not keep_tail and len(out) >= limit:
                 break
+    if limit is not None and keep_tail and len(out) > limit:
+        return out[-limit:]
     return out
 
 
@@ -412,7 +441,8 @@ def _normalize_profile_data(raw: Any, *, now: float) -> dict[str, Any]:
 
     interests_out: list[dict[str, Any]] = []
     seen_interest_ids: set[str] = set()
-    for entry in raw.get("interests") or []:
+    raw_interests = raw.get("interests")
+    for entry in (raw_interests if isinstance(raw_interests, list) else []):
         if not isinstance(entry, dict):
             continue
         topic = _clean_item_text(entry.get("topic"))
@@ -471,6 +501,9 @@ def _normalize_profile_data(raw: Any, *, now: float) -> dict[str, Any]:
             "total_samples": total,
             "last_recorded_at": _as_float(raw_rhythm.get("last_recorded_at")),
             "by_character": by_char_clean,
+            "recent_op_ids": _normalize_str_list(
+                raw_rhythm.get("recent_op_ids"), limit=256, keep_tail=True,
+            ),
         }
 
     raw_meta = raw.get("meta")
@@ -483,7 +516,7 @@ def _normalize_profile_data(raw: Any, *, now: float) -> dict[str, Any]:
             "last_evidence_fingerprint": str(raw_meta.get("last_evidence_fingerprint") or "").strip(),
             "last_evidence_count": max(0, _as_int(raw_meta.get("last_evidence_count"), 0)),
             "processed_source_keys": _normalize_str_list(
-                raw_meta.get("processed_source_keys"), limit=5000,
+                raw_meta.get("processed_source_keys"), limit=None,
             ),
         }
     return base
@@ -493,12 +526,16 @@ def is_character_profile_shared(
     characters_data: Mapping[str, Any] | None,
     character_name: str | None,
 ) -> bool:
-    """Return False when a character explicitly opts out of the shared user profile.
+    """Return whether a character is allowed to participate in the shared profile.
 
-    Defaults to True when unset or unreadable; never writes defaults back to
-    ``characters.json``.
+    Fails closed (returns False) when ``characters_data`` is unreadable (None or
+    non-mapping). When configuration is loaded cleanly, characters without an
+    explicit ``share_user_profile`` flag default to True; never writes defaults
+    back to ``characters.json``.
     """
-    if not character_name or not isinstance(characters_data, Mapping):
+    if not isinstance(characters_data, Mapping):
+        return False
+    if not character_name:
         return True
     catgirls = characters_data.get("猫娘")
     if not isinstance(catgirls, Mapping):
@@ -546,12 +583,14 @@ def _aggregate_opted_in_rhythm(
     characters_data: Mapping[str, Any] | None,
 ) -> tuple[list[int], list[int], int]:
     """Aggregate activity buckets excluding opted-out characters when per-character data exists."""
+    if not isinstance(characters_data, Mapping):
+        return [0] * 24, [0] * 24, 0
     by_char = rhythm.get("by_character")
     if isinstance(by_char, Mapping) and by_char:
         weekday = [0] * 24
         weekend = [0] * 24
         total = 0
-        catgirls = characters_data.get("猫娘") if isinstance(characters_data, Mapping) else None
+        catgirls = characters_data.get("猫娘")
         for cname, cdata in by_char.items():
             if not isinstance(cdata, Mapping):
                 continue
@@ -669,12 +708,12 @@ class UserProfileStore:
     async def aload_profile(self, *, now: float | None = None) -> dict[str, Any]:
         return await asyncio.to_thread(self.load_profile, now=now)
 
-    def _load_characters_readonly(self) -> dict[str, Any]:
+    def _load_characters_readonly(self) -> dict[str, Any] | None:
         try:
             data = self._config_manager.load_characters()
-            return data if isinstance(data, dict) else {}
+            return data if isinstance(data, dict) else None
         except Exception:
-            return {}
+            return None
 
     # ── 0-LLM local user activity rhythm ─────────────────────────────
 
@@ -684,12 +723,18 @@ class UserProfileStore:
         *,
         at: datetime | float | None = None,
         characters_data: Mapping[str, Any] | None = None,
+        op_id: str | None = None,
     ) -> bool:
-        """Record one private-chat user utterance timestamp (0-LLM, privacy-independent)."""
+        """Record one private-chat user utterance timestamp (0-LLM, privacy-independent).
+
+        When ``op_id`` is provided (from durable outbox replay), deduplication state
+        is committed atomically alongside the bucket increment so crash replays of
+        the same outbox operation never double-count a turn.
+        """
         if not character_name:
             return False
         chars = characters_data if characters_data is not None else self._load_characters_readonly()
-        if not is_character_profile_shared(chars, character_name):
+        if chars is None or not is_character_profile_shared(chars, character_name):
             return False
 
         if isinstance(at, datetime):
@@ -702,11 +747,19 @@ class UserProfileStore:
             ts = _now()
             dt = datetime.fromtimestamp(ts)
 
+        dedup_key = (
+            f"{character_name}:{op_id.strip()}"
+            if isinstance(op_id, str) and op_id.strip()
+            else ""
+        )
         bucket_key = "weekend_hours" if dt.weekday() >= 5 else "weekday_hours"
         hour = int(dt.hour) % 24
         with _file_lock_for(self.profile_path):
             profile = self._read_unlocked(now=ts)
             rhythm = profile["activity_rhythm"]
+            recent_ops = list(rhythm.get("recent_op_ids") or [])
+            if dedup_key and dedup_key in recent_ops:
+                return False
             by_char = rhythm.setdefault("by_character", {})
             c_rhythm = by_char.get(character_name)
             if not isinstance(c_rhythm, dict):
@@ -715,6 +768,9 @@ class UserProfileStore:
             c_rhythm[bucket_key][hour] = _as_int(c_rhythm[bucket_key][hour], 0) + 1
             c_rhythm["total_samples"] = _as_int(c_rhythm.get("total_samples"), 0) + 1
             c_rhythm["last_recorded_at"] = ts
+            if dedup_key:
+                recent_ops.append(dedup_key)
+                rhythm["recent_op_ids"] = recent_ops[-256:]
 
             # Keep top-level aggregate synced with currently opted-in characters.
             agg_w, agg_e, agg_total = _aggregate_opted_in_rhythm(rhythm, chars)
@@ -730,12 +786,14 @@ class UserProfileStore:
         *,
         at: datetime | float | None = None,
         characters_data: Mapping[str, Any] | None = None,
+        op_id: str | None = None,
     ) -> bool:
         return await asyncio.to_thread(
             self.record_user_activity,
             character_name,
             at=at,
             characters_data=characters_data,
+            op_id=op_id,
         )
 
     # ── Private-chat user-side evidence collection (read-only) ───────
@@ -744,13 +802,19 @@ class UserProfileStore:
         self,
         *,
         characters_data: Mapping[str, Any] | None = None,
-    ) -> tuple[list[dict[str, str]], str, set[str], set[str]]:
+    ) -> tuple[list[dict[str, Any]], str, set[str], set[str]]:
         """Collect opted-in private-chat user evidence and snapshot recovery state.
 
         Returns ``(evidence_items, sha256_fingerprint, active_source_keys, recovering_chars)``.
         Strictly excludes scoped (group/member/person) entries, permanently
         suppressed entries, protected character-card entries, and AI-only
         ``ai_disclosure`` facts. Never creates character directories.
+
+        Both ``persona.json`` and ``facts.json`` for a character are read inside
+        a single ``consistent_view_read`` fence and staged per character before
+        committing into the shared set so recovery or a mid-read snapshot commit
+        discards that character cleanly without leaking partial or mixed-generation
+        entries.
         """
         chars = characters_data if characters_data is not None else self._load_characters_readonly()
         catgirls = chars.get("猫娘") if isinstance(chars, Mapping) else None
@@ -764,10 +828,10 @@ class UserProfileStore:
         )
 
         memory_dir = str(self._config_manager.memory_dir)
-        # Map deduped norm_key -> (origin, text, [source_keys...], timing) so
-        # identical claims backed by multiple characters keep every supporting
-        # source_key and the freshest resolved event/recording timing tag.
-        deduped: dict[str, tuple[str, str, list[str], str]] = {}
+        # Map deduped norm_key -> (origin, text, [source_keys...], timing, timing_key)
+        # so identical claims backed by multiple characters keep every supporting
+        # source_key and the freshest parsed event/recording date tuple.
+        deduped: dict[str, tuple[str, str, list[str], str, tuple[str, str]]] = {}
         active_source_keys: set[str] = set()
         recovering_chars: set[str] = set()
 
@@ -779,20 +843,79 @@ class UserProfileStore:
             char_dir = os.path.join(memory_dir, char_name)
             if not os.path.isdir(char_dir):
                 continue
-            # Honor the snapshot recovery fence: skip characters whose views
-            # are awaiting recovery so partial snapshots never enter synthesis.
+
+            staged: list[tuple[str, str, str, str, tuple[str, str]]] = []
+            persona_path = os.path.join(char_dir, "persona.json")
+            facts_path = os.path.join(char_dir, "facts.json")
             try:
-                require_consistent_views(char_dir)
+                with consistent_view_read(persona_path):
+                    # 1. Private persona entries (master only; relationship entries stay
+                    # strictly per-character so cross-character synthesis cannot leak
+                    # character-specific nicknames, promises, or dynamics).
+                    if os.path.exists(persona_path):
+                        try:
+                            with open(persona_path, encoding="utf-8") as f:
+                                persona = json.load(f)
+                        except (json.JSONDecodeError, OSError):
+                            persona = None
+                        if isinstance(persona, dict):
+                            section = persona.get("master")
+                            facts = section.get("facts", []) if isinstance(section, dict) else []
+                            if isinstance(facts, list):
+                                for entry in facts:
+                                    if isinstance(entry, dict):
+                                        if not is_legacy_private_entry(entry):
+                                            continue
+                                        if entry.get("protected") or is_permanently_suppressed(entry):
+                                            continue
+                                        text = _clean_item_text(entry.get("text"), max_tokens=60)
+                                        entry_id = str(entry.get("id") or "").strip()
+                                        timing, timing_key = _extract_entry_timing(entry)
+                                    elif isinstance(entry, str):
+                                        text = _clean_item_text(entry, max_tokens=60)
+                                        entry_id = ""
+                                        timing, timing_key = "", ("", "")
+                                    else:
+                                        continue
+                                    if text:
+                                        staged.append(
+                                            ("persona:master", entry_id, text, timing, timing_key)
+                                        )
+
+                    # 2. Private user-side facts (excluding ai_disclosure & archived).
+                    require_consistent_views(char_dir)
+                    if os.path.exists(facts_path):
+                        try:
+                            with open(facts_path, encoding="utf-8") as f:
+                                facts_data = json.load(f)
+                        except (json.JSONDecodeError, OSError):
+                            facts_data = None
+                        if isinstance(facts_data, list):
+                            for fact in facts_data:
+                                if not isinstance(fact, dict):
+                                    continue
+                                if not is_legacy_private_entry(fact):
+                                    continue
+                                if fact.get("archived") or is_permanently_suppressed(fact):
+                                    continue
+                                if str(fact.get("source") or "").strip().lower() == "ai_disclosure":
+                                    continue
+                                entity = str(fact.get("entity") or "master").strip()
+                                if entity not in _PRIVATE_EVIDENCE_ENTITIES:
+                                    continue
+                                text = _clean_item_text(fact.get("text"), max_tokens=60)
+                                entry_id = str(fact.get("id") or "").strip()
+                                timing, timing_key = _extract_entry_timing(fact)
+                                if text:
+                                    staged.append(
+                                        (f"fact:{entity}", entry_id, text, timing, timing_key)
+                                    )
             except LongTermMemoryRecoveryRequired:
                 recovering_chars.add(char_name)
                 continue
 
-            def _record(
-                origin: str, entry_id: str, text: str, *, timing: str = "",
-            ) -> None:
+            for origin, entry_id, text, timing, timing_key in staged:
                 norm_key = text.casefold()
-                if not text:
-                    return
                 digest = hashlib.sha256(
                     f"{entry_id}|{norm_key}|{timing}".encode("utf-8")
                 ).hexdigest()[:12]
@@ -800,77 +923,16 @@ class UserProfileStore:
                 active_source_keys.add(skey)
                 existing = deduped.get(norm_key)
                 if existing is None:
-                    deduped[norm_key] = (origin, text, [skey], timing)
+                    deduped[norm_key] = (origin, text, [skey], timing, timing_key)
                 else:
                     if skey not in existing[2]:
                         existing[2].append(skey)
-                    if timing and (not existing[3] or timing > existing[3]):
-                        deduped[norm_key] = (existing[0], existing[1], existing[2], timing)
-
-            # 1. Private persona entries (master only; relationship entries stay
-            # strictly per-character so cross-character synthesis cannot leak
-            # character-specific nicknames, promises, or dynamics).
-            persona_path = os.path.join(char_dir, "persona.json")
-            if os.path.exists(persona_path):
-                try:
-                    with consistent_view_read(persona_path):
-                        with open(persona_path, encoding="utf-8") as f:
-                            persona = json.load(f)
-                except LongTermMemoryRecoveryRequired:
-                    recovering_chars.add(char_name)
-                    continue
-                except (json.JSONDecodeError, OSError):
-                    persona = None
-                if isinstance(persona, dict):
-                    section = persona.get("master")
-                    facts = section.get("facts", []) if isinstance(section, dict) else []
-                    if isinstance(facts, list):
-                        for entry in facts:
-                            if isinstance(entry, dict):
-                                if not is_legacy_private_entry(entry):
-                                    continue
-                                if entry.get("protected") or is_permanently_suppressed(entry):
-                                    continue
-                                text = _clean_item_text(entry.get("text"), max_tokens=60)
-                                entry_id = str(entry.get("id") or "").strip()
-                                timing = _format_entry_timing(entry)
-                            elif isinstance(entry, str):
-                                text = _clean_item_text(entry, max_tokens=60)
-                                entry_id = ""
-                                timing = ""
-                            else:
-                                continue
-                            _record("persona:master", entry_id, text, timing=timing)
-
-            # 2. Private user-side facts (excluding ai_disclosure & archived).
-            facts_path = os.path.join(char_dir, "facts.json")
-            if os.path.exists(facts_path):
-                try:
-                    with consistent_view_read(facts_path):
-                        with open(facts_path, encoding="utf-8") as f:
-                            facts_data = json.load(f)
-                except LongTermMemoryRecoveryRequired:
-                    recovering_chars.add(char_name)
-                    continue
-                except (json.JSONDecodeError, OSError):
-                    facts_data = None
-                if isinstance(facts_data, list):
-                    for fact in facts_data:
-                        if not isinstance(fact, dict):
-                            continue
-                        if not is_legacy_private_entry(fact):
-                            continue
-                        if fact.get("archived") or is_permanently_suppressed(fact):
-                            continue
-                        if str(fact.get("source") or "").strip().lower() == "ai_disclosure":
-                            continue
-                        entity = str(fact.get("entity") or "master").strip()
-                        if entity not in _PRIVATE_EVIDENCE_ENTITIES:
-                            continue
-                        text = _clean_item_text(fact.get("text"), max_tokens=60)
-                        entry_id = str(fact.get("id") or "").strip()
-                        timing = _format_entry_timing(fact)
-                        _record(f"fact:{entity}", entry_id, text, timing=timing)
+                    if timing_key > existing[4] or (
+                        timing_key == existing[4] and timing and not existing[3]
+                    ):
+                        deduped[norm_key] = (
+                            existing[0], existing[1], existing[2], timing, timing_key,
+                        )
 
         if not deduped:
             return [], "", active_source_keys, recovering_chars
@@ -881,7 +943,7 @@ class UserProfileStore:
         )
         evidence: list[dict[str, Any]] = []
         hasher = hashlib.sha256()
-        for idx, (norm_key, (origin, text, skeys, timing)) in enumerate(ordered, 1):
+        for idx, (norm_key, (origin, text, skeys, timing, timing_key)) in enumerate(ordered, 1):
             ev_id = f"ev_{idx}"
             sorted_skeys = sorted(skeys)
             evidence.append({
@@ -889,6 +951,7 @@ class UserProfileStore:
                 "origin": origin,
                 "text": text,
                 "timing": timing,
+                "timing_key": timing_key,
                 "source_key": sorted_skeys[0],
                 "source_keys": sorted_skeys,
             })
@@ -997,10 +1060,16 @@ class UserProfileStore:
         *,
         allowed_ops: frozenset[str],
         evidence_id_to_source_keys: Mapping[str, list[str]] | None,
+        require_evidence_for_ops: frozenset[str] | None = None,
         now: float,
     ) -> dict[str, int]:
         """Apply validated dialectic operations to ``profile`` in place."""
         counts = {"added": 0, "refined": 0, "weakened": 0, "expired": 0, "rejected": 0}
+        required_ops = (
+            allowed_ops
+            if require_evidence_for_ops is None
+            else require_evidence_for_ops
+        )
         for raw in ops:
             section = str(raw.get("section") or "").strip()
             op = str(raw.get("op") or "").strip().lower()
@@ -1012,12 +1081,15 @@ class UserProfileStore:
             resolved_skeys: list[str] = []
             if evidence_id_to_source_keys is not None:
                 ev_ids = [eid for eid in ev_ids if eid in evidence_id_to_source_keys]
-                if not ev_ids:
-                    counts["rejected"] += 1
-                    continue
                 for eid in ev_ids:
                     resolved_skeys.extend(evidence_id_to_source_keys[eid])
                 resolved_skeys = _normalize_str_list(resolved_skeys, limit=12)
+                if op in required_ops and (not ev_ids or not resolved_skeys):
+                    counts["rejected"] += 1
+                    continue
+            elif require_evidence_for_ops is not None and op in require_evidence_for_ops:
+                counts["rejected"] += 1
+                continue
 
             items: list[dict[str, Any]] = profile[section]
             target_id = str(raw.get("target_id") or "").strip()
@@ -1070,12 +1142,20 @@ class UserProfileStore:
                 # op == "refine"
                 if section == "interests":
                     topic = _clean_item_text(raw.get("topic") or target.get("topic"))
-                    why = _clean_item_text(raw.get("why") if "why" in raw else target.get("why"))
+                    polarity_raw = str(raw.get("polarity") or target.get("polarity") or "positive").strip().lower()
+                    polarity = polarity_raw if polarity_raw in _VALID_POLARITIES else target.get("polarity", "positive")
+                    if "why" in raw:
+                        why = _clean_item_text(raw.get("why"))
+                    elif (
+                        polarity != target.get("polarity")
+                        or topic.casefold() != str(target.get("topic") or "").casefold()
+                    ):
+                        why = ""
+                    else:
+                        why = _clean_item_text(target.get("why"))
                     if not topic or _has_clinical_label(topic) or _has_clinical_label(why):
                         counts["rejected"] += 1
                         continue
-                    polarity_raw = str(raw.get("polarity") or target.get("polarity") or "positive").strip().lower()
-                    polarity = polarity_raw if polarity_raw in _VALID_POLARITIES else target.get("polarity", "positive")
                     heat = _clamp(_as_float(raw.get("heat"), target.get("heat", 0.6)) or 0.6, 0.25, 1.0)
                     target["topic"] = topic
                     target["why"] = why
@@ -1126,14 +1206,17 @@ class UserProfileStore:
                     None,
                 )
                 if existing is not None:
+                    polarity_changed = existing.get("polarity") != polarity
                     semantic_changed = (
-                        existing.get("polarity") != polarity
+                        polarity_changed
                         or (bool(why) and why != existing.get("why"))
                     )
                     existing["polarity"] = polarity
                     existing["heat"] = round(max(float(existing.get("heat", 0.0)), heat), 3)
                     if why:
                         existing["why"] = why
+                    elif polarity_changed:
+                        existing["why"] = ""
                     if semantic_changed:
                         existing["evidence_ids"] = _normalize_str_list(ev_ids, limit=6)
                         existing["source_keys"] = _normalize_str_list(resolved_skeys, limit=12)
@@ -1294,24 +1377,42 @@ class UserProfileStore:
         evidence: list[dict[str, Any]],
         *,
         processed_source_keys: set[str] | None = None,
+        prefer_recent: bool = False,
     ) -> tuple[str, dict[str, list[str]], set[str]]:
-        """Serialize evidence within budget, prioritizing unprocessed items first.
+        """Serialize evidence within budget for incremental or weekly synthesis.
 
         Returns ``(prompt_block, ev_id_to_source_keys, shown_source_keys)``.
-        Only items that actually fit inside ``USER_PROFILE_SYNTHESIS_EVIDENCE_MAX_TOKENS``
-        are marked as shown so budget-excluded entries remain pending for the
-        next synthesis pass instead of being skipped forever.
+        When ``prefer_recent`` is False (incremental synthesis), unprocessed
+        sources are placed first so budget-excluded entries remain pending for
+        the next pass. When ``prefer_recent`` is True (weekly calibration),
+        more recently dated evidence is placed first with deterministic
+        tie-breaking so calibration sees recent completions and updates before
+        older rows fill the 2,400-token budget.
         """
-        processed = processed_source_keys or set()
-        unprocessed: list[dict[str, Any]] = []
-        already: list[dict[str, Any]] = []
-        for item in evidence:
-            skeys = item.get("source_keys") or [item["source_key"]]
-            if any(sk not in processed for sk in skeys):
-                unprocessed.append(item)
-            else:
-                already.append(item)
-        ordered = unprocessed + already
+        if prefer_recent:
+            ordered = sorted(
+                evidence,
+                key=lambda item: (
+                    str(item.get("origin") or ""),
+                    str(item.get("text") or "").casefold(),
+                    str(item.get("id") or ""),
+                ),
+            )
+            ordered.sort(
+                key=lambda item: item.get("timing_key") or ("", ""),
+                reverse=True,
+            )
+        else:
+            processed = processed_source_keys or set()
+            unprocessed: list[dict[str, Any]] = []
+            already: list[dict[str, Any]] = []
+            for item in evidence:
+                skeys = item.get("source_keys") or [item["source_key"]]
+                if any(sk not in processed for sk in skeys):
+                    unprocessed.append(item)
+                else:
+                    already.append(item)
+            ordered = unprocessed + already
         lines = [
             f"[{item['id']}] ({item['origin']}, {item['timing']}) {item['text']}"
             if item.get("timing")
@@ -1360,6 +1461,8 @@ class UserProfileStore:
                 if characters_data is not None
                 else await asyncio.to_thread(self._load_characters_readonly)
             )
+            if chars is None:
+                return {"skipped": "characters_unreadable", "purged": 0}
             profile = await self.aload_profile(now=ts)
             evidence, fingerprint, active_skeys, recovering_chars = await asyncio.to_thread(
                 self._collect_private_evidence_with_state, characters_data=chars,
@@ -1385,11 +1488,14 @@ class UserProfileStore:
                             recovering_chars=recovering_chars,
                         )
                         if removed > 0:
-                            # Retain only still-active (or recovering) processed keys.
+                            # Retain only still-active (or recovering) processed keys
+                            # and clear the legacy full-corpus fingerprint so later
+                            # re-opt-in cleanly re-synthesizes restored sources.
                             cleaned["meta"]["processed_source_keys"] = [
                                 sk for sk in cleaned["meta"].get("processed_source_keys", [])
                                 if sk in active_skeys or _source_key_character(sk) in recovering_chars
                             ]
+                            cleaned["meta"]["last_evidence_fingerprint"] = ""
                             self._write_unlocked(cleaned)
 
                 await asyncio.to_thread(_persist_purge)
@@ -1470,11 +1576,13 @@ class UserProfileStore:
                         set(fresh["meta"].get("processed_source_keys") or []) | shown_skeys
                     )
                     # Drop keys whose source vanished (except recovering characters)
-                    # so processed_source_keys stays bounded and reflects live state.
+                    # without imposing an arbitrary truncation cap below the live
+                    # corpus size, so large corpora advance cleanly to completion
+                    # instead of re-processing dropped tail keys every day.
                     kept_processed = sorted(
                         sk for sk in merged_processed
                         if sk in active_skeys or _source_key_character(sk) in recovering_chars
-                    )[:5000]
+                    )
                     fresh["meta"]["last_incremental_at"] = ts
                     fresh["meta"]["last_incremental_attempt_at"] = ts
                     # Seed the weekly calibration clock on first-ever synthesis so
@@ -1483,8 +1591,10 @@ class UserProfileStore:
                     if fresh["meta"].get("last_weekly_at") is None:
                         fresh["meta"]["last_weekly_at"] = ts
                     fresh["meta"]["processed_source_keys"] = kept_processed
-                    if active_skeys.issubset(merged_processed):
+                    if active_skeys.issubset(kept_processed):
                         fresh["meta"]["last_evidence_fingerprint"] = fingerprint
+                    else:
+                        fresh["meta"]["last_evidence_fingerprint"] = ""
                     fresh["meta"]["last_evidence_count"] = len(evidence)
                     saved = self._write_unlocked(fresh)
                     return {
@@ -1531,6 +1641,8 @@ class UserProfileStore:
                 if characters_data is not None
                 else await asyncio.to_thread(self._load_characters_readonly)
             )
+            if chars is None:
+                return {"skipped": "characters_unreadable", "purged": 0}
             profile = await self.aload_profile(now=ts)
             last_weekly = _as_float(profile["meta"].get("last_weekly_at"))
             last_weekly_attempt = _as_float(profile["meta"].get("last_weekly_attempt_at"))
@@ -1566,6 +1678,11 @@ class UserProfileStore:
                                 recovering_chars=recovering_chars,
                             )
                             if removed > 0:
+                                cleaned["meta"]["processed_source_keys"] = [
+                                    sk for sk in cleaned["meta"].get("processed_source_keys", [])
+                                    if sk in active_skeys or _source_key_character(sk) in recovering_chars
+                                ]
+                                cleaned["meta"]["last_evidence_fingerprint"] = ""
                                 self._write_unlocked(cleaned)
 
                     await asyncio.to_thread(_persist_weekly_purge)
@@ -1575,8 +1692,10 @@ class UserProfileStore:
             current_block = await asyncio.to_thread(
                 self._serialize_profile_for_prompt, profile,
             )
-            evidence_block, _, _ = await asyncio.to_thread(
-                self._serialize_evidence_for_prompt, evidence,
+            evidence_block, shown_ev_map, _ = await asyncio.to_thread(
+                self._serialize_evidence_for_prompt,
+                evidence,
+                prefer_recent=True,
             )
             prompt = _fill_template(
                 get_user_profile_weekly_calibration_prompt(lang),
@@ -1611,7 +1730,8 @@ class UserProfileStore:
                         fresh,
                         ops,
                         allowed_ops=_WEEKLY_OPS,
-                        evidence_id_to_source_keys=None,
+                        evidence_id_to_source_keys=shown_ev_map,
+                        require_evidence_for_ops=frozenset({"refine"}),
                         now=ts,
                     )
                     # Never advance incremental processed_source_keys or
@@ -1788,7 +1908,7 @@ class UserProfileStore:
     ) -> str:
         """Render the main-dialog ``/new_dialog`` slice (<= 250 tokens)."""
         chars = characters_data if characters_data is not None else self._load_characters_readonly()
-        if character_name and not is_character_profile_shared(chars, character_name):
+        if chars is None or (character_name and not is_character_profile_shared(chars, character_name)):
             return ""
         profile = self._load_validated_profile_for_render(chars=chars, now=now)
         norm_lang = normalize_user_profile_locale(lang)
@@ -1841,7 +1961,7 @@ class UserProfileStore:
     ) -> str:
         """Render the proactive Phase 1 slice (interests & fatigue zones, <= 200 tokens)."""
         chars = characters_data if characters_data is not None else self._load_characters_readonly()
-        if character_name and not is_character_profile_shared(chars, character_name):
+        if chars is None or (character_name and not is_character_profile_shared(chars, character_name)):
             return ""
         profile = self._load_validated_profile_for_render(chars=chars, now=now)
         interests = profile["interests"]
@@ -1887,7 +2007,7 @@ class UserProfileStore:
         0-LLM ``activity_rhythm`` summary to avoid prompt duplication.
         """
         chars = characters_data if characters_data is not None else self._load_characters_readonly()
-        if character_name and not is_character_profile_shared(chars, character_name):
+        if chars is None or (character_name and not is_character_profile_shared(chars, character_name)):
             return ""
         profile = self.load_profile(now=now)
         norm_lang = normalize_user_profile_locale(lang)
@@ -1938,8 +2058,7 @@ class UserProfileStore:
         """Return ``{enabled, proactive_p1, proactive_p2}`` for proactive chat in one read."""
         def _build() -> dict[str, Any]:
             chars = characters_data if characters_data is not None else self._load_characters_readonly()
-            enabled = is_character_profile_shared(chars, character_name)
-            if not enabled:
+            if chars is None or not is_character_profile_shared(chars, character_name):
                 return {"enabled": False, "proactive_p1": "", "proactive_p2": ""}
             return {
                 "enabled": True,

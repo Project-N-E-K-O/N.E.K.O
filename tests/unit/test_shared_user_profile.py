@@ -363,6 +363,11 @@ def test_incremental_synthesis_respects_cold_start_watermark_cooldown_and_guards
 
 def test_weekly_calibration_refines_weakens_and_expires_entries(tmp_path, monkeypatch):
     store = _make_store(tmp_path)
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {"facts": [{"id": "m_style", "text": "聊正事时偏好直奔重点"}]},
+    })
+    ev_list, _ = store.collect_private_user_evidence()
+    ev_style = next(it["id"] for it in ev_list if it["text"] == "聊正事时偏好直奔重点")
     seed = {
         "version": 1,
         "identity": [{"id": "id_1", "text": "总是熬夜写代码", "confidence": 0.4, "evidence_ids": ["ev_1"], "updated_at": _T0}],
@@ -389,9 +394,22 @@ def test_weekly_calibration_refines_weakens_and_expires_entries(tmp_path, monkey
         thinking_calls.append(prompt)
         ops = [
             {"section": "identity", "op": "weaken", "target_id": "id_1"},  # 0.4 - 0.25 = 0.15 -> removed
-            {"section": "communication_style", "op": "refine", "target_id": "sty_1", "text": "聊正事时偏好直奔重点"},
+            {
+                "section": "communication_style",
+                "op": "refine",
+                "target_id": "sty_1",
+                "text": "聊正事时偏好直奔重点",
+                "evidence_ids": [ev_style],
+            },
+            # Weekly refine without valid evidence_ids MUST be rejected.
+            {
+                "section": "interests",
+                "op": "refine",
+                "target_id": "int_1",
+                "topic": "无证据改写",
+            },
             {"section": "active_concerns", "op": "expire", "target_id": "con_1"},
-            {"section": "identity", "op": "add", "text": "周校准不得凭空新增"},  # disallowed in weekly
+            {"section": "identity", "op": "add", "text": "周校准不得凭空新增", "evidence_ids": [ev_style]},  # disallowed in weekly
         ]
         return SimpleNamespace(content=json.dumps(ops, ensure_ascii=False)), 2048
 
@@ -401,13 +419,15 @@ def test_weekly_calibration_refines_weakens_and_expires_entries(tmp_path, monkey
     assert res["saved"] is True
     assert res["refined"] == 1
     assert res["expired"] == 2  # con_1 expired + id_1 weakened below 0.25
-    assert res["rejected"] == 1  # add rejected in weekly calibration
+    assert res["rejected"] == 2  # add + ungrounded refine both rejected
     assert len(thinking_calls) == 1
 
     prof = store.load_profile(now=_T0 + _DAY + 10)
     assert prof["identity"] == []
     assert prof["active_concerns"] == []
     assert prof["communication_style"][0]["text"] == "聊正事时偏好直奔重点"
+    assert prof["communication_style"][0]["source_keys"]  # bound to cited evidence
+    assert prof["interests"][0]["topic"] == "独立游戏"
 
     # Second run inside 7-day window is skipped (0 LLM).
     res2 = asyncio.run(store.amaintain_weekly(now=_T0 + 2 * _DAY))
@@ -742,7 +762,23 @@ def test_incremental_cursor_processes_overflow_evidence_across_passes_and_weekly
     assert res2.get("skipped") is None
     assert res2["saved"] is True
     assert len(inc_prompts) == 2
-    assert inc_prompts[1] != shown_pass1
+
+    import re as _re
+
+    def _extract_ev_ids(prompt_text: str) -> list[str]:
+        m = _re.search(
+            r"======以下为私聊证据======\n(.*?)\n======以上为私聊证据======",
+            prompt_text,
+            flags=_re.S,
+        )
+        assert m is not None
+        return _re.findall(r"\[(ev_\d+)\]", m.group(1))
+
+    ev_ids_pass1 = _extract_ev_ids(shown_pass1)
+    ev_ids_pass2 = _extract_ev_ids(inc_prompts[1])
+    assert ev_ids_pass1 and ev_ids_pass2
+    assert ev_ids_pass2[0] not in set(ev_ids_pass1)
+    assert set(ev_ids_pass2) - set(ev_ids_pass1)
 
 
 def test_oversized_first_category_does_not_empty_slice_or_starve_later_categories(tmp_path):
@@ -922,6 +958,7 @@ def test_idle_loop_throttles_repeated_user_profile_disk_scans(monkeypatch):
     )
     monkeypatch.setattr(runtime, "user_profile_store", fake_store)
     monkeypatch.setattr(gates, "_is_idle", lambda: True)
+    monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=True))
     monkeypatch.setattr(evidence_loops, "_last_user_profile_idle_check_mono", None)
 
     clock = [1000.0]
@@ -941,6 +978,24 @@ def test_idle_loop_throttles_repeated_user_profile_disk_scans(monkeypatch):
     clock[0] += USER_PROFILE_IDLE_CHECK_INTERVAL_SECONDS + 1.0
     asyncio.run(evidence_loops._maintain_shared_user_profile())
     assert inc_mock.await_count == 2
+    assert week_mock.await_count == 2
+
+    # Disabling powerful memory blocks incremental and weekly even after interval elapses.
+    clock[0] += USER_PROFILE_IDLE_CHECK_INTERVAL_SECONDS + 1.0
+    monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=False))
+    asyncio.run(evidence_loops._maintain_shared_user_profile())
+    assert inc_mock.await_count == 2
+    assert week_mock.await_count == 2
+
+    # Disabling powerful memory after incremental finishes skips weekly calibration.
+    toggle_states = [True, False]
+    monkeypatch.setattr(
+        gates,
+        "_ais_powerful_memory_enabled",
+        AsyncMock(side_effect=lambda: toggle_states.pop(0)),
+    )
+    asyncio.run(evidence_loops._maintain_shared_user_profile())
+    assert inc_mock.await_count == 3
     assert week_mock.await_count == 2
 
 
@@ -1083,6 +1138,471 @@ def test_synthesis_evidence_preserves_event_and_created_timestamps(tmp_path):
     assert "recorded=2026-03-01" in block
     assert "event=2026-10-25" in block
     assert "recorded=2026-10-20" in block
+
+
+def test_weekly_refine_replaces_provenance_so_opt_out_of_refining_character_hides_claim(
+    tmp_path, monkeypatch,
+):
+    chars = {
+        "主人": {"档案名": "阿明"},
+        "猫娘": {"小天": {}, "小雪": {}, "小春": {}},
+    }
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "a1", "text": "目前住在东京", "created_at": "2026-01-10T10:00:00"},
+                {"id": "a2", "text": "平时喜欢写图形工具", "created_at": "2026-01-11T10:00:00"},
+                {"id": "a3", "text": "周末去旧书店", "created_at": "2026-01-12T10:00:00"},
+                {"id": "a4", "text": "习惯早起散步", "created_at": "2026-01-13T10:00:00"},
+            ],
+        },
+    })
+    store = _make_store(tmp_path, characters=chars)
+    ev1, _ = store.collect_private_user_evidence()
+    ev1_tokyo = next(it["id"] for it in ev1 if it["text"] == "目前住在东京")
+
+    class _Pass1LLM:
+        async def ainvoke(self, prompt):
+            return SimpleNamespace(content=json.dumps([
+                {"section": "identity", "op": "add", "text": "住在东京", "evidence_ids": [ev1_tokyo]},
+            ], ensure_ascii=False))
+
+        async def aclose(self):
+            return None
+
+    async def fake_pass1(*args, **kwargs):
+        return _Pass1LLM()
+
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", fake_pass1)
+    assert asyncio.run(store.amaintain_incremental(now=_T0))["saved"] is True
+    id_entry_id = store.load_profile(now=_T0 + 10)["identity"][0]["id"]
+    processed_before = list(store.load_profile(now=_T0 + 10)["meta"]["processed_source_keys"])
+
+    # Character B (小雪) brings newer evidence; weekly calibration refines row to Osaka.
+    _write_char_json(tmp_path, "小雪", "persona.json", {
+        "master": {
+            "facts": [{"id": "b1", "text": "最近刚搬到大阪生活", "created_at": "2026-10-20T10:00:00"}],
+        },
+    })
+    ev2, _ = store.collect_private_user_evidence()
+    ev2_osaka = next(it["id"] for it in ev2 if it["text"] == "最近刚搬到大阪生活")
+
+    async def fake_weekly(api_config, prompt, **kwargs):
+        ops = [
+            {
+                "section": "identity",
+                "op": "refine",
+                "target_id": id_entry_id,
+                "text": "已搬到大阪",
+                "evidence_ids": [ev2_osaka],
+            },
+        ]
+        return SimpleNamespace(content=json.dumps(ops, ensure_ascii=False)), 2048
+
+    monkeypatch.setattr("memory.thinking_llm.ainvoke_thinking", fake_weekly)
+    t_week = _T0 + USER_PROFILE_WEEKLY_INTERVAL_DAYS * _DAY + 60
+    res_week = asyncio.run(store.amaintain_weekly(now=t_week))
+    assert res_week["saved"] is True
+    assert res_week["refined"] == 1
+    # Weekly calibration must not advance incremental processed_source_keys.
+    assert store.load_profile(now=t_week + 10)["meta"]["processed_source_keys"] == processed_before
+    assert "已搬到大阪" in store.render_for_dialog("zh", character_name="小春", now=t_week + 10)
+
+    # Opting out 小雪 MUST immediately hide the Osaka claim from 小春 even while 小天 stays active!
+    chars["猫娘"]["小雪"]["_reserved"] = {"share_user_profile": False}
+    assert "已搬到大阪" not in store.render_for_dialog("zh", character_name="小春", now=t_week + 20)
+
+
+def test_unreadable_characters_fails_closed_without_purging_or_leaking_rhythm(tmp_path, monkeypatch):
+    chars = {
+        "主人": {"档案名": "阿明"},
+        "猫娘": {
+            "小天": {},
+            "小雪": {},
+        },
+    }
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "a1", "text": "喜欢独立游戏开发"},
+                {"id": "a2", "text": "平时爱喝手冲咖啡"},
+                {"id": "a3", "text": "周末去旧书店"},
+                {"id": "a4", "text": "正在写图形渲染器"},
+            ],
+        },
+    })
+    broken = [False]
+
+    def _load_chars():
+        if broken[0]:
+            raise OSError("temporary characters.json read failure")
+        return chars
+
+    cm = SimpleNamespace(
+        memory_dir=str(tmp_path),
+        load_root_state=lambda: {},
+        load_characters=_load_chars,
+        aload_characters=AsyncMock(side_effect=_load_chars),
+        aget_model_api_config=AsyncMock(
+            return_value={"model": "m", "base_url": "http://127.0.0.1:1", "api_key": "k"},
+        ),
+    )
+    store = UserProfileStore(config_manager=cm)
+    ev, _ = store.collect_private_user_evidence()
+    ev_game = next(it["id"] for it in ev if it["text"] == "喜欢独立游戏开发")
+
+    class _LLM:
+        async def ainvoke(self, prompt):
+            return SimpleNamespace(content=json.dumps([
+                {"section": "identity", "op": "add", "text": "独立游戏开发者", "evidence_ids": [ev_game]},
+            ], ensure_ascii=False))
+
+        async def aclose(self):
+            return None
+
+    async def fake_create(*args, **kwargs):
+        return _LLM()
+
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", fake_create)
+    assert asyncio.run(store.amaintain_incremental(now=_T0))["saved"] is True
+
+    # Record enough evening rhythm samples under 小天, then opt 小天 out later.
+    t_eve = datetime(2026, 11, 4, 21, 0, 0).timestamp()
+    for i in range(USER_PROFILE_RHYTHM_MIN_SAMPLES):
+        assert store.record_user_activity("小天", at=t_eve + i * 60) is True
+    chars["猫娘"]["小天"]["_reserved"] = {"share_user_profile": False}
+
+    # Simulate transient load_characters() failure while 小天's buckets still exist on disk.
+    broken[0] = True
+    assert is_character_profile_shared(None, "小天") is False
+    # 1. Fail-closed on activity recording and all render slices.
+    assert store.record_user_activity("小天", at=t_eve + 3600) is False
+    assert store.render_for_dialog("zh", character_name="小雪", now=_T0 + 60) == ""
+    assert store.render_for_proactive_phase1("zh", character_name="小雪", now=_T0 + 60) == ""
+    assert store.render_for_proactive_phase2("zh", character_name="小雪", now=_T0 + 60) == ""
+    assert asyncio.run(store.arender_proactive_slices("zh", character_name="小雪", now=_T0 + 60))["enabled"] is False
+
+    # 2. Maintenance skips without purging entries, processed_source_keys, or fingerprint!
+    res_inc = asyncio.run(store.amaintain_incremental(now=_T0 + 120))
+    assert res_inc == {"skipped": "characters_unreadable", "purged": 0}
+    res_wk = asyncio.run(store.amaintain_weekly(now=_T0 + 120))
+    assert res_wk == {"skipped": "characters_unreadable", "purged": 0}
+    persisted = store.load_profile(now=_T0 + 120)
+    assert len(persisted["identity"]) == 1
+    assert len(persisted["meta"]["processed_source_keys"]) == 4
+    assert persisted["meta"]["last_evidence_fingerprint"]
+
+    # 3. Once characters.json recovers, opted-out 小天 IS cleanly purged and re-opt-in rebuilds!
+    broken[0] = False
+    res_after = asyncio.run(store.amaintain_incremental(now=_T0 + 180))
+    assert res_after["purged"] >= 2
+    after_purge = store.load_profile(now=_T0 + 180)
+    assert after_purge["identity"] == []
+    assert after_purge["meta"]["last_evidence_fingerprint"] == ""
+
+
+def test_interest_polarity_change_without_why_clears_stale_reason(tmp_path):
+    profile = {
+        "identity": [],
+        "interests": [
+            {
+                "id": "int_coffee",
+                "topic": "咖啡",
+                "polarity": "positive",
+                "heat": 0.8,
+                "why": "来自角色A的旧理由：享受咖啡因",
+                "evidence_ids": ["ev_a"],
+                "source_keys": ["小天|persona:master|aaa"],
+                "updated_at": _T0,
+            },
+        ],
+        "communication_style": [],
+        "active_concerns": [],
+    }
+    ev_map = {"ev_b": ["小雪|persona:master|bbb"]}
+
+    # 1. Same-polarity duplicate without why keeps existing why and merges provenance.
+    same_profile = json.loads(json.dumps(profile))
+    UserProfileStore._apply_ops_to_profile(
+        same_profile,
+        [{"section": "interests", "op": "add", "topic": "咖啡", "polarity": "positive", "heat": 0.7, "evidence_ids": ["ev_b"]}],
+        allowed_ops=frozenset({"add"}),
+        evidence_id_to_source_keys=ev_map,
+        now=_T0 + 10,
+    )
+    assert same_profile["interests"][0]["why"] == "来自角色A的旧理由：享受咖啡因"
+    assert set(same_profile["interests"][0]["source_keys"]) == {"小天|persona:master|aaa", "小雪|persona:master|bbb"}
+
+    # 2. Polarity flip without new why MUST clear stale why and replace source_keys with B's!
+    flip_profile = json.loads(json.dumps(profile))
+    UserProfileStore._apply_ops_to_profile(
+        flip_profile,
+        [{"section": "interests", "op": "add", "topic": "咖啡", "polarity": "negative", "heat": 0.85, "evidence_ids": ["ev_b"]}],
+        allowed_ops=frozenset({"add"}),
+        evidence_id_to_source_keys=ev_map,
+        now=_T0 + 20,
+    )
+    assert flip_profile["interests"][0]["polarity"] == "negative"
+    assert flip_profile["interests"][0]["why"] == ""
+    assert flip_profile["interests"][0]["source_keys"] == ["小雪|persona:master|bbb"]
+
+
+def test_evidence_collection_stages_per_character_and_rolls_back_on_mid_read_recovery_or_commit(
+    tmp_path, monkeypatch,
+):
+    import builtins
+    from memory.long_term_sync import JOURNAL, advance_view_generation
+
+    chars = {"主人": {"档案名": "阿明"}, "猫娘": {"小天": {}, "小雪": {}}}
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {"facts": [{"id": "p1", "text": "小天待回滚的persona条目"}]},
+    })
+    _write_char_json(tmp_path, "小天", "facts.json", [
+        {"id": "f1", "entity": "master", "source": "user_observation", "text": "小天待回滚的fact条目"},
+    ])
+    _write_char_json(tmp_path, "小雪", "persona.json", {
+        "master": {"facts": [{"id": "p2", "text": "小雪健康一致条目"}]},
+    })
+    store = _make_store(tmp_path, characters=chars)
+
+    real_open = builtins.open
+    t_dir = os.path.join(str(tmp_path), "小天")
+    t_persona = os.path.normcase(os.path.abspath(os.path.join(t_dir, "persona.json")))
+
+    # Case 1: Recovery journal appears AFTER persona.json is read and BEFORE facts.json is read.
+    injected_journal = [False]
+
+    def open_inject_journal(file, *args, **kwargs):
+        fh = real_open(file, *args, **kwargs)
+        if not injected_journal[0] and os.path.normcase(os.path.abspath(str(file))) == t_persona:
+            injected_journal[0] = True
+            with real_open(os.path.join(t_dir, JOURNAL), "w", encoding="utf-8") as jf:
+                json.dump({"phase": "applying"}, jf)
+        return fh
+
+    monkeypatch.setattr(builtins, "open", open_inject_journal)
+    ev1, _, skeys1, rec1 = store._collect_private_evidence_with_state()
+    monkeypatch.setattr(builtins, "open", real_open)
+    assert "小天" in rec1
+    assert [it["text"] for it in ev1] == ["小雪健康一致条目"]
+    assert all(not sk.startswith("小天|") for sk in skeys1)
+
+    os.remove(os.path.join(t_dir, JOURNAL))
+
+    # Case 2: Snapshot commit advances generation AFTER persona.json is read and BEFORE facts.json finishes.
+    advance_view_generation(t_dir)
+    injected_gen = [False]
+
+    def open_advance_gen(file, *args, **kwargs):
+        fh = real_open(file, *args, **kwargs)
+        if not injected_gen[0] and os.path.normcase(os.path.abspath(str(file))) == t_persona:
+            injected_gen[0] = True
+            advance_view_generation(t_dir)
+        return fh
+
+    monkeypatch.setattr(builtins, "open", open_advance_gen)
+    ev2, _, skeys2, rec2 = store._collect_private_evidence_with_state()
+    monkeypatch.setattr(builtins, "open", real_open)
+    assert "小天" in rec2
+    assert [it["text"] for it in ev2] == ["小雪健康一致条目"]
+    assert all(not sk.startswith("小天|") for sk in skeys2)
+
+
+def test_duplicate_timing_uses_structured_date_and_weekly_prioritizes_recent_evidence(
+    tmp_path, monkeypatch,
+):
+    from memory import user_profile as up_mod
+
+    chars = {"主人": {"档案名": "阿明"}, "猫娘": {"小天": {}, "小雪": {}}}
+    # Same text appears in Jan (recorded only) and Oct (event + recorded):
+    # string order would wrongly pick "recorded=2026-01-15" > "event=2026-10-25...".
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "old_dup", "text": "准备去大阪出差", "created_at": "2026-01-15T10:00:00"},
+                {
+                    "id": "old_pad_1",
+                    "text": "AAAAAA一月记录的较长旧事项用于占满每周预算前端位置一",
+                    "created_at": "2026-01-10T10:00:00",
+                },
+                {
+                    "id": "old_pad_2",
+                    "text": "AAAAAB一月记录的较长旧事项用于占满每周预算前端位置二",
+                    "created_at": "2026-01-11T10:00:00",
+                },
+            ],
+        },
+    })
+    _write_char_json(tmp_path, "小雪", "facts.json", [
+        {
+            "id": "new_dup",
+            "entity": "master",
+            "source": "user_observation",
+            "text": "准备去大阪出差",
+            "created_at": "2026-10-20T09:00:00",
+            "event_when_raw": {"offset": 5, "unit": "day"},
+            "event_start_at": "2026-10-25T00:00:00",
+        },
+        {
+            "id": "newest_done",
+            "entity": "master",
+            "source": "user_observation",
+            "text": "ZZZZZZ十一月刚确认产品发布已经圆满结束",
+            "created_at": "2026-11-28T12:00:00",
+        },
+    ])
+
+    store = _make_store(tmp_path, characters=chars)
+    evidence, _ = store.collect_private_user_evidence()
+    dup_item = next(it for it in evidence if it["text"] == "准备去大阪出差")
+    assert "event=2026-10-25" in dup_item["timing"]
+    assert "recorded=2026-10-20" in dup_item["timing"]
+
+    # Weekly prefer_recent puts newest Nov record inside tight budget ahead of alphabetically earlier Jan rows.
+    monkeypatch.setattr(up_mod, "USER_PROFILE_SYNTHESIS_EVIDENCE_MAX_TOKENS", 60)
+    weekly_block, weekly_map, _ = store._serialize_evidence_for_prompt(evidence, prefer_recent=True)
+    assert "十一月刚确认产品发布已经圆满结束" in weekly_block
+    assert weekly_map
+
+
+def test_large_corpus_over_5000_keys_persists_all_processed_keys_without_looping(
+    tmp_path, monkeypatch,
+):
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [{"id": f"m{i}", "text": f"用户事实_{i:04d}"} for i in range(5005)],
+        },
+    })
+    store = _make_store(tmp_path)
+    evidence, fp, active_skeys, _ = store._collect_private_evidence_with_state()
+    assert len(active_skeys) == 5005
+
+    # Pretend first 5000 keys were already processed in earlier passes; last 5 remain.
+    sorted_keys = sorted(active_skeys)
+    seed = {
+        "version": 1,
+        "identity": [],
+        "interests": [],
+        "communication_style": [],
+        "active_concerns": [],
+        "activity_rhythm": {"weekday_hours": [0] * 24, "weekend_hours": [0] * 24, "total_samples": 0, "last_recorded_at": None},
+        "meta": {
+            "last_incremental_at": _T0 - 48 * _HOUR,
+            "last_weekly_at": _T0 - 48 * _HOUR,
+            "last_evidence_fingerprint": "",
+            "last_evidence_count": 5005,
+            "processed_source_keys": sorted_keys[:5000],
+        },
+    }
+    with open(store.profile_path, "w", encoding="utf-8") as f:
+        json.dump(seed, f, ensure_ascii=False)
+
+    calls = 0
+
+    class _NoopLLM:
+        async def ainvoke(self, prompt):
+            nonlocal calls
+            calls += 1
+            return SimpleNamespace(content="[]")
+
+        async def aclose(self):
+            return None
+
+    async def fake_create(*args, **kwargs):
+        return _NoopLLM()
+
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", fake_create)
+    res1 = asyncio.run(store.amaintain_incremental(now=_T0))
+    assert res1["saved"] is True
+    assert calls == 1
+
+    saved_prof = store.load_profile(now=_T0 + 10)
+    assert len(saved_prof["meta"]["processed_source_keys"]) == 5005
+    assert saved_prof["meta"]["last_evidence_fingerprint"] == fp
+
+    # Next day with unchanged corpus MUST skip cleanly (0 LLM calls, no infinite loop).
+    res2 = asyncio.run(store.amaintain_incremental(now=_T0 + 25 * _HOUR))
+    assert res2["skipped"] == "unchanged"
+    assert calls == 1
+
+
+def test_outbox_replay_deduplicates_activity_rhythm_by_op_id_not_timestamp(tmp_path, monkeypatch):
+    from app.memory_server import outbox_infra, post_turn, runtime
+
+    store = _make_store(tmp_path)
+    monkeypatch.setattr(runtime, "user_profile_store", store)
+    t_chat = datetime(2026, 11, 5, 22, 15, 0)
+
+    # Same durable op_id replayed after crash -> counted strictly once.
+    assert store.record_user_activity("小天", at=t_chat, op_id="op_replay_1") is True
+    assert store.record_user_activity("小天", at=t_chat, op_id="op_replay_1") is False
+    # Distinct op_id at the exact same timestamp -> counted normally.
+    assert store.record_user_activity("小天", at=t_chat, op_id="op_replay_2") is True
+    prof = store.load_profile(now=t_chat.timestamp() + 10)
+    assert prof["activity_rhythm"]["total_samples"] == 2
+    assert prof["activity_rhythm"]["weekday_hours"][22] == 2
+
+    # End-to-end via outbox_infra._run_outbox_op context var propagation.
+    seen_op_ids: list[str | None] = []
+
+    async def _stub_handler(name: str, payload: dict) -> None:
+        seen_op_ids.append(outbox_infra.get_current_outbox_op_id())
+        await post_turn._record_user_profile_activity(
+            name,
+            conversation_at=t_chat,
+            op_id=outbox_infra.get_current_outbox_op_id(),
+        )
+
+    monkeypatch.setitem(outbox_infra._OUTBOX_HANDLERS, "test_rhythm_op", _stub_handler)
+    monkeypatch.setattr(runtime, "outbox", SimpleNamespace(aappend_done=AsyncMock(), aappend_attempt=AsyncMock()))
+    op = {"op_id": "op_durable_99", "type": "test_rhythm_op", "payload": {}}
+    asyncio.run(outbox_infra._run_outbox_op("小天", op))
+    asyncio.run(outbox_infra._run_outbox_op("小天", op))
+    assert seen_op_ids == ["op_durable_99", "op_durable_99"]
+    assert store.load_profile(now=t_chat.timestamp() + 20)["activity_rhythm"]["total_samples"] == 3
+
+
+def test_clinical_label_filter_blocks_multilingual_diagnoses_and_corrupted_interests_degrades(
+    tmp_path,
+):
+    store = _make_store(tmp_path)
+    # Corrupted non-list interests + clinical diagnosis on disk MUST degrade cleanly on read.
+    corrupted = {
+        "version": 1,
+        "identity": [
+            {"id": "id_bad_en", "text": "The user has depression", "confidence": 0.9, "updated_at": _T0},
+            {"id": "id_bad_ja", "text": "うつ病の傾向がある", "confidence": 0.9, "updated_at": _T0},
+            {"id": "id_bad_ko", "text": "불안장애가 있음", "confidence": 0.9, "updated_at": _T0},
+            {"id": "id_ok", "text": "Sometimes feels tired after late shifts", "confidence": 0.8, "updated_at": _T0},
+        ],
+        "interests": 1,
+        "communication_style": [{"id": "sty_ok", "text": "prefers calm and direct chats", "confidence": 0.8, "updated_at": _T0}],
+        "active_concerns": [],
+        "activity_rhythm": {"weekday_hours": [0] * 24, "weekend_hours": [0] * 24, "total_samples": 0, "last_recorded_at": None},
+        "meta": {},
+    }
+    with open(store.profile_path, "w", encoding="utf-8") as f:
+        json.dump(corrupted, f, ensure_ascii=False)
+
+    prof = store.load_profile(now=_T0 + 10)
+    assert prof["interests"] == []
+    assert [it["id"] for it in prof["identity"]] == ["id_ok"]
+    assert [it["id"] for it in prof["communication_style"]] == ["sty_ok"]
+
+    # Apply path also blocks standalone depression while keeping ordinary descriptions.
+    counts = UserProfileStore._apply_ops_to_profile(
+        prof,
+        [
+            {"section": "identity", "op": "add", "text": "The user has depression", "evidence_ids": ["ev_1"]},
+            {"section": "identity", "op": "add", "text": "Enjoys quiet evening walks", "evidence_ids": ["ev_1"]},
+        ],
+        allowed_ops=frozenset({"add"}),
+        evidence_id_to_source_keys={"ev_1": ["小天|persona:master|1"]},
+        now=_T0 + 20,
+    )
+    assert counts["rejected"] == 1
+    assert counts["added"] == 1
+
 
 
 

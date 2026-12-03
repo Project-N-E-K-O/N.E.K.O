@@ -771,8 +771,10 @@ async def _periodic_idle_maintenance_loop():
             # -- Task 5: Shared cross-character user profile dialectic maintenance --
             # Runs inline on the idle loop (no extra background task spawn):
             # 0-LLM fast path when cooldown has not elapsed or private-chat
-            # user evidence fingerprint is unchanged.
-            if powerful_enabled and gates._is_idle():
+            # user evidence fingerprint is unchanged. Re-check powerful_memory
+            # here so toggling it off during earlier character steps blocks new
+            # profile synthesis calls immediately.
+            if gates._is_idle() and await gates._ais_powerful_memory_enabled():
                 try:
                     await _maintain_shared_user_profile()
                 except Exception as e:
@@ -794,6 +796,8 @@ async def _maintain_shared_user_profile() -> None:
     store = getattr(runtime, "user_profile_store", None)
     if store is None:
         return
+    if not (gates._is_idle() and await gates._ais_powerful_memory_enabled()):
+        return
     now_mono = time.monotonic()
     if (
         _last_user_profile_idle_check_mono is not None
@@ -803,7 +807,7 @@ async def _maintain_shared_user_profile() -> None:
         return
     _last_user_profile_idle_check_mono = now_mono
     await store.amaintain_incremental()
-    if gates._is_idle():
+    if gates._is_idle() and await gates._ais_powerful_memory_enabled():
         await store.amaintain_weekly()
 
 
