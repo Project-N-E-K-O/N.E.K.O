@@ -137,6 +137,28 @@ def test_drawing_guess_chat_line_carries_pair(locale: str, event: str) -> None:
 
 
 @pytest.mark.unit
+def test_drawing_guess_block_stays_valid_json_with_raw_line_separators() -> None:
+    import json
+
+    from main_routers.game_router import drawing_guess as dgr
+
+    user_text = "line one line two three\u0085four"
+    _, user_prompt = dgr._build_drawing_guess_chat_prompts(
+        session={"phase": "user_drawing", "game_chat_history": []},
+        locale="en",
+        lanlan_name="Ming",
+        master_name="Amy",
+        lanlan_prompt=_OWN_PERSONA,
+        user_text=user_text,
+        event="drawing_chat",
+    )
+
+    lines = user_prompt.split("\n")
+    assert len(lines) == 3
+    assert json.loads(lines[1])["user_text"] == user_text
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("locale", _drawing_guess_locales())
 @pytest.mark.parametrize("event", ("ai_drawing_ready", "hint_request", "summary_evaluation", "live_interject"))
 def test_drawing_guess_game_line_carries_pair(locale: str, event: str) -> None:

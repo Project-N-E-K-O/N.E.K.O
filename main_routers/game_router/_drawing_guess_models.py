@@ -415,13 +415,20 @@ def _drawing_guess_character_profile_section(character_profile_prompt: str) -> s
     return _dg.build_drawing_guess_character_profile_section(profile)
 
 
+# Line separators json.dumps leaves raw with ensure_ascii=False, as JSON escapes.
+_JSON_RAW_LINE_BREAK_ESCAPES = {0x85: "\\u0085", 0x2028: "\\u2028", 0x2029: "\\u2029"}
+
+
 def _drawing_guess_context_payload(payload: dict[str, Any]) -> str:
     from . import drawing_guess as _dg
     from utils.prompt_fence import fence_safe
-    # The payload carries the player's and live audience's words.
+    # The payload carries the player's and live audience's words. Raw line
+    # separators are written as escapes first: the escaper would otherwise
+    # turn them into line breaks inside a JSON string.
+    serialized = json.dumps(payload, ensure_ascii=False).translate(_JSON_RAW_LINE_BREAK_ESCAPES)
     return (
         f"{_dg.DRAWING_GUESS_CONTEXT_BEGIN}\n"
-        f"{fence_safe(json.dumps(payload, ensure_ascii=False))}\n"
+        f"{fence_safe(serialized)}\n"
         f"{_dg.DRAWING_GUESS_CONTEXT_END}"
     )
 
