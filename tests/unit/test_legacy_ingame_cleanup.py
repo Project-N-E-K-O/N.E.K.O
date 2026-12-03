@@ -90,6 +90,7 @@ def env(tmp_path, monkeypatch):
         ("persona_manager", persona),
         ("experience_store", exp_store),
         ("time_manager", time_mgr),
+        ("_settle_locks", {}),
     ):
         monkeypatch.setattr(runtime, attr, val, raising=False)
 
@@ -830,3 +831,218 @@ async def test_idle_loop_places_legacy_ingame_cleanup_before_legacy_dedup(monkey
     import inspect
     src = inspect.getsource(evidence_loops)
     assert src.index("legacy_ingame_cleanup.run") < src.index("legacy_dedup.run")
+
+
+# ── Regression tests for Codex PR #4427 P2 findings ────────────────────────────────────
+
+
+def test_parenthetical_year_and_edition_qualifiers_stay_distinct():
+    titles = ["DOOM (1993)", "DOOM (2016)", "Game X (Remastered)", "Game X (Original)"]
+    mapped = legacy_ingame_cleanup.pre_merge_compatible_titles(titles)
+    assert mapped["DOOM (1993)"] == "DOOM (1993)"
+    assert mapped["DOOM (2016)"] == "DOOM (2016)"
+    assert mapped["DOOM (1993)"] != mapped["DOOM (2016)"]
+    assert mapped["Game X (Remastered)"] != mapped["Game X (Original)"]
+
+    # Bilingual cross-script gloss still maps cleanly.
+    bilingual = legacy_ingame_cleanup.pre_merge_compatible_titles(["Starlight Craft (星海工坊)", "Starlight Craft"])
+    assert len(set(bilingual.values())) == 1
+
+
+@pytest.mark.asyncio
+async def test_resume_reconciles_committed_cold_facts_before_dropping_decisions_and_restore_recovers_them(env):
+    from memory import cold_store
+    from memory.introspection import is_permanently_suppressed
+
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    row = _fact("f_crash", "旅人在《星海工坊》熔炼蓝矿", created=old_ts)
+    env.facts._facts[NAME] = [row]
+    await env.facts.asave_facts(NAME)
+
+    await env.reflections.asave_reflections(NAME, [{
+        "id": "r_crash",
+        "entity": "master",
+        "text": "旅人常在矿区冶炼",
+        "status": "pending",
+        "source_fact_ids": ["f_crash"],
+        "created_at": old_ts,
+    }])
+
+    # Simulate crash right after `_archive_game_facts` committed cold storage
+    # before `_save_marker` appended "f_crash" into marker["archived"].
+    arch_stamp = datetime.now().isoformat()
+    from memory.facts._shared import _fact_scoped_identity
+
+    await env.facts.aarchive_arbitrated_facts(
+        NAME,
+        {_fact_scoped_identity(row): {"reason": legacy_ingame_cleanup.ARCHIVE_REASON}},
+        archived_at=arch_stamp,
+    )
+    assert any(s.get("id") == "f_crash" for s in cold_store.status(str(env.directory)))
+
+    marker_dir = env.directory / legacy_ingame_cleanup.MARKER
+    marker_dir.write_text(
+        json.dumps({
+            "version": legacy_ingame_cleanup.VERSION,
+            "stage": "applying",
+            "cutoffAt": datetime.now().isoformat(),
+            "startedAt": old_ts,
+            "finishedAt": None,
+            "backup": None,
+            "candidateIds": ["f_crash"],
+            "decisions": {
+                "f_crash": {
+                    "action": "archive_cold",
+                    "title": "星海工坊",
+                    "title_source": "explicit",
+                    "unknown_title": False,
+                    "fingerprint": legacy_ingame_cleanup.fingerprint(row),
+                }
+            },
+            "judgedIds": ["f_crash"],
+            "archived": [],
+            "cardsWritten": ["legacy:星海工坊"],
+            "retiredReflections": [],
+            "restored": [],
+            "archiveStamps": [],
+            "failures": 0,
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    done = await env.runner.run(NAME)
+    assert done is not None and done["stage"] == "done"
+    assert "f_crash" in done["archived"]
+    assert "r_crash" in done["retiredReflections"]
+
+    refs = {r["id"]: r for r in await env.reflections._aload_reflections_full(NAME)}
+    assert is_permanently_suppressed(refs["r_crash"])
+
+    # Also verify direct restore even if marker["archived"] was still empty pre-reconcile.
+    done["archived"] = []
+    marker_dir.write_text(json.dumps(done, ensure_ascii=False), encoding="utf-8")
+    res = await env.runner.restore(NAME)
+    assert res["restored"] == 1 and res["removed_cards"] == 0
+    live = await env.facts.aload_facts(NAME)
+    assert any(item.get("restored_from") == "f_crash" for item in live)
+
+
+@pytest.mark.asyncio
+async def test_reflection_lock_held_across_withdrawal_and_orphan_retirement(env, monkeypatch):
+    import asyncio
+    from memory.introspection import is_permanently_suppressed
+
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    env.facts._facts[NAME] = [_fact("f_lock", "旅人在《星海工坊》合成炉具", created=old_ts)]
+    await env.facts.asave_facts(NAME)
+    await env.reflections.asave_reflections(NAME, [{
+        "id": "r_lock",
+        "entity": "master",
+        "text": "旅人热衷建造合成设备",
+        "status": "pending",
+        "source_fact_ids": ["f_lock"],
+        "created_at": old_ts,
+        "evidence_score": 999.0,
+    }])
+
+    lock_states: list[bool] = []
+    race_task: asyncio.Task | None = None
+    orig_archive = env.runner._archive_game_facts
+
+    async def _wrapped_archive(name, directory, rows, fps, stamp):
+        nonlocal race_task
+        lock_states.append(env.reflections._get_alock(name).locked())
+        res = await orig_archive(name, directory, rows, fps, stamp)
+        # Spawn concurrent auto-promotion right after facts went cold: it must wait
+        # on the reflection lock until orphan retirement stamps permanent_suppression.
+        race_task = asyncio.create_task(env.reflections.aauto_promote_stale(name))
+        await asyncio.sleep(0)
+        return res
+
+    monkeypatch.setattr(env.runner, "_archive_game_facts", _wrapped_archive)
+    env.facts._allm_call_with_retries = _FakeModel(
+        lambda _p, ct, _kw: (
+            [{"index": 0, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False}]
+            if ct == "memory_legacy_ingame_judge"
+            else {"summary": "在《星海工坊》合成炉具。", "progress": "", "outcome": "", "user_reaction": ""}
+        )
+    )
+
+    done = await env.runner.run(NAME)
+    assert done is not None and lock_states == [True]
+    assert race_task is not None
+    await race_task
+
+    refs = {r["id"]: r for r in await env.reflections._aload_reflections_full(NAME)}
+    assert refs["r_lock"]["status"] == "pending"
+    assert is_permanently_suppressed(refs["r_lock"])
+
+
+@pytest.mark.asyncio
+async def test_mid_run_sync_arrival_during_judge_is_not_masked_by_clean_signature_cache(env):
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    env.facts._facts[NAME] = [_fact("f_init", "旅人在《星海工坊》砍伐木材", created=old_ts)]
+    await env.facts.asave_facts(NAME)
+
+    injected = {"done": False}
+
+    def _handler(_prompt: str, call_type: str, _kw: dict):
+        if call_type == "memory_legacy_ingame_judge" and not injected["done"]:
+            injected["done"] = True
+            # Synchronously simulate a pre-cutoff fact arriving on disk during await of judge LLM.
+            env.facts._facts[NAME].append(_fact("f_mid", "旅人在《星海工坊》建锯木厂", created=old_ts))
+            from utils.file_utils import atomic_write_json
+
+            atomic_write_json(str(env.directory / "facts.json"), env.facts._facts[NAME], indent=2, ensure_ascii=False)
+            return [{"index": 0, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False}]
+        if call_type == "memory_legacy_ingame_judge":
+            return [{"index": 0, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False}]
+        return {"summary": "在《星海工坊》采集并建厂。", "progress": "", "outcome": "", "user_reaction": ""}
+
+    model = _FakeModel(_handler)
+    env.facts._allm_call_with_retries = model
+
+    first = await env.runner.run(NAME)
+    assert first is not None and "f_init" in first["archived"] and "f_mid" not in first["archived"]
+
+    # Very next idle tick MUST discover "f_mid" instead of being skipped by cached signature!
+    second = await env.runner.run(NAME)
+    assert second is not None and "f_mid" in second["archived"]
+
+    # First clean scan caches signature; subsequent steady-state tick makes 0 LLM calls.
+    calls_at_clean = len(model.calls)
+    assert await env.runner.run(NAME) is None
+    assert await env.runner.run(NAME) is None
+    assert len(model.calls) == calls_at_clean
+
+
+@pytest.mark.asyncio
+async def test_incremental_cleanup_queues_sync_capture_even_when_maintenance_already_confirmed(env, monkeypatch):
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    env.facts._facts[NAME] = [_fact("f_base", "旅人在《星海工坊》开采铁矿", created=old_ts)]
+    await env.facts.asave_facts(NAME)
+
+    queued: list[str] = []
+    monkeypatch.setattr("app.memory_server.long_term_sync.queue_capture_after_extraction", queued.append)
+    monkeypatch.setattr(
+        "app.memory_server.long_term_sync.confirmed_maintenance",
+        lambda _name: {legacy_ingame_cleanup.MAINTENANCE_KEY: legacy_ingame_cleanup.VERSION},
+    )
+    env.facts._allm_call_with_retries = _FakeModel(
+        lambda _p, ct, _kw: (
+            [{"index": 0, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False}]
+            if ct == "memory_legacy_ingame_judge"
+            else {"summary": "在《星海工坊》采矿。", "progress": "", "outcome": "", "user_reaction": ""}
+        )
+    )
+
+    await env.runner.run(NAME)
+    queued.clear()
+
+    # Maintenance is already 1 locally AND confirmed remotely; now sync brings a pre-cutoff fact.
+    env.facts._facts[NAME].append(_fact("f_inc", "旅人在《星海工坊》扩展仓库", created=old_ts))
+    await env.facts.asave_facts(NAME)
+
+    updated = await env.runner.run(NAME)
+    assert updated is not None and "f_inc" in updated["archived"]
+    assert queued == [NAME]

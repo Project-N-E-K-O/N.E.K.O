@@ -35,6 +35,34 @@ BACKUP_PREFIX = "legacy-ingame-cleanup-"
 _TITLE_SIGNS = frozenset("+#")
 _OUTER_QUOTES = "\"'“”‘’«»《》〈〉「」『』【】[]()（）"
 _PAREN_SPLIT_RE = re.compile(r"^(.+?)\s*[（(]([^()（）]{1,80})[）)]\s*$")
+_DISAMBIGUATING_QUALIFIER_RE = re.compile(
+    r"(?:\b(?:19\d{2}|20\d{2}|[ivx]{1,4}|remake|remastered?|hd|goty|"
+    r"edition|deluxe|complete|definitive|director'?s\s+cut|special|anniversary|"
+    r"classic|original|part\s*\d+|vol\.?\s*\d+|season\s*\d+|ep(?:isode)?\.?\s*\d+|"
+    r"dlc|demo|beta|alpha|pc|ps\d|xbox|switch|ios|android|steam|mobile|online|"
+    r"asia|global|jp|cn|en|zh|kr)\b|"
+    r"(?:重[制製]版?|復刻版?|复刻版?|完整版|年度版|加[强強]版|[终終][极極]版|"
+    r"[豪奢]華版|豪华版|典藏版|測試版|测试版|手[游遊]版?|端[游遊]版?|"
+    r"國服|国服|國際服|国际服|日服|美服|亞服|亚服|第[一二三四五六七八九十\d]+[部季章幕期]))",
+    re.I,
+)
+
+
+def _has_non_latin_script(text: str) -> bool:
+    for ch in text:
+        code = ord(ch)
+        if (
+            0x4E00 <= code <= 0x9FFF
+            or 0x3040 <= code <= 0x30FF
+            or 0xAC00 <= code <= 0xD7AF
+            or 0x0400 <= code <= 0x04FF
+        ):
+            return True
+    return False
+
+
+def _has_latin_letters(text: str) -> bool:
+    return any(("a" <= ch.lower() <= "z") for ch in text)
 
 # Generic placeholders or vague labels that must never become a card title.
 _GENERIC_NORMALIZED_TITLES = frozenset({
@@ -184,7 +212,7 @@ def is_meaningful_game_title(title: object) -> bool:
 
 
 def _title_variants(title: str) -> set[str]:
-    """Return normalized forms including outer-vs-parenthetical split aliases."""
+    """Return normalized forms including unambiguous cross-script bilingual glosses."""
     cleaned = clean_game_title(title)
     if not cleaned:
         return set()
@@ -195,8 +223,14 @@ def _title_variants(title: str) -> set[str]:
     match = _PAREN_SPLIT_RE.match(cleaned)
     if match:
         left, right = clean_game_title(match.group(1)), clean_game_title(match.group(2))
-        for part in (left, right):
-            if is_meaningful_game_title(part):
+        if (
+            is_meaningful_game_title(left)
+            and is_meaningful_game_title(right)
+            and _DISAMBIGUATING_QUALIFIER_RE.search(right) is None
+            and (_has_non_latin_script(left) != _has_non_latin_script(right))
+            and (_has_latin_letters(left) or _has_latin_letters(right))
+        ):
+            for part in (left, right):
                 part_norm = normalize_game_title(part)
                 if part_norm:
                     variants.add(part_norm)
