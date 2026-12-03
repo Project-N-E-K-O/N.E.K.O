@@ -89,10 +89,11 @@ def next_goal_round(goals: GoalState) -> tuple[str, GoalRound] | None:
     """Return the prompt for the next automatic round, if the goal calls for one.
 
     A goal that used up its rounds is marked blocked with the code
-    ``round-limit`` and gets no further round.
+    ``round-limit`` and gets no further round. A cold-restored deferred goal
+    never starts automatically until real human input or manual resume clears it.
     """
     goal = goals.current
-    if goal is None or goal.phase != "active" or goal.activation != "armed":
+    if goal is None or goal.phase != "active" or goal.activation != "armed" or goal.deferred:
         return None
     if goal.rounds_started >= goal.max_goal_rounds:
         goals.block(goal, "round-limit", texts.goal_round_limit_message(goal.max_goal_rounds))
@@ -105,7 +106,13 @@ def next_goal_round(goals: GoalState) -> tuple[str, GoalRound] | None:
 
 
 class GoalNoProgressGuard:
-    """Trips after consecutive goal continuation rounds with no concrete progress."""
+    """Trips after consecutive goal continuation rounds with no concrete progress.
+
+    Counts consecutive unproductive rounds including zero-tool turns, repeated
+    identical tool failures, and consecutive rounds where every tool call fails
+    (even when error text varies or is empty). Resets only when at least one
+    tool call succeeds.
+    """
 
     def __init__(self, limit: int | None = None) -> None:
         from config.nekopower_settings import GOAL_NO_PROGRESS_ROUNDS
@@ -116,10 +123,15 @@ class GoalNoProgressGuard:
         self._limit = resolved
         self._streak = 0
         self._last_error_signature: str | None = None
+        self._last_reason: str | None = None
 
     @property
     def streak(self) -> int:
         return self._streak
+
+    @property
+    def last_reason(self) -> str | None:
+        return self._last_reason
 
     def observe_round(
         self,
@@ -132,18 +144,22 @@ class GoalNoProgressGuard:
         if tool_calls_count == 0:
             self._streak += 1
             self._last_error_signature = None
-        elif all_tools_errored and error_signature:
-            if error_signature == self._last_error_signature:
-                self._streak += 1
+            self._last_reason = "empty_rounds"
+        elif all_tools_errored:
+            self._streak += 1
+            if error_signature and error_signature == self._last_error_signature:
+                self._last_reason = "repeated_error"
             else:
-                self._streak = 1
-                self._last_error_signature = error_signature
+                self._last_reason = "all_tools_failed"
+            self._last_error_signature = error_signature or None
         else:
             self._streak = 0
             self._last_error_signature = None
+            self._last_reason = None
         return self._streak >= self._limit
 
     def reset(self) -> None:
         """Reset streak when human input arrives or a new commission starts."""
         self._streak = 0
         self._last_error_signature = None
+        self._last_reason = None

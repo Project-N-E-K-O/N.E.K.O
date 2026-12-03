@@ -642,31 +642,31 @@ class WritePipelineMixin:
             nonlocal archived_by_id
             if archived_by_id is None:
                 def _read() -> dict:
+                    from memory.archive_shards import (
+                        fact_archive_file_paths,
+                        read_fact_archive_sync,
+                    )
+
                     path = self._facts_archive_path(lanlan_name)
-                    if os.path.exists(path):
+                    char_dir = self._character_dir(lanlan_name)
+                    if fact_archive_file_paths(char_dir, legacy_path=path):
                         try:
                             cold = self._cold_identities(lanlan_name)
                         except cold_store.ColdStoreUnreadable:
                             cold = set()
-                        try:
-                            with open(path, encoding='utf-8') as fh:
-                                data = json.load(fh)
-                            if isinstance(data, list):
-                                # A copy also held cold is cold: it never
-                                # blocks a new statement of the same fact.
-                                return {
-                                    r.get('id'): r for r in data
-                                    if isinstance(r, dict)
-                                    and _fact_scoped_identity(r) not in cold
-                                }
-                        except (
-                            json.JSONDecodeError,
-                            UnicodeDecodeError,
-                            OSError,
-                        ):
-                            # Corrupt archives degrade to active-only data (matching
-                            # load_facts_full), never blocking this write.
-                            pass
+                        data = read_fact_archive_sync(
+                            char_dir,
+                            strict=False,
+                            identity_fn=_fact_scoped_identity,
+                            legacy_path=path,
+                        )
+                        # A copy also held cold is cold: it never
+                        # blocks a new statement of the same fact.
+                        return {
+                            r.get('id'): r for r in data
+                            if isinstance(r, dict)
+                            and _fact_scoped_identity(r) not in cold
+                        }
                     return {}
                 archived_by_id = await _facts_facade.asyncio.to_thread(_read)
             return archived_by_id
@@ -1238,29 +1238,19 @@ class WritePipelineMixin:
                 # that durable marker prevents retries after repair/restart, leaving those rows unable
                 # to block duplicates, contrary to this method's docstring promise.
                 def _read_archive() -> list[tuple[object, str]] | None:
+                    from memory.archive_shards import read_fact_archive_sync
+
                     path = self._facts_archive_path(lanlan_name)
-                    if not os.path.exists(path):
-                        return []
+                    char_dir = self._character_dir(lanlan_name)
                     try:
-                        with open(path, encoding='utf-8') as fh:
-                            data = json.load(fh)
-                    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+                        data = read_fact_archive_sync(
+                            char_dir,
+                            strict=True,
+                            identity_fn=_fact_scoped_identity,
+                            legacy_path=path,
+                        )
+                    except RuntimeError:
                         return None
-                    if not isinstance(data, list):
-                        return None
-                    # Index all archive rows, including arbitration losers.
-                    #
-                    # Previously excluded them because Stage-2 skips losers and they consume window space;
-                    # but `arestore_arbitrated_fact` can restore losers to active,
-                    # requiring index repair on resurrection. Every repair step
-                    # (index_fact / invalidate backfill marker) swallows its own exceptions,
-                    # making success indistinguishable from failure; four consecutive review rounds found
-                    # more invisible failures along this chain.
-                    #
-                    # This exclusion was a tiny candidate-window optimization, introducing an entire
-                    # class of silent failures. Retain rows: Stage-2 skips them before consuming candidate
-                    # budget, with one expansion to 200 if first window fills;
-                    # resurrection then needs no work because rows are already indexed.
                     return [
                         (fid, str(r.get('text') or ''))
                         for r in data

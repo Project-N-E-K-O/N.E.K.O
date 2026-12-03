@@ -65,7 +65,17 @@ from typing import Any
 from nekopower.host import call_audit
 from nekopower.host.decision import TIER_ARCHIVE, TIER_CONSOLIDATE, TIER_REVIEW
 from nekopower.host.ledger import ACTIVE_STATUSES, CARD_FIELDS, ENDED_STATUSES, Commission, Ledger, LedgerEvent, Session
-from nekopower.host.paths import DEFAULT_PROJECT, SYSTEM_SNAPSHOT_NAME, TRANSCRIPT_NAME, safe_segment
+from nekopower.host.paths import (
+    DEFAULT_PROJECT,
+    DEFAULT_STRAY_TOPIC,
+    STRAY_LAYER_SENTINEL,
+    SYSTEM_SNAPSHOT_NAME,
+    TRANSCRIPT_NAME,
+    TRANSCRIPT_NAMES,
+    is_stray_scope,
+    safe_segment,
+    stray_scope,
+)
 from nekopower.host.space import (
     ENTRY_EXPIRED,
     ENTRY_PENDING,
@@ -395,8 +405,9 @@ def _consolidate_messages_with_meta(
             f"; files: {', '.join(_shown(path, 20) for path in ref_files)}" if ref_files else ""
         )
         reads_part = f"; reads {entry.reads}" if entry.reads > 0 else ""
+        topic_part = f" [topic:{entry.topic}]" if look.project == STRAY_LAYER_SENTINEL and entry.topic else ""
         line = _cut(
-            f"- {handle}: {entry.title}{about} ({entry.type}; {entry.confidence or 'not said how it is known'}; "
+            f"- {handle}:{topic_part} {entry.title}{about} ({entry.type}; {entry.confidence or 'not said how it is known'}; "
             f"seen {entry.seen}{reads_part}; {entry.created} to {entry.updated}{files_part})",
             _LIST_LINE_MAX_TOKENS,
         )
@@ -460,11 +471,12 @@ def _consolidate_messages_with_meta(
         else:
             truncated_bodies.add(entry.id)
     system = texts.SPACE_CONSOLIDATE_SYSTEM_PROMPT.format(max_operations=SPACE_CONSOLIDATE_MAX_OPERATIONS)
-    layer = (
-        texts.SPACE_CONSOLIDATE_LAYER_GLOBAL
-        if look.project is None
-        else texts.SPACE_CONSOLIDATE_LAYER_PROJECT.format(project=look.project)
-    )
+    if look.project is None:
+        layer = texts.SPACE_CONSOLIDATE_LAYER_GLOBAL
+    elif look.project == STRAY_LAYER_SENTINEL:
+        layer = texts.SPACE_CONSOLIDATE_LAYER_STRAYS
+    else:
+        layer = texts.SPACE_CONSOLIDATE_LAYER_PROJECT.format(project=look.project)
     raw_rules = look.rules.strip()
     rules_block = truncate_to_tokens(raw_rules, SPACE_CONSOLIDATE_RULES_MAX_TOKENS) if raw_rules else nothing
     rules_truncated = bool(raw_rules) and rules_block != raw_rules
@@ -740,7 +752,8 @@ class SpaceKeeper:
         except OSError:
             state = {}
         consolidated_raw = state.get("consolidated")
-        wanted_key = None if project is None else (_layer_key(project) or "_global")
+        norm_project = STRAY_LAYER_SENTINEL if (project is not None and is_stray_scope(project)) else project
+        wanted_key = None if norm_project is None else (_layer_key(norm_project) or "_global")
         layers: dict[str, dict[str, Any]] = {}
         if isinstance(consolidated_raw, dict):
             for key, rec in consolidated_raw.items():
@@ -967,7 +980,8 @@ class SpaceKeeper:
                 for k, v in (kept_raw.items() if isinstance(kept_raw, dict) else ())
                 if isinstance(k, str) and isinstance(v, dict)
             }
-            targets = [project] if project is not None else await self._space.tidy_layers()
+            norm_project = STRAY_LAYER_SENTINEL if (project is not None and is_stray_scope(project)) else project
+            targets = [norm_project] if norm_project is not None else await self._space.tidy_layers()
             for layer in targets:
                 if self._closed:
                     break
@@ -1637,11 +1651,43 @@ class SpaceKeeper:
             # It belongs to a project after all. What it and its task agents
             # filed while it was one of ``_daily`` goes with it: the model
             # was told not to repeat that, so it would be in no index of the
-            # project.
-            try:
-                refiled = await self._space.refile_entries(commission.id, current, project, also=children)
-            except (SpaceError, OSError) as exc:
-                logger.warning("what a commission filed could not be moved to its project (%s)", type(exc).__name__)
+            # project. Isolate failures per source scope so an unwritable topic
+            # never aborts refiling of remaining scopes.
+            refile_sources: list[str] = [current]
+            if current == DEFAULT_PROJECT:
+                list_topics = getattr(self._space, "list_stray_topics", None)
+                if callable(list_topics):
+                    try:
+                        for topic_slug, _summary, _mtime in await list_topics():
+                            if topic_slug != DEFAULT_STRAY_TOPIC:
+                                refile_sources.append(stray_scope(topic_slug))
+                    except (SpaceError, OSError) as exc:
+                        logger.warning(
+                            "listing stray topics while refiling commission %s failed (%s)",
+                            commission.id,
+                            type(exc).__name__,
+                        )
+            failed_refile_sources: list[str] = []
+            for src_scope in refile_sources:
+                try:
+                    refiled.extend(
+                        await self._space.refile_entries(commission.id, src_scope, project, also=children)
+                    )
+                except (SpaceError, OSError) as exc:
+                    failed_refile_sources.append(src_scope)
+                    logger.warning(
+                        "what commission %s filed in %s could not be moved to %s (%s)",
+                        commission.id,
+                        src_scope,
+                        project,
+                        type(exc).__name__,
+                    )
+            if failed_refile_sources:
+                logger.warning(
+                    "commission %s left unmoved entries in %s; retry or inspect manually",
+                    commission.id,
+                    ", ".join(failed_refile_sources),
+                )
         kept: list[str] = []
         # The pending entries what it made went into, by where they are.
         pending: list[tuple[str | None, str]] = []
@@ -1831,6 +1877,8 @@ class SpaceKeeper:
                 ("evidence", self._check_evidence),
                 ("late reviews", lambda: self._late_reviews(now, float(since))),
                 ("archiving", lambda: self._archive_idle(now)),
+                ("unused entries", self._expire_unused),
+                ("cold transcripts", lambda: self._archive_cold_transcripts(now)),
                 ("old sessions", lambda: self._clean_sessions(now, state)),
             ]
             if self._reap_work_dirs is not None:
@@ -1860,6 +1908,16 @@ class SpaceKeeper:
                 outcome.get("restored", 0),
                 outcome.get("dropped", 0),
             )
+
+    async def _expire_unused(self) -> None:
+        """Expire long-unused zero-read non-verified host entries in actively read layers (zero LLM calls)."""
+        expire_fn = getattr(self._space, "expire_unused_entries", None)
+        if not callable(expire_fn):
+            return
+        outcome = await expire_fn()
+        expired = int((outcome or {}).get("expired") or 0)
+        if expired > 0:
+            logger.info("task agent space: %d unused zero-read entries expired", expired)
 
     async def _archive_messages(self, project: Project) -> list[dict[str, str]]:
         from config.nekopower_settings import (
@@ -2459,6 +2517,7 @@ class SpaceKeeper:
         """
         return conn.execute(
             "SELECT * FROM sessions WHERE status != 'cleared' "
+            "AND NOT (kind = 'dialogue' AND status = 'running') "
             "AND (last_active_at > ? OR (last_active_at = ? AND id > ?)) AND last_active_at <= ? "
             "AND NOT EXISTS (SELECT 1 FROM commissions WHERE commissions.session_id = sessions.id "
             "AND commissions.status IN ('queued', 'working', 'waiting_user', 'blocked')) "
@@ -2467,35 +2526,47 @@ class SpaceKeeper:
         ).fetchall()
 
     @staticmethod
+    def _is_trusted_session_dir(directory: Path, session_id: str) -> bool:
+        """Return whether ``directory`` matches a trusted project/dialogue or legacy dialogue session path."""
+        if directory.name != session_id:
+            return False
+        if directory.parent.name == "sessions":
+            return True
+        return directory.parent.name == "dialogue" and directory.parent.parent.name == "task_agents"
+
+    @staticmethod
     def _clean_session_with_bytes(
         directory: Path, session_id: str, *, measure_fn: Any = None
     ) -> tuple[str, int]:
         """Remove what was said in a session and report ``(outcome, freed_bytes)``. Blocking."""
-        if directory.name != session_id or directory.parent.name != "sessions":
+        if not SpaceKeeper._is_trusted_session_dir(directory, session_id):
             return _NOTHING, 0
         removed = failed = False
         freed = 0
-        transcript = directory / TRANSCRIPT_NAME
-        try:
-            if transcript.is_file() and not transcript.is_symlink():
-                size = 0
-                try:
-                    size = int(transcript.lstat().st_size)
-                except OSError:
+        for transcript_name in TRANSCRIPT_NAMES:
+            transcript = directory / transcript_name
+            try:
+                if transcript.is_file() and not transcript.is_symlink():
                     size = 0
-                transcript.unlink()
-                freed += size
-                removed = True
-        except OSError:
-            failed = True
-            logger.warning("an old transcript could not be removed", exc_info=True)
+                    try:
+                        size = int(transcript.lstat().st_size)
+                    except OSError:
+                        size = 0
+                    transcript.unlink()
+                    freed += size
+                    removed = True
+            except OSError:
+                failed = True
+                logger.warning("an old transcript could not be removed", exc_info=True)
         snapshot = directory / SYSTEM_SNAPSHOT_NAME
         try:
-            # Goes with the transcript, and only once that is gone: a session
-            # that still has what was said goes on with the system prompt it
-            # was opened with. Of no use without the transcript: a session
-            # with nothing said is put together anew.
-            gone = not transcript.exists() and not transcript.is_symlink()
+            # Goes with the transcript, and only once both plain and archived
+            # copies are gone: a session that still has what was said goes on
+            # with the system prompt it was opened with.
+            gone = all(
+                not (directory / name).exists() and not (directory / name).is_symlink()
+                for name in TRANSCRIPT_NAMES
+            )
             if gone and snapshot.is_file() and not snapshot.is_symlink():
                 size = 0
                 try:
@@ -2557,7 +2628,7 @@ class SpaceKeeper:
         """Remove what was said in a session, returning ``(outcome, freed_bytes)``."""
         outcome, freed = self._clean_session_with_bytes(directory, session_id, measure_fn=measure_fn)
         forget = self._forget_dsh_session
-        if forget is None or directory.name != session_id or directory.parent.name != "sessions":
+        if forget is None or not self._is_trusted_session_dir(directory, session_id):
             return outcome, freed
         try:
             if forget(directory) and outcome == _NOTHING:
@@ -2576,7 +2647,7 @@ class SpaceKeeper:
         """
         outcome = self._clean_session(directory, session_id)
         forget = self._forget_dsh_session
-        if forget is None or directory.name != session_id or directory.parent.name != "sessions":
+        if forget is None or not self._is_trusted_session_dir(directory, session_id):
             return outcome
         try:
             if forget(directory) and outcome == _NOTHING:
@@ -2617,6 +2688,8 @@ class SpaceKeeper:
             current = await self._ledger.get_session(session_id)
             if current is None or current.status == "cleared" or current.last_active_at > until:
                 return _NOTHING, 0
+            if current.kind == "dialogue" and current.status == "running":
+                return _SKIPPED, 0
             if await self._ledger.select(session_id=session_id, statuses=ACTIVE_STATUSES, limit=1):
                 return _SKIPPED, 0
             # What was copied from it goes with it, and first: a session
@@ -2850,10 +2923,112 @@ class SpaceKeeper:
             after_id, after = found[-1]
         return {"cleaned": cleaned, "freed_bytes": freed, "skipped": skipped}
 
+    async def _archive_cold_transcripts(self, now: float) -> dict[str, Any]:
+        """Gzip-compress inactive transcripts aged between 7 and 30 days.
+
+        Runs during periodic upkeep before ``_clean_sessions`` removes >30d
+        records. Active, held, or cleared sessions are skipped. Preserves
+        original mtime so 30-day expiry is unaffected.
+        """
+        from config.nekopower_settings import (
+            SPACE_TRANSCRIPT_ARCHIVE_AGE_SECONDS,
+            SPACE_TRANSCRIPT_KEPT_SECONDS,
+        )
+        from nekopower.runtime.transcript_io import compress_transcript
+
+        if self._session_dir_of is None:
+            return {"archived": 0, "bytes_before": 0, "bytes_after": 0, "saved_bytes": 0, "skipped": 0}
+        archive_until = now - SPACE_TRANSCRIPT_ARCHIVE_AGE_SECONDS
+        expiry_cutoff = now - SPACE_TRANSCRIPT_KEPT_SECONDS
+        if archive_until <= expiry_cutoff:
+            return {"archived": 0, "bytes_before": 0, "bytes_after": 0, "saved_bytes": 0, "skipped": 0}
+        archived = skipped = bytes_before = bytes_after = 0
+        after, after_id = expiry_cutoff, ""
+        while not self._closed:
+            found = await self._ledger.run(
+                lambda conn, a=after, aid=after_id: [
+                    (str(row["id"]), float(row["last_active_at"]))
+                    for row in self._closed_long_ago(conn, a, aid, archive_until)
+                ]
+            )
+            if not found:
+                break
+            for session_id, _last_active_at in found:
+                if self._closed:
+                    break
+                session = await self._ledger.get_session(session_id)
+                if session is None or session.status == "cleared":
+                    continue
+                directory = self._session_dir_of(session)
+                if directory.name != session_id or directory.parent.name != "sessions":
+                    continue
+                plain_path = directory / TRANSCRIPT_NAME
+                if not await asyncio.to_thread(lambda p=plain_path: p.is_file() and not p.is_symlink()):
+                    continue
+                if not self._hold_files_keeping_idle_timer(session_id):
+                    skipped += 1
+                    continue
+                try:
+                    # Re-check session idle state under file hold before compressing.
+                    current = await self._ledger.get_session(session_id)
+                    if (
+                        current is None
+                        or current.status != "closed"
+                        or current.last_active_at > archive_until
+                    ):
+                        skipped += 1
+                        continue
+                    still_idle = await self._ledger.run(
+                        lambda conn, sid=session_id: conn.execute(
+                            "SELECT 1 FROM commissions WHERE session_id = ? "
+                            "AND status IN ('queued', 'working', 'waiting_user', 'blocked') LIMIT 1",
+                            (sid,),
+                        ).fetchone()
+                        is None
+                    )
+                    if not still_idle:
+                        skipped += 1
+                        continue
+                    outcome = await asyncio.to_thread(compress_transcript, directory)
+                    if outcome is not None:
+                        before_b, after_b = outcome
+                        archived += 1
+                        bytes_before += before_b
+                        bytes_after += after_b
+                except OSError:
+                    skipped += 1
+                    logger.warning("compressing cold transcript for session %s failed", session_id, exc_info=True)
+                finally:
+                    if self._release_files is not None:
+                        self._release_files(session_id)
+            if len(found) < _CLEAN_BATCH:
+                break
+            after_id, after = found[-1]
+        saved = max(0, bytes_before - bytes_after)
+        if archived:
+            logger.info(
+                "compressed %d cold session transcript(s): %d -> %d bytes (saved %d bytes)",
+                archived,
+                bytes_before,
+                bytes_after,
+                saved,
+            )
+        return {
+            "archived": archived,
+            "bytes_before": bytes_before,
+            "bytes_after": bytes_after,
+            "saved_bytes": saved,
+            "skipped": skipped,
+        }
+
+    async def archive_cold_transcripts_now(self) -> dict[str, Any]:
+        """Immediately gzip-compress eligible inactive transcripts aged 7..30 days."""
+        return await self._archive_cold_transcripts(self._clock())
+
     @staticmethod
     def _record_bytes(directory: Path, measure_fn: Any) -> int:
         total = 0
-        for name in (TRANSCRIPT_NAME, SYSTEM_SNAPSHOT_NAME):
+        for name in (*TRANSCRIPT_NAMES, SYSTEM_SNAPSHOT_NAME):
             path = directory / name
             try:
                 if path.is_file() and not path.is_symlink():
@@ -2893,12 +3068,16 @@ class SpaceKeeper:
     @staticmethod
     def _session_storage_root(directory: Path, session_id: str) -> Path | None:
         """Return the trusted ``task_agents`` root for a session directory, or ``None`` if layout does not match."""
-        if directory.name != session_id or directory.parent.name != "sessions":
+        if directory.name != session_id:
             return None
-        projects_dir = directory.parent.parent.parent
-        ta_root = projects_dir.parent
-        if projects_dir.name == "projects" and ta_root.name == "task_agents":
-            return ta_root
+        if directory.parent.name == "sessions":
+            group_dir = directory.parent.parent.parent
+            ta_root = group_dir.parent
+            if group_dir.name in ("projects", "dialogue") and ta_root.name == "task_agents":
+                return ta_root
+            return None
+        if directory.parent.name == "dialogue" and directory.parent.parent.name == "task_agents":
+            return directory.parent.parent
         return None
 
     async def clean_inactive_outputs_now(self) -> dict[str, Any]:

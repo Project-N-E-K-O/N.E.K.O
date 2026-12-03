@@ -14,10 +14,12 @@
 
 import asyncio
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import threading
 import time
 from typing import Dict, Any, Optional, List
 
@@ -63,6 +65,37 @@ from utils.preferences_audit import (
 _config_manager = get_config_manager()
 
 logger = get_module_logger(__name__)
+
+_preferences_write_generation_lock = threading.Lock()
+_preferences_write_generation: int = 0
+_SUPPRESS_PREFERENCES_WRITE_GENERATION_BUMP: ContextVar[bool] = ContextVar(
+    "_suppress_preferences_write_generation_bump",
+    default=False,
+)
+
+
+@contextmanager
+def suppress_preferences_write_generation_bump():
+    """Suppress automatic preferences write-generation bumps for callers managing their own commit barrier."""
+    token = _SUPPRESS_PREFERENCES_WRITE_GENERATION_BUMP.set(True)
+    try:
+        yield
+    finally:
+        _SUPPRESS_PREFERENCES_WRITE_GENERATION_BUMP.reset(token)
+
+
+def _bump_preferences_write_generation() -> None:
+    global _preferences_write_generation
+    if _SUPPRESS_PREFERENCES_WRITE_GENERATION_BUMP.get():
+        return
+    with _preferences_write_generation_lock:
+        _preferences_write_generation += 1
+
+
+def get_preferences_write_generation() -> int:
+    """Return a monotonic counter incremented after persisted preference writes."""
+    with _preferences_write_generation_lock:
+        return _preferences_write_generation
 
 
 def _get_preferences_read_path() -> str:
@@ -798,6 +831,7 @@ def save_ui_language_override(language: Optional[str]) -> bool:
             else:
                 data.append(global_pref)
             _save_user_preferences_unlocked(data)
+            _bump_preferences_write_generation()
         return True
     except MaintenanceModeError:
         raise
@@ -1027,6 +1061,9 @@ def save_global_conversation_settings_versioned(
                 else:
                     data.append(global_pref)
                 _save_user_preferences_unlocked(data)
+
+            if changed or (audit_origin == "user" and bool(validated)):
+                _bump_preferences_write_generation()
 
             snapshot = _snapshot_from_preferences_data(data) if changed else current
             if changed and any(key.startswith("proactive") for key in validated):

@@ -171,6 +171,7 @@ def test_tool_definitions_are_exactly_those_in_config() -> None:
     from config.prompts.prompts_nekopower_space import (
         NOTE_LESSON_FORGET_PARAMETER,
         NOTE_LESSON_SUPERSEDES_PARAMETER,
+        NOTE_LESSON_TOPIC_PARAMETER,
     )
     from config.prompts.prompts_nekopower_tools import (
         REPORT_ARTIFACTS_PARAMETER,
@@ -200,6 +201,7 @@ def test_tool_definitions_are_exactly_those_in_config() -> None:
             **plain_note["parameters"],
             "properties": {
                 **plain_note["parameters"]["properties"],
+                "topic": NOTE_LESSON_TOPIC_PARAMETER,
                 "supersedes": NOTE_LESSON_SUPERSEDES_PARAMETER,
                 "forget": NOTE_LESSON_FORGET_PARAMETER,
             },

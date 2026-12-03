@@ -442,9 +442,12 @@ def build_memory_overview(
     facts_raw = _read_json_safe(char_dir / "facts.json", [])
     if not isinstance(facts_raw, list):
         facts_raw = []
-    facts_archive_raw = _read_json_safe(char_dir / "facts_archive.json", [])
-    if not isinstance(facts_archive_raw, list):
-        facts_archive_raw = []
+    from memory.archive_shards import read_fact_archive_sync
+    from memory.facts._shared import _fact_scoped_identity
+
+    facts_archive_raw = read_fact_archive_sync(
+        str(char_dir), strict=False, identity_fn=_fact_scoped_identity,
+    )
 
     time_stats = _read_timeindex_stats(char_dir / "time_indexed.db")
     recent_turns = _count_recent_turns(char_dir / "recent.json")

@@ -159,7 +159,7 @@ const spaceStatusLine = computed(() => {
   if (!status) return ''
   if (status.tidying) return t('power.space.notes.tidyingNow')
   const key = props.scope.project || '_global'
-  const layer = status.layers?.[key]
+  const layer = status.layers?.[key] ?? (key.startsWith('stray:') ? status.layers?.['<strays>'] : undefined)
   const at = layer?.at ?? status.upkeep_at
   if (!at) return t('power.space.notes.tidyNever')
   const when = new Date(at * 1000).toLocaleString(locale.value)

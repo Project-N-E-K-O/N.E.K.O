@@ -1,6 +1,6 @@
 # 自定义 ASR 接管后的语气信息丢失（后续 PR）
 
-> 状态：待处理。前置工作是 issue #3666（自定义 ASR）落地，本文记录那个 PR 刻意不处理的遗留问题。
+> 状态：提案，未实现。前置工作 issue #3666（自定义 ASR）已落地（后端 #4200、前端 #4216），本文记录它刻意不处理的遗留问题；语气丢失本身仍未处理，见文末「2026-12-03 状态」。
 
 ## 背景
 
@@ -23,7 +23,8 @@ Core 的识别。
 ```
 
 文本注入点：`main_logic/core/asr_runtime.py` 的 `_submit_core_voice_turn`
-（`submit_external_voice_turn` / `create_response(text)`）。
+（`submit_external_voice_turn` / `create_response(text)`）。现在 `asr_runtime.py` 里的这个方法只是转发，
+实际实现在 `main_logic/core/asr_turn_dispatch.py` 的 `_submit_core_voice_turn`。
 
 ## 问题
 
@@ -58,3 +59,14 @@ Omni 只收到转写文本，丢失了原始音频里的副语言信息：
 - 先做哪个方向（建议先做 4，再评估 1 和 2）。
 - 副语言信息的注入格式，要和 `turn_context` 现有结构对齐。
 - 是否需要按 Core 区分（有的 Omni 不支持文本轮次附带额外上下文）。
+
+## 2026-12-03 状态
+
+已落地（#3666 本身）：
+
+- #4200（已合并）：后端语音识别槽位，可覆盖 Core 的 ASR。
+- #4216（已合并）：API 设置里的“语音识别”卡片（新文件 `static/js/asr_slot_settings.js`）和麦克风面板的槽位状态
+  （读取 #4200 在 `/core_api` 里加的 `asrSlotActive` / `asrSlotProvider` / `asrSlotAvailability`）。卡片说明与上面“第一个 PR 里的处理”一致：
+  “跟随”只显示一行“识别方式和以前一样”，预设厂商不显示说明，自定义只显示接口格式；没有关于语气丢失的提示。
+
+仍未实现：上面四个方向都还没有做，转写文本进入 Omni 时不带任何副语言信息，也没有“输入来自语音转写”的提示。

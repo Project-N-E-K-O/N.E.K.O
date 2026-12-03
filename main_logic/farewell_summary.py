@@ -224,9 +224,22 @@ async def build_farewell_summary() -> dict[str, Any]:
 
     facts_path = context.facts_path
     archive_path = facts_path.with_name("facts_archive.json")
+
+    def _load_archive() -> list[dict]:
+        from memory.archive_shards import read_fact_archive_sync
+        from memory.facts._shared import _fact_scoped_identity
+
+        rows = read_fact_archive_sync(
+            str(archive_path.parent),
+            strict=False,
+            identity_fn=_fact_scoped_identity,
+            legacy_path=str(archive_path),
+        )
+        return forge._without_cold_copies(rows, archive_path)
+
     raw, raw_archive = await asyncio.gather(
         asyncio.to_thread(lambda: forge._without_cold_copies(forge._load_facts_json(facts_path), facts_path)),
-        asyncio.to_thread(lambda: forge._without_cold_copies(forge._load_facts_json(archive_path), archive_path)),
+        asyncio.to_thread(_load_archive),
     )
     memory_count, _, _ = await asyncio.to_thread(forge._memory_identity_stats, raw, raw_archive)
     flashback = await asyncio.to_thread(select_flashback, raw, raw_archive)

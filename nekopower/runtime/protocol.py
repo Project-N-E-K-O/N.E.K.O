@@ -258,6 +258,12 @@ class TaskAgentSpec(_Strict):
     # System prompt profile: "task" (default coding/execution identity) or
     # "dialogue" (lightweight conversational/messenger identity).
     prompt_profile: PromptProfile = "task"
+    # Optional absolute path to the host's task-agent space root so the runtime
+    # can project withdrawn space notes even before the first compaction.
+    space_root: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # True when prompt caching has already been observed for the session's model
+    # (allows cache-preserving context management from the first resumed turn).
+    cache_supported: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 # ---------------------------------------------------------------------------
@@ -612,6 +618,9 @@ class EphemeralAnswerEvent(_SessionEvent):
     error: str | None = None
     cancelled: bool = False
     needs_disk: bool = False
+    model_attempted: bool = False
+    # Exact model name that failed when ``error`` stems from a model request.
+    error_model: str | None = None
 
 
 class ForkedEvent(_SessionEvent):
@@ -662,6 +671,20 @@ class ModelFallbackEvent(_SessionEvent):
     to_context_window: int | None = None
     compacted: bool = False
     adjusted_max_tokens: int | None = None
+    # True when this fallback occurred during a compaction summary call.
+    summary: bool = False
+    # True when this fallback occurred during an ephemeral side-question call.
+    ephemeral: bool = False
+
+
+class ModelErrorEvent(_SessionEvent):
+    """A non-terminal model request failed (for example inline or precompute summary)."""
+
+    type: Literal["model_error"] = "model_error"
+    model: str
+    summary: bool = False
+    ephemeral: bool = False
+    error_kind: ErrorKind | None = None
 
 
 class CompactedEvent(_SessionEvent):
@@ -733,6 +756,11 @@ class EndedEvent(_SessionEvent):
     # True when an ``aborted`` run ended specifically to hand off immediately
     # to a soft ``redirect`` turn in the same hot session (LOOP-16).
     redirected: bool = False
+    # True when ``reason == "error"`` was caused by a failed model request
+    # (distinguishing upstream model failures from local runtime errors).
+    model_error: bool = False
+    # Exact model name that produced the terminal model error (primary or fallback).
+    error_model: str | None = None
 
 
 class ErrorEvent(_SessionEvent):
@@ -794,6 +822,7 @@ SessionEvent = Union[
     EphemeralAnswerEvent,
     ModelCapabilityEvent,
     ModelFallbackEvent,
+    ModelErrorEvent,
     CompactedEvent,
     TakenEvent,
     ForkedEvent,
@@ -813,6 +842,7 @@ RuntimeEvent = Annotated[
         EphemeralAnswerEvent,
         ModelCapabilityEvent,
         ModelFallbackEvent,
+        ModelErrorEvent,
         CompactedEvent,
         TakenEvent,
         ForkedEvent,

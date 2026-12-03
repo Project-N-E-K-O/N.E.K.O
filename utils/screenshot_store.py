@@ -25,15 +25,49 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+from contextlib import contextmanager
+from contextvars import ContextVar
 import logging
 import os
 import re
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+_screenshot_write_generation_lock = threading.Lock()
+_screenshot_write_generation: int = 0
+_SUPPRESS_SCREENSHOT_WRITE_GENERATION_BUMP: ContextVar[bool] = ContextVar(
+    "_suppress_screenshot_write_generation_bump",
+    default=False,
+)
+
+
+@contextmanager
+def suppress_screenshot_write_generation_bump():
+    """Suppress automatic screenshot write-generation bumps for callers managing their own commit barrier."""
+    token = _SUPPRESS_SCREENSHOT_WRITE_GENERATION_BUMP.set(True)
+    try:
+        yield
+    finally:
+        _SUPPRESS_SCREENSHOT_WRITE_GENERATION_BUMP.reset(token)
+
+
+def _bump_screenshot_write_generation() -> None:
+    global _screenshot_write_generation
+    if _SUPPRESS_SCREENSHOT_WRITE_GENERATION_BUMP.get():
+        return
+    with _screenshot_write_generation_lock:
+        _screenshot_write_generation += 1
+
+
+def get_screenshot_write_generation() -> int:
+    """Return a monotonic counter incremented after persisted screenshot toggle writes."""
+    with _screenshot_write_generation_lock:
+        return _screenshot_write_generation
 
 SCREENSHOT_PREFIX = "neko_screenshot_"
 PICTURES_DIR_NAME = "Pictures"
@@ -205,6 +239,7 @@ def set_local_save_enabled(enabled: bool) -> None:
     from utils.config_manager import save_json_config
 
     save_json_config(SETTINGS_FILENAME, {"enabled": bool(enabled)})
+    _bump_screenshot_write_generation()
 
 
 def save_data_url_image(

@@ -714,6 +714,50 @@ async def api_followup_topics(lanlan_name: str):
     }
 
 
+@app.get("/user_profile/{lanlan_name}")
+async def api_user_profile(
+    lanlan_name: str,
+    lang: str | None = None,
+    include_dialog: bool = True,
+):
+    """Return read-only, token-budgeted shared user-profile slices for this character.
+
+    Respects per-character ``share_user_profile`` opt-out and is never gated by
+    screen/OS privacy mode (built solely from private-chat dialogue memory).
+    Shares a single validated profile load across all requested slices.
+    """
+    lanlan_name = validate_lanlan_name(lanlan_name)
+    store = getattr(runtime, "user_profile_store", None)
+    if store is None:
+        return {
+            "enabled": False,
+            "dialog": "",
+            "proactive_p1": "",
+            "proactive_p2": "",
+        }
+    resolved_lang = _normalize_memory_prompt_lang(_activate_request_language(lang))
+    try:
+        slices = await store.arender_all_slices(
+            resolved_lang,
+            character_name=lanlan_name,
+            include_dialog=include_dialog,
+        )
+    except Exception as e:
+        logger.debug(f"[UserProfileAPI] {lanlan_name}: 画像切片读取失败: {type(e).__name__}")
+        return {
+            "enabled": False,
+            "dialog": "",
+            "proactive_p1": "",
+            "proactive_p2": "",
+        }
+    return {
+        "enabled": bool(slices.get("enabled")),
+        "dialog": str(slices.get("dialog") or ""),
+        "proactive_p1": str(slices.get("proactive_p1") or ""),
+        "proactive_p2": str(slices.get("proactive_p2") or ""),
+    }
+
+
 @app.post(
     "/record_surfaced/{lanlan_name}",
     dependencies=[Depends(_refuse_browsers), Depends(_require_json_content_type)],
@@ -2043,17 +2087,33 @@ async def new_dialog(
     language: str | None = None,
     render_language: str | None = None,
     preempt_summary: bool = False,
+    include_user_profile: bool = True,
 ):
     """``preempt_summary``: the caller is starting a conversation and waits for this response
     (#3601), so a summary LLM call holding the settle lock is abandoned to background
     compression instead of being waited for. Hot-swap preparation leaves it off: the old
-    session is still serving, and the new one should start from the finished summary."""
+    session is still serving, and the new one should start from the finished summary.
+
+    ``include_user_profile``: defaults to True for ordinary dialogue starts; proactive
+    chat passes False so Phase 2 can fetch and revalidate both the shared dialog slice
+    and rhythm slice right before dispatch without stale traits baked into ``inner_thoughts``."""
     request_language = language if is_supported_language_code(language) else render_language
+    profile_kwargs = {} if include_user_profile else {"include_user_profile": False}
     with language_context(_activate_request_language(request_language)):
         if not preempt_summary:
-            return await _new_dialog(lanlan_name, language, render_language)
+            return await _new_dialog(
+                lanlan_name,
+                language,
+                render_language,
+                **profile_kwargs,
+            )
         with runtime._preempting_summaries(validate_lanlan_name(lanlan_name)):
-            return await _new_dialog(lanlan_name, language, render_language)
+            return await _new_dialog(
+                lanlan_name,
+                language,
+                render_language,
+                **profile_kwargs,
+            )
 
 
 async def _write_new_dialog_locale(
@@ -2188,6 +2248,8 @@ async def _new_dialog(
     lanlan_name: str,
     language: str | None = None,
     render_language: str | None = None,
+    *,
+    include_user_profile: bool = True,
 ):
     lanlan_name = validate_lanlan_name(lanlan_name)
     from .long_term_sync import consume_for_name
@@ -2343,6 +2405,16 @@ async def _new_dialog(
                 pinned_fact_store=runtime.pinned_fact_store, lang=_lang,
             )
         result += injected.pinned_prefix
+        user_profile_store = getattr(runtime, "user_profile_store", None)
+        if include_user_profile and user_profile_store is not None:
+            try:
+                shared_profile_block = await user_profile_store.arender_for_dialog(
+                    _lang, character_name=lanlan_name,
+                )
+                if shared_profile_block:
+                    result += shared_profile_block + "\n\n"
+            except Exception as e:
+                logger.debug(f"[MemoryServer] {lanlan_name}: 共享用户画像渲染跳过: {type(e).__name__}")
         if injected.persona:
             result += injected.persona
         else:
