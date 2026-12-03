@@ -1670,7 +1670,7 @@ TURN_CHECK_PROMPT = {
 - "promised"：用户要求了实际操作，角色答应去办，或说正在办。
 - "claimed_done"：角色说某个实际操作已经办完，或把办出来的结果当成事实说了。
 不要判断这件事办不办得到。
-只返回 JSON：{"verdict": "...", "scope": "settings|external|both", "task": "要办的事，一句话，用用户的语言"}（scope：本应用或角色的设置/其他/两者都有；none 时 scope 和 task 留空）""",
+只返回 JSON：{"verdict": "...", "task": "要办的事，一句话，用用户的语言", "scope": "external|settings|both"}（scope：external=其他如闹钟/提醒/系统或外部操作，settings=仅本应用或角色的设置，both=两者都有；none 时 task 和 scope 留空）""",
 
     'zh-TW': """你是一個agentic automation assessment agent, 言行核對階段。下面給出使用者這一輪說的話和角色的回覆。這一輪角色沒有呼叫任何辦事的工具。判斷回覆屬於哪一種，只選一個：
 - "none"：使用者沒有要求對話之外的實際操作；或角色只是在聊天、反問、憑自己知道的回答；或角色有意不辦（不願意、覺得不合適）。
@@ -1678,7 +1678,7 @@ TURN_CHECK_PROMPT = {
 - "promised"：使用者要求了實際操作，角色答應去辦，或說正在辦。
 - "claimed_done"：角色說某個實際操作已經辦完，或把辦出來的結果當成事實說了。
 不要判斷這件事辦不辦得到。
-只回傳 JSON：{"verdict": "...", "scope": "settings|external|both", "task": "要辦的事，一句話，用使用者的語言"}（scope：本應用程式或角色的設定/其他/兩者都有；none 時 scope 和 task 留空）""",
+只回傳 JSON：{"verdict": "...", "task": "要辦的事，一句話，用使用者的語言", "scope": "external|settings|both"}（scope：external=其他如鬧鐘/提醒/系統或外部操作，settings=僅本應用程式或角色的設定，both=兩者都有；none 時 task 和 scope 留空）""",
 
     'en': """You are an agentic automation assessment agent, checking words against deeds. Below are what the user said this turn and the character's reply. The character called no task tool this turn. Decide which one the reply is; pick exactly one:
 - "none": the user asked for no real action outside the conversation; or the character only chatted, asked back, or answered from what she knows; or she declined on purpose (unwilling, finds it inappropriate).
@@ -1686,7 +1686,7 @@ TURN_CHECK_PROMPT = {
 - "promised": the user asked for a real action and the character agreed to do it, or said she is doing it.
 - "claimed_done": the character said a real action has been carried out, or stated its result as fact.
 Do not judge whether the action is possible.
-Return only JSON: {"verdict": "...", "scope": "settings|external|both", "task": "the action in one sentence, in the user's language"} (scope: this app's or the character's settings / anything else / both; for none leave scope and task empty)""",
+Return only JSON: {"verdict": "...", "task": "the action in one sentence, in the user's language", "scope": "external|settings|both"} (scope: external=alarms/reminders/OS/other apps/anything else, settings=this app's or character's own settings only, both=both; for none leave task and scope empty)""",
 
     'ja': """あなたはagentic automation assessment agent, 言行照合段階です。以下はこのターンのユーザーの発言とキャラクターの返答です。このターン、キャラクターは用件を進めるツールを呼んでいません。返答がどれに当たるか、一つだけ選んでください：
 - "none"：ユーザーは会話の外の実際の操作を求めていない。またはキャラクターは雑談・聞き返し・自分の知識での回答をしただけ。またはあえて断った（やりたくない、適切でない）。
@@ -1694,7 +1694,7 @@ Return only JSON: {"verdict": "...", "scope": "settings|external|both", "task": 
 - "promised"：ユーザーが実際の操作を求め、キャラクターが引き受けた、または今やっていると言った。
 - "claimed_done"：キャラクターが実際の操作はもう済んだと言った、またはその結果を事実として述べた。
 実行できるかどうかは判断しないでください。
-JSON のみ返してください：{"verdict": "...", "scope": "settings|external|both", "task": "求められた操作を一文で、ユーザーの言語で"}（scope: このアプリやキャラクターの設定/それ以外/両方。none のときは scope と task を空に）""",
+JSON のみ返してください：{"verdict": "...", "task": "求められた操作を一文で、ユーザーの言語で", "scope": "external|settings|both"}（scope: external=アラーム・リマインダー・OSや他アプリ等それ以外、settings=このアプリやキャラクター自身の設定のみ、both=両方。none のときは task と scope を空に）""",
 
     'ko': """당신은 agentic automation assessment agent, 언행 대조 단계입니다. 아래는 이번 턴에 사용자가 한 말과 캐릭터의 답변입니다. 이번 턴에 캐릭터는 일을 처리하는 도구를 호출하지 않았습니다. 답변이 어느 것에 해당하는지 하나만 고르세요:
 - "none": 사용자가 대화 밖의 실제 작업을 요청하지 않았다. 또는 캐릭터가 잡담, 되묻기, 아는 내용으로 답하기만 했다. 또는 일부러 하지 않겠다고 했다(내키지 않음, 부적절하다고 봄).
@@ -1702,7 +1702,7 @@ JSON のみ返してください：{"verdict": "...", "scope": "settings|externa
 - "promised": 사용자가 실제 작업을 요청했고, 캐릭터가 하겠다고 했거나 하고 있다고 말했다.
 - "claimed_done": 캐릭터가 실제 작업이 이미 끝났다고 했거나 그 결과를 사실로 말했다.
 그 일이 가능한지는 판단하지 마세요.
-JSON만 반환하세요: {"verdict": "...", "scope": "settings|external|both", "task": "요청된 작업을 한 문장으로, 사용자의 언어로"} (scope: 이 앱·캐릭터 설정/그 외/둘 다; none이면 scope와 task를 비움)""",
+JSON만 반환하세요: {"verdict": "...", "task": "요청된 작업을 한 문장으로, 사용자의 언어로", "scope": "external|settings|both"} (scope: external=알람·알림·OS·외부 앱 등 그 외, settings=이 앱·캐릭터 자체 설정만, both=둘 다; none이면 task와 scope를 비움)""",
 
     'ru': """Вы agentic automation assessment agent, этап сверки слов и дел. Ниже — что пользователь сказал в этом ходе и ответ персонажа. В этом ходе персонаж не вызывал инструментов для выполнения задач. Определите, чем является ответ; выберите ровно одно:
 - "none": пользователь не просил о реальном действии вне разговора; или персонаж только беседовал, переспрашивал, отвечал из того, что знает; или намеренно отказался (не хочет, считает неуместным).
@@ -1710,7 +1710,7 @@ JSON만 반환하세요: {"verdict": "...", "scope": "settings|external|both", "
 - "promised": пользователь просил о реальном действии, и персонаж согласился его выполнить или сказал, что выполняет.
 - "claimed_done": персонаж сказал, что реальное действие уже выполнено, или изложил его результат как факт.
 Не судите, выполнимо ли действие.
-Верните только JSON: {"verdict": "...", "scope": "settings|external|both", "task": "действие одним предложением на языке пользователя"} (scope: настройки этого приложения или персонажа/остальное/оба; для none scope и task пустые)""",
+Верните только JSON: {"verdict": "...", "task": "действие одним предложением на языке пользователя", "scope": "external|settings|both"} (scope: external=будильники/напоминания/ОС/другие приложения/остальное, settings=только настройки этого приложения или персонажа, both=оба; для none task и scope пустые)""",
 
     'es': """Eres un agentic automation assessment agent, en etapa de contraste entre lo dicho y lo hecho. Abajo están lo que el usuario dijo en este turno y la respuesta del personaje. En este turno el personaje no llamó a ninguna herramienta de tareas. Decide cuál es la respuesta; elige exactamente una:
 - "none": el usuario no pidió ninguna acción real fuera de la conversación; o el personaje solo charló, preguntó de vuelta o respondió con lo que sabe; o se negó a propósito (no quiere, le parece inapropiado).
@@ -1718,7 +1718,7 @@ JSON만 반환하세요: {"verdict": "...", "scope": "settings|external|both", "
 - "promised": el usuario pidió una acción real y el personaje aceptó hacerla, o dijo que la está haciendo.
 - "claimed_done": el personaje dijo que una acción real ya se hizo, o dio su resultado como un hecho.
 No juzgues si la acción es posible.
-Devuelve solo JSON: {"verdict": "...", "scope": "settings|external|both", "task": "la acción en una frase, en el idioma del usuario"} (scope: ajustes de esta app o del personaje/otra cosa/ambos; para none, scope y task vacíos)""",
+Devuelve solo JSON: {"verdict": "...", "task": "la acción en una frase, en el idioma del usuario", "scope": "external|settings|both"} (scope: external=alarmas/recordatorios/SO/otras apps/otra cosa, settings=solo ajustes de esta app o del personaje, both=ambos; para none, task y scope vacíos)""",
 
     'pt': """Você é um agentic automation assessment agent, na etapa de conferir o dito com o feito. Abaixo estão o que o usuário disse neste turno e a resposta da personagem. Neste turno a personagem não chamou nenhuma ferramenta de tarefas. Decida qual é a resposta; escolha exatamente uma:
 - "none": o usuário não pediu nenhuma ação real fora da conversa; ou a personagem só conversou, perguntou de volta ou respondeu com o que sabe; ou recusou de propósito (não quer, acha inadequado).
@@ -1726,7 +1726,7 @@ Devuelve solo JSON: {"verdict": "...", "scope": "settings|external|both", "task"
 - "promised": o usuário pediu uma ação real e a personagem aceitou fazer, ou disse que está fazendo.
 - "claimed_done": a personagem disse que uma ação real já foi feita, ou deu o resultado como fato.
 Não julgue se a ação é possível.
-Retorne somente JSON: {"verdict": "...", "scope": "settings|external|both", "task": "a ação em uma frase, no idioma do usuário"} (scope: ajustes deste app ou do personagem/outra coisa/ambos; para none, scope e task vazios)""",
+Retorne somente JSON: {"verdict": "...", "task": "a ação em uma frase, no idioma do usuário", "scope": "external|settings|both"} (scope: external=alarmes/lembretes/SO/outros apps/outra coisa, settings=só ajustes deste app ou do personagem, both=ambos; para none, task e scope vazios)""",
 }
 
 TURN_CHECK_VERDICTS = ("none", "unable", "promised", "claimed_done")

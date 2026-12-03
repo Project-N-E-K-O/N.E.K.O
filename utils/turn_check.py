@@ -151,8 +151,9 @@ def parse_turn_check_scope(raw_scope: Any) -> str:
     """Parse a raw ``scope`` field into a canonical scope or ``""`` when invalid.
 
     Rejects literal template echoes containing ``|`` or ``/`` (such as
-    ``"settings|external|both"`` or ``"settings/external"``) and matches only
-    exact enum values or a single value followed by a safe trailing annotation.
+    ``"external|settings|both"``, ``"settings|external|both"``, or
+    ``"settings/external"``) and matches only exact enum values or a single
+    value followed by a safe trailing annotation.
     """
     if not isinstance(raw_scope, str):
         return ""

@@ -89,6 +89,9 @@ def test_decision_module_reexports_shared_turn_check_symbols() -> None:
         ("external: weather lookup", "external"),
         ("both - settings and task", "both"),
         # Literal template echoes and slash-delimited multi-values MUST be rejected.
+        ("external|settings|both", ""),
+        ("external | settings | both", ""),
+        ("external|settings", ""),
         ("settings|external|both", ""),
         ("settings | external | both", ""),
         ("settings|external", ""),
@@ -272,16 +275,32 @@ def test_clean_c_prompts_preserve_structure_watermark_and_scope_schema(lang: str
     lines = prompt.splitlines()
     assert len(lines) == 7, f"{lang}: expected 7 lines, got {len(lines)}"
     assert "automation assessment agent, " in lines[0]
-    for needle in (*TURN_CHECK_VERDICTS, *TURN_CHECK_SCOPES, '"verdict"', '"scope"', '"task"'):
+    for needle in (*TURN_CHECK_VERDICTS, *TURN_CHECK_SCOPES, '"verdict"', '"task"', '"scope"'):
         assert needle in prompt, f"{lang}: missing {needle}"
-    assert "settings|external|both" in lines[-1]
+    l7 = lines[-1]
+    assert "external|settings|both" in l7
+    assert l7.index('"verdict"') < l7.index('"task"') < l7.index('"scope"')
 
 
 def test_en_clean_c_l7_has_no_double_meaning_both_and_decision_instructions_updated() -> None:
     l7_en = TURN_CHECK_PROMPT["en"].splitlines()[-1]
-    assert "for none leave scope and task empty" in l7_en
+    assert "for none leave task and scope empty" in l7_en
     assert "both empty for none" not in l7_en
     assert "changing this app's or the character's own settings." in TURN_CHECK_DECISION_INSTRUCTIONS
+
+
+def test_extractor_system_prompt_documents_all_guided_denied_keys_and_rules() -> None:
+    from config.prompts.prompts_self_settings import SELF_SETTINGS_EXTRACTOR_SYSTEM_PROMPT
+    from main_logic.self_settings.registry import SETTING_SPECS
+
+    prompt = SELF_SETTINGS_EXTRACTOR_SYSTEM_PROMPT
+    for key, spec in SETTING_SPECS.items():
+        if not spec.is_writable:
+            assert key in prompt, f"guided/denied key {key} missing from extractor system prompt"
+    assert "Action hint is get" in prompt
+    assert "proactiveVisionEnabled (privacy mode" in prompt
+    assert "NOT focusModeEnabled" in prompt
+    assert "familiar" not in prompt.lower()
 
 
 def test_self_settings_turn_check_tables_cover_all_8_locales_and_respect_i18n_rules() -> None:

@@ -62,7 +62,9 @@ from main_logic.self_settings.registry import resolve_setting_spec
 from utils.logger_config import get_module_logger
 from utils.turn_check import (
     get_turn_check_llm,
+    has_external_subject_cue,
     judge_turn_with_llm,
+    looks_like_settings_request,
     looks_like_strict_neko_setting,
 )
 
@@ -319,6 +321,31 @@ async def _send_external_fallback(
         return False
 
 
+def should_allow_external_fallback(
+    verdict_kind: str,
+    *,
+    allow_external_fallback: bool,
+    promoted_by_guard: bool,
+    user_text: str,
+    task: str = "",
+) -> bool:
+    """Decide whether a ``no_setting_match`` turn check may fall back to external handling.
+
+    For ``unable`` and ``claimed_done``, refuses fallback when the turn was promoted by
+    the strict N.E.K.O. guard or matches a self-settings cue without any external-subject
+    cue so DENIED/GUIDED N.E.K.O. settings never bounce into ``TaskBrain.probe()``.
+    For ``promised``, permits external fallback whenever ``allow_external_fallback`` is True.
+    """
+    if not allow_external_fallback:
+        return False
+    if verdict_kind in ("unable", "claimed_done"):
+        if promoted_by_guard:
+            return False
+        if looks_like_settings_request(user_text, task) and not has_external_subject_cue(user_text, task):
+            return False
+    return True
+
+
 async def handle_self_settings_turn_check(
     *,
     lanlan_name: str,
@@ -427,7 +454,13 @@ async def handle_self_settings_turn_check(
     publisher = fallback_publisher or publish_turn_check_fallback_reliably
 
     async def _maybe_fallback() -> SelfSettingsTurnCheckOutcome:
-        if not allow_external_fallback:
+        if not should_allow_external_fallback(
+            verdict,
+            allow_external_fallback=allow_external_fallback,
+            promoted_by_guard=promoted_by_guard,
+            user_text=user_text,
+            task=resolved_task,
+        ):
             return SelfSettingsTurnCheckOutcome(
                 verdict=verdict,
                 action="",

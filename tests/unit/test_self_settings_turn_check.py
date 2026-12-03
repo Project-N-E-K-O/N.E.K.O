@@ -990,3 +990,105 @@ async def test_promised_failed_superseded_conversation_marks_aborted_stale(env, 
     assert out.reason == "superseded_conversation"
     assert out.aborted_stale is True
     assert env.mgr.proactive_callbacks == []
+
+
+@pytest.mark.parametrize(
+    ("verdict_kind", "allow_fb", "promoted", "user_text", "task", "expected"),
+    [
+        # Disabled flag always blocks fallback.
+        ("promised", False, False, "帮我查上海天气", "查上海天气", False),
+        ("unable", False, False, "帮我查上海天气", "查上海天气", False),
+        # Promised allows fallback when enabled (guided/denied keys stop as matched, not fallback).
+        ("promised", True, False, "帮我查上海天气", "查上海天气", True),
+        ("promised", True, True, "帮我打开悬浮字幕", "打开悬浮字幕", True),
+        # Unable / claimed_done block fallback when promoted_by_guard or N.E.K.O. setting cue without external subject.
+        ("unable", True, True, "任何文本", "任何任务", False),
+        ("claimed_done", True, True, "任何文本", "任何任务", False),
+        ("unable", True, False, "把使魔权限全打开", "把使魔权限全打开", False),
+        ("unable", True, False, "帮我关掉隐私模式", "关掉隐私模式", False),
+        ("claimed_done", True, False, "已经帮你打开权限设置了", "打开权限设置", False),
+        # C-class external traps (external subject present) MUST STILL be allowed to fall back.
+        ("unable", True, False, "帮我开启OBS的语音降噪", "开启OBS语音降噪", True),
+        ("unable", True, False, "帮我打开Chrome的隐私模式", "打开Chrome隐私模式", True),
+        ("claimed_done", True, False, "帮我把Windows界面语言改成英文", "改Windows界面语言", True),
+        # Pure external request misrouted to settings MUST STILL be allowed to fall back.
+        ("unable", True, False, "帮我查上海天气", "查上海天气", True),
+        ("claimed_done", True, False, "帮我订去东京的机票", "订去东京的机票", True),
+    ],
+)
+def test_should_allow_external_fallback_matrix(
+    verdict_kind: str,
+    allow_fb: bool,
+    promoted: bool,
+    user_text: str,
+    task: str,
+    expected: bool,
+) -> None:
+    assert (
+        ss_turn_check.should_allow_external_fallback(
+            verdict_kind,
+            allow_external_fallback=allow_fb,
+            promoted_by_guard=promoted,
+            user_text=user_text,
+            task=task,
+        )
+        is expected
+    )
+
+
+@pytest.mark.asyncio
+async def test_unable_no_setting_match_suppresses_external_fallback_for_neko_setting_and_promoted(
+    env, monkeypatch
+) -> None:
+    fallback_calls: list[dict[str, Any]] = []
+
+    async def _pub(**kwargs: Any) -> bool:
+        fallback_calls.append(kwargs)
+        return True
+
+    # 1. Extractor returns key: null on DENIED permission setting ("把使魔权限全打开") -> MUST stay silent, NEVER fallback!
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": None})
+    out_perm = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="unable",
+        task="把使魔权限全打开",
+        user_text="把使魔权限全打开",
+        reply_text="我没办法直接改权限设置",
+        lang="zh",
+        event_id="ev-r1-perm-guard",
+        conversation_id="conv-live-1",
+        allow_external_fallback=True,
+        promoted_by_guard=False,
+        ledger=env.ledger,
+        config_manager=env.cm,
+        fallback_publisher=_pub,
+    )
+    assert out_perm.action == ""
+    assert out_perm.fallback_sent is False
+    assert out_perm.reason == "no_setting_match"
+    assert fallback_calls == []
+
+    # 2. Event handoff carrying promoted_by_guard=True suppresses external fallback on unable even for generic text.
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": None})
+    out_promoted = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r1-promoted-guard",
+            "lanlan_name": "Lan",
+            "verdict": "unable",
+            "task": "改一下这个东西",
+            "user_text": "改一下这个东西",
+            "reply_text": "我改不了",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "allow_external_fallback": True,
+            "promoted_by_guard": True,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        ledger=env.ledger,
+        config_manager=env.cm,
+        fallback_publisher=_pub,
+    )
+    assert out_promoted is not None
+    assert out_promoted.action == ""
+    assert out_promoted.fallback_sent is False
+    assert fallback_calls == []
