@@ -19,6 +19,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
+import time
 from pathlib import Path
 from typing import Any
 
@@ -614,5 +616,139 @@ async def test_coderabbit_round2_dialogue_and_storage_regressions(tmp_path: Path
         assert found_ev is not None and found_ev[0] == "plugin" and found_ev[1] == "billing:get_quota"
     finally:
         await host.shutdown()
+
+
+async def test_dialogue_turn_waits_for_existing_cleanup_hold_before_opening_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An active SpaceKeeper hold_files(_clearing) must finish before a dialogue turn opens the runtime."""
+    clock = Clock(1_800_000_000.0)
+    host = make_host(tmp_path, None, decision_llm=FakeDecisionLLM())
+    host.ledger._clock = clock
+    monkeypatch.setattr(settings, "DIALOGUE_TURN_MIN_TIMEOUT_SECONDS", 0.1)
+    try:
+        # 1. Create a closed bound dialogue session with an existing transcript on disk.
+        _binding, sess, _created = await host.ledger.bind_channel_session(
+            "Xiao8", "main", "main", runtime_set="builtin", title="main:main", duty="dialogue"
+        )
+        slug = host.paths.dialogue_channel_slug("Xiao8", "main", "main")
+        sdir = host.paths.dialogue_session_dir(sess.id, channel_slug=slug)
+        wdir = sdir / "work"
+        sdir.mkdir(parents=True, exist_ok=True)
+        wdir.mkdir(parents=True, exist_ok=True)
+        transcript = sdir / TRANSCRIPT_NAME
+        transcript.write_text('{"role":"user","content":"old"}\n', encoding="utf-8")
+        await host.ledger.update_session(
+            sess.id,
+            session_dir=str(sdir),
+            workdir=str(wdir),
+            status="closed",
+            last_active_at=clock.now - SPACE_TRANSCRIPT_KEPT_SECONDS - 3600.0,
+        )
+
+        # Simulate SpaceKeeper._clean_one_result acquiring hold_files(sess.id) BEFORE the turn arrives.
+        assert host.task_agents.hold_files(sess.id) is True
+
+        # Start claim + stop_dialogue_compacting concurrently (exact ChannelService entry sequence).
+        turn_stops = host.task_agents.claim_dialogue_turn(sess.id)
+        assert isinstance(turn_stops, int)
+        # While claimed, a second hold_files attempt MUST be rejected.
+        assert host.task_agents.hold_files(sess.id) is False
+
+        wait_task = asyncio.create_task(host.task_agents.stop_dialogue_compacting(sess.id))
+        await asyncio.sleep(0.05)
+        assert not wait_task.done(), "stop_dialogue_compacting must wait until active _clearing hold finishes"
+
+        # Finish the cleanup: remove transcript, mark session cleared, and release_files.
+        transcript.unlink()
+        await host.ledger.mark_session_cleared(sess.id)
+        host.task_agents.release_files(sess.id)
+
+        assert await asyncio.wait_for(wait_task, timeout=2.0) is True
+        # While still claimed by the dialogue turn, no new cleanup hold can sneak in.
+        assert host.task_agents.hold_files(sess.id) is False
+        host.task_agents.release_dialogue_turn(sess.id)
+
+        # 2. Verify full ChannelService.run_turn blocks until _clearing releases and never runs before cleanup.
+        from nekopower.runtime.protocol import ModelConfig
+
+        async def _fake_resolve_model(*_args: Any, **_kwargs: Any) -> tuple[Any, bool, dict[str, Any]]:
+            return ModelConfig(model="fake-m", base_url="http://127.0.0.1:1/v1", api_key="k"), False, {}
+
+        async def _fake_quota(*_args: Any, **_kwargs: Any) -> tuple[bool, str]:
+            return True, ""
+
+        opened_at: list[float] = []
+        cleaned_at: list[float] = []
+
+        class _FakeRuntime:
+            async def start(self, spec: Any) -> None:
+                opened_at.append(time.monotonic())
+                assert Path(spec.session_dir).is_dir()
+                assert Path(spec.workdir).is_dir()
+                listener = host.task_agents._dialogue_listeners.get(spec.session_id)
+                assert listener is not None
+                listener({"type": "started"})
+
+            async def prompt(self, session_id: str, text: str, **_kw: Any) -> None:
+                listener = host.task_agents._dialogue_listeners.get(session_id)
+                assert listener is not None
+                listener({"type": "ended", "text": "clean-reply", "stop_reason": "stop"})
+
+            async def abort(self, session_id: str) -> None:
+                return None
+
+            async def close(self, session_id: str) -> None:
+                return None
+
+        host.task_agents.resolve_dialogue_model = _fake_resolve_model  # type: ignore[method-assign]
+        host.task_agents.check_dialogue_quota = _fake_quota  # type: ignore[method-assign]
+        host.task_agents.dialogue_runtime = lambda: _FakeRuntime()  # type: ignore[method-assign]
+
+        # Re-acquire cleanup hold and run full ChannelService.run_dialogue_turn concurrently.
+        assert host.task_agents.hold_files(sess.id) is True
+        turn_task = asyncio.create_task(
+            host.channels.run_dialogue_turn(
+                lanlan_name="Xiao8",
+                channel_kind="main",
+                session_key="main",
+                prompt_text="hi after clean",
+                timeout_seconds=5.0,
+            )
+        )
+        await asyncio.sleep(0.08)
+        assert not turn_task.done()
+        assert opened_at == [], "runtime.open_session MUST NOT start while cleanup holds _clearing"
+        # Simulate cleaner removing session_dir & marking cleared before releasing hold.
+        shutil.rmtree(sdir)
+        await host.ledger.mark_session_cleared(sess.id)
+        cleaned_at.append(time.monotonic())
+        host.task_agents.release_files(sess.id)
+
+        result = await asyncio.wait_for(turn_task, timeout=5.0)
+        assert result.ok is True and result.text == "clean-reply"
+        assert len(opened_at) == 1 and opened_at[0] >= cleaned_at[0]
+        final_sess = await host.ledger.get_session(sess.id)
+        assert final_sess is not None and final_sess.status == "closed"
+
+        # 3. If cleanup hold outlives timeout_seconds, turn times out cleanly without opening runtime.
+        opened_at.clear()
+        assert host.task_agents.hold_files(sess.id) is True
+        try:
+            timed_out = await host.channels.run_dialogue_turn(
+                lanlan_name="Xiao8",
+                channel_kind="main",
+                session_key="main",
+                prompt_text="hi during stuck clean",
+                timeout_seconds=0.25,
+            )
+            assert timed_out.ok is False and timed_out.reason == "timeout"
+            assert opened_at == []
+            assert sess.id not in host.task_agents._dialogue_active
+        finally:
+            host.task_agents.release_files(sess.id)
+    finally:
+        await host.shutdown()
+
 
 

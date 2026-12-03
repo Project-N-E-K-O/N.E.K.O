@@ -316,7 +316,7 @@ class IdleCompactMixin:
             self._idle_stopped.add(session_id)
 
     def claim_dialogue_turn(self, session_id: str) -> int:
-        """Synchronously mark a dialogue session busy before stopping idle compaction and return ``_idle_stops``."""
+        """Synchronously mark a dialogue session busy before waiting on cleanup holds or compaction, returning ``_idle_stops``."""
         self._dialogue_active.add(session_id)
         self._drop_idle_timer(session_id)
         return self._idle_stops
@@ -326,8 +326,13 @@ class IdleCompactMixin:
         self._dialogue_active.discard(session_id)
 
     async def stop_dialogue_compacting(self, session_id: str) -> bool:
-        """Cancel any pending idle-compaction timer or active compaction before a dialogue turn starts."""
+        """Wait for any in-flight file cleanup hold and cancel idle compaction before a dialogue turn starts."""
         self._drop_idle_timer(session_id)
+        while True:
+            clearing = self._clearing.get(session_id)
+            if clearing is None:
+                break
+            await clearing.wait()
         return await self._stop_compacting(session_id)
 
     async def schedule_dialogue_idle_compact(

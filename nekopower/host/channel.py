@@ -862,20 +862,6 @@ class ChannelService:
                     raise
                 except Exception:  # noqa: BLE001 - default to no extra per-turn token stop if unreadable
                     usage_limit_tokens = 0
-
-            session_dir = session.session_dir
-            work_dir = session.workdir
-            if not session_dir or not work_dir:
-                session_dir, work_dir = await _await_with_deadline(
-                    self._prepare_session_dirs(session.id, channel_slug=channel_slug), deadline
-                )
-            else:
-                await _await_with_deadline(
-                    asyncio.to_thread(lambda: Path(session_dir).mkdir(parents=True, exist_ok=True)), deadline
-                )
-                await _await_with_deadline(
-                    asyncio.to_thread(lambda: Path(work_dir).mkdir(parents=True, exist_ok=True)), deadline
-                )
         except asyncio.TimeoutError:
             return DialogueTurnResult(ok=False, fallback=True, session_id=session.id, reason="timeout")
 
@@ -968,6 +954,21 @@ class ChannelService:
                     return DialogueTurnResult(
                         ok=False, fallback=True, session_id=session.id, reason="session_busy"
                     )
+            # Prepare or recreate session/work directories only AFTER any in-flight
+            # cleanup hold (``_clearing``) and idle compaction have finished.
+            session_dir = session.session_dir
+            work_dir = session.workdir
+            if not session_dir or not work_dir:
+                session_dir, work_dir = await _await_with_deadline(
+                    self._prepare_session_dirs(session.id, channel_slug=channel_slug), deadline
+                )
+            else:
+                await _await_with_deadline(
+                    asyncio.to_thread(lambda: Path(session_dir).mkdir(parents=True, exist_ok=True)), deadline
+                )
+                await _await_with_deadline(
+                    asyncio.to_thread(lambda: Path(work_dir).mkdir(parents=True, exist_ok=True)), deadline
+                )
             running_write = asyncio.ensure_future(
                 self._ledger.update_session(
                     session.id,
