@@ -560,6 +560,9 @@
                 return !isClosed(w) && hasUnsavedEdits(w);
             });
             if (!unsaved.length) break;
+            // Another window may have started importing while the last one
+            // asked: closing it now would cut the import short.
+            if (collectChildWindows().some(isBusyWindow)) return 'busy';
             if (!confirming) {
                 replyCheck(check, 'confirming');
                 confirming = true;

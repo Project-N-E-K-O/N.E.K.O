@@ -1164,9 +1164,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 break
             if _terminals.is_readonly(_terminal):
                 # Read-only terminal (another terminal controls input): default
-                # deny. Only connection-local actions and the control requests
-                # pass; everything else, including actions added later, is
-                # dropped without a reply.
+                # deny. Only connection-local actions, the control requests and
+                # this page's own music player state pass; everything else,
+                # including actions added later, is dropped without a reply.
                 if malformed:
                     if malformed_frames >= 10:
                         await websocket.close(code=1008)
@@ -1184,6 +1184,11 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         pass
                 elif readonly_action == _terminals.CONTROL_TYPE:
                     await _terminals.handle_control(_terminal, message)
+                elif _is_music_playback_state_message(message):
+                    # A demoted page keeps playing the song it started. Its
+                    # player state takes the same narrow path as a superseded
+                    # socket's below: recorded as context, no session authority.
+                    handle_music_playback_state(session_manager[lanlan_name], message)
                 continue
             if (session_id.get(lanlan_name) != this_session_id
                     and not (malformed and (_owns_voice_connection() or _voice_identity_vacated()))):

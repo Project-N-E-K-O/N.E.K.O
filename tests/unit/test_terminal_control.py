@@ -301,6 +301,29 @@ async def test_second_terminal_is_readonly_and_its_input_is_dropped(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_readonly_page_still_reports_its_music_player_state(monkeypatch) -> None:
+    # A demoted page keeps playing the song it started: its player state is
+    # still recorded (the narrow path a superseded socket also takes), and
+    # nothing else it sends gets through.
+    recorded: list[tuple[object, dict]] = []
+    monkeypatch.setattr(websocket_router, "handle_music_playback_state",
+                        lambda mgr, message: recorded.append((mgr, message)) or True)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    state = {"action": "music_playback_state", "state": "ended", "playback_id": "p1",
+             "playback_window_id": "w1", "playback_started_at": 1.0, "track": {"name": "song"}}
+
+    b.push(state)
+    b.push({"action": "stream_data", "input_type": "text", "data": "from b"})
+    b.push({"action": "ping"})
+    await _until(lambda: {"type": "pong"} in b.frames())
+
+    assert recorded == [(manager, state)]
+    assert manager.calls == []
+    assert manager.websocket is a
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
 async def test_controller_display_frames_are_copied_by_type(monkeypatch) -> None:
     manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
     setattr(b, VISIT_SOCKET_BOUND_ATTR, True)  # passed visit_bind
