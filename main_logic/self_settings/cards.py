@@ -37,7 +37,6 @@ from config.prompts.prompts_self_settings import (
     CARD_REPORT_NOTE,
     CARD_REPORT_RUNTIME_SYNC_WARNING,
     CARD_REPORT_WORDS,
-    CARD_TITLE_TEXT,
     CONFLICT_DRIFT,
     SELF_SETTINGS_SOURCE_NAME,
     loc_self_settings,
@@ -112,10 +111,6 @@ def _now(now: float | None) -> float:
 
 def _is_expired(card: PendingSettingCard, current_time: float) -> bool:
     return card.expires_at <= current_time
-
-
-def _card_title_for(lang: str) -> str:
-    return loc_self_settings(CARD_TITLE_TEXT, lang) or CARD_TITLE_FALLBACK
 
 
 def make_task_id(lanlan_name: str, question_id: str) -> str:
@@ -285,7 +280,7 @@ def card_frame(card: PendingSettingCard) -> dict[str, Any]:
     return {
         "type": "nekopower_question",
         "task_id": card.task_id,
-        "title": _card_title_for(card.lang),
+        "title": CARD_TITLE_FALLBACK,
         "title_key": CARD_TITLE_KEY,
         "route": None,
         "lanlan_name": card.lanlan_name,
@@ -326,7 +321,7 @@ def waiting_rows(*, now: float | None = None) -> list[dict[str, Any]]:
     return [
         {
             "task_id": card.task_id,
-            "title": _card_title_for(card.lang),
+            "title": CARD_TITLE_FALLBACK,
             "title_key": CARD_TITLE_KEY,
             "lanlan_name": card.lanlan_name,
             "route": None,

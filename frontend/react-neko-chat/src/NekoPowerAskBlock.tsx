@@ -77,8 +77,13 @@ export interface SettingChangeView {
   hasLongDiff: boolean;
 }
 
-function formatSettingValue(value: unknown): string {
-  if (value === null || value === undefined || value === '') {
+const PRESET_ID_PATTERN = /^[a-z0-9_]+$/;
+
+function formatRawSettingValue(value: unknown, field?: string): string {
+  if (value === null) {
+    return i18n('agent.ask.settings.defaultValue', 'Default');
+  }
+  if (value === undefined || value === '') {
     return i18n('agent.ask.settings.emptyValue', '(empty)');
   }
   if (typeof value === 'boolean') {
@@ -86,13 +91,47 @@ function formatSettingValue(value: unknown): string {
       ? i18n('agent.ask.settings.valueOn', 'On')
       : i18n('agent.ask.settings.valueOff', 'Off');
   }
-  if (typeof value === 'string' || typeof value === 'number') return String(value);
+  if (typeof value === 'string') {
+    if ((field === 'character.persona_preset' || field === 'persona_preset') && PRESET_ID_PATTERN.test(value)) {
+      return i18n(`memory.characterSelection.${value}.name`, value);
+    }
+    return value;
+  }
+  if (typeof value === 'number') return String(value);
   try { return JSON.stringify(value); } catch { return String(value); }
+}
+
+function formatSettingValue(value: unknown, options?: { inherited?: boolean; field?: string }): string {
+  if (options?.inherited) {
+    const defaultLabel = i18n('agent.ask.settings.defaultValue', 'Default');
+    if (value === null || value === undefined || value === '') {
+      return defaultLabel;
+    }
+    return `${defaultLabel} (${formatRawSettingValue(value, options.field)})`;
+  }
+  return formatRawSettingValue(value, options?.field);
 }
 
 function settingFieldLabel(field: string): string {
   if (!field) return '';
   return i18n(`agent.ask.settings.settingKeys.${field}`, field);
+}
+
+function settingSummaryLine(settingChange: SettingChangeView): string {
+  const keyLabel = settingChange.settingKey ? settingFieldLabel(settingChange.settingKey) : '';
+  const head = keyLabel && settingChange.targetName
+    ? `${keyLabel} · ${settingChange.targetName}`
+    : keyLabel;
+  if (!settingChange.diffs.length) return head;
+  if (settingChange.settingKey === 'user.profile') {
+    const diffText = settingChange.diffs
+      .map(d => `${settingFieldLabel(d.field)}: ${d.before} → ${d.after}`)
+      .join('; ');
+    return head ? `${head}: ${diffText}` : diffText;
+  }
+  const first = settingChange.diffs[0];
+  const changeText = `${first.before} → ${first.after}`;
+  return head ? `${head}: ${changeText}` : changeText;
 }
 
 const DEFAULT_CONFLICT_LOCATIONS: Record<string, string> = {
@@ -170,10 +209,11 @@ function settingChangeOf(
       if (!field) return [];
       const beforeVal = 'before' in obj ? obj.before : ('old' in obj ? obj.old : obj.old_value);
       const afterVal = 'after' in obj ? obj.after : ('new' in obj ? obj.new : obj.new_value);
+      const beforeInherited = obj.before_inherited === true;
       return [{
         field,
-        before: formatSettingValue(beforeVal),
-        after: formatSettingValue(afterVal),
+        before: formatSettingValue(beforeVal, { inherited: beforeInherited, field }),
+        after: formatSettingValue(afterVal, { field }),
       }];
     });
   const hasLongDiff = diffs.some(
@@ -325,10 +365,10 @@ export function askView(question: Record<string, unknown>) {
     ? Object.fromEntries(Object.entries(rawQuestionParams).map(([k, v]) => [k, String(v ?? '')]))
     : undefined;
   const questionText = questionKey ? i18n(questionKey, text(question.question), questionParams) : text(question.question);
-  const settingFallbackLine = settingChange?.settingKey ? settingFieldLabel(settingChange.settingKey) : '';
+  const settingSummary = settingChange ? settingSummaryLine(settingChange) : '';
   const line = shape === 'permission'
     ? (isSelfSetting
-      ? said.line || questionText || settingFallbackLine || whole || text(detail.title) || text(detail.tool) || text(question.category)
+      ? settingSummary || said.line || questionText || whole || text(detail.title) || text(detail.tool) || text(question.category)
       : said.line || whole || text(detail.title) || text(detail.tool) || text(question.category) || questionText)
     : [questionText, text(question.details)].filter(Boolean).join(' ');
   return {
@@ -480,7 +520,14 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
       : i18n('agent.ask.addPlaceholder', 'Type an answer, or add a sentence and pick above');
 
   const titleKey = text((block.question as Record<string, unknown>)?.title_key);
-  const resolvedTitle = titleKey ? i18n(titleKey, block.title || '') : (block.title || '');
+  const resolvedTitle = titleKey
+    ? i18n(titleKey, block.title || '')
+    : (view.isSelfSetting
+      ? i18n('agent.ask.settings.title', block.title || 'Confirm setting change')
+      : (block.title || ''));
+  const hasStructuredSettingCard = Boolean(
+    view.settingChange && (view.settingChange.settingKey || view.settingChange.diffs.length > 0),
+  );
   return (
     <section className={`message-block nekopower-ask nekopower-ask-${presentation} nekopower-ask-${block.state}`}
       data-nekopower-ask={block.taskId} data-question-id={block.questionId} data-shape={view.shape} data-compact-no-drag="true"
@@ -517,8 +564,10 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
         );
       }) : (
         <>
-          {/* What an approval is asked for is drawn whole where nothing here opens all of it. */}
-          <p className={`nekopower-ask-line${view.shape === 'permission' && !(needsWhole && view.whole) ? ' nekopower-ask-line-whole' : ''}`}>{view.line}</p>
+          {/* What an approval is asked for is drawn whole where nothing here opens all of it; structured setting cards render their own localized header/diffs below. */}
+          {!hasStructuredSettingCard ? (
+            <p className={`nekopower-ask-line${view.shape === 'permission' && !(needsWhole && view.whole) ? ' nekopower-ask-line-whole' : ''}`}>{view.line}</p>
+          ) : null}
           {view.cwd ? <p className="nekopower-ask-cwd" data-ask-cwd="true">{i18n('agent.ask.cwd', 'In folder')} {view.cwd}</p> : null}
         </>
       )}

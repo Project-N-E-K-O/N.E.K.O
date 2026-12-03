@@ -85,8 +85,13 @@
 
     function text(value) { return typeof value === 'string' ? value.trim() : ''; }
 
-    function formatSettingValue(value) {
-        if (value === null || value === undefined || value === '') {
+    var PRESET_ID_PATTERN = /^[a-z0-9_]+$/;
+
+    function formatRawSettingValue(value, field) {
+        if (value === null) {
+            return tr('agent.ask.settings.defaultValue', 'Default');
+        }
+        if (value === undefined || value === '') {
             return tr('agent.ask.settings.emptyValue', '(empty)');
         }
         if (typeof value === 'boolean') {
@@ -94,13 +99,49 @@
                 ? tr('agent.ask.settings.valueOn', 'On')
                 : tr('agent.ask.settings.valueOff', 'Off');
         }
-        if (typeof value === 'string' || typeof value === 'number') return String(value);
+        if (typeof value === 'string') {
+            if ((field === 'character.persona_preset' || field === 'persona_preset') && PRESET_ID_PATTERN.test(value)) {
+                return tr('memory.characterSelection.' + value + '.name', value);
+            }
+            return value;
+        }
+        if (typeof value === 'number') return String(value);
         try { return JSON.stringify(value); } catch (_) { return String(value); }
+    }
+
+    function formatSettingValue(value, options) {
+        var opts = options && typeof options === 'object' ? options : null;
+        if (opts && opts.inherited) {
+            var defaultLabel = tr('agent.ask.settings.defaultValue', 'Default');
+            if (value === null || value === undefined || value === '') {
+                return defaultLabel;
+            }
+            return defaultLabel + ' (' + formatRawSettingValue(value, opts.field) + ')';
+        }
+        return formatRawSettingValue(value, opts ? opts.field : '');
     }
 
     function settingFieldLabel(field) {
         if (!field) return '';
         return tr('agent.ask.settings.settingKeys.' + field, field);
+    }
+
+    function settingSummaryLine(settingChange) {
+        if (!settingChange) return '';
+        var keyLabel = settingChange.settingKey ? settingFieldLabel(settingChange.settingKey) : '';
+        var head = keyLabel && settingChange.targetName
+            ? keyLabel + ' · ' + settingChange.targetName
+            : keyLabel;
+        if (!settingChange.diffs || !settingChange.diffs.length) return head;
+        if (settingChange.settingKey === 'user.profile') {
+            var diffText = settingChange.diffs.map(function (d) {
+                return settingFieldLabel(d.field) + ': ' + d.before + ' → ' + d.after;
+            }).join('; ');
+            return head ? (head + ': ' + diffText) : diffText;
+        }
+        var first = settingChange.diffs[0];
+        var changeText = first.before + ' → ' + first.after;
+        return head ? (head + ': ' + changeText) : changeText;
     }
 
     var DEFAULT_CONFLICT_LOCATIONS = {
@@ -178,10 +219,11 @@
                 if (!field) return null;
                 var beforeVal = 'before' in item ? item.before : ('old' in item ? item.old : item.old_value);
                 var afterVal = 'after' in item ? item.after : ('new' in item ? item.new : item.new_value);
+                var beforeInherited = item.before_inherited === true;
                 return {
                     field: field,
-                    before: formatSettingValue(beforeVal),
-                    after: formatSettingValue(afterVal)
+                    before: formatSettingValue(beforeVal, { inherited: beforeInherited, field: field }),
+                    after: formatSettingValue(afterVal, { field: field })
                 };
             })
             .filter(Boolean);
@@ -284,12 +326,10 @@
         var questionText = text(asked.question_key)
             ? tr(text(asked.question_key), text(asked.question), asked.question_params && typeof asked.question_params === 'object' ? asked.question_params : undefined)
             : text(asked.question);
-        var settingFallbackLine = settingChange && settingChange.settingKey
-            ? settingFieldLabel(settingChange.settingKey)
-            : '';
+        var settingSummary = settingChange ? settingSummaryLine(settingChange) : '';
         var line = shape === 'permission'
             ? (isSelfSetting
-                ? (said.line || questionText || settingFallbackLine || whole || text(detail.title) || text(detail.tool) || text(asked.category))
+                ? (settingSummary || said.line || questionText || whole || text(detail.title) || text(detail.tool) || text(asked.category))
                 : (said.line || whole || text(detail.title) || text(detail.tool) || text(asked.category) || questionText))
             : [questionText, text(asked.details)].filter(Boolean).join(' ');
         if (!line && questions.length) line = questions.map(function (item) { return item.text; }).filter(Boolean).join(' ');
@@ -853,13 +893,18 @@
 
         if (tier === 'light') {
             // Tier 1 (Light approval): full-wrap prompt (never truncate commands/cwd before approval) + 1 row of quick buttons, zero input box.
-            var lightPromptText = shown.shape === 'questions'
-                ? ((shown.questions[0] && shown.questions[0].text) || shown.line)
-                : shown.line;
-            var lightLine = el('div', { overflowWrap: 'anywhere' }, lightPromptText);
-            lightLine.className = 'task-ask-line';
-            if (lightPromptText) lightLine.title = lightPromptText;
-            box.appendChild(lightLine);
+            var hasStructuredSettingCard = Boolean(
+                settingChange && (settingChange.settingKey || settingChange.diffs.length > 0)
+            ) && shown.shape !== 'questions';
+            if (!hasStructuredSettingCard) {
+                var lightPromptText = shown.shape === 'questions'
+                    ? ((shown.questions[0] && shown.questions[0].text) || shown.line)
+                    : shown.line;
+                var lightLine = el('div', { overflowWrap: 'anywhere' }, lightPromptText);
+                lightLine.className = 'task-ask-line';
+                if (lightPromptText) lightLine.title = lightPromptText;
+                box.appendChild(lightLine);
+            }
             if (shown.cwd) {
                 var where = el('div', { fontSize: '11px', opacity: '0.85', overflowWrap: 'anywhere' }, word('cwd') + ' ' + shown.cwd);
                 where.className = 'task-ask-cwd';
@@ -1175,7 +1220,9 @@
         var now = new Date();
         var resolvedTitle = (question && typeof question === 'object' && text(question.title_key))
             ? tr(text(question.title_key), text(title))
-            : text(title);
+            : (shown.isSelfSetting
+                ? tr('agent.ask.settings.title', text(title) || 'Confirm setting change')
+                : text(title));
         var message = {
             id: PREFIX + taskId + '-' + (shown.id || now.getTime()),
             role: 'system',

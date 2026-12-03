@@ -230,6 +230,11 @@ function categoryName(ask: BoardAsk, t: Translate, te: Exists): string {
  * it, whole: `askWhole`).
  */
 export function askLines(ask: BoardAsk, t: Translate, te: Exists): string[] {
+  const settingChange = settingChangeOf(ask.detail)
+  if (settingChange) {
+    const summary = settingSummaryLine(settingChange, t, te)
+    if (summary) return [summary]
+  }
   if (ask.question) return [ask.question]
   const lines = (Array.isArray(ask.questions) ? ask.questions : []).map(questionLine).filter(Boolean)
   if (lines.length) return lines.length > 1 ? lines.map((line, index) => `${index + 1}. ${line}`) : lines
@@ -288,6 +293,7 @@ export interface SettingChangeDiff {
   field: string
   before: unknown
   after: unknown
+  before_inherited?: boolean
 }
 
 export interface SettingChangeDetail {
@@ -347,7 +353,13 @@ export function settingChangeOf(detail: Record<string, unknown> | null | undefin
     if (!field) continue
     const before = 'before' in rec ? rec.before : ('old' in rec ? rec.old : ('old_value' in rec ? rec.old_value : null))
     const after = 'after' in rec ? rec.after : ('new' in rec ? rec.new : ('new_value' in rec ? rec.new_value : null))
-    diffs.push({ field, before, after })
+    const beforeInherited = rec.before_inherited === true
+    diffs.push({
+      field,
+      before,
+      after,
+      ...(beforeInherited ? { before_inherited: true } : {}),
+    })
   }
 
   return {
@@ -435,17 +447,61 @@ export function settingConflictText(warning: SettingConflictWarning, t: Translat
   return location ? `${warning.code} (${location})` : warning.code
 }
 
-/** Format an arbitrary setting value (scalar, null, boolean, or JSON object) for diff display. */
-export function formatSettingValue(value: unknown, t: Translate): string {
-  if (value === null || value === undefined || value === '') return t('power.settings.values.empty')
+const PRESET_ID_PATTERN = /^[a-z0-9_]+$/
+
+function formatRawSettingValue(value: unknown, t: Translate, te?: Exists, field?: string): string {
+  if (value === null) {
+    return te && te('power.settings.values.default') ? t('power.settings.values.default') : 'Default'
+  }
+  if (value === undefined || value === '') return t('power.settings.values.empty')
   if (value === true) return t('power.settings.values.on')
   if (value === false) return t('power.settings.values.off')
-  if (typeof value === 'string' || typeof value === 'number') return String(value)
+  if (typeof value === 'string') {
+    if ((field === 'character.persona_preset' || field === 'persona_preset') && PRESET_ID_PATTERN.test(value)) {
+      const presetKey = `power.settings.presets.${value}`
+      if (te && te(presetKey)) return t(presetKey)
+    }
+    return value
+  }
+  if (typeof value === 'number') return String(value)
   try {
     return JSON.stringify(value)
   } catch {
     return String(value)
   }
+}
+
+/** Format an arbitrary setting value (scalar, null, boolean, or JSON object) for diff display. */
+export function formatSettingValue(
+  value: unknown,
+  t: Translate,
+  te?: Exists,
+  options?: { inherited?: boolean; field?: string },
+): string {
+  if (options?.inherited) {
+    const defaultLabel = te && te('power.settings.values.default') ? t('power.settings.values.default') : 'Default'
+    if (value === null || value === undefined || value === '') return defaultLabel
+    return `${defaultLabel} (${formatRawSettingValue(value, t, te, options.field)})`
+  }
+  return formatRawSettingValue(value, t, te, options?.field)
+}
+
+/** Concise frontend-localized summary for a structured self-settings ask (used by AskBubble and lists). */
+export function settingSummaryLine(change: SettingChangeDetail, t: Translate, te: Exists): string {
+  const keyLabel = change.setting_key ? settingKeyLabel(change.setting_key, t, te) : ''
+  const head = keyLabel && change.target_name ? `${keyLabel} · ${change.target_name}` : keyLabel
+  if (!change.diffs.length) return head
+  if (change.setting_key === 'user.profile') {
+    const diffText = change.diffs
+      .map(d => `${settingFieldLabel(d.field, t, te)}: ${formatSettingValue(d.before, t, te, { inherited: d.before_inherited, field: d.field })} → ${formatSettingValue(d.after, t, te, { field: d.field })}`)
+      .join('; ')
+    return head ? `${head}: ${diffText}` : diffText
+  }
+  const first = change.diffs[0]
+  const beforeText = formatSettingValue(first.before, t, te, { inherited: first.before_inherited, field: first.field })
+  const afterText = formatSettingValue(first.after, t, te, { field: first.field })
+  const changeText = `${beforeText} → ${afterText}`
+  return head ? `${head}: ${changeText}` : changeText
 }
 
 /**

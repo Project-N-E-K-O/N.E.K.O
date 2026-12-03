@@ -1,6 +1,6 @@
 <template>
   <div class="ask" data-testid="familiar-ask" :data-shape="shape">
-    <strong>{{ fromHost ? t('power.ask.beside.heading') : t('power.space.familiars.asks') }}</strong>
+    <strong>{{ headingText }}</strong>
     <!-- Its questions, each with what it offers to pick from; anything else it asks, as lines. -->
     <template v-if="shape === 'questions'">
       <div v-for="(item, index) in questions" :key="item.id" class="question" :data-question="item.id">
@@ -18,7 +18,7 @@
         </div>
       </div>
     </template>
-    <p v-for="(line, index) in shape === 'questions' ? [] : lines" :key="index" class="text" data-testid="familiar-asked">{{ line }}</p>
+    <p v-for="(line, index) in (shape === 'questions' || hasStructuredSettingCard) ? [] : lines" :key="index" class="text" data-testid="familiar-asked">{{ line }}</p>
     <el-alert v-if="warning" :title="warning" type="warning" :closable="false" show-icon class="warning" data-testid="ask-warning" />
 
     <!-- Self-settings confirmation payload: warnings on top, default-expanded diffs below. -->
@@ -84,9 +84,9 @@
             <li v-for="(diff, index) in settingChange.diffs" :key="`${diff.field}:${index}`" class="diff-row" :data-diff-field="diff.field">
               <span class="diff-field">{{ settingFieldLabel(diff.field, t, te) }}</span>
               <span class="diff-values">
-                <span class="diff-before" data-testid="ask-setting-diff-before">{{ formatSettingValue(diff.before, t) }}</span>
+                <span class="diff-before" data-testid="ask-setting-diff-before">{{ formatSettingValue(diff.before, t, te, { inherited: diff.before_inherited, field: diff.field }) }}</span>
                 <span class="diff-arrow" aria-hidden="true">→</span>
-                <span class="diff-after" data-testid="ask-setting-diff-after">{{ formatSettingValue(diff.after, t) }}</span>
+                <span class="diff-after" data-testid="ask-setting-diff-after">{{ formatSettingValue(diff.after, t, te, { field: diff.field }) }}</span>
               </span>
             </li>
           </ul>
@@ -234,6 +234,9 @@ const whole = computed(() => askWhole(props.ask))
 const settingChange = computed(() => settingChangeOf(props.ask.detail))
 const isSelfSetting = computed(() => isSelfSettingAsk(props.ask))
 const isSelfPersona = computed(() => isSelfPersonaAsk(props.ask))
+const hasStructuredSettingCard = computed(() => Boolean(
+  settingChange.value && (settingChange.value.setting_key || settingChange.value.diffs.length > 0),
+))
 const personaDiffMissing = computed(() => isSelfPersona.value && (!settingChange.value || settingChange.value.diffs.length === 0))
 const SELF_SETTING_ALLOWED_CHOICES = new Set(['once', 'deny'])
 const permissionOptions = computed(() => {
@@ -263,6 +266,15 @@ const warning = computed(() => askWarning(props.ask, t))
 const beside = computed(() => isBeside(props.ask))
 // NekoPower's own question, and no familiar's: of another beside a busy one, or of a leader for a project.
 const fromHost = computed(() => isHostAsk(props.ask))
+const headingText = computed(() => {
+  if (isSelfPersona.value && te('power.ask.categories.self_persona')) {
+    return t('power.ask.categories.self_persona')
+  }
+  if (isSelfSetting.value && te('power.ask.categories.self_setting')) {
+    return t('power.ask.categories.self_setting')
+  }
+  return fromHost.value ? t('power.ask.beside.heading') : t('power.space.familiars.asks')
+})
 // Refusing it stops nothing: the work waits, or goes on as it would have.
 const mild = computed(() => beside.value || isStaffing(props.ask))
 const hint = computed(() => besideHint(props.ask, t, te))

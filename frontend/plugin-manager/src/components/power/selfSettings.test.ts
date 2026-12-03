@@ -291,8 +291,11 @@ describe('AskBox.vue setting_change rendering and safety guards', () => {
     const diffs = container.querySelector('[data-testid="ask-setting-diffs"]') as HTMLDetailsElement | null
     expect(diffs).toBeTruthy()
     expect(diffs!.open).toBe(true)
-    expect(container.querySelector('[data-testid="ask-setting-diff-before"]')?.textContent).toBe(powerEn.settings.values.empty)
+    expect(container.querySelector('[data-testid="ask-setting-diff-before"]')?.textContent).toBe('Default')
     expect(container.querySelector('[data-testid="ask-setting-diff-after"]')?.textContent).toBe('tsundere\nline2')
+    // Structured AskBox uses the self-settings heading and omits duplicate raw question text above the card.
+    expect(container.querySelector('strong')?.textContent).toBe(powerEn.ask.categories.self_persona)
+    expect(container.querySelector('[data-testid="familiar-asked"]')).toBeNull()
 
     // Never show `always` choice on self_setting / self_persona cards.
     const choices = [...container.querySelectorAll('[data-choice]')].map(el => el.getAttribute('data-choice'))
@@ -402,6 +405,50 @@ describe('AskBubble.vue self-settings quick-approve guard', () => {
     const r3 = await mount(AskBubble, { ask: safeMediumAsk, name: 'Lanlan', busy: '', error: '' })
     expect(r3.container.querySelector('[data-choice="once"]')).toBeTruthy()
     expect(r3.container.querySelector('[data-choice="deny"]')).toBeTruthy()
+    // AskBubble renders frontend-localized setting summary rather than raw backend question.line/question.
+    expect(r3.container.querySelector('[data-testid="bubble-asked"]')?.textContent)
+      .toBe(`${powerEn.settings.keys.autoMemoryRecallEnabled} · Lanlan: ${powerEn.settings.values.off} → ${powerEn.settings.values.on}`)
+
+    // Even when backend fallback question is English, zh-CN UI renders Chinese setting summary and boolean labels.
+    const r3Zh = await mount(AskBubble, {
+      ask: { ...safeMediumAsk, question: 'Change autoMemoryRecallEnabled: off -> on' },
+      name: 'Lanlan',
+      busy: '',
+      error: '',
+    }, 'zh-CN')
+    const bubbleTextZh = r3Zh.container.querySelector('[data-testid="bubble-asked"]')?.textContent ?? ''
+    expect(bubbleTextZh).toContain(powerZhCN.settings.keys.autoMemoryRecallEnabled)
+    expect(bubbleTextZh).toContain(powerZhCN.settings.values.off)
+    expect(bubbleTextZh).toContain(powerZhCN.settings.values.on)
+    expect(bubbleTextZh).not.toContain('Change autoMemoryRecallEnabled')
+
+    // AskBox renders raw booleans and before_inherited diffs in active UI locale without duplicating question text.
+    const inheritedBox = await mount(AskBox, {
+      ask: {
+        id: 'q-inh-zh',
+        kind: 'permission',
+        category: 'self_setting',
+        question: 'Change character.language_preference: default (zh-CN) -> zh-CN',
+        options: ['once', 'deny'],
+        detail: {
+          setting_change: {
+            setting_key: 'character.language_preference',
+            risk: 'medium',
+            via: 'tool',
+            target_name: 'Lanlan',
+            restarts_session: true,
+            clears_recent_history: true,
+            conflict_warnings: [],
+            diffs: [{ field: 'character.language_preference', before: 'zh-CN', before_inherited: true, after: 'zh-CN' }],
+          },
+        },
+      } as BoardAsk,
+      busy: '',
+    }, 'zh-CN')
+    expect(inheritedBox.container.querySelector('strong')?.textContent).toBe(powerZhCN.ask.categories.self_setting)
+    expect(inheritedBox.container.querySelector('[data-testid="familiar-asked"]')).toBeNull()
+    expect(inheritedBox.container.querySelector('[data-testid="ask-setting-diff-before"]')?.textContent).toBe('Default (zh-CN)')
+    expect(inheritedBox.container.querySelector('[data-testid="ask-setting-diff-after"]')?.textContent).toBe('zh-CN')
   })
 })
 

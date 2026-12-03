@@ -648,7 +648,9 @@ describe('what the task agents a task agent started ask', () => {
       show([task('self-settings:Lan:light', { status: 'waiting_user', question: cleanLongSetting })]);
       const cLight = card('self-settings:Lan:light');
       expect(cLight.querySelector('.task-ask')?.dataset.tier).toBe('light');
-      expect(cLight.querySelector('.task-ask-line')?.textContent).toBe('Update proactive mode?');
+      // Light-tier structured setting cards omit the duplicate raw .task-ask-line above .task-ask-setting.
+      expect(cLight.querySelector('.task-ask-line')).toBeNull();
+      expect(cLight.querySelector('.task-ask-setting-key')?.textContent).toBe('Proactive mode');
       expect([...cLight.querySelectorAll('[data-choice]')].map(n => n.dataset.choice)).toEqual(['once', 'deny']);
       expect(cLight.querySelector('[data-ask-action="open-detail"]')).toBeNull();
       const diffsBox = cLight.querySelector('[data-ask-setting-diffs]');
@@ -658,6 +660,66 @@ describe('what the task agents a task agent started ask', () => {
       expect(diffsBox.style.display).toBe('none');
       cLight.querySelector('[data-ask-setting-diff="toggle"]').click();
       expect(diffsBox.style.display).not.toBe('none');
+
+      // 2b. Heavy-tier HUD and NekoPowerAsk.view build concise summary from UI locale (never raw backend line).
+      window.t = (key, arg) => {
+        const table = {
+          'agent.ask.settings.settingKeys.autoMemoryRecallEnabled': '记忆自动召回',
+          'agent.ask.settings.settingKeys.character.persona_preset': '人设预设',
+          'agent.ask.settings.valueOn': '开启',
+          'agent.ask.settings.valueOff': '关闭',
+          'agent.ask.settings.defaultValue': '默认',
+          'memory.characterSelection.frail_younger_sister.name': '病弱妹妹',
+        };
+        if (Object.prototype.hasOwnProperty.call(table, key)) return table[key];
+        return typeof arg === 'string' ? arg : (arg && typeof arg.defaultValue === 'string' ? arg.defaultValue : key);
+      };
+      const heavyPresetQuestion = {
+        kind: 'permission',
+        id: 'q-hud-locale-summary',
+        category: 'self_persona',
+        options: ['once', 'deny'],
+        line: 'Change character.persona_preset: default -> frail_younger_sister',
+        detail: {
+          setting_change: {
+            setting_key: 'character.persona_preset',
+            risk: 'persona',
+            target_name: 'Lan',
+            restarts_session: true,
+            clears_recent_history: true,
+            conflict_warnings: [],
+            diffs: [{ field: 'character.persona_preset', before: null, after: 'frail_younger_sister' }],
+          },
+        },
+      };
+      show([task('self-settings:Lan:heavy-locale', { status: 'waiting_user', question: heavyPresetQuestion })]);
+      const cHeavyLoc = card('self-settings:Lan:heavy-locale');
+      expect(cHeavyLoc.querySelector('.task-ask')?.dataset.tier).toBe('heavy');
+      expect(cHeavyLoc.querySelector('.task-ask-line')?.textContent).toBe('人设预设 · Lan: 默认 → 病弱妹妹');
+      expect(cHeavyLoc.querySelector('.task-ask-line')?.textContent).not.toContain('Change character.persona_preset');
+
+      const lightBoolQuestion = {
+        kind: 'permission',
+        id: 'q-hud-bool-locale',
+        category: 'self_setting',
+        options: ['once', 'deny'],
+        line: 'Change autoMemoryRecallEnabled: on -> off',
+        detail: {
+          setting_change: {
+            setting_key: 'autoMemoryRecallEnabled',
+            risk: 'medium',
+            restarts_session: false,
+            clears_recent_history: false,
+            conflict_warnings: [],
+            diffs: [{ field: 'autoMemoryRecallEnabled', before: true, after: false }],
+          },
+        },
+      };
+      show([task('self-settings:Lan:light-bool', { status: 'waiting_user', question: lightBoolQuestion })]);
+      const cLightBool = card('self-settings:Lan:light-bool');
+      expect(cLightBool.querySelector('.task-ask-line')).toBeNull();
+      expect(cLightBool.querySelector('[data-setting-diff-before]')?.textContent).toContain('开启');
+      expect(cLightBool.querySelector('[data-setting-diff-after]')?.textContent).toContain('关闭');
 
       // 3. Non-self-setting permission card keeps command/whole precedence over questionText,
       //    and empty options array falls back to choices.

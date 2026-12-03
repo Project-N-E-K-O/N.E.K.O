@@ -636,13 +636,15 @@ describe('the question above the composer of the compact chat', () => {
     const parsed = askView(personaSettingAsk);
     expect(parsed.shape).toBe('permission');
     expect(parsed.options).toEqual(['once', 'deny']);
-    expect(parsed.line).toBe('Switch persona preset to Energetic?');
+    expect(parsed.line).toBe('Persona preset · Lan: line 1\nline 2 → energetic\npreset');
     expect(parsed.settingChange?.isPersona).toBe(true);
 
     for (const presentation of ['card', 'bubble'] as const) {
       const shown = show(ask(personaSettingAsk, {}, 'self-settings:Lan:q-setting-1'), presentation);
       expect(shown.at('.nekopower-ask-head span').textContent).toBe('Change setting');
-      expect(shown.at('.nekopower-ask-line').textContent).toBe('Switch persona preset to Energetic?');
+      // Structured setting cards omit the duplicate raw question.line paragraph above the card.
+      expect(shown.container.querySelector('.nekopower-ask-line')).toBeNull();
+      expect(shown.at('.nekopower-ask-setting-key').textContent).toBe('Persona preset · Lan');
       expect([...shown.container.querySelectorAll('[data-choice]')].map(n => n.getAttribute('data-choice')))
         .toEqual(['once', 'deny']);
       // Warning banners rendered for conflict_warnings, restarts_session, and clears_recent_history.
@@ -692,7 +694,8 @@ describe('the question above the composer of the compact chat', () => {
       },
     };
     const longShown = show(ask(longSettingAsk, {}, 'self-settings:Lan:q-setting-long'), 'card');
-    expect(longShown.at('.nekopower-ask-line').textContent).toBe('Update voice setting?');
+    expect(longShown.container.querySelector('.nekopower-ask-line')).toBeNull();
+    expect(longShown.at('.nekopower-ask-setting-key').textContent).toBe('character.voice_id');
     expect([...longShown.container.querySelectorAll('[data-choice]')].map(n => n.getAttribute('data-choice')))
       .toEqual(['once', 'deny']);
     expect(longShown.at('[data-ask-setting-diffs]')).toBeTruthy();
@@ -721,6 +724,98 @@ describe('the question above the composer of the compact chat', () => {
     expect((emptyPersona.at('[data-choice="deny"]') as HTMLButtonElement).disabled).toBe(false);
     expect(emptyPersona.at('[data-setting-warning="diff_missing"]')).toBeTruthy();
     emptyPersona.unmount();
+  });
+
+  it('formats raw bool, null default, before_inherited, and preset_id values via UI locale without rendering backend line', () => {
+    const dict: Record<string, string> = {
+      'agent.ask.settings.title': '修改设置',
+      'agent.ask.settings.valueOn': '开启',
+      'agent.ask.settings.valueOff': '关闭',
+      'agent.ask.settings.defaultValue': '默认',
+      'agent.ask.settings.settingKeys.autoMemoryRecallEnabled': '记忆自动召回',
+      'agent.ask.settings.settingKeys.character.language_preference': '角色语言偏好',
+      'agent.ask.settings.settingKeys.character.persona_preset': '人设预设',
+      'memory.characterSelection.frail_younger_sister.name': '病弱妹妹',
+    };
+    vi.stubGlobal('t', (key: string, arg?: unknown) => {
+      if (Object.prototype.hasOwnProperty.call(dict, key)) return dict[key];
+      if (typeof arg === 'string') return arg;
+      if (arg && typeof arg === 'object' && typeof (arg as Record<string, unknown>).defaultValue === 'string') {
+        return String((arg as Record<string, unknown>).defaultValue);
+      }
+      return key;
+    });
+
+    const boolShown = show(ask({
+      kind: 'permission',
+      id: 'q-bool-zh',
+      category: 'self_setting',
+      title_key: 'agent.ask.settings.title',
+      options: ['once', 'deny'],
+      line: 'Change autoMemoryRecallEnabled: on -> off',
+      question: 'Change autoMemoryRecallEnabled: on -> off',
+      detail: {
+        setting_change: {
+          setting_key: 'autoMemoryRecallEnabled',
+          risk: 'medium',
+          restarts_session: false,
+          clears_recent_history: false,
+          conflict_warnings: [],
+          diffs: [{ field: 'autoMemoryRecallEnabled', before: true, after: false }],
+        },
+      },
+    }, { title: 'Confirm setting change' }, 'self-settings:Lan:q-bool-zh'), 'card');
+    expect(boolShown.at('.nekopower-ask-head span').textContent).toBe('修改设置');
+    expect(boolShown.container.querySelector('.nekopower-ask-line')).toBeNull();
+    expect(boolShown.at('.nekopower-ask-setting-key').textContent).toBe('记忆自动召回');
+    expect(boolShown.at('[data-setting-diff-before] code').textContent).toBe('开启');
+    expect(boolShown.at('[data-setting-diff-after] code').textContent).toBe('关闭');
+    expect(boolShown.container.textContent).not.toContain('Change autoMemoryRecallEnabled');
+    boolShown.unmount();
+
+    const inheritedView = askView({
+      kind: 'permission',
+      id: 'q-inh-zh',
+      category: 'self_setting',
+      options: ['once', 'deny'],
+      line: 'Change character.language_preference: default (zh-CN) -> zh-CN',
+      detail: {
+        setting_change: {
+          setting_key: 'character.language_preference',
+          risk: 'medium',
+          target_name: 'Lan',
+          diffs: [{ field: 'character.language_preference', before: 'zh-CN', before_inherited: true, after: 'zh-CN' }],
+        },
+      },
+    });
+    expect(inheritedView.settingChange?.diffs[0]).toEqual({
+      field: 'character.language_preference',
+      before: '默认 (zh-CN)',
+      after: 'zh-CN',
+    });
+    expect(inheritedView.line).toBe('角色语言偏好 · Lan: 默认 (zh-CN) → zh-CN');
+
+    const presetView = askView({
+      kind: 'permission',
+      id: 'q-preset-zh',
+      category: 'self_persona',
+      options: ['once', 'deny'],
+      line: 'Change character.persona_preset: default -> frail_younger_sister',
+      detail: {
+        setting_change: {
+          setting_key: 'character.persona_preset',
+          risk: 'persona',
+          target_name: 'Lan',
+          diffs: [{ field: 'character.persona_preset', before: null, after: 'frail_younger_sister' }],
+        },
+      },
+    });
+    expect(presetView.settingChange?.diffs[0]).toEqual({
+      field: 'character.persona_preset',
+      before: '默认',
+      after: '病弱妹妹',
+    });
+    expect(presetView.line).toBe('人设预设 · Lan: 默认 → 病弱妹妹');
   });
 
   it('fills default conflict locations, falls back to backend message when location is missing, and scopes questionText precedence to self-settings', () => {

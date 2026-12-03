@@ -37,12 +37,8 @@ from config.prompts.prompts_self_settings import (
     BOOL_OFF_LABEL,
     BOOL_ON_LABEL,
     CARD_REPORT_RUNTIME_SYNC_WARNING,
-    CARD_WARNING_CLEARS_HISTORY,
-    CARD_WARNING_CLEARS_HISTORY_AND_RELOAD,
-    CARD_WARNING_SESSION_ENDS,
     CONFLICT_DRIFT,
     DEFAULT_VALUE_LABEL,
-    RELOAD_PERSONA_NOTICE,
     RESULT_APPLIED,
     RESULT_CARD_ASKED,
     RESULT_CARD_UNAVAILABLE,
@@ -111,6 +107,7 @@ from utils.voice_config import read_legacy_voice_id
 logger = get_module_logger(__name__, "Main")
 
 TOOL_NAME = SELF_SETTINGS_TOOL_NAME
+_RELOAD_PERSONA_FALLBACK = "Persona settings updated, page will refresh shortly"
 
 _CHARACTER_USER_KEY = "\u4e3b\u4eba"
 _CHARACTER_CATGIRL_KEY = "\u732b\u5a18"
@@ -2124,7 +2121,7 @@ async def _apply_setting_mutation(
                         else None
                     )
                     reload_sent = False
-                    reload_msg = loc_self_settings(RELOAD_PERSONA_NOTICE, lang)
+                    reload_msg = _RELOAD_PERSONA_FALLBACK
                     if expected_session is not None:
                         reload_notice_hook = _HOST_HOOKS.get("send_reload_page_notice")
                         if callable(reload_notice_hook):
@@ -2329,13 +2326,18 @@ def _build_diffs(
     spec: SettingSpec,
     old_value: Any,
     new_value: Any,
-    lang: str,
     *,
     old_is_inherited: bool = False,
-) -> list[dict[str, str]]:
+) -> list[dict[str, Any]]:
+    """Build locale-agnostic structured diff items for browser confirmation cards.
+
+    Preserves raw value types (``bool``, ``int``, ``None``, strings, dicts) and
+    marks inherited defaults via ``before_inherited=True`` so every frontend
+    formats values in the active UI language rather than the character's language.
+    """
     if spec.key == "user.profile" and isinstance(new_value, dict):
         old_map = old_value if isinstance(old_value, dict) else {}
-        diffs: list[dict[str, str]] = []
+        diffs: list[dict[str, Any]] = []
         for field_name, next_val in new_value.items():
             prev_val = old_map.get(field_name, "")
             prev_str = str(prev_val) if prev_val not in (None, "") else ""
@@ -2346,57 +2348,68 @@ def _build_diffs(
 
     if value_matches(old_value, new_value):
         if old_is_inherited and new_value is not None:
-            default_label = loc_self_settings(DEFAULT_VALUE_LABEL, lang)
-            old_disp = _format_value_display(spec, old_value, lang)
-            before_str = f"{default_label} ({old_disp})" if old_value is not None else default_label
             return [
                 {
                     "field": spec.key,
-                    "before": before_str,
-                    "after": _format_value_display(spec, new_value, lang),
+                    "before": copy.deepcopy(old_value),
+                    "before_inherited": True,
+                    "after": copy.deepcopy(new_value),
                 }
             ]
         return []
 
-    return [
-        {
-            "field": spec.key,
-            "before": _format_value_display(spec, old_value, lang),
-            "after": _format_value_display(spec, new_value, lang),
-        }
-    ]
+    diff_entry: dict[str, Any] = {
+        "field": spec.key,
+        "before": copy.deepcopy(old_value),
+        "after": copy.deepcopy(new_value),
+    }
+    if old_is_inherited:
+        diff_entry["before_inherited"] = True
+    return [diff_entry]
 
 
-def _build_card_short_summary(
-    spec: SettingSpec,
-    diffs: list[dict[str, str]],
-    lang: str,
-    *,
-    conflict_notes: str = "",
-) -> str:
-    """Build self-contained human-readable card summary with diffs and side-effect warnings (v5.2 §8.3 #2)."""
-    label = setting_human_label(spec.key, lang)
-    if spec.key == "user.profile" and diffs:
-        diff_parts = [f"{d['field']}: {d['before'] or '-'} -> {d['after'] or '-'}" for d in diffs]
-        base = f"{label}: " + "; ".join(diff_parts)
-    elif diffs:
-        first = diffs[0]
-        base = f"{label}: {first['before'] or '-'} -> {first['after'] or '-'}"
+def _format_fallback_diff_value(value: Any, *, inherited: bool = False) -> str:
+    """Format one raw diff value into a concise single-language English fallback token."""
+    if value is None:
+        return "default"
+    if value == "":
+        return "default" if inherited else "(empty)"
+    if isinstance(value, bool):
+        base = "on" if value else "off"
+    elif isinstance(value, dict):
+        base = json.dumps(value, ensure_ascii=False, sort_keys=True)
     else:
-        base = label
+        base = str(value)
+    return f"default ({base})" if inherited else base
 
-    parts = [base]
-    if spec.key in ("character.persona_preset", "ui.language"):
-        parts.append(loc_self_settings(CARD_WARNING_CLEARS_HISTORY_AND_RELOAD, lang))
-    elif spec.clears_recent_history:
-        parts.append(loc_self_settings(CARD_WARNING_CLEARS_HISTORY, lang))
-    elif spec.restarts_session:
-        parts.append(loc_self_settings(CARD_WARNING_SESSION_ENDS, lang))
 
-    clean_notes = (conflict_notes or "").strip()
-    if clean_notes:
-        parts.append(clean_notes)
-    return " ".join(parts)
+def _build_card_fallback_line(
+    spec: SettingSpec,
+    diffs: list[dict[str, Any]],
+) -> str:
+    """Build a concise single-language English fallback line for confirmation cards.
+
+    Structured frontends render localized titles, setting names, diffs, and
+    side-effect/conflict warnings from ``detail.setting_change`` using frontend
+    locale packs. This fallback intentionally excludes backend-localized setting
+    names, conflict prose, and session/history warnings.
+    """
+    if spec.key == "user.profile" and diffs:
+        diff_parts = [
+            f"{d['field']}: {_format_fallback_diff_value(d.get('before'))} -> "
+            f"{_format_fallback_diff_value(d.get('after'))}"
+            for d in diffs
+        ]
+        return f"Change {spec.key}: " + "; ".join(diff_parts)
+    if diffs:
+        first = diffs[0]
+        before_text = _format_fallback_diff_value(
+            first.get("before"),
+            inherited=bool(first.get("before_inherited")),
+        )
+        after_text = _format_fallback_diff_value(first.get("after"))
+        return f"Change {spec.key}: {before_text} -> {after_text}"
+    return f"Change {spec.key}"
 
 
 async def apply_approved_card(
@@ -2477,7 +2490,6 @@ async def _emit_confirmation_card(
     target_value: Any,
     state: dict[str, Any],
     conflict_warnings: list[dict[str, Any]],
-    conflict_notes: str = "",
     websocket: Any = None,
     session_manager: dict | None = None,
     rollback_change_id: str | None = None,
@@ -2493,7 +2505,7 @@ async def _emit_confirmation_card(
         )
         or (spec.storage == "ui_language" and state.get("raw_override") is None)
     )
-    diffs = _build_diffs(spec, old_value, target_value, lang, old_is_inherited=old_is_inherited)
+    diffs = _build_diffs(spec, old_value, target_value, old_is_inherited=old_is_inherited)
     if spec.risk == RiskTier.PERSONA and not diffs:
         label = setting_human_label(spec.key, lang)
         summary = _format_value_display(spec, old_value, lang)
@@ -2504,12 +2516,7 @@ async def _emit_confirmation_card(
         )
 
     label = setting_human_label(spec.key, lang)
-    short_summary = _build_card_short_summary(
-        spec,
-        diffs,
-        lang,
-        conflict_notes=conflict_notes,
-    )
+    short_summary = _build_card_fallback_line(spec, diffs)
 
     sm = resolve_session_manager(session_manager)
     ws = websocket
@@ -3152,7 +3159,7 @@ async def handle_self_settings_action(
     # value already matches the current state, return a read-only confirmation without
     # emitting a card, writing disk, restarting sessions, clearing history, or logging a change.
     if spec.key == "user.profile":
-        is_noop = not _build_diffs(spec, state.get("value"), target_value, norm_lang)
+        is_noop = not _build_diffs(spec, state.get("value"), target_value)
     elif spec.key == "ui.language":
         raw_override = state.get("raw_override")
         norm_override = (
@@ -3288,7 +3295,6 @@ async def handle_self_settings_action(
         target_value=target_value,
         state=state,
         conflict_warnings=conflict_report.card_warnings(),
-        conflict_notes=conflict_report.summary_notes(),
         websocket=websocket,
         session_manager=session_manager,
         ledger=ledger,

@@ -408,16 +408,20 @@ def test_prompts_self_settings_eight_languages_no_forbidden_terms_and_visit_labe
     assert "master" not in prompt_source.lower()
     assert "SELF_SETTINGS_SIDECAR" not in prompt_source
     assert "SELF_SETTINGS_TOOL_KEY_DESCRIPTION" not in prompt_source
+    for removed_ui_table in (
+        "CARD_TITLE_TEXT",
+        "CARD_WARNING_SESSION_ENDS",
+        "CARD_WARNING_CLEARS_HISTORY",
+        "CARD_WARNING_CLEARS_HISTORY_AND_RELOAD",
+        "RELOAD_PERSONA_NOTICE",
+    ):
+        assert not hasattr(pss, removed_ui_table), removed_ui_table
+        assert removed_ui_table not in prompt_source, removed_ui_table
 
     tables = [
         pss.SELF_SETTINGS_TOOL_DESCRIPTION,
         pss.SELF_SETTINGS_TOOL_REQUEST_DESCRIPTION,
         pss.SELF_SETTINGS_SOURCE_NAME,
-        pss.CARD_TITLE_TEXT,
-        pss.CARD_WARNING_SESSION_ENDS,
-        pss.CARD_WARNING_CLEARS_HISTORY,
-        pss.CARD_WARNING_CLEARS_HISTORY_AND_RELOAD,
-        pss.RELOAD_PERSONA_NOTICE,
         pss.CONFLICT_PRIVACY_BLOCKS_VISION,
         pss.CONFLICT_PROACTIVE_MAIN_SWITCH_OFF,
         pss.CONFLICT_CUSTOM_PROMPT_WITH_PRESET,
@@ -951,8 +955,8 @@ async def test_low_tier_auto_applies_only_when_user_requested_this_change(isolat
 
 
 @pytest.mark.asyncio
-async def test_pr2_confirmation_card_text_summaries_include_diffs_and_history_warnings(isolated_env, monkeypatch):
-    """PR 2 hard requirement (§8.3 #2): persona diffs & history/reload warnings appear directly in card text."""
+async def test_pr2_confirmation_card_payloads_carry_structured_diffs_flags_and_english_fallback(isolated_env, monkeypatch):
+    """Confirmation cards carry structured raw-typed diffs, warning flags/codes, and English fallback lines."""
     from utils.persona_presets import list_persona_presets
 
     mgr = isolated_env["mgr"]
@@ -960,7 +964,7 @@ async def test_pr2_confirmation_card_text_summaries_include_diffs_and_history_wa
     cm = isolated_env["cm"]
     preset_id = list_persona_presets()[0]["preset_id"]
 
-    # 1. user.profile multi-field diff renders EVERY changed field as "field: old -> new" in summary text.
+    # 1. user.profile multi-field diff emits structured diffs and concise English fallback line.
     _mock_extractor(
         monkeypatch,
         ExtractedIntent(
@@ -985,11 +989,17 @@ async def test_pr2_confirmation_card_text_summaries_include_diffs_and_history_wa
     assert q_prof["kind"] == "permission"
     assert q_prof["options"] == ["once", "deny"]
     assert q_prof["category"] == "self_persona"
-    assert "hobby: - -> music" in q_prof["line"]
-    assert "city: - -> Tokyo" in q_prof["line"]
+    assert q_prof["title_key"] == cards.CARD_TITLE_KEY
+    sc_prof = q_prof["detail"]["setting_change"]
+    assert sc_prof["diffs"] == [
+        {"field": "hobby", "before": "", "after": "music"},
+        {"field": "city", "before": "", "after": "Tokyo"},
+    ]
+    assert "hobby: (empty) -> music" in q_prof["line"]
+    assert "city: (empty) -> Tokyo" in q_prof["line"]
     assert q_prof["question"] == q_prof["line"]
 
-    # 2. user.rename renders old -> new diff in summary text.
+    # 2. user.rename emits raw old -> new diff and English fallback even when character lang is zh.
     _mock_extractor(
         monkeypatch,
         ExtractedIntent(
@@ -1010,11 +1020,14 @@ async def test_pr2_confirmation_card_text_summaries_include_diffs_and_history_wa
         session_manager=sm,
     )
     assert res_rename["status"] == "card_sent"
-    line_rename = res_rename["card"].question["line"]
-    assert "XiaoMing -> AMing" in line_rename
-    assert res_rename["card"].question["options"] == ["once", "deny"]
+    q_rename = res_rename["card"].question
+    assert q_rename["detail"]["setting_change"]["diffs"] == [
+        {"field": "user.rename", "before": "XiaoMing", "after": "AMing"},
+    ]
+    assert q_rename["line"] == "Change user.rename: XiaoMing -> AMing"
+    assert q_rename["options"] == ["once", "deny"]
 
-    # 3. character.persona_preset with C3 custom prompt -> diff + history-clear + reload + C3 warning in summary!
+    # 3. character.persona_preset with C3 custom prompt emits raw None -> preset_id diff + structured flags/conflict codes (no prose warnings in line).
     cm.characters["\u732b\u5a18"]["Lanlan"]["_reserved"]["system_prompt"] = "Handwritten custom persona prompt."
     _mock_extractor(
         monkeypatch,
@@ -1036,15 +1049,21 @@ async def test_pr2_confirmation_card_text_summaries_include_diffs_and_history_wa
         session_manager=sm,
     )
     assert res_preset["status"] == "card_sent"
-    line_preset = res_preset["card"].question["line"]
-    assert "->" in line_preset
-    assert "clear recent conversation history" in line_preset
-    assert "undoing cannot restore" in line_preset
-    assert "reload the page" in line_preset
-    assert "end the current session" in line_preset
-    assert "custom written settings" in line_preset
+    q_preset = res_preset["card"].question
+    sc_preset = q_preset["detail"]["setting_change"]
+    assert sc_preset["diffs"] == [
+        {"field": "character.persona_preset", "before": None, "after": preset_id},
+    ]
+    assert sc_preset["restarts_session"] is True
+    assert sc_preset["clears_recent_history"] is True
+    assert sc_preset["conflict_warnings"] == [
+        {"code": CONFLICT_CUSTOM_PROMPT_PRESET, "ui_location_id": "character_editor"},
+    ]
+    assert q_preset["line"] == f"Change character.persona_preset: default -> {preset_id}"
+    assert "clear recent conversation history" not in q_preset["line"]
+    assert "custom written settings" not in q_preset["line"]
 
-    # 4. character.language_preference -> history-clear + undo warning in summary text!
+    # 4. character.language_preference -> structured flags + raw locale diff, no backend Chinese warnings in line.
     _mock_extractor(
         monkeypatch,
         ExtractedIntent(
@@ -1065,12 +1084,17 @@ async def test_pr2_confirmation_card_text_summaries_include_diffs_and_history_wa
         session_manager=sm,
     )
     assert res_clang["status"] == "card_sent"
-    line_clang = res_clang["card"].question["line"]
-    assert "zh-CN -> ja" in line_clang
-    assert "\u6e05\u7a7a\u8fd1\u671f\u5bf9\u8bdd" in line_clang
-    assert "\u64a4\u9500\u65e0\u6cd5\u6062\u590d" in line_clang
+    q_clang = res_clang["card"].question
+    sc_clang = q_clang["detail"]["setting_change"]
+    assert sc_clang["restarts_session"] is True
+    assert sc_clang["clears_recent_history"] is True
+    assert sc_clang["diffs"] == [
+        {"field": "character.language_preference", "before": "zh-CN", "after": "ja"},
+    ]
+    assert q_clang["line"] == "Change character.language_preference: zh-CN -> ja"
+    assert "\u6e05\u7a7a\u8fd1\u671f\u5bf9\u8bdd" not in q_clang["line"]
 
-    # 5. ui.language -> history-clear + reload + undo warning in summary text!
+    # 5. ui.language -> structured flags + before_inherited raw diff, no backend warning prose in line.
     _mock_extractor(
         monkeypatch,
         ExtractedIntent(
@@ -1091,13 +1115,17 @@ async def test_pr2_confirmation_card_text_summaries_include_diffs_and_history_wa
         session_manager=sm,
     )
     assert res_uilang["status"] == "card_sent"
-    line_uilang = res_uilang["card"].question["line"]
-    assert "zh-CN -> en" in line_uilang
-    assert "clear recent conversation history" in line_uilang
-    assert "undoing cannot restore" in line_uilang
-    assert "reload the page" in line_uilang
+    q_uilang = res_uilang["card"].question
+    sc_uilang = q_uilang["detail"]["setting_change"]
+    assert sc_uilang["restarts_session"] is True
+    assert sc_uilang["clears_recent_history"] is True
+    assert sc_uilang["diffs"] == [
+        {"field": "ui.language", "before": "zh-CN", "before_inherited": True, "after": "en"},
+    ]
+    assert q_uilang["line"] == "Change ui.language: default (zh-CN) -> en"
+    assert "clear recent conversation history" not in q_uilang["line"]
 
-    # 6. character.voice_id -> ends current voice session warning!
+    # 6. character.voice_id -> structured restarts_session flag, no backend warning prose in line.
     _mock_extractor(
         monkeypatch,
         ExtractedIntent(
@@ -1118,8 +1146,16 @@ async def test_pr2_confirmation_card_text_summaries_include_diffs_and_history_wa
         session_manager=sm,
     )
     assert res_voice["status"] == "card_sent"
-    assert "end the current voice session" in res_voice["card"].question["line"]
-    assert res_voice["card"].question["options"] == ["once", "deny"]
+    q_voice = res_voice["card"].question
+    sc_voice = q_voice["detail"]["setting_change"]
+    assert sc_voice["restarts_session"] is True
+    assert sc_voice["clears_recent_history"] is False
+    assert sc_voice["diffs"] == [
+        {"field": "character.voice_id", "before": "voice-default", "after": "voice-warm"},
+    ]
+    assert q_voice["line"] == "Change character.voice_id: voice-default -> voice-warm"
+    assert "end the current voice session" not in q_voice["line"]
+    assert q_voice["options"] == ["once", "deny"]
 
     # Always choice must NEVER be accepted by answer_card.
     always_res = await cards.answer_card(
@@ -3640,9 +3676,9 @@ async def test_round2_noop_set_short_circuits_for_persona_rename_and_low_setting
     cards.reset_for_tests()
 
     # _build_diffs returns [] on equal values for non-user.profile specs.
-    assert service._build_diffs(SETTING_SPECS["character.persona_preset"], p1, p1, "en") == []
-    assert service._build_diffs(SETTING_SPECS["user.rename"], "XiaoMing", "XiaoMing", "en") == []
-    assert service._build_diffs(SETTING_SPECS["subtitleEnabled"], False, False, "en") == []
+    assert service._build_diffs(SETTING_SPECS["character.persona_preset"], p1, p1) == []
+    assert service._build_diffs(SETTING_SPECS["user.rename"], "XiaoMing", "XiaoMing") == []
+    assert service._build_diffs(SETTING_SPECS["subtitleEnabled"], False, False) == []
 
     # Pre-set character.persona_preset to p1.
     set_reserved(
@@ -6270,7 +6306,12 @@ async def test_round7_character_language_pin_when_inherited_opens_card_with_diff
     card = res_card["card"]
     assert card is not None
     assert card.diffs == [
-        {"field": "character.language_preference", "before": "default (zh-CN)", "after": "zh-CN"}
+        {
+            "field": "character.language_preference",
+            "before": "zh-CN",
+            "before_inherited": True,
+            "after": "zh-CN",
+        }
     ]
     assert "default (zh-CN) -> zh-CN" in card.question["line"]
 
@@ -6497,4 +6538,236 @@ async def test_round7_ui_language_rollback_fails_closed_when_read_hook_raises_an
     rb_forced = await service.rollback_change(cid, force=True, lang="en", session_manager=sm, ledger=ledger)
     assert rb_forced["success"] is True and rb_forced["status_code"] == 200
     assert prefs.ui_language == "zh-CN" and char_lang["Lanlan"] == "en"
+    cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_card_frames_are_locale_invariant_and_preserve_raw_diff_types_across_character_languages(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Guardrail: self-settings card frames never leak character language, prose warnings, or stringified bools/nulls."""
+    from utils.persona_presets import list_persona_presets
+
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+    cm = isolated_env["cm"]
+    preset = list_persona_presets()[0]
+    preset_id = preset["preset_id"]
+    preset_zh_display = str(preset.get("display_name") or "")
+
+    cm.characters["\u732b\u5a18"]["Lanlan"]["_reserved"]["system_prompt"] = "Custom handwritten persona."
+
+    durable_char_lang: dict[str, str | None] = {"Lanlan": None}
+
+    async def _read_inherited_lang(name: str) -> str | None:
+        return durable_char_lang.get(name)
+
+    configure_host(read_character_language_preference=_read_inherited_lang)
+
+    def _strip_ephemeral(frame: dict[str, Any]) -> dict[str, Any]:
+        cleaned = copy.deepcopy(frame)
+        cleaned.pop("task_id", None)
+        cleaned.pop("question_id", None)
+        if isinstance(cleaned.get("question"), dict):
+            cleaned["question"].pop("id", None)
+        return cleaned
+
+    scenarios = [
+        (
+            "bool_medium",
+            ExtractedIntent(
+                action="set",
+                key="autoMemoryRecallEnabled",
+                value=False,
+                user_requested_this_change=True,
+                used_llm=True,
+            ),
+            "turn off auto recall",
+        ),
+        (
+            "persona_preset_c3",
+            ExtractedIntent(
+                action="set",
+                key="character.persona_preset",
+                value=preset_id,
+                user_requested_this_change=True,
+                used_llm=True,
+            ),
+            f"switch preset to {preset_id}",
+        ),
+        (
+            "inherited_char_lang",
+            ExtractedIntent(
+                action="set",
+                key="character.language_preference",
+                value="zh-CN",
+                user_requested_this_change=True,
+                used_llm=True,
+            ),
+            "keep speaking zh-CN",
+        ),
+        (
+            "unverified_int_low",
+            ExtractedIntent(
+                action="set",
+                key="proactiveChatInterval",
+                value=45,
+                user_requested_this_change=False,
+                used_llm=True,
+            ),
+            "",
+        ),
+    ]
+
+    check_langs = ("zh", "ja", "ko", "ru", "en")
+    for name, intent, user_utterance in scenarios:
+        _mock_extractor(monkeypatch, intent)
+        ws_snapshots: dict[str, dict[str, Any]] = {}
+        row_snapshots: dict[str, dict[str, Any]] = {}
+        llm_texts: dict[str, str] = {}
+
+        for char_lang in check_langs:
+            cards.reset_for_tests()
+            mgr.websocket.sent.clear()
+            res = await service.handle_self_settings_action(
+                lanlan_name="Lanlan",
+                lang=char_lang,
+                action="set",
+                request="test change",
+                raw_user_text=user_utterance,
+                websocket=mgr.websocket,
+                session_manager=sm,
+            )
+            assert res["status"] == "card_sent", (name, char_lang, res)
+            llm_texts[char_lang] = res["text"]
+            assert len(mgr.websocket.sent) == 1
+            ws_frame = mgr.websocket.sent[0]
+            rows = cards.waiting_rows()
+            assert len(rows) == 1
+            row = rows[0]
+
+            assert ws_frame["title"] == cards.CARD_TITLE_FALLBACK
+            assert ws_frame["title_key"] == cards.CARD_TITLE_KEY
+            assert row["title"] == cards.CARD_TITLE_FALLBACK
+            assert row["title_key"] == cards.CARD_TITLE_KEY
+            assert ws_frame["question"]["title_key"] == cards.CARD_TITLE_KEY
+
+            ws_snapshots[char_lang] = _strip_ephemeral(ws_frame)
+            row_snapshots[char_lang] = _strip_ephemeral(row)
+
+            sc = ws_frame["question"]["detail"]["setting_change"]
+            diffs = sc["diffs"]
+            assert len(diffs) == 1
+            diff = diffs[0]
+            if name == "bool_medium":
+                assert diff["before"] is True and diff["after"] is False
+            elif name == "persona_preset_c3":
+                assert diff["before"] is None and diff["after"] == preset_id
+                if preset_zh_display:
+                    assert preset_zh_display not in json.dumps(ws_frame, ensure_ascii=False)
+            elif name == "inherited_char_lang":
+                assert diff == {
+                    "field": "character.language_preference",
+                    "before": "zh-CN",
+                    "before_inherited": True,
+                    "after": "zh-CN",
+                }
+            elif name == "unverified_int_low":
+                assert type(diff["before"]) is int and diff["before"] == 15
+                assert type(diff["after"]) is int and diff["after"] == 45
+
+            # Never embed backend-localized prose labels, bool translations, or conflict prose in card line.
+            card_line = ws_frame["question"]["line"]
+            for forbidden_dict in (
+                pss.BOOL_ON_LABEL,
+                pss.BOOL_OFF_LABEL,
+                pss.DEFAULT_VALUE_LABEL,
+            ):
+                for non_en_lang in ("zh", "zh-TW", "ja", "ko", "ru", "es", "pt"):
+                    assert forbidden_dict[non_en_lang] not in card_line, (name, char_lang, non_en_lang, card_line)
+            for non_en_lang in ("zh", "zh-TW", "ja", "ko", "ru", "es", "pt"):
+                assert pss.SETTING_HUMAN_LABELS[intent.key][non_en_lang] not in card_line
+
+        # Card payloads sent to browser UI must be identical regardless of character language.
+        baseline_ws = ws_snapshots["en"]
+        baseline_row = row_snapshots["en"]
+        for char_lang in check_langs:
+            assert ws_snapshots[char_lang] == baseline_ws, (name, char_lang)
+            assert row_snapshots[char_lang] == baseline_row, (name, char_lang)
+        # LLM-facing tool result text still respects character language.
+        assert len({llm_texts["zh"], llm_texts["ja"], llm_texts["en"]}) == 3, (name, llm_texts)
+
+    cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_persona_reload_notice_uses_message_code_and_single_language_fallback(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Guardrail: persona preset reload pushes RELOAD_PAGE_PERSONA with single-language fallback regardless of char lang."""
+    from utils.persona_presets import list_persona_presets
+
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    presets = list_persona_presets()
+    p1 = presets[0]["preset_id"]
+    p2 = presets[1]["preset_id"] if len(presets) > 1 else None
+
+    hook_calls: list[dict[str, Any]] = []
+
+    async def _capture_reload_hook(session: Any, message: str, message_code: str | None = None) -> bool:
+        del session
+        hook_calls.append({"message": message, "message_code": message_code})
+        return True
+
+    configure_host(send_reload_page_notice=_capture_reload_hook)
+
+    # Apply under zh and ja via host hook -> identical English fallback + RELOAD_PAGE_PERSONA code.
+    for char_lang, target_preset in (("zh", p1), ("ja", p2)):
+        live_mgr = sm["Lanlan"]
+        live_mgr.is_active = True
+        live_mgr.session = object()
+        res = await service._apply_setting_mutation(
+            SETTING_SPECS["character.persona_preset"],
+            target_preset,
+            lanlan_name="Lanlan",
+            lang=char_lang,
+            via="tool",
+            session_manager=sm,
+            ledger=ledger,
+        )
+        assert res["success"] is True
+
+    assert hook_calls == [
+        {"message": service._RELOAD_PERSONA_FALLBACK, "message_code": "RELOAD_PAGE_PERSONA"},
+        {"message": service._RELOAD_PERSONA_FALLBACK, "message_code": "RELOAD_PAGE_PERSONA"},
+    ]
+
+    # Also verify direct WS fallback path when no send_reload_page_notice hook is registered.
+    configure_host(send_reload_page_notice=None)
+    live_mgr = sm["Lanlan"]
+    live_mgr.is_active = True
+    live_mgr.session = object()
+    ws_fallback = _FakeWebSocket()
+    live_mgr.websocket = ws_fallback
+    res_ws = await service._apply_setting_mutation(
+        SETTING_SPECS["character.persona_preset"],
+        p1,
+        lanlan_name="Lanlan",
+        lang="ko",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_ws["success"] is True
+    reload_frames = [f for f in ws_fallback.sent if f.get("type") == "reload_page"]
+    assert len(reload_frames) == 1
+    inner = json.loads(reload_frames[0]["message"])
+    assert inner == {
+        "code": "RELOAD_PAGE_PERSONA",
+        "details": {"message": service._RELOAD_PERSONA_FALLBACK},
+    }
     cards.reset_for_tests()
