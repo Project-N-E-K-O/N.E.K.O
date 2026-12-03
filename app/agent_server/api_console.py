@@ -660,6 +660,13 @@ def build_console_router(
         projects = await space_call(host.space.list_projects())
         return {"success": True, "projects": [project.to_json() for project in projects]}
 
+    @router.get("/space/stray-topics")
+    async def list_stray_topics() -> dict[str, Any]:
+        """Return active stray lesson topics so the console can inspect, edit, confirm, or delete them."""
+        host = await get_host()
+        topics = await space_call(host.space.list_stray_topic_details())
+        return {"success": True, "topics": topics}
+
     @router.post("/space/pick-directory")
     async def choose_directory(payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """Show the system's dialog for choosing a folder, on the computer the application runs on.
@@ -729,10 +736,12 @@ def build_console_router(
     @router.put("/space/rules")
     async def write_rules(payload: dict[str, Any]) -> dict[str, Any]:
         """Write the rules as the user gave them."""
+        from nekopower.host.paths import is_stray_scope
+
         payload = payload or {}
         project, _ = scope(payload.get("project"))
-        if payload.get("archive_year") is not None:
-            # Archived rules are shown as they were; written, they would go to a project of the same name.
+        if payload.get("archive_year") is not None or (project is not None and is_stray_scope(project)):
+            # Archived projects are read-only and stray topics do not have per-topic AGENTS.md rules.
             raise _refuse(400, "space_refused")
         text = text_of(payload, "text", required=True)
         host = await get_host()

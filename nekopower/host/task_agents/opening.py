@@ -768,6 +768,15 @@ class OpeningMixin:
                 break
             self._session_topics.pop(oldest_sid, None)
 
+    def _get_session_topic(self, session_id: str | None) -> str | None:
+        """Return a session's remembered stray topic slug and refresh its LRU position."""
+        if not session_id:
+            return None
+        topic = self._session_topics.get(session_id)
+        if topic is not None:
+            self._remember_session_topic(session_id, topic)
+        return topic
+
     async def _resolve_stray_topic_for_commission(self, commission: Commission) -> str | None:
         """Return the stray topic slug for an unprojected commission via session carry-over or literal match (0 LLM)."""
         from nekopower.host.paths import is_stray_scope
@@ -777,8 +786,9 @@ class OpeningMixin:
                 self._session_topics.pop(commission.session_id, None)
             return None
         sid = commission.session_id
-        if sid and sid in self._session_topics:
-            return self._session_topics[sid]
+        remembered = self._get_session_topic(sid)
+        if remembered is not None:
+            return remembered
         if commission.continues:
             try:
                 earlier = await self._ledger.get(commission.continues)
@@ -787,8 +797,8 @@ class OpeningMixin:
             except Exception:  # noqa: BLE001 - best-effort carry-over; fall through to the matcher
                 logger.warning("reading the continued commission's ledger record failed", exc_info=True)
                 earlier = None
-            if earlier is not None and earlier.session_id and earlier.session_id in self._session_topics:
-                carried = self._session_topics[earlier.session_id]
+            carried = self._get_session_topic(earlier.session_id) if earlier is not None else None
+            if carried is not None:
                 self._remember_session_topic(sid, carried)
                 return carried
         matcher = getattr(self._space, "match_stray_topic", None)
@@ -891,7 +901,7 @@ class OpeningMixin:
 
         is_stray = commission.project is None or is_stray_scope(commission.project)
         matched_topic = (
-            (self._session_topics.get(kept.id) or await self._resolve_stray_topic_for_commission(commission))
+            (self._get_session_topic(kept.id) or await self._resolve_stray_topic_for_commission(commission))
             if is_stray
             else None
         )
@@ -1013,7 +1023,7 @@ class OpeningMixin:
         from nekopower.host.paths import is_stray_scope
 
         matched_topic = (
-            (self._session_topics.get(session_id) or await self._resolve_stray_topic_for_commission(commission))
+            (self._get_session_topic(session_id) or await self._resolve_stray_topic_for_commission(commission))
             if (commission.project is None or is_stray_scope(commission.project))
             else None
         )

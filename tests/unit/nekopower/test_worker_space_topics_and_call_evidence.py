@@ -1265,6 +1265,30 @@ async def test_coderabbit_round2_space_regressions(
     assert not any(ref.startswith(f"{stray_scope('rf-src')}/") for ref in migrated_rev.entries)
 
 
+@pytest.mark.asyncio
+async def test_session_topics_lru_refreshes_on_read() -> None:
+    """Reading a remembered session topic refreshes its LRU recency so hot sessions are not evicted."""
+    from nekopower.host.task_agents.opening import OpeningMixin
+    from nekopower.host.task_agents.types import _LAST_REQUESTS_KEPT
+
+    class _DummyOpening(OpeningMixin):
+        def __init__(self) -> None:
+            self._session_topics: dict[str, str] = {}
+            self._space = None
+            self._ledger = None
+
+    mgr = _DummyOpening()
+    mgr._remember_session_topic("s-hot", "python")
+    mgr._remember_session_topic("s-cold", "rust")
+    # Reading s-hot moves it behind s-cold in recency order.
+    assert mgr._get_session_topic("s-hot") == "python"
+    for idx in range(_LAST_REQUESTS_KEPT - 1):
+        mgr._remember_session_topic(f"s-fill-{idx}", "misc")
+    assert "s-hot" in mgr._session_topics and mgr._get_session_topic("s-hot") == "python"
+    assert "s-cold" not in mgr._session_topics
+
+
+
 
 
 

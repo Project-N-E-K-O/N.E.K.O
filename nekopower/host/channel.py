@@ -386,6 +386,7 @@ class ChannelService:
         self._active_tasks: set[asyncio.Task[Any]] = set()
         self._cleanup_tasks: set[asyncio.Future[Any]] = set()
         self._session_turn_gen: dict[str, int] = {}
+        self._last_dialogue_prefix_sig: dict[str, str] = {}
         self._closing = False
         self._closed = False
 
@@ -1025,6 +1026,22 @@ class ChannelService:
                 # Hard-enforce dialogue prompt profile regardless of any custom template override.
                 spec_kwargs["prompt_profile"] = "dialogue"
             spec = TaskAgentSpec(**spec_kwargs)
+            custom_tools_sig = sorted((name, schema) for name, (schema, _handler) in custom_tools.items())
+            turn_prefix_sig = hashlib.sha256(
+                json.dumps(
+                    [
+                        instructions or "",
+                        disabled_tools,
+                        custom_tools_sig,
+                        str(work_dir),
+                        str(spec_kwargs.get("prompt_profile") or ""),
+                    ],
+                    sort_keys=True,
+                    ensure_ascii=False,
+                    default=str,
+                ).encode("utf-8")
+            ).hexdigest()
+            first_counted_usage_seen = False
 
             self._task_agents.register_dialogue_listener(
                 session.id, event_queue.put_nowait, budget_state=budget_state
@@ -1034,7 +1051,7 @@ class ChannelService:
 
             async def _drive_turn() -> None:
                 nonlocal start_requested, ended_text, ended_stop_reason, turn_tokens_used
-                nonlocal quota_exhausted, ended_reason, error_reason
+                nonlocal quota_exhausted, ended_reason, error_reason, first_counted_usage_seen
                 start_requested = True
                 await runtime.start(spec)
                 while True:
@@ -1089,6 +1106,19 @@ class ChannelService:
                             and not isinstance(raw_req_started, bool)
                             else None
                         )
+                        prefix_changed_val = bool(ev.get("prefix_changed"))
+                        if not is_summary and not first_counted_usage_seen:
+                            first_counted_usage_seen = True
+                            prev_sig = self._last_dialogue_prefix_sig.get(session.id)
+                            if prev_sig is not None and prev_sig != turn_prefix_sig:
+                                prefix_changed_val = True
+                            self._last_dialogue_prefix_sig.pop(session.id, None)
+                            self._last_dialogue_prefix_sig[session.id] = turn_prefix_sig
+                            while len(self._last_dialogue_prefix_sig) > 64:
+                                oldest_sid = next(iter(self._last_dialogue_prefix_sig))
+                                if oldest_sid == session.id:
+                                    break
+                                self._last_dialogue_prefix_sig.pop(oldest_sid, None)
                         still_ok = await self._task_agents.record_dialogue_usage(
                             session.id,
                             free=is_free,
@@ -1102,7 +1132,7 @@ class ChannelService:
                             base_url=getattr(model_cfg, "base_url", None),
                             model=getattr(model_cfg, "model", None),
                             request_started_at=req_started_val,
-                            prefix_changed=bool(ev.get("prefix_changed")),
+                            prefix_changed=prefix_changed_val,
                         )
                         if not still_ok:
                             quota_exhausted = True

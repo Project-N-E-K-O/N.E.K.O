@@ -910,15 +910,36 @@ class StorageManager:
             if proj.archive_year is None:
                 projects_by_name[proj.name] = proj
                 if proj.workdir:
-                    active_project_workdirs.add(os.path.normcase(os.path.normpath(proj.workdir)))
+                    active_project_workdirs.update(self._project_workdir_refs(proj.workdir))
                 for prior_wd in getattr(proj, "prior_workdirs", ()) or ():
                     if prior_wd:
-                        active_project_workdirs.add(os.path.normcase(os.path.normpath(prior_wd)))
+                        active_project_workdirs.update(self._project_workdir_refs(prior_wd))
             elif proj.name not in projects_by_name:
                 projects_by_name[proj.name] = proj
         if not projects_readable:
             logger.warning("one or more active project records could not be read; failing closed for storage cleanup")
         return projects_by_name, (active_project_workdirs if projects_readable else None), projects_readable
+
+    def _project_workdir_refs(self, raw_workdir: str) -> tuple[str, ...]:
+        """Return normalized original and data-root-relocated forms of a project workdir reference."""
+        refs: list[str] = [os.path.normcase(os.path.normpath(raw_workdir))]
+        parts = Path(raw_workdir).parts
+        lower_parts = tuple(part.lower() for part in parts)
+        rel_suffix: tuple[str, ...] | None = None
+        for idx in range(len(lower_parts) - 3, -1, -1):
+            if lower_parts[idx : idx + 3] == ("workspaces", "_default", "tasks") and len(parts) > idx + 3:
+                rel_suffix = parts[idx:]
+                break
+        if rel_suffix is None:
+            for idx in range(len(lower_parts) - 2, -1, -1):
+                if lower_parts[idx : idx + 2] == ("task_agents", "projects") and len(parts) > idx + 2:
+                    rel_suffix = parts[idx:]
+                    break
+        if rel_suffix is not None and not any(seg in ("", ".", "..") for seg in rel_suffix):
+            relocated = os.path.normcase(os.path.normpath(str(self._paths.root().joinpath(*rel_suffix))))
+            if relocated not in refs:
+                refs.append(relocated)
+        return tuple(refs)
 
     async def _ledger_snapshot(
         self,

@@ -4600,9 +4600,14 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
 
         def work() -> list[Review]:
             found: list[tuple[Review, Path]] = []
+            wanted_stray = parse_stray_topic(project) if (project is not None and is_stray_scope(project)) else None
             for directory, name, year in self._review_directories():
-                if project is not None and name != project:
-                    continue
+                if project is not None:
+                    if wanted_stray is not None:
+                        if not is_stray_scope(name) or parse_stray_topic(name) != wanted_stray:
+                            continue
+                    elif name != project:
+                        continue
                 try:
                     files = [item for item in directory.iterdir() if item.suffix == ".md" and item.is_file()]
                 except OSError:

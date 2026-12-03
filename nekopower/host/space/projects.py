@@ -355,6 +355,63 @@ class ProjectsMixin:
 
         return await self._read(work)
 
+    async def list_stray_topic_details(self) -> list[dict[str, Any]]:
+        """Return console-ready metadata for active stray topics (``_general`` first, then newest first)."""
+
+        def work() -> list[dict[str, Any]]:
+            paths = self._paths()
+            rows: list[dict[str, Any]] = []
+            for topic in self._active_stray_topics():
+                scope = stray_scope(topic)
+                summary, newest = self._stray_topic_summary(topic)
+                mem_dir = paths.memory_dir(scope)
+                rev_dir = paths.reviews_dir(scope)
+                entry_count = 0
+                review_count = 0
+                try:
+                    for item in mem_dir.iterdir():
+                        if item.suffix == ".md" and item.is_file():
+                            entry_count += 1
+                except OSError:
+                    entry_count = 0
+                try:
+                    for item in rev_dir.iterdir():
+                        if item.suffix == ".md" and item.is_file():
+                            review_count += 1
+                            try:
+                                newest = max(newest, item.stat().st_mtime)
+                            except OSError:
+                                pass
+                except OSError:
+                    review_count = 0
+                has_removed = False
+                if entry_count == 0 and review_count == 0:
+                    notes_data = self._read_notes(paths.notes_file(scope))
+                    removed = notes_data.get("removed")
+                    has_removed = isinstance(removed, list) and len(removed) > 0
+                if not summary and entry_count == 0 and review_count == 0 and not has_removed:
+                    continue
+                rows.append(
+                    {
+                        "topic": topic,
+                        "scope": scope,
+                        "summary": summary,
+                        "entries": entry_count,
+                        "reviews": review_count,
+                        "updated_at": newest,
+                    }
+                )
+            rows.sort(
+                key=lambda item: (
+                    0 if item["topic"] == DEFAULT_STRAY_TOPIC else 1,
+                    -float(item["updated_at"]),
+                    str(item["topic"]),
+                )
+            )
+            return rows
+
+        return await self._read(work)
+
     async def record_prior_workdirs(self, name: str, workdirs: list[str] | tuple[str, ...]) -> Project | None:
         """Record read-only paths of earlier ad-hoc stray workdirs in a project's ``project.json``."""
         if is_stray_scope(name):

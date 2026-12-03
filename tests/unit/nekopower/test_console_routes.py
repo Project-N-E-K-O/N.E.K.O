@@ -1287,3 +1287,87 @@ async def test_where_a_project_works_is_not_changed_while_its_record_cannot_be_r
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "space_refused"
     assert (await host.ledger.get_session(session.id)).workdir == str(old)
     assert (host.paths.space().project_dir("ledger-tool") / "project.json").read_text(encoding="utf-8") == "{ not json"
+
+
+async def test_stray_topics_are_discoverable_and_editable_via_console_without_polluting_projects(console):
+    """Stray topics are enumerated via /console/space/stray-topics while /space/projects stays named-only."""
+    from nekopower.host.paths import DEFAULT_PROJECT, stray_scope
+
+    client, host, _ = console
+    assert (await client.get("/console/space/stray-topics", headers=HEADERS)).json() == {"success": True, "topics": []}
+
+    c_gen, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="General tip",
+        dispatch_text="general tip",
+        user_text="tip",
+        source="dispatch",
+        route="task_agent",
+        project=None,
+    )
+    c_py, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="Python tip",
+        dispatch_text="python tip",
+        user_text="py",
+        source="dispatch",
+        route="task_agent",
+        project=None,
+    )
+    await host.space.submit(
+        c_gen,
+        {"title": "General tip", "content": "Keep notes short.", "kind": "lesson", "confidence": "observed"},
+    )
+    await host.space.submit(
+        c_py,
+        {
+            "title": "Use uv run",
+            "content": "Run pytest via uv run.",
+            "kind": "lesson",
+            "confidence": "observed",
+            "topic": "python",
+        },
+    )
+    await host.space.write_review(DEFAULT_PROJECT, c_gen, "General review notes.", entries=("_daily/general-tip",))
+    await host.space.write_review(stray_scope("python"), c_py, "Python review notes.", entries=("stray:python/use-uv-run",))
+
+    # Named projects list remains empty so project management flows are unaffected.
+    assert (await client.get("/console/space/projects", headers=HEADERS)).json() == {"success": True, "projects": []}
+
+    topics_resp = (await client.get("/console/space/stray-topics", headers=HEADERS)).json()
+    assert topics_resp["success"] is True
+    topics = topics_resp["topics"]
+    assert [item["scope"] for item in topics] == ["stray:_general", "stray:python"]
+    assert all(item["entries"] == 1 and item["reviews"] == 1 for item in topics)
+
+    # Full console inspect/confirm/edit/delete/review lifecycle works for both _general and named topics.
+    for scope_name, entry_id in (("stray:_general", "general-tip"), (stray_scope("python"), "use-uv-run")):
+        listed = (await client.get("/console/space/entries", headers=HEADERS, params={"project": scope_name})).json()
+        assert [e["id"] for e in listed["entries"]] == [entry_id]
+
+        confirmed = await client.post(
+            f"/console/space/entries/{entry_id}/confirm", headers=HEADERS, json={"project": scope_name}
+        )
+        assert confirmed.status_code == 200 and confirmed.json()["entry"]["status"] == "active"
+
+        edited = await client.patch(
+            f"/console/space/entries/{entry_id}",
+            headers=HEADERS,
+            json={"project": scope_name, "content": f"Updated content for {scope_name}."},
+        )
+        assert edited.status_code == 200 and edited.json()["entry"]["content"].startswith("Updated content")
+
+        reviews = (await client.get("/console/space/reviews", headers=HEADERS, params={"project": scope_name})).json()
+        assert len(reviews["reviews"]) == 1
+
+        # Stray topics do not allow writing AGENTS.md rules.
+        rules_refused = await client.put(
+            "/console/space/rules", headers=HEADERS, json={"project": scope_name, "text": "forbidden"}
+        )
+        assert rules_refused.status_code == 400 and rules_refused.json()["detail"]["code"] == "space_refused"
+
+        deleted = await client.delete(
+            f"/console/space/entries/{entry_id}", headers=HEADERS, params={"project": scope_name}
+        )
+        assert deleted.status_code == 200 and deleted.json() == {"success": True}
+

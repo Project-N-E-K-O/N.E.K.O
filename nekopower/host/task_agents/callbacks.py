@@ -1510,7 +1510,7 @@ class CallbacksMixin:
             call_ev = await self._find_eligible_call_evidence(commission.id)
         if action is not None:
             action.require()
-        session_topic = self._session_topics.get(commission.session_id or session_id)
+        session_topic = self._get_session_topic(commission.session_id or session_id)
         raw_topic = payload.get("topic")
         if isinstance(raw_topic, str) and raw_topic.strip() and (commission.session_id or session_id):
             from nekopower.host.paths import normalize_topic_slug

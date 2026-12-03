@@ -903,5 +903,151 @@ async def test_coderabbit_round2_storage_keeper_and_task_agent_regressions(
         await host.shutdown()
 
 
+@pytest.mark.asyncio
+async def test_dialogue_reopen_detects_prefix_change_and_storage_relocates_project_refs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover Codex R9 (dialogue reopen prefix_changed) and CodeRabbit R3 (relocated project workdirs)."""
+    from nekopower.runtime.protocol import ModelConfig
+
+    clock = Clock(1_800_000_000.0)
+    host = make_host(tmp_path, None, decision_llm=FakeDecisionLLM())
+    host.ledger._clock = clock
+    host.storage._clock = clock
+    host.space_keeper._clock = clock
+    try:
+        recorded_prefix_flags: list[bool] = []
+        orig_record_usage = host.task_agents.record_dialogue_usage
+
+        async def _capture_usage(*args: Any, **kwargs: Any) -> bool:
+            recorded_prefix_flags.append(bool(kwargs.get("prefix_changed")))
+            return await orig_record_usage(*args, **kwargs)
+
+        monkeypatch.setattr(host.task_agents, "record_dialogue_usage", _capture_usage)
+
+        class _MultiReqRuntime:
+            def __init__(self) -> None:
+                self._started: set[str] = set()
+
+            async def start(self, spec: Any) -> None:
+                self._started.add(spec.session_id)
+                listener = host.task_agents._dialogue_listeners.get(spec.session_id)
+                if listener is not None:
+                    listener({"type": "started"})
+
+            async def prompt(self, session_id: str, text: str, **kwargs: Any) -> None:
+                listener = host.task_agents._dialogue_listeners.get(session_id)
+                if listener is not None:
+                    # First request of a newly reopened RuntimeSession always reports prefix_changed=False.
+                    listener(
+                        {
+                            "type": "usage",
+                            "input": 200,
+                            "output": 40,
+                            "cache_read": 0,
+                            "cache_write": 200,
+                            "request_started_at": clock.now,
+                            "prefix_changed": False,
+                        }
+                    )
+                    # Second request within the same turn must not inherit the reopen flag.
+                    listener(
+                        {
+                            "type": "usage",
+                            "input": 220,
+                            "output": 20,
+                            "cache_read": 200,
+                            "cache_write": 20,
+                            "request_started_at": clock.now + 1.0,
+                            "prefix_changed": False,
+                        }
+                    )
+                    listener({"type": "ended", "text": "ok", "stop_reason": "stop"})
+
+            async def close(self, session_id: str) -> None:
+                self._started.discard(session_id)
+
+            async def abort(self, session_id: str) -> None:
+                pass
+
+        async def _fake_model(*_a: Any, **_kw: Any) -> tuple[Any, bool, dict[str, Any]]:
+            return (
+                ModelConfig(
+                    model="reopen-prefix-model",
+                    base_url="https://api.example.com/v1",
+                    api_key="test-key",
+                ),
+                False,
+                {},
+            )
+
+        async def _fake_quota(*_a: Any, **_kw: Any) -> tuple[bool, str]:
+            return True, ""
+
+        host.task_agents.resolve_dialogue_model = _fake_model  # type: ignore[method-assign]
+        host.task_agents.check_dialogue_quota = _fake_quota  # type: ignore[method-assign]
+        host.task_agents.dialogue_runtime = lambda: _MultiReqRuntime()  # type: ignore[method-assign]
+
+        # Turn 1: initial prefix established -> [False, False]
+        res1 = await host.channels.run_dialogue_turn(
+            lanlan_name="Xiao8",
+            prompt_text="hi 1",
+            system_context="Context version A",
+            timeout_seconds=10.0,
+        )
+        assert res1.ok is True
+        clock.now += 60.0
+
+        # Turn 2: same system_context across runtime reopen -> [False, False]
+        res2 = await host.channels.run_dialogue_turn(
+            lanlan_name="Xiao8",
+            prompt_text="hi 2",
+            system_context="Context version A",
+            timeout_seconds=10.0,
+        )
+        assert res2.ok is True
+        clock.now += 300.0
+
+        # Turn 3: changed system_context across runtime reopen -> first req MUST be True, second False!
+        res3 = await host.channels.run_dialogue_turn(
+            lanlan_name="Xiao8",
+            prompt_text="hi 3",
+            system_context="Context version B (changed)",
+            timeout_seconds=10.0,
+        )
+        assert res3.ok is True
+        assert recorded_prefix_flags == [False, False, False, False, True, False]
+
+        # Data-root relocation: active project referencing old data root's workspaces/_default/tasks/<slug>
+        # must still protect the relocated directory under the current data root from auto-reap.
+        relocated_dir = host.paths.ad_hoc_work_dir("cid-reloc", "Keep me", created_at=clock.now)
+        relocated_dir.mkdir(parents=True, exist_ok=True)
+        keep_file = relocated_dir / "artifact.txt"
+        keep_file.write_text("important\n", encoding="utf-8")
+        old_mtime = clock.now - 90 * 86400
+        os.utime(keep_file, (old_mtime, old_mtime))
+        os.utime(relocated_dir, (old_mtime, old_mtime))
+
+        old_root_path = str(
+            Path("Z:/migrated_old_root/nekopower/workspaces/_default/tasks") / relocated_dir.name
+        )
+        await host.space.touch_project("MigratedProj")
+        await host.space.record_prior_workdirs("MigratedProj", [old_root_path])
+
+        await host.storage.settings.put(auto_clean_work_dirs=True, work_dir_kept_days=7)
+        ov = await host.storage.overview()
+        ad_hoc_item = next(
+            i for i in ov["work_dirs"] if i["id"] == format_work_dir_id("task", DEFAULT_PROJECT, relocated_dir.name)
+        )
+        assert ad_hoc_item["referenced_by_project"] is True
+        assert ad_hoc_item["can_clean"] is False
+
+        await host.storage.reap_work_dirs(clock.now, await host.space.read_state())
+        assert keep_file.is_file(), "relocated project prior_workdirs reference must protect ad-hoc dir from reaping"
+    finally:
+        await host.shutdown()
+
+
+
 
 

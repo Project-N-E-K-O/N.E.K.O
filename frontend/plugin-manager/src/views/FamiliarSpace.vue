@@ -8,7 +8,7 @@
 
     <div class="layout">
       <nav v-loading="loading" class="scopes" :aria-label="t('power.space.title')">
-        <button class="scope" :class="{ on: !selected && !archivedHome }" data-scope="" @click="choose(null)">
+        <button class="scope" :class="{ on: !selected && !selectedStray && !archivedHome }" data-scope="" @click="choose(null)">
           <span class="name">{{ t('power.space.global') }}</span>
           <small>{{ t('power.space.globalHint') }}</small>
         </button>
@@ -25,6 +25,20 @@
           <span class="name">{{ project.name }}</span>
           <small>{{ t('power.space.commissions', { count: project.commissions }) }}</small>
         </button>
+        <template v-if="strayTopics.length">
+          <div class="group">{{ t('power.space.strayTopics') }}</div>
+          <button
+            v-for="item in strayTopics"
+            :key="item.scope"
+            class="scope"
+            :class="{ on: selectedStray?.scope === item.scope }"
+            :data-scope="item.scope"
+            @click="chooseStray(item)"
+          >
+            <span class="name">{{ strayLabel(item) }}</span>
+            <small>{{ t('power.space.strayEntries', { count: item.entries }) }}</small>
+          </button>
+        </template>
         <template v-if="archived.length">
           <div class="group">{{ t('power.space.archived') }}</div>
           <button
@@ -54,6 +68,10 @@
               </el-button>
             </div>
           </dl>
+        </section>
+        <section v-else-if="selectedStray" class="project" data-testid="space-stray-topic">
+          <h2>{{ strayLabel(selectedStray) }}</h2>
+          <p v-if="selectedStray.summary" class="muted">{{ selectedStray.summary }}</p>
         </section>
 
         <el-dialog
@@ -93,26 +111,26 @@
         </div>
 
         <el-tabs v-model="tab">
-          <el-tab-pane v-if="!isArchived" :label="t('power.space.familiars.tab')" name="familiars" lazy>
+          <el-tab-pane v-if="!isArchived && !selectedStray" :label="t('power.space.familiars.tab')" name="familiars" lazy>
             <FamiliarsPane
               :project="selected ? selected.name : null" :selected-id="familiarId" :settled="projectSettled"
               :start-view="typeof route.query.view === 'string' ? route.query.view : ''"
               @select="chooseFamiliar"
             />
           </el-tab-pane>
-          <el-tab-pane v-if="!isArchived" :label="t('power.space.tabs.activity')" name="activity" lazy>
+          <el-tab-pane v-if="!isArchived && !selectedStray" :label="t('power.space.tabs.activity')" name="activity" lazy>
             <ActivityPane :project="selected ? selected.name : null" />
           </el-tab-pane>
-          <el-tab-pane :label="t('power.space.tabs.rules')" name="rules">
+          <el-tab-pane v-if="!selectedStray" :label="t('power.space.tabs.rules')" name="rules">
             <RulesPane :scope="scope" :readonly="isArchived" />
           </el-tab-pane>
           <el-tab-pane :label="t('power.space.tabs.notes')" name="notes" lazy>
             <NotesPane :scope="scope" :readonly="isArchived" />
           </el-tab-pane>
-          <el-tab-pane v-if="selected" :label="t('power.space.tabs.reviews')" name="reviews" lazy>
-            <ReviewsPane :project="selected.name" :archive-year="selected.archive_year || null" />
+          <el-tab-pane v-if="selected || selectedStray" :label="t('power.space.tabs.reviews')" name="reviews" lazy>
+            <ReviewsPane :project="selected ? selected.name : (selectedStray?.scope ?? null)" :archive-year="selected?.archive_year || null" />
           </el-tab-pane>
-          <el-tab-pane v-if="!selected" :label="t('power.space.tabs.preferences')" name="preferences" lazy>
+          <el-tab-pane v-if="!selected && !selectedStray" :label="t('power.space.tabs.preferences')" name="preferences" lazy>
             <PreferencesPane />
           </el-tab-pane>
         </el-tabs>
@@ -125,8 +143,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { listProjects, pickDirectory, setProjectWorkdir } from '@/api/console'
-import type { SpaceProject, SpaceScope } from '@/api/console'
+import { listProjects, listStrayTopics, pickDirectory, setProjectWorkdir } from '@/api/console'
+import type { SpaceProject, SpaceScope, SpaceStrayTopic } from '@/api/console'
 import ActivityPane from '@/components/power/space/ActivityPane.vue'
 import FamiliarsPane from '@/components/power/space/FamiliarsPane.vue'
 import NotesPane from '@/components/power/space/NotesPane.vue'
@@ -139,6 +157,7 @@ const { t, te } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const projects = ref<SpaceProject[]>([])
+const strayTopics = ref<SpaceStrayTopic[]>([])
 // Whether the projects were read, once at least: until then nothing is known of the one the address names.
 const projectsRead = ref(false)
 const loading = ref(false)
@@ -161,6 +180,13 @@ const selected = computed<SpaceProject | null>(() => {
     ? project.archive_year === year && (project.directory || project.name) === name
     : !project.archive_year && project.name === name)) ?? null
 })
+const selectedStray = computed<SpaceStrayTopic | null>(() => {
+  const raw = typeof route.query.project === 'string' ? route.query.project : ''
+  const year = typeof route.query.year === 'string' ? route.query.year : ''
+  if (!raw || year) return null
+  const wanted = raw === '_daily' ? 'stray:_general' : raw
+  return strayTopics.value.find(item => item.scope === wanted) ?? null
+})
 const isArchived = computed(() => !!selected.value?.archive_year)
 // Whether it is known where the familiar the address names belongs. An address that names no
 // project means the familiars of none. One that names a project: once the projects were read.
@@ -169,6 +195,7 @@ const isArchived = computed(() => !!selected.value?.archive_year)
 // Not while the projects are still read, nor when they could not be.
 const projectSettled = computed(() => !(typeof route.query.project === 'string' && route.query.project) || projectsRead.value)
 const scope = computed<SpaceScope>(() => {
+  if (selectedStray.value) return { project: selectedStray.value.scope }
   const project = selected.value
   if (!project) return {}
   return project.archive_year
@@ -182,7 +209,7 @@ const scope = computed<SpaceScope>(() => {
  */
 const archivedHome = computed<SpaceProject | null>(() => {
   const name = typeof route.query.project === 'string' ? route.query.project : ''
-  if (!name || selected.value || !familiarId.value || !projectsRead.value || typeof route.query.year === 'string') return null
+  if (!name || selected.value || selectedStray.value || !familiarId.value || !projectsRead.value || typeof route.query.year === 'string') return null
   const found = archived.value.filter(project => project.name === name)
   return found.sort((one, other) => (other.archived_at ?? 0) - (one.archived_at ?? 0))[0] ?? null
 })
@@ -190,16 +217,32 @@ const archivedHome = computed<SpaceProject | null>(() => {
 const familiarId = computed(() => (typeof route.query.familiar === 'string' ? route.query.familiar : ''))
 const tab = computed({
   get: () => {
+    if (selectedStray.value) {
+      const offered = ['notes', 'reviews']
+      const wanted = String(route.query.tab || 'notes')
+      return offered.includes(wanted) ? wanted : 'notes'
+    }
     const offered = [...(isArchived.value ? [] : ['familiars', 'activity']), 'rules', 'notes', selected.value ? 'reviews' : 'preferences']
     // A link to a familiar opens on the familiars; one to a project or to everything on the rules.
     const wanted = String(route.query.tab || (familiarId.value ? 'familiars' : 'rules'))
     return offered.includes(wanted) ? wanted : 'rules'
   },
   // Left out of the address when it is the tab the address opens on by itself.
-  set: (name: string) => void router.replace({
-    query: { ...route.query, tab: name === (familiarId.value ? 'familiars' : 'rules') ? undefined : name },
-  }),
+  set: (name: string) => {
+    const fallback = selectedStray.value ? 'notes' : (familiarId.value ? 'familiars' : 'rules')
+    void router.replace({
+      query: { ...route.query, tab: name === fallback ? undefined : name },
+    })
+  },
 })
+
+function strayLabel(item: SpaceStrayTopic): string {
+  return item.topic === '_general' ? t('power.space.strayGeneral') : item.topic
+}
+
+function chooseStray(item: SpaceStrayTopic) {
+  void router.replace({ query: { project: item.scope } })
+}
 
 function chooseFamiliar(id: string) {
   // Chosen here, it opens at its work: the view the address asked for was for the one it named.
@@ -220,7 +263,16 @@ function choose(project: SpaceProject | null) {
 async function load() {
   loading.value = true
   try {
-    projects.value = (await listProjects()).projects
+    const loadStrays = async (): Promise<{ topics: SpaceStrayTopic[] }> => {
+      try {
+        return typeof listStrayTopics === 'function' ? await listStrayTopics() : { topics: [] }
+      } catch {
+        return { topics: [] }
+      }
+    }
+    const [projRes, strayRes] = await Promise.all([listProjects(), loadStrays()])
+    projects.value = projRes.projects
+    strayTopics.value = Array.isArray(strayRes?.topics) ? strayRes.topics : []
     projectsRead.value = true
     error.value = ''
   } catch (failure) {

@@ -13,7 +13,7 @@ import ReviewsPane from './ReviewsPane.vue'
 import RulesPane from './RulesPane.vue'
 
 const api = vi.hoisted(() => ({
-  listProjects: vi.fn(), setProjectWorkdir: vi.fn(), pickDirectory: vi.fn(), readRules: vi.fn(), writeRules: vi.fn(), readIndex: vi.fn(),
+  listProjects: vi.fn(), listStrayTopics: vi.fn(async () => ({ topics: [] })), setProjectWorkdir: vi.fn(), pickDirectory: vi.fn(), readRules: vi.fn(), writeRules: vi.fn(), readIndex: vi.fn(),
   listEntries: vi.fn(), readEntry: vi.fn(), fileEntry: vi.fn(), editEntry: vi.fn(), deleteEntry: vi.fn(), listRemoved: vi.fn(),
   listReviews: vi.fn(), readReview: vi.fn(), deleteReview: vi.fn(),
   listPreferences: vi.fn(), editPreference: vi.fn(), removePreference: vi.fn(),
@@ -312,6 +312,7 @@ describe('the familiar space page', () => {
       project(),
       project({ name: 'Moving list', archive_year: '2026', directory: 'moving-list', workdir: null, commissions: 2 }),
     ] })
+    api.listStrayTopics.mockResolvedValue({ topics: [] })
     api.readRules.mockResolvedValue({ text: '' })
     api.listEntries.mockResolvedValue({ entries: [] })
     api.listReviews.mockResolvedValue({ reviews: [] })
@@ -457,5 +458,30 @@ describe('the familiar space page', () => {
     route.query = { tab: 'reviews' }
     const { container } = await mount(FamiliarSpace)
     expect(container.querySelector('.el-tabs__item.is-active')?.textContent?.trim()).toBe(words.space.tabs.rules)
+  })
+
+  it('lists stray topics and opens notes and reviews without project-only controls', async () => {
+    api.listStrayTopics.mockResolvedValue({
+      topics: [
+        { topic: '_general', scope: 'stray:_general', summary: 'General tip', entries: 1, reviews: 1, updated_at: 10 },
+        { topic: 'python', scope: 'stray:python', summary: 'Use uv run', entries: 2, reviews: 0, updated_at: 20 },
+      ],
+    })
+    const { container } = await mount(FamiliarSpace)
+    await click(container.querySelector('[data-scope="stray:python"]'))
+    expect(route.query).toEqual({ project: 'stray:python' })
+    expect(byTest('space-project')).toBeNull()
+    expect(byTest('space-stray-topic')?.textContent).toContain('python')
+    expect(api.listEntries).toHaveBeenLastCalledWith({ project: 'stray:python' })
+    const tabs = [...container.querySelectorAll('.el-tabs__item')].map(tab => tab.textContent?.trim())
+    expect(tabs).toEqual([words.space.tabs.notes, words.space.tabs.reviews])
+    expect(container.querySelector('.el-tabs__item.is-active')?.textContent?.trim()).toBe(words.space.tabs.notes)
+
+    // Legacy ?project=_daily links resolve to stray:_general.
+    cleanup?.()
+    route.query = { project: '_daily' }
+    await mount(FamiliarSpace)
+    expect(byTest('space-stray-topic')?.textContent).toContain(words.space.strayGeneral)
+    expect(api.listEntries).toHaveBeenLastCalledWith({ project: 'stray:_general' })
   })
 })
