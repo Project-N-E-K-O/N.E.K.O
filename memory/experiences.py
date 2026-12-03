@@ -1068,6 +1068,49 @@ class ExperienceStore:
         if pending and moved:
             pending.difference_update(moved)
 
+    @staticmethod
+    def _card_overflow_key(card: dict, *, stale_before: datetime) -> tuple[bool, datetime, bool]:
+        """Rank active cards for cold eviction without letting backfill displace live cards."""
+        updated_dt = _parse_iso(card.get("updated_at")) or datetime.min
+        in_use = card.get("status") == "ongoing" and updated_dt >= stale_before
+        effective_dt = (
+            (
+                _parse_iso(card.get("event_end_at"))
+                or _parse_iso(card.get("event_start_at"))
+                or datetime.min
+            )
+            if card.get("source") == SOURCE_LEGACY_CLEANUP
+            else updated_dt
+        )
+        return (in_use, effective_dt, card.get("source") != SOURCE_LEGACY_CLEANUP)
+
+    def can_admit_legacy_card(
+        self,
+        cards: list[dict],
+        *,
+        event_start_at: str | None = None,
+        event_end_at: str | None = None,
+        now: datetime | None = None,
+    ) -> bool:
+        """Return whether a new historical ``legacy:`` card fits without displacing newer user cards."""
+        if len(cards) < EXPERIENCE_MAX_ACTIVE:
+            return True
+        current = now or datetime.now()
+        stale_before = current - timedelta(days=EXPERIENCE_ONGOING_STALE_DAYS)
+        oldest = min(cards, key=lambda card: self._card_overflow_key(card, stale_before=stale_before))
+        if oldest.get("source") == SOURCE_LEGACY_CLEANUP:
+            return False
+        candidate_key = self._card_overflow_key(
+            {
+                "source": SOURCE_LEGACY_CLEANUP,
+                "status": "completed",
+                "event_start_at": event_start_at,
+                "event_end_at": event_end_at,
+            },
+            stale_before=stale_before,
+        )
+        return self._card_overflow_key(oldest, stale_before=stale_before) < candidate_key
+
     def _move_overflow_to_cold(self, name: str, state: dict, now: datetime, *, keep: Iterable[dict] = ()) -> set[str]:
         """Move the least recently updated cards past the cap into today's cold shard; the ids that moved.
 
@@ -1097,25 +1140,10 @@ class ExperienceStore:
         kept_now = {id(card) for card in keep}
         stale_before = now - timedelta(days=EXPERIENCE_ONGOING_STALE_DAYS)
 
-        def updated(card: dict) -> datetime:
-            return _parse_iso(card.get("updated_at")) or datetime.min
-
-        def effective_time(card: dict) -> datetime:
-            if card.get("source") == SOURCE_LEGACY_CLEANUP:
-                return (
-                    _parse_iso(card.get("event_end_at"))
-                    or _parse_iso(card.get("event_start_at"))
-                    or datetime.min
-                )
-            return updated(card)
-
-        def age_key(card: dict):
-            in_use = card.get("status") == "ongoing" and updated(card) >= stale_before
-            # Rank historical legacy_cleanup cards by event time and evict them
-            # before real user cards on ties so backfill updated_at never displaces live cards.
-            return (in_use, effective_time(card), card.get("source") != SOURCE_LEGACY_CLEANUP)
-
-        leaving = sorted((card for card in cards if id(card) not in kept_now), key=age_key)[:overflow]
+        leaving = sorted(
+            (card for card in cards if id(card) not in kept_now),
+            key=lambda card: self._card_overflow_key(card, stale_before=stale_before),
+        )[:overflow]
         if not leaving:
             return set()
         leaving_ids = {id(card) for card in leaving}

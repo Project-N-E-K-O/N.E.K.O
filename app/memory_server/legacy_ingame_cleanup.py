@@ -428,7 +428,38 @@ def _extract_existing_legacy_index(
     return by_key, titles, key_by_title
 
 
-def _build_merge_lines_sync(rows: list[dict], existing_card: dict | None) -> tuple[str, list[str]]:
+def _detect_merge_lang_sync(rows: list[dict], existing_card: dict | None) -> str:
+    """Detect primary language of merge inputs before adding participant labels."""
+    sample_parts: list[str] = []
+    if isinstance(existing_card, dict):
+        for field in ("summary", "progress", "outcome", "user_reaction"):
+            val = " ".join(str(existing_card.get(field) or "").split()).strip()
+            if val:
+                sample_parts.append(val)
+    for row in legacy_ingame_cleanup.sort_candidates_chronologically(rows):
+        raw_text = " ".join(str(row.get("text") or "").split()).strip()
+        if raw_text:
+            sample_parts.append(raw_text)
+    return _detect_prompt_lang("\n".join(sample_parts))
+
+
+def _resolve_merge_actor(entity: object, *, master_name: str, lanlan_name: str) -> str:
+    raw = " ".join(str(entity or "").split()).strip()
+    lowered = raw.lower()
+    if lowered in ("", "master", "user"):
+        return master_name
+    if lowered in ("neko", "lanlan", "assistant", lanlan_name.lower()):
+        return lanlan_name
+    return raw
+
+
+def _build_merge_lines_sync(
+    rows: list[dict],
+    existing_card: dict | None,
+    *,
+    master_name: str,
+    lanlan_name: str,
+) -> list[str]:
     from utils.tokenize import truncate_to_tokens
 
     ordered = legacy_ingame_cleanup.sort_candidates_chronologically(rows)
@@ -448,14 +479,16 @@ def _build_merge_lines_sync(rows: list[dict], existing_card: dict | None) -> tup
 
     for row in ordered:
         day = legacy_ingame_cleanup.row_local_day(row) or "unknown"
+        actor = _resolve_merge_actor(
+            row.get("entity"), master_name=master_name, lanlan_name=lanlan_name,
+        )
         raw_text = " ".join(str(row.get("text") or "").split()).strip()
         if not raw_text:
             continue
         clipped = truncate_to_tokens(raw_text, LEGACY_INGAME_FACT_INPUT_MAX_TOKENS)
-        lines.append(f"- [{day}] {clipped}")
+        lines.append(f"- [{day}] ({actor}) {clipped}")
 
-    lang = _detect_prompt_lang("\n".join(lines))
-    return lang, lines
+    return lines
 
 
 async def _partition_lines_by_tokens(lines: list[str], budget: int) -> list[str]:
@@ -529,10 +562,17 @@ async def _synthesize_game_card(
     """Hierarchically summarize one game's raw legacy facts into a shared card."""
     if not rows:
         return None
-    lang, lines = await asyncio.to_thread(_build_merge_lines_sync, rows, existing_card)
+    lang = await asyncio.to_thread(_detect_merge_lang_sync, rows, existing_card)
+    master_name = await _resolve_master_name(lang)
+    lines = await asyncio.to_thread(
+        _build_merge_lines_sync,
+        rows,
+        existing_card,
+        master_name=master_name,
+        lanlan_name=name,
+    )
     if not lines:
         return None
-    master_name = await _resolve_master_name(lang)
 
     current_lines = lines
     for _round in range(4):
@@ -806,24 +846,41 @@ async def _retire_orphaned_pending_reflections_locked(
     retired_ids: list[str] = []
     changed: list[dict] = []
     reflections = await engine._aload_reflections_full(name)
+    already_restored_from = {
+        r.get("restored_from")
+        for r in reflections
+        if isinstance(r, dict) and isinstance(r.get("restored_from"), str) and r.get("restored_from")
+    }
     for row in reflections:
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or not is_legacy_private_entry(row):
             continue
         if row.get("status") != "pending" or row.get("protected"):
-            continue
-        if is_permanently_suppressed(row) or not is_legacy_private_entry(row):
             continue
         src_ids = [fid for fid in counted_fact_ids(row) if fid]
         if not src_ids or not newly_archived_ids.intersection(src_ids):
             continue
+        rid = row.get("id")
+        if is_permanently_suppressed(row):
+            supp = row.get(PERMANENT_SUPPRESSION_KEY)
+            if (
+                isinstance(rid, str)
+                and rid
+                and rid not in already_restored_from
+                and isinstance(supp, dict)
+                and supp.get("source") == legacy_ingame_cleanup.ARCHIVE_REASON
+                and supp.get("issue") == "ingame_or_plot_detail"
+            ):
+                retired_ids.append(rid)
+            continue
         if all(fid in facts_by_id and is_withdrawn_fact(facts_by_id[fid]) for fid in src_ids):
-            row[PERMANENT_SUPPRESSION_KEY] = build_permanent_suppression(
+            supp = build_permanent_suppression(
                 "All supporting in-game gameplay facts were consolidated into historical shared-experience cards.",
                 now_iso,
                 issue="ingame_or_plot_detail",
             )
+            supp["source"] = legacy_ingame_cleanup.ARCHIVE_REASON
+            row[PERMANENT_SUPPRESSION_KEY] = supp
             changed.append(row)
-            rid = row.get("id")
             if isinstance(rid, str) and rid:
                 retired_ids.append(rid)
 
@@ -863,6 +920,8 @@ async def _revive_retired_reflections(
     name: str,
     retired_ids: set[str],
     orig_to_new_id: dict[str, str],
+    *,
+    owned_fact_ids: set[str] | frozenset[str] = frozenset(),
 ) -> tuple[list[str], list[str]]:
     """Revive cleanup-retired ``pending`` reflections under fresh ids mapped to restored facts.
 
@@ -873,9 +932,10 @@ async def _revive_retired_reflections(
     while the fresh-id copy becomes active ``pending`` again.
     """
     engine = getattr(runtime, "reflection_engine", None)
-    if not retired_ids or engine is None:
+    if (not retired_ids and not owned_fact_ids) or engine is None:
         return [], []
 
+    from memory.evidence import counted_fact_ids
     from memory.introspection import PERMANENT_SUPPRESSION_KEY
     from memory.reflection._shared import REFLECTION_TERMINAL_STATUSES
     from memory.scopes import is_legacy_private_entry
@@ -904,10 +964,7 @@ async def _revive_retired_reflections(
             if not isinstance(row, dict) or not is_legacy_private_entry(row):
                 continue
             old_rid = row.get("id")
-            if not isinstance(old_rid, str) or old_rid not in retired_ids:
-                continue
-            if old_rid in already_restored_from:
-                handled_orig_ids.append(old_rid)
+            if not isinstance(old_rid, str) or not old_rid:
                 continue
             suppression = row.get(PERMANENT_SUPPRESSION_KEY)
             if (
@@ -915,6 +972,15 @@ async def _revive_retired_reflections(
                 or not isinstance(suppression, dict)
                 or suppression.get("issue") != "ingame_or_plot_detail"
             ):
+                continue
+            matches_retired = old_rid in retired_ids or (
+                suppression.get("source") == legacy_ingame_cleanup.ARCHIVE_REASON
+                and bool(owned_fact_ids.intersection(counted_fact_ids(row)))
+            )
+            if not matches_retired:
+                continue
+            if old_rid in already_restored_from:
+                handled_orig_ids.append(old_rid)
                 continue
 
             restored_row = copy.deepcopy(row)
@@ -1168,8 +1234,33 @@ async def _prepare_marker_locked(name: str, directory: Path, *, still_idle) -> d
             directory,
             finished_at=marker.get("finishedAt"),
         )
-        await _publish_marker(name)
         local_ver = int(marker.get("version") or legacy_ingame_cleanup.VERSION)
+        if marker.get("restoredOptOut"):
+            if not organizer.allowed(name):
+                return None
+            sig_before = await asyncio.to_thread(_compute_clean_signature, name, directory)
+            active = await runtime.fact_store.aload_facts(name)
+            archive = await asyncio.to_thread(_read_archive, name)
+            cold_stubs = await asyncio.to_thread(cold_store.status, str(directory))
+            if _reconcile_restored_copies(marker, active, archive, cold_stubs):
+                await asyncio.to_thread(_save_marker, directory, marker)
+                _CLEAN_SIGNATURES.pop(name, None)
+            sig_after = await asyncio.to_thread(_compute_clean_signature, name, directory)
+            if sig_after == sig_before:
+                prune_due = await asyncio.to_thread(
+                    _next_backup_prune_due,
+                    directory,
+                    marker.get("finishedAt"),
+                )
+                _CLEAN_SIGNATURES[name] = {
+                    "sig": sig_before,
+                    "local_version": local_ver,
+                    "remote_confirmed": True,
+                    "prune_due_at": prune_due,
+                }
+            return None
+
+        await _publish_marker(name)
         remote_confirmed = await _owe_until_confirmed(name, directory, local_ver=local_ver)
         if not organizer.allowed(name):
             return None
@@ -1181,22 +1272,6 @@ async def _prepare_marker_locked(name: str, directory: Path, *, still_idle) -> d
         if _reconcile_restored_copies(marker, active, archive, cold_stubs):
             await asyncio.to_thread(_save_marker, directory, marker)
             _CLEAN_SIGNATURES.pop(name, None)
-
-        if marker.get("restoredOptOut"):
-            sig_after = await asyncio.to_thread(_compute_clean_signature, name, directory)
-            if sig_after == sig_before:
-                prune_due = await asyncio.to_thread(
-                    _next_backup_prune_due,
-                    directory,
-                    marker.get("finishedAt"),
-                )
-                _CLEAN_SIGNATURES[name] = {
-                    "sig": sig_before,
-                    "local_version": local_ver,
-                    "remote_confirmed": remote_confirmed,
-                    "prune_due_at": prune_due,
-                }
-            return None
 
         new_cands = legacy_ingame_cleanup.candidates(
             active,
@@ -1707,6 +1782,24 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
                     group_failures.pop(key, None)
                     marker["failures"] = 0
                     start_at, end_at = _game_time_window(valid_rows)
+                    if key not in existing_by_key and runtime.experience_store is not None:
+                        active_cards = await runtime.experience_store.aload_cards(name)
+                        active_keys = {
+                            c.get("upsert_key") for c in active_cards if isinstance(c, dict)
+                        }
+                        if key not in active_keys and not runtime.experience_store.can_admit_legacy_card(
+                            active_cards,
+                            event_start_at=start_at,
+                            event_end_at=end_at,
+                        ):
+                            for row in valid_rows:
+                                decisions.pop(row["id"], None)
+                            _CLEAN_SIGNATURES.pop(name, None)
+                            await asyncio.to_thread(_save_marker, directory, marker)
+                            logger.info(
+                                f"[LegacyIngameCleanup] {name}: 活跃经历卡已满且无更早可腾出位置，跳过回补并保留 {len(valid_rows)} 条原始事实 ({key})"
+                            )
+                            break
                     card_status, card_id = await runtime.experience_store.aupsert_keyed(
                         name,
                         key,
@@ -1847,7 +1940,12 @@ async def restore(name: str) -> dict[str, int]:
         directory = _directory(name)
         marker = await asyncio.to_thread(legacy_ingame_cleanup.read_marker, directory)
         if not marker:
-            return {"restored": 0, "removed_cards": 0, "revived_reflections": 0}
+            if not await asyncio.to_thread(directory.is_dir):
+                return {"restored": 0, "removed_cards": 0, "revived_reflections": 0}
+            now_iso = datetime.now().isoformat()
+            marker = _build_initial_marker(now_iso, [], stage="done", finished_at=now_iso)
+            marker["restoredOptOut"] = True
+            await asyncio.to_thread(_save_marker, directory, marker)
 
         if marker.get("stage") != "done" or not marker.get("restoredOptOut"):
             # Persist opt-out and done state before reviving cold copies so an
@@ -1900,8 +1998,16 @@ async def restore(name: str) -> dict[str, int]:
         retired_set = {
             rid for rid in (marker.get("retiredReflections") or ()) if isinstance(rid, str) and rid
         }
+        owned_fact_ids = (
+            archived_ids
+            | set(orig_to_new_id.keys())
+            | {fid for fid in (marker.get("restored") or ()) if isinstance(fid, str) and fid}
+        )
         revived_orig_ids, handled_orig_ids = await _revive_retired_reflections(
-            name, retired_set, orig_to_new_id,
+            name,
+            retired_set,
+            orig_to_new_id,
+            owned_fact_ids=owned_fact_ids,
         )
         if handled_orig_ids:
             handled_set = set(handled_orig_ids)
@@ -1935,7 +2041,7 @@ async def restore(name: str) -> dict[str, int]:
             from .long_term_sync import queue_capture_after_extraction
 
             _invalidate_pool_cache()
-            if added or removed_cards or revived_orig_ids:
+            if added or removed_cards or reconciled or revived_orig_ids:
                 queue_capture_after_extraction(name)
 
         return {

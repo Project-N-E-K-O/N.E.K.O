@@ -243,14 +243,14 @@
 
 3. **判定口径（锚定 `#4357` 三分法 + `12-02` 补充 + 拍板 3 `B1` 两道门）**：
    - **第一道门（事件本质）**：仅当事实记录玩家或角色**实际进入具体游戏游玩**时产生的局内操作与数值（`#4357` 第三类：资源采集、合成制造、建造设施、坐标传送、关卡与 Boss 打法、装备数值、对局进展、击杀/死亡重生），**或 `12-02`「过程进经历库」新增的两类单局过程**（a. 实际该局游玩途中掉线/卡死重登；b. 明确针对当下立即开打的单局游玩邀约），才算通过第一道门。`#4357` 第一类（偏好、性格、3D 眩晕等体质、习惯、现实打算、围绕游戏展开的 AI/软件开发配置报错与直播/后台状态观察）、`#4357` 第二类（一句话近况）、非游戏事实（影视小说剧情、日常、算术问答/UI/模型选择测试、纯预告片识别或链接分享）一律直接 `keep`。
-   - **第二道门（具名作品 + B1 同日唯一游戏护栏）**：过第一道门且能从原文明确辨认出具体具名游戏（含具名内置小游戏）写入 `"title"`（`title_source="explicit"`），才判 `archive_cold`；若原文未直说游戏名，仅允许模型以 `title_source="same_day_context"` 填入同批同一 `YYYY-MM-DD` 显式指向的游戏名。代码侧 `validate_batch_decisions` 同步执行确定性双重校验：(a) `is_meaningful_game_title` 拒绝「未知游戏 / 某游戏 / sandbox survival game / 测试互动」等泛称；(b) 对 `same_day_context` 检查该日同批显式条目在合并括号译名变体后是否**严格等于 1 个**且标题匹配，若同日有 `0` 个或 `>= 2` 个不同游戏，强制降级为 `keep` + `unknown_title=true`。所有 JSON 解析失败、缺项、越界或超时均默认兜底 `keep`，连续失败达上限即暂停等待下次空闲。
+   - **第二道门（具名作品 + B1 同日唯一游戏护栏）**：过第一道门且能从原文明确辨认出具体具名游戏（含具名内置小游戏）写入 `"title"`（`title_source="explicit"`），才判 `archive_cold`；若原文未直说游戏名，仅允许模型以 `title_source="same_day_context"` 填入同批同一 `YYYY-MM-DD` 显式指向的游戏名。代码侧 `validate_batch_decisions` 同步执行确定性双重校验：(a) `is_meaningful_game_title` 拒绝「未知游戏 / 某游戏 / sandbox survival game / 测试互动」等泛称；(b) 对 `same_day_context` 检查该日同批显式条目在合并括号译名变体后是否**严格等于 1 个**且标题匹配，若同日有 `0` 个或 `>= 2` 个不同游戏，强制降级为 `keep` + `unknown_title=true`。所有 JSON 解析失败、缺项、越界或超时在前两次连续失败时保存进度并暂停等待下次空闲，第 3 次（`MAX_FAILURES = 3`）仍失败则将该批保守降级为 `keep` 并继续推进后续批次。
 
 4. **三段断点续传流程、写卡接口与防重复/防脑补设计（回答 §2.2、§2.3、§2.5、§2.6）**：
    - 严禁边判边写（`upsert_keyed` 会整段覆盖卡片 `summary`，同一游戏的事实分落多批时后者会盖掉前者），严格拆为可断点续传的三步：
      - **Step A（全量判定并持久化进度）**：分批判定所有候选（默认 `BATCH_SIZE=30`），将 `{id: {action, raw_title, fingerprint, decided_at}}` 写入进度文件；行指纹直接复用 `legacy_dedup.fingerprint(row)`（`memory/legacy_dedup.py:100`）；此阶段零改动事实库与经历库。
      - **Step B（按作品分组归并写卡）**：
        - 对所有判冷条目做 `normalize_title` 分组；若某角色去重分组数 `>= 2`，先调一次通用 `unify_game_titles_llm` 将确定同指一部作品的中英文别名/译名归并为列表内出现的最正式名；
-       - 每组事实按时间排序拼入围栏输入（若事实过多超过 `LEGACY_INGAME_MERGE_INPUT_MAX_TOKENS`，则拆分为多块分别摘要后再做 1 次总合并，共 `N+1` 次调用），复用 `SUMMARY_EXPERIENCE_ADDENDUM` 写法并叠加硬约束：仅写源事实明确包含内容、禁止为仅发邀约或仅分享链接的条目脑补游玩发生、且**若已填写 `summary` 中等价反应句则省略 `user_reaction`**（入库前再用规范化分句精确匹配做一次确定性去重检查，保留含义可能相反的高相似句）；
+       - 每组事实按时间排序拼入围栏输入（若事实过多超过 `LEGACY_INGAME_MERGE_INPUT_MAX_TOKENS`，则先分块摘要再递归合并——当首轮分块摘要能直接放进总合并预算时为 `N+1` 次调用，否则 `_synthesize_game_card` 最多分块 4 轮后截断再做总合并），复用 `SUMMARY_EXPERIENCE_ADDENDUM` 写法并叠加硬约束：仅写源事实明确包含内容、禁止为仅发邀约或仅分享链接的条目脑补游玩发生、且**若已填写 `summary` 中等价反应句则省略 `user_reaction`**（入库前再用规范化完整句精确匹配做一次确定性去重检查，保留逗号归属或含义可能相反的高相似句）；
        - 通过记忆服务进程内直接调用 `ExperienceStore.aupsert_keyed`（`memory/experiences.py:873`）写入：`key = f"legacy:{normalize_title(canonical_title)}"`、`kind = "game"`、`source = "legacy_cleanup"`、`status = "completed"`、`event_start_at` / `event_end_at` 取该组事实最早与最晚时间；
        - **接口扩展（回答 §2.3 & §2.5 两项明确选型）**：为 `upsert_keyed` 增加两个向后兼容默认值可选参数——`event_time_approximate: bool = False`（存量清理传 `True`，明确标记时间戳为事实写入估计而非真实事件起止）与 `user_reaction: str = ""`（存量清理直接写入 `card["user_reaction"]` 而不再往 `summary` 尾部硬拼，保持结构对齐 `EXPERIENCE_REACTION_MAX_TOKENS` 80 token 上限）。
      - **Step C（写卡成功后再冷存原事实 + 立即向量预热）**：
@@ -260,7 +260,7 @@
 5. **和现有卡片规则的两处冲突隔离与 200 卡上限（回答 §2.4）**：
    - **冲突 1（不接管进行中对话卡）**：`memory/experiences.py:941-948` 在 `upsert_keyed` 新建键时默认搜无主卡片（`not item.get("upsert_key")`）并直接接管改写为通道状态。当 `source == "legacy_cleanup"` 时，必须**跳过 `_find_title_match` 接管逻辑，直接创建独立历史卡片**，绝不把用户当前仍在游玩的同名进行中对话卡改写为 `"completed"`。
    - **冲突 2（不被新对话并入、不进摘要目录）**：在 `active_catalog`（`memory/experiences.py:789-793`）和 `apply_compression` 的按标题查重（同文件 `:845` 调用的 `_find_title_match`）两处过滤中，**排除 `source == "legacy_cleanup"` 卡片**；新对话谈及同名游戏时按现有规则创建自己的进行中卡片并入正常流转，互不覆盖。
-   - **200 张上限边界**：活跃卡片上限为 `EXPERIENCE_MAX_ACTIVE`（`200` 张），超出时由 `_move_overflow_to_cold`（同文件 `:1055`）按“已完成 / 超 90 天未碰的进行中卡片最旧优先”移入 `experience_cold/` 分片，且 `source == "legacy_cleanup"` 卡片按其历史事件时间排序并在同时间下优先退位，避免回补写入时间反过来挤出用户近期真实经历卡。
+   - **200 张上限边界**：活跃卡片上限为 `EXPERIENCE_MAX_ACTIVE`（`200` 张），超出时由 `_move_overflow_to_cold`（同文件 `:1055`）按“已完成 / 超 90 天未碰的进行中卡片最旧优先”移入 `experience_cold/` 分片，且 `source == "legacy_cleanup"` 卡片按其历史事件时间排序并在同时间下优先退位；若首次创建新的 `legacy:` 卡片时活跃区已满且全为更新近的用户卡或同为历史回补卡（`can_admit_legacy_card` 为假），则跳过该组回补并保留原始事实，不挤出用户近期真实经历卡，也不互相挤出已有历史卡。
 
 6. **冷存落盘细节、备份保留与恢复机制（回答 §2.7、§6）**：
    - **活跃行 vs 归档行差异化落盘（回答 §6 第 1 条）**：

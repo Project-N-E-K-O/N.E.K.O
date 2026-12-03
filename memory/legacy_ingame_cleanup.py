@@ -473,6 +473,24 @@ def _prefer_formal_title(titles: list[str]) -> str:
     )
 
 
+def _split_clauses_outside_quotes(text: str) -> list[str]:
+    """Split ``text`` into clauses without breaking inside quoted titles."""
+    saved: list[str] = []
+
+    def _mask(match: re.Match[str]) -> str:
+        idx = len(saved)
+        saved.append(match.group(0))
+        return f"\x00Q{idx}\x00"
+
+    masked = _QUOTED_TITLE_RE.sub(_mask, text)
+    clauses: list[str] = []
+    for part in _CLAUSE_SPLIT_RE.split(masked):
+        restored = re.sub(r"\x00Q(\d+)\x00", lambda m: saved[int(m.group(1))], part).strip()
+        if restored:
+            clauses.append(restored)
+    return clauses
+
+
 def _extract_keep_row_game_titles(row: dict, item: dict) -> list[str]:
     """Collect explicit game titles mentioned in ``keep`` rows within game-context clauses."""
     found: list[str] = []
@@ -481,9 +499,8 @@ def _extract_keep_row_game_titles(row: dict, item: dict) -> list[str]:
         found.append(declared)
     text = str(row.get("text") or "")
     if text:
-        for clause in _CLAUSE_SPLIT_RE.split(text):
-            clause = clause.strip()
-            if not clause or not _GAME_CONTEXT_CUE_RE.search(clause):
+        for clause in _split_clauses_outside_quotes(text):
+            if not _GAME_CONTEXT_CUE_RE.search(clause):
                 continue
             clause_quotes: list[str] = []
             for groups in _QUOTED_TITLE_RE.findall(clause):
@@ -806,7 +823,7 @@ def dedupe_card_fields(summary: str, user_reaction: str) -> tuple[str, str]:
         return clean_summary, ""
     if norm_react == norm_sum:
         return clean_summary, ""
-    for chunk in re.split(r"[。！？!?.\n，,;；]+", clean_summary):
+    for chunk in re.split(r"[。！？!?.\n]+", clean_summary):
         norm_chunk = normalize_game_title(chunk)
         if norm_chunk and norm_react == norm_chunk:
             return clean_summary, ""
@@ -867,9 +884,11 @@ def published_version(directory: str | os.PathLike[str]) -> int:
 
 
 def local_version(directory: str | os.PathLike[str]) -> int:
-    """Completed local version from ``legacy_ingame_cleanup.json``."""
+    """Completed non-opted-out local version from ``legacy_ingame_cleanup.json``."""
     marker = read_marker(directory)
-    value = marker.get("version") if marker and marker.get("stage") == "done" else None
+    if not marker or marker.get("stage") != "done" or marker.get("restoredOptOut"):
+        return 0
+    value = marker.get("version")
     return value if type(value) is int else 0
 
 
