@@ -962,6 +962,9 @@ async def handle_self_settings_turn_check(
                         now_ts=float(clock()),
                     )
                     recent_matched = isinstance(recent_record, dict)
+                    if recent_matched and is_undo_claim:
+                        if str(recent_record.get("via") or "").strip().lower() != "rollback":
+                            recent_matched = False
                 else:
                     recent_matched = bool(
                         await active_ledger.has_recent_applied_change(

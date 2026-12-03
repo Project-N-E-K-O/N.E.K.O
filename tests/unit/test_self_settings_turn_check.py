@@ -2801,6 +2801,19 @@ async def test_r6_2_unable_validates_requested_voice_before_can_do(env, monkeypa
     assert len(env.mgr.proactive_callbacks) == 1
 
 
+class _ObservableSlotLock(asyncio.Lock):
+    """Test lock that signals an event deterministically when a second waiter contends."""
+
+    def __init__(self, waiter_event: asyncio.Event) -> None:
+        super().__init__()
+        self._waiter_event = waiter_event
+
+    async def acquire(self) -> bool:
+        if self.locked():
+            self._waiter_event.set()
+        return await super().acquire()
+
+
 @pytest.mark.asyncio
 async def test_r7_1_concurrent_duplicate_confirmation_card_waits_for_slot_lock(env) -> None:
     # Pre-seed an older pending card on MEDIUM setting autoMemoryRecallEnabled so A sends a closed_frame first.
@@ -2822,6 +2835,8 @@ async def test_r7_1_concurrent_duplicate_confirmation_card_waits_for_slot_lock(e
 
     close_paused = asyncio.Event()
     resume_close = asyncio.Event()
+    b_reached_lock = asyncio.Event()
+    service._CARD_SEND_LOCKS[("Lan", "autoMemoryRecallEnabled")] = _ObservableSlotLock(b_reached_lock)
     sent_frames: list[dict[str, Any]] = []
 
     class _PausingWS:
@@ -2882,7 +2897,7 @@ async def test_r7_1_concurrent_duplicate_confirmation_card_waits_for_slot_lock(e
                 pre_extracted=intent_false,
             )
         )
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(b_reached_lock.wait(), timeout=5.0)
 
         # B MUST still be blocked on slot_lock and MUST NOT have bumped write generation prematurely!
         assert not task_b.done()
@@ -3228,6 +3243,8 @@ async def test_r7_5_stale_cross_value_turn_check_waits_for_slot_lock_and_preserv
 
     card_a_sending = asyncio.Event()
     resume_card_a = asyncio.Event()
+    b_reached_lock = asyncio.Event()
+    service._CARD_SEND_LOCKS[("Lan", "character.voice_id")] = _ObservableSlotLock(b_reached_lock)
     sent_frames: list[dict[str, Any]] = []
 
     class _PausingCardWS:
@@ -3300,7 +3317,7 @@ async def test_r7_5_stale_cross_value_turn_check_waits_for_slot_lock_and_preserv
                 cached_voice_catalog=fake_catalog,
             )
         )
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(b_reached_lock.wait(), timeout=5.0)
 
         assert not task_b.done()
         assert [r["question"]["id"] for r in cards.waiting_rows()] == [card_a_qid]
@@ -3324,3 +3341,78 @@ async def test_r7_5_stale_cross_value_turn_check_waits_for_slot_lock_and_preserv
     assert len(sent_frames) == 1
     assert sent_frames[0]["question"] is not None
     assert sent_frames[0]["question_id"] == res_a["card"].question_id
+
+
+@pytest.mark.asyncio
+async def test_r8_1_claimed_done_undo_requires_actual_rollback_record(env, monkeypatch) -> None:
+    # 1. Recent forward write subtitleEnabled: False -> True (via="tool", live value True);
+    # hallucinated undo claim MUST NOT be satisfied by the forward write -> emits no_record!
+    assert env.prefs.save_global_conversation_settings_versioned(
+        {"subtitleEnabled": True},
+        audit_origin="user",
+    ).success is True
+    fwd_rec = await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="subtitleEnabled",
+        target_scope="global",
+        risk="low",
+        via="tool",
+        old_value=False,
+        new_value=True,
+    )
+    fwd_ts = datetime.fromisoformat(fwd_rec["created_at"].replace("Z", "+00:00")).timestamp()
+
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled"})
+    env.mgr.proactive_callbacks.clear()
+    out_hallucinated = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="撤销字幕设置",
+        user_text="帮我撤销刚才的字幕设置",
+        reply_text="已经帮你撤销字幕设置了",
+        lang="zh",
+        event_id="ev-r8-1-hallucinated-undo",
+        conversation_id="conv-live-1",
+        clock=lambda: fwd_ts + 5.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_hallucinated.action == "corrected"
+    assert out_hallucinated.reason == "no_record"
+    assert len(env.mgr.proactive_callbacks) == 1
+
+    # 2. Once an actual rollback record (via="rollback", new_value=False) exists matching live value False,
+    # the undo claim IS accepted silently as recent_ledger_match!
+    assert env.prefs.save_global_conversation_settings_versioned(
+        {"subtitleEnabled": False},
+        audit_origin="user",
+    ).success is True
+    rb_rec = await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="subtitleEnabled",
+        target_scope="global",
+        risk="low",
+        via="rollback",
+        old_value=True,
+        new_value=False,
+        reverts_change_id=fwd_rec["change_id"],
+    )
+    rb_ts = datetime.fromisoformat(rb_rec["created_at"].replace("Z", "+00:00")).timestamp()
+
+    env.mgr.proactive_callbacks.clear()
+    out_real_undo = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="撤销字幕设置",
+        user_text="帮我撤销刚才的字幕设置",
+        reply_text="已经帮你撤销字幕设置了",
+        lang="zh",
+        event_id="ev-r8-1-real-undo",
+        conversation_id="conv-live-1",
+        clock=lambda: rb_ts + 5.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_real_undo.action == ""
+    assert out_real_undo.reason == "recent_ledger_match"
+    assert env.mgr.proactive_callbacks == []
