@@ -12,6 +12,7 @@ import concurrent.futures
 from datetime import datetime
 import json
 from pathlib import Path
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -866,6 +867,36 @@ def test_parse_llm_json_response_prioritizes_json_tagged_fences_after_many_code_
             f"Answer:\n```\n{json.dumps(scalar_embedded, ensure_ascii=False)}\n```"
         )
         assert _parse_llm_json_response(attr_response) == scalar_embedded
+
+    # Parity desync recovery: earlier unclosed fences or multiline same-line
+    # JSON examples must not cause the genuine line-level ```json answer block
+    # to lose to an incidental inline ```json snippet or the earlier example.
+    assert _parse_llm_json_response(
+        'Code:\n```python\nx = 1\n```json\n{"answer": 1}\n```\nAlso e.g. ```json [5] ``` ok'
+    ) == {"answer": 1}
+    assert _parse_llm_json_response(
+        '```\n```json\n{"answer": 1}\n```\nNote: format is ```json [5] ```'
+    ) == {"answer": 1}
+    assert _parse_llm_json_response(
+        'Format:\n```json {"summary": "ex",\n "x": 1}\n```\nAnswer:\n```json\n{"summary": "real"}\n```'
+    ) == {"summary": "real"}
+    assert _parse_llm_json_response(
+        'Format:\n```json {"summary": "ex",\n "x": 1}\nAnswer:\n```json\n{"summary": "real"}\n```'
+    ) == {"summary": "real"}
+    assert _parse_llm_json_response(
+        'Notes:\n```python\n```json\n123\n```\n```\nFinal: ```json {"summary": "ok"} ```'
+    ) == {"summary": "ok"}
+
+    # Linear-time regex guard: long trailing whitespace before non-whitespace
+    # on fence lines must not trigger quadratic regex backtracking.
+    for adversarial in (
+        f'x\n```json{" " * 40000}y\n```json\n{{"ok": 1}}\n```',
+        f'x\n```{" " * 40000}x\n```json\n{{"ok": 1}}\n```',
+        f'```{" " * 40000}x\n```json\n{{"ok": 1}}\n```',
+    ):
+        t0 = time.perf_counter()
+        assert _parse_llm_json_response(adversarial) == {"ok": 1}
+        assert (time.perf_counter() - t0) < 0.5
 
 
 @pytest.mark.asyncio

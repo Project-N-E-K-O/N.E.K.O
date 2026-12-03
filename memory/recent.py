@@ -309,18 +309,18 @@ async def _await_recent_mutation_to_completion(func, *args):
 
 _REVIEW_TRUNCATION_SEPARATOR = "…[省略中段]…"
 _OUTER_FENCE_OPEN_RE = re.compile(
-    r'^(?P<fence>`{3,})[ \t]*(?P<lang>[a-zA-Z][a-zA-Z0-9_-]*)?[ \t]*(?:\r?\n|[ \t]+)'
+    r'^(?P<fence>`{3,})(?:[ \t]*(?P<lang>[a-zA-Z][a-zA-Z0-9_-]*))?(?:[ \t]*\r?\n|[ \t]+)'
 )
 _FENCE_LINE_OPEN_RE = re.compile(
-    r'(?:^|\r?\n)[ \t]*(?P<fence>`{3,})[ \t]*(?P<lang>json)?[ \t]*\r?\n',
-    re.IGNORECASE,
+    r'^[ \t]*(?P<fence>`{3,})[ \t]*(?:(?P<lang>json)[ \t]*)?\r?\n',
+    re.IGNORECASE | re.MULTILINE,
 )
 _FENCE_LINE_CLOSE_RE = re.compile(
     r'^[ \t]*(?P<fence>`{3,})[ \t]*\r?$',
     re.MULTILINE,
 )
 _FENCE_LINE_ANY_RE = re.compile(
-    r'^[ \t]*(?P<fence>`{3,})[ \t]*(?P<info>[^\r\n]*?)[ \t]*\r?$',
+    r'^[ \t]*(?P<fence>`{3,})[ \t]*(?P<info>[^\r\n]*)\r?$',
     re.MULTILINE,
 )
 _SAME_LINE_JSON_INFO_RE = re.compile(
@@ -429,10 +429,15 @@ def _parse_llm_json_response(response_content: str):
         fence = m_open.group("fence")
         rest = text[m_open.end():]
         m_open_body_starts_container = rest.lstrip().startswith(("{", "["))
-        close_end_re = re.compile(
-            rf'(?:\r?\n|[ \t])*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$'
+        # Peel one trailing matching closing fence in O(1) without a full-string regex scan.
+        stripped_rest = rest.rstrip(" \t")
+        trailing_fence_len = len(stripped_rest) - len(stripped_rest.rstrip(fence[0]))
+        peeled_rest = (
+            stripped_rest[:-trailing_fence_len]
+            if trailing_fence_len >= len(fence)
+            else rest
         )
-        parsed = _try_candidate(close_end_re.sub('', rest))
+        parsed = _try_candidate(peeled_rest)
         if parsed is not _PARSE_MISS:
             return parsed
         # When the response itself opens with a JSON-tagged outer fence or an
@@ -453,17 +458,34 @@ def _parse_llm_json_response(response_content: str):
     # bare opening fences, and enclosing blocks beat embedded inline examples.
     top_level_blocks: list[tuple[int, int, str, str, int, int]] = []
     open_block: tuple[int, int, str, str] | None = None
+    skip_until_close_fence: str | None = None
     for fm in _FENCE_LINE_ANY_RE.finditer(text):
         fm_fence = fm.group("fence")
         fm_info = fm.group("info").strip()
         if open_block is None:
+            if skip_until_close_fence is not None:
+                if (
+                    not fm_info
+                    and fm_fence[0] == skip_until_close_fence[0]
+                    and len(fm_fence) >= len(skip_until_close_fence)
+                ):
+                    skip_until_close_fence = None
+                    continue
+                # A new fence opener appeared before any closing fence; reset.
+                skip_until_close_fence = None
             # Per CommonMark §4.5, a backtick fence info string cannot contain
             # backticks (so single-line inline spans like ```` ```json {...}``` ````
             # are not block openers); also skip immediate JSON payloads placed
             # on the opening fence line itself (e.g. ```` ```{"a": 1} ```` or
             # ```` ```json {"a": 1} ````) without misclassifying attribute-style
             # info strings like ```` ```{.python} ```` or ```` ```{r} ````.
-            if "`" in fm_info or _SAME_LINE_JSON_INFO_RE.match(fm_info):
+            if "`" in fm_info:
+                continue
+            if _SAME_LINE_JSON_INFO_RE.match(fm_info):
+                # When a same-line JSON payload spans multiple lines without
+                # closing backticks on the opener line, consume its matching
+                # closing fence line too so parity does not invert below it.
+                skip_until_close_fence = fm_fence
                 continue
             open_end = fm.end()
             if open_end < len(text) and text[open_end] == "\n":
@@ -556,6 +578,25 @@ def _parse_llm_json_response(response_content: str):
         if parsed is not _PARSE_MISS:
             return parsed
 
+    # 2b. Line-level ```json container openings that fell inside a top-level
+    #     block body (e.g. when an earlier unclosed fence shifted parity) still
+    #     run ahead of incidental inline ```json snippets in prose, while
+    #     remaining behind genuine top-level ```json and untagged container
+    #     blocks (and skipping nested scalars like ```json\n123\n```).
+    for m_line in line_open_matches:
+        if not m_line.group("lang") or not _inside_top_level_body(m_line.start("fence")):
+            continue
+        pos = m_line.end()
+        while pos < text_len and text[pos].isspace():
+            pos += 1
+        if pos >= text_len or text[pos] not in "{[":
+            continue
+        parsed = _try_closing_spans(
+            m_line.end(), m_line.group("fence"), close_lines, max_close_line_len,
+        )
+        if parsed is not _PARSE_MISS:
+            return parsed
+
     # 3. Standalone explicit inline ```json spans outside any top-level block.
     #    Before accepting an inline ```json span, try any earlier enclosing
     #    inline JSON object/array fence that closes past it so embedded
@@ -600,8 +641,18 @@ def _parse_llm_json_response(response_content: str):
         if parsed is not _PARSE_MISS:
             return parsed
 
-    # 5. Final fallbacks: inline ```json spans inside non-JSON blocks, then
-    #    bare line-level and inline fences.
+    # 5. Final fallbacks: remaining inside-body line-level ```json spans (e.g.
+    #    scalars), inline ```json spans inside non-JSON blocks, then bare
+    #    line-level and inline fences.
+    for m_line in line_open_matches:
+        if not m_line.group("lang") or not _inside_top_level_body(m_line.start("fence")):
+            continue
+        parsed = _try_closing_spans(
+            m_line.end(), m_line.group("fence"), close_lines, max_close_line_len,
+        )
+        if parsed is not _PARSE_MISS:
+            return parsed
+
     for m_inline in inline_open_matches:
         if not m_inline.group("lang"):
             continue
