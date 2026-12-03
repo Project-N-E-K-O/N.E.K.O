@@ -981,9 +981,20 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
                 remote['document'], existing, merged=True, source_evidence=source_evidence,
                 keep_unpublished_retirements=False,
             ), remote['completedAt'], source_evidence=source_evidence)['entries']
+            from memory.archive_shards import (
+                FACT_ARCHIVE_DIRNAME,
+                MIGRATION_SENTINEL_FILENAME,
+                fact_archive_shard_paths,
+            )
+
             files = view_files(views)
+            old_fact_archive_relatives = [
+                f"{FACT_ARCHIVE_DIRNAME}/{Path(shard_path).name}"
+                for shard_path in fact_archive_shard_paths(str(directory))
+            ]
             before = {relative: (directory / relative).read_text(encoding='utf-8')
-                      if (directory / relative).is_file() else None for relative in files}
+                      if (directory / relative).is_file() else None
+                      for relative in [*files, *old_fact_archive_relatives]}
             receipt_path = adapter.local_path(binding)
             journal = {'version': 1, 'phase': 'pending', 'before': before,
                        'receipt': {'filename': receipt_path.name,
@@ -993,6 +1004,10 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
                 advance_view_generation(directory)
                 for relative, value in files.items():
                     atomic_write_json(directory / relative, value, ensure_ascii=False, indent=2)
+                for relative in old_fact_archive_relatives:
+                    (directory / relative).unlink(missing_ok=True)
+                sentinel_path = directory / FACT_ARCHIVE_DIRNAME / MIGRATION_SENTINEL_FILENAME
+                sentinel_path.unlink(missing_ok=True)
                 # The mark is saved with the new base: if the process exits before the
                 # capture below is queued, the periodic check still finds it.
                 adapter.write_local(binding, epoch, pending=None, republish=unpublished, base={

@@ -23,7 +23,7 @@ uv run ruff check .
 en, ja, ko, zh-CN, zh-TW, ru, pt, es
 ```
 
-ユーザー向け i18n の変更では `static/locales/` の全ファイルを更新します。プラグインマネージャーの locale には独自の同期グループがあります。CI が同期差分を検査します。
+ユーザー向け i18n の変更では `static/locales/` の全ファイルを更新します。プラグインマネージャーの locale には独自の同期グループ（`frontend/plugin-manager/src/i18n/locales/` および `power/`、`authoring/` などのモジュール別ディレクトリ）があります。CI が同期差分を検査します。フロントエンドの UI 文言やユーザー向け API エラー文をバックエンド Python や `config/prompts/prompts_*.py` に入れないでください。バックエンドは安定した構造化キーと補間パラメーター（および必要に応じた単一言語の英語フォールバック）を返し、フロントエンドでローカライズします。`scripts/check_prompt_hygiene.py` は `config/` 外の多言語辞書、`config/prompts/` 内の UI 命名／HTML、および `config.prompts` を直接渡す `HTTPException`／UI ペイロードに対するヒューリスティックな CI ガードを提供しますが、単一言語の直接文字列はレビューで確認します。
 
 ### プライバシーに関わる出力
 

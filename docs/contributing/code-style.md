@@ -39,7 +39,7 @@ Use `@router.get("")` under an `APIRouter` prefix, except for the literal site r
 
 ## Prompts and i18n
 
-Keep multi-language prompt tables in owning `config/prompts_*.py` modules and follow prompt-budget/temperature checks. When translating a system prompt, preserve the exact watermark fragment `======以上为`.
+Keep frontend UI copy (button labels, form/option labels, card titles/hints, Toast/HUD notices, user-facing API errors) in frontend locale bundles (`static/locales/*.json` or `frontend/plugin-manager/src/i18n/`), and return stable structured keys + params (plus an optional single-language English fallback) from backend endpoints. Reserve `config/prompts/prompts_*.py` for LLM prompts, character lines, persisted backend text, and standalone non-SPA callback pages, and follow prompt-budget/temperature checks (`scripts/check_prompt_hygiene.py` provides a heuristic CI guardrail for multi-language dicts outside `config/`, UI naming/HTML in `config/prompts/`, and `HTTPException`/UI payload references to `config.prompts`; plain single-language strings still rely on review). When translating a system prompt, preserve the exact watermark fragment `======以上为`.
 
 ## Commits and PRs
 

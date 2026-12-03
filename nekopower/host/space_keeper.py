@@ -65,7 +65,13 @@ from typing import Any
 from nekopower.host import call_audit
 from nekopower.host.decision import TIER_ARCHIVE, TIER_CONSOLIDATE, TIER_REVIEW
 from nekopower.host.ledger import ACTIVE_STATUSES, CARD_FIELDS, ENDED_STATUSES, Commission, Ledger, LedgerEvent, Session
-from nekopower.host.paths import DEFAULT_PROJECT, SYSTEM_SNAPSHOT_NAME, TRANSCRIPT_NAME, safe_segment
+from nekopower.host.paths import (
+    DEFAULT_PROJECT,
+    SYSTEM_SNAPSHOT_NAME,
+    TRANSCRIPT_NAME,
+    TRANSCRIPT_NAMES,
+    safe_segment,
+)
 from nekopower.host.space import (
     ENTRY_EXPIRED,
     ENTRY_PENDING,
@@ -1832,6 +1838,7 @@ class SpaceKeeper:
                 ("late reviews", lambda: self._late_reviews(now, float(since))),
                 ("archiving", lambda: self._archive_idle(now)),
                 ("unused entries", self._expire_unused),
+                ("cold transcripts", lambda: self._archive_cold_transcripts(now)),
                 ("old sessions", lambda: self._clean_sessions(now, state)),
             ]
             if self._reap_work_dirs is not None:
@@ -2486,27 +2493,30 @@ class SpaceKeeper:
             return _NOTHING, 0
         removed = failed = False
         freed = 0
-        transcript = directory / TRANSCRIPT_NAME
-        try:
-            if transcript.is_file() and not transcript.is_symlink():
-                size = 0
-                try:
-                    size = int(transcript.lstat().st_size)
-                except OSError:
+        for transcript_name in TRANSCRIPT_NAMES:
+            transcript = directory / transcript_name
+            try:
+                if transcript.is_file() and not transcript.is_symlink():
                     size = 0
-                transcript.unlink()
-                freed += size
-                removed = True
-        except OSError:
-            failed = True
-            logger.warning("an old transcript could not be removed", exc_info=True)
+                    try:
+                        size = int(transcript.lstat().st_size)
+                    except OSError:
+                        size = 0
+                    transcript.unlink()
+                    freed += size
+                    removed = True
+            except OSError:
+                failed = True
+                logger.warning("an old transcript could not be removed", exc_info=True)
         snapshot = directory / SYSTEM_SNAPSHOT_NAME
         try:
-            # Goes with the transcript, and only once that is gone: a session
-            # that still has what was said goes on with the system prompt it
-            # was opened with. Of no use without the transcript: a session
-            # with nothing said is put together anew.
-            gone = not transcript.exists() and not transcript.is_symlink()
+            # Goes with the transcript, and only once both plain and archived
+            # copies are gone: a session that still has what was said goes on
+            # with the system prompt it was opened with.
+            gone = all(
+                not (directory / name).exists() and not (directory / name).is_symlink()
+                for name in TRANSCRIPT_NAMES
+            )
             if gone and snapshot.is_file() and not snapshot.is_symlink():
                 size = 0
                 try:
@@ -2861,10 +2871,104 @@ class SpaceKeeper:
             after_id, after = found[-1]
         return {"cleaned": cleaned, "freed_bytes": freed, "skipped": skipped}
 
+    async def _archive_cold_transcripts(self, now: float) -> dict[str, Any]:
+        """Gzip-compress inactive transcripts aged between 7 and 30 days.
+
+        Runs during periodic upkeep before ``_clean_sessions`` removes >30d
+        records. Active, held, or cleared sessions are skipped. Preserves
+        original mtime so 30-day expiry is unaffected.
+        """
+        from config.nekopower_settings import (
+            SPACE_TRANSCRIPT_ARCHIVE_AGE_SECONDS,
+            SPACE_TRANSCRIPT_KEPT_SECONDS,
+        )
+        from nekopower.runtime.transcript_io import compress_transcript
+
+        if self._session_dir_of is None:
+            return {"archived": 0, "bytes_before": 0, "bytes_after": 0, "saved_bytes": 0, "skipped": 0}
+        archive_until = now - SPACE_TRANSCRIPT_ARCHIVE_AGE_SECONDS
+        expiry_cutoff = now - SPACE_TRANSCRIPT_KEPT_SECONDS
+        if archive_until <= expiry_cutoff:
+            return {"archived": 0, "bytes_before": 0, "bytes_after": 0, "saved_bytes": 0, "skipped": 0}
+        archived = skipped = bytes_before = bytes_after = 0
+        after, after_id = expiry_cutoff, ""
+        while not self._closed:
+            found = await self._ledger.run(
+                lambda conn, a=after, aid=after_id: [
+                    (str(row["id"]), float(row["last_active_at"]))
+                    for row in self._closed_long_ago(conn, a, aid, archive_until)
+                ]
+            )
+            if not found:
+                break
+            for session_id, _last_active_at in found:
+                if self._closed:
+                    break
+                session = await self._ledger.get_session(session_id)
+                if session is None or session.status == "cleared":
+                    continue
+                directory = self._session_dir_of(session)
+                if directory.name != session_id or directory.parent.name != "sessions":
+                    continue
+                plain_path = directory / TRANSCRIPT_NAME
+                if not await asyncio.to_thread(lambda p=plain_path: p.is_file() and not p.is_symlink()):
+                    continue
+                if not self._hold_files_keeping_idle_timer(session_id):
+                    skipped += 1
+                    continue
+                try:
+                    # Re-check session idle state under file hold before compressing.
+                    still_idle = await self._ledger.run(
+                        lambda conn, sid=session_id: conn.execute(
+                            "SELECT 1 FROM commissions WHERE session_id = ? "
+                            "AND status IN ('queued', 'working', 'waiting_user', 'blocked') LIMIT 1",
+                            (sid,),
+                        ).fetchone()
+                        is None
+                    )
+                    if not still_idle:
+                        skipped += 1
+                        continue
+                    outcome = await asyncio.to_thread(compress_transcript, directory)
+                    if outcome is not None:
+                        before_b, after_b = outcome
+                        archived += 1
+                        bytes_before += before_b
+                        bytes_after += after_b
+                except OSError:
+                    skipped += 1
+                    logger.warning("compressing cold transcript for session %s failed", session_id, exc_info=True)
+                finally:
+                    if self._release_files is not None:
+                        self._release_files(session_id)
+            if len(found) < _CLEAN_BATCH:
+                break
+            after_id, after = found[-1]
+        saved = max(0, bytes_before - bytes_after)
+        if archived:
+            logger.info(
+                "compressed %d cold session transcript(s): %d -> %d bytes (saved %d bytes)",
+                archived,
+                bytes_before,
+                bytes_after,
+                saved,
+            )
+        return {
+            "archived": archived,
+            "bytes_before": bytes_before,
+            "bytes_after": bytes_after,
+            "saved_bytes": saved,
+            "skipped": skipped,
+        }
+
+    async def archive_cold_transcripts_now(self) -> dict[str, Any]:
+        """Immediately gzip-compress eligible inactive transcripts aged 7..30 days."""
+        return await self._archive_cold_transcripts(self._clock())
+
     @staticmethod
     def _record_bytes(directory: Path, measure_fn: Any) -> int:
         total = 0
-        for name in (TRANSCRIPT_NAME, SYSTEM_SNAPSHOT_NAME):
+        for name in (*TRANSCRIPT_NAMES, SYSTEM_SNAPSHOT_NAME):
             path = directory / name
             try:
                 if path.is_file() and not path.is_symlink():

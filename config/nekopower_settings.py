@@ -1750,6 +1750,13 @@ names are too likely to occur by chance."""
 SPACE_PROJECT_IDLE_SECONDS = 30 * 24 * 3600.0
 """How long after its last commission a project is archived."""
 
+SPACE_TRANSCRIPT_ARCHIVE_AGE_SECONDS = 7 * 24 * 3600.0
+"""How long a session stays idle before its raw ``transcript.jsonl`` is
+gzip-compressed in place to ``transcript.jsonl.gz`` (between 7 days and the
+30-day removal window ``SPACE_TRANSCRIPT_KEPT_SECONDS``). Compressed records
+remain readable by ``records.py`` and ``fork.py`` and decompress transparently
+if the session is reopened."""
+
 SPACE_TRANSCRIPT_KEPT_SECONDS = 30 * 24 * 3600.0
 """How long after a commission ended what was said in its session
 (``transcript.jsonl`` and ``outputs/``) is kept. Its review and the entries
@@ -2110,6 +2117,24 @@ in the same reply were written before the group could be read. A client that
 names no reply has a group in hand as soon as it is handed over."""
 
 GATEWAY_TOOL_GROUP_MAX_TOKENS = 2000
+"""Token budget for loading one built-in tool group through ``capability_search``."""
+
+GATEWAY_MCP_TOOL_SCHEMA_MAX_BYTES = 8 * 1024
+"""Maximum serialized JSON byte size for one external MCP tool inputSchema (8 KiB).
+Larger schemas are compacted in place before entering a task agent's context."""
+
+GATEWAY_MCP_TOTAL_SCHEMA_MAX_BYTES = 64 * 1024
+"""Maximum cumulative serialized JSON byte size for external MCP tool schemas
+returned in a single gateway search or namespace browse response (64 KiB)."""
+
+GATEWAY_MCP_NAMESPACE_SUMMARY_MAX_SERVERS = 12
+"""Maximum connected external MCP server namespaces summarized inline on
+``capability_search`` when external MCP servers are attached."""
+
+GATEWAY_MCP_NAMESPACE_SUMMARY_MAX_TOKENS = 240
+"""Token cap for the compact external MCP server namespace summary appended to
+``capability_search`` when external MCP servers are connected (zero tokens
+when none are connected)."""
 """Cap on what loading one group of built-in tools (keyboard and mouse,
 browser) hands a task agent: how the group is used, then the definitions of
 its tools. The groups are not listed up front; a task agent loads one when

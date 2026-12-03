@@ -923,11 +923,10 @@ async def _aone_shot_migration_if_needed(lanlan_name: str) -> None:
 
 
 async def _aone_shot_archive_migration_if_needed(lanlan_name: str) -> None:
-    """Migrate legacy flat ``reflections_archive.json`` → sharded directory.
+    """Migrate legacy flat ``reflections_archive.json`` and ``facts_archive.json`` into sharded dirs.
 
-    Idempotent: a sentinel file inside the new dir guards re-runs.
-    Persona had no flat archive predecessor, so only reflection needs
-    migration here.
+    Idempotent: a sentinel file inside each sharded dir guards re-runs.
+    Persona had no flat archive predecessor.
     """
     try:
         await runtime.reflection_engine.aone_shot_archive_migration(lanlan_name)
@@ -936,6 +935,12 @@ async def _aone_shot_archive_migration_if_needed(lanlan_name: str) -> None:
         # allows the legacy file to remain as fallback if migration fails.
         logger.warning(
             f"[Migration] {lanlan_name}: 旧 reflections_archive 分片迁移失败 (非致命): {e}"
+        )
+    try:
+        await runtime.fact_store.aone_shot_archive_migration(lanlan_name)
+    except Exception as e:
+        logger.warning(
+            f"[Migration] {lanlan_name}: 旧 facts_archive 分片迁移失败 (非致命): {e}"
         )
 
 

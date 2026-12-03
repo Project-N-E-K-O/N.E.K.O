@@ -266,6 +266,18 @@ from .fs import (
     _move,
 )  # noqa: F401
 
+from .external_import import (
+    EXTERNAL_GUIDE_MAX_BYTES,
+    EXTERNAL_GUIDE_MAX_DISCOVERED,
+    EXTERNAL_GUIDE_MAX_REFERENCES,
+    EXTERNAL_GUIDE_SOURCE,
+    ParsedExternalGuide,
+    discover_external_guide_files,
+    import_external_guides_into_space,
+    parse_external_markdown_guide,
+    repair_frontmatter_scalar_fields,
+)  # noqa: F401
+
 # Keep this import at the very bottom: it imports ``manager`` and the mixin
 # modules, which bind this facade module as ``_space_facade`` for
 # late-binding reads of the test-patchable symbols re-exported above.

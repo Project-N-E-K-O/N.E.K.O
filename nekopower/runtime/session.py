@@ -407,6 +407,16 @@ def _drive(coroutine: Any) -> Any:
 class TranscriptStorage(JsonlSessionStorage):
     """The ported storage plus recovery from an append that was cut short."""
 
+    def ensure_uncompressed(self) -> None:
+        """Restore ``transcript.jsonl`` from ``transcript.jsonl.gz`` when reopening a cold session."""
+        if self.path.is_file():
+            return
+        from nekopower.runtime.transcript_io import TRANSCRIPT_ARCHIVE_FILE, decompress_transcript
+
+        if (self.path.parent / TRANSCRIPT_ARCHIVE_FILE).is_file():
+            decompress_transcript(self.path.parent)
+            self._parsed = None
+
     def drop_torn_tail(self) -> bool:
         """Remove an incomplete last line; return whether the file was changed.
 
@@ -418,6 +428,7 @@ class TranscriptStorage(JsonlSessionStorage):
         that was saved is lost. A last line that is complete JSON only lacks
         its newline and is kept.
         """
+        self.ensure_uncompressed()
         with self._locked(exclusive=True):
             try:
                 with self.path.open("rb+") as file:
@@ -513,6 +524,7 @@ class SessionRecorder:
         self.last_id: str | None = None
 
     def _read_blocking(self) -> list[SessionEntry]:
+        self._storage.ensure_uncompressed()
         if self._check_tail:
             self._storage.drop_torn_tail()
             self._check_tail = False
@@ -539,6 +551,7 @@ class SessionRecorder:
     def _append_blocking(self, entry: SessionEntry) -> None:
         # After a failed write the entry may be in the file already; writing
         # it a second time would give the transcript two entries with one id.
+        self._storage.ensure_uncompressed()
         if self._check_tail and self._is_saved_blocking(entry):
             return
         try:
@@ -1968,12 +1981,16 @@ class TaskAgentSession(SessionInbox):
                 self._goal_no_progress.reset()
                 self._goal_idle_wrapup_rounds = 0
                 # Paused goal resumes only on real direct human input (MULTI-13).
-                if self.goals.current is not None and self.goals.current.phase == "paused":
-                    try:
-                        self.goals.resume(self.goals.current)
-                    except ToolError:
-                        # Goal may have transitioned concurrently; keep current phase.
-                        logger.debug("session %s: could not resume paused goal", self.session_id)
+                # Cold-restored active goals stay deferred until a real human turn arrives.
+                if self.goals.current is not None:
+                    if self.goals.current.phase == "paused":
+                        try:
+                            self.goals.resume(self.goals.current)
+                        except ToolError:
+                            # Goal may have transitioned concurrently; keep current phase.
+                            logger.debug("session %s: could not resume paused goal", self.session_id)
+                    elif self.goals.current.deferred:
+                        self.goals.clear_deferral()
                 gateway = self._gateway
                 if opening:
                     lang_match = _REPLY_LANGUAGE_RE.search(message.text)
@@ -5897,10 +5914,15 @@ class TaskAgentSession(SessionInbox):
                     )
                     # Let max_goal_rounds take precedence when the round limit is already exhausted.
                     if no_progress and active_goal.rounds_started < active_goal.max_goal_rounds:
+                        reason_detail = (
+                            "no tool calls across consecutive continuation rounds"
+                            if self._goal_no_progress.last_reason == "empty_rounds"
+                            else "every tool call failed across consecutive continuation rounds"
+                        )
                         self.goals.block(
                             active_goal,
                             "no-progress",
-                            "no progress across consecutive continuation rounds",
+                            f"no progress across consecutive continuation rounds ({reason_detail})",
                         )
                     elif self._round_tool_calls == 0:
                         self._goal_idle_wrapup_rounds += 1
