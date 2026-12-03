@@ -103,7 +103,6 @@ from .fence import cloud_apply_fence
 from .snapshots import (
     _build_local_character_snapshot,
     _collect_cloudsave_binding_payloads,
-    _collect_cloudsave_catalog_entries,
     _load_cloudsave_character_payloads,
     _load_cloudsave_character_unit,
     _stage_single_character_cloudsave_entries,
@@ -534,12 +533,19 @@ _CHARACTER_DESCRIPTOR_FILENAMES = frozenset({"profile.json", "binding.json", "me
 
 
 def _character_descriptor_owner(relative_path: str) -> str | None:
-    """Return the character name when ``relative_path`` is a character-level cloud descriptor."""
+    """Return the character name when ``relative_path`` is a sharded per-character cloud descriptor.
+
+    Top-level ``bindings/<name>.json`` is deliberately excluded because
+    ``import_local_cloudsave_snapshot`` validates that ``bindings/*.json``,
+    ``catalog/catgirls_index.json``, and ``profiles/characters.json`` share the
+    exact same character set. Keeping ``characters/<name>/(profile|binding|meta).json``
+    is sufficient for ``_load_cloudsave_character_payloads``,
+    ``_load_cloudsave_character_unit``, and single-character restore during the
+    grace window without breaking full-snapshot import consistency.
+    """
     parts = relative_path.split("/")
     if len(parts) == 3 and parts[0] == "characters" and parts[2] in _CHARACTER_DESCRIPTOR_FILENAMES:
         return parts[1]
-    if len(parts) == 2 and parts[0] == "bindings" and parts[1].endswith(".json"):
-        return parts[1][:-5]
     return None
 
 
@@ -584,9 +590,11 @@ def _evaluate_delete_safety_net(
     the corresponding file is actually staged under ``new_name`` (otherwise the
     missing file still goes through the grace buffer and deletion quota). While
     any managed memory file of a character is deferred in the grace window, its
-    cloud recovery descriptors (``profile.json``, ``binding.json``, ``meta.json``,
-    ``bindings/<name>.json``) are deferred alongside it so the user can still
-    discover and restore the character until the grace window expires.
+    sharded cloud recovery descriptors (``characters/<name>/profile.json``,
+    ``binding.json``, ``meta.json``) are deferred alongside it so single-character
+    discovery and restore keep working until the grace window expires, while
+    top-level ``profiles/characters.json``, ``catalog/catgirls_index.json``, and
+    ``bindings/*.json`` stay strictly aligned for full-snapshot imports.
 
     When ``scoped_character_name`` is set (single-character upload), pending
     deletion timers belonging to other characters are preserved verbatim.
@@ -2018,35 +2026,6 @@ def export_local_cloudsave_snapshot(
             operation="export",
             on_block_pending=lambda p: _persist_pending_deletions_only(config_manager, cloud_state, p),
         )
-        deferred_characters = {
-            parsed[0]
-            for rel in deferred_deletions
-            if (parsed := _logical_managed_memory_delete_key(rel)) is not None
-        }
-        if deferred_characters:
-            existing_catalog_entries = _collect_cloudsave_catalog_entries(config_manager)
-            retained_catalog_names = sorted(
-                name
-                for name in deferred_characters
-                if name not in set(character_names) and name in existing_catalog_entries
-            )
-            if retained_catalog_names:
-                catalog_payload = _load_json_if_exists(staged_entries["catalog/catgirls_index.json"])
-                if isinstance(catalog_payload, dict) and isinstance(catalog_payload.get("characters"), list):
-                    existing_names = {
-                        str(item.get("character_name") or "")
-                        for item in catalog_payload["characters"]
-                        if isinstance(item, dict)
-                    }
-                    for retained_name in retained_catalog_names:
-                        if retained_name not in existing_names:
-                            catalog_payload["characters"].append(deepcopy(existing_catalog_entries[retained_name]))
-                    catalog_payload["characters"].sort(key=lambda item: str(item.get("character_name") or ""))
-                    staged_entries["catalog/catgirls_index.json"] = _stage_json_file(
-                        stage_root,
-                        "catalog/catgirls_index.json",
-                        catalog_payload,
-                    )
         if deferred_deletions:
             logger.warning(
                 "cloudsave export: deferring %d local memory deletion(s) during %.0fs grace window",
@@ -2370,8 +2349,17 @@ def import_local_cloudsave_snapshot(
             sorted({character_name for character_name, _, _ in memory_entries})
         )
         _raise_for_name_audit(memory_name_audit, context="import memory")
+        applied_character_name_set = set(applied_character_names)
         for character_name, filename, staged_path in memory_entries:
             if character_name in tombstone_names:
+                continue
+            if (
+                snapshot_kind == SNAPSHOT_KIND_FULL_RUNTIME
+                and character_name not in applied_character_name_set
+            ):
+                # Deferred grace-window memory files for characters absent from profiles/characters.json
+                # stay recoverable via single-character cloudsave download without creating orphan dirs
+                # during a full-runtime snapshot import.
                 continue
             runtime_targets[Path(config_manager.memory_dir) / character_name / filename] = staged_path
 

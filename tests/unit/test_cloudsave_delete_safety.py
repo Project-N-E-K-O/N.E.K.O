@@ -413,7 +413,8 @@ def test_cloudsave_grace_window_retains_character_recovery_entry_and_cleans_up_a
     cm.save_characters(chars2, bypass_write_fence=True)
     (Path(cm.memory_dir) / "Cara" / "facts.json").unlink()
 
-    # During 30s grace window, Cara's descriptors + catalog entry + memory stay discoverable and loadable.
+    # During 30s grace window, Cara's descriptors + memory stay discoverable/restorable via single-character
+    # cloudsave unit AND a full-runtime snapshot import still succeeds cleanly without catalog/bindings mismatch.
     now[0] = 8010.0
     res_grace = cloudsave_runtime.export_local_cloudsave_snapshot(cm, now_fn=lambda: now[0])
     assert "characters/Cara/profile.json" in res_grace["deferred_deletions"]
@@ -422,6 +423,21 @@ def test_cloudsave_grace_window_retains_character_recovery_entry_and_cleans_up_a
     assert detail is not None
     assert detail["item"]["relation_state"] == "cloud_only"
     assert "download" in detail["item"]["available_actions"]
+
+    import shutil
+
+    # Verify full-runtime import succeeds during the grace window (3-way consistency preserved).
+    target_cm = _make_config_manager(tmp_path / "full_import_target")
+    shutil.rmtree(target_cm.cloudsave_dir, ignore_errors=True)
+    shutil.copytree(cm.cloudsave_dir, target_cm.cloudsave_dir)
+    cloudsave_runtime.import_local_cloudsave_snapshot(target_cm)
+    assert set((target_cm.load_characters().get("猫娘") or {}).keys()) == {"Alice", "Bob"}
+    assert not (Path(target_cm.memory_dir) / "Cara").exists()
+
+    # And single-character cloudsave download restores Cara + Cara's deferred facts.json completely.
+    cloudsave_runtime.import_cloudsave_character_unit(target_cm, "Cara", overwrite=True)
+    assert "Cara" in (target_cm.load_characters().get("猫娘") or {})
+    assert json.loads((Path(target_cm.memory_dir) / "Cara" / "facts.json").read_text(encoding="utf-8"))[0]["id"] == "f-Cara"
 
     # After 30s grace expires, Cara's descriptors and memory files are cleaned up together.
     now[0] = 8050.0
@@ -472,3 +488,14 @@ def test_cloudsave_rename_does_not_exempt_missing_memory_file(tmp_path):
     assert "memory/Bob/facts.json" in res["deferred_deletions"]
     assert (cm.cloudsave_dir / "memory" / "Bob" / "facts.json").is_file()
     assert (cm.cloudsave_dir / "characters" / "Bob" / "profile.json").is_file()
+
+    # Full-runtime snapshot import succeeds cleanly during the grace window (catalog/bindings match profiles),
+    # and Bob remains recoverable via single-character cloudsave download until grace expires.
+    target_cm = _make_config_manager(tmp_path / "rename_full_import_target")
+    shutil.rmtree(target_cm.cloudsave_dir, ignore_errors=True)
+    shutil.copytree(cm.cloudsave_dir, target_cm.cloudsave_dir)
+    cloudsave_runtime.import_local_cloudsave_snapshot(target_cm)
+    assert set((target_cm.load_characters().get("猫娘") or {}).keys()) == {"Alice", "Bobby"}
+    assert cloudsave_runtime.build_cloudsave_character_detail(target_cm, "Bob") is not None
+    cloudsave_runtime.import_cloudsave_character_unit(target_cm, "Bob", overwrite=True)
+    assert json.loads((Path(target_cm.memory_dir) / "Bob" / "facts.json").read_text(encoding="utf-8"))[0]["id"] == "f1"
