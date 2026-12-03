@@ -2388,6 +2388,8 @@ def test_split_clauses_handles_nul_bytes_and_extract_ignores_game_words_inside_q
         _fact("m_novel", "在《三体》里读到黑暗森林法则", created=day_quoted),
         _fact("m_scifi", "在《星际穿越》里主角穿过了虫洞", created=day_quoted),
         _fact("m_boss", 'I watched the movie "Titanic" with my boss.', created=day_quoted),
+        _fact("m_ach", "《星际穿越》的主角有一项重大成就", created=day_quoted),
+        _fact("m_ach_en", 'Her greatest achievement in "Interstellar" inspired everyone.', created=day_quoted),
         _fact("m3", "在游戏里击败了地下城 Boss", created=day_quoted),
     ]
     raw_movie = [
@@ -2397,7 +2399,9 @@ def test_split_clauses_handles_nul_bytes_and_extract_ignores_game_words_inside_q
         {"index": 3, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
         {"index": 4, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
         {"index": 5, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
-        {"index": 6, "action": "archive_cold", "title": "Terraria", "title_source": "same_day_context", "unknown_title": False},
+        {"index": 6, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
+        {"index": 7, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
+        {"index": 8, "action": "archive_cold", "title": "Terraria", "title_source": "same_day_context", "unknown_title": False},
     ]
     out_movie = legacy_ingame_cleanup.validate_batch_decisions(batch_movie, raw_movie)
     assert out_movie is not None
@@ -2409,6 +2413,9 @@ def test_split_clauses_handles_nul_bytes_and_extract_ignores_game_words_inside_q
         ("g1_gacha", "在《游戏王：大师决斗》里抽到了稀有卡"),
         ("g1_act", "在《动物森友会》里抓了蝴蝶"),
         ("g1_play", "玩《星海工坊》很解压"),
+        ("g1_ach_zh", "在《星海工坊》解锁了全成就"),
+        ("g1_ach_zh2", "在《空洞骑士》解锁了一个隐藏成就"),
+        ("g1_ach_en", 'unlocked all achievements in "Hades"'),
     ):
         batch_game_quote = [
             _fact("g0", "在 Terraria 里建了传送塔", created=day_quoted),
