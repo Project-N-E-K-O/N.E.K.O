@@ -117,11 +117,13 @@ During memory-server startup, the runtime:
 
 1. creates the managers, `EventLog`, and `Reconciler`;
 2. registers the current evidence/lifecycle handlers;
-3. finishes any interrupted Memory Browser snapshot restore
+3. tries to finish any interrupted Memory Browser snapshot restore
    (`Reconciler.arun_pending_ahead(name, "memory.snapshot_restored")`) before
    the persona check can rewrite `persona.json`; a character whose restore
    raises an error skips that persona check for this start (a `False` return,
-   such as no record still in effect, does not skip it). This runs the
+   such as no record still in effect, does not skip it). A restore that was
+   only partly applied and whose snapshot is gone is not in effect, so it is
+   skipped rather than finished and the persona check still runs. This runs the
    handler without moving the sentinel, so the full reconcile replays the
    record again in order as a no-op;
 4. reconciles every configured character, awaited to completion;
