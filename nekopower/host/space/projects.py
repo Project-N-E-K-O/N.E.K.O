@@ -351,7 +351,8 @@ class ProjectsMixin:
                             try:
                                 newest = max(newest, item.stat().st_mtime)
                             except OSError:
-                                pass
+                                # Review file may disappear concurrently; skip mtime update.
+                                continue
                 except OSError:
                     has_reviews = False
                 if not summary and not has_reviews:
@@ -409,7 +410,8 @@ class ProjectsMixin:
                             try:
                                 newest = max(newest, item.stat().st_mtime)
                             except OSError:
-                                pass
+                                # Review file may disappear concurrently; skip mtime update.
+                                continue
                 except OSError:
                     review_count = 0
                 has_removed = False
