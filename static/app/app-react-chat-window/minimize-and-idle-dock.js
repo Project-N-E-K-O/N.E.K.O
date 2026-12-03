@@ -1505,18 +1505,36 @@
     }
 
     function resolveTaskOutcomeBrief(task) {
-        if (task && task.ui_notice && typeof task.ui_notice === 'object') {
+        if (!task || typeof task !== 'object') return '';
+        if (window.AgentHUD && typeof window.AgentHUD._resolveTaskOutcomeText === 'function') {
+            var resolved = window.AgentHUD._resolveTaskOutcomeText(task);
+            if (resolved && resolved.text) return resolved.text;
+        }
+        var rawBrief = typeof task.outcome_brief === 'string' ? task.outcome_brief.trim() : '';
+        if (task.ui_notice && typeof task.ui_notice === 'object') {
+            var hadPrefix = Boolean(
+                task.ui_notice.has_prefix === true
+                || (typeof task.ui_notice.prefix_text === 'string' && task.ui_notice.prefix_text.trim())
+            );
+            var rendered = '';
             if (window.AgentHUD && typeof window.AgentHUD._renderUiNotice === 'function') {
-                var rendered = window.AgentHUD._renderUiNotice(task.ui_notice);
-                if (rendered) return rendered;
+                rendered = window.AgentHUD._renderUiNotice(task.ui_notice, { excludePrefix: true });
             } else if (typeof window.translateUiNotice === 'function') {
                 try {
-                    var ext = window.translateUiNotice(task.ui_notice);
-                    if (typeof ext === 'string' && ext.trim()) return ext.trim();
+                    var arg = Object.prototype.hasOwnProperty.call(task.ui_notice, 'prefix_text')
+                        ? Object.assign({}, task.ui_notice, { prefix_text: '' })
+                        : task.ui_notice;
+                    var ext = window.translateUiNotice(arg);
+                    if (typeof ext === 'string' && ext.trim()) rendered = ext.trim();
                 } catch (_) { /* fall through */ }
             }
+            if (rendered) {
+                var isFailureLike = task.status === 'failed' || task.status === 'blocked';
+                if (!hadPrefix || isFailureLike) return rendered;
+                return rawBrief || rendered;
+            }
         }
-        return task && typeof task.outcome_brief === 'string' ? task.outcome_brief.trim() : '';
+        return rawBrief;
     }
 
     function extractQuestionPreviewLine(question) {

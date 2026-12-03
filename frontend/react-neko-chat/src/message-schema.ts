@@ -284,6 +284,7 @@ export interface UiNoticeNode {
   fallback?: string;
   parts?: Array<string | UiNoticeNode>;
   prefix_text?: string;
+  has_prefix?: boolean;
   joiner?: string;
 }
 
@@ -294,6 +295,7 @@ export const uiNoticeNodeSchema: z.ZodType<UiNoticeNode> = z.lazy(() =>
     fallback: z.string().optional(),
     parts: z.array(z.union([z.string(), uiNoticeNodeSchema])).optional(),
     prefix_text: z.string().optional(),
+    has_prefix: z.boolean().optional(),
     joiner: z.string().optional(),
   }),
 );

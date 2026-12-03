@@ -5430,9 +5430,11 @@
                             } catch (_) { translated = ''; }
                             if (translated) {
                                 if (resolved) {
-                                    Object.keys(resolved).forEach(function (name) {
-                                        var val = resolved[name] == null ? '' : String(resolved[name]);
-                                        translated = translated.split('{{' + name + '}}').join(val).split('{' + name + '}').join(val);
+                                    translated = translated.replace(/\{\{([a-zA-Z0-9_]+)\}\}|\{([a-zA-Z0-9_]+)\}/g, function (match, dbl, sgl) {
+                                        var name = dbl || sgl || '';
+                                        return Object.prototype.hasOwnProperty.call(resolved, name)
+                                            ? (resolved[name] == null ? '' : String(resolved[name]))
+                                            : match;
                                     });
                                 }
                                 return translated;
@@ -5471,14 +5473,25 @@
                         var notifTaskId = response.task_id || response.commission_id || '';
                         if (notifTaskId && window._agentTaskMap && window._agentTaskMap.has(notifTaskId)) {
                             var targetTask = window._agentTaskMap.get(notifTaskId);
-                            var brief = extractNotificationOutcomeBrief(notifMsg);
+                            var rawRespBrief = typeof response.outcome_brief === 'string' ? response.outcome_brief.trim() : '';
+                            var brief = rawRespBrief || extractNotificationOutcomeBrief(notifMsg);
                             var hasNoticeObj = Boolean(response.ui_notice && typeof response.ui_notice === 'object');
                             var needsBrief = Boolean(targetTask && brief && !(typeof targetTask.outcome_brief === 'string' && targetTask.outcome_brief.trim()));
                             var needsNotice = Boolean(targetTask && hasNoticeObj && !targetTask.ui_notice);
                             if (targetTask && (needsBrief || needsNotice)) {
                                 var taskPatch = {};
                                 if (needsBrief) taskPatch.outcome_brief = brief;
-                                if (needsNotice) taskPatch.ui_notice = response.ui_notice;
+                                if (needsNotice) {
+                                    var hudNotice = Object.assign({}, response.ui_notice);
+                                    if (typeof hudNotice.prefix_text === 'string' && hudNotice.prefix_text.trim()) {
+                                        delete hudNotice.prefix_text;
+                                        delete hudNotice.joiner;
+                                        hudNotice.has_prefix = true;
+                                    } else {
+                                        delete hudNotice.prefix_text;
+                                    }
+                                    taskPatch.ui_notice = hudNotice;
+                                }
                                 var updatedTarget = Object.assign({}, targetTask, taskPatch);
                                 window._agentTaskMap.set(notifTaskId, updatedTarget);
                                 var mergedTasks = Array.from(window._agentTaskMap.values());

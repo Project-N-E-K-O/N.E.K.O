@@ -669,9 +669,11 @@ function _renderAgentHudUiNoticePart(part, depth) {
         }
         if (translated) {
             if (resolved) {
-                Object.keys(resolved).forEach(function (name) {
-                    const val = resolved[name] == null ? '' : String(resolved[name]);
-                    translated = translated.split('{{' + name + '}}').join(val).split('{' + name + '}').join(val);
+                translated = translated.replace(/\{\{([a-zA-Z0-9_]+)\}\}|\{([a-zA-Z0-9_]+)\}/g, function (match, dbl, sgl) {
+                    const name = dbl || sgl || '';
+                    return Object.prototype.hasOwnProperty.call(resolved, name)
+                        ? (resolved[name] == null ? '' : String(resolved[name]))
+                        : match;
                 });
             }
             return translated;
@@ -681,21 +683,48 @@ function _renderAgentHudUiNoticePart(part, depth) {
     return typeof part.fallback === 'string' ? part.fallback : '';
 }
 
-window.AgentHUD._renderUiNotice = function (notice) {
+window.AgentHUD._renderUiNotice = function (notice, opts) {
     if (!notice || typeof notice !== 'object') return '';
+    const excludePrefix = Boolean(opts && opts.excludePrefix);
     if (typeof window.translateUiNotice === 'function') {
         try {
-            const custom = window.translateUiNotice(notice);
+            const arg = excludePrefix && Object.prototype.hasOwnProperty.call(notice, 'prefix_text')
+                ? Object.assign({}, notice, { prefix_text: '' })
+                : notice;
+            const custom = window.translateUiNotice(arg);
             if (typeof custom === 'string' && custom.trim()) return custom.trim();
         } catch (_) { /* fall through to built-in renderer */ }
     }
     const uiBody = Array.isArray(notice.parts)
         ? notice.parts.map(function (child) { return _renderAgentHudUiNoticePart(child, 1); }).join('')
         : _renderAgentHudUiNoticePart(notice, 0);
-    const uiPrefix = typeof notice.prefix_text === 'string' ? notice.prefix_text : '';
+    const uiPrefix = (!excludePrefix && typeof notice.prefix_text === 'string') ? notice.prefix_text : '';
     const uiJoiner = typeof notice.joiner === 'string' ? notice.joiner : '\n\n';
     const combined = uiPrefix && uiBody ? (uiPrefix + uiJoiner + uiBody) : (uiBody || uiPrefix);
     return typeof combined === 'string' ? combined.trim() : '';
+};
+
+window.AgentHUD._resolveTaskOutcomeText = function (task) {
+    if (!task || typeof task !== 'object') return { text: '', extraTooltip: '' };
+    const rawBrief = typeof task.outcome_brief === 'string' ? task.outcome_brief.trim() : '';
+    const notice = task.ui_notice && typeof task.ui_notice === 'object' ? task.ui_notice : null;
+    const noticeBody = notice ? this._renderUiNotice(notice, { excludePrefix: true }) : '';
+    const hadPrefix = Boolean(
+        notice && (notice.has_prefix === true || (typeof notice.prefix_text === 'string' && notice.prefix_text.trim()))
+    );
+    if (!noticeBody) return { text: rawBrief, extraTooltip: '' };
+    if (!hadPrefix) return { text: noticeBody, extraTooltip: '' };
+    const isFailureLike = task.status === 'failed' || task.status === 'blocked';
+    if (isFailureLike) {
+        return {
+            text: noticeBody,
+            extraTooltip: rawBrief && rawBrief !== noticeBody ? rawBrief : ''
+        };
+    }
+    return {
+        text: rawBrief || noticeBody,
+        extraTooltip: rawBrief && noticeBody && rawBrief !== noticeBody ? noticeBody : ''
+    };
 };
 
 // New cards and differential updates share this path so the visible text and
@@ -705,10 +734,8 @@ window.AgentHUD._syncTaskDescriptionRow = function (card, task, isRunning) {
     const rawDesc = this._getTaskRawDesc(task);
     const shortDesc = rawDesc ? window.AgentHUD._shortenDesc(rawDesc) : '';
     const doingText = typeof task.doing === 'string' ? task.doing.trim() : '';
-    const noticeText = task.ui_notice && typeof task.ui_notice === 'object'
-        ? this._renderUiNotice(task.ui_notice)
-        : '';
-    const outcomeText = noticeText || (typeof task.outcome_brief === 'string' ? task.outcome_brief.trim() : '');
+    const resolvedOutcome = this._resolveTaskOutcomeText(task);
+    const outcomeText = resolvedOutcome.text;
     const isTerminal = task.status === 'completed' || task.status === 'failed' || task.status === 'blocked' || task.status === 'cancelled';
 
     let displayMode = 'desc';
@@ -721,7 +748,13 @@ window.AgentHUD._syncTaskDescriptionRow = function (card, task, isRunning) {
     } else if (isTerminal && outcomeText) {
         displayMode = 'outcome';
         displayText = outcomeText;
-        tooltipText = rawDesc && rawDesc !== outcomeText ? `${rawDesc}\n${outcomeText}` : outcomeText;
+        const tooltipParts = [];
+        if (rawDesc && rawDesc !== outcomeText) tooltipParts.push(rawDesc);
+        tooltipParts.push(outcomeText);
+        if (resolvedOutcome.extraTooltip && resolvedOutcome.extraTooltip !== rawDesc) {
+            tooltipParts.push(resolvedOutcome.extraTooltip);
+        }
+        tooltipText = tooltipParts.join('\n');
     }
 
     let descRow = card.querySelector('.task-card-desc');

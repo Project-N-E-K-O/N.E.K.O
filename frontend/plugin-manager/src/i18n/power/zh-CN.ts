@@ -1350,6 +1350,8 @@ const messages: PowerMessages = {
       classic_genki: '经典元气猫娘',
       tsundere_helper: '傲娇毒舌小猫',
       elegant_butler: '优雅全能管家',
+      venomous_jirai_girl: '毒舌地雷妹',
+      silly_tang_cat: '智障小唐猫',
     },
     pending: {
       title: '待确认设置变更（{count}）',

@@ -743,4 +743,66 @@ describe('MinimizedChatMessageReport & Compact caption blind-spot fixes', () => 
     });
     expect(getCompactMessagePreview([mutedTextOnly])).toBeNull();
   });
+
+  it('omits uiNotice prefix_text from highlights/preview and keeps distinct errorPreview alongside localized uiNotice', () => {
+    const dict: Record<string, string> = {
+      'agent.hudNotice.treeLanded.files': '已将 {{count}} 个文件落地到工作目录。',
+      'agent.hudNotice.treeNotLanded.conflicts': '改动未能落地到项目目录。',
+    };
+    vi.stubGlobal('t', (key: string) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key));
+    try {
+      const landedMsg = makeMessage([makeOutcomeBlock({
+        commissionId: 'c-tree-outcome',
+        status: 'completed',
+        title: 'Refactor auth',
+        highlights: ['Fixed token refresh', 'Added unit tests'],
+        uiNotice: {
+          prefix_text: '# Detailed Markdown Report\n\nLong raw body that must not become a highlight chip.',
+          joiner: '\n\n',
+          parts: [{
+            key: 'agent.hudNotice.treeLanded.files',
+            params: { count: 2 },
+            fallback: 'Landed 2 files.',
+          }],
+        },
+      })]);
+      const landedView = render(
+        <MessageBlockView block={landedMsg.blocks[0]} message={landedMsg} presentation="card" />,
+      );
+      const landedChips = Array.from(landedView.container.querySelectorAll('.task-outcome-chip')).map((n) => n.textContent);
+      expect(landedChips).toEqual(['Fixed token refresh', 'Added unit tests', '已将 2 个文件落地到工作目录。']);
+      expect(landedView.container.textContent).not.toContain('# Detailed Markdown Report');
+      expect(getCompactMessagePreview([landedMsg])?.text).toBe('Refactor auth · Fixed token refresh');
+      landedView.unmount();
+
+      const blockedMsg = makeMessage([makeOutcomeBlock({
+        commissionId: 'c-tree-blocked',
+        status: 'blocked',
+        title: 'Apply patch',
+        highlights: ['Updated config'],
+        errorPreview: 'Merge conflict in config/settings.py',
+        uiNotice: {
+          prefix_text: '# Report\n\nRaw report body',
+          joiner: '\n\n',
+          parts: [{
+            key: 'agent.hudNotice.treeNotLanded.conflicts',
+            fallback: 'Changes were not landed.',
+          }],
+        },
+      })]);
+      const blockedView = render(
+        <MessageBlockView block={blockedMsg.blocks[0]} message={blockedMsg} presentation="card" />,
+      );
+      const blockedChips = Array.from(blockedView.container.querySelectorAll('.task-outcome-chip')).map((n) => n.textContent);
+      expect(blockedChips).toEqual(['改动未能落地到项目目录。', 'Updated config']);
+      fireEvent.click(blockedView.container.querySelector('[data-task-outcome-error-toggle]') as HTMLButtonElement);
+      const errBody = blockedView.container.querySelector('[data-task-outcome-error-body]')?.textContent;
+      expect(errBody).toContain('改动未能落地到项目目录。');
+      expect(errBody).toContain('Merge conflict in config/settings.py');
+      expect(errBody).not.toContain('# Report');
+      blockedView.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

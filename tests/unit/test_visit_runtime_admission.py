@@ -4960,8 +4960,8 @@ async def test_peer_blocked_while_its_name_is_read_is_not_installed(tmp_path, mo
     side.deps.load_blocklist = blocklist
     real_clean = type(rt)._clean_peer_name
 
-    async def clean_then_block(self, raw, uid):
-        name = await real_clean(self, raw, uid)
+    async def clean_then_block(self, raw):
+        name = await real_clean(self, raw)
         entries.append(BlockEntry(visit_uid=GUEST_UID, display_name_at_block="x", blocked_at=NOW))
         assert await display_socket.end_visits_with_peer(GUEST_UID) == 0      # Hook still cannot find it.
         return name

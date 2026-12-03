@@ -2059,16 +2059,19 @@ async def chat(request: Request):
         )
 
     warning: str | None = None
-    try:
-        parsed = _loads_json_lenient(content)
-    except json.JSONDecodeError as exc:
-        # The LLM sometimes forgets JSON mode and returns bare text. Do not fail the entire
-        # request: return it unchanged as reply; if the user requested field edits,
-        # provider-agnostic action recovery below attempts to supply actions.
-        logger.warning("card-assist/chat: bad JSON from LLM: %s; raw[:200]=%s",
-                       exc, (content or "")[:200])
+    if not (content or "").strip():
         parsed = None
-        warning = "llm_bad_json"
+    else:
+        try:
+            parsed = _loads_json_lenient(content)
+        except json.JSONDecodeError as exc:
+            # The LLM sometimes forgets JSON mode and returns bare text. Do not fail the entire
+            # request: return it unchanged as reply; if the user requested field edits,
+            # provider-agnostic action recovery below attempts to supply actions.
+            logger.warning("card-assist/chat: bad JSON from LLM: %s; raw[:200]=%s",
+                           exc, (content or "")[:200])
+            parsed = None
+            warning = "llm_bad_json"
 
     reply = ""
     actions: list[dict] = []
@@ -2127,7 +2130,7 @@ async def chat(request: Request):
         # The LLM returned neither reply nor actions: emit a structured warning so the frontend renders
         # localized placeholder copy without injecting a fake assistant turn into chat history.
         reply = ""
-        warning = "llm_empty_reply"
+        warning = warning or "llm_empty_reply"
 
     response_payload = {
         "success": True,

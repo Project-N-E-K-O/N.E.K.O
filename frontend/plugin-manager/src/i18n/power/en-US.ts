@@ -1357,6 +1357,8 @@ const messages = {
       classic_genki: 'Classic Genki Neko',
       tsundere_helper: 'Tsundere Helper',
       elegant_butler: 'Elegant Butler',
+      venomous_jirai_girl: 'Venomous Jirai Girl',
+      silly_tang_cat: 'Silly Tang Cat',
     },
     pending: {
       title: 'Pending confirmations ({count})',

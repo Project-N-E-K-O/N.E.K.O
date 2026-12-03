@@ -930,4 +930,51 @@ describe('what the task agents a task agent started ask', () => {
       delete window.t;
     }
   });
+
+  it('keeps HUD compact rows concise for worktree ui_notice with prefix_text/has_prefix and interpolates single-pass', () => {
+    const dict: Record<string, string> = {
+      'agent.taskHud.title': '任务',
+      'agent.hudNotice.treeLanded.files': '已将 {{count}} 个文件落地到工作目录。',
+      'agent.hudNotice.treeNotLanded.conflicts': '改动未能落地（冲突：{{detail}}，涉及 {{other}}）。',
+    };
+    window.t = (key) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key);
+    try {
+      const landedTask = task('c-tree-done', {
+        status: 'completed',
+        outcome_brief: '已完成认证逻辑重构',
+        ui_notice: {
+          prefix_text: '# Full Report Heading\n\nLong markdown body that must not replace outcome_brief',
+          joiner: '\n\n',
+          parts: [{
+            key: 'agent.hudNotice.treeLanded.files',
+            params: { count: 3 },
+            fallback: 'Landed 3 files.',
+          }],
+        },
+      });
+      const blockedTask = task('c-tree-blocked', {
+        status: 'blocked',
+        outcome_brief: '尝试更新配置但遇到冲突',
+        ui_notice: {
+          has_prefix: true,
+          parts: [{
+            key: 'agent.hudNotice.treeNotLanded.conflicts',
+            params: { detail: 'literal {other}', other: 'auth.ts' },
+            fallback: 'Changes were not landed.',
+          }],
+        },
+      });
+
+      show([landedTask, blockedTask]);
+      const landedDesc = card('c-tree-done').querySelector('.task-card-desc');
+      expect(landedDesc?.textContent).toBe('已完成认证逻辑重构');
+      expect(landedDesc?.textContent).not.toContain('# Full Report Heading');
+      expect(landedDesc?.getAttribute('title')).toContain('已将 3 个文件落地到工作目录。');
+
+      const blockedDesc = card('c-tree-blocked').querySelector('.task-card-desc');
+      expect(blockedDesc?.textContent).toBe('改动未能落地（冲突：literal {other}，涉及 auth.ts）。');
+    } finally {
+      delete window.t;
+    }
+  });
 });

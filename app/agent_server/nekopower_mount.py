@@ -297,11 +297,20 @@ class HudTasks:
         *,
         outcome_brief: str = "",
     ) -> Optional[Dict[str, Any]]:
-        """Attach a structured ``ui_notice`` (and English fallback brief) to an ended HUD task."""
+        """Attach a structured ``ui_notice`` (and English fallback brief) to an ended HUD task.
+
+        Compact HUD rows only need localized notice parts plus ``outcome_brief``; strip any
+        long report body carried in ``prefix_text`` and record ``has_prefix`` so the frontend
+        knows ``outcome_brief`` summarizes a real report rather than duplicating ``parts``.
+        """
         if not commission_id or not isinstance(ui_notice, dict) or not ui_notice:
             return None
         brief = str(outcome_brief or "").strip()
         notice_copy = dict(ui_notice)
+        raw_prefix = notice_copy.pop("prefix_text", None)
+        if isinstance(raw_prefix, str) and raw_prefix.strip():
+            notice_copy.pop("joiner", None)
+            notice_copy["has_prefix"] = True
         self._ui_notices[commission_id] = (notice_copy, brief)
         while len(self._ui_notices) > 256:
             self._ui_notices.pop(next(iter(self._ui_notices)))

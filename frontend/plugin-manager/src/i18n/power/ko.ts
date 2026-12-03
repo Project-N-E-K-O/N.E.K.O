@@ -1350,6 +1350,8 @@ const messages: PowerMessages = {
       classic_genki: '정석 발랄 네코',
       tsundere_helper: '츤데레 도우미',
       elegant_butler: '우아한 만능 집사',
+      venomous_jirai_girl: '독설 지뢰계 소녀',
+      silly_tang_cat: '바보 탕캣',
     },
     pending: {
       title: '확인 대기 중인 설정 변경 ({count})',

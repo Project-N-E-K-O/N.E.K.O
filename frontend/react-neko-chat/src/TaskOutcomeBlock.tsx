@@ -3,7 +3,13 @@ import { i18n } from './i18n';
 import MessageImageBlock from './MessageImageBlock';
 import { usePowerDetailOpener, type OpenPowerDetailHandler } from './PowerDetailContext';
 import type { ChatMessage, PowerDetailRef, TaskOutcomeBlock as TaskOutcomeBlockData } from './message-schema';
-import { firstUiNoticeLine, renderUiNotice, renderUiNoticeFallback } from './uiNotice';
+import {
+  firstUiNoticeLine,
+  hasUiNoticePrefix,
+  renderUiNoticeFallback,
+  renderUiNoticeParts,
+  renderUiNoticePartsFallback,
+} from './uiNotice';
 
 const STATUS_META: Record<TaskOutcomeBlockData['status'], { key: string; fallback: string }> = {
   completed: { key: 'agent.taskOutcome.statusCompleted', fallback: 'Completed' },
@@ -59,28 +65,47 @@ export default function TaskOutcomeBlock({
     'data-compact-no-drag': 'true',
   } : {});
 
-  const localizedNotice = renderUiNotice(block.uiNotice);
-  const noticeLine = firstUiNoticeLine(localizedNotice);
+  const hasPrefix = hasUiNoticePrefix(block.uiNotice);
+  const noticeParts = renderUiNoticeParts(block.uiNotice);
+  const noticeLine = firstUiNoticeLine(noticeParts);
   const rawHighlights = block.highlights ?? [];
+  const isFailureLike = block.status === 'failed' || block.status === 'blocked';
   let highlights: string[];
   if (noticeLine) {
-    const fallbackNotice = renderUiNoticeFallback(block.uiNotice);
-    const fallbackLine = firstUiNoticeLine(fallbackNotice);
+    const fallbackParts = renderUiNoticePartsFallback(block.uiNotice);
+    const fallbackPartsLine = firstUiNoticeLine(fallbackParts);
+    const fallbackFull = renderUiNoticeFallback(block.uiNotice);
+    const fallbackFullLine = firstUiNoticeLine(fallbackFull);
     const extraHighlights = rawHighlights.filter((item) => {
       const trimmed = item.trim();
-      if (!trimmed || trimmed === noticeLine || trimmed === fallbackLine) return false;
+      if (!trimmed || trimmed === noticeLine || trimmed === fallbackPartsLine) return false;
+      if (!hasPrefix && trimmed === fallbackFullLine) return false;
       const cleanPrefix = trimmed.replace(/(?:…|\.{3})$/, '').trimEnd();
-      if (cleanPrefix && fallbackNotice && fallbackNotice.startsWith(cleanPrefix)) return false;
+      if (cleanPrefix && fallbackParts && fallbackParts.startsWith(cleanPrefix)) return false;
+      if (!hasPrefix && cleanPrefix && fallbackFull && fallbackFull.startsWith(cleanPrefix)) return false;
       return true;
     });
-    highlights = [noticeLine, ...extraHighlights].slice(0, 3);
+    highlights = hasPrefix && !isFailureLike && extraHighlights.length > 0
+      ? [...extraHighlights.slice(0, 2), noticeLine]
+      : [noticeLine, ...extraHighlights].slice(0, 3);
   } else {
     highlights = rawHighlights.slice(0, 3);
   }
   const artifacts = (block.artifacts ?? []).slice(0, 4);
-  const shouldShowError = Boolean(block.errorPreview)
-    || (Boolean(localizedNotice) && (block.status === 'failed' || block.status === 'blocked'));
-  const errorPreviewSource = shouldShowError ? (localizedNotice || block.errorPreview || '') : '';
+  const rawError = (block.errorPreview || '').trim();
+  let errorPreviewSource = '';
+  if (isFailureLike && noticeParts) {
+    const fallbackParts = renderUiNoticePartsFallback(block.uiNotice);
+    const fallbackFull = renderUiNoticeFallback(block.uiNotice);
+    const cleanRawErr = rawError.replace(/(?:…|\.{3})$/, '').trimEnd();
+    const rawIsRedundant = !rawError
+      || rawError === noticeParts
+      || (Boolean(fallbackParts) && (rawError === fallbackParts || (Boolean(cleanRawErr) && fallbackParts.startsWith(cleanRawErr))))
+      || (Boolean(fallbackFull) && (rawError === fallbackFull || (Boolean(cleanRawErr) && fallbackFull.startsWith(cleanRawErr))));
+    errorPreviewSource = rawIsRedundant ? noticeParts : `${noticeParts}\n\n${rawError}`;
+  } else if (rawError) {
+    errorPreviewSource = rawError;
+  }
   const errorPreview = errorPreviewSource ? clampErrorPreview(errorPreviewSource) : '';
   const levelToShow = block.familiar?.leveled
     ? (block.familiar.reached ?? block.familiar.level)

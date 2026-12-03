@@ -333,7 +333,7 @@ class ReceiveMixin:
         from main_logic.visit.subjects import derive_short_code
         from main_routers.visit_router.local_context import prompt_lang
 
-        ui_display = await self._clean_peer_name(claims.display_name, claims.sub)
+        ui_display = await self._clean_peer_name(claims.display_name)
         if self.finalizing or self.peer is not None:
             # Visit ended during local-name lookup (or another hello installed the peer): do not install or invite.
             return
@@ -404,7 +404,7 @@ class ReceiveMixin:
         )
         self.request_finalize("declined")
 
-    async def _clean_peer_name(self, raw: Optional[str], uid: str) -> str:
+    async def _clean_peer_name(self, raw: Optional[str]) -> str:
         from main_logic.visit.sanitize import sanitize_display_name
         from main_routers.visit_router.local_context import prompt_lang, protected_live_display_names
 

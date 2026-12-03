@@ -167,6 +167,10 @@
             out.prefix_text = raw.prefix_text;
             hasField = true;
         }
+        if (raw.has_prefix === true) {
+            out.has_prefix = true;
+            hasField = true;
+        }
         if (typeof raw.joiner === 'string') {
             out.joiner = raw.joiner;
             hasField = true;

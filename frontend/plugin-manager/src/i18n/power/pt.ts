@@ -1350,6 +1350,8 @@ const messages: PowerMessages = {
       classic_genki: 'Neko clássica e enérgica',
       tsundere_helper: 'Ajudante tsundere',
       elegant_butler: 'Mordomo elegante',
+      venomous_jirai_girl: 'Garota jirai venenosa',
+      silly_tang_cat: 'Gata Tang bobinha',
     },
     pending: {
       title: 'Confirmações pendentes ({count})',

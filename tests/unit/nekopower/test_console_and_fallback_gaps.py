@@ -297,13 +297,103 @@ async def test_plan_approval_structured_keys_all_eight_languages_and_fail_closed
             "agent.ask.planApproval.approveClearDesc",
             "agent.ask.planApproval.reviseDesc",
         ]
-        # LLM-side relay sentence stays localized in commission.lang without reading raw plan_text.
+        # LLM-side relay sentence stays localized in commission.lang without reading raw plan_text,
+        # and explicitly tells the dialogue model the stable choice IDs for verbal replies.
         relayed = render_question("Plan test", q, lang_code)
         assert "Plan test" in relayed
+        assert "approve_keep" in relayed
+        assert "approve_clear" in relayed
+        assert "revise" in relayed
         assert "Step detail" not in relayed
         assert "Short summary" not in relayed
     finally:
         await host.shutdown()
+
+
+async def test_plan_approval_verbal_approval_across_non_zh_en_locales_and_fail_closed(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    """Verbal plan approval replies in ja/ko/ru/es/pt lift the write lock while negated replies stay fail-closed."""
+    host = make_host(tmp_path / "plan_verbal_i18n", None, decision_llm=FakeDecisionLLM())
+    try:
+        comm, _created = await host.ledger.create(
+            lanlan_name="Lan",
+            source="dispatch",
+            route="task_agent",
+            title="Plan verbal i18n",
+            dispatch_text="make a plan",
+            user_text="make a plan",
+            lang="ja",
+        )
+        cases = [
+            ("承認", "approve"),
+            ("承認して", "approve"),
+            ("コンテキスト維持で承認", "approve"),
+            ("コンテキスト消去で承認", "approve_clear"),
+            ("承認しないで", "revise"),
+            ("승인", "approve"),
+            ("컨텍스트 비우기 승인", "approve_clear"),
+            ("одобрить", "approve"),
+            ("одобрить с очисткой контекста", "approve_clear"),
+            ("aprobar", "approve"),
+            ("aprobar limpiando el contexto", "approve_clear"),
+            ("aprovar", "approve"),
+            ("aprovar limpando o contexto", "approve_clear"),
+        ]
+        replies = iter([{"text": reply_text, "choice": None, "selected": None} for reply_text, _ in cases])
+
+        async def fake_ask(_cid: str, _question: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+            return next(replies)
+
+        monkeypatch.setattr(host.task_agents, "_ask", fake_ask)
+        payload = {"plan_path": str(tmp_path / "plan.md"), "plan_text": "# Plan\n1. Step"}
+        for reply_text, expected in cases:
+            verdict = await host.task_agents._cb_plan_approval(comm.id, payload)
+            assert verdict["decision"] == expected, f"reply={reply_text!r} expected={expected} got={verdict}"
+    finally:
+        await host.shutdown()
+
+
+def test_hud_note_ui_notice_strips_prefix_text_and_marks_has_prefix() -> None:
+    """HUD task updates omit long report prefix_text while flagging has_prefix so outcome_brief stays concise."""
+    from types import SimpleNamespace
+
+    from app.agent_server.nekopower_mount import HudTasks
+
+    hud_state = HudTasks()
+    comm = SimpleNamespace(
+        id="c-tree-1",
+        status="done",
+        title="Refactor auth",
+        dispatch_text="refactor auth",
+        lanlan_name="Lan",
+        route="task_agent",
+        created_at=1700000000.0,
+        updated_at=1700000060.0,
+        started_at=1700000001.0,
+        ended_at=1700000060.0,
+        result_summary="Fixed auth token refresh",
+        status_reason="",
+        parent_id=None,
+        session_id="s-1",
+        project="proj",
+    )
+    hud_state.update(comm)
+    updated = hud_state.note_ui_notice(
+        "c-tree-1",
+        {
+            "prefix_text": "# Detailed Markdown Report\n\nMany paragraphs of worktree output...",
+            "joiner": "\n\n",
+            "parts": [{"key": "agent.hudNotice.treeLanded.files", "params": {"count": 2}, "fallback": "Landed 2 files."}],
+        },
+        outcome_brief="Fixed auth token refresh",
+    )
+    assert updated is not None
+    assert updated["outcome_brief"] == "Fixed auth token refresh"
+    assert updated["ui_notice"]["has_prefix"] is True
+    assert "prefix_text" not in updated["ui_notice"]
+    assert "joiner" not in updated["ui_notice"]
+    assert updated["ui_notice"]["parts"][0]["key"] == "agent.hudNotice.treeLanded.files"
 
 
 # ---------------------------------------------------------------------------

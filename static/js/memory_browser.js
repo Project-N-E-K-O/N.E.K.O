@@ -332,7 +332,7 @@
     function visitPeerLabel(peer) {
         const rawName = peer && typeof peer.display_name === 'string' ? peer.display_name.trim() : '';
         const code = peer && typeof peer.short_id === 'string' ? peer.short_id : '';
-        return { name: rawName || visitText('unnamed', '未命名'), code: code };
+        return { name: rawName || visitText('speakerPeerCat', '对方猫娘'), code: code };
     }
 
     function visitPeerCatGroups(peer) {

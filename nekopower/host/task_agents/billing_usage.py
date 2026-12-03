@@ -1233,11 +1233,6 @@ class BillingUsageMixin:
         }
         return llm_text, shown, ui_notice
 
-    async def _usage_stopped_text(self, commission: Commission) -> str:
-        """Return what she is told of a commission that was put down for what it used, in its language."""
-        llm_text, _shown, _ui_notice = await self._usage_stopped_notice(commission)
-        return llm_text
-
     async def _cb_budget(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
         """Say, before a model request of a session, whether the work it belongs to may use more.
 

@@ -897,7 +897,10 @@ class CallbacksMixin:
 
     async def _cb_plan_approval(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Surface an interactive plan for user approval via the existing waiting_user channel (MULTI-08)."""
-        from config.prompts.prompts_nekopower_brain import PLAN_APPROVAL_FALLBACK_EN
+        from config.prompts.prompts_nekopower_brain import (
+            PLAN_APPROVAL_FALLBACK_EN,
+            PLAN_APPROVAL_INPUT_SYNONYMS,
+        )
         from nekopower.host.commission_archive import extract_plan_step_count
 
         commission_id = self._at_work_in(session_id)
@@ -1021,39 +1024,32 @@ class CallbacksMixin:
         }
         # Fail-closed: only lift the plan write lock on an explicit stable
         # choice ID (``approve_keep`` / ``approve_clear``), its single-language
-        # English fallback label, or an exact, unambiguous affirmative oral reply.
+        # English fallback label, or an exact, unambiguous affirmative oral reply
+        # (including localized option labels across all 8 locales).
         # Negated or conditional free-text replies (e.g. "don't approve") stay in revise.
         keep_en = texts["approve_keep_label"].strip().lower()
         clear_en = texts["approve_clear_label"].strip().lower()
         revise_en = texts["revise_label"].strip().lower()
-        exact_approve_keep = frozenset(
-            {
-                "approve_keep",
-                "approve",
-                "approved",
-                "approve and keep context",
-                keep_en,
-                "lgtm",
-                "yes",
-                "ok",
-                "同意",
-                "批准",
-                "通过",
-                "通過",
-            }
-        )
-        exact_approve_clear = frozenset(
-            {
-                "approve_clear",
-                clear_en,
-                "approve and clear",
-                "approve clear",
-                "同意并清空上下文",
-                "批准并清空上下文",
-                "同意並清空上下文",
-                "批准並清空上下文",
-            }
-        )
+        all_keep_synonyms = {
+            syn.strip().lower()
+            for bucket in PLAN_APPROVAL_INPUT_SYNONYMS.values()
+            for syn in bucket.get("approve_keep", ())
+            if syn.strip()
+        }
+        all_clear_synonyms = {
+            syn.strip().lower()
+            for bucket in PLAN_APPROVAL_INPUT_SYNONYMS.values()
+            for syn in bucket.get("approve_clear", ())
+            if syn.strip()
+        }
+        all_revise_synonyms = {
+            syn.strip().lower()
+            for bucket in PLAN_APPROVAL_INPUT_SYNONYMS.values()
+            for syn in bucket.get("revise", ())
+            if syn.strip()
+        }
+        exact_approve_keep = frozenset({"approve_keep", keep_en, *all_keep_synonyms})
+        exact_approve_clear = frozenset({"approve_clear", clear_en, *all_clear_synonyms})
         choice_decision: str | None = None
         if choice == "approve_clear":
             choice_decision = "approve_clear"
@@ -1064,9 +1060,9 @@ class CallbacksMixin:
 
         selected_decision: str | None = None
         if selected_tokens:
-            keep_tokens = {"approve_keep", "approve", "approve and keep context", keep_en}
-            clear_tokens = {"approve_clear", clear_en}
-            revise_tokens = {"revise", "reject", "deny", revise_en}
+            keep_tokens = {"approve_keep", "approve", keep_en, *all_keep_synonyms}
+            clear_tokens = {"approve_clear", clear_en, *all_clear_synonyms}
+            revise_tokens = {"revise", "reject", "deny", revise_en, *all_revise_synonyms}
             if selected_tokens & revise_tokens:
                 selected_decision = "revise"
             elif (selected_tokens & clear_tokens) and (selected_tokens & keep_tokens):

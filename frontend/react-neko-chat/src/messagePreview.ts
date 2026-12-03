@@ -1,6 +1,6 @@
 import { i18n } from './i18n';
 import type { ChatMessage, MessageBlock } from './message-schema';
-import { firstUiNoticeLine, renderUiNotice } from './uiNotice';
+import { firstUiNoticeLine, hasUiNoticePrefix, renderUiNoticeParts } from './uiNotice';
 
 export function hasRichCompanionPreviewBlock(message: ChatMessage): boolean {
   if (!Array.isArray(message.blocks)) return false;
@@ -20,8 +20,13 @@ export function formatTaskOutcomePreviewText(
   };
   const [key, fallback] = statusMap[block.status];
   const statusLabel = i18n(key, fallback);
-  const localizedNotice = firstUiNoticeLine(renderUiNotice(block.uiNotice));
-  const firstHighlight = localizedNotice || block.highlights?.find((item) => item.trim())?.trim() || '';
+  const hasPrefix = hasUiNoticePrefix(block.uiNotice);
+  const localizedNotice = firstUiNoticeLine(renderUiNoticeParts(block.uiNotice));
+  const firstRawHighlight = block.highlights?.find((item) => item.trim())?.trim() || '';
+  const isFailureLike = block.status === 'failed' || block.status === 'blocked';
+  const firstHighlight = hasPrefix && !isFailureLike
+    ? (firstRawHighlight || localizedNotice)
+    : (localizedNotice || firstRawHighlight);
   return [block.title.trim(), firstHighlight || statusLabel].filter(Boolean).join(' · ');
 }
 

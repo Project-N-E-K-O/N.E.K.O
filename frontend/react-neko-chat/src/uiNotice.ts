@@ -51,6 +51,31 @@ function renderUiNoticeFallbackPart(part: string | UiNoticeNode | unknown, depth
   return typeof node.fallback === 'string' ? node.fallback : '';
 }
 
+/** Whether the notice carries (or carried) a separate report prefix ahead of structured parts. */
+export function hasUiNoticePrefix(notice: UiNoticeNode | null | undefined): boolean {
+  if (!notice || typeof notice !== 'object') return false;
+  return notice.has_prefix === true
+    || (typeof notice.prefix_text === 'string' && Boolean(notice.prefix_text.trim()));
+}
+
+/** Render only the structured localized parts of a `ui_notice` (omitting any report `prefix_text`). */
+export function renderUiNoticeParts(notice: UiNoticeNode | null | undefined): string {
+  if (!notice || typeof notice !== 'object') return '';
+  const body = Array.isArray(notice.parts)
+    ? notice.parts.map((child) => renderUiNoticePart(child, 1)).join('')
+    : renderUiNoticePart(notice, 0);
+  return body.trim();
+}
+
+/** Return only the untranslated fallback string of a `ui_notice`'s structured parts. */
+export function renderUiNoticePartsFallback(notice: UiNoticeNode | null | undefined): string {
+  if (!notice || typeof notice !== 'object') return '';
+  const body = Array.isArray(notice.parts)
+    ? notice.parts.map((child) => renderUiNoticeFallbackPart(child, 1)).join('')
+    : renderUiNoticeFallbackPart(notice, 0);
+  return body.trim();
+}
+
 /**
  * Render a backend structured `ui_notice` (`{ parts, prefix_text?, joiner? }`)
  * into the active frontend UI language via `i18n`, falling back to the node's
@@ -58,9 +83,7 @@ function renderUiNoticeFallbackPart(part: string | UiNoticeNode | unknown, depth
  */
 export function renderUiNotice(notice: UiNoticeNode | null | undefined): string {
   if (!notice || typeof notice !== 'object') return '';
-  const body = Array.isArray(notice.parts)
-    ? notice.parts.map((child) => renderUiNoticePart(child, 1)).join('')
-    : renderUiNoticePart(notice, 0);
+  const body = renderUiNoticeParts(notice);
   const prefix = typeof notice.prefix_text === 'string' ? notice.prefix_text : '';
   const joiner = typeof notice.joiner === 'string' ? notice.joiner : '\n\n';
   const combined = prefix && body ? `${prefix}${joiner}${body}` : (body || prefix);
@@ -70,9 +93,7 @@ export function renderUiNotice(notice: UiNoticeNode | null | undefined): string 
 /** Return the untranslated fallback string embedded in a `ui_notice`. */
 export function renderUiNoticeFallback(notice: UiNoticeNode | null | undefined): string {
   if (!notice || typeof notice !== 'object') return '';
-  const body = Array.isArray(notice.parts)
-    ? notice.parts.map((child) => renderUiNoticeFallbackPart(child, 1)).join('')
-    : renderUiNoticeFallbackPart(notice, 0);
+  const body = renderUiNoticePartsFallback(notice);
   const prefix = typeof notice.prefix_text === 'string' ? notice.prefix_text : '';
   const joiner = typeof notice.joiner === 'string' ? notice.joiner : '\n\n';
   const combined = prefix && body ? `${prefix}${joiner}${body}` : (body || prefix);
