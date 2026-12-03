@@ -5438,3 +5438,75 @@ def test_self_settings_ledger_and_wal_migrate_together_and_keep_target_pair_inta
     assert result3["completed"] is False, result3
     assert result3["error_code"] == "companion_entry_conflict", result3
     assert not (tgt3 / "self_settings_ledger.db").exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "restored_target_ledger",
+    [b"target-ledger-restored", b"source-ledger"],
+    ids=["different-db", "identical-db"],
+)
+def test_a_ledger_appearing_in_reused_target_mid_staging_stops_source_wal_publication(
+    tmp_path, monkeypatch, restored_target_ledger
+):
+    """If a reused target gains its own ledger mid-staging, the source WAL must not be published beside it."""
+    from utils import storage_migration as storage_migration_module
+
+    config_manager, source_root, target_root = _ledger_roots(
+        tmp_path,
+        source={
+            "memory/item.txt": b"mem",
+            "self_settings_ledger.db": b"source-ledger",
+            "self_settings_ledger.db-wal": b"source-wal",
+        },
+        target={},
+        selection_source="legacy",
+    )
+    original_copy = storage_migration_module._copy_and_verify_entry
+
+    def _copy_then_target_gains_ledger(source_entry, staged_entry, **kwargs):
+        copied = original_copy(source_entry, staged_entry, **kwargs)
+        if source_entry == source_root / "memory":
+            (target_root / "self_settings_ledger.db").write_bytes(restored_target_ledger)
+        return copied
+
+    monkeypatch.setattr(storage_migration_module, "_copy_and_verify_entry", _copy_then_target_gains_ledger)
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["completed"] is False, result
+    assert result["error_code"] == "companion_entry_conflict", result
+    assert (target_root / "self_settings_ledger.db").read_bytes() == restored_target_ledger
+    assert not (target_root / "self_settings_ledger.db-wal").exists()
+
+
+@pytest.mark.unit
+def test_a_source_wal_appearing_mid_staging_prevents_identical_ledger_copy_evidence(tmp_path, monkeypatch):
+    """A source WAL restored during staging must prevent recording copy evidence for the reused identical ledger."""
+    from utils import storage_migration as storage_migration_module
+
+    config_manager, source_root, target_root = _ledger_roots(
+        tmp_path,
+        source={
+            "memory/item.txt": b"mem",
+            "self_settings_ledger.db": b"same-ledger",
+        },
+        target={"self_settings_ledger.db": b"same-ledger"},
+        selection_source="legacy",
+    )
+    original_copy = storage_migration_module._copy_and_verify_entry
+
+    def _copy_then_source_gains_wal(source_entry, staged_entry, **kwargs):
+        copied = original_copy(source_entry, staged_entry, **kwargs)
+        if source_entry == source_root / "memory":
+            (source_root / "self_settings_ledger.db-wal").write_bytes(b"late-source-wal")
+        return copied
+
+    monkeypatch.setattr(storage_migration_module, "_copy_and_verify_entry", _copy_then_source_gains_wal)
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["completed"] is True, result
+    assert "self_settings_ledger.db" not in result["payload"]["copied_entries"]
+    assert "self_settings_ledger.db-wal" not in result["payload"]["copied_entries"]
+    assert not (target_root / "self_settings_ledger.db-wal").exists()

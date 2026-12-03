@@ -130,7 +130,7 @@ if sh "$BACKUP" --home "$WORK/t2home" --out "$WORK/t2out" --no-stop >"$WORK/t2.l
                     .local/share/N.E.K.O/embedding_models/model.bin \
                     .local/share/N.E.K.O/instance_access.key \
                     ssl/N.E.K.O.crt; do
-            printf '%s\n' "$entries" | grep -qF "$want" || fail "主副本缺失: $want"
+            printf '%s\n' "$entries" | grep -qxF "$want" || fail "主副本缺失: $want"
         done
         printf '%s\n' "$entries" | grep -qF 'nekopower/task_agents/' && fail "nekopower/task_agents 不应被打包" || pass "nekopower/task_agents 已正确排除"
         # 插件 vendor/ 是插件的 Python 依赖，容器启动时不会重建：默认必须备份，

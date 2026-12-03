@@ -365,6 +365,45 @@ def _has_private_cleanup_leftover(root: Path) -> bool:
         return True
 
 
+def is_companion_runtime_entry(entry_name: str) -> bool:
+    """Whether ``entry_name`` is a companion file (such as a WAL) paired with an owner entry."""
+    return entry_name in _COMPANION_ENTRIES
+
+
+def owner_has_nonempty_companion(root: Path, entry_name: str) -> bool:
+    """Whether ``entry_name`` owns a companion entry that is present and non-empty under ``root``.
+
+    Fails closed (returns ``True``) if a companion's parent is a link/junction,
+    an unrecovered private-cleanup leftover for the companion sits in ``root``,
+    or the companion's state cannot be read, so retained-root cleanup never
+    deletes an owner while its companion may still hold uncheckpointed data.
+    """
+    companions = [
+        companion_entry
+        for companion_entry, owner_entry in _COMPANION_ENTRIES.items()
+        if owner_entry == entry_name
+    ]
+    if not companions:
+        return False
+    companion_set = set(companions)
+    try:
+        for child in root.iterdir():
+            if private_cleanup_entry_name(child.name) in companion_set and not _is_empty_file(child):
+                return True
+    except OSError:
+        return True
+    for companion_entry in companions:
+        try:
+            if _has_linked_parent(root, companion_entry):
+                return True
+            companion_path = root / companion_entry
+            if _entry_exists(companion_path) and not _is_empty_file(companion_path):
+                return True
+        except (StorageMigrationError, OSError):
+            return True
+    return False
+
+
 def is_retained_root_cleanup_available(
     retained_root: Path | str | None,
     *,
@@ -3348,8 +3387,12 @@ def run_pending_storage_migration(
             # the entries were copied a companion may have come to be there
             # (a sync client putting a log back), or one of no bytes may have
             # been written into: the owner that is published would stand next
-            # to it all the same.
+            # to it all the same. Conversely, a reused target may have gained
+            # its own owner mid-staging so the owner stayed reused while the
+            # source companion was still staged for publication.
             for companion_entry, owner_entry in _COMPANION_ENTRIES.items():
+                if companion_entry in entries_to_publish and owner_entry not in entries_to_publish:
+                    raise _companion_conflict(companion_entry)
                 if owner_entry not in entries_to_publish or companion_entry in entries_to_publish:
                     # The target keeps its own pair, or gets the whole of the source's.
                     continue
@@ -3505,8 +3548,10 @@ def run_pending_storage_migration(
             owner_entry
             for companion_entry, owner_entry in _COMPANION_ENTRIES.items()
             if companion_entry in excluded_source_entries
-            and companion_entry in source_entries_before_staging
-            and not _is_empty_file(source_root / companion_entry)
+            and (
+                _has_linked_parent(source_root, companion_entry)
+                or (_entry_exists(source_root / companion_entry) and not _is_empty_file(source_root / companion_entry))
+            )
         }
         for entry_name, proof in identical_entries.items():
             if entry_name not in referenced_by_kept_config and entry_name not in owners_of_companions_left_behind:
