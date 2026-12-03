@@ -173,6 +173,8 @@ async def test_fit_preserve_cache_skips_in_place_pruning_and_compacts_unmutated_
     assert len(non_cache_tool.text) < len(orig_old_text)
 
     tx_cache = build_must_compact_transcript()
+    pinned_id = tx_cache.rows()[0].entry_id
+    pinned_opening_msg = tx_cache.rows()[0].message
     seen_cache: list[list[Any]] = []
 
     async def summarize_cache(messages: list[Any], max_tokens: int, **_kw: Any) -> tuple[str, Usage]:
@@ -185,11 +187,15 @@ async def test_fit_preserve_cache_skips_in_place_pruning_and_compacts_unmutated_
         summarize=summarize_cache,
         new_entry_id=next_id,
     )
-    compactions_cached = await mgr_cache.fit(tx_cache, preserve_cache=True)
+    compactions_cached = await mgr_cache.fit(tx_cache, pinned={pinned_id}, preserve_cache=True)
     assert len(compactions_cached) >= 1
     assert len(seen_cache) >= 1
+    # Contiguous live prefix is preserved from message 0 (including pinned opening user message)
+    # so the summary call genuinely reuses the warmed KV cache, while pinned row stays in transcript.
+    assert seen_cache[0][0] == pinned_opening_msg
     summarized_tool = next(m for m in seen_cache[0] if isinstance(m, ToolResultMessage))
     assert summarized_tool.text == orig_old_text
+    assert tx_cache.rows()[0].entry_id == pinned_id
 
 
 @pytest.mark.asyncio
@@ -1135,6 +1141,32 @@ async def test_withdrawal_covers_legacy_multiparagraph_reread_anchor_and_sidecar
         assert session._precompact_sidecar is None
         assert read_precompact(Path(spec.session_dir)) is None
 
+        # Conversely, a sidecar generated AFTER the note was already deleted carries matching
+        # ``withdrawn_notes`` and MUST NOT be wasted/discarded by _try_apply_sidecar().
+        import os
+
+        safe_sidecar = PrecompactSidecar(
+            source="active",
+            model=spec.model.model,
+            created_at=1_760_000_000.0,
+            expires_at=None,
+            anchor_entry_id=replaced_ids[-1],
+            tail_entry_id=rows[-1].entry_id,
+            replaced_entry_ids=replaced_ids,
+            stored_summary="Clean summary generated after withdrawal.",
+            tokens_before=0,
+            complete=True,
+            withdrawn_notes=(os.path.normcase(os.path.normpath(os.path.abspath(str(deleted_note)))),),
+        )
+        write_precompact(Path(spec.session_dir), safe_sidecar)
+        loaded_safe = read_precompact(Path(spec.session_dir))
+        assert loaded_safe is not None and loaded_safe.withdrawn_notes == safe_sidecar.withdrawn_notes
+        # Verify the withdrawal comparison approves safe_sidecar without mutating live transcript for follow-up turns.
+        prefix_msgs = session._sidecar_prefix_messages(rows, safe_sidecar.anchor_entry_id, safe_sidecar.replaced_entry_ids)
+        _proj_safe, cur_withdrawn_safe = await session._project_withdrawn_space_notes(prefix_msgs)
+        assert cur_withdrawn_safe == safe_sidecar.withdrawn_notes
+        await session._clear_sidecar()
+
         # Also verify _reread_after_compaction escapes deleted-line pseudo-boundaries in note bodies.
         spoof_note = mem_dir / "spoof-reread.md"
         spoof_note.write_text(
@@ -1183,6 +1215,11 @@ async def test_withdrawal_covers_legacy_multiparagraph_reread_anchor_and_sidecar
             session._leave_behind()
         assert inv_calls[0] >= 1
         assert session._last_withdrawn_sig == (str(deleted_note),)
+
+        # End-to-end check: safe_sidecar generated AFTER deleted_note was withdrawn applies cleanly!
+        write_precompact(Path(spec.session_dir), safe_sidecar)
+        session._precompact_sidecar = safe_sidecar
+        assert await session._try_apply_sidecar(safe_sidecar) is True
     finally:
         await session.close()
 

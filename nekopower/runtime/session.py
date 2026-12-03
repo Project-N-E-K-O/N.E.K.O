@@ -2324,28 +2324,11 @@ class TaskAgentSession(SessionInbox):
 
         return redact_span(text)
 
-    async def _project_withdrawn_space_notes(
+    def _scan_space_note_references(
         self,
-        messages: list[AgentMessage],
-    ) -> tuple[list[AgentMessage], tuple[str, ...]]:
-        """Project deleted space notes out of an in-memory request copy without touching the transcript.
-
-        Inspects prior ``read`` tool calls targeting space memory ``.md`` files
-        and prefetched space blocks inside user messages. When a referenced
-        note file no longer exists on disk (while ``self._space_root`` itself
-        still exists), replaces only the projected content with
-        ``SPACE_NOTE_WITHDRAWN_PLACEHOLDER``, preserving ``tool_call_id``
-        pairing and leaving ``transcript.jsonl`` and live history untouched.
-        Returns ``(projected_messages, withdrawn_path_keys)``.
-        """
-        from config.prompts import prompts_nekopower_space as space_texts
-        from nekopower.runtime.permissions import is_inside
-
-        space_root = self._space_root
-        if space_root is None or not messages:
-            return messages, ()
-
-        # Pass 1: pure in-memory scan for space memory .md references.
+        messages: Sequence[AgentMessage],
+    ) -> tuple[dict[str, Path], set[Path]]:
+        """Scan ``messages`` in memory for referenced space memory ``.md`` note paths."""
         read_call_paths: dict[str, Path] = {}
         for msg in messages:
             if not isinstance(msg, AssistantMessage):
@@ -2375,6 +2358,44 @@ class TaskAgentSession(SessionInbox):
                             candidates.update(self._extract_prefetch_note_paths(block.text))
             elif isinstance(msg, CustomMessage) and msg.custom_type == "notice:compaction_reread":
                 candidates.update(self._extract_reread_note_paths(msg))
+        return active_read_paths, candidates
+
+    @staticmethod
+    def _sidecar_prefix_messages(
+        rows: Sequence[Any],
+        anchor_entry_id: str,
+        replaced_entry_ids: Sequence[str],
+    ) -> list[AgentMessage]:
+        """Return all transcript messages up through ``anchor_entry_id`` (matching the summarizer prefix)."""
+        for idx, row in enumerate(rows):
+            if row.entry_id == anchor_entry_id:
+                return [item.message for item in rows[: idx + 1]]
+        replaced_set = set(replaced_entry_ids)
+        return [item.message for item in rows if item.entry_id in replaced_set]
+
+    async def _project_withdrawn_space_notes(
+        self,
+        messages: list[AgentMessage],
+    ) -> tuple[list[AgentMessage], tuple[str, ...]]:
+        """Project deleted space notes out of an in-memory request copy without touching the transcript.
+
+        Inspects prior ``read`` tool calls targeting space memory ``.md`` files
+        and prefetched space blocks inside user messages. When a referenced
+        note file no longer exists on disk (while ``self._space_root`` itself
+        still exists), replaces only the projected content with
+        ``SPACE_NOTE_WITHDRAWN_PLACEHOLDER``, preserving ``tool_call_id``
+        pairing and leaving ``transcript.jsonl`` and live history untouched.
+        Returns ``(projected_messages, withdrawn_path_keys)``.
+        """
+        from config.prompts import prompts_nekopower_space as space_texts
+        from nekopower.runtime.permissions import is_inside
+
+        space_root = self._space_root
+        if space_root is None or not messages:
+            return messages, ()
+
+        # Pass 1: pure in-memory scan for space memory .md references.
+        active_read_paths, candidates = self._scan_space_note_references(messages)
 
         if not candidates:
             return messages, ()
@@ -3180,6 +3201,7 @@ class TaskAgentSession(SessionInbox):
             return
         tokens_before = await self._size()
         pinned = self._pinned()
+        _proj, gen_withdrawn_all = await self._project_withdrawn_space_notes([row.message for row in rows])
         token = _SUMMARY_REQUIRED.set(False)
         try:
             computed = await self.context.precompute(
@@ -3192,6 +3214,10 @@ class TaskAgentSession(SessionInbox):
         if computed is None or self._closing or self._abort_requested or self._summarize_with_fallback:
             return
         stored_summary, replaced_ids, anchor_id, tail_id, _usage, complete = computed
+        prefix_msgs = self._sidecar_prefix_messages(rows, anchor_id, replaced_ids)
+        _active_reads, ref_paths = self._scan_space_note_references(prefix_msgs)
+        ref_keys = {os.path.normcase(str(path)) for path in ref_paths}
+        withdrawn_at_gen = tuple(sorted(set(gen_withdrawn_all) & ref_keys))
         sidecar = PrecompactSidecar(
             source="active",
             model=self.spec.model.model,
@@ -3203,6 +3229,7 @@ class TaskAgentSession(SessionInbox):
             stored_summary=stored_summary,
             tokens_before=tokens_before,
             complete=complete,
+            withdrawn_notes=withdrawn_at_gen,
         )
         await asyncio.to_thread(write_precompact, self._session_dir, sidecar)
         self._precompact_sidecar = sidecar
@@ -3229,15 +3256,17 @@ class TaskAgentSession(SessionInbox):
             await self._clear_sidecar()
             return False
         if self._space_root is not None and sidecar.replaced_entry_ids:
-            replaced_set = set(sidecar.replaced_entry_ids)
-            replaced_messages = [row.message for row in rows if row.entry_id in replaced_set]
-            if replaced_messages:
-                _projected, withdrawn = await self._project_withdrawn_space_notes(replaced_messages)
-                if withdrawn:
+            prefix_msgs = self._sidecar_prefix_messages(rows, sidecar.anchor_entry_id, sidecar.replaced_entry_ids)
+            if prefix_msgs:
+                _projected, cur_withdrawn = await self._project_withdrawn_space_notes(prefix_msgs)
+                if sidecar.withdrawn_notes is None:
+                    stale_withdrawal = bool(cur_withdrawn)
+                else:
+                    stale_withdrawal = cur_withdrawn != sidecar.withdrawn_notes
+                if stale_withdrawal:
                     logger.info(
-                        "session %s: discarding precompact sidecar because %d referenced space note(s) were withdrawn",
+                        "session %s: discarding precompact sidecar because space note withdrawal state changed",
                         self.session_id,
-                        len(withdrawn),
                     )
                     await self._clear_sidecar()
                     return False
@@ -5477,11 +5506,16 @@ class TaskAgentSession(SessionInbox):
                 rows = self.transcript.rows()
                 if rows:
                     tokens_before = await self._size()
+                    _proj, gen_withdrawn_all = await self._project_withdrawn_space_notes([row.message for row in rows])
                     computed = await self.context.precompute(
                         rows, tokens_before, pinned=self._pinned(), preserve_cache=self._cache_observed
                     )
                     if computed is not None:
                         stored_summary, replaced_ids, anchor_id, tail_id, _usage, complete = computed
+                        prefix_msgs = self._sidecar_prefix_messages(rows, anchor_id, replaced_ids)
+                        _active_reads, ref_paths = self._scan_space_note_references(prefix_msgs)
+                        ref_keys = {os.path.normcase(str(path)) for path in ref_paths}
+                        withdrawn_at_gen = tuple(sorted(set(gen_withdrawn_all) & ref_keys))
                         stored = PrecompactSidecar(
                             source="idle",
                             model=self.spec.model.model,
@@ -5493,6 +5527,7 @@ class TaskAgentSession(SessionInbox):
                             stored_summary=stored_summary,
                             tokens_before=tokens_before,
                             complete=complete,
+                            withdrawn_notes=withdrawn_at_gen,
                         )
                         await asyncio.to_thread(write_precompact, self._session_dir, stored)
                         self._precompact_sidecar = stored

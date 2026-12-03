@@ -1038,7 +1038,7 @@ class ContextManager:
         if not any(row.kind in ("assistant", "tool", "notice") for row in replaced):
             return None
         summary, usage, complete, head_truncated = await self._summarize_region(
-            replaced, or_drop=False, preserve_cache=preserve_cache
+            replaced, or_drop=False, preserve_cache=preserve_cache, prefix_rows=region
         )
         if summary is None:
             return None
@@ -1293,7 +1293,7 @@ class ContextManager:
             return None
 
         summary, usage, complete, head_truncated = await self._summarize_region(
-            replaced, or_drop=or_drop, preserve_cache=preserve_cache
+            replaced, or_drop=or_drop, preserve_cache=preserve_cache, prefix_rows=region
         )
         if summary is None:
             # No summary to be had, and nothing that has to go: left as it is.
@@ -1349,6 +1349,7 @@ class ContextManager:
         *,
         or_drop: bool = True,
         preserve_cache: bool = False,
+        prefix_rows: Sequence[Row] | None = None,
     ) -> tuple[str | None, Usage | None, bool, bool]:
         """Ask the model for a checkpoint of ``region`` and say whether it is complete.
 
@@ -1367,12 +1368,18 @@ class ContextManager:
 
         policy = self.policy
         # The request must fit the window itself: when preserve_cache is True and
-        # the unmutated prefix already fits ``room``, send it untouched so the
-        # summary call hits the warm provider KV cache; otherwise shrink tool
-        # results first, then drop the oldest messages of the part being condensed.
+        # the full contiguous live prefix (``prefix_rows`` when provided, including
+        # retained/pinned leading user messages) fits ``room`` untouched, send it
+        # unpruned so the summary call reuses the warm provider KV cache; otherwise
+        # fall back to shrinking ``region`` (``replaced``) with tool-result pruning.
         room = policy.window - policy.summary_cap - self.fixed_tokens - 2_000
         prepared, size = await asyncio.to_thread(
-            _shrink_for_summary, list(region), policy, room, preserve_cache=preserve_cache
+            _shrink_for_summary,
+            list(region),
+            policy,
+            room,
+            preserve_cache=preserve_cache,
+            prefix_rows=list(prefix_rows) if prefix_rows is not None else None,
         )
         head_truncated = len(prepared) < len(region)
         if not or_drop and (head_truncated or size > room or _leaves_results_out(prepared)):
@@ -1518,18 +1525,21 @@ def _shrink_for_summary(
     room: int,
     *,
     preserve_cache: bool = False,
+    prefix_rows: Sequence[Row] | None = None,
 ) -> tuple[list[AgentMessage], int]:
     """Return the messages handed to the summarizer, cut to fit ``room`` tokens, and how long they are.
 
     The last message is never left out, whatever its length: the
     length returned says whether what is handed over fits. When
-    ``preserve_cache`` is True and the unpruned prefix already fits within
-    ``room``, returns the original messages untouched so the summary request
-    reuses the warm provider KV cache instead of busting it via tool-result
-    pruning.
+    ``preserve_cache`` is True and the full contiguous live prefix
+    (``prefix_rows`` when given, else ``region``) already fits within
+    ``room``, returns those original messages untouched so the summary request
+    reuses the warm provider KV cache instead of busting it via dropped leading
+    pinned rows or tool-result pruning.
     """
     if preserve_cache:
-        raw_messages = [row.message for row in region]
+        live_prefix = list(prefix_rows) if prefix_rows is not None else region
+        raw_messages = [row.message for row in live_prefix]
         raw_total = sum(estimate_tokens(message, policy.image_tokens) for message in raw_messages)
         if raw_total <= room:
             return raw_messages, raw_total
