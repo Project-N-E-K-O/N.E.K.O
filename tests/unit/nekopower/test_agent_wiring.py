@@ -1499,6 +1499,7 @@ def test_hud_task_of_a_task_agent_and_of_a_task_not_yet_decided():
         "params": {"description": "sort the photos", "instruction": "sort the photos by month"},
         "lanlan_name": "Lan",
         "question": None,
+        "commission_ref": {"page": "commission", "commission": "c1", "tab": "overview"},
     }
     assert (undecided["type"], undecided["start_time"]) == ("task", "2023-11-14T22:13:20Z")
 
@@ -1517,8 +1518,11 @@ def test_a_task_that_waits_for_the_user_carries_what_it_asks_and_no_other_does()
     # As a card shows it: the question, and what is to be allowed in one line.
     assert {key: waiting["question"][key] for key in PERMISSION} == PERMISSION
     assert "npm run build" in waiting["question"]["line"] and waiting["question"]["line_cut"] is False
-    # In each language of the interface too: every page it is sent to shows the one of its own.
-    assert waiting["question"]["lines"]["ja"] == {"line": "コマンド npm run build の実行", "line_cut": False}
+    # Structured wording + subject for frontend locale packs (no backend 8-locale pre-translation).
+    assert waiting["question"]["wording"] == "run_command"
+    assert waiting["question"]["subject"] == "npm run build"
+    assert waiting["question"]["subject_cut"] is False
+    assert "lines" not in waiting["question"]
     # Said as None once it does not wait: the page merges what it is sent into what it has.
     for status in ("queued", "working", "done", "blocked", "failed", "cancelled"):
         task = hud_task(_commission(status=status, asked=dict(PERMISSION), ended_at=1_700_000_050.0))

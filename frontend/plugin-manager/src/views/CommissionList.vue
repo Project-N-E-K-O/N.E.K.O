@@ -44,10 +44,16 @@
           <tr class="row" :class="{ child: row.child, open: opened === row.item.id }" :data-commission="row.item.id" @click="toggle(row.item)">
             <td><span class="state" :class="`state--${row.item.status}`">{{ statusName(row.item.status) }}</span></td>
             <td class="what">
-              <button
-                type="button" class="title" :aria-expanded="opened === row.item.id" :aria-controls="`commission-detail-${row.item.id}`"
-                @click.stop="toggle(row.item)"
-              >{{ row.item.title }}</button>
+              <div class="what-cell">
+                <button
+                  type="button" class="title" :aria-expanded="opened === row.item.id" :aria-controls="`commission-detail-${row.item.id}`"
+                  @click.stop="toggle(row.item)"
+                >{{ row.item.title }}</button>
+                <button
+                  type="button" class="detail-link" :data-testid="`commission-row-detail-${row.item.id}`"
+                  @click.stop="openDetail(row.item)"
+                >{{ t('power.commissions.openDetail') }} ↗</button>
+              </div>
             </td>
             <td>{{ doer(row.item) }}</td>
             <td>{{ row.item.project || t('power.home.loose') }}</td>
@@ -93,6 +99,9 @@
               <div class="say">
                 <span v-if="note" class="muted" role="status">{{ note }}</span>
                 <span class="grow" />
+                <el-button size="small" type="primary" plain data-testid="commission-open-detail" @click.stop="openDetail(row.item)">
+                  {{ t('power.commissions.openDetail') }} ↗
+                </el-button>
                 <el-button v-if="row.item.session_id" size="small" data-testid="commission-familiar" @click.stop="openFamiliar(row.item)">
                   {{ t('power.commissions.openFamiliar') }}
                 </el-button>
@@ -347,6 +356,10 @@ async function answer(item: CommissionRow, given: GivenAnswer) {
 }
 const stop = (item: CommissionRow) => act('stop', () => stopCommission(item.id), t('power.space.familiars.stopped'))
 
+function openDetail(item: CommissionRow) {
+  void router.push({ path: `/familiars/commissions/${encodeURIComponent(item.id)}` })
+}
+
 function openFamiliar(item: CommissionRow) {
   void router.push({ path: '/familiars/space', query: { project: item.project || undefined, familiar: item.session_id || undefined } })
 }
@@ -388,7 +401,10 @@ h1 { margin: 0 0 8px; font-size: 26px; }
 .row:hover, .row.open { background: var(--el-fill-color-lighter); }
 .row.child .what { padding-left: 28px; }
 .what { overflow-wrap: anywhere; }
+.what-cell { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .title { font: inherit; color: inherit; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; overflow-wrap: anywhere; }
+.detail-link { flex: none; font: inherit; font-size: 12px; color: var(--el-color-primary); background: none; border: 0; padding: 0; cursor: pointer; white-space: nowrap; }
+.detail-link:hover { text-decoration: underline; }
 .num { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .state { display: inline-block; padding: 0 8px; font-size: 12px; white-space: nowrap; border-radius: 10px; color: var(--el-text-color-secondary); background: var(--el-fill-color); }
 .state--working { color: var(--el-color-success); background: var(--el-color-success-light-9); }

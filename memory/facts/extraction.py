@@ -166,19 +166,28 @@ class ExtractionMixin:
         failure_info: dict | None = None,
         before_attempt: Callable[[], Awaitable[None]] | None = None,
         label_own_words: bool = False,
+        per_message_max_tokens: int | None = None,
+        conversation_max_tokens: int | None = None,
     ) -> list[dict] | None:
         """Stage-1: pure extraction. Prompt carries no existing observations
         to avoid self-cycling (the LLM quoting an existing reflection back as a
         new fact). Returns the raw LLM-extracted list, or None on terminal failure.
 
-        ``treat_malformed_as_failure``: a non-array payload (e.g. ``{"facts":
-        [...]}``) is a model-shape failure, not a confirmed empty extraction.
-        The conversation paths tolerate it as ``[]`` (advance the cursor; the
-        window is lossy but recoverable from live chat). Daily import passes
-        ``True`` so a malformed result becomes a failed day (retryable) rather
-        than being checkpointed in the sidecar as a fact-less day — a sidecar
-        checkpoint would skip the LLM on every later import and silently lose
-        that day's facts (Codex P2).
+        ``treat_malformed_as_failure``: a non-array payload — other than a
+        wrapper dict whose only key is ``"facts"`` mapping to a list of dicts
+        that is either empty (unwrapped to ``[]``, treated as confirmed
+        no-facts rather than a retryable failure) or contains at least one
+        fact dict with a non-empty string ``text`` (unwrapped to those valid
+        fact dicts, dropping blank/non-string-text entries while preserving
+        valid fact fields such as ``importance`` or ``entity``) — is a
+        model-shape failure, not a confirmed empty extraction. Wrapper dicts
+        with extra top-level keys, non-dict elements, or non-empty lists with
+        zero usable fact dicts still return ``None`` when ``True``.
+        Path A (``aextract_facts_and_detect_signals``) and daily import pass
+        ``True`` so a malformed result becomes a retryable failure rather than
+        advancing cursors or checkpointing a sidecar as fact-less (Codex P2).
+        Callers that leave the default ``False`` still degrade malformed shapes
+        to ``[]``.
 
         ``speaker_label``: render 'user' turns and the {MASTER_NAME}
         placeholder as this label instead of the configured master name. The
@@ -193,19 +202,32 @@ class ExtractionMixin:
         persistence honours. Without it every fact counts as the others'
         words."""
         _, _, _, _, name_mapping, _, _, _, _ = await self._config_manager.aget_character_data()
+        name_mapping = dict(name_mapping or {})
         name_mapping['ai'] = lanlan_name
-        if speaker_label:
-            name_mapping['human'] = speaker_label
-        conversation_text = self._format_conversation(messages, name_mapping)
-        from memory.long_term_sync import retirement_source_prompt
-        conversation_text, source_instruction = retirement_source_prompt(
-            os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None, messages, conversation_text, name_mapping)
         prompt_lang = _detect_fact_extraction_prompt_language(
             self._messages_locale_text(
                 messages,
                 roles=frozenset({'human', 'user'}),
             ),
             ui_language=_facts_facade.get_global_language_full(),
+        )
+        from config.prompts.prompts_memory import get_neutral_human_label
+        from utils.prompt_fence import fence_safe, render_prompt_template
+
+        if speaker_label:
+            master_name = speaker_label
+        else:
+            master_name = str(name_mapping.get('human') or '').strip() or get_neutral_human_label(prompt_lang)
+        name_mapping['human'] = master_name
+        from memory.long_term_sync import retirement_source_prompt
+        conversation_text, source_instruction = retirement_source_prompt(
+            os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None,
+            messages,
+            "",
+            name_mapping,
+            lang=prompt_lang,
+            per_message_max_tokens=per_message_max_tokens,
+            total_max_tokens=conversation_max_tokens,
         )
 
         template = _facts_facade.get_fact_extraction_prompt(prompt_lang)
@@ -214,11 +236,13 @@ class ExtractionMixin:
                 get_fact_extraction_group_source_addendum,
             )
             template += get_fact_extraction_group_source_addendum(prompt_lang)
-        prompt = (
-            template
-            .replace('{CONVERSATION}', conversation_text)
-            .replace('{LANLAN_NAME}', lanlan_name)
-            .replace('{MASTER_NAME}', name_mapping.get('human', '主人'))
+        prompt = render_prompt_template(
+            template,
+            {
+                'CONVERSATION': fence_safe(conversation_text),
+                'LANLAN_NAME': lanlan_name,
+                'MASTER_NAME': master_name,
+            },
         )
 
         prompt += source_instruction
@@ -233,6 +257,21 @@ class ExtractionMixin:
         )
         if extracted is None:
             return None
+        if (
+            isinstance(extracted, dict)
+            and set(extracted.keys()) == {"facts"}
+            and isinstance(extracted["facts"], list)
+            and all(isinstance(item, dict) for item in extracted["facts"])
+        ):
+            if not extracted["facts"]:
+                extracted = []
+            else:
+                valid_facts = [
+                    item for item in extracted["facts"]
+                    if isinstance(item.get("text"), str) and bool(item["text"].strip())
+                ]
+                if valid_facts:
+                    extracted = valid_facts
         if not isinstance(extracted, list):
             if treat_malformed_as_failure:
                 _facts_facade.logger.warning(
@@ -272,11 +311,15 @@ class ExtractionMixin:
             nonce=nonce,
             ui_lang=ui_lang,
         )
-        prompt = (
-            _facts_facade.get_fact_extraction_batch_prompt(lang)
-            .replace('{LANLAN_NAME}', lanlan_name)
-            .replace('{SEGMENT_NONCE}', nonce)
-            .replace('{SEGMENTS}', rendered_segments)
+        from utils.prompt_fence import fence_safe, render_prompt_template
+
+        prompt = render_prompt_template(
+            _facts_facade.get_fact_extraction_batch_prompt(lang),
+            {
+                'LANLAN_NAME': lanlan_name,
+                'SEGMENT_NONCE': nonce,
+                'SEGMENTS': fence_safe(rendered_segments),
+            },
         )
         extracted = await self._allm_call_with_retries(
             prompt, lanlan_name,

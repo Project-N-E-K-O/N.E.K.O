@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import hashlib
 import uuid
 
 from ._shared import (
@@ -78,6 +79,23 @@ def _ensure_gemini_sdk() -> bool:
     return bool(GEMINI_AVAILABLE) and genai is not None and types is not None
 
 _config_manager = get_config_manager()
+
+# Free-tier Gemini API keys are refused at connect time ("You exceeded your current
+# quota ...", close code 1011) whenever the google_search tool is in the Live session
+# config; the same session without it connects (measured 2026-12-03 on gemini-4-live
+# and gemini-3.8-live). A key that needed the fallback once skips google_search for the
+# rest of the process, so later connects do not pay for a refused attempt first. Only
+# a fingerprint of the key is kept.
+_GEMINI_QUOTA_ERROR_MARKER = "exceeded your current quota"
+_gemini_keys_without_search: set[str] = set()
+
+
+def _gemini_key_fingerprint(api_key: str | None) -> str:
+    return hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()
+
+
+def _is_gemini_quota_error(error: BaseException) -> bool:
+    return _GEMINI_QUOTA_ERROR_MARKER in str(error).lower()
 
 def _emit_gemini_import_diagnostic(import_error) -> None:
     """Emit an SSL diagnostic when the first genai SDK import fails (deduplicated with a 24h throttle)."""
@@ -180,9 +198,12 @@ class _GeminiMixin:
 
             # Configure the session. Gemini Live accepts multiple Tool instances simultaneously,
             # one for google_search and another for custom function_declarations.
-            gemini_tools: List[Any] = [types.Tool(google_search=types.GoogleSearch())]
-            if self.has_tools():
-                gemini_tools.extend(self._tools_for_gemini_live())
+            key_fingerprint = _gemini_key_fingerprint(self.api_key)
+            search_enabled = key_fingerprint not in _gemini_keys_without_search
+            function_tools: List[Any] = self._tools_for_gemini_live() if self.has_tools() else []
+            gemini_tools: List[Any] = (
+                [types.Tool(google_search=types.GoogleSearch())] if search_enabled else []
+            ) + function_tools
 
             gemini_voice, voice_recognized = normalize_gemini_tts_voice(self.voice)
             if self.voice and not voice_recognized:
@@ -196,8 +217,9 @@ class _GeminiMixin:
                 "response_modalities": ["AUDIO"],
                 "system_instruction": instructions,
                 "media_resolution": types.MediaResolution.MEDIA_RESOLUTION_LOW,
-                "tools": gemini_tools,
-                "generation_config": {"temperature": 1.1},
+                # Set on the config itself: LiveConnectConfig.generation_config is
+                # deprecated in google-genai, and both forms send the same setup message.
+                "temperature": 1.1,
                 "input_audio_transcription": {},
                 "output_audio_transcription": {},
                 "speech_config": types.SpeechConfig(
@@ -206,6 +228,8 @@ class _GeminiMixin:
                     )
                 ),
             }
+            if gemini_tools:
+                config["tools"] = gemini_tools
 
             # MANUAL turn detection: disable Gemini's automatic activity
             # detection so end-of-turn is signalled explicitly by the
@@ -220,12 +244,26 @@ class _GeminiMixin:
 
             # Establish Live connection: connect() returns an async context manager.
             logger.info(f"Connecting to Gemini Live API with model: {self.model}")
-            self._gemini_context_manager = self._gemini_client.aio.live.connect(
-                model=self.model,
-                config=config,
-            )
-            # Enter the async context manager manually.
-            self._gemini_session = await self._gemini_context_manager.__aenter__()
+            try:
+                self._gemini_session = await self._open_gemini_live_session(config)
+            except Exception as e:
+                if not (search_enabled and _is_gemini_quota_error(e)):
+                    raise
+                logger.warning(
+                    "Gemini Live refused the session with a quota error while google_search "
+                    "was on; retrying once without it (free-tier keys cannot use it): %s",
+                    e,
+                )
+                if function_tools:
+                    config["tools"] = function_tools
+                else:
+                    config.pop("tools", None)
+                self._gemini_session = await self._open_gemini_live_session(config)
+                _gemini_keys_without_search.add(key_fingerprint)
+                logger.warning(
+                    "Gemini Live connected without google_search; web search stays off "
+                    "for this API key until the app restarts"
+                )
 
             # Set ws to session for compatibility checks.
             self.ws = self._gemini_session
@@ -245,6 +283,14 @@ class _GeminiMixin:
             if self.on_connection_error:
                 await self.on_connection_error(error_msg)
             raise
+
+    async def _open_gemini_live_session(self, config: dict) -> Any:
+        """Open a Live session: ``connect()`` returns an async context manager, entered manually."""
+        self._gemini_context_manager = self._gemini_client.aio.live.connect(
+            model=self.model,
+            config=config,
+        )
+        return await self._gemini_context_manager.__aenter__()
 
     async def _stream_audio_gemini(
         self,

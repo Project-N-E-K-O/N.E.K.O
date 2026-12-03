@@ -13,6 +13,7 @@ from plugin.neko_plugin_cli import cli as neko_plugin_cli
 from plugin.utils import github_auth
 from plugin.utils.github_release import release_asset_is_downloadable
 from plugin.neko_plugin_cli.commands import publish_cmd
+from plugin.neko_plugin_cli.core.lint import ruff_command
 from plugin.neko_plugin_cli.paths import CliDefaults
 from plugin.neko_plugin_cli.templates.generator import (
     PluginSpec,
@@ -33,10 +34,12 @@ def release_ruff_process(
         "exception": None,
         "returncode": 0,
         "stdout": "",
+        # A test that sets this runs the real pinned ruff.
+        "real": False,
     }
 
     def run(command: list[str], *args: Any, **kwargs: Any) -> Any:
-        if command[:2] == ["uvx", "ruff==0.12.4"]:
+        if command[:2] == ["uvx", "ruff==0.12.4"] and not state["real"]:
             state["calls"].append({"command": command, "kwargs": kwargs})
             if state["exception"] is not None:
                 raise state["exception"]
@@ -1128,6 +1131,14 @@ def test_release_ruff_excludes_dependency_sync_work_dirs(
     # Publishing keeps respecting gitignore; precheck follows the stricter CI scan.
     assert "--no-respect-gitignore" not in command
     assert command[-1] == "."
+    assert release_ruff_process["calls"][0]["kwargs"]["cwd"] == tmp_path
+    # Run from the plugin directory, but with imports sorted as Market CI sorts them.
+    assert command == ruff_command(
+        ".",
+        respect_gitignore=True,
+        extra_excludes=tuple(command[command.index("--exclude") + 1].split(",")[1:]),
+        sort_imports_as_market_ci=True,
+    )
     excludes = command[command.index("--exclude") + 1].split(",")
     hex8 = "[0-9a-f]" * 8
     assert excludes == [
@@ -1136,6 +1147,100 @@ def test_release_ruff_excludes_dependency_sync_work_dirs(
         f"./.vendor.backup-{hex8}",
         f"./.vendor.backup-{hex8}.pending",
     ]
+
+
+# Market CI sorts every non-stdlib import here as third-party: the plugin's own
+# top-level module, its own package and ``plugin.sdk`` alike.
+_CI_SORTED_IMPORTS = """import json
+
+import helpers_mod
+import requests
+from demo import helpers_mod as own
+from plugin.sdk import plugin as sdk_plugin
+
+print(json, helpers_mod, requests, own, sdk_plugin)
+"""
+# Sorted as ruff sorts it from the plugin directory without the Market CI
+# overrides: ``helpers_mod`` (in ``src``) and ``demo`` (the file's own package)
+# are first-party.
+_PLUGIN_DIR_SORTED_IMPORTS = """import json
+
+import requests
+from plugin.sdk import plugin as sdk_plugin
+
+import helpers_mod
+from demo import helpers_mod as own
+
+print(json, helpers_mod, requests, own, sdk_plugin)
+"""
+
+
+def _write_publish_demo(plugin_dir: Path, source: str) -> None:
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "__init__.py").write_text("", encoding="utf-8")
+    (plugin_dir / "helpers_mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (plugin_dir / "probe.py").write_text(source, encoding="utf-8")
+
+
+@pytest.mark.usefixtures("pinned_ruff")
+@pytest.mark.parametrize(
+    ("source", "ci_passes"),
+    [
+        pytest.param(_CI_SORTED_IMPORTS, True, id="ci-sorted"),
+        pytest.param(_PLUGIN_DIR_SORTED_IMPORTS, False, id="plugin-dir-sorted"),
+    ],
+)
+@pytest.mark.parametrize("layout", ["own repository", "inside a N.E.K.O checkout"])
+def test_release_ruff_sorts_imports_as_market_ci_and_keeps_its_file_selection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    release_ruff_process: dict[str, Any],
+    source: str,
+    ci_passes: bool,
+    layout: str,
+) -> None:
+    release_ruff_process["real"] = True
+    monkeypatch.delenv("NEKO_PLUGIN_UV", raising=False)
+    # Market CI's workspace: the N.E.K.O checkout and the plugin repository side by side,
+    # the plugin at the root of its repository (the default plugin-directory).
+    workspace = tmp_path / "workspace"
+    (workspace / "neko" / "plugin").mkdir(parents=True)
+    _write_publish_demo(workspace / "plugin-repo", source)
+    ci = subprocess.run(
+        ruff_command("plugin-repo/"), cwd=workspace, capture_output=True, text=True, check=False
+    )
+    assert ci.returncode == (0 if ci_passes else 1), ci.stdout + ci.stderr
+
+    if layout == "inside a N.E.K.O checkout":
+        # The layout the docs develop plugins in: ruff walks up the __init__.py files to ``plugin``.
+        plugins = tmp_path / "checkout" / "plugin" / "plugins"
+        plugins.mkdir(parents=True)
+        (plugins.parent / "__init__.py").write_text("", encoding="utf-8")
+        (plugins / "__init__.py").write_text("", encoding="utf-8")
+        plugin_dir = plugins / "demo"
+    else:
+        plugin_dir = tmp_path / "demo"
+    _write_publish_demo(plugin_dir, source)
+    _run_git(plugin_dir, "init", "-q")
+
+    # Files publishing leaves out: a dependency-sync work dir at the plugin root and a
+    # gitignored file. Both fail ruff when scanned.
+    undefined_name = "print(undefined_name)\n"
+    (plugin_dir / f".vendor.staging-{'0' * 8}").mkdir()
+    (plugin_dir / f".vendor.staging-{'0' * 8}" / "work.py").write_text(undefined_name, encoding="utf-8")
+    (plugin_dir / ".gitignore").write_text("scratch/\n", encoding="utf-8")
+    (plugin_dir / "scratch").mkdir()
+    (plugin_dir / "scratch" / "notes.py").write_text(undefined_name, encoding="utf-8")
+    scanned = subprocess.run(
+        ruff_command("."), cwd=plugin_dir, capture_output=True, text=True, check=False
+    )
+    assert "work.py" in scanned.stdout and "notes.py" in scanned.stdout, scanned.stdout + scanned.stderr
+
+    if ci_passes:
+        publish_cmd._ensure_release_ruff_passes(plugin_dir)
+    else:
+        with pytest.raises(RuntimeError, match="Ruff check failed"):
+            publish_cmd._ensure_release_ruff_passes(plugin_dir)
 
 
 def test_publish_stops_before_tag_when_ruff_fails(

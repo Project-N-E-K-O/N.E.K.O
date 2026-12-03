@@ -200,6 +200,8 @@ _CALL_TOOL_DEFINITION = {
 # Puts a question to the user on behalf of a commission and returns the
 # answer as ``{"text": ..., "choice": ...}``.
 AskUser = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
+# Custom read-only host tool handler exposed to a scoped gateway grant (e.g., dialogue sessions).
+CustomToolHandler = Callable[[dict[str, Any]], Awaitable[str]]
 
 
 class CapabilityEnabler(Protocol):
@@ -409,6 +411,9 @@ class Grant:
 
     commission_id: str
     token: str
+    # The task agent project the commission is filed under, as the host filed it (None for none,
+    # and for ``_daily``): a plugin in development is served to its own project's task agents alone.
+    project: str | None = None
     # Plugins whose entries the commission's opening message tells of.
     candidate_plugin_ids: tuple[str, ...] = ()
     # Whether the model of this commission's task agent can see pictures.
@@ -449,6 +454,11 @@ class Grant:
     # Calls ruled on before they were made, by capability and arguments
     # (``_call_key``); each is taken by the call it was ruled on for.
     cleared: dict[tuple[str, str], _Cleared] = field(default_factory=dict)
+    # Scoped custom read-only host tools (e.g., for dialogue messenger sessions).
+    # When ``custom_tools_only`` is True, ONLY these tools are listed and callable;
+    # capability_search, capability_call, plugins, and device tools are completely hidden.
+    custom_tools: dict[str, tuple[dict[str, Any], CustomToolHandler]] = field(default_factory=dict)
+    custom_tools_only: bool = False
 
     @contextlib.contextmanager
     def using_device(self, name: str) -> Iterator[None]:
@@ -789,6 +799,7 @@ class CapabilityGateway:
         supports_images: bool = False,
         reads_only: bool = False,
         first_turn_groups: tuple[str, ...] = (),
+        project: str | None = None,
     ) -> str:
         """Return a new token for a commission, replacing any earlier one.
 
@@ -798,9 +809,13 @@ class CapabilityGateway:
         for a session that is not to change anything (``Grant.reads_only``).
         """
         self.revoke(commission_id)
+        from nekopower.host.paths import DEFAULT_PROJECT
+        from nekopower.host.space import normalize_name
+
         grant = Grant(
             commission_id=commission_id,
             token=secrets.token_urlsafe(32),
+            project=project if project and normalize_name(project) != normalize_name(DEFAULT_PROJECT) else None,
             candidate_plugin_ids=tuple(str(item) for item in candidate_plugin_ids),
             supports_images=bool(supports_images),
             reads_only=bool(reads_only),
@@ -809,6 +824,26 @@ class CapabilityGateway:
         )
         self._grants[grant.token] = grant
         self._by_commission[commission_id] = grant
+        return grant.token
+
+    def issue_custom(
+        self,
+        owner_id: str,
+        *,
+        custom_tools: dict[str, tuple[dict[str, Any], CustomToolHandler]],
+    ) -> str:
+        """Issue a scoped read-only token exposing ONLY ``custom_tools`` (no device/plugin/capability tools)."""
+        self.revoke(owner_id)
+        grant = Grant(
+            commission_id=owner_id,
+            token=secrets.token_urlsafe(32),
+            supports_images=False,
+            reads_only=True,
+            custom_tools=dict(custom_tools),
+            custom_tools_only=True,
+        )
+        self._grants[grant.token] = grant
+        self._by_commission[owner_id] = grant
         return grant.token
 
     def images_refused(self, commission_id: str) -> None:
@@ -1076,6 +1111,8 @@ class CapabilityGateway:
         idle_device_cycle: bool = False,
     ) -> list[dict[str, Any]]:
         """Offer discovery and call to every session, plus devices selected for this commission."""
+        if grant.custom_tools_only:
+            return [dict(defn) for defn, _handler in grant.custom_tools.values()]
         from config.nekopower_settings import GATEWAY_COMMISSION_TOOL_META_KEY, GATEWAY_DEVICE_INTENT_META_KEY
         from config.prompts.prompts_nekopower_builtin import BUILTIN_GROUP_GUIDANCE
 
@@ -1258,7 +1295,8 @@ class CapabilityGateway:
 
     @staticmethod
     def _offered(grant: Grant, capabilities: list[Capability]) -> list[Capability]:
-        """Leave out the tools this commission's model can make nothing of."""
+        """Leave out the tools this commission's model can make nothing of, and other projects' plugins in development."""
+        capabilities = [item for item in capabilities if _serves(grant, item)]
         if grant.supports_images:
             return capabilities
         return [item for item in capabilities if not item.needs_images]
@@ -1281,6 +1319,19 @@ class CapabilityGateway:
         """
         grant.calls += 1
         _note_compactions(grant, compactions)
+        if grant.custom_tools_only:
+            entry = grant.custom_tools.get(name)
+            if entry is None:
+                return _text(f"tool {name!r} is not available in this dialogue session", error=True)
+            _defn, handler = entry
+            try:
+                result_text = await handler(arguments if isinstance(arguments, dict) else {})
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - report tool errors cleanly to the dialogue model
+                logger.debug("dialogue custom tool %s failed (exc_type=%s)", name, type(exc).__name__)
+                return _text(f"{name} failed: {type(exc).__name__}", error=True)
+            return _text(str(result_text or ""))
         if name == SEARCH_TOOL:
             group = arguments.get("group")
             if isinstance(group, str) and group.strip():
@@ -1313,6 +1364,25 @@ class CapabilityGateway:
         callable_now = await self._registry.callable_by_task_agents()
         capability = next((item for item in self._offered(grant, callable_now) if item.tool_name == name), None)
         if capability is None:
+            hidden = next((item for item in callable_now if item.tool_name == name and not _serves(grant, item)), None)
+            if hidden is not None:
+                # A plugin in development of another project (or of one, for a commission of none):
+                # refused as the plugin tools refuse another project's plugin.
+                if hidden.development_project is None:
+                    # Not known whose it is (its binding does not hold, or the workbench did not say).
+                    return _text(
+                        f"{name} belongs to the plugin {hidden.plugin_id}, which is in development, and it cannot be "
+                        "told now which project it belongs to (the workbench did not answer, its binding no longer holds, or "
+                        "two workbench projects with its id are bound differently, and the user is to remove or rename "
+                        "one of them): "
+                        "it is not used meanwhile.",
+                        error=True,
+                    )
+                return _text(
+                    f"{name} belongs to the plugin {hidden.plugin_id}, which is in development and belongs to another "
+                    "project; only the task agents of that project use it.",
+                    error=True,
+                )
             if any(item.tool_name == name for item in callable_now):
                 # Left out by ``_offered``: it works from pictures.
                 return _text(
@@ -1968,7 +2038,9 @@ class CapabilityGateway:
             _hand_over(grant, target.builtin_group, reply)
             return _text(f"The {target.display} is on now.\n\n{_group_text(target.builtin_group, offered)}")
         self._registry.invalidate()
-        plugins = await self._registry.plugins()
+        # (Those in development of another project are not named: they are not this commission's.)
+        served = {item.plugin_id for item in self._offered(grant, await self._registry.callable_by_task_agents())}
+        plugins = [plugin for plugin in await self._registry.plugins() if plugin.get("id") in served]
         if not plugins:
             return _text("The plugins are on, but there is no plugin with an entry to call.")
         listed = "\n".join(
@@ -2207,6 +2279,37 @@ class CapabilityGateway:
                 return f"{kept}\n\n{runtime_texts.spill_notice(omitted, saved_path)}"
         return truncate_to_tokens(text, max_tokens)
 
+    async def _refuse_if_not_served(self, commission: Commission, capability: Capability) -> dict[str, Any] | None:
+        """Refuse a plugin entry this commission is not served now (``_serves``, as it stands); None when it is."""
+        grant = self._by_commission.get(commission.id)
+        # Whose it is, read anew: what was read before the user was asked may be old, also of one
+        # put in development meanwhile. (Read only while a plugin is in development.)
+        self._registry.forget_owners()
+        current = next((item for item in await self._registry.callable_by_task_agents() if item.id == capability.id), None)
+        if current is None or grant is None or _serves(grant, current):
+            # (One gone meanwhile is answered by the run, as before.)
+            return None
+        if current.development_project is None:
+            # Not known whose it is now (the binding does not hold, or the workbench did not answer).
+            await self._ledger.append_event(
+                commission.id, "capability_denied", {"capability": capability.id, "reason": "owner_unknown"}
+            )
+            return _text(
+                f"{capability.tool_name} belongs to the plugin {capability.plugin_id}, which is in development, and it "
+                "cannot be told now which project it belongs to (the workbench did not answer, its binding no longer "
+                "holds, or two workbench projects with its id are bound differently, and the user is to remove or "
+                "rename one of them); it was not called.",
+                error=True,
+            )
+        await self._ledger.append_event(
+            commission.id, "capability_denied", {"capability": capability.id, "reason": "another_project"}
+        )
+        return _text(
+            f"{capability.tool_name} belongs to the plugin {capability.plugin_id}, which is in development and "
+            "belongs to another project now; it was not called.",
+            error=True,
+        )
+
     async def _run_permitted(
         self, commission: Commission, capability: Capability, arguments: dict[str, Any],
         record: call_audit.Call, permitted: _Cleared,
@@ -2229,6 +2332,13 @@ class CapabilityGateway:
         if permitted.refusal is not None:
             record.status, record.reason = "denied", permitted.reason
             return permitted.refusal
+        if capability.kind != KIND_BUILTIN:
+            # Looked at again once the user answered: a plugin in development may have been bound
+            # to another project meanwhile (or put in development), and is then not this one's.
+            refused = await self._refuse_if_not_served(commission, capability)
+            if refused is not None:
+                record.status, record.reason = "denied", "settings"
+                return refused
         if permitted.reused_open_browser:
             closed = await self._refuse_if_browser_closed(commission, capability, record)
             if closed is not None:
@@ -2592,3 +2702,25 @@ async def _wait_disconnect(receive: Callable[..., Any]) -> None:
         message = await receive()
         if message["type"] == "http.disconnect":
             return
+
+
+def _serves(grant: Grant, capability: Capability) -> bool:
+    """Whether a capability is served to this commission: a plugin in development only to its own project's.
+
+    Its project is what the workbench binds the plugin to; the
+    commission's is what the host filed it under (``Grant.project``),
+    compared as the task agent space compares names. One of no project
+    (``_daily``, or none) is served none of them, nor is anyone when it is
+    not known whose the plugin is. One bound to no project is served to
+    every commission, as before there were projects of plugins
+    (``NO_PROJECT``).
+    """
+    if not capability.in_development:
+        return True
+    from nekopower.host.capabilities import NO_PROJECT
+    from nekopower.host.space import normalize_name
+
+    owner = capability.development_project
+    if owner == NO_PROJECT:
+        return True
+    return bool(grant.project and owner and normalize_name(owner) == normalize_name(grant.project))

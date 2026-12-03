@@ -94,13 +94,14 @@ _STOPPABLE_CHILD_STATUSES = ACTIVE_STATUSES | {"cancelled"}
 # starts none itself, writes to no other session (and asks none anything),
 # hands its result back when its part is done instead of waiting to be
 # woken, and proposes no change to who works on a project (``staff``, a
-# group of ``more_tools``). The same holds for a copy of a session that
+# group of ``more_tools``), nor starts or changes the plugins of a project
+# (``plugins``, another group). The same holds for a copy of a session that
 # answers a question (``_cb_session_ask``), which is started under the one
 # that asked. What it keeps of ``more_tools`` is what finds and reads other
 # sessions. (Without ``subagent`` it has none of what looks after task
 # agents, and it says nothing to the one that started it before it hands
 # back: one result, at the end.)
-_CHILD_DISABLED_TOOLS = ("subagent", "message_session", "schedule_wake", "ask_session", "cron", "staff")
+_CHILD_DISABLED_TOOLS = ("subagent", "message_session", "schedule_wake", "ask_session", "cron", "staff", "plugins")
 # How many copies of copies are followed back to the session they began with,
 # to open a copy by that one's preset.
 _COPY_CHAIN_MAX = 8
@@ -1078,23 +1079,50 @@ def build_answers(questions: list[Any], text: str, selected: Any = None) -> dict
     for index, question in enumerate(questions):
         if not isinstance(question, dict):
             continue
-        labels = []
+        option_entries: list[tuple[str, str | None]] = []
         for option in question.get("options") or []:
-            label = option.get("label") if isinstance(option, dict) else option
-            # A bare number where a label belongs (not what the tool asks for, and a model may
-            # write it all the same): the pages show it as its digits, and hand those back.
-            if isinstance(label, (int, float)) and not isinstance(label, bool) and not isinstance(option, dict):
-                label = str(int(label)) if float(label).is_integer() else str(label)
+            if isinstance(option, dict):
+                label = option.get("label")
+                raw_value = option.get("value")
+                value = raw_value.strip() if isinstance(raw_value, str) and raw_value.strip() else None
+            else:
+                label = option
+                value = None
+                # A bare number where a label belongs (not what the tool asks for, and a model may
+                # write it all the same): the pages show it as its digits, and hand those back.
+                if isinstance(label, (int, float)) and not isinstance(label, bool):
+                    label = str(int(label)) if float(label).is_integer() else str(label)
             if isinstance(label, str) and label:
-                labels.append(label)
+                option_entries.append((label, value))
         if picked is not None:
             mine = picked.get(str(index))
-            # The pages show a label without the blanks around it, and hand it back so: compared
-            # without them, and given to the task agent as the question has it.
-            wanted = {str(each).strip() for each in mine} if isinstance(mine, list) else set()
-            chosen = [label for label in labels if label.strip() in wanted]
+            # The pages show a label without the blanks around it, and hand it back so (or hand
+            # back a structured option's stable ``value``): compared without blanks, and given
+            # to the task agent as the question has it.
+            submitted = [str(each).strip() for each in mine] if isinstance(mine, list) else []
+            value_to_index: dict[str, int] = {}
+            label_to_index: dict[str, int] = {}
+            for opt_idx, (label, value) in enumerate(option_entries):
+                if value is not None and value not in value_to_index:
+                    value_to_index[value] = opt_idx
+                stripped_label = label.strip()
+                if stripped_label not in label_to_index:
+                    label_to_index[stripped_label] = opt_idx
+            matched_indices: set[int] = set()
+            for token in submitted:
+                if not token:
+                    continue
+                if token in value_to_index:
+                    matched_indices.add(value_to_index[token])
+                elif token in label_to_index:
+                    matched_indices.add(label_to_index[token])
+            chosen = [
+                label
+                for opt_idx, (label, _value) in enumerate(option_entries)
+                if opt_idx in matched_indices
+            ]
         else:
-            chosen = [label for label in labels if _label_in_reply(label, lowered)]
+            chosen = [label for label, _value in option_entries if _label_in_reply(label, lowered)]
         if not question.get("multi_select"):
             chosen = chosen[:1]
         answers.append({"id": str(question.get("id", index)), "selected": chosen, "custom": text})

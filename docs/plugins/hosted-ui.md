@@ -106,6 +106,10 @@ Mode is inferred from the entry extension:
 | `.md`, `.mdx` | `markdown` |
 | `.html`, `.htm` | `static` |
 
+A hosted static panel may declare `file:download` to enable browser downloads in
+its iframe. The browser or Electron host determines where the file is saved.
+This permission applies to static panels in the hosted frame.
+
 ## 2. Provide context and actions in Python
 
 ```python

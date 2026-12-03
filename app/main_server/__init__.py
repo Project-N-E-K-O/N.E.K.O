@@ -34,6 +34,10 @@ _repo_root = os.path.dirname(
 if sys.path[0:1] != [_repo_root]:
     sys.path.insert(0, _repo_root)
 
+# Takes the tool registration credential out of the environment before this
+# process starts any child process.
+from utils import tool_registration_credential as _tool_registration_credential  # noqa: F401,E402
+
 # Wire DI bindings (config._runtime resolvers ← utils.language_utils /
 # utils.tokenize). Under launcher this is also done by app/__init__.py's
 # side effect when ``from app import main_server`` runs. The explicit call is
@@ -213,11 +217,13 @@ from main_routers.workshop_router import (
     sync_workshop_character_cards,
     warmup_ugc_cache,
 )  # noqa
+from main_routers.local_access import is_direct_loopback_request  # noqa
 
 # Resolve templates through _get_app_root.
 template_dir = _get_app_root()
 
 templates = Jinja2Templates(directory=template_dir)
+templates.env.globals["theme_packages_available"] = is_direct_loopback_request
 
 
 def initialize_steamworks(*, quiet: bool = False):
@@ -1500,22 +1506,6 @@ async def on_shutdown():
             pending_cancellation=shutdown_cancellation,
             cancellation_budget=cancellation_budget,
         )
-
-        # Theme Studio starts lazily, so there may be nothing to stop. When it
-        # did start: stop the schedule thread and let a write in progress finish
-        # (bounded; every write is atomic, so a timeout leaves no partial file).
-        try:
-            from theme_studio import shutdown_service_async as _theme_studio_shutdown
-
-            shutdown_cancellation = await _run_shutdown_step(
-                lambda: _theme_studio_shutdown(3.0),
-                what="theme studio shutdown",
-                deadline_monotonic=time.monotonic() + 3.5,
-                pending_cancellation=shutdown_cancellation,
-                cancellation_budget=cancellation_budget,
-            )
-        except Exception as e:
-            logger.debug(f"theme studio shutdown failed: {e}")
 
         # Wait for preload tasks if still running.
         if _preload_task:

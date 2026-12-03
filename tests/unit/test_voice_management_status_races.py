@@ -262,7 +262,7 @@ async def test_parallel_refresh_returns_persisted_winner(remote_record, checkpoi
 async def test_refresh_commit_conflicts_do_not_claim_success(remote_record, change, monkeypatch):
     cm, adapter, ref, data, storage = remote_record
     token = service.context_token(adapter.resolve_runtime(cm))
-    entered, release = asyncio.Event(), asyncio.Event()
+    entered, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
     client = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client(
         **{**kwargs, "transport": httpx.MockTransport(lambda request: response_for("doubao_tts", data, "completed", "3"))},
@@ -271,8 +271,11 @@ async def test_refresh_commit_conflicts_do_not_claim_success(remote_record, chan
 
     async def delayed_commit(*args, **kwargs):
         entered.set()
-        await release.wait()
-        return await original(*args, **kwargs)
+        try:
+            await release.wait()
+            return await original(*args, **kwargs)
+        finally:
+            finished.set()
 
     monkeypatch.setattr(cm, "aupdate_imported_voice", delayed_commit)
     pending = asyncio.create_task(service.refresh_overwrite_status(adapter, cm, ref, token=token))
@@ -297,7 +300,8 @@ async def test_refresh_commit_conflicts_do_not_claim_success(remote_record, chan
         else:
             pending.cancel()
         before = await asyncio.to_thread(storage.read_bytes)
-        release.set()
+        if change != "cancel":
+            release.set()
         error_type = asyncio.CancelledError if change == "cancel" else service.VoiceManagementError
         with pytest.raises(error_type) as error:
             await asyncio.wait_for(pending, timeout=5)
@@ -309,11 +313,24 @@ async def test_refresh_commit_conflicts_do_not_claim_success(remote_record, chan
             assert error.value.code == "STORAGE_ERROR"
             assert error.value.details["state_sync"] == "failed"
         assert await asyncio.to_thread(storage.read_bytes) == before
+        if change == "cancel":
+            # evidence.write shields an in-flight storage commit from waiter
+            # cancellation; release and drain it cleanly after asserting the
+            # cancelled waiter returned immediately without racing the disk read.
+            release.set()
+            await asyncio.wait_for(finished.wait(), timeout=5)
+            persisted = await asyncio.to_thread(cm.get_imported_voice, ref, include_inactive=True)
+            assert persisted["overwrite_status"] == "completed"
+            assert persisted["remote_revision"] == "3"
+            assert persisted["_record_revision"] == 2
     finally:
         release.set()
         if not pending.done():
             pending.cancel()
         await asyncio.gather(pending, return_exceptions=True)
+        if entered.is_set() and not finished.is_set():
+            await asyncio.wait_for(finished.wait(), timeout=5)
+            await asyncio.sleep(0)
 
 
 @pytest.mark.asyncio

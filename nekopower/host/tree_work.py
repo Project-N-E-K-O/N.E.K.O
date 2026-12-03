@@ -1950,8 +1950,10 @@ class TreeWork:
         if result.status in ("landed", "unchanged"):
             files, more = files_of(result.files, settings.TREE_FILES_LISTED)
             outside = outside_of(result.files, getattr(handle, "subpath", ""))
+            diff_relpath: str | None = None
             if result.status == "landed":
                 await self._note_tree_event(commission_id, "landed", self._landed_payload(row, result, outside))
+                diff_relpath = await self._capture_landed_diff(row, handle, commission, result)
             if self._stale(commission_id, done):
                 # More was said to it while the merge ran, and it is at work on that in its worktree:
                 # what it had changed is landed, the worktree stays, and what it changes now lands
@@ -2018,6 +2020,8 @@ class TreeWork:
                         report_artifacts=done.artifacts,
                         report_allowed_roots=(row.workdir,) if row.workdir else (),
                         ephemeral_roots=tuple(p for p in (row.workdir, row.path) if p),
+                        has_diff=bool(diff_relpath),
+                        landed_files_count=len(result.files) if result.status == "landed" else 0,
                         unless=lambda: self._stale(commission_id, done),
                     )
                 except BaseException:
@@ -2126,6 +2130,58 @@ class TreeWork:
         except Exception:  # noqa: BLE001 - fail-closed: return fallback reason
             return fallback
         return str(detail) if detail else fallback
+
+    async def _capture_landed_diff(
+        self, row: Tree, handle: Any, commission: Commission | None, result: Any
+    ) -> str | None:
+        """Write a bounded landed diff snapshot into ``<session_dir>/outputs/`` before worktree removal."""
+        if commission is None or result.status != "landed" or not getattr(result, "files", ()):
+            return None
+        from nekopower.host.commission_archive import write_diff_snapshot_sync
+
+        try:
+            session_dir = commission.session_dir
+            if not session_dir and commission.session_id:
+                session = await self._ledger.get_session(commission.session_id)
+                session_dir = session.session_dir if session is not None else None
+            if not session_dir:
+                return None
+            capture_fn = getattr(self.worktrees, "capture_diff_entries", None)
+            if callable(capture_fn) and handle is not None:
+                entries = await capture_fn(handle, result)
+            else:
+                status_codes = {"added": "A", "modified": "M", "deleted": "D"}
+                entries = [
+                    {
+                        "path": change.path,
+                        "status": status_codes.get(change.status, "M"),
+                        "additions": 0 if (change.added is None and change.deleted is None) else int(change.added or 0),
+                        "deletions": 0 if (change.added is None and change.deleted is None) else int(change.deleted or 0),
+                        "binary": change.added is None and change.deleted is None,
+                        "size_bytes": None,
+                        "patch": "",
+                        "truncated": not (change.added is None and change.deleted is None),
+                    }
+                    for change in result.files
+                ]
+            if not entries:
+                return None
+            saved = await asyncio.to_thread(write_diff_snapshot_sync, session_dir, commission.id, entries)
+            if saved is None:
+                return None
+            relpath = saved[0]
+            await self._ledger.save_commission_diff_relpath(commission.id, relpath)
+            return relpath
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - diff snapshot is best-effort and must never abort landing
+            logger.warning(
+                "capturing landed diff snapshot for commission %s (tree %s) failed",
+                commission.id,
+                row.id,
+                exc_info=True,
+            )
+            return None
 
     async def _seen_to_once_landed(self, row: Tree, handle: Any, result: Any) -> None:
         """Remove a worktree whose changes are landed, or keep it for what was never carried over."""
@@ -2717,6 +2773,7 @@ class TreeWork:
                 await self._note_tree_event(
                     row.commission_id, "landed", {**self._landed_payload(row, result, outside), "by": "user"}
                 )
+                await self._capture_landed_diff(row, handle, commission, result)
             pending_detail = await self._pending_delivery_detail(row, handle)
             if pending_detail is not None:
                 answer["pending_delivery"] = True
@@ -2771,6 +2828,7 @@ class TreeWork:
                         await self._end(
                             commission.id, "done", reason="what it changed was landed at the user's word", text=text,
                             result_summary=self._summary(text),
+                            preserve_archive_full_result=True,
                         )
                     except asyncio.CancelledError:
                         raise

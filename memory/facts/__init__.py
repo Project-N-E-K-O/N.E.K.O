@@ -62,6 +62,9 @@ from config import (
     MEMORY_SCHEMA_VERSION_CURRENT,
     SCOPED_HISTORY_BATCH_CONTENT_MAX_TOKENS,
     SCOPED_HISTORY_PER_MESSAGE_MAX_TOKENS,
+    FACT_EXTRACTION_PER_MESSAGE_MAX_TOKENS,
+    FACT_EXTRACTION_CONVERSATION_MAX_TOKENS,
+    FACT_EXTRACTION_KNOWN_POOL_MAX_TOKENS,
     SCOPED_BATCH_SEGMENT_NONCE_BYTES,
 )
 from memory.temporal import (
@@ -80,6 +83,7 @@ from memory.evidence import evidence_score
 from memory.timeindex import (
     FACT_NEAR_DUP_ARBITRATE_OVERLAP,
     FACT_NEAR_DUP_ENQUEUE_TIMEOUT_SECONDS,
+    FACT_NEAR_DUP_FTS_MAX_CANDIDATES,
 )
 from memory.scopes import (
     SUBJECT_GROUP_CHAT,
@@ -109,7 +113,9 @@ from ._shared import (
     EXTRACTION_PATH_B,
     _detect_fact_extraction_prompt_language,
     _ARCHIVE_AGE_DAYS,
+    _WEAK_FACT_ARCHIVE_AGE_DAYS,
     _ARCHIVE_COOLDOWN_HOURS,
+    iter_near_dup_pending,
     safe_importance,
     safe_int_field,
     FactExtractionFailed,

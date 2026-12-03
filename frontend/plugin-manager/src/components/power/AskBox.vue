@@ -1,16 +1,16 @@
 <template>
   <div class="ask" data-testid="familiar-ask" :data-shape="shape">
-    <strong>{{ fromHost ? t('power.ask.beside.heading') : t('power.space.familiars.asks') }}</strong>
+    <strong>{{ headingText }}</strong>
     <!-- Its questions, each with what it offers to pick from; anything else it asks, as lines. -->
     <template v-if="shape === 'questions'">
       <div v-for="(item, index) in questions" :key="item.id" class="question" :data-question="item.id">
         <p class="text" data-testid="familiar-asked">{{ questions.length > 1 ? `${index + 1}. ${questionText(item)}` : questionText(item) }}</p>
         <div v-if="item.options.length" class="options" role="group" :aria-label="questionText(item)">
           <button
-            v-for="(option, optionIndex) in item.options" :key="option.label" type="button" class="option"
-            :class="{ on: isPicked(item, option.label) }" :aria-pressed="quick ? undefined : isPicked(item, option.label)"
-            :disabled="held || isPlanOptionBlocked(option, optionIndex, item.options.length)" :data-option="option.label"
-            @click="pick(item, option.label, isPlanReviseOption(option, optionIndex, item.options.length))"
+            v-for="(option, optionIndex) in item.options" :key="option.value || option.label" type="button" class="option"
+            :class="{ on: isPicked(item, option.value || option.label) }" :aria-pressed="quick ? undefined : isPicked(item, option.value || option.label)"
+            :disabled="held || isPlanOptionBlocked(option, optionIndex, item.options.length)" :data-option="option.value || option.label"
+            @click="pick(item, option.value || option.label, isPlanReviseOption(option, optionIndex, item.options.length))"
           >
             <span class="label">{{ option.label }}</span>
             <span v-if="option.description" class="about">{{ option.description }}</span>
@@ -18,8 +18,81 @@
         </div>
       </div>
     </template>
-    <p v-for="(line, index) in shape === 'questions' ? [] : lines" :key="index" class="text" data-testid="familiar-asked">{{ line }}</p>
+    <p v-for="(line, index) in (shape === 'questions' || hasStructuredSettingCard) ? [] : lines" :key="index" class="text" data-testid="familiar-asked">{{ line }}</p>
     <el-alert v-if="warning" :title="warning" type="warning" :closable="false" show-icon class="warning" data-testid="ask-warning" />
+
+    <!-- Self-settings confirmation payload: warnings on top, default-expanded diffs below. -->
+    <template v-if="settingChange || isSelfPersona">
+      <el-alert
+        v-for="(warn, index) in settingChange?.conflict_warnings ?? []"
+        :key="`${warn.code}:${index}`"
+        :title="settingConflictText(warn, t, te)"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="warning"
+        data-testid="ask-setting-conflict"
+        :data-conflict-code="warn.code"
+      />
+      <el-alert
+        v-if="settingChange?.restarts_session"
+        :title="t('power.settings.warnings.restartsSession')"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="warning"
+        data-testid="ask-setting-restarts-session"
+      />
+      <el-alert
+        v-if="settingChange?.clears_recent_history"
+        :title="t('power.settings.warnings.clearsRecentHistory')"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="warning"
+        data-testid="ask-setting-clears-history"
+      />
+      <el-alert
+        v-if="personaDiffMissing"
+        :title="t('power.settings.warnings.missingDiff')"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="warning"
+        data-testid="ask-setting-missing-diff"
+      />
+      <div v-if="settingChange" class="setting-change" data-testid="ask-setting-change">
+        <div class="setting-meta">
+          <span v-if="settingChange.setting_key" class="setting-key" data-testid="ask-setting-key">
+            {{ settingKeyLabel(settingChange.setting_key, t, te) }}
+          </span>
+          <span v-if="settingChange.target_name" class="muted" data-testid="ask-setting-target">
+            {{ settingChange.target_name }}
+          </span>
+          <el-tag v-if="settingChange.risk" size="small" effect="plain" :type="settingRiskType(settingChange.risk)" data-testid="ask-setting-risk">
+            {{ settingRiskText(settingChange.risk) }}
+          </el-tag>
+          <el-tag v-if="settingChange.via" size="small" effect="plain" type="info" data-testid="ask-setting-via">
+            {{ settingViaText(settingChange.via) }}
+          </el-tag>
+        </div>
+        <details v-if="settingChange.diffs.length" class="setting-diffs" data-testid="ask-setting-diffs" open>
+          <summary class="setting-diffs-head">
+            {{ t('power.settings.diffHeading', { count: settingChange.diffs.length }) }}
+          </summary>
+          <ul class="diff-list">
+            <li v-for="(diff, index) in settingChange.diffs" :key="`${diff.field}:${index}`" class="diff-row" :data-diff-field="diff.field">
+              <span class="diff-field">{{ settingFieldLabel(diff.field, t, te) }}</span>
+              <span class="diff-values">
+                <span class="diff-before" data-testid="ask-setting-diff-before">{{ formatSettingValue(diff.before, t, te, { inherited: diff.before_inherited, field: diff.field }) }}</span>
+                <span class="diff-arrow" aria-hidden="true">→</span>
+                <span class="diff-after" data-testid="ask-setting-diff-after">{{ formatSettingValue(diff.after, t, te, { field: diff.field }) }}</span>
+              </span>
+            </li>
+          </ul>
+        </details>
+      </div>
+    </template>
 
     <!-- Full plan preview for plan-mode approvals: expanded by default so the full plan is visible before approval. -->
     <details v-if="planText" class="plan-preview" data-testid="ask-plan-preview" :open="planOpen" @toggle="onPlanToggle">
@@ -49,12 +122,12 @@
     <template v-if="shape === 'permission'">
       <div class="choices">
         <el-button
-          v-for="option in ask.options"
+          v-for="option in permissionOptions"
           :key="option"
           :type="option !== 'deny' ? 'primary' : mild ? 'info' : 'danger'"
           plain
           :loading="busy === `choice:${option}`"
-          :disabled="held || (cronPayloadMissing && option !== 'deny')"
+          :disabled="held || ((cronPayloadMissing || personaDiffMissing) && option !== 'deny')"
           :data-choice="option"
           @click="choose(option)"
         >{{ choiceLabel(ask, option, t, te) }}</el-button>
@@ -86,8 +159,9 @@ import { useI18n } from 'vue-i18n'
 import type { BoardAsk } from '@/api/console'
 import { useEnterKey } from '@/utils/enterKey'
 import {
-  askFacts, askLines, askQuestions, askShape, askWarning, askWhole, besideHint, choiceLabel, confirmation, isBeside, isHostAsk,
-  isStaffing, useTookPlace,
+  askFacts, askLines, askOptions, askQuestions, askShape, askWarning, askWhole, besideHint, choiceLabel, confirmation,
+  formatSettingValue, isBeside, isHostAsk, isPlanApprovalAsk, isSelfPersonaAsk, isSelfSettingAsk, isStaffing,
+  planApprovalHeading, settingChangeOf, settingConflictText, settingFieldLabel, settingKeyLabel, useTookPlace,
 } from './ask'
 import type { AskQuestion, GivenAnswer } from './ask'
 
@@ -122,16 +196,16 @@ const planOpen = ref(true)
 const planText = computed(() => (typeof props.ask.plan_text === 'string' && props.ask.plan_text.trim() ? props.ask.plan_text : ''))
 const planPath = computed(() => (typeof props.ask.plan_path === 'string' ? props.ask.plan_path.trim() : ''))
 const planSummary = computed(() => (typeof props.ask.plan_summary === 'string' ? props.ask.plan_summary.trim() : ''))
-const isPlanApproval = computed(() => props.ask.plan_approval === true || Boolean(planText.value))
+const isPlanApproval = computed(() => isPlanApprovalAsk(props.ask) || Boolean(planText.value))
 const planBlocked = computed(() => isPlanApproval.value && (!planText.value || !planOpen.value))
 const held = computed(() => props.busy !== '' || settling.value)
 
-function isPlanReviseOption(option: { role?: string }, index: number, total: number): boolean {
-  if (option.role === 'revise') return true
-  if (option.role === 'approve') return false
+function isPlanReviseOption(option: { role?: string; value?: string }, index: number, total: number): boolean {
+  if (option.role === 'revise' || option.value === 'revise') return true
+  if (option.role === 'approve' || option.value === 'approve_keep' || option.value === 'approve_clear') return false
   return total > 1 && index === total - 1
 }
-function isPlanOptionBlocked(option: { role?: string }, index: number, total: number): boolean {
+function isPlanOptionBlocked(option: { role?: string; value?: string }, index: number, total: number): boolean {
   return planBlocked.value && !isPlanReviseOption(option, index, total)
 }
 const copied = ref(false)
@@ -157,21 +231,59 @@ function questionText(item: AskQuestion): string {
 
 const lines = computed(() => askLines(props.ask, t, te))
 const whole = computed(() => askWhole(props.ask))
+const settingChange = computed(() => settingChangeOf(props.ask.detail))
+const isSelfSetting = computed(() => isSelfSettingAsk(props.ask))
+const isSelfPersona = computed(() => isSelfPersonaAsk(props.ask))
+const hasStructuredSettingCard = computed(() => Boolean(
+  settingChange.value && (settingChange.value.setting_key || settingChange.value.diffs.length > 0),
+))
+const personaDiffMissing = computed(() => isSelfPersona.value && (!settingChange.value || settingChange.value.diffs.length === 0))
+const SELF_SETTING_ALLOWED_CHOICES = new Set(['once', 'deny'])
+const permissionOptions = computed(() => {
+  const options = askOptions(props.ask)
+  return isSelfSetting.value ? options.filter(option => SELF_SETTING_ALLOWED_CHOICES.has(option)) : options
+})
 const cronPayloadMissing = computed(() => {
   const command = props.ask.detail?.command
   return props.ask.category === 'cron_schedule' && (typeof command !== 'string' || !command.trim())
 })
+function settingRiskType(risk: string): 'danger' | 'warning' | 'info' {
+  if (risk === 'persona') return 'danger'
+  if (risk === 'medium') return 'warning'
+  return 'info'
+}
+function settingRiskText(risk: string): string {
+  const key = `power.settings.risk.${risk}`
+  return te(key) ? t(key) : risk
+}
+function settingViaText(via: string): string {
+  const key = `power.settings.via.${via}`
+  return te(key) ? t(key) : via
+}
 const facts = computed(() => askFacts(props.ask, t, te))
 const warning = computed(() => askWarning(props.ask, t))
 // Whether another familiar is to do what waits for a busy one: refusing it is no danger, it only waits.
 const beside = computed(() => isBeside(props.ask))
 // NekoPower's own question, and no familiar's: of another beside a busy one, or of a leader for a project.
 const fromHost = computed(() => isHostAsk(props.ask))
+const headingText = computed(() => {
+  if (isSelfPersona.value && te('power.ask.categories.self_persona')) {
+    return t('power.ask.categories.self_persona')
+  }
+  if (isSelfSetting.value && te('power.ask.categories.self_setting')) {
+    return t('power.ask.categories.self_setting')
+  }
+  if (isPlanApproval.value) {
+    const planHeader = planApprovalHeading(props.ask, t, te)
+    if (planHeader) return planHeader
+  }
+  return fromHost.value ? t('power.ask.beside.heading') : t('power.space.familiars.asks')
+})
 // Refusing it stops nothing: the work waits, or goes on as it would have.
 const mild = computed(() => beside.value || isStaffing(props.ask))
 const hint = computed(() => besideHint(props.ask, t, te))
 const shape = computed(() => askShape(props.ask))
-const questions = computed(() => askQuestions(props.ask))
+const questions = computed(() => askQuestions(props.ask, t, te))
 // One question with one option to pick: pressing the option is the answer, with what was typed.
 const quick = computed(() => questions.value.length === 1 && !questions.value[0].multi)
 const somePicked = computed(() => Object.values(picked.value).some(labels => labels.length))
@@ -189,7 +301,9 @@ function pick(item: AskQuestion, label: string, allowWhenPlanBlocked = false) {
   picked.value = { ...picked.value, [item.id]: now }
 }
 function choose(option: string) {
-  if (held.value || (cronPayloadMissing.value && option !== 'deny')) return
+  if (held.value) return
+  if (isSelfSetting.value && !SELF_SETTING_ALLOWED_CHOICES.has(option)) return
+  if ((cronPayloadMissing.value || personaDiffMissing.value) && option !== 'deny') return
   emit('answer', { choice: option, note: reply.value.trim() || undefined })
 }
 function confirm(yes: boolean) {
@@ -284,4 +398,16 @@ defineExpose({ clear: () => { reply.value = ''; picked.value = {} } })
 .option .label { font-weight: 600; color: var(--el-color-primary); overflow-wrap: anywhere; }
 .option .about { font-size: 12px; color: var(--el-text-color-secondary); overflow-wrap: anywhere; }
 .say { display: flex; gap: 8px; margin-top: 8px; }
+.setting-change { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; background: var(--el-bg-color); }
+.setting-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.setting-key { font-weight: 600; font-size: 13px; }
+.setting-diffs { margin-top: 4px; }
+.setting-diffs-head { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--el-text-color-secondary); }
+.diff-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.diff-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 12.5px; line-height: 1.5; }
+.diff-field { font-weight: 600; color: var(--el-text-color-regular); }
+.diff-values { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px; overflow-wrap: anywhere; }
+.diff-before { color: var(--el-text-color-secondary); text-decoration: line-through; background: var(--el-fill-color-lighter); padding: 1px 6px; border-radius: 4px; white-space: pre-wrap; }
+.diff-arrow { color: var(--el-text-color-secondary); }
+.diff-after { color: var(--el-color-primary); font-weight: 500; background: var(--el-color-primary-light-9); padding: 1px 6px; border-radius: 4px; white-space: pre-wrap; }
 </style>

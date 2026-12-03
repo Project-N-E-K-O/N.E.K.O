@@ -484,11 +484,13 @@ async def test_http_client_pool_reset_detaches_and_drains_old_client():
     await aclose_external_http_client()
     ext1 = get_external_http_client()
     # Deferred grace reset detaches ext1 immediately without aborting in-flight requests.
-    await areset_external_http_client(grace_seconds=0.05)
+    await areset_external_http_client(grace_seconds=0.15)
     assert not ext1.is_closed
     ext2 = get_external_http_client()
     assert ext2 is not ext1
-    await asyncio.sleep(0.08)
+    async with asyncio.timeout(2.0):
+        while not ext1.is_closed:
+            await asyncio.sleep(0.01)
     assert ext1.is_closed
     assert not ext2.is_closed
     await aclose_external_http_client()

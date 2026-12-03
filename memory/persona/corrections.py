@@ -49,6 +49,11 @@ from utils.file_utils import (
     read_json_async,
     robust_json_loads,
 )
+from utils.tokenize import (
+    count_tokens,
+    take_lines_within_token_budget,
+    truncate_to_tokens,
+)
 
 
 
@@ -59,6 +64,109 @@ from ._shared import (
 _VALID_CORRECTION_ACTIONS = frozenset({
     'merge', 'keep_new', 'keep_old', 'keep_both',
 })
+
+
+def _format_correction_pair_line(
+    index: int,
+    item: dict,
+    old_text: str,
+    new_text: str,
+    old_label: str,
+    new_label: str,
+) -> str:
+    """Format a single correction pair line for the arbitration prompt."""
+    return (
+        f"[{index}] {old_label}: {old_text} | "
+        f"{new_label}: {new_text} | old trust="
+        f"{_correction_prompt_trust_band(item, 'old')} | new trust="
+        f"{_correction_prompt_trust_band(item, 'new')}"
+    )
+
+
+def _pack_correction_pair_lines(
+    pairs: list[tuple[int, dict]],
+    *,
+    old_label: str,
+    new_label: str,
+    max_tokens: int,
+) -> tuple[list[tuple[int, dict]], list[str], set[int]]:
+    """Pack full-text correction pairs into ``max_tokens`` without per-side capping.
+
+    Normal pairs are sent completely untruncated so tail differences stay
+    visible; tail pairs beyond ``max_tokens`` remain queued for the next batch.
+    Only when the very first single pair alone exceeds ``max_tokens`` is it
+    truncated to fit, and its global index is recorded in ``truncated_indices``
+    so the apply phase refuses lossy ``keep_old`` / ``merge`` verdicts.
+    """
+    if not pairs:
+        return [], [], set()
+
+    first_idx, first_item = pairs[0]
+    first_old = str(first_item['old_text'])
+    first_new = str(first_item['new_text'])
+    first_line = _format_correction_pair_line(
+        first_idx, first_item, first_old, first_new, old_label, new_label,
+    )
+    if count_tokens(first_line) > max_tokens:
+        wrapper_overhead = count_tokens(
+            _format_correction_pair_line(
+                first_idx, first_item, "", "", old_label, new_label,
+            )
+        )
+        available = max(2, max_tokens - wrapper_overhead)
+        old_tokens = count_tokens(first_old)
+        new_tokens = count_tokens(first_new)
+        half = available // 2
+        if old_tokens <= half:
+            old_budget = old_tokens
+            new_budget = max(1, available - old_budget)
+        elif new_tokens <= available - half:
+            new_budget = new_tokens
+            old_budget = max(1, available - new_budget)
+        else:
+            old_budget = max(1, half)
+            new_budget = max(1, available - old_budget)
+        capped_old = truncate_to_tokens(first_old, old_budget)
+        capped_new = truncate_to_tokens(first_new, new_budget)
+        fallback_line = _format_correction_pair_line(
+            first_idx, first_item, capped_old, capped_new, old_label, new_label,
+        )
+        while count_tokens(fallback_line) > max_tokens and (
+            old_budget > 1 or new_budget > 1
+        ):
+            over = count_tokens(fallback_line) - max_tokens
+            step = max(1, (over + 1) // 2)
+            if old_budget >= new_budget and old_budget > 1:
+                old_budget = max(1, old_budget - step)
+            elif new_budget > 1:
+                new_budget = max(1, new_budget - step)
+            else:
+                break
+            capped_old = truncate_to_tokens(first_old, old_budget)
+            capped_new = truncate_to_tokens(first_new, new_budget)
+            fallback_line = _format_correction_pair_line(
+                first_idx, first_item, capped_old, capped_new, old_label, new_label,
+            )
+        return [pairs[0]], [fallback_line], {first_idx}
+
+    pair_lines = [first_line]
+    for i, item in pairs[1:]:
+        pair_lines.append(
+            _format_correction_pair_line(
+                i,
+                item,
+                str(item['old_text']),
+                str(item['new_text']),
+                old_label,
+                new_label,
+            )
+        )
+    kept_lines, dropped_count = take_lines_within_token_budget(
+        pair_lines, max_tokens,
+    )
+    if dropped_count:
+        pairs = pairs[:len(kept_lines)]
+    return pairs, kept_lines, set()
 
 
 def _has_applied_cid(entry_obj: object, target_cid: str) -> bool:
@@ -636,8 +744,10 @@ class CorrectionsMixin:
             # that was not in this batch's prompt (e.g. hallucinating an index from a future batch); without this guard, it would wrongly modify
             # corrections that were not reviewed and consume queue data
             # incorrectly.
-            allowed_indices = {i for i, _ in pairs}
-
+            from config import (
+                MEMORY_LLM_HARD_TIMEOUT_SECONDS,
+                PERSONA_MERGE_POOL_MAX_TOKENS,
+            )
             from config.prompts.prompts_memory import (
                 get_persona_correction_pair_labels,
             )
@@ -649,13 +759,17 @@ class CorrectionsMixin:
             old_label, new_label = get_persona_correction_pair_labels(
                 prompt_language
             )
-            batch_text = "\n".join(
-                f"[{i}] {old_label}: {item['old_text']} | "
-                f"{new_label}: {item['new_text']} | old trust="
-                f"{_correction_prompt_trust_band(item, 'old')} | new trust="
-                f"{_correction_prompt_trust_band(item, 'new')}"
-                for i, item in pairs
+            pairs, kept_lines, truncated_indices = await asyncio.to_thread(
+                _pack_correction_pair_lines,
+                pairs,
+                old_label=old_label,
+                new_label=new_label,
+                max_tokens=PERSONA_MERGE_POOL_MAX_TOKENS,
             )
+            allowed_indices = {i for i, _ in pairs}
+            from utils.prompt_fence import fence_safe
+
+            batch_text = fence_safe("\n".join(kept_lines))
             prompt = get_persona_correction_prompt(prompt_language).format(
                 pairs=batch_text,
                 count=len(pairs),
@@ -675,8 +789,7 @@ class CorrectionsMixin:
                 # aapply_signal。
                 # There is no business retry here; one attempt is terminal. Explicitly enable thinking; budget and fallback are in
                 # memory.thinking_llm。
-                from config import MEMORY_LLM_HARD_TIMEOUT_SECONDS
-                resp, _ = await ainvoke_thinking(  # noqa: LLM_INPUT_BUDGET  # correction prompt built from PERSONA_MERGE_POOL_MAX_TOKENS-capped entity pool.
+                resp, _ = await ainvoke_thinking(
                     api_config, prompt,
                     timeout=MEMORY_LLM_HARD_TIMEOUT_SECONDS,
                     call_label=f"{name} memory_correction",
@@ -706,6 +819,7 @@ class CorrectionsMixin:
                 name, corrections, allowed_indices, results,
                 refresh_pending=True,
                 stale_prompt_indices=stale_prompt_indices,
+                truncated_indices=truncated_indices,
             )
             # Symmetric with fact_dedup: the LLM returned a list, but ``_apply_correction_results_locked``
             # consumed no corrections (all invalid indexes / all unknown actions),
@@ -741,6 +855,7 @@ class CorrectionsMixin:
         *,
         refresh_pending: bool = False,
         stale_prompt_indices: set[int] | None = None,
+        truncated_indices: set[int] | None = None,
     ) -> int:
         """The post-LLM apply phase of resolve_corrections. Runs inside the data lock."""
         async with self._get_alock(name):
@@ -753,6 +868,7 @@ class CorrectionsMixin:
                 name, persona, corrections, allowed_indices, results,
                 fresh_corrections=fresh_corrections,
                 stale_prompt_indices=stale_prompt_indices,
+                truncated_indices=truncated_indices,
             )
 
     async def _apply_correction_results_locked(
@@ -765,6 +881,7 @@ class CorrectionsMixin:
         *,
         fresh_corrections: list[dict] | None = None,
         stale_prompt_indices: set[int] | None = None,
+        truncated_indices: set[int] | None = None,
     ) -> int:
         """Apply implementation for when the data lock is already held."""
         resolved = 0
@@ -1016,6 +1133,16 @@ class CorrectionsMixin:
                         f"new_speaker={new_speaker_id} action={action!r}->{forced}"
                     )
                 action = forced
+            if (
+                truncated_indices
+                and idx in truncated_indices
+                and action != 'keep_both'
+            ):
+                logger.warning(
+                    f"[Persona] {name}: 截断矛盾条目的 {action!r} 决策降级为 'keep_both' "
+                    f"(index={idx}, entity={entity})，保留完整新旧原文且避免阻塞队列"
+                )
+                action = 'keep_both'
             if action == 'merge':
                 if not isinstance(merged_text, str) or not merged_text.strip():
                     continue

@@ -59,6 +59,7 @@ the fail-closed route exits.
 
 import asyncio
 import hashlib
+import inspect
 import json
 from typing import Optional
 from fastapi import WebSocketDisconnect
@@ -80,6 +81,56 @@ from ._shared import logger
 
 class NotifyMixin:
     """Notification and prompt-assembly methods (see module docstring)."""
+
+    @staticmethod
+    async def _arender_directives_block(manager, key: str, lang: str) -> str:
+        """Render active directives off the event loop.
+
+        Uses ``manager.arender_prompt_block`` when it is a coroutine function, and
+        falls back to ``asyncio.to_thread(manager.render_prompt_block, ...)`` for
+        lightweight or mock stand-ins that only implement ``render_prompt_block``.
+        """
+        async_render = getattr(manager, "arender_prompt_block", None)
+        if inspect.iscoroutinefunction(async_render):
+            return await async_render(key, lang)
+        return await asyncio.to_thread(manager.render_prompt_block, key, lang)
+
+    @staticmethod
+    async def _aget_active_directive_terms(manager, key: str) -> list[str]:
+        """Fetch active directive terms off the event loop.
+
+        Uses ``manager.aget_active_terms`` when it is a coroutine function, and
+        falls back to ``asyncio.to_thread(manager.get_active_terms, ...)`` for
+        lightweight or mock stand-ins that only implement ``get_active_terms``.
+        """
+        async_get = getattr(manager, "aget_active_terms", None)
+        if inspect.iscoroutinefunction(async_get):
+            return await async_get(key)
+        return await asyncio.to_thread(manager.get_active_terms, key)
+
+    @staticmethod
+    async def _arender_directives_snapshot(
+        manager, key: str, lang: str,
+    ) -> tuple[list[str], str]:
+        """Return ``(active_terms, rendered_block)`` from one snapshot off the event loop.
+
+        Prefers ``arender_prompt_block_with_terms`` or
+        ``render_prompt_block_with_terms`` (detected via ``inspect.getattr_static``
+        so unconfigured ``MagicMock`` stubs are not tripped), falling back to
+        ``_aget_active_directive_terms`` + ``_arender_directives_block`` for
+        lightweight test doubles that only define the two separate methods.
+        """
+        if inspect.getattr_static(manager, "arender_prompt_block_with_terms", None) is not None:
+            async_snapshot = getattr(manager, "arender_prompt_block_with_terms", None)
+            if inspect.iscoroutinefunction(async_snapshot):
+                return await async_snapshot(key, lang)
+        if inspect.getattr_static(manager, "render_prompt_block_with_terms", None) is not None:
+            sync_snapshot = getattr(manager, "render_prompt_block_with_terms", None)
+            if callable(sync_snapshot):
+                return await asyncio.to_thread(sync_snapshot, key, lang)
+        terms = await NotifyMixin._aget_active_directive_terms(manager, key)
+        block = await NotifyMixin._arender_directives_block(manager, key, lang)
+        return terms, block
 
     def _has_connected_websocket(self) -> bool:
         websocket = self.websocket
@@ -269,7 +320,8 @@ class NotifyMixin:
         try:
             from memory.user_directives import get_user_directives_manager
 
-            prompt += get_user_directives_manager().render_prompt_block(
+            prompt += await NotifyMixin._arender_directives_block(
+                get_user_directives_manager(),
                 _directives_key,
                 _directives_lang,
             )
@@ -385,8 +437,9 @@ class NotifyMixin:
             # _build_initial_prompt injection. Incremental-only injection makes session bans depend on
             # which were just uttered, differing from
             # rebuilt-session ban sets.
-            active_terms = manager.get_active_terms(key)
-            block = manager.render_prompt_block(key, _lang)
+            active_terms, block = await NotifyMixin._arender_directives_snapshot(
+                manager, key, _lang,
+            )
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("[UserDirectives] mid-session render failed: %s", exc)
             return

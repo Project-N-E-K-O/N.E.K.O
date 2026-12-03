@@ -49,7 +49,15 @@ from typing import Any
 
 from config import nekopower_settings as settings
 from nekopower.host import orchestrator as orch
-from nekopower.host.ledger import PRESET_OF_KIND, PROJECT_KINDS, UNDER_WAY_STATUSES, Commission, Ledger, Session
+from nekopower.host.ledger import (
+    PRESET_OF_KIND,
+    PROJECT_KINDS,
+    SESSION_KIND_DIALOGUE,
+    UNDER_WAY_STATUSES,
+    Commission,
+    Ledger,
+    Session,
+)
 from nekopower.host.orchestrator import Agent, Bars, Done, ProjectView, Standing, Verdict
 from nekopower.host.paths import DEFAULT_PROJECT
 
@@ -214,6 +222,9 @@ class Families:
         agents: list[Agent] = []
         for row in rows:
             session = row.session
+            if session.kind == SESSION_KIND_DIALOGUE:
+                # Dialogue messenger sessions are 1:1 channel-bound and never take coding commissions.
+                continue
             in_project = session.kind in PROJECT_KINDS and bool(session.project) and session.project != DEFAULT_PROJECT
             if in_project and session.project not in known and session.project != commission.project:
                 # Its project is archived: only naming it brings it back.
@@ -759,30 +770,39 @@ class Families:
 
     # -- families ---------------------------------------------------------
 
-    async def _form_family(self, member_ids: tuple[str, ...]) -> tuple[Any, list[str]] | None:
+    async def _form_family(
+        self, member_ids: tuple[str, ...], *, workdir: Callable[[str], Path] | None = None
+    ) -> tuple[Any, list[str]] | None:
         """Make a project of loose task agents that did the same job; returns it and its members, None when none was made.
 
         A project with a directory of its own, where whoever is started in
         it works; its members stay where they worked. Named as a review
         of one of them suggested, else after the card of the one last in
-        use.
+        use. ``workdir`` gives that directory, from the name the project
+        gets, where it is not the one the host gives a project
+        (``HostPaths.project_work_dir``): for a project that writes
+        plugins, ``<data root>/plugin_dev/<name>`` or the folder of a
+        plugin it takes (``nekopower.host.plugin_dev``).
         """
         if self._space is None:
             return None
         members = [item for item in [await self._ledger.get_session(one) for one in member_ids] if item is not None]
-        # (One filed under a project by an earlier build stays that project's.)
+        # (One filed under a project by an earlier build stays that project's; dialogue sessions never form families.)
         members = [
-            item for item in members if item.kind == "single" and (not item.project or item.project == DEFAULT_PROJECT)
+            item
+            for item in members
+            if item.kind == "single"
+            and (not item.project or item.project == DEFAULT_PROJECT)
         ]
         if not members:
             return None
         members.sort(key=lambda item: item.last_active_at, reverse=True)
         try:
             name, description = await self._family_name(members)
-            workdir = self._paths.project_work_dir(name)
-            await asyncio.to_thread(workdir.mkdir, parents=True, exist_ok=True)
+            directory = workdir(name) if workdir is not None else self._paths.project_work_dir(name)
+            await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=True)
             project = await self._space.open_project(
-                name, description=description, workdir=str(workdir), unless_archived=True, description_by="creator"
+                name, description=description, workdir=str(directory), unless_archived=True, description_by="creator"
             )
             if project is None:
                 return None

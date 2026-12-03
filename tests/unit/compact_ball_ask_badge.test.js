@@ -151,8 +151,28 @@ test('says so to the desktop shell once for each change, with the words its own 
     h.parts.handleNekoPowerAskWaitingChange(false);
     h.parts.handleNekoPowerAskWaitingChange(false);
     assert.deepEqual(JSON.parse(JSON.stringify(h.emitted)), [
-        { type: 'react-chat-window:nekopower-ask-waiting-change', detail: { waiting: true, label: 'A question waits' } },
-        { type: 'react-chat-window:nekopower-ask-waiting-change', detail: { waiting: false, label: '' } },
+        {
+            type: 'react-chat-window:nekopower-ask-waiting-change',
+            detail: {
+                waiting: true,
+                label: 'A question waits',
+                mode: 'waiting',
+                badge_text: '1',
+                counts: { waiting: 1, failed_unread: 0, running: 0, recent_done: 0 },
+                tasks_preview: [],
+            },
+        },
+        {
+            type: 'react-chat-window:nekopower-ask-waiting-change',
+            detail: {
+                waiting: false,
+                label: '',
+                mode: 'none',
+                badge_text: '',
+                counts: { waiting: 0, failed_unread: 0, running: 0, recent_done: 0 },
+                tasks_preview: [],
+            },
+        },
     ]);
 });
 
@@ -179,7 +199,14 @@ test('says it again in the new language when the language is changed while a que
     assert.equal(h.header.getAttribute('data-neko-tooltip'), '喵能力在等你回话');
     assert.deepEqual(JSON.parse(JSON.stringify(h.emitted.at(-1))), {
         type: 'react-chat-window:nekopower-ask-waiting-change',
-        detail: { waiting: true, label: '喵能力在等你回话' },
+        detail: {
+            waiting: true,
+            label: '喵能力在等你回话',
+            mode: 'waiting',
+            badge_text: '1',
+            counts: { waiting: 1, failed_unread: 0, running: 0, recent_done: 0 },
+            tasks_preview: [],
+        },
     });
     // Nothing waits: a change of language says nothing, and puts no hover text back.
     h.parts.handleNekoPowerAskWaitingChange(false);
@@ -216,9 +243,11 @@ test('the host hands the React chat the callback that tells it', () => {
 });
 
 function cssRule(selector) {
-    const at = CSS_SOURCE.indexOf(selector + ' {');
+    let at = CSS_SOURCE.indexOf(selector + ' {');
+    if (at < 0) at = CSS_SOURCE.indexOf(selector + ',');
     assert.ok(at >= 0, `missing CSS rule: ${selector}`);
-    return CSS_SOURCE.slice(at, CSS_SOURCE.indexOf('}', at));
+    const open = CSS_SOURCE.indexOf('{', at);
+    return CSS_SOURCE.slice(open, CSS_SOURCE.indexOf('}', open));
 }
 
 test('the badge is drawn only on the ball of a chat that has a question waiting, and takes no pointer', () => {
@@ -229,6 +258,10 @@ test('the badge is drawn only on the ball of a chat that has a question waiting,
     );
     assert.match(shown, /display:\s*block;/);
     assert.match(shown, /position:\s*absolute;/);
+    assert.match(shown, /width:\s*14px;/);
+    assert.match(shown, /height:\s*14px;/);
+    assert.match(shown, /box-sizing:\s*border-box;/);
+    assert.match(shown, /border:\s*1px solid #fff;/);
     // Clicks and drags fall through to the ball under it.
     assert.match(shown, /pointer-events:\s*none;/);
 });

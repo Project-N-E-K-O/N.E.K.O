@@ -57,6 +57,7 @@ facts_archive.json
 subject_forget_tombstones.json
 external_import_state.json
 pinned_facts.json
+shared_experiences.json
 habitual_phrase_overrides.json
 prompt_locale.json
 scoped_prompt_locales.json
@@ -68,7 +69,7 @@ surfaced.json
 time_indexed.db
 ```
 
-The snapshot does not include current sharded archives such as `reflection_archive/` or `persona_archive/`, recent-summary metadata (`recent_meta.json`), recovery state (`cursors.json`, `outbox.ndjson`, `events.ndjson`, `events_applied.json`), or worker sidecars such as `facts_pending_dedup.json`. Those paths are not uploaded or restored on another device. A pre-overwrite operation backup is a local rollback aid; it does not expand cloud coverage. If the cloud unit already exists and `overwrite` is false, the endpoint returns HTTP `409`.
+The snapshot does not include current sharded archives such as `reflection_archive/` or `persona_archive/`, the shared-experience cold shards in `experience_cold/`, recent-summary metadata (`recent_meta.json`), recovery state (`cursors.json`, `outbox.ndjson`, `events.ndjson`, `events_applied.json`), or worker sidecars such as `facts_pending_dedup.json`. Those paths are not uploaded or restored on another device. A pre-overwrite operation backup is a local rollback aid; it does not expand cloud coverage. If the cloud unit already exists and `overwrite` is false, the endpoint returns HTTP `409`.
 
 ## Download a character
 

@@ -712,13 +712,17 @@ class MemoryRefineEngine:
         from config.prompts.prompts_memory import get_memory_refine_prompt
         from memory.thinking_llm import ainvoke_thinking
 
+        from utils.prompt_fence import fence_safe, render_prompt_template
+
         template = get_memory_refine_prompt(
             _detect_refine_prompt_language(self._cluster_locale_text(cluster))
         )
-        prompt = (
-            template
-            .replace('{ENTITY}', entity)
-            .replace('{CLUSTER}', cluster_text)
+        prompt = render_prompt_template(
+            template,
+            {
+                'ENTITY': entity,
+                'CLUSTER': fence_safe(cluster_text),
+            },
         )
 
         # Refinement resembles persona correction: irreversible split/merge/modify/discard operations

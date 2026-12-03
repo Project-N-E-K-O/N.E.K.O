@@ -127,6 +127,13 @@ MANAGED_MEMORY_FILENAMES = (
     # be remembered, so it travels with facts.json. Its store keeps no cache,
     # so an apply that rewrites it needs no eviction hook.
     "pinned_facts.json",
+    # Shared experiences (memory/experiences.py): what the user and the
+    # character watched, played and did together. Summarized from
+    # conversations that are compressed away afterwards, so it cannot be
+    # rebuilt. Its store keeps no cache (every write re-reads the file), so an
+    # apply that rewrites it needs no eviction hook. The cards moved to
+    # experience_cold/ stay on this disk, like every other cold shard.
+    "shared_experiences.json",
     # The user's allow / suppress choices on the habitual-phrase avoid list
     # (memory/habitual_phrases.py). Unlike habitual_phrases.json, which is
     # recomputed from time_indexed.db, they cannot be rebuilt. The store reads

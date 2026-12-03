@@ -170,10 +170,16 @@ class TaskAgentManager(
         conversation: Any = None,
         switched_on: Callable[[], bool] | None = None,
         model_slots: Any = None,
+        workbench: Any = None,
+        on_doing: Callable[[str, str], None] | None = None,
     ) -> None:
         self._meter = meter
         self._token_meter = token_meter
         self._quota_check = quota_check
+        self._on_doing = on_doing
+        self._doing_last_sent_at: dict[str, float] = {}
+        self._doing_last_text: dict[str, str] = {}
+        self._doing_pending_timers: dict[str, asyncio.TimerHandle] = {}
         # ``nekopower.host.conversation.RecentConversation``, or None: then a
         # commission that opens a new session is handed no excerpt of what
         # was said in the main dialogue just before it.
@@ -235,6 +241,17 @@ class TaskAgentManager(
             default_of=self.model_default_of,
         )
         self._gateway = gateway
+        # The plugins a project writes in the plugin workbench (the group ``plugins``).
+        from nekopower.host.plugin_dev import PluginDesk, Workbench
+
+        self.plugin_desk = PluginDesk(
+            workbench if workbench is not None else Workbench(),
+            permissions=permissions,
+            ledger=ledger,
+            runner=runner,
+            registry=registry,
+            host_root=paths.root,
+        )
         self._enabled = enabled
         self._max_concurrent = max_concurrent
         self._lessons: LessonSink = lessons or space or LedgerLessonSink(ledger)
@@ -249,6 +266,10 @@ class TaskAgentManager(
             **({"dsh_factory": dsh_runtime_factory} if dsh_runtime_factory is not None else {}),
         )
         self._sessions: dict[str, _Session] = {}
+        # Event callbacks and active pre-request budget states for 1:1 silent dialogue sessions driven by ``ChannelService``.
+        self._dialogue_listeners: dict[str, Callable[[dict[str, Any]], None]] = {}
+        self._dialogue_budget: dict[str, dict[str, Any]] = {}
+        self._closed_dialogue_sessions: dict[str, None] = {}
         # Direct /runs may ask without starting a model runtime or taking a session slot.
         self._direct_questions: dict[str, _Session] = {}
         self._queue: deque[str] = deque()
@@ -777,6 +798,7 @@ class TaskAgentManager(
             session_cron=self._session_action("cron", self._cb_session_cron),
             hand_over=self._cb_hand_over,
             staff=self._cb_staff,
+            plugins=self._cb_plugins,
             start_team=self._cb_start_team,
             budget=self._cb_budget,
             refresh_space_brief=self._cb_refresh_space_brief,
@@ -1116,8 +1138,218 @@ class TaskAgentManager(
 
     def _on_runtime_event(self, event: dict[str, Any]) -> None:
         """Enqueue a runtime event after applying synchronous external-source taint tracking."""
+        sid = event.get("session_id")
+        if isinstance(sid, str):
+            listener = self._dialogue_listeners.get(sid)
+            if listener is not None:
+                listener(event)
+                return
+            if sid in self._closed_dialogue_sessions:
+                if event.get("type") == "ended" and event.get("reason") == "closed":
+                    self._closed_dialogue_sessions.pop(sid, None)
+                return
         self._track_external_taint(event)
         self._events.put_nowait({**event, "_taint_tracked": True})
+
+    def register_dialogue_listener(
+        self,
+        session_id: str,
+        listener: Callable[[dict[str, Any]], None],
+        *,
+        budget_state: dict[str, Any] | None = None,
+    ) -> None:
+        """Route built-in runtime events and pre-request budget checks for a silent dialogue session."""
+        self._closed_dialogue_sessions.pop(session_id, None)
+        self._dialogue_listeners[session_id] = listener
+        if budget_state is not None:
+            self._dialogue_budget[session_id] = budget_state
+
+    def unregister_dialogue_listener(self, session_id: str) -> None:
+        """Stop routing runtime events and budget checks for ``session_id`` to a dialogue listener."""
+        self._dialogue_listeners.pop(session_id, None)
+        self._dialogue_budget.pop(session_id, None)
+        # Keep a bounded tombstone so late trailing events (e.g. EndedEvent(reason='closed'))
+        # emitted after runtime.close() do not accumulate unconsumed in self._events.
+        self._closed_dialogue_sessions.pop(session_id, None)
+        self._closed_dialogue_sessions[session_id] = None
+        while len(self._closed_dialogue_sessions) > 512:
+            self._closed_dialogue_sessions.pop(next(iter(self._closed_dialogue_sessions)), None)
+
+    def dialogue_runtime(self) -> Any:
+        """Return the built-in runtime shared with dialogue sessions (lazy-created on first use)."""
+        return self._runtimes.builtin()
+
+    async def resolve_dialogue_model(
+        self,
+        session: Session,
+        *,
+        max_output_tokens: int,
+        request_timeout_seconds: float,
+    ) -> tuple[Any, bool, dict[str, Any]]:
+        """Resolve a bounded ``ModelConfig`` for a messenger dialogue session.
+
+        Returns ``(model_config_or_none, is_free, session_model_columns)``.
+        Routes through ``session_model(session, record=True)`` so per-session
+        model overrides (``set_model``) and previously
+        settled model identities are honored consistently across turns without
+        exposing ``conversation``/``vision`` tiers to third-party plugins.
+        """
+        choice = await self.session_model(session, record=True)
+        if choice.config is None:
+            return None, bool(choice.free), {}
+        cfg = {
+            **choice.config,
+            "max_output_tokens": int(max_output_tokens),
+            "request_timeout_seconds": float(request_timeout_seconds),
+            "max_retries": 0,
+        }
+        if cfg.get("supports_images", True) and not await self._sees_images(cfg):
+            cfg["supports_images"] = False
+        model_cfg = await self._model_of(cfg, resolve_fallback=False)
+        return model_cfg, bool(choice.free), choice.columns()
+
+    async def dialogue_model_capabilities(self, session: Session | None) -> dict[str, Any]:
+        """Return read-only readiness, image-input capability, and billing status for a Messenger session."""
+        if session is not None:
+            choice = await self.session_model(session, record=False)
+        else:
+            choice = await self._new_session_model("messenger")
+        if choice.config is None:
+            return {
+                "ready": False,
+                "supports_images": False,
+                "free": False,
+                "custom_slot": False,
+                "reason": "agent_api_not_ready",
+            }
+        supports_images = bool(choice.config.get("supports_images", True))
+        if supports_images:
+            supports_images = await self._sees_images(choice.config)
+        return {
+            "ready": True,
+            "supports_images": bool(supports_images),
+            "free": bool(choice.free),
+            "custom_slot": not bool(choice.agent),
+            "reason": "",
+        }
+
+    async def record_dialogue_model_capability(
+        self,
+        *,
+        base_url: Any,
+        model: Any,
+        event: dict[str, Any],
+    ) -> None:
+        """Persist what a dialogue session learned about its resolved model (image refusal / context window)."""
+        if self._model_capabilities is None or not model:
+            return
+        window = event.get("context_window")
+        if window is not None:
+            try:
+                if await self._model_capabilities.note_context_window(base_url, model, window):
+                    logger.info(
+                        "dialogue task agent model %s states a window of %s tokens; used from now on",
+                        model,
+                        window,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - learned again from the next refusal
+                logger.warning("remembering the window of the dialogue task agent model failed", exc_info=True)
+        if event.get("supports_images") is False and event.get("lasting") is not False:
+            try:
+                if await self._model_capabilities.note_images_refused(base_url, model, event.get("reason")):
+                    logger.info(
+                        "dialogue task agent model %s takes no pictures; future image inputs will be skipped",
+                        model,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - learned again from the next refusal
+                logger.warning("remembering that the dialogue task agent model takes no pictures failed", exc_info=True)
+
+    async def check_dialogue_quota(self, session_id: str, *, free: bool) -> tuple[bool, str]:
+        """Pre-check free daily quota and per-run usage limits before starting a dialogue turn."""
+        if not free:
+            return True, ""
+        now = self._ledger._clock()
+        if bool(getattr(self, "_quota_out", False)) and now < float(getattr(self, "_quota_asked_again_at", 0.0)):
+            return False, "quota_exhausted"
+        if self._quota_check is not None:
+            try:
+                allowed = bool(await self._quota_check(f"dialogue:{session_id}"))
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - fail safe to fallback when quota check cannot complete
+                return False, "quota_exhausted"
+            if not allowed:
+                self._note_quota(False, now=now)
+                return False, "quota_exhausted"
+        return True, ""
+
+    async def record_dialogue_usage(
+        self,
+        session_id: str,
+        *,
+        free: bool,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cache_read: int = 0,
+        cache_write: int = 0,
+        context_tokens: int | None = None,
+        count_request: bool = True,
+    ) -> bool:
+        """Record dialogue turn usage on the session row and account against free quota when metered.
+
+        Returns False if the free quota has been exhausted so the turn can halt cleanly.
+        """
+        try:
+            await self._ledger.add_usage(
+                session_id=session_id,
+                commission_id=None,
+                requests=1 if count_request else 0,
+                tokens_in=max(0, int(input_tokens)),
+                tokens_out=max(0, int(output_tokens)),
+                cache_read=max(0, int(cache_read)),
+                cache_write=max(0, int(cache_write)),
+                context_tokens=context_tokens,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - best-effort ledger accounting
+            logger.debug("recording dialogue session usage failed for %s", session_id, exc_info=True)
+        if not free:
+            return True
+        now = self._ledger._clock()
+        still_allowed = True
+        explicit_denial = False
+        if count_request and self._meter is not None:
+            try:
+                if not await self._meter(f"dialogue:{session_id}"):
+                    still_allowed = False
+                    explicit_denial = True
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - fail safe for this turn without latching midnight lockout
+                still_allowed = False
+        metered_input = max(0, int(input_tokens)) + max(0, int(cache_write))
+        metered_output = max(0, int(output_tokens))
+        if self._token_meter is not None and (metered_input > 0 or metered_output > 0):
+            try:
+                if not await self._token_meter(
+                    f"dialogue:{session_id}",
+                    metered_input,
+                    metered_output,
+                ):
+                    still_allowed = False
+                    explicit_denial = True
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - fail safe for this turn without latching midnight lockout
+                still_allowed = False
+        if explicit_denial:
+            self._note_quota(False, now=now)
+        return still_allowed
 
     async def _pump_events(self) -> None:
         """Handle runtime events one at a time, in the order they arrived."""
@@ -2208,6 +2440,8 @@ class TaskAgentManager(
                     # does a session whose preset is without the tool that calls.
                     reads_only=kept.kind == "fork" or template.calls_nothing,
                     first_turn_groups=groups,
+                    # As the host filed it: a plugin in development is served to its own project alone.
+                    project=commission.project,
                 )
                 gateway_spec = GatewaySpec(
                     url=url, token=token, opening_browser_context=browser_context if groups else None,
@@ -3265,6 +3499,10 @@ class TaskAgentManager(
         self._drop_search_ruling(commission_id)
         self._open_rulings.pop(commission_id, None)
         self._staff_rulings.pop(commission_id, None)
+        desk = getattr(self, "plugin_desk", None)
+        if desk is not None:
+            # Not the checks it has yet to take up: it may only be waiting for the user (dropped once it is over).
+            desk.forget(commission_id, checks=False)
         getattr(self, "_cron_rulings", {}).pop(commission_id, None)
         self._pending_space_fp.pop(commission_id, None)
         self._pending_prefetched.pop(commission_id, None)
@@ -3374,11 +3612,18 @@ class TaskAgentManager(
             live.stands = commission
         # What follows for the git worktree it was worked on in, and for a leader's team.
         self._tree_commission_changed(commission, previous)
+        if commission.status != "working":
+            self._clear_doing_state(commission.id)
         if commission.status in ENDED_STATUSES:
             self._side_said.pop(commission.id, None)
             if commission.id not in self._sessions:
                 self._notes.pop(commission.id, None)
         if commission.status in ("done", "cancelled"):
+            desk = getattr(self, "plugin_desk", None)
+            if desk is not None:
+                # The checks it did not take up are for nobody now. (One blocked or failed may be
+                # taken up again when the user says more: its checks are kept for that.)
+                desk.forget(commission.id)
             self._tainted_commissions.discard(commission.id)
             self._voice_dispatched.discard(commission.id)
             self._pending_input_taint.pop(commission.id, None)
@@ -3979,6 +4224,8 @@ class TaskAgentManager(
             logger.warning("putting a runtime event (%s) on record failed; it is acted on all the same", kind, exc_info=True)
         if kind == "report":
             await self._on_report(session, event)
+        elif kind in ("tool_start", "tool_end"):
+            self._schedule_doing_update(session.commission_id)
         elif kind == "ended":
             await self._on_ended(session, event)
         elif kind == "error":
@@ -3999,6 +4246,88 @@ class TaskAgentManager(
             if not event.get("staged"):
                 self._last_cache_request_at.pop(session.session_id, None)
                 await self._ledger.update_session(session.session_id, compacted_at=self._ledger._clock())
+
+    def _clear_doing_state(self, commission_id: str) -> None:
+        """Drop throttled HUD ``doing`` state and cancel any trailing timer for ``commission_id``."""
+        timers = getattr(self, "_doing_pending_timers", None)
+        if isinstance(timers, dict):
+            handle = timers.pop(commission_id, None)
+            if handle is not None:
+                handle.cancel()
+        last_sent = getattr(self, "_doing_last_sent_at", None)
+        if isinstance(last_sent, dict):
+            last_sent.pop(commission_id, None)
+        last_text = getattr(self, "_doing_last_text", None)
+        if isinstance(last_text, dict):
+            last_text.pop(commission_id, None)
+
+    def _doing_now(self) -> float:
+        """Return monotonic event-loop seconds for HUD ``doing`` throttling."""
+        return asyncio.get_running_loop().time()
+
+    def _schedule_doing_timer(self, delay: float, callback: Callable[[], None]) -> Any:
+        """Schedule a trailing HUD ``doing`` callback on the running event loop."""
+        return asyncio.get_running_loop().call_later(delay, callback)
+
+    def _schedule_doing_update(self, commission_id: str) -> None:
+        """Schedule a throttled (<= 1 Hz) event-driven HUD ``doing`` refresh for ``commission_id``."""
+        if getattr(self, "_on_doing", None) is None or getattr(self, "_closed", False):
+            return
+        from config.nekopower_settings import TASK_AGENT_HUD_DOING_THROTTLE_SECONDS
+
+        try:
+            now = self._doing_now()
+        except RuntimeError:
+            return
+        throttle = max(0.0, float(TASK_AGENT_HUD_DOING_THROTTLE_SECONDS))
+        last_sent = self._doing_last_sent_at.get(commission_id)
+        if last_sent is None or (now - last_sent) >= throttle:
+            pending = self._doing_pending_timers.pop(commission_id, None)
+            if pending is not None:
+                pending.cancel()
+            self._doing_last_sent_at[commission_id] = now
+            self._spawn(self._push_doing(commission_id))
+            return
+        if commission_id not in self._doing_pending_timers:
+            delay = max(0.01, throttle - (now - last_sent))
+
+            def _fire(cid: str = commission_id) -> None:
+                self._doing_pending_timers.pop(cid, None)
+                if self._closed or self._on_doing is None:
+                    return
+                try:
+                    self._doing_last_sent_at[cid] = self._doing_now()
+                except RuntimeError:
+                    return
+                self._spawn(self._push_doing(cid))
+
+            try:
+                self._doing_pending_timers[commission_id] = self._schedule_doing_timer(delay, _fire)
+            except RuntimeError:
+                return
+
+    async def _push_doing(self, commission_id: str) -> None:
+        """Read recent tool calls and emit the deduplicated HUD ``doing`` line."""
+        callback = self._on_doing
+        if callback is None or self._closed:
+            return
+        from nekopower.host.commission_archive import extract_doing_step
+
+        try:
+            commission = await self._ledger.get(commission_id)
+            if commission is None or commission.status != "working" or commission.parent_id is not None:
+                self._clear_doing_state(commission_id)
+                return
+            calls = await self._ledger.latest_tool_calls(commission_id)
+            doing = extract_doing_step(commission, calls)
+            if doing == self._doing_last_text.get(commission_id):
+                return
+            self._doing_last_text[commission_id] = doing
+            callback(commission_id, doing)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - best-effort HUD hint never breaks runtime event pump
+            logger.debug("pushing HUD doing update for commission %s failed", commission_id, exc_info=True)
 
     async def _record_space_read(self, candidate_path: str, commission_id: str, expected_token: Any) -> None:
         """Record best-effort space entry read telemetry off the event pump with a strict timeout."""
@@ -4655,9 +4984,19 @@ class TaskAgentManager(
                 # closing report: its last words are what it handed over,
                 # and the commission is stuck, not done. Whatever task
                 # agents it started are not waited for.
-                text = str(event.get("text") or "") or await self._usage_stopped_text(commission)
+                event_text = str(event.get("text") or "")
+                if event_text:
+                    text, shown, ui_notice = event_text, None, None
+                else:
+                    text, shown, ui_notice = await self._usage_stopped_notice(commission)
                 await self._end(
-                    commission_id, "blocked", reason=_USAGE_REASON, text=text, result_summary=self._summary(text)
+                    commission_id,
+                    "blocked",
+                    reason=_USAGE_REASON,
+                    text=text,
+                    shown=shown,
+                    ui_notice=ui_notice,
+                    result_summary=self._summary(text),
                 )
             elif commission.status == "working":
                 if self._run_over_in_tree(session, event):
@@ -5338,6 +5677,10 @@ class TaskAgentManager(
         report_artifacts: Sequence[str] = (),
         report_allowed_roots: Sequence[str] = (),
         ephemeral_roots: Sequence[str] = (),
+        has_diff: bool = False,
+        landed_files_count: int = 0,
+        highlights: Sequence[str] = (),
+        preserve_archive_full_result: bool = False,
         unless: Callable[[], bool] | None = None,
         hold: bool = False,
         **values: Any,
@@ -5375,6 +5718,27 @@ class TaskAgentManager(
         if unless is not None and unless():
             return False
         report = None
+        media_artifacts: list[dict[str, Any]] = []
+        output_hint = ""
+        if target != "cancelled" and (text or report_artifacts):
+            from config.nekopower_settings import TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS
+
+            try:
+                async with asyncio.timeout(TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS):
+                    media_artifacts, output_hint = await self._collect_report_media_artifacts(
+                        commission,
+                        text=text,
+                        explicit_paths=report_artifacts,
+                        extra_allowed_roots=report_allowed_roots,
+                        ephemeral_roots=ephemeral_roots,
+                    )
+            except TimeoutError:
+                logger.warning(
+                    "collecting report media artifacts for commission %s timed out after %.1fs; continuing without media",
+                    commission_id,
+                    TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS,
+                )
+                media_artifacts, output_hint = [], ""
         if commission.parent_id is None and target != "cancelled":
             # Whoever stopped it knows; the task brain reports a stop when one is due.
             # The commission's own setting decides; the task agent's wish is the fallback.
@@ -5387,29 +5751,19 @@ class TaskAgentManager(
             )
             if quiet and delivery != "silent":
                 delivery = "passive"
-            media_artifacts: list[dict[str, Any]] = []
-            output_hint = ""
-            if not quiet and delivery != "silent":
-                from config.nekopower_settings import TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS
-
-                try:
-                    async with asyncio.timeout(TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS):
-                        media_artifacts, output_hint = await self._collect_report_media_artifacts(
-                            commission,
-                            text=text,
-                            explicit_paths=report_artifacts,
-                            extra_allowed_roots=report_allowed_roots,
-                            ephemeral_roots=ephemeral_roots,
-                        )
-                except TimeoutError:
-                    logger.warning(
-                        "collecting report media artifacts for commission %s timed out after %.1fs; continuing without media",
-                        commission_id,
-                        TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS,
-                    )
-                    media_artifacts, output_hint = [], ""
-                if unless is not None and unless():
-                    return False
+            report_media = None if (quiet or delivery == "silent") else (media_artifacts or None)
+            report_output_hint = "" if (quiet or delivery == "silent") else output_hint
+            archive_has_plan = False
+            archive_has_diff = bool(has_diff)
+            try:
+                existing_archive = await self._ledger.get_commission_archive(commission_id)
+                if existing_archive is not None:
+                    archive_has_plan = bool(existing_archive.plan_copy)
+                    archive_has_diff = archive_has_diff or bool(existing_archive.diff_relpath)
+            except Exception:  # noqa: BLE001 - best-effort archive hint
+                pass
+            if unless is not None and unless():
+                return False
             report = self._reporter.task_result_report(
                 commission,
                 channel=CHANNEL_TASK_AGENT,
@@ -5424,17 +5778,34 @@ class TaskAgentManager(
                 source_name=commission.title,
                 delivery_mode=delivery,
                 visibility=[] if quiet else None,
-                media_artifacts=media_artifacts or None,
-                output_hint=output_hint,
+                media_artifacts=report_media,
+                output_hint=report_output_hint,
+                highlights=list(highlights) if highlights else None,
+                has_diff=archive_has_diff,
+                has_plan=archive_has_plan,
+                landed_files_count=landed_files_count,
             )
+        elif unless is not None and unless():
+            return False
         # Capture external taint before transition notifies _on_commission_change
         # (which clears the child's own commission-level taint entry on done/cancelled).
         child_tainted = commission_id in self._tainted_commissions or bool(
             commission.session_id and commission.session_id in self._tainted_sessions
         )
         # (Nothing is awaited between ``unless`` and here.)
+        # Preservation of an existing archived full_result is enforced atomically
+        # inside Ledger.transition's SQLite transaction via preserve_archive_full_result.
         with self._nothing_more_said(commission_id) if hold else contextlib.nullcontext():
-            moved = await self._reporter.transition(commission_id, target, reason=reason, report=report, **values)
+            moved = await self._reporter.transition(
+                commission_id,
+                target,
+                reason=reason,
+                report=report,
+                archive_full_result=text if text else None,
+                archive_artifacts=media_artifacts or None,
+                preserve_archive_full_result=preserve_archive_full_result,
+                **values,
+            )
         if not moved.applied or moved.commission is None:
             return False
         if moved.commission.parent_id is not None:
@@ -6866,6 +7237,8 @@ class TaskAgentManager(
             self._drop_idle_timer(session_id)
         for cid in list(self._wait_unload_timers):
             self._cancel_wait_unload(cid)
+        for cid in list(getattr(self, "_doing_pending_timers", ())):
+            self._clear_doing_state(cid)
         for ask_id, waiter in list(self._ephemeral_waiters.items()):
             self._ephemeral_waiters.pop(ask_id, None)
             if not waiter.done():
@@ -7030,6 +7403,9 @@ class TaskAgentManager(
             settling.add(self._spawn(correct_reads()))
         self._held_by.clear()
         self._voice_dispatched.clear()
+        desk = getattr(self, "plugin_desk", None)
+        if desk is not None:
+            desk.forget_all()
         unused_copies, self._unused_ask_copies = self._unused_ask_copies, {}
         for copy in unused_copies.values():
             settling.add(self._spawn(recorded("unused question copy " + copy.id, lambda copy=copy: self._discard_copy(copy))))

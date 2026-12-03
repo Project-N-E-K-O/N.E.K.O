@@ -262,6 +262,16 @@ I.mod = window.appUi;
             if (window.nekoAgentHud && typeof window.nekoAgentHud.hide === 'function') {
                 window.nekoAgentHud.hide();
             }
+            // Decouple visual perception in cat/goodbye mode (decision 3A): page-in HUD stays hidden
+            // and goodbye_silent stays locked, while yarn-ball badge aggregation stays active.
+            if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+                const currentTasks = window._agentTaskMap && typeof window._agentTaskMap.values === 'function'
+                    ? Array.from(window._agentTaskMap.values())
+                    : [];
+                window.dispatchEvent(new CustomEvent('neko:agent-tasks-updated', {
+                    detail: { tasks: currentTasks, source: 'goodbye-resource-suspend' }
+                }));
+            }
         } catch (error) {
             console.warn('[GoodbyeResource] Agent HUD suspend failed:', error);
         }
@@ -338,6 +348,14 @@ I.mod = window.appUi;
                 }
             } catch (error) {
                 console.warn('[GoodbyeResource] Agent HUD restore failed:', error);
+            }
+        } else if (window._agentTaskMap && window._agentTaskMap.size > 0) {
+            try {
+                if (typeof window.checkAndToggleTaskHUD === 'function') {
+                    window.checkAndToggleTaskHUD();
+                }
+            } catch (error) {
+                console.warn('[GoodbyeResource] Agent HUD task restore check failed:', error);
             }
         }
     }

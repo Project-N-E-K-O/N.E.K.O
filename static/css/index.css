@@ -1796,15 +1796,18 @@ body.subtitle-web-host #react-chat-window-shell.is-minimized .react-chat-minimiz
     image-rendering: auto !important;
 }
 
-/* 最小化小球的角标：喵能力有问话在等回话（宿主据 React 上报设 data-nekopower-ask-waiting）。
-   挂在拖拽手柄（即小球的点击区）里，压在毛线球右上沿（51px 方框里球偏左上、右下是线头）；
-   不接指针事件，点击和拖动照旧落在小球上。
-   颜色取问话卡的琥珀色边框，白圈让它在毛线球和任何背景上都分得出来。 */
+/* 最小化小球的 14px 4 色单字符角标（决策 2A/2B）：
+   严守 14x14px 轮廓，1px 白色内描边（box-sizing: border-box），无外溢光晕与旋转环；
+   挂在拖拽手柄（小球的点击区）里，压在毛线球右上沿，不接指针事件，点击和拖动照旧落在小球上。 */
 body.subtitle-web-host #react-chat-window-shell .react-chat-minimized-ask-badge {
     display: none;
 }
 
-body.subtitle-web-host #react-chat-window-shell.is-minimized[data-nekopower-ask-waiting="true"] .react-chat-minimized-ask-badge {
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-nekopower-ask-waiting="true"] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="waiting"] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="failed"] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="running"] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="done"] .react-chat-minimized-ask-badge {
     display: block;
     position: absolute;
     top: 2px;
@@ -1812,15 +1815,49 @@ body.subtitle-web-host #react-chat-window-shell.is-minimized[data-nekopower-ask-
     width: 14px;
     height: 14px;
     box-sizing: border-box;
-    border: 2px solid #fff;
+    border: 1px solid #fff;
     border-radius: 50%;
-    background: #e8962a;
-    box-shadow: 0 1px 3px rgba(42, 49, 66, 0.35);
+    background: #E8962A;
+    color: #fff;
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 12px;
+    text-align: center;
+    font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+    overflow: hidden;
+    user-select: none;
     pointer-events: none;
 }
 
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="waiting"] .react-chat-minimized-ask-badge {
+    background: #E8962A;
+}
+
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="failed"] .react-chat-minimized-ask-badge {
+    background: #DC3545;
+}
+
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="running"] .react-chat-minimized-ask-badge {
+    background: #2A7BC4;
+}
+
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="done"] .react-chat-minimized-ask-badge {
+    background: #1FA866;
+}
+
+/* 入场/弹回动画期间隐藏角标，避免缩放形变（选择器优先级高于 (1,4,1) 显示规则）。 */
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-collapsing[data-nekopower-ask-waiting] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-expanding[data-nekopower-ask-waiting] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-collapsing[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-expanding[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-collapsing .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-expanding .react-chat-minimized-ask-badge {
+    display: none;
+}
+
 /* 旧版 full 形态的呼吸灯球是撑满 51px 的整圆：角标贴右上角。 */
-body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-nekopower-ask-waiting="true"] .react-chat-minimized-ask-badge {
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-nekopower-ask-waiting="true"] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge {
     top: 0;
     right: 0;
 }
@@ -4905,8 +4942,8 @@ body.chat-export-modal-open {
 /* 访客猫娘与对方家里人的台词复用 role 'tool'：用紫色底色与头像区分身份，
    气泡轮廓仍与其他聊天消息一致，不额外描边。 */
 #react-chat-window-root .message-bubble-tool {
-    background: linear-gradient(135deg, #f3edff 0%, #e6dcff 100%);
-    color: #352557;
+    background: var(--nts-tool-bubble-bg, linear-gradient(135deg, #f3edff 0%, #e6dcff 100%));
+    color: var(--nts-tool-bubble-text, #352557);
     box-shadow: 0 5px 14px rgba(99, 68, 158, 0.12);
 }
 
@@ -4916,8 +4953,8 @@ body.chat-export-modal-open {
 }
 
 [data-theme="dark"] #react-chat-window-root .message-bubble-tool {
-    background: linear-gradient(135deg, #392d50 0%, #2d2342 100%);
-    color: #f0e9ff;
+    background: var(--nts-tool-bubble-bg, linear-gradient(135deg, #392d50 0%, #2d2342 100%));
+    color: var(--nts-tool-bubble-text, #f0e9ff);
     box-shadow: 0 5px 14px rgba(16, 10, 26, 0.28);
 }
 

@@ -52,7 +52,7 @@ from config.visit_settings import (
 )
 from main_logic.visit import memory_bridge
 from main_logic.visit.memory_commit import SIDE_RANK
-from main_logic.visit.sanitize import neutralize_display_name
+from main_logic.visit.sanitize import sanitize_display_name
 from main_routers.system_router._shared import _read_json_object
 from main_routers.visit_router import accounts
 from main_routers.visit_router import credentials as cr
@@ -61,7 +61,6 @@ from main_routers.visit_router.local_context import (
     load_character_context,
     prompt_lang,
     protected_live_display_names,
-    speaker_label,
 )
 from main_routers.visit_router.local_guard import http_denied
 from utils.logger_config import get_module_logger
@@ -282,7 +281,6 @@ async def visit_history(request: Request, cursor: str = ""):
     lang = prompt_lang()
     ctx = await load_character_context()
     protected = protected_live_display_names(lang, ctx.family_names)
-    label = speaker_label("peer_cat", lang)
     items = []
     for item in raw_items:
         if not isinstance(item, dict) or not isinstance(item.get("visit_id"), str) \
@@ -293,13 +291,14 @@ async def visit_history(request: Request, cursor: str = ""):
         short = item.get("peer_short_code")
         short = short if isinstance(short, str) and _SHORT_CODE_RE.fullmatch(short) else ""
         raw_name = item.get("peer_display_name")
+        clean_name = sanitize_display_name(
+            raw_name if isinstance(raw_name, str) else None,
+            protected_names=protected,
+        )
         items.append({
             **item,
             "peer_short_code": short,
-            "peer_display_name": neutralize_display_name(
-                raw_name if isinstance(raw_name, str) else None,
-                protected_names=protected, generic_label=label, short_code=short,
-            ),
+            "peer_display_name": clean_name or "",
         })
     out: dict[str, Any] = {"items": items}
     next_cursor = body.get("next_cursor")

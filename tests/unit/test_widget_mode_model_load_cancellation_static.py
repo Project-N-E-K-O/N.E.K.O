@@ -23,7 +23,7 @@ def test_mmd_superseded_load_blocks_default_model_fallback() -> None:
     source = (ROOT / "static" / "mmd" / "mmd-manager.js").read_text(encoding="utf-8")
     catch_start = source.index("} catch (error) {", source.index("async loadModel"))
     fallback = source.index("MMDManager.DEFAULT_MODEL_PATH", catch_start)
-    token_guard = source.index("if (this._activeLoadToken !== loadToken) return null;", catch_start)
+    token_guard = source.index("if (!this.isLoadCurrent(loadToken, options)) return null;", catch_start)
 
     assert token_guard < fallback
 

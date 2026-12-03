@@ -1853,40 +1853,8 @@ def test_badminton_event_sanitizer_keeps_bounded_current_state_attempts():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_badminton_quick_lines_returns_fallback_on_llm_failure(monkeypatch):
-    _gr_patch_all(monkeypatch, "_get_current_character_info", lambda: {
-        "lanlan_name": "Lan",
-        "lanlan_prompt": "傲娇。",
-        "user_language": "zh",
-        "model": "fake",
-        "base_url": "http://fake",
-        "api_key": "fake",
-    })
-
-    async def fail_llm_async(*_args, **_kwargs):
-        raise RuntimeError("llm unavailable")
-
-    import utils.llm_client as llm_client
-    monkeypatch.setattr(llm_client, "create_chat_llm_async", fail_llm_async)
-
-    result = await gr_runtime.game_quick_lines(
-        "badminton",
-        _FakeRequest({"lanlan_name": "Lan", "session_id": "bd-1"}),
-    )
-
-    assert result["ok"] is True
-    assert result["fallback"] is True
-    assert "line_in" in result["lines"]
-    assert "shot_missed" in result["lines"]
-    assert "game_over" in result["lines"]
-    assert "close_to_record" in result["lines"]
-    assert "streak_15" in result["lines"]
-    assert "streak_20" in result["lines"]
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_badminton_quick_lines_fallback_uses_request_language(monkeypatch):
+@pytest.mark.parametrize("language_payload", ({}, {"i18n_language": "en-US"}, {"i18n_language": "ja-JP"}, {"i18n_language": "zh-TW"}))
+async def test_badminton_quick_lines_returns_empty_failure_on_llm_error(monkeypatch, language_payload):
     _gr_patch_all(monkeypatch, "_get_current_character_info", lambda: {
         "lanlan_name": "Lan",
         "lanlan_prompt": "Tsundere but focused.",
@@ -1904,91 +1872,22 @@ async def test_badminton_quick_lines_fallback_uses_request_language(monkeypatch)
 
     result = await gr_runtime.game_quick_lines(
         "badminton",
-        _FakeRequest({"lanlan_name": "Lan", "session_id": "bd-1", "i18n_language": "en-US"}),
+        _FakeRequest({"lanlan_name": "Lan", "session_id": "bd-fail-1", "mode": "duel", **language_payload}),
     )
 
-    assert result["ok"] is True
-    assert result["fallback"] is True
-    assert result["lines"]["line_in"][0] == "On the line!"
-    assert result["lines"]["shot_missed"][0] == "Still in it"
+    assert result["ok"] is False
+    assert result["lines"] == {}
+    assert "fallback" not in result
+    assert "llm unavailable" in result["error"]
 
 
 @pytest.mark.unit
-@pytest.mark.asyncio
-async def test_badminton_quick_lines_fallback_supports_japanese_request_language(monkeypatch):
-    _gr_patch_all(monkeypatch, "_get_current_character_info", lambda: {
-        "lanlan_name": "Lan",
-        "lanlan_prompt": "Tsundere but focused.",
-        "user_language": "zh",
-        "model": "fake",
-        "base_url": "http://fake",
-        "api_key": "fake",
-    })
+def test_badminton_quick_lines_has_no_backend_duplicate_fallback_table():
+    from config.prompts import prompts_badminton
 
-    async def fail_llm_async(*_args, **_kwargs):
-        raise RuntimeError("llm unavailable")
-
-    import utils.llm_client as llm_client
-    monkeypatch.setattr(llm_client, "create_chat_llm_async", fail_llm_async)
-
-    result = await gr_runtime.game_quick_lines(
-        "badminton",
-        _FakeRequest({"lanlan_name": "Lan", "session_id": "bd-ja-1", "i18n_language": "ja-JP"}),
-    )
-
-    assert result["ok"] is True
-    assert result["fallback"] is True
-    assert result["lines"]["line_in"][0] == "ラインぎりぎり！"
-    assert result["lines"]["game_over"][1] == "この一本、覚えておくね"
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_badminton_quick_lines_fallback_preserves_traditional_chinese_request_language(monkeypatch):
-    _gr_patch_all(monkeypatch, "_get_current_character_info", lambda: {
-        "lanlan_name": "Lan",
-        "lanlan_prompt": "Tsundere but focused.",
-        "user_language": "zh",
-        "model": "fake",
-        "base_url": "http://fake",
-        "api_key": "fake",
-    })
-
-    async def fail_llm_async(*_args, **_kwargs):
-        raise RuntimeError("llm unavailable")
-
-    import utils.llm_client as llm_client
-    monkeypatch.setattr(llm_client, "create_chat_llm_async", fail_llm_async)
-
-    result = await gr_runtime.game_quick_lines(
-        "badminton",
-        _FakeRequest({"lanlan_name": "Lan", "session_id": "bd-zh-tw-1", "i18n_language": "zh-TW"}),
-    )
-
-    assert result["ok"] is True
-    assert result["fallback"] is True
-    assert result["lines"]["line_in"][0] == "壓線，算你準"
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    ("language", "expected_line"),
-    (
-        ("zh-CN", "压线，算你准"),
-        ("zh-TW", "壓線，算你準"),
-        ("en", "On the line!"),
-        ("ja", "ラインぎりぎり！"),
-        ("ko", "라인에 걸쳤어!"),
-        ("ru", "По линии!"),
-        ("es", "¡En la línea!"),
-        ("pt", "Na linha!"),
-    ),
-)
-def test_badminton_quick_lines_fallback_supports_neko_core_languages(language, expected_line):
-    lines = gr_runtime._get_badminton_quick_lines_fallback(language)
-
-    assert lines["line_in"][0] == expected_line
-    assert set(lines) == gr_runtime._BADMINTON_QUICK_LINE_KEYS
+    assert not hasattr(prompts_badminton, "BADMINTON_QUICK_LINES_FALLBACKS")
+    assert not hasattr(prompts_badminton, "get_badminton_quick_lines_fallback")
+    assert not hasattr(gr_runtime, "_get_badminton_quick_lines_fallback")
 
 
 @pytest.mark.unit

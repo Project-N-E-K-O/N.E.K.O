@@ -938,6 +938,14 @@ async def _run_backup_compress(
         if status == 'merged':
             from .long_term_sync import queue_capture
             queue_capture(lanlan_name, force=True)
+            # Same step the foreground splice takes: the memo landed, so the
+            # shared experiences of this summary are written. 'moot' and
+            # 'failed' never reach here. Not for a character released since
+            # (the write would bring its directory back): the generation is
+            # checked inside, the same for both paths.
+            await runtime.recent_history_manager.acommit_compression_experiences(
+                lanlan_name, snapshot, result, admission_generation,
+            )
     except asyncio.CancelledError:
         logger.info(f"[CompressBackup] {lanlan_name} 后台压缩被取消（主路径已成功）")
     except Exception as e:

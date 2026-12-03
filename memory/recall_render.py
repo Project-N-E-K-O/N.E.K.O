@@ -116,6 +116,40 @@ def _time_suffix(entry: Mapping[str, Any], lang: str) -> str:
     return f"  ({date_part}, {rel})" if rel else f"  ({date_part})"
 
 
+def _truncate_with_ellipsis(
+    text: str,
+    max_tokens: int,
+    *,
+    truncate_fn,
+    count_fn,
+) -> str:
+    """Truncate ``text`` to ``max_tokens`` and append ``…`` when trimmed.
+
+    Leaves text that already fits untouched (zero token overhead). When a cut
+    occurs, reserves space for ``…`` inside ``max_tokens`` so the rendered line
+    never exceeds the budget even by a single token.
+    """
+    cut = truncate_fn(text, max_tokens)
+    if cut == text:
+        return text
+    ellipsis = "…"
+    ellipsis_cost = count_fn(ellipsis)
+    body_cap = max_tokens - ellipsis_cost
+    if body_cap <= 0:
+        return cut
+    while body_cap > 0:
+        # Slice from ``cut`` (already bounded to ``max_tokens``) rather than
+        # re-tokenizing the full raw ``text`` on each adjustment pass.
+        body = truncate_fn(cut, body_cap).rstrip()
+        if not body:
+            return cut
+        candidate = body if body.endswith(ellipsis) else f"{body}{ellipsis}"
+        if count_fn(candidate) <= max_tokens:
+            return candidate
+        body_cap -= 1
+    return cut
+
+
 def render_recall_block(
     results: Sequence[Mapping[str, Any]] | None,
     lang: str = "zh",
@@ -157,7 +191,12 @@ def render_recall_block(
         text = str(item.get("text") or "").strip()
         if not text:
             continue
-        text = truncate_to_tokens(text, RECALL_RENDER_ENTRY_MAX_TOKENS)
+        text = _truncate_with_ellipsis(
+            text,
+            RECALL_RENDER_ENTRY_MAX_TOKENS,
+            truncate_fn=truncate_to_tokens,
+            count_fn=count_tokens,
+        )
         # tier / entity are internal enums (a scoped entry's entity is
         # always its subject.kind); rendering them raw would push
         # `[fact/group_chat]` into a Chinese prompt.
@@ -168,9 +207,13 @@ def render_recall_block(
     # Keep line-level fallback separate from numbering: numbering must be consecutive in final order, while truncation can only be measured
     # after assembling the entire line. Per-item truncation affects only text; unknown tag enums pass through unchanged, and the overall
     # budget's 'keep at least one' rule always retains the first line. This is how malformed entities enter the prompt.
+    line_cap = RECALL_RENDER_ENTRY_MAX_TOKENS + RECALL_RENDER_LINE_OVERHEAD_TOKENS
     lines = [
-        truncate_to_tokens(
-            line, RECALL_RENDER_ENTRY_MAX_TOKENS + RECALL_RENDER_LINE_OVERHEAD_TOKENS,
+        _truncate_with_ellipsis(
+            line,
+            line_cap,
+            truncate_fn=truncate_to_tokens,
+            count_fn=count_tokens,
         )
         for line in lines
     ]

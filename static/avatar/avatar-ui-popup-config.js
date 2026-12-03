@@ -11,10 +11,13 @@
 // AVATAR_POPUP_ANIMATION_DURATION_MS 已在 avatar-ui-popup.js 中声明
 
 // 设置弹窗打开时把各 checkbox 与全局状态对齐（防止 app.js 侧改动后弹窗显示过期状态）
-// Live2D / VRM 共用同一实现，仅 prefix 不同
+// Live2D / VRM / MMD 共用同一实现，仅 prefix 不同
 function createSettingsPopupShowSync(prefix) {
-    return function(popup, buttonId) {
-        if (buttonId !== 'settings') return;
+    let lastPopup = null;
+    let lastContext = null;
+
+    const syncSettingsPopup = (popup, context) => {
+        if (!popup) return;
         // 守卫打在原始全局值上（反转在守卫之后做）：全局尚未初始化时保持
         // checkbox 创建期的默认态，避免 undefined 被反转成 true 强写
         const syncCheckbox = (cb, rawValue, inverted) => {
@@ -38,8 +41,8 @@ function createSettingsPopupShowSync(prefix) {
             typeof window.captureSelfUiMaskEnabled === 'undefined' ? undefined : window.captureSelfUiMaskEnabled !== false);
         // Same source as the checkbox at creation: each avatar type's own
         // getMouseTrackingState (MMD reads its cursorFollow, not the global).
-        const mouseTracking = this && typeof this._getMouseTrackingState === 'function'
-            ? this._getMouseTrackingState()
+        const mouseTracking = context && typeof context._getMouseTrackingState === 'function'
+            ? context._getMouseTrackingState()
             : window.mouseTrackingEnabled;
         // The switch lives in the animation settings side panel, which is
         // appended to document.body, not to the popup.
@@ -55,6 +58,35 @@ function createSettingsPopupShowSync(prefix) {
                 }
             });
         }
+    };
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        const handlers = createSettingsPopupShowSync._hydratedSyncHandlers
+            || (createSettingsPopupShowSync._hydratedSyncHandlers = Object.create(null));
+        const previousHandler = handlers[prefix];
+        if (previousHandler && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('neko:conversation-settings-hydrated', previousHandler);
+        }
+        const hydratedHandler = () => {
+            const popup = (lastPopup && lastPopup.isConnected !== false)
+                ? lastPopup
+                : (typeof document !== 'undefined' && typeof document.getElementById === 'function'
+                    ? document.getElementById(`${prefix}-popup-settings`)
+                    : null);
+            if (!popup || !popup.style || popup.style.display !== 'flex' || popup._hideTimeoutId) {
+                return;
+            }
+            syncSettingsPopup(popup, lastContext);
+        };
+        handlers[prefix] = hydratedHandler;
+        window.addEventListener('neko:conversation-settings-hydrated', hydratedHandler);
+    }
+
+    return function(popup, buttonId) {
+        if (buttonId !== 'settings') return;
+        lastPopup = popup;
+        lastContext = this;
+        syncSettingsPopup(popup, this);
     };
 }
 

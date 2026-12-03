@@ -103,7 +103,11 @@ class BillingUsageMixin:
             raise ValueError("not_changeable")
         if not await self._ledger.session_alive(kept):
             raise ValueError("ended")
-        if not isinstance(preset, str) or not preset.strip() or preset in (PRESET_OF_KIND["project"], SHADOW):
+        if (
+            not isinstance(preset, str)
+            or not preset.strip()
+            or preset in (PRESET_OF_KIND["project"], PRESET_OF_KIND["dialogue"], SHADOW)
+        ):
             raise ValueError("bad_preset")
         at_work = self._held_by.get(kept.id) is not None
         if preset == kept.preset:
@@ -1208,15 +1212,26 @@ class BillingUsageMixin:
             self._refused_more.discard(commission.id)
             self._usage_asks.pop(commission.id, None)
 
-    async def _usage_stopped_text(self, commission: Commission) -> str:
-        """Return what she is told of a commission that was put down for what it used, in its language."""
-        from config.prompts.prompts_nekopower_brain import USAGE_LIMIT_STOPPED_TEXT
+    async def _usage_stopped_notice(self, commission: Commission) -> tuple[str, str, dict[str, Any]]:
+        """Return ``(llm_text, shown_en, ui_notice)`` for a commission stopped at its usage limit."""
+        from config.prompts.prompts_nekopower_brain import USAGE_LIMIT_STOPPED_FALLBACK_EN, USAGE_LIMIT_STOPPED_TEXT
         from nekopower.host.reports import tokens_text
         from nekopower.host.task_brain import _texts
 
         standing = await self._ledger.usage_standing(commission.id)
-        used = standing.used if standing is not None else commission.tokens
-        return _texts(USAGE_LIMIT_STOPPED_TEXT, commission.lang or "en").format(used=tokens_text(used))
+        used = tokens_text(standing.used if standing is not None else commission.tokens)
+        llm_text = _texts(USAGE_LIMIT_STOPPED_TEXT, commission.lang or "en").format(used=used)
+        shown = USAGE_LIMIT_STOPPED_FALLBACK_EN.format(used=used)
+        ui_notice = {
+            "parts": [
+                {
+                    "key": "agent.hudNotice.usageLimitStopped",
+                    "params": {"used": used},
+                    "fallback": shown,
+                }
+            ]
+        }
+        return llm_text, shown, ui_notice
 
     async def _cb_budget(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
         """Say, before a model request of a session, whether the work it belongs to may use more.
@@ -1327,6 +1342,22 @@ class BillingUsageMixin:
                     else:
                         return {"stop": True}
             return _with_fallback_policy(None)
+        dialogue_budget_map = getattr(self, "_dialogue_budget", None)
+        dialogue_meta = (
+            dialogue_budget_map.get(session_id) if isinstance(dialogue_budget_map, dict) else None
+        )
+        if dialogue_meta is not None:
+            if dialogue_meta.get("quota_exhausted"):
+                return {"stop": True}
+            if dialogue_meta.get("free") and has_free_quota_tracking:
+                if await self._check_shared_free_quota_blocked(f"dialogue:{session_id}"):
+                    dialogue_meta["quota_exhausted"] = True
+                    return {"stop": True}
+            turn_limit = int(dialogue_meta.get("usage_limit_tokens") or 0)
+            if turn_limit > 0 and int(dialogue_meta.get("tokens_used") or 0) >= turn_limit:
+                dialogue_meta["quota_exhausted"] = True
+                return {"stop": True}
+            return None
         if commission_id is not None and session is not None and not session.closing and has_free_quota_tracking:
             uses_free_primary = bool(session.free)
             uses_free_fallback = not uses_free_primary and bool(getattr(session, "fallback_free", False))
@@ -1590,11 +1621,19 @@ class BillingUsageMixin:
         commission_id = session.commission_id
         commission = await self._ledger.get(commission_id)
         if commission is not None and commission.status in ("working", "waiting_user"):
-            text = await self._usage_stopped_text(commission)
+            text, shown, ui_notice = await self._usage_stopped_notice(commission)
             # Before its run is stopped: what the run says as it stops
             # must not turn it into a stopped one.
             session.wound_up = True
-            await self._end(commission_id, "blocked", reason=_USAGE_REASON, text=text, result_summary=self._summary(text))
+            await self._end(
+                commission_id,
+                "blocked",
+                reason=_USAGE_REASON,
+                text=text,
+                shown=shown,
+                ui_notice=ui_notice,
+                result_summary=self._summary(text),
+            )
             await self._end_what_it_started(commission_id)
         await self._close_session(session)
         return {"stop": True}
