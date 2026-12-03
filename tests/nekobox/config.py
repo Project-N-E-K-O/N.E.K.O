@@ -193,6 +193,16 @@ class RunConfig:
         max_tokens = self.simuser.max_tokens
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
             raise RunConfigError("'simuser.max_tokens' must be a positive whole number: every model call has an output limit")
+        for section_name, section in (("routine", self.routine), ("speed", self.speed), ("proactive", self.proactive)):
+            for key, hint in get_type_hints(type(section)).items():
+                # A pair of numbers is a range (turns, seconds); a pair of strings is a
+                # time window, which may run past midnight and has no such order.
+                if get_origin(hint) is tuple and get_args(hint) in ((int, int), (float, float)):
+                    low, high = getattr(section, key)
+                    if low > high:
+                        raise RunConfigError(
+                            f"'{section_name}.{key}' is a range from low to high; {[low, high]} has them the wrong way round"
+                        )
         timeout = self.simuser.timeout
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not timeout >= 1.0:
             raise RunConfigError("'simuser.timeout' must be a number of seconds, at least 1")
@@ -293,12 +303,13 @@ def parse_run_config(raw: dict[str, Any], *, source_path: str = "") -> RunConfig
     except (KeyError, ValueError) as exc:
         raise RunConfigError("'start' must be an ISO local datetime such as 2027-03-01T07:30:00") from exc
     config = RunConfig(
-        name=str(raw.get("name") or "").strip(),
+        name=_checked(str, raw.get("name") or "", "name").strip(),
         start=start,
         days=_whole_number(raw.get("days", 1), "days"),
         seed=_whole_number(raw.get("seed", 20261203), "seed"),
-        persona=str(raw.get("persona", "xiaoman")),
-        greeting=bool(raw.get("greeting", True)),
+        persona=_checked(str, raw.get("persona", "xiaoman"), "persona"),
+        # Not bool(...): the string "false" is true.
+        greeting=_checked(bool, raw.get("greeting", True), "greeting"),
         simuser=_section(SimUserModel, raw.get("simuser"), "simuser"),
         neko=_section(NekoSide, raw.get("neko"), "neko"),
         routine=_section(Routine, raw.get("routine"), "routine"),

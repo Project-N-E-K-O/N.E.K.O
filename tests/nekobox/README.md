@@ -35,6 +35,8 @@ uv run python -m tests.nekobox run  --config eighteen_days # 跑完整 18 天
 
    key 不许写进任何入库文件。运行记录写盘前会把读到过的 key 替换成 `<redacted>`。
 
+   模拟用户每次请求带输出上限，默认 2048 token（运行配置里的 `simuser.max_tokens`）。一句话只有几十个 token，这个上限平时碰不到；但推理模型的思考 token 也算在里面，换成思考量大的模型时要把它调大，否则额度被思考用完，回复是空的，每次都会重试到上限。
+
 2. **本地向量模型**。产品从 `data/embedding_models/` 找本地 ONNX 模型（准备方法见 `docs/deployment/embedding-models.md`）。没有的话向量检索降级，依赖向量的整理循环不干活，`check` 会给出警告。
 
 NEKO 一侧不用配：沙箱给被测栈写的是免费版配置（`coreApi`、`assistApi` 都是 `free`）。

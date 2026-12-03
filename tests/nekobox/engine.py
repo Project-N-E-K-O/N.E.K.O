@@ -302,6 +302,15 @@ class Engine:
 
     def _record_unsolicited(self, turn: Turn, session: PlannedSession, *, kind: str, **extra: Any) -> bool:
         """Record a turn nobody was waiting for. True when it was a message NEKO sent on its own."""
+        if turn.error:
+            # Cut off while it was still streaming: nobody read it to the end, so
+            # it is in nobody's conversation, wherever it is picked up. It was
+            # the server if the server dropped the socket, else the closing window.
+            assert self.front is not None
+            name = "turn_cut_by_server" if self.front.closed_by_server else "turn_cut_by_close"
+            self._counts[name.replace("turn_", "turns_", 1)] += 1
+            self._event(name, session_id=session.session_id, turn=turn.to_dict())
+            return False
         if not turn.text:
             self._event("empty_unsolicited_turn", session_id=session.session_id, kind=kind, turn=turn.to_dict())
             return False
@@ -504,16 +513,16 @@ class Engine:
         page object it would come out hours later as the next session's greeting.
         """
         assert self.front is not None
-        was_open = self.front.connected
+        was_open = self.front.window_open
+        # Non-empty when the server dropped the socket before this close.
+        server_close = self.front.closed_by_server
         for turn in await self.front.close() or []:
-            if turn.error:
-                # Still streaming when the window closed: nobody read it to the end.
-                self._counts["turns_cut_by_close"] += 1
-                self._event("turn_cut_by_close", session_id=session.session_id, turn=turn.to_dict())
-            else:
-                self._record_unsolicited(turn, session, kind=unsolicited_kind, taken_at="close")
+            self._record_unsolicited(turn, session, kind=unsolicited_kind, taken_at="close")
         if was_open:
-            self._event("page_closed", session_id=session.session_id, ending=ending, ok=ok)
+            self._event(
+                "page_closed", session_id=session.session_id, ending=ending, ok=ok,
+                closed_by="server" if server_close else "client", server_close=server_close,
+            )
         try:
             await self._collect_from_child()
         except (httpx.HTTPError, OSError, ValueError) as exc:
@@ -522,6 +531,35 @@ class Engine:
             self._event("collect_failed", session_id=session.session_id, error=f"{type(exc).__name__}: {exc}"[:300])
 
     # ----------------------------------------------------------------------- run
+
+    async def _wind_down(self) -> tuple[int | None, dict[str, Any], dict[str, Any], dict[str, Any]]:
+        """The end of a run: last figures from the child, close the page, stop the stack.
+
+        The stack is stopped whatever the steps before it do. A child left
+        running would keep its ports and go on calling models with nobody
+        recording it.
+        """
+        assert self.stack is not None and self.front is not None
+        token_usage: dict[str, Any] = {}
+        net: dict[str, Any] = {}
+        child_totals: dict[str, Any] = {}
+        try:
+            if self.stack.alive():
+                try:
+                    await self._collect_from_child()
+                    net = await self.stack.net()
+                    child_totals = (await self.stack.state()).get("totals", {})
+                    async with httpx.AsyncClient(timeout=20.0, trust_env=False) as client:
+                        response = await client.get(f"{self.stack.main_url}/api/token-usage", params={"days": 90})
+                        if response.status_code == 200:
+                            token_usage = response.json()
+                except (httpx.HTTPError, OSError, ValueError) as exc:
+                    # ValueError: an answer that is not JSON. Figures are lost, the run's record is not.
+                    self.log(f"[nekobox] collecting from the child failed: {type(exc).__name__}: {exc}")
+            await self.front.aclose()
+        finally:
+            exit_code = await self.stack.stop()
+        return exit_code, token_usage, net, child_totals
 
     async def run(self) -> dict[str, Any]:
         guard = stack_process.arm_write_guard()
@@ -575,19 +613,7 @@ class Engine:
             self.log(f"[nekobox] run failed: {failure}")
             self.recorder.append("events", {"event": "run_failed", "error": failure, "traceback": traceback.format_exc()[-4000:]})
         finally:
-            if self.stack.alive():
-                try:
-                    await self._collect_from_child()
-                    net = await self.stack.net()
-                    child_totals = (await self.stack.state()).get("totals", {})
-                    async with httpx.AsyncClient(timeout=20.0, trust_env=False) as client:
-                        response = await client.get(f"{self.stack.main_url}/api/token-usage", params={"days": 90})
-                        if response.status_code == 200:
-                            token_usage = response.json()
-                except (httpx.HTTPError, OSError) as exc:
-                    self.log(f"[nekobox] collecting from the child failed: {exc}")
-            await self.front.aclose()
-            exit_code = await self.stack.stop()
+            exit_code, token_usage, net, child_totals = await self._wind_down()
         after = realroot.snapshot(roots)
         summary = self._summarize(
             failure=failure,

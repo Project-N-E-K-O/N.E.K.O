@@ -56,6 +56,19 @@ class FakeStack:
     async def wakes(self, since=0) -> dict:
         return {"next": since, "origins": [], "wakes": []}
 
+    def alive(self) -> bool:
+        return True
+
+    async def net(self) -> dict:
+        return {"hosts": []}
+
+    async def state(self) -> dict:
+        return {"totals": {"calls": 3}, "clock": self._clock()}
+
+    async def stop(self, *, reason: str = "orchestrator") -> int:
+        self.stopped = getattr(self, "stopped", 0) + 1
+        return 0
+
 
 class FakePage:
     def __init__(self, *, greeting: str = "", fail_first_send: bool = False) -> None:
@@ -72,11 +85,18 @@ class FakePage:
         self.connected = True
         self.log.append("open")
 
+    @property
+    def window_open(self) -> bool:
+        return self.connected
+
     async def close(self) -> list[Turn]:
         self.connected = False
         self.log.append("close")
         leftover, self._pushed = self._pushed, []
         return leftover
+
+    async def aclose(self) -> None:
+        await self.close()
 
     async def greeting_check(self) -> None:
         self.log.append("greeting_check")
@@ -355,3 +375,54 @@ async def test_bookkeeping_that_cannot_be_fetched_does_not_fail_the_session(tmp_
     engine.stack.calls = calls
     assert await engine._run_session(_session("close", turns=1)) is True
     assert [event["event"] for event in engine.recorder.read_stream("events")][-2:] == ["page_closed", "collect_failed"]
+
+
+async def test_the_stack_is_stopped_whatever_the_wind_down_trips_over(tmp_path):
+    # An answer from the child that is not JSON: the figures are lost, and the
+    # page is still closed and the stack still stopped.
+    page = FakePage()
+    engine = _engine(tmp_path, page=page)
+    await page.open()
+
+    async def net() -> dict:
+        raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+    engine.stack.net = net
+    exit_code, token_usage, net_seen, child_totals = await engine._wind_down()
+    assert (exit_code, token_usage, net_seen, child_totals) == (0, {}, {}, {})
+    assert engine.stack.stopped == 1 and page.connected is False
+
+    # Even a page that will not close does not leave the child running.
+    class StuckPage(FakePage):
+        async def aclose(self) -> None:
+            raise RuntimeError("the page will not close")
+
+    engine = _engine(tmp_path / "second", page=StuckPage())
+    with pytest.raises(RuntimeError, match="will not close"):
+        await engine._wind_down()
+    assert engine.stack.stopped == 1
+
+
+async def test_a_socket_the_server_dropped_is_recorded_as_the_servers_doing(tmp_path):
+    # The server went away mid-message. The window is still "open" as far as the
+    # session goes, so its closing is on record -- and the half message was cut
+    # by the server, not by the user closing the window.
+    class DroppedPage(FakePage):
+        @property
+        def window_open(self) -> bool:
+            return "open" in self.log and self.log[-1] != "close"
+
+        async def send_text(self, text: str, *, timeout: float = 0.0) -> Turn:
+            reply = await super().send_text(text, timeout=timeout)
+            self.connected = False
+            self.closed_by_server = "1006"
+            self._pushed.append(Turn(kind="unsolicited", text="I was just say", error="connection closed mid-turn"))
+            return reply
+
+    engine = _engine(tmp_path, page=DroppedPage(), max_requests=0)
+    await engine._run_session(_session("close", turns=1))
+    events = engine.recorder.read_stream("events")
+    closed = [event for event in events if event["event"] == "page_closed"]
+    assert [(event["closed_by"], event["server_close"]) for event in closed] == [("server", "1006")]
+    assert [event["event"] for event in events if event["event"].startswith("turn_cut")] == ["turn_cut_by_server"]
+    assert engine._counts["turns_cut_by_server"] == 1 and engine._counts["turns_cut_by_close"] == 0

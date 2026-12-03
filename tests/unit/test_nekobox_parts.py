@@ -220,6 +220,18 @@ def test_values_of_the_wrong_kind_are_refused_by_name_when_the_file_is_read():
     ):
         with pytest.raises(RunConfigError, match=said):
             parse_run_config({**base, section: {key: value}})
+    # A pair of numbers is a range and has an order; a pair of times may run past midnight.
+    for section, key, value in (("routine", "morning_turns", [6, 3]), ("speed", "read_seconds_bounds", [25.0, 2.0]),
+                                ("proactive", "linger_seconds", [900, 120])):
+        with pytest.raises(RunConfigError, match=f"'{section}.{key}' is a range"):
+            parse_run_config({**base, section: {key: value}})
+    assert parse_run_config({**base, "routine": {"late_night_window": ["23:40", "01:30"], "morning_turns": [4, 4]}})
+    # The top-level values are checked like the rest: the string "false" is not a boolean.
+    for key, value, said in (("greeting", "false", "'greeting' must be true or false"), ("greeting", 0, "'greeting' must be"),
+                             ("persona", 7, "'persona' must be a string"), ("name", ["x"], "'name' must be a string")):
+        with pytest.raises(RunConfigError, match=said):
+            parse_run_config({**base, key: value})
+    assert parse_run_config({**base, "greeting": False}).greeting is False
     open_ended = parse_run_config({**base, "routine": {"never_skip_days": [], "morning_turns": [3, 6]},
                                    "proactive": {"enabled_modes": ["video"]}, "speed": {"read_seconds_bounds": [2, 25.5]}})
     assert open_ended.routine.never_skip_days == () and open_ended.routine.morning_turns == (3, 6)

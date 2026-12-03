@@ -115,6 +115,11 @@ class HeadlessFrontend:
     def connected(self) -> bool:
         return self._ws is not None and self._reader is not None and not self._reader.done()
 
+    @property
+    def window_open(self) -> bool:
+        """True from a successful :meth:`open` until :meth:`close`, also after the server dropped the socket."""
+        return self._ws is not None
+
     def _origin_headers(self) -> dict[str, str]:
         headers = {"Origin": self.main_url}
         if self._csrf_token:
