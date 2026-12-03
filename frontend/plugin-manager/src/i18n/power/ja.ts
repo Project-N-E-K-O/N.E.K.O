@@ -1452,6 +1452,7 @@ const messages: PowerMessages = {
       character: 'キャラクター名',
       channel: 'チャネル',
       respondMode: '返信モード',
+      expandCrossGroup: 'グループ間参照',
       authorized: '許可済み',
       save: '保存',
       remove: '削除',

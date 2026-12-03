@@ -1078,6 +1078,7 @@ async def _get_scoped_context(lanlan_name: str, req: ScopedContextRequest):
             req.subjects,
             expand_cross_group_participants=True,
             known_subjects=known_subjects,
+            cross_group_excluded_accounts=req.cross_group_excluded_accounts,
         )
     else:
         groups, subjects = _fold_request_subjects(req.subjects)

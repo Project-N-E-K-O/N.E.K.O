@@ -32,7 +32,6 @@ from typing import Any, Awaitable, Callable, Protocol, runtime_checkable
 
 from plugin.core.rpc import RpcContext
 from plugin.core.state import state
-from plugin.core.zmq_transport import pack_rpc_payload
 from plugin.logging_config import get_logger
 from plugin.sdk.shared.permissions import PERMISSIONS, PLUGIN_PERMISSION_DENIED
 from plugin.server.application.plugins.capability_gate import granted_capabilities
@@ -154,6 +153,14 @@ async def push_messenger_outbound(plugin_id: str, payload: dict[str, Any]) -> bo
     clean_id = str(plugin_id or "").strip()
     if not clean_id:
         return False
+    granted, read_ok = await asyncio.to_thread(granted_capabilities, clean_id)
+    if not read_ok or MESSENGER_CHANNEL_BRIDGE_PERMISSION not in granted:
+        logger.debug(
+            "Messenger downlink push refused for plugin=%s (store_readable=%s)",
+            clean_id,
+            bool(read_ok),
+        )
+        return False
     sender = state.get_downlink_sender(clean_id)
     if sender is None:
         return False
@@ -162,8 +169,7 @@ async def push_messenger_outbound(plugin_id: str, payload: dict[str, Any]) -> bo
         "payload": dict(payload),
     }
     try:
-        encoded = pack_rpc_payload(frame)
-        await asyncio.wait_for(sender(encoded), timeout=_DOWNLINK_PUSH_TIMEOUT_SECONDS)
+        await asyncio.wait_for(sender(frame), timeout=_DOWNLINK_PUSH_TIMEOUT_SECONDS)
         return True
     except asyncio.CancelledError:
         raise

@@ -1452,6 +1452,7 @@ const messages: PowerMessages = {
       character: 'Имя персонажа',
       channel: 'Канал',
       respondMode: 'Режим ответа',
+      expandCrossGroup: 'Межгрупповой контекст',
       authorized: 'Разрешён',
       save: 'Сохранить',
       remove: 'Удалить',

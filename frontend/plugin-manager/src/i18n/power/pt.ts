@@ -1452,6 +1452,7 @@ const messages: PowerMessages = {
       character: 'Nome do personagem',
       channel: 'Canal',
       respondMode: 'Modo de resposta',
+      expandCrossGroup: 'Memória entre grupos',
       authorized: 'Autorizado',
       save: 'Salvar',
       remove: 'Remover',

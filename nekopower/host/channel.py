@@ -33,7 +33,7 @@ import logging
 import math
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -680,6 +680,7 @@ class ChannelService:
         max_requests: int = settings.DIALOGUE_TURN_MAX_REQUESTS,
         max_requests_ceiling: int = settings.DIALOGUE_TURN_MAX_REQUESTS,
         extra_tools: dict[str, tuple[dict[str, Any], CustomToolHandler]] | None = None,
+        prompt_builder: Callable[[str, bool], Awaitable[str]] | None = None,
     ) -> DialogueTurnResult:
         """Run one bounded silent dialogue turn on the 1:1 Messenger task agent for a channel."""
         if self._closing or self._closed:
@@ -689,7 +690,7 @@ class ChannelService:
 
         clean_name = str(lanlan_name or "").strip()
         clean_prompt = str(prompt_text or "").strip()
-        if not clean_name or not clean_prompt:
+        if not clean_name or (prompt_builder is None and not clean_prompt):
             return DialogueTurnResult(ok=False, fallback=True, reason="invalid_request")
 
         clean_channel = str(channel_kind or "main").strip() or "main"
@@ -790,7 +791,7 @@ class ChannelService:
                         else:
                             stored_policy = merge_policy_high_water(prev_policy, policy)
 
-                    _binding, session, _created = await _await_with_deadline(
+                    _binding, session, created = await _await_with_deadline(
                         self._ledger.bind_channel_session(
                             clean_name,
                             clean_channel,
@@ -819,6 +820,8 @@ class ChannelService:
                     policy=policy,
                     language=language,
                     extra_tools=extra_tools,
+                    prompt_builder=prompt_builder,
+                    session_rotated=bool(rotate or created),
                 )
         finally:
             if current_task is not None:
@@ -840,6 +843,8 @@ class ChannelService:
         policy: MemoryAccessPolicy,
         language: str | None,
         extra_tools: dict[str, tuple[dict[str, Any], CustomToolHandler]] | None = None,
+        prompt_builder: Callable[[str, bool], Awaitable[str]] | None = None,
+        session_rotated: bool = False,
     ) -> DialogueTurnResult:
         from nekopower.host.templates import (
             MESSENGER_WITHHELD,
@@ -925,7 +930,11 @@ class ChannelService:
             if system_context
             else ""
         )
-        capped_prompt = truncate_to_tokens(prompt_text, settings.DIALOGUE_PROMPT_TEXT_MAX_TOKENS)
+        capped_prompt = (
+            truncate_to_tokens(prompt_text, settings.DIALOGUE_PROMPT_TEXT_MAX_TOKENS)
+            if prompt_text
+            else ""
+        )
         instructions_parts = [part for part in (template.body, capped_system_ctx) if part]
         instructions = "\n\n".join(instructions_parts) if instructions_parts else None
         head_digest = hashlib.sha256((instructions or "").encode("utf-8")).hexdigest()[:12]
@@ -1014,6 +1023,17 @@ class ChannelService:
                     compaction_still_running = True
                     return DialogueTurnResult(
                         ok=False, fallback=True, session_id=session.id, reason="session_busy"
+                    )
+            if prompt_builder is not None:
+                built_prompt = await _await_with_deadline(
+                    prompt_builder(session.id, session_rotated), deadline
+                )
+                capped_prompt = truncate_to_tokens(
+                    str(built_prompt or "").strip(), settings.DIALOGUE_PROMPT_TEXT_MAX_TOKENS
+                )
+                if not capped_prompt:
+                    return DialogueTurnResult(
+                        ok=False, fallback=True, session_id=session.id, reason="invalid_request"
                     )
             # Prepare or recreate session/work directories only AFTER any in-flight
             # cleanup hold (``_clearing``) and idle compaction have finished.

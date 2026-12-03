@@ -103,12 +103,14 @@ class _InMemoryScopedBridge:
         language: str | None = None,
         policy: Any,
         expand_cross_group_participants: bool = False,
+        cross_group_excluded_accounts: Any = (),
     ) -> str:
         norm = policy.normalized()
         self.scoped_calls.append({
             "lanlan_name": lanlan_name,
             "subjects": norm.subjects,
             "expand": expand_cross_group_participants,
+            "excluded": tuple(cross_group_excluded_accounts or ()),
         })
         if norm.scope != SCOPE_SCOPED or not norm.subjects:
             return ""
@@ -127,6 +129,7 @@ class _InMemoryScopedBridge:
             snap,
             expand_cross_group_participants=expand_cross_group_participants,
             known_subjects=known,
+            cross_group_excluded_accounts=cross_group_excluded_accounts,
         )
         resolved = [m for grp in groups for m in grp.members]
 
@@ -243,7 +246,7 @@ class _FakeChannelService:
                 stored_policy = policy
             else:
                 stored_policy = merge_policy_high_water(prev_policy, policy)
-        _binding, session, _created = await self._ledger.bind_channel_session(
+        _binding, session, created = await self._ledger.bind_channel_session(
             lanlan_name,
             channel_kind,
             session_key,
@@ -253,7 +256,11 @@ class _FakeChannelService:
             duty="external channel dialogue",
             rotate=rotate,
         )
-        record = {**kwargs, "session_id": session.id, "rotated": rotate}
+        prompt_text = str(kwargs.get("prompt_text") or "")
+        prompt_builder = kwargs.get("prompt_builder")
+        if callable(prompt_builder):
+            prompt_text = await prompt_builder(session.id, bool(rotate or created))
+        record = {**kwargs, "prompt_text": prompt_text, "session_id": session.id, "rotated": rotate}
         self.calls.append(record)
         text = "ok"
         if callable(self._reply_fn):
@@ -697,6 +704,9 @@ async def test_external_channel_e2e_quarantine_pairing_tools_diff_and_outbox(
 def test_l0_secret_filter_covers_all_seven_categories() -> None:
     assert detect_sensitive_note_line("token sk-proj-1234567890abcdefghij") == "api_key"
     assert detect_sensitive_note_line("call me at 13812345678") == "phone"
+    assert detect_sensitive_note_line("office line (202) 555-0147") == "phone"
+    assert detect_sensitive_note_line("mobile 202-555-0147") == "phone"
+    assert detect_sensitive_note_line("date is 2026-12-04 and code 123456") is None
     assert detect_sensitive_note_line("mail alice@example.com please") == "email"
     assert detect_sensitive_note_line("id 11010519900101123X") == "id_or_card"
     assert detect_sensitive_note_line("password: supersecret") == "secret_assignment"
@@ -709,11 +719,27 @@ def test_l0_secret_filter_covers_all_seven_categories() -> None:
 
 async def test_decision_3b_cross_group_expansion_and_dm_isolation(isolated_trust_pool: Path) -> None:
     del isolated_trust_pool
-    snap = trust_store.trust_snapshot()
     g1_alice = MemorySubject.create("group_participant", "qq:g1:alice")
     g2_alice = MemorySubject.create("group_participant", "qq:g2:alice")
     dm_alice = MemorySubject.create("participant", "qq:alice", scope="dm")
     known = {g1_alice, g2_alice, dm_alice}
+
+    # Fail-closed when platform actor_scope is undeclared or per_conversation: NO cross-group expansion!
+    snap_undeclared = trust_store.trust_snapshot()
+    groups_undeclared = expand_cross_group_subjects([g1_alice], snap_undeclared, known)
+    assert groups_undeclared[0].members == (g1_alice,)
+
+    await trust_store.adeclare_platform_identity_scope(
+        "qq", channel="napcat", actor_scope="per_conversation", conversation_scope="global", asserted_by="test"
+    )
+    groups_per_conv = expand_cross_group_subjects([g1_alice], trust_store.trust_snapshot(), known)
+    assert groups_per_conv[0].members == (g1_alice,)
+
+    # Declare qq as global actor_scope: now explicit expansion works.
+    await trust_store.adeclare_platform_identity_scope(
+        "qq", channel="napcat", actor_scope="global", conversation_scope="global", asserted_by="test"
+    )
+    snap = trust_store.trust_snapshot()
 
     # Default (expand=False): zero cross-group expansion.
     groups_off = fold_participants([g1_alice], snap, known_subjects=known)
@@ -727,6 +753,12 @@ async def test_decision_3b_cross_group_expansion_and_dm_isolation(isolated_trust
     assert g1_alice in groups_on[0].members and g2_alice in groups_on[0].members
     assert dm_alice not in groups_on[0].members
     assert dm_alice not in expanded_on
+
+    # share:no exclusion suppresses other-group expansion while retaining current group.
+    groups_blocked = expand_cross_group_subjects(
+        [g1_alice], snap, known, excluded_accounts=["qq:alice"]
+    )
+    assert groups_blocked[0].members == (g1_alice,)
 
     # Notes render immediately under SCOPED_NOTES_RENDER_MAX_TOKENS and skip absorbed=True.
     class _EmptyPersona(PersonaManager):
@@ -1006,3 +1038,423 @@ def test_console_messenger_routes_crud_and_csrf(tmp_path: Path, isolated_trust_p
             assert d_bind.status_code == 200 and d_bind.json()["removed"] is True
     finally:
         asyncio.run(host.shutdown())
+
+
+# ---------------------------------------------------------------------------
+# 7. Round-2 security & race regression suite (Codex + CodeRabbit findings)
+# ---------------------------------------------------------------------------
+
+
+async def test_push_messenger_outbound_passes_dict_and_enforces_permission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent_frames: list[Any] = []
+
+    async def _fake_sender(frame: Any) -> None:
+        sent_frames.append(frame)
+
+    monkeypatch.setattr(zmq_messenger.state, "get_downlink_sender", lambda _pid: _fake_sender)
+
+    # Revoked or unreadable permission -> fail closed, never calls sender.
+    monkeypatch.setattr(zmq_messenger, "granted_capabilities", lambda _pid: (frozenset(), True))
+    assert await zmq_messenger.push_messenger_outbound("qq-bridge", {"outbox_id": 1}) is False
+    assert sent_frames == []
+
+    monkeypatch.setattr(zmq_messenger, "granted_capabilities", lambda _pid: (frozenset({"plugin_sdk.messenger.channel:bridge"}), False))
+    assert await zmq_messenger.push_messenger_outbound("qq-bridge", {"outbox_id": 1}) is False
+    assert sent_frames == []
+
+    # Granted -> passes plain dict (never pre-packed bytes) to sender.
+    monkeypatch.setattr(
+        zmq_messenger,
+        "granted_capabilities",
+        lambda _pid: (frozenset({"plugin_sdk.messenger.channel:bridge"}), True),
+    )
+    assert await zmq_messenger.push_messenger_outbound("qq-bridge", {"outbox_id": 42, "text": "hi"}) is True
+    assert len(sent_frames) == 1
+    assert isinstance(sent_frames[0], dict)
+    assert sent_frames[0]["type"] == "MESSENGER_OUTBOUND"
+    assert sent_frames[0]["payload"]["outbox_id"] == 42
+
+
+async def test_adapter_security_races_serialization_case_sensitivity_and_revocation(
+    tmp_path: Path,
+    isolated_trust_pool: Path,
+) -> None:
+    from nekopower.host.channel_adapter import _profile_delta_lines
+
+    del isolated_trust_pool
+    await trust_store.adeclare_platform_identity_scope(
+        "qq", channel="napcat", actor_scope="global", conversation_scope="global", asserted_by="test"
+    )
+    clock = _Clock(1_800_000_000.0)
+    host = make_host(tmp_path, None, decision_llm=FakeDecisionLLM())
+    bridge = _InMemoryScopedBridge()
+
+    # Seed cross-group note for alice in g2.
+    g2_alice = MemorySubject.create("group_participant", "qq:g2:alice")
+    bridge.facts.append({
+        "id": "f_g2",
+        "text": "Alice plays violin in group 2",
+        "importance": 6,
+        "source": "messenger_note",
+        "subject_kind": g2_alice.kind,
+        "subject_id": g2_alice.subject_id,
+        "scope": g2_alice.scope,
+        "absorbed": False,
+    })
+
+    gate = asyncio.Event()
+    in_turn = asyncio.Event()
+    active_turns = 0
+    max_concurrent_turns = 0
+
+    async def _controlled_reply(rec: dict[str, Any]) -> str:
+        nonlocal active_turns, max_concurrent_turns
+        active_turns += 1
+        max_concurrent_turns = max(max_concurrent_turns, active_turns)
+        try:
+            if "HOLD_TURN" in rec["prompt_text"]:
+                in_turn.set()
+                await gate.wait()
+            return f"reply:{rec['session_key']}"
+        finally:
+            active_turns -= 1
+
+    fake_channels = _FakeChannelService(host.ledger, reply_fn=_controlled_reply)
+    adapter = ExternalChannelAdapter(
+        ledger=host.ledger,
+        paths=host.paths,
+        channels=fake_channels,  # type: ignore[arg-type]
+        memory_bridge=bridge,  # type: ignore[arg-type]
+        debounce_seconds=0.0,
+        clock=clock,
+        default_lanlan_provider=lambda: "Xiao8",
+    )
+    try:
+        await adapter.bind_plugin_platform("qq-bridge", "qq")
+
+        # 1. Default expand_cross_group=False blocks cross-group note; opt-in True allows it;
+        #    share:no then rotates session, resets memseen, and strips other-group notes.
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="RoomA", chat_type="group",
+            lanlan_name="Xiao8", authorized=True, respond_mode="always",
+        )
+        await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "RoomA", "sender_id": "alice",
+             "external_message_id": "m1", "text": "hello default"},
+        )
+        await adapter.drain_pending_dispatches()
+        assert "violin" not in fake_channels.calls[-1]["prompt_text"]
+
+        # Opt-in cross-group expansion on RoomA -> violin note appears.
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="RoomA", chat_type="group",
+            lanlan_name="Xiao8", authorized=True, respond_mode="always", expand_cross_group=True,
+        )
+        await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "RoomA", "sender_id": "alice",
+             "external_message_id": "m2", "text": "hello expanded"},
+        )
+        await adapter.drain_pending_dispatches()
+        assert "violin" in fake_channels.calls[-1]["prompt_text"]
+
+        # Enable share:no for qq:alice -> rotates session AND removes violin note!
+        await adapter.set_share_no("qq:alice", blocked=True, platform="qq")
+        await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "RoomA", "sender_id": "alice",
+             "external_message_id": "m3", "text": "hello blocked"},
+        )
+        await adapter.drain_pending_dispatches()
+        assert fake_channels.calls[-1]["rotated"] is True
+        assert "violin" not in fake_channels.calls[-1]["prompt_text"]
+
+        # 2. Case-sensitive chat IDs (RoomA vs rooma) stay isolated.
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="rooma", chat_type="group",
+            lanlan_name="Xiao8", authorized=True, respond_mode="always",
+        )
+        await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "rooma", "sender_id": "bob",
+             "external_message_id": "m4", "text": "lowercase room"},
+        )
+        await adapter.drain_pending_dispatches()
+        slugs = await host.ledger.run(
+            lambda c: {
+                (str(r["external_chat_id"]), str(r["channel_slug"]))
+                for r in c.execute("SELECT external_chat_id, channel_slug FROM channel_messages WHERE direction='in'")
+            }
+        )
+        by_chat = dict(slugs)
+        assert by_chat["RoomA"] != by_chat["rooma"]
+
+        # 3. chat_type mismatch rejected (DM policy cannot authorize group message with same id).
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="shared1", chat_type="dm",
+            lanlan_name="Xiao8", authorized=True, respond_mode="always",
+        )
+        r_mismatch = await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "shared1", "sender_id": "bob",
+             "external_message_id": "m5", "text": "spoof group"},
+        )
+        assert r_mismatch == {"accepted": False, "reason": "chat_type_mismatch"}
+
+        # 4. Serialized concurrent batches: 2nd message arriving while 1st turn runs waits, never collides.
+        await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "rooma", "sender_id": "bob",
+             "external_message_id": "m6", "text": "HOLD_TURN first"},
+        )
+        await asyncio.wait_for(in_turn.wait(), timeout=3.0)
+        await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "rooma", "sender_id": "bob",
+             "external_message_id": "m7", "text": "queued second"},
+        )
+        gate.set()
+        await adapter.drain_pending_dispatches()
+        assert max_concurrent_turns == 1
+        assert "queued second" in fake_channels.calls[-1]["prompt_text"]
+
+        # 5. Revoking channel policy during active turn stops outbound enqueue.
+        in_turn.clear()
+        gate.clear()
+        pulled_before = await adapter.pull_outbound("qq-bridge", {"limit": 50})
+        count_before = len(pulled_before["items"])
+        await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "rooma", "sender_id": "bob",
+             "external_message_id": "m8", "text": "HOLD_TURN revoke mid-turn"},
+        )
+        await asyncio.wait_for(in_turn.wait(), timeout=3.0)
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="rooma", chat_type="group",
+            lanlan_name="Xiao8", authorized=False, respond_mode="always",
+        )
+        gate.set()
+        await adapter.drain_pending_dispatches()
+        pulled_after = await adapter.pull_outbound("qq-bridge", {"limit": 50})
+        assert len(pulled_after["items"]) == count_before
+
+        # 6. unknown_delivery rejects stale failed ACK but accepts late delivered confirmation.
+        outbox_id = pulled_after["items"][0]["outbox_id"]
+        assert (await adapter.ack_outbound("qq-bridge", {"outbox_id": outbox_id, "status": "unknown_delivery"}))["status"] == "unknown_delivery"
+        stale_fail = await adapter.ack_outbound("qq-bridge", {"outbox_id": outbox_id, "status": "failed"})
+        assert stale_fail["status"] == "unknown_delivery" and stale_fail["changed"] is False
+        late_ok = await adapter.ack_outbound("qq-bridge", {"outbox_id": outbox_id, "status": "delivered"})
+        assert late_ok["status"] == "delivered" and late_ok["changed"] is True
+
+        # 7. confirm_pairing_code atomic confirming state prevents reject_pairing_code race.
+        p = await adapter.start_pairing_code()
+        await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "dm", "external_chat_id": "u_race", "sender_id": "u_race",
+             "external_message_id": "mp_race", "text": p["code"]},
+        )
+        orig_bind = bridge.bind_owner_account
+        bind_started = asyncio.Event()
+        bind_release = asyncio.Event()
+
+        async def _slow_bind(account_id: str, *, bound_by: str = "user_ui") -> dict[str, Any]:
+            bind_started.set()
+            await bind_release.wait()
+            return await orig_bind(account_id, bound_by=bound_by)
+
+        bridge.bind_owner_account = _slow_bind  # type: ignore[method-assign]
+        confirm_task = asyncio.create_task(adapter.confirm_pairing_code(p["code"]))
+        await asyncio.wait_for(bind_started.wait(), timeout=3.0)
+        # Rejecting while confirming must return False!
+        assert await adapter.reject_pairing_code(p["code"]) is False
+        bind_release.set()
+        res_conf = await confirm_task
+        assert res_conf["account_id"] == "qq:u_race"
+        assert trust_store.trust_snapshot().is_owner_account("qq:u_race") is True
+
+        # 8. Transient commit_seen failure must NOT drop an already-generated reply.
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="rooma", chat_type="group",
+            lanlan_name="Xiao8", authorized=True, respond_mode="always",
+        )
+        orig_commit = adapter.commit_seen
+
+        async def _boom_commit(*_args: Any, **_kwargs: Any) -> None:
+            raise RuntimeError("transient sqlite lock")
+
+        adapter.commit_seen = _boom_commit  # type: ignore[method-assign]
+        try:
+            await adapter.handle_inbound(
+                "qq-bridge",
+                {"platform": "qq", "chat_type": "group", "external_chat_id": "rooma", "sender_id": "bob",
+                 "external_message_id": "m9", "text": "reply despite commit_seen error"},
+            )
+            await adapter.drain_pending_dispatches()
+        finally:
+            adapter.commit_seen = orig_commit  # type: ignore[method-assign]
+        pulled_after_boom = await adapter.pull_outbound("qq-bridge", {"limit": 50})
+        assert any(item["text"] == "reply:rooma" for item in pulled_after_boom["items"])
+
+        # 9. Section-scoped _profile_delta_lines keeps identical text under a different speaker heading.
+        prev_prof = "### Alice\n- Likes oolong tea\n"
+        curr_prof = "### Alice\n- Likes oolong tea\n### Bob\n- Likes oolong tea\n"
+        delta = _profile_delta_lines(prev_prof, curr_prof)
+        assert "### Bob" in delta and "- Likes oolong tea" in delta
+        assert "### Alice" not in delta
+    finally:
+        await adapter.shutdown()
+        await host.shutdown()
+
+
+async def test_memory_bridge_ledger_transition_dedup_retired_notes_and_nonbool_privacy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. memory_bridge effective boundary comparison when one side has boundary_subjects=None.
+    s_a = MemorySubjectSpec("group_chat", "qq:g1")
+    s_b = MemorySubjectSpec("participant", "qq:alice")
+    p_wide = MemoryAccessPolicy(scope=SCOPE_SCOPED, subjects=(s_a,), boundary_subjects=(s_a, s_b))
+    p_narrow = MemoryAccessPolicy(scope=SCOPE_SCOPED, subjects=(s_a,), boundary_subjects=None)
+    assert policy_tightened(p_wide, p_narrow) is True
+    p_superset = MemoryAccessPolicy(scope=SCOPE_SCOPED, subjects=(s_a, s_b), boundary_subjects=None)
+    assert policy_tightened(p_wide, p_superset) is False
+    merged = merge_policy_high_water(p_wide, p_superset)
+    assert merged.boundary_subjects == (s_a, s_b)
+
+    # 2. ledger.transition(..., session_id=...) propagates space_tainted=1 for T2 commissions.
+    host = make_host(tmp_path, None, decision_llm=FakeDecisionLLM())
+    try:
+        sess = await host.ledger.create_session(
+            lanlan_name="Xiao8", kind="single", project=None, runtime="builtin", status="closed"
+        )
+        c_t2, _ = await host.ledger.create(
+            lanlan_name="Xiao8", title="T2 delayed bind", dispatch_text="x",
+            source="dispatch", origin_trust_tier="T2",
+        )
+        tr = await host.ledger.transition(c_t2.id, "working", reason="attach", session_id=sess.id)
+        assert tr.applied is True
+        s_after = await host.ledger.get_session(sess.id)
+        assert s_after is not None and s_after.space_tainted == 1
+    finally:
+        await host.shutdown()
+
+    # 3. Exact dedup and semantic merge monotonically upgrade messenger_note -> user_observation.
+    mem_dir = tmp_path / "memory_upgrade"
+    mem_dir.mkdir(parents=True, exist_ok=True)
+    store = FactStore()
+    monkeypatch.setattr(store._config_manager, "memory_dir", mem_dir)
+    grp = MemorySubject.create("group_chat", "qq:g1")
+    note_created = await store._apersist_new_facts(
+        "Xiao8_upgrade_test",
+        [{"text": "Standup is at 10am UTC", "importance": 5, "source": "messenger_note"}],
+        subject=grp,
+        semantic_dedup=False,
+    )
+    assert len(note_created) == 1 and note_created[0]["source"] == "messenger_note"
+    # Exact dedup with user_observation upgrades source while keeping signal_processed=True for scoped row.
+    await store._apersist_new_facts(
+        "Xiao8_upgrade_test",
+        [{"text": "Standup is at 10am UTC", "importance": 7, "source": "user_observation"}],
+        subject=grp,
+        semantic_dedup=False,
+    )
+    loaded_exact = await store.aload_facts("Xiao8_upgrade_test")
+    assert len(loaded_exact) == 1
+    assert loaded_exact[0]["source"] == "user_observation"
+    assert loaded_exact[0].get("signal_processed") is True
+
+    # Semantic merge direction: existing messenger_note + candidate user_observation upgrades survivor.
+    pair_rows = await store._apersist_new_facts(
+        "Xiao8_upgrade_test",
+        [
+            {"text": "Team prefers pytest", "importance": 5, "source": "messenger_note"},
+            {"text": "The team likes using pytest", "importance": 6, "source": "user_observation"},
+        ],
+        subject=grp,
+        semantic_dedup=False,
+    )
+    resolver = fact_dedup.FactDedupResolver(store)
+    applied, _ = await resolver._aapply_decisions(
+        "Xiao8_upgrade_test",
+        [{
+            "candidate_id": pair_rows[1]["id"],
+            "existing_id": pair_rows[0]["id"],
+            "candidate_subject_kind": grp.kind,
+            "candidate_subject_id": grp.subject_id,
+            "candidate_scope": grp.scope,
+            "existing_subject_kind": grp.kind,
+            "existing_subject_id": grp.subject_id,
+            "existing_scope": grp.scope,
+        }],
+        [{"index": 0, "action": "merge", "reason": "paraphrase"}],
+    )
+    assert applied == 1
+    by_id = {f["id"]: f for f in await store.aload_facts("Xiao8_upgrade_test")}
+    assert by_id[pair_rows[0]["id"]]["source"] == "user_observation"
+
+    # 4. retired_persona_hides prevents retired persona fact from resurrecting via unabsorbed messenger_note.
+    from memory.introspection import PERMANENT_SUPPRESSION_KEY, build_permanent_suppression
+
+    scoped_section_key = f"scoped:{grp.scope}"
+    persona_with_retired = {
+        scoped_section_key: {
+            "facts": [{
+                "text": "Retired old fact",
+                "subject_kind": grp.kind,
+                "subject_id": grp.subject_id,
+                "scope": grp.scope,
+                PERMANENT_SUPPRESSION_KEY: build_permanent_suppression(
+                    "hollow wording",
+                    "2026-12-04T00:00:00",
+                    issue="hollow",
+                ),
+            }]
+        }
+    }
+
+    class _RetiredPersonaMgr(PersonaManager):
+        def ensure_persona(self, _n: str) -> dict[str, Any]:
+            return persona_with_retired
+
+        async def aensure_persona(self, _n: str) -> dict[str, Any]:
+            return persona_with_retired
+
+    class _NoRefl:
+        async def aupdate_suppressions(self, _n: str) -> None:
+            return None
+
+        async def aget_pending_reflections(self, _n: str, **_kwargs: Any) -> list[dict[str, Any]]:
+            return []
+
+        async def aget_confirmed_reflections(self, _n: str, **_kwargs: Any) -> list[dict[str, Any]]:
+            return []
+
+    rendered = await arender_scoped_injected_memory(
+        _RetiredPersonaMgr(),
+        _NoRefl(),
+        "Xiao8",
+        [grp],
+        preloaded_scoped_notes=[{
+            "id": "n_ret",
+            "text": "Retired old fact",
+            "source": "messenger_note",
+            "subject_kind": grp.kind,
+            "subject_id": grp.subject_id,
+            "scope": grp.scope,
+            "absorbed": False,
+        }],
+    )
+    assert "Retired old fact" not in rendered
+
+    # 5. Non-bool proactiveVisionEnabled fails closed when fail_closed=True.
+    cfg_path = tmp_path / "nonbool_prefs.json"
+    monkeypatch.setattr(preferences, "_get_active_preferences_path", lambda: str(cfg_path))
+    cfg_path.write_text(
+        json.dumps([{"model_path": preferences.GLOBAL_CONVERSATION_KEY, "proactiveVisionEnabled": "false"}]),
+        encoding="utf-8",
+    )
+    assert await preferences.ais_privacy_mode_enabled(fail_closed=True) is True
+    assert preferences.is_privacy_mode_enabled(fail_closed=True) is True

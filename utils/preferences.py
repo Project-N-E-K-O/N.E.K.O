@@ -934,7 +934,12 @@ def is_privacy_mode_enabled(*, fail_closed: bool = False) -> bool:
         if fail_closed:
             return True
         return False
-    return not settings.get('proactiveVisionEnabled', True)
+    if not isinstance(settings, dict):
+        return True if fail_closed else False
+    raw = settings.get('proactiveVisionEnabled', True)
+    if not isinstance(raw, bool):
+        return True if fail_closed else not bool(raw)
+    return not raw
 
 
 async def ais_privacy_mode_enabled(*, fail_closed: bool = False) -> bool:
@@ -945,7 +950,12 @@ async def ais_privacy_mode_enabled(*, fail_closed: bool = False) -> bool:
         if fail_closed:
             return True
         return False
-    return not settings.get('proactiveVisionEnabled', True)
+    if not isinstance(settings, dict):
+        return True if fail_closed else False
+    raw = settings.get('proactiveVisionEnabled', True)
+    if not isinstance(raw, bool):
+        return True if fail_closed else not bool(raw)
+    return not raw
 
 
 def _load_preferences_data_for_write_unlocked() -> List[Dict[str, Any]]:

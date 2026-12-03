@@ -5,7 +5,7 @@ import { createI18n } from 'vue-i18n'
 import ElementPlus from 'element-plus'
 import words from '@/i18n/power/en-US'
 import chinese from '@/i18n/power/zh-CN'
-import type { MessengerOverview } from '@/api/console'
+import type { MessengerOverview } from '@/api/messenger'
 import ChannelsTab from './ChannelsTab.vue'
 
 const api = vi.hoisted(() => ({
@@ -19,10 +19,9 @@ const api = vi.hoisted(() => ({
   rejectMessengerPairing: vi.fn(),
   unbindMessengerOwner: vi.fn(),
   setMessengerShareNo: vi.fn(),
-  consoleErrorCode: (error: unknown) => (error as { code?: string })?.code ?? null,
 }))
 
-vi.mock('@/api/console', () => api)
+vi.mock('@/api/messenger', () => api)
 
 let cleanup: (() => void) | undefined
 
@@ -82,6 +81,7 @@ function sampleOverview(overrides: Partial<MessengerOverview> = {}): MessengerOv
         authorized: true,
         respond_mode: 'mention_only',
         display_name: 'Dev Group',
+        expand_cross_group: false,
         updated_at: 1_800_000_000,
       },
     ],
@@ -172,12 +172,38 @@ describe('ChannelsTab', () => {
   })
 
   it('displays localized error message when an action fails', async () => {
-    api.confirmMessengerPairing.mockRejectedValueOnce({ code: 'pairing_not_claimed' })
+    api.confirmMessengerPairing.mockRejectedValueOnce({
+      response: { data: { detail: { code: 'pairing_not_claimed' } } },
+    })
     const root = await mountTab()
     ;(root.querySelector('[data-testid="pairing-confirm-123456"]') as HTMLElement).click()
     await flush()
     expect(root.querySelector('[data-testid="channels-error"]')?.textContent).toContain(
       words.errors.pairing_not_claimed,
     )
+  })
+
+  it('ignores stale overview responses when a newer load completes first', async () => {
+    let resolveFirst!: (val: MessengerOverview) => void
+    let resolveSecond!: (val: MessengerOverview) => void
+    api.getMessengerOverview
+      .mockResolvedValueOnce(sampleOverview())
+      .mockImplementationOnce(() => new Promise<MessengerOverview>((r) => { resolveFirst = r }))
+      .mockImplementationOnce(() => new Promise<MessengerOverview>((r) => { resolveSecond = r }))
+
+    const root = await mountTab()
+    ;(root.querySelector('[data-testid="channels-refresh"]') as HTMLElement).click()
+    await flush()
+    ;(root.querySelector('[data-testid="pairing-start"]') as HTMLElement).click()
+    await flush()
+
+    resolveSecond(sampleOverview({ share_no: [{ entity_key: 'qq:fresh', platform: 'qq', reason: '', updated_at: 2 }] }))
+    await flush()
+    expect(root.textContent).toContain('qq:fresh')
+
+    resolveFirst(sampleOverview({ share_no: [{ entity_key: 'qq:stale', platform: 'qq', reason: '', updated_at: 1 }] }))
+    await flush()
+    expect(root.textContent).toContain('qq:fresh')
+    expect(root.textContent).not.toContain('qq:stale')
   })
 })

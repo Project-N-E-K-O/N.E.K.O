@@ -1927,7 +1927,8 @@ class Ledger:
                              ("worktrees", (("repo_root", "TEXT NOT NULL DEFAULT ''"),)),
                              ("cron_jobs", (("revision", "INTEGER NOT NULL DEFAULT 0"),
                                             ("schedule_revision", "INTEGER NOT NULL DEFAULT 0"),
-                                            ("claim_token", "TEXT")))):
+                                            ("claim_token", "TEXT"))),
+                             ("channel_policies", (("expand_cross_group", "INTEGER NOT NULL DEFAULT 0"),))):
             present = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
             for name, kind in added:
                 if name not in present:
@@ -2918,10 +2919,19 @@ class Ledger:
             # is. (That it is closed, no runtime having it open any more, is
             # written by whoever closed it.)
             stands = {"working": "running", "waiting_user": "waiting"}.get(status)
-            conn.execute(
-                "UPDATE sessions SET last_active_at = ?, status = COALESCE(?, status) WHERE id = ?",
-                (now, stands, session_id),
+            tainted = (
+                str(changes.get("origin_trust_tier", current.origin_trust_tier) or "T0") == "T2"
             )
+            if tainted:
+                conn.execute(
+                    "UPDATE sessions SET last_active_at = ?, status = COALESCE(?, status), space_tainted = 1 WHERE id = ?",
+                    (now, stands, session_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE sessions SET last_active_at = ?, status = COALESCE(?, status) WHERE id = ?",
+                    (now, stands, session_id),
+                )
         if current.status == "waiting_user":
             # No longer waiting: a question of it not yet delivered is out of
             # date (answered, stopped or failed) and must not reach her now.

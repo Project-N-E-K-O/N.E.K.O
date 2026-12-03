@@ -249,10 +249,9 @@ def policy_tightened(previous: MemoryAccessPolicy, current: MemoryAccessPolicy) 
     if prev.scope == SCOPE_SCOPED and curr.scope == SCOPE_SCOPED:
         if prev.expand_cross_group and not curr.expand_cross_group:
             return True
-        if prev.boundary_subjects is not None and curr.boundary_subjects is not None:
-            if not set(prev.boundary_subjects).issubset(set(curr.boundary_subjects)):
-                return True
-        elif not set(prev.subjects).issubset(set(curr.subjects)):
+        eff_prev = prev.boundary_subjects if prev.boundary_subjects is not None else prev.subjects
+        eff_curr = curr.boundary_subjects if curr.boundary_subjects is not None else curr.subjects
+        if not set(eff_prev).issubset(set(eff_curr)):
             return True
     if _CONTEXT_TIER_RANK[curr.context_tier] < _CONTEXT_TIER_RANK[prev.context_tier]:
         return True
@@ -269,10 +268,14 @@ def merge_policy_high_water(previous: MemoryAccessPolicy, current: MemoryAccessP
         else curr.context_tier
     )
     merged_boundary = curr.boundary_subjects
-    if prev.boundary_subjects is not None and curr.boundary_subjects is not None:
-        merged_list = list(prev.boundary_subjects)
+    if curr.scope == SCOPE_SCOPED and (
+        prev.boundary_subjects is not None or curr.boundary_subjects is not None
+    ):
+        eff_prev = prev.boundary_subjects if prev.boundary_subjects is not None else prev.subjects
+        eff_curr = curr.boundary_subjects if curr.boundary_subjects is not None else curr.subjects
+        merged_list = list(eff_prev)
         seen = set(merged_list)
-        for item in curr.boundary_subjects:
+        for item in eff_curr:
             if item not in seen:
                 seen.add(item)
                 merged_list.append(item)
@@ -333,6 +336,7 @@ class MemoryBridge(Protocol):
         language: str | None = None,
         policy: MemoryAccessPolicy,
         expand_cross_group_participants: bool = False,
+        cross_group_excluded_accounts: Sequence[str] = (),
     ) -> str:
         """Fetch rendered scoped memory text for authorized ``policy.subjects``."""
 
@@ -422,8 +426,9 @@ class NullMemoryBridge:
         language: str | None = None,
         policy: MemoryAccessPolicy,
         expand_cross_group_participants: bool = False,
+        cross_group_excluded_accounts: Sequence[str] = (),
     ) -> str:
-        del lanlan_name, language, policy, expand_cross_group_participants
+        del lanlan_name, language, policy, expand_cross_group_participants, cross_group_excluded_accounts
         return ""
 
     async def write_scoped_fact(

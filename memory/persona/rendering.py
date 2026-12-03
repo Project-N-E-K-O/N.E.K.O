@@ -1651,12 +1651,13 @@ class RenderingMixin:
                 non_protected_entity_index[id(e)] = ek
                 flat_non_protected.append(e)
         suppressed_text_set = self._suppressed_text_set(persona_view)
+        retired_hides = self.retired_persona_hides(persona)
         reflections = self._filter_reflections_for_render(
             (pending_reflections or []) + (confirmed_reflections or []),
             persona_view, suppressed_text_set,
             subjects,
             include_legacy_private,
-            retired_hides=self.retired_persona_hides(persona),
+            retired_hides=retired_hides,
         )
         filtered_notes: list[dict] = []
         if scoped_notes and subjects:
@@ -1672,8 +1673,16 @@ class RenderingMixin:
                     continue
                 if note_entry.get('absorbed') is True or note_entry.get('subject_archived_at'):
                     continue
-                note_text = str(note_entry.get('text') or '').strip()
-                if not note_text or note_text in suppressed_text_set:
+                raw_note_text = note_entry.get('text', '')
+                note_text = str(raw_note_text or '').strip()
+                if not note_text or raw_note_text in suppressed_text_set or note_text in suppressed_text_set:
+                    continue
+                if retired_hides({
+                    **note_entry,
+                    'source_facts_oldest_at': (
+                        note_entry.get('source_facts_oldest_at') or note_entry.get('created_at')
+                    ),
+                }):
                     continue
                 filtered_notes.append(note_entry)
         return _RenderPrep(

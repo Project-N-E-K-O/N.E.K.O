@@ -6,7 +6,7 @@
         <p class="muted">{{ t('power.channels.hint') }}</p>
       </div>
       <div class="head-actions">
-        <el-button size="small" :loading="loading" data-testid="channels-refresh" @click="load">
+        <el-button size="small" :loading="loading" :disabled="busy !== ''" data-testid="channels-refresh" @click="load">
           {{ t('power.channels.refresh') }}
         </el-button>
       </div>
@@ -209,6 +209,7 @@
             <th>{{ t('power.channels.policies.channel') }}</th>
             <th>{{ t('power.channels.policies.character') }}</th>
             <th>{{ t('power.channels.policies.respondMode') }}</th>
+            <th>{{ t('power.channels.policies.expandCrossGroup') }}</th>
             <th>{{ t('power.channels.policies.authorized') }}</th>
             <th />
           </tr>
@@ -234,6 +235,16 @@
                 <el-option value="prefilter" :label="t('power.channels.policies.modes.prefilter')" />
                 <el-option value="always" :label="t('power.channels.policies.modes.always')" />
               </el-select>
+            </td>
+            <td>
+              <el-switch
+                v-if="ch.chat_type === 'group'"
+                :model-value="Boolean(ch.expand_cross_group)"
+                :disabled="busy !== ''"
+                :data-testid="`channel-expand-${ch.platform}-${ch.external_chat_id}`"
+                @change="(val: string | number | boolean) => updateChannel(ch, { expand_cross_group: val === true })"
+              />
+              <span v-else class="muted small">-</span>
             </td>
             <td>
               <el-switch
@@ -372,14 +383,14 @@ import {
   startMessengerPairing,
   unbindMessengerOwner,
   unbindMessengerPlugin,
-} from '@/api/console'
+} from '@/api/messenger'
 import type {
   MessengerChannelPolicy,
   MessengerChatType,
   MessengerOverview,
   MessengerRejectionRow,
   MessengerRespondMode,
-} from '@/api/console'
+} from '@/api/messenger'
 import { describeConsoleError } from './powerFormat'
 
 const { t, te } = useI18n()
@@ -389,6 +400,7 @@ const loading = ref(false)
 const busy = ref('')
 const error = ref('')
 const note = ref('')
+let overviewRequestSeq = 0
 
 const bindingForm = reactive({
   plugin_id: '',
@@ -409,15 +421,19 @@ const shareNoForm = reactive({
 })
 
 async function load() {
+  const reqSeq = ++overviewRequestSeq
   loading.value = true
   try {
-    overview.value = await getMessengerOverview()
+    const data = await getMessengerOverview()
+    if (reqSeq !== overviewRequestSeq) return
+    overview.value = data
     error.value = ''
     loaded.value = true
   } catch (err) {
+    if (reqSeq !== overviewRequestSeq) return
     error.value = describeConsoleError(err, t, te)
   } finally {
-    loading.value = false
+    if (reqSeq === overviewRequestSeq) loading.value = false
   }
 }
 
@@ -461,13 +477,15 @@ function unbindOwner(accountId: string) {
 }
 
 function addBinding() {
-  const plugin_id = bindingForm.plugin_id.trim()
-  const platform = bindingForm.platform.trim()
+  const rawPlugin = bindingForm.plugin_id
+  const rawPlatform = bindingForm.platform
+  const plugin_id = rawPlugin.trim()
+  const platform = rawPlatform.trim()
   if (!plugin_id || !platform) return
   void runAction('binding:add', async () => {
     await bindMessengerPlugin({ plugin_id, platform, enabled: true })
-    bindingForm.plugin_id = ''
-    bindingForm.platform = ''
+    if (bindingForm.plugin_id === rawPlugin) bindingForm.plugin_id = ''
+    if (bindingForm.platform === rawPlatform) bindingForm.platform = ''
   })
 }
 
@@ -478,8 +496,9 @@ function removeBinding(pluginId: string) {
 }
 
 function savePolicy() {
+  const rawChat = policyForm.external_chat_id
   const platform = policyForm.platform.trim()
-  const external_chat_id = policyForm.external_chat_id.trim()
+  const external_chat_id = rawChat.trim()
   if (!platform || !external_chat_id) return
   void runAction('policy:save', async () => {
     await setMessengerChannelPolicy({
@@ -490,13 +509,13 @@ function savePolicy() {
       lanlan_name: policyForm.lanlan_name.trim() || undefined,
       authorized: true,
     })
-    policyForm.external_chat_id = ''
+    if (policyForm.external_chat_id === rawChat) policyForm.external_chat_id = ''
   })
 }
 
 function updateChannel(
   ch: MessengerChannelPolicy,
-  patch: { authorized?: boolean; respond_mode?: MessengerRespondMode },
+  patch: { authorized?: boolean; respond_mode?: MessengerRespondMode; expand_cross_group?: boolean },
 ) {
   void runAction(`policy:upd:${ch.platform}:${ch.external_chat_id}`, async () => {
     await setMessengerChannelPolicy({
@@ -507,6 +526,7 @@ function updateChannel(
       authorized: patch.authorized ?? ch.authorized,
       respond_mode: patch.respond_mode ?? (ch.respond_mode as MessengerRespondMode),
       display_name: ch.display_name,
+      expand_cross_group: patch.expand_cross_group ?? Boolean(ch.expand_cross_group),
     })
   })
 }
@@ -530,16 +550,18 @@ function authorizeRejection(rej: MessengerRejectionRow) {
 }
 
 function addShareNo() {
-  const entity_key = shareNoForm.entity_key.trim()
+  const rawKey = shareNoForm.entity_key
+  const rawReason = shareNoForm.reason
+  const entity_key = rawKey.trim()
   if (!entity_key) return
   void runAction('share-no:add', async () => {
     await setMessengerShareNo({
       entity_key,
       blocked: true,
-      reason: shareNoForm.reason.trim(),
+      reason: rawReason.trim(),
     })
-    shareNoForm.entity_key = ''
-    shareNoForm.reason = ''
+    if (shareNoForm.entity_key === rawKey) shareNoForm.entity_key = ''
+    if (shareNoForm.reason === rawReason) shareNoForm.reason = ''
   })
 }
 

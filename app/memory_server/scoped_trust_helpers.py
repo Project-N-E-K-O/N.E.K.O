@@ -403,6 +403,7 @@ def _fold_request_subjects(
     *,
     expand_cross_group_participants: bool = False,
     known_subjects=None,
+    cross_group_excluded_accounts=None,
 ):
     """``wire subjects -> (participant groups, flattened authorization list)``.
 
@@ -422,6 +423,7 @@ def _fold_request_subjects(
         trust_store.trust_snapshot(),
         expand_cross_group_participants=expand_cross_group_participants,
         known_subjects=known_subjects,
+        cross_group_excluded_accounts=cross_group_excluded_accounts,
     )
     return groups, list(flatten_groups(groups))
 
@@ -635,6 +637,7 @@ class ScopedContextRequest(BaseModel):
     subjects: list[MemorySubjectRequest]
     language: str | None = None
     expand_cross_group_participants: bool = False
+    cross_group_excluded_accounts: list[str] = Field(default_factory=list)
 
 
 class ScopedMentionsRequest(BaseModel):

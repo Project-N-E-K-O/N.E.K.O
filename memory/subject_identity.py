@@ -298,6 +298,8 @@ def expand_cross_group_subjects(
     subjects: Iterable[MemorySubject] | None,
     snap: Any = None,
     known_subjects: Iterable[MemorySubject] | None = None,
+    *,
+    excluded_accounts: Iterable[str] | None = None,
 ) -> tuple[ParticipantGroup, ...]:
     """Expand default-scope ``group_participant`` subjects across groups on the same platform.
 
@@ -309,6 +311,9 @@ def expand_cross_group_subjects(
     - Zero extra disk IO: callers pass the already-loaded ``known_subjects`` keys.
     - Collapses all groups of the same person on the same platform into ONE
       ``ParticipantGroup`` slot so per-person budgets and the 1..8 slot cap hold.
+    - Honors ``excluded_accounts`` (``share: no``): excluded accounts (and any
+      other accounts linked to the same trust entity) stay restricted to their
+      current group and never expand across groups.
     """
     loaded_known = [
         ks for ks in (known_subjects or ())
@@ -325,33 +330,64 @@ def expand_cross_group_subjects(
     groups: list[ParticipantGroup] = []
     index: dict[tuple, int] = {}
     pool_loaded = bool(snap is not None and getattr(snap, "loaded", False))
+    excluded_norm: set[str] = {
+        str(item).strip().lower()
+        for item in (excluded_accounts or ())
+        if isinstance(item, str) and str(item).strip()
+    }
+    excluded_entities: set[str] = set()
+    if excluded_norm and pool_loaded:
+        for raw_key in excluded_norm:
+            ent = snap.entity_of(raw_key)
+            if ent:
+                excluded_entities.add(ent)
 
     for subject in subjects or ():
         if subject.kind == SUBJECT_GROUP_PARTICIPANT and _is_default_scope(subject):
             platform, _conversation, actor = _split_subject(subject)
-            entity_id = None
-            allowed_actors: list[str] = []
-            if actor is not None:
-                allowed_actors.append(actor)
-                if pool_loaded:
-                    account_id = _account_of(subject, platform, actor)
-                    if account_id is not None:
-                        entity_id = snap.entity_of(account_id)
-                        if entity_id is not None:
-                            for member_account in snap.accounts_of(account_id):
-                                mp, _, ma = str(member_account).partition(":")
-                                if mp == platform and ma and ma not in allowed_actors:
-                                    allowed_actors.append(ma)
-            slot_key: tuple = (SUBJECT_PARTICIPANT, entity_id or actor or subject.subject_id, platform)
-            members_list: list[MemorySubject] = list(expand_subject(subject, snap))
-            seen_markers = {(m.key, m.scope) for m in members_list}
-            for act in allowed_actors:
-                for matched in known_by_platform_actor.get((platform, act), ()):
-                    marker = (matched.key, matched.scope)
-                    if marker not in seen_markers:
-                        seen_markers.add(marker)
-                        members_list.append(matched)
-            members = tuple(members_list)
+            actor_scope_global = False
+            if pool_loaded and actor is not None:
+                scope_fn = getattr(snap, "platform_identity_scope", None)
+                scope_info = scope_fn(platform) if callable(scope_fn) else {}
+                actor_scope_global = bool(
+                    isinstance(scope_info, dict) and scope_info.get("actor_scope") == "global"
+                )
+            if not actor_scope_global:
+                slot_key = participant_key(subject, snap)
+                members = expand_subject(subject, snap)
+            else:
+                entity_id = None
+                allowed_actors: list[str] = [actor]
+                blocked_cross_group = f"{platform}:{actor}".lower() in excluded_norm
+                account_id = _account_of(subject, platform, actor)
+                if account_id is not None:
+                    if account_id.lower() in excluded_norm:
+                        blocked_cross_group = True
+                    entity_id = snap.entity_of(account_id)
+                    if entity_id is not None:
+                        if entity_id in excluded_entities or entity_id.lower() in excluded_norm:
+                            blocked_cross_group = True
+                        for member_account in snap.accounts_of(account_id):
+                            if str(member_account).lower() in excluded_norm:
+                                blocked_cross_group = True
+                            mp, _, ma = str(member_account).partition(":")
+                            if mp == platform and ma and ma not in allowed_actors:
+                                allowed_actors.append(ma)
+                slot_key = (
+                    participant_key(subject, snap)
+                    if blocked_cross_group
+                    else (SUBJECT_PARTICIPANT, entity_id or actor or subject.subject_id, platform)
+                )
+                members_list: list[MemorySubject] = list(expand_subject(subject, snap))
+                if not blocked_cross_group:
+                    seen_markers = {(m.key, m.scope) for m in members_list}
+                    for act in allowed_actors:
+                        for matched in known_by_platform_actor.get((platform, act), ()):
+                            marker = (matched.key, matched.scope)
+                            if marker not in seen_markers:
+                                seen_markers.add(marker)
+                                members_list.append(matched)
+                members = tuple(members_list)
         else:
             slot_key = participant_key(subject, snap)
             members = expand_subject(subject, snap)
@@ -377,6 +413,7 @@ def fold_participants(
     *,
     expand_cross_group_participants: bool = False,
     known_subjects: Iterable[MemorySubject] | None = None,
+    cross_group_excluded_accounts: Iterable[str] | None = None,
 ) -> tuple[ParticipantGroup, ...]:
     """Fold a request's subject list into one slot per participant.
 
@@ -393,7 +430,12 @@ def fold_participants(
     ``1..8`` check (which runs before folding) still holds.
     """
     if expand_cross_group_participants:
-        return expand_cross_group_subjects(subjects, snap, known_subjects)
+        return expand_cross_group_subjects(
+            subjects,
+            snap,
+            known_subjects,
+            excluded_accounts=cross_group_excluded_accounts,
+        )
     groups: list[ParticipantGroup] = []
     index: dict[tuple, int] = {}
     for subject in subjects or ():

@@ -51,7 +51,7 @@ closed wherever it is shown.
 import asyncio
 import time
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from . import _shared
 from ._shared import _now_iso, logger
@@ -1058,6 +1058,7 @@ class HttpMemoryBridge:
         language: Optional[str] = None,
         policy: Any,
         expand_cross_group_participants: bool = False,
+        cross_group_excluded_accounts: Sequence[str] = (),
     ) -> str:
         norm = policy.normalized()
         encoded = self._encode_name(lanlan_name)
@@ -1068,6 +1069,9 @@ class HttpMemoryBridge:
             body["language"] = str(language)
         if expand_cross_group_participants or getattr(norm, "expand_cross_group", False):
             body["expand_cross_group_participants"] = True
+            excluded = [str(x).strip() for x in (cross_group_excluded_accounts or ()) if str(x).strip()]
+            if excluded:
+                body["cross_group_excluded_accounts"] = excluded
         try:
             resp = await self._client().post(
                 self._url(f"/internal/memory/{encoded}/scoped_context"),

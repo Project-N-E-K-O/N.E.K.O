@@ -771,7 +771,7 @@ class WritePipelineMixin:
                     _reconcile_existing_provenance(existing, dedup_stage='exact')
                     if (
                         existing is not None
-                        and existing.get('source', self._SOURCE_DEFAULT) == 'ai_disclosure'
+                        and existing.get('source', self._SOURCE_DEFAULT) in ('ai_disclosure', 'messenger_note')
                         and source == 'user_observation'
                     ):
                         # Path A user messages confirm ai_disclosure facts previously written by path B:

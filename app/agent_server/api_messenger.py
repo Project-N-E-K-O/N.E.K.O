@@ -84,6 +84,9 @@ def register_messenger_console_routes(
         authorized = body.get("authorized", True)
         if not isinstance(authorized, bool):
             raise refuse(400, "bad_flag", field="authorized")
+        expand_cross_group = body.get("expand_cross_group", False)
+        if not isinstance(expand_cross_group, bool):
+            raise refuse(400, "bad_flag", field="expand_cross_group")
         respond_mode = str(body.get("respond_mode") or "mention_only").strip().lower()
         display_name = str(body.get("display_name") or "").strip()
         host = await get_host()
@@ -96,6 +99,7 @@ def register_messenger_console_routes(
                 authorized=authorized,
                 respond_mode=respond_mode,
                 display_name=display_name,
+                expand_cross_group=expand_cross_group,
             )
         except ValueError as exc:
             code = "bad_respond_mode" if "respond_mode" in str(exc) else "bad_channel_policy"

@@ -1562,12 +1562,14 @@ class FactDedupResolver:
                     merged.append(cand_id)
                 existing['merged_from_ids'] = merged
                 cur_imp = safe_importance(existing)
-                ai_merges_into_user = (
-                    is_private_pair
-                    and exist_source == 'user_observation'
-                    and cand_source == 'ai_disclosure'
+                low_trust_merges_into_user = (
+                    exist_source == 'user_observation'
+                    and (
+                        (is_private_pair and cand_source == 'ai_disclosure')
+                        or cand_source == 'messenger_note'
+                    )
                 )
-                if preference != 'old' and not source_trust_protected and not ai_merges_into_user:
+                if preference != 'old' and not source_trust_protected and not low_trust_merges_into_user:
                     bumped = min(10, cur_imp + 1)
                     if (
                         is_private_pair
@@ -1585,6 +1587,10 @@ class FactDedupResolver:
                 # keep the selected winner attributable for later disputes.
                 if preference != 'old' and not source_trust_protected:
                     _fold_survivor_provenance(existing, cand)
+                    if exist_source == 'messenger_note' and cand_source == 'user_observation':
+                        # Higher-trust user observation corroborated a scoped messenger note:
+                        # monotonically upgrade survivor source without reopening Stage-2 on scoped rows.
+                        existing['source'] = 'user_observation'
                     if is_private_pair:
                         from memory.long_term_sync import merge_fact_source_evidence
                         cand_proof = {
