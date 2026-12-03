@@ -5510,3 +5510,51 @@ def test_a_source_wal_appearing_mid_staging_prevents_identical_ledger_copy_evide
     assert "self_settings_ledger.db" not in result["payload"]["copied_entries"]
     assert "self_settings_ledger.db-wal" not in result["payload"]["copied_entries"]
     assert not (target_root / "self_settings_ledger.db-wal").exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("source_wal", "expect_completed"),
+    [
+        (b"uncheckpointed-source-wal", False),
+        (b"", True),
+        (None, True),
+    ],
+    ids=["nonempty-source-wal", "empty-source-wal", "no-source-wal"],
+)
+def test_target_ledger_vanishing_mid_staging_blocks_only_when_source_has_nonempty_wal(
+    tmp_path, monkeypatch, source_wal, expect_completed
+):
+    """If a reused target loses its ledger mid-staging, publishing the source ledger must stop when a non-empty source WAL was excluded."""
+    from utils import storage_migration as storage_migration_module
+
+    source = {
+        "memory/item.txt": b"mem",
+        "self_settings_ledger.db": b"source-ledger",
+    }
+    if source_wal is not None:
+        source["self_settings_ledger.db-wal"] = source_wal
+    config_manager, source_root, target_root = _ledger_roots(
+        tmp_path,
+        source=source,
+        target={"self_settings_ledger.db": b"target-ledger"},
+        selection_source="legacy",
+    )
+    original_copy = storage_migration_module._copy_and_verify_entry
+
+    def _copy_then_target_loses_ledger(source_entry, staged_entry, **kwargs):
+        copied = original_copy(source_entry, staged_entry, **kwargs)
+        if source_entry == source_root / "memory":
+            (target_root / "self_settings_ledger.db").unlink()
+        return copied
+
+    monkeypatch.setattr(storage_migration_module, "_copy_and_verify_entry", _copy_then_target_loses_ledger)
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["completed"] is expect_completed, result
+    if expect_completed:
+        assert (target_root / "self_settings_ledger.db").read_bytes() == b"source-ledger"
+    else:
+        assert result["error_code"] == "verification_failed", result
+        assert not (target_root / "self_settings_ledger.db").exists()

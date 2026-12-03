@@ -3384,18 +3384,27 @@ def run_pending_storage_migration(
 
         def _require_no_companion_left_by_the_target() -> None:
             # The look before staging was at what the target held then. While
-            # the entries were copied a companion may have come to be there
-            # (a sync client putting a log back), or one of no bytes may have
-            # been written into: the owner that is published would stand next
-            # to it all the same. Conversely, a reused target may have gained
-            # its own owner mid-staging so the owner stayed reused while the
-            # source companion was still staged for publication.
+            # the entries were copied:
+            # 1) a reused target may have gained its own owner so the owner
+            #    stayed reused while the source companion was still staged;
+            # 2) a reused target may have lost its owner so the source owner
+            #    was staged even though the source companion had been excluded;
+            # 3) a companion may have come to be in the target (or one of no
+            #    bytes been written into) next to an owner being published.
             for companion_entry, owner_entry in _COMPANION_ENTRIES.items():
                 if companion_entry in entries_to_publish and owner_entry not in entries_to_publish:
                     raise _companion_conflict(companion_entry)
                 if owner_entry not in entries_to_publish or companion_entry in entries_to_publish:
                     # The target keeps its own pair, or gets the whole of the source's.
                     continue
+                if _has_linked_parent(source_root, companion_entry) or (
+                    _entry_exists(source_root / companion_entry)
+                    and not _is_empty_file(source_root / companion_entry)
+                ):
+                    raise StorageMigrationError(
+                        "verification_failed",
+                        f"迁移期间源端配对日志未能随账本一起暂存，已停止迁移，原始数据未受影响：{companion_entry}。",
+                    )
                 if not _entry_exists(target_root / companion_entry):
                     continue
                 if companion_entry not in source_entries_before_staging and _is_empty_file(target_root / companion_entry):
