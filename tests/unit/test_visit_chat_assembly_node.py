@@ -2390,6 +2390,7 @@ const report = {};
       'visit.speaker.peerCat': 'Their neko',
       'visit.bar.typing': '{{name}} is typing…',
       'visit.bar.hosting': '{{name}} is visiting',
+      'visit.bar.away': 'Visiting {{name}}',
       'visit.invite.body': '{{name}} ({{code}}) has come to visit. Let them in?',
       'visit.join.confirmBody': 'Let {{cat}} visit {{host}} ({{code}})?',
       'visit.ended.bodyWith': 'The visit with {{name}} has ended',
@@ -2441,10 +2442,10 @@ const report = {};
       }),
     } });
     h3.win.t = translate;
-    h3.frame({ type: 'visit_invite', visit_id: VID3, peer_name: 'XiaoMing', peer_short_id: 'XYZ999', cross_region: false, expires_at: 1700000000 + 60 });
-    h3.state('started', { visit_id: VID3, side: 'host', peer_name: 'XiaoMing', peer_short_id: 'XYZ999' });
+    h3.frame({ type: 'visit_invite', visit_id: VID3, peer_name: 'XiaoMing', cross_region: false, expires_at: 1700000000 + 60 });
+    h3.state('started', { visit_id: VID3, side: 'host', peer_name: 'XiaoMing' });
     const badgeBeforeEmptySnapshot = h3.I.getVisitChatView().bar.badge;
-    // Stream a line while XiaoMing is still cached, then clear via authoritative empty snapshot before ended.
+    // Stream a line before peer_short_id is known while XiaoMing is cached; snapshot clears cat_name and supplies short_id.
     h3.frame({ type: 'visit_line_delta', visit_id: VID3, line_id: 'g:c3', lp: 1, i: 0, text: 'Hi', speaker: peerCat });
     await h3.chat.afterBind(h3.socket, '咪咪');
     await h3.settle();
@@ -2452,6 +2453,40 @@ const report = {};
     h3.state('ended', { visit_id: VID3, side: 'host', reason: 'user_end' });
     h3.frame({ type: 'visit_line', visit_id: VID3, line_id: 'g:c3', lp: 1, text: 'Hi there!', final: true, truncated: false, speaker: peerCat });
     const lateAuthorAfterClearedSnapshot = h3.lineMessage('g:c3').author;
+
+    // Guest previewedPeer.name cleared by authoritative empty snapshot must not be restored by follow-up state frames.
+    const VID4 = 'D'.repeat(22);
+    const h4 = createHarness({ routes: {
+      '/api/visit/invites/*': async () => ({
+        status: 200,
+        body: { visit_id: VID4, host_display_name: 'OldPreview', host_short_code: 'UVW777', cross_region: false, expires_at: 9e9, locally_blocked: false },
+      }),
+      ['/api/visit/rooms/' + VID4 + '/join']: async () => ({ status: 202, body: { ok: true } }),
+      '/api/visit/state?catgirl=%E5%92%AA%E5%92%AA': async () => ({
+        status: 200,
+        body: {
+          enabled: true,
+          active: true,
+          visit_id: VID4,
+          side: 'guest',
+          phase: 'active',
+          peer: { cat_name: '', short_id: 'UVW777', hidden: false },
+          transcript: [],
+        },
+      }),
+    } });
+    h4.win.t = translate;
+    const h4Join = h4.chat.joinWithCode('ABCDEFGH23');
+    await h4.settle();
+    const h4Go = h4.dialogs()[0] && h4.buttonsOf(h4.dialogs()[0]).find((b) => b.attrs['data-visit-dialog-button'] === 'go');
+    if (h4Go) h4Go.click();
+    await h4Join;
+    h4.state('started', { visit_id: VID4, side: 'guest' });
+    const badgeBeforePreviewCleared = h4.I.getVisitChatView().bar.badge;
+    await h4.chat.afterBind(h4.socket, '咪咪');
+    await h4.settle();
+    h4.state('peer_visible', { visit_id: VID4, side: 'guest' });
+    const badgeAfterPreviewClearedAndFollowupState = h4.I.getVisitChatView().bar.badge;
 
     // Join preview dialog with neutralized host_display_name: ""
     const h2 = createHarness({ routes: {
@@ -2480,6 +2515,8 @@ const report = {};
       badgeBeforeEmptySnapshot,
       badgeAfterEmptySnapshot,
       lateAuthorAfterClearedSnapshot,
+      badgeBeforePreviewCleared,
+      badgeAfterPreviewClearedAndFollowupState,
       endedText,
     };
   }
@@ -3314,4 +3351,6 @@ def test_empty_human_and_neutralized_peer_names_localize_via_frontend_keys_and_c
     assert res["badgeBeforeEmptySnapshot"] == "XiaoMing is visiting"
     assert res["badgeAfterEmptySnapshot"] == "Their neko XYZ999 is visiting"
     assert res["lateAuthorAfterClearedSnapshot"] == "Their neko XYZ999"
+    assert res["badgeBeforePreviewCleared"] == "Visiting OldPreview"
+    assert res["badgeAfterPreviewClearedAndFollowupState"] == "Visiting Their neko UVW777"
     assert res["endedText"] == "The visit with Their neko ABC123 has ended"
