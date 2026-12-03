@@ -1149,12 +1149,17 @@ def test_same_reflection_retry_does_not_reopen_needs_confirm_but_fresh_evidence_
         "master": {"facts": [{"id": "m1", "text": "住在北京"}]},
     })
 
-    # 1. Initial promote_fresh call from reflection ref_1 queues a correction.
+    # 1. Initial promote_fresh call using the production persisted reflection schema
+    # (memory/reflection/evidence_flow.py + synthesis.py).
     ref_v1 = {
         "id": "ref_1",
         "text": "住在上海",
-        "reinforce_count": 2,
-        "source_facts": ["f1", "f2"],
+        "reinforcement": 2.0,
+        "user_fact_reinforce_count": 1,
+        "user_confirm_count": 1,
+        "rein_last_signal_at": "2026-11-01T10:00:00",
+        "source_fact_ids": ["f1", "f2"],
+        "counted_fact_ids": ["f1", "f2"],
         "confirmed_at": "2026-11-01T10:00:00",
     }
     asyncio.run(pm._aqueue_correction(
@@ -1174,7 +1179,7 @@ def test_same_reflection_retry_does_not_reopen_needs_confirm_but_fresh_evidence_
     parked = _read_corrections(tmp_path, _NAME)
     assert parked[0]["status"] == "needs_confirm"
 
-    # 2. Background promote_fresh retries the EXACT SAME reflection (no new reinforcement):
+    # 2. Background promote_fresh retries the EXACT SAME reflection (no new signal):
     # MUST be idempotent and keep status == "needs_confirm" (never set clarification_reopened!).
     asyncio.run(pm._aqueue_correction(
         _NAME, "住在北京", "住在上海", "master",
@@ -1186,15 +1191,17 @@ def test_same_reflection_retry_does_not_reopen_needs_confirm_but_fresh_evidence_
     assert after_retry[0]["status"] == "needs_confirm"
     assert not after_retry[0].get("clarification_reopened")
 
-    # 3. Genuine fresh confirmation arrives (reflection gained a new supporting fact & reinforce_count):
+    # 3. Genuine fresh confirmation arrives (aapply_signal updates user_confirm_count /
+    # user_fact_reinforce_count / rein_last_signal_at while confirmed_at stays unchanged):
     # MUST reopen the row for arbitration!
     ref_v2 = {
-        "id": "ref_1",
-        "text": "住在上海",
-        "reinforce_count": 3,
-        "source_facts": ["f1", "f2", "f3"],
-        "confirmed_at": "2026-11-01T10:00:00",
-        "last_reinforced_at": "2026-11-02T12:00:00",
+        **ref_v1,
+        "reinforcement": 3.0,
+        "user_fact_reinforce_count": 2,
+        "user_confirm_count": 2,
+        "rein_last_signal_at": "2026-11-02T12:00:00",
+        "source_fact_ids": ["f1", "f2", "f3"],
+        "counted_fact_ids": ["f1", "f2", "f3"],
     }
     asyncio.run(pm._aqueue_correction(
         _NAME, "住在北京", "住在上海", "master",
@@ -1205,6 +1212,72 @@ def test_same_reflection_retry_does_not_reopen_needs_confirm_but_fresh_evidence_
     after_fresh = _read_corrections(tmp_path, _NAME)
     assert after_fresh[0].get("status") != "needs_confirm"
     assert after_fresh[0].get("clarification_reopened") is True
+
+
+def test_clarification_edge_guards_for_legacy_migration_skew_and_backfill(tmp_path):
+    pm = _make_pm(tmp_path)
+    cooldown = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * _HOUR
+    _write_persona(tmp_path, _NAME, {
+        "master": {
+            "facts": [
+                {"id": "m1", "text": "平时不喝咖啡"},
+                {"id": "m2", "text": "养了一只蓝猫"},
+            ],
+        },
+    })
+
+    # 1. Legacy row (ask_count=1, no clarification_last_counted_at) after cooldown:
+    # count_ask=False migrates prior counted_at before writing new surfaced_at,
+    # so committed delivery moments later increments ask_count from 1 to 2!
+    t_old = _T0
+    t_round2 = _T0 + cooldown + 120
+    _write_corrections(tmp_path, _NAME, [{
+        "correction_id": "clr_legacy",
+        "entity": "master",
+        "old_text": "平时不喝咖啡",
+        "new_text": "最近每天喝美式",
+        "status": "needs_confirm",
+        "clarification_marked_at": t_old - 60,
+        "clarification_ask_count": 1,
+        "clarification_last_surfaced_at": t_old,
+    }])
+    assert asyncio.run(
+        pm.amark_clarification_surfaced(_NAME, ["clr_legacy"], count_ask=False, now=t_round2)
+    ) == ["clr_legacy"]
+    mid = _read_corrections(tmp_path, _NAME)[0]
+    assert mid["clarification_ask_count"] == 1
+    assert mid["clarification_last_counted_at"] == t_old
+    assert asyncio.run(
+        pm.amark_clarification_surfaced(_NAME, ["clr_legacy"], count_ask=True, now=t_round2 + 5)
+    ) == ["clr_legacy"]
+    after = _read_corrections(tmp_path, _NAME)[0]
+    assert after["clarification_ask_count"] == 2
+
+    # 2. Historical backfill of older ts (t_old) must NOT overwrite newer valid sidecar (t_round2 + 5)!
+    assert pm._write_clarification_last_surfaced_at_sync(_NAME, t_old, now=t_round2 + 60) is True
+    assert pm._read_clarification_last_surfaced_at(_NAME, now=t_round2 + 60) == t_round2 + 5
+
+    # 3. Externally corrupted future disk sidecar must NOT shadow valid in-memory cooldown!
+    sidecar = os.path.join(str(tmp_path), _NAME, "clarification_state.json")
+    with open(sidecar, "w", encoding="utf-8") as f:
+        json.dump({"last_surfaced_at": t_round2 + 30 * _DAY}, f)
+    assert pm._read_clarification_last_surfaced_at(_NAME, now=t_round2 + 60) == t_round2 + 5
+
+    # 4. aprune_settled_clarifications ignores future-skewed surfaced_ts (> now + 60s)
+    # so settled rows (ask_count == 2) are pruned instead of lingering forever!
+    _write_corrections(tmp_path, _NAME, [{
+        "correction_id": "clr_skew_prune",
+        "entity": "master",
+        "old_text": "平时不喝咖啡",
+        "new_text": "最近每天喝美式",
+        "status": "needs_confirm",
+        "clarification_marked_at": t_old,
+        "clarification_ask_count": 2,
+        "clarification_last_surfaced_at": t_round2 + 30 * _DAY,
+    }])
+    assert asyncio.run(pm.aprune_settled_clarifications(_NAME, now=t_round2 + 60)) == 1
+    assert _read_corrections(tmp_path, _NAME) == []
+
 
 
 

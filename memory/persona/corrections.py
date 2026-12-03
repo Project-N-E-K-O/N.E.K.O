@@ -130,11 +130,17 @@ def _is_legacy_private_clarification_row(item: dict) -> bool:
 
 
 def _live_private_section_state(
-    persona: dict | None, entity: str, text: str,
+    persona: dict | None,
+    entity: str,
+    text: str,
+    *,
+    allow_restatement: bool = False,
 ) -> tuple[bool, bool]:
-    """Inspect whether ``text`` is currently live or permanently suppressed in private persona.
+    """Inspect whether ``text`` is currently live or blocked by retirement in private persona.
 
-    Returns ``(is_live, is_suppressed)``.
+    Returns ``(is_live, is_blocked)``. When ``allow_restatement`` is True (used
+    for ``new_text``), entries retired solely for staleness whose restatement is
+    permitted do not mark ``is_blocked``, matching ``_apply_correction_results``.
     """
     if not isinstance(persona, dict) or not text:
         return False, False
@@ -145,7 +151,7 @@ def _live_private_section_state(
     from memory.scopes import is_legacy_private_entry
 
     is_live = False
-    is_suppressed = False
+    is_blocked = False
     for entry in facts:
         if isinstance(entry, dict):
             if not is_legacy_private_entry(entry):
@@ -153,12 +159,13 @@ def _live_private_section_state(
             if entry.get('text', '') != text:
                 continue
             if is_permanently_suppressed(entry):
-                is_suppressed = True
+                if not allow_restatement or retirement_blocks_restatement(entry):
+                    is_blocked = True
             else:
                 is_live = True
         elif isinstance(entry, str) and entry == text:
             is_live = True
-    return is_live, is_suppressed
+    return is_live, is_blocked
 
 
 def _renderable_clarification_pair(item: dict) -> tuple[str, str] | None:
@@ -206,11 +213,13 @@ def _is_clarification_row_settled(
     if not isinstance(persona, dict):
         return False
     entity = str(item.get('entity') or '').strip()
-    old_live, old_suppressed = _live_private_section_state(persona, entity, old_text)
-    if not old_live or old_suppressed:
+    old_live, old_blocked = _live_private_section_state(persona, entity, old_text)
+    if not old_live or old_blocked:
         return True
-    new_live, new_suppressed = _live_private_section_state(persona, entity, new_text)
-    if new_live or new_suppressed:
+    new_live, new_blocked = _live_private_section_state(
+        persona, entity, new_text, allow_restatement=True,
+    )
+    if new_live or new_blocked:
         return True
     return False
 
@@ -545,11 +554,11 @@ def _correction_evidence_token(
     source_id: str | None,
     initial_evidence: dict | None,
 ) -> str | None:
-    """Build a stable version token for an incoming correction's evidence source.
+    """Build a stable version token from persisted reflection evidence fields.
 
-    Used to distinguish an idempotent background promotion retry of the exact
-    same reflection (same ``source_id`` and unchanged reinforcement / fact set)
-    from genuine fresh user confirmation evidence. Returns None when the caller
+    Distinguishes an idempotent background promotion retry of the exact same
+    reflection (same ``source_id`` and unchanged persisted evidence state) from
+    genuine fresh user confirmation/reinforcement. Returns None when the caller
     did not supply an identifiable upstream ``source_id``.
     """
     sid = str(source_id or '').strip()
@@ -558,25 +567,34 @@ def _correction_evidence_token(
     src = str(source or '').strip() or 'unknown'
     if not isinstance(initial_evidence, dict):
         return f"{src}:{sid}"
-    reinforce = safe_int_field(initial_evidence, 'reinforce_count')
-    raw_facts = initial_evidence.get('source_facts')
-    fact_ids = (
-        sorted(str(fid).strip() for fid in raw_facts if str(fid).strip())
-        if isinstance(raw_facts, list)
-        else []
-    )
+    user_fact_reinforce = safe_int_field(initial_evidence, 'user_fact_reinforce_count')
+    user_confirm = safe_int_field(initial_evidence, 'user_confirm_count')
+    raw_rein = initial_evidence.get('reinforcement')
+    try:
+        rein_val = round(float(raw_rein), 3) if raw_rein is not None and not isinstance(raw_rein, bool) else 0.0
+    except (TypeError, ValueError):
+        rein_val = 0.0
+    if not math.isfinite(rein_val):
+        rein_val = 0.0
+    fact_id_set: set[str] = set()
+    for list_key in ('source_fact_ids', 'counted_fact_ids'):
+        raw_ids = initial_evidence.get(list_key)
+        if isinstance(raw_ids, list):
+            for fid in raw_ids:
+                cleaned = str(fid).strip()
+                if cleaned:
+                    fact_id_set.add(cleaned)
     facts_hash = (
-        hashlib.sha256('|'.join(fact_ids).encode('utf-8')).hexdigest()[:12]
-        if fact_ids
+        hashlib.sha256('|'.join(sorted(fact_id_set)).encode('utf-8')).hexdigest()[:12]
+        if fact_id_set
         else ''
     )
-    confirmed_at = str(
-        initial_evidence.get('last_confirmed_at')
-        or initial_evidence.get('confirmed_at')
-        or ''
-    ).strip()
-    reinforced_at = str(initial_evidence.get('last_reinforced_at') or '').strip()
-    return f"{src}:{sid}|r={reinforce}|f={facts_hash}|c={confirmed_at}|u={reinforced_at}"
+    rein_signal_at = str(initial_evidence.get('rein_last_signal_at') or '').strip()
+    confirmed_at = str(initial_evidence.get('confirmed_at') or '').strip()
+    return (
+        f"{src}:{sid}|ufr={user_fact_reinforce}|uc={user_confirm}"
+        f"|r={rein_val}|rs={rein_signal_at}|f={facts_hash}|c={confirmed_at}"
+    )
 
 
 class CorrectionsMixin:
@@ -2592,8 +2610,15 @@ class CorrectionsMixin:
             self._clarification_last_surfaced_mem = cache
         return cache
 
-    def _read_clarification_last_surfaced_at(self, name: str) -> float | None:
-        """Read character-wide last clarification offer timestamp without creating directories."""
+    def _read_clarification_last_surfaced_at(
+        self, name: str, *, now: float | None = None,
+    ) -> float | None:
+        """Read character-wide last clarification offer timestamp without creating directories.
+
+        Filters out future-skewed timestamps (> ``now + 60s``) independently for
+        the in-memory fallback and on-disk sidecar before taking ``max`` so an
+        externally skewed sidecar value never shadows a valid in-memory cooldown.
+        """
         path = self._clarification_state_path_readonly(name)
         if not path:
             return None
@@ -2608,22 +2633,33 @@ class CorrectionsMixin:
                     disk_ts = _parse_clarification_ts(data.get('last_surfaced_at'))
             except (json.JSONDecodeError, OSError):
                 disk_ts = None
-        if mem_ts is not None and disk_ts is not None:
-            return max(mem_ts, disk_ts)
-        return disk_ts if disk_ts is not None else mem_ts
+        max_valid = (float(now) if now is not None else time.time()) + 60.0
+        valid_candidates = [
+            v for v in (mem_ts, disk_ts)
+            if v is not None and v <= max_valid
+        ]
+        return max(valid_candidates) if valid_candidates else None
 
-    def _write_clarification_last_surfaced_at_sync(self, name: str, ts: float) -> bool:
+    def _write_clarification_last_surfaced_at_sync(
+        self, name: str, ts: float, *, now: float | None = None,
+    ) -> bool:
         """Synchronously persist character-wide last clarification offer timestamp."""
         path = self._clarification_state_path_readonly(name)
         if not path:
             return False
-        existing = self._read_clarification_last_surfaced_at(name)
-        # Ignore future-skewed timestamps (e.g. cloud sync or system clock rollback)
-        # so an erroneous future value never locks out clarifications permanently.
-        if existing is not None and existing <= ts + 60.0:
-            effective_ts = max(existing, ts)
-        else:
-            effective_ts = ts
+        ref_now = float(now) if now is not None else time.time()
+        max_valid = ref_now + 60.0
+        existing = self._read_clarification_last_surfaced_at(name, now=ref_now)
+        # Filter both existing and incoming timestamps against current clock
+        # rather than incoming ts, so historical backfills never mistake a newer
+        # valid cooldown for future skew and shorten it.
+        valid_values = [
+            v for v in (existing, ts)
+            if v is not None and v <= max_valid
+        ]
+        if not valid_values:
+            return False
+        effective_ts = max(valid_values)
         cache_key = os.path.normcase(os.path.abspath(path))
         self._clarification_mem_cache()[cache_key] = effective_ts
         try:
@@ -2643,7 +2679,9 @@ class CorrectionsMixin:
             )
             return False
 
-    async def _awrite_clarification_last_surfaced_at(self, name: str, ts: float) -> bool:
+    async def _awrite_clarification_last_surfaced_at(
+        self, name: str, ts: float, *, now: float | None = None,
+    ) -> bool:
         """Persist character-wide last clarification offer timestamp independently of queue rows.
 
         Stored in ``memory/{name}/clarification_state.json`` (non-cloudsave
@@ -2651,7 +2689,9 @@ class CorrectionsMixin:
         fallback so reopening or consuming an offered clarification row never
         resets the 24h pacing cap even when the sidecar write raises ``OSError``.
         """
-        return await asyncio.to_thread(self._write_clarification_last_surfaced_at_sync, name, ts)
+        return await asyncio.to_thread(
+            self._write_clarification_last_surfaced_at_sync, name, ts, now=now,
+        )
 
     def get_due_clarification(
         self, name: str, *, now: float | None = None,
@@ -2682,9 +2722,8 @@ class CorrectionsMixin:
         # ignoring future-skewed timestamps (> now + 60s) so clock rollback or
         # cross-device skew never permanently suppresses clarifications.
         max_valid_ts = ts + 60.0
-        sidecar_ts = self._read_clarification_last_surfaced_at(name)
-        latest_surfaced: float | None = (
-            sidecar_ts if sidecar_ts is not None and sidecar_ts <= max_valid_ts else None
+        latest_surfaced: float | None = self._read_clarification_last_surfaced_at(
+            name, now=ts,
         )
         for item in corrections:
             surfaced_ts = _parse_clarification_ts(
@@ -2835,6 +2874,16 @@ class CorrectionsMixin:
                             updated.append(item)
                             continue
                         row = dict(item)
+                        # Migrate legacy row's prior counted timestamp before
+                        # overwriting clarification_last_surfaced_at so a
+                        # committed delivery moments later still increments
+                        # ask_count instead of mistaking ts for counted_ts.
+                        if (
+                            ask_count > 0
+                            and _parse_clarification_ts(row.get('clarification_last_counted_at')) is None
+                            and surfaced_ts is not None
+                        ):
+                            row['clarification_last_counted_at'] = surfaced_ts
                         row['clarification_last_surfaced_at'] = ts
                         matched_ids.append(cid)
                         updated.append(row)
@@ -2871,7 +2920,7 @@ class CorrectionsMixin:
 
             if not matched_ids:
                 if reopened_race_ids:
-                    await self._awrite_clarification_last_surfaced_at(name, ts)
+                    await self._awrite_clarification_last_surfaced_at(name, ts, now=ts)
                 return already_recorded_ids + reopened_race_ids
             try:
                 assert_cloudsave_writable(
@@ -2888,7 +2937,7 @@ class CorrectionsMixin:
                     name, type(exc).__name__,
                 )
                 return already_recorded_ids
-            await self._awrite_clarification_last_surfaced_at(name, ts)
+            await self._awrite_clarification_last_surfaced_at(name, ts, now=ts)
             logger.info(
                 "[Persona] %s: recorded clarification surfaced count=%d count_ask=%s ids=%s",
                 name, len(matched_ids), count_ask, matched_ids,
@@ -2936,6 +2985,7 @@ class CorrectionsMixin:
                 )
                 in_cooldown = (
                     surfaced_ts is not None
+                    and surfaced_ts <= ts + 60.0
                     and ts - surfaced_ts < cooldown_seconds
                 )
                 if not in_cooldown and _is_clarification_row_settled(
