@@ -1143,6 +1143,71 @@ def test_imprint_health_score_does_not_penalize_needs_confirm_clarifications(tmp
     assert report["memories"]["pending_corrections"][0]["status"] == "needs_confirm"
 
 
+def test_same_reflection_retry_does_not_reopen_needs_confirm_but_fresh_evidence_does(tmp_path):
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "住在北京"}]},
+    })
+
+    # 1. Initial promote_fresh call from reflection ref_1 queues a correction.
+    ref_v1 = {
+        "id": "ref_1",
+        "text": "住在上海",
+        "reinforce_count": 2,
+        "source_facts": ["f1", "f2"],
+        "confirmed_at": "2026-11-01T10:00:00",
+    }
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_1",
+        new_initial_evidence=ref_v1,
+    ))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert len(rows) == 1
+    assert rows[0].get("new_evidence_token")
+
+    # Arbitration parks the row as needs_confirm.
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+    parked = _read_corrections(tmp_path, _NAME)
+    assert parked[0]["status"] == "needs_confirm"
+
+    # 2. Background promote_fresh retries the EXACT SAME reflection (no new reinforcement):
+    # MUST be idempotent and keep status == "needs_confirm" (never set clarification_reopened!).
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_1",
+        new_initial_evidence=ref_v1,
+    ))
+    after_retry = _read_corrections(tmp_path, _NAME)
+    assert after_retry[0]["status"] == "needs_confirm"
+    assert not after_retry[0].get("clarification_reopened")
+
+    # 3. Genuine fresh confirmation arrives (reflection gained a new supporting fact & reinforce_count):
+    # MUST reopen the row for arbitration!
+    ref_v2 = {
+        "id": "ref_1",
+        "text": "住在上海",
+        "reinforce_count": 3,
+        "source_facts": ["f1", "f2", "f3"],
+        "confirmed_at": "2026-11-01T10:00:00",
+        "last_reinforced_at": "2026-11-02T12:00:00",
+    }
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_1",
+        new_initial_evidence=ref_v2,
+    ))
+    after_fresh = _read_corrections(tmp_path, _NAME)
+    assert after_fresh[0].get("status") != "needs_confirm"
+    assert after_fresh[0].get("clarification_reopened") is True
+
+
+
 
 
 

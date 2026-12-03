@@ -540,6 +540,45 @@ def _detect_correction_prompt_language(
     )
 
 
+def _correction_evidence_token(
+    source: str | None,
+    source_id: str | None,
+    initial_evidence: dict | None,
+) -> str | None:
+    """Build a stable version token for an incoming correction's evidence source.
+
+    Used to distinguish an idempotent background promotion retry of the exact
+    same reflection (same ``source_id`` and unchanged reinforcement / fact set)
+    from genuine fresh user confirmation evidence. Returns None when the caller
+    did not supply an identifiable upstream ``source_id``.
+    """
+    sid = str(source_id or '').strip()
+    if not sid:
+        return None
+    src = str(source or '').strip() or 'unknown'
+    if not isinstance(initial_evidence, dict):
+        return f"{src}:{sid}"
+    reinforce = safe_int_field(initial_evidence, 'reinforce_count')
+    raw_facts = initial_evidence.get('source_facts')
+    fact_ids = (
+        sorted(str(fid).strip() for fid in raw_facts if str(fid).strip())
+        if isinstance(raw_facts, list)
+        else []
+    )
+    facts_hash = (
+        hashlib.sha256('|'.join(fact_ids).encode('utf-8')).hexdigest()[:12]
+        if fact_ids
+        else ''
+    )
+    confirmed_at = str(
+        initial_evidence.get('last_confirmed_at')
+        or initial_evidence.get('confirmed_at')
+        or ''
+    ).strip()
+    reinforced_at = str(initial_evidence.get('last_reinforced_at') or '').strip()
+    return f"{src}:{sid}|r={reinforce}|f={facts_hash}|c={confirmed_at}|u={reinforced_at}"
+
+
 class CorrectionsMixin:
     @staticmethod
     def _build_correction_list(
@@ -547,9 +586,15 @@ class CorrectionsMixin:
         subject_fields: dict | None = None,
         old_speaker_provenance: dict | None = None,
         new_speaker_provenance: dict | None = None,
+        new_source: str | None = None,
+        new_source_id: str | None = None,
+        new_initial_evidence: dict | None = None,
     ) -> list[dict] | None:
         """Returns the modified list or None if duplicate (no change needed)."""
         new_event_fields = _queued_new_event_fields(new_speaker_provenance)
+        incoming_token = _correction_evidence_token(
+            new_source, new_source_id, new_initial_evidence,
+        )
         for existing in corrections:
             if (existing.get('old_text') == old_text
                     and existing.get('new_text') == new_text
@@ -636,10 +681,28 @@ class CorrectionsMixin:
                             existing[f'{prefix}_speaker_trust'] = conservative
                             changed = True
                 if is_clarification_pending(existing):
-                    # Fresh confirming evidence arrived for this queued pair:
-                    # reopen it for arbitration so the user's answer can apply,
-                    # and flag it so arbitration does not bounce it straight
-                    # back into needs_confirm.
+                    raw_seen = existing.get('seen_evidence_tokens')
+                    seen_tokens = [
+                        str(tok) for tok in raw_seen
+                        if isinstance(tok, str) and tok
+                    ] if isinstance(raw_seen, list) else []
+                    prev_tok = existing.get('new_evidence_token')
+                    if isinstance(prev_tok, str) and prev_tok and prev_tok not in seen_tokens:
+                        seen_tokens.append(prev_tok)
+                    # An idempotent background retry (e.g. promote_fresh retrying
+                    # the exact same reflection after backoff with no new
+                    # reinforcement or supporting facts) must NOT reopen a
+                    # pending clarification row.
+                    if incoming_token is not None and incoming_token in seen_tokens:
+                        return corrections if changed else None
+                    # Genuine fresh confirming evidence arrived for this queued
+                    # pair: record its token, reopen for arbitration so the
+                    # user's answer can apply, and flag it so arbitration does
+                    # not bounce it straight back into needs_confirm.
+                    if incoming_token is not None:
+                        seen_tokens.append(incoming_token)
+                        existing['seen_evidence_tokens'] = seen_tokens[-8:]
+                        existing['new_evidence_token'] = incoming_token
                     for clr_key in (
                         'status',
                         'clarification_marked_at',
@@ -652,6 +715,17 @@ class CorrectionsMixin:
                     existing['clarification_reopened'] = True
                     existing['reopened_at'] = datetime.now().isoformat()
                     changed = True
+                elif incoming_token is not None:
+                    raw_seen = existing.get('seen_evidence_tokens')
+                    seen_tokens = [
+                        str(tok) for tok in raw_seen
+                        if isinstance(tok, str) and tok
+                    ] if isinstance(raw_seen, list) else []
+                    if incoming_token not in seen_tokens:
+                        seen_tokens.append(incoming_token)
+                        existing['seen_evidence_tokens'] = seen_tokens[-8:]
+                        existing['new_evidence_token'] = incoming_token
+                        changed = True
                 return corrections if changed else None
         item = {
             'old_text': old_text,
@@ -660,6 +734,9 @@ class CorrectionsMixin:
             'created_at': datetime.now().isoformat(),
             'correction_id': uuid.uuid4().hex,
         }
+        if incoming_token is not None:
+            item['new_evidence_token'] = incoming_token
+            item['seen_evidence_tokens'] = [incoming_token]
         if subject_fields:
             # scoped correction includes the full subject stamp: the section key does not include scope,
             # and both domain-specific resolution and apply-boundary checks need it.
@@ -701,6 +778,9 @@ class CorrectionsMixin:
         subject_fields: dict | None = None,
         old_speaker_provenance: dict | None = None,
         new_speaker_provenance: dict | None = None,
+        new_source: str | None = None,
+        new_source_id: str | None = None,
+        new_initial_evidence: dict | None = None,
     ) -> None:
         corrections = self.load_pending_corrections(name)
         prior_surfaced = [
@@ -710,6 +790,9 @@ class CorrectionsMixin:
         updated = self._build_correction_list(
             corrections, old_text, new_text, entity, subject_fields,
             old_speaker_provenance, new_speaker_provenance,
+            new_source=new_source,
+            new_source_id=new_source_id,
+            new_initial_evidence=new_initial_evidence,
         )
         if updated is None:
             return
@@ -735,6 +818,9 @@ class CorrectionsMixin:
         subject_fields: dict | None = None,
         old_speaker_provenance: dict | None = None,
         new_speaker_provenance: dict | None = None,
+        new_source: str | None = None,
+        new_source_id: str | None = None,
+        new_initial_evidence: dict | None = None,
     ) -> None:
         """Public async entry — acquires the per-character lock.
         Callers already holding the lock must use _aqueue_correction_locked."""
@@ -742,6 +828,9 @@ class CorrectionsMixin:
             await self._aqueue_correction_locked(
                 name, old_text, new_text, entity, subject_fields,
                 old_speaker_provenance, new_speaker_provenance,
+                new_source=new_source,
+                new_source_id=new_source_id,
+                new_initial_evidence=new_initial_evidence,
             )
 
     async def _aqueue_correction_locked(
@@ -749,6 +838,9 @@ class CorrectionsMixin:
         subject_fields: dict | None = None,
         old_speaker_provenance: dict | None = None,
         new_speaker_provenance: dict | None = None,
+        new_source: str | None = None,
+        new_source_id: str | None = None,
+        new_initial_evidence: dict | None = None,
     ) -> None:
         """Inner body. Caller must hold self._get_alock(name).
         Used by aadd_fact which already has the lock."""
@@ -760,6 +852,9 @@ class CorrectionsMixin:
         updated = self._build_correction_list(
             corrections, old_text, new_text, entity, subject_fields,
             old_speaker_provenance, new_speaker_provenance,
+            new_source=new_source,
+            new_source_id=new_source_id,
+            new_initial_evidence=new_initial_evidence,
         )
         if updated is None:
             return
