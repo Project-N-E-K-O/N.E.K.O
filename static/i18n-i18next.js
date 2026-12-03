@@ -29,8 +29,8 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // Refresh caches after merging messenger-cat role keys with quad-surface HUD, yarn-ball badge/preview, and task_outcome copy keys.
-    const LOCALE_VERSION = '2026-12-03-messenger-quad-surface-merge';
+    // Refresh caches after merging self-settings confirmation card locale keys with messenger-cat and quad-surface keys.
+    const LOCALE_VERSION = '2026-12-03-self-settings-ui-main-merge';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;
