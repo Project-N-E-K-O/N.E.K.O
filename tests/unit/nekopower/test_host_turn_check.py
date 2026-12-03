@@ -2364,6 +2364,7 @@ async def test_r15_2_outbox_sender_prunes_expired_startup_rows_and_drops_unretry
         await sender.close()
 
     # 2. Failed delivery whose next retry exceeds TTL is dropped immediately instead of kept in SQLite.
+    fixed_now = now[0]
     near_ttl_id = await host.reporter.self_settings_turn_check(
         lanlan_name="Lan",
         verdict="promised",
@@ -2372,16 +2373,22 @@ async def test_r15_2_outbox_sender_prunes_expired_startup_rows_and_drops_unretry
         reply_text="NEAR_TTL_REPLY",
         lang="zh",
         event_id="ev-r15-near-ttl",
-        created_at=now[0] - 59.5,
+        created_at=fixed_now - 59.5,
     )
-    now[0] = max(now[0], time.time() + 1.0)
     with closing(sqlite3.connect(host.ledger.path)) as conn:
         conn.execute("UPDATE outbox SET next_attempt_at = 0 WHERE id = ?", (near_ttl_id,))
         conn.commit()
-    sender2 = OutboxSender(host.ledger, clock=lambda: now[0])
+    attempted: list[int] = []
+
+    async def _fail_send(item: Any) -> bool:
+        attempted.append(item.id)
+        return False
+
+    sender2 = OutboxSender(host.ledger, clock=lambda: fixed_now)
     try:
-        sender2._send = lambda _item: asyncio.sleep(0, result=False)
+        sender2._send = _fail_send
         assert await sender2.flush() == 0
+        assert attempted == [near_ttl_id]
         assert _count_outbox_rows(host.ledger.path, near_ttl_id) == 0
     finally:
         await sender2.close()

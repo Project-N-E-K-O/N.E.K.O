@@ -6008,3 +6008,199 @@ async def test_r15_1_cross_server_local_turn_check_lifecycle_and_tool_card_preem
     assert active_card is not None
     assert active_card.target_value == "Leda"
     assert active_card.via == "tool"
+
+
+@pytest.mark.asyncio
+async def test_r16_1_ui_lang_sync_compensation_fence_and_prelock_cancel_cleanup(
+    env, monkeypatch
+) -> None:
+    from utils import config_manager as cm_mod
+
+    monkeypatch.setattr(cm_mod, "get_config_manager", lambda: env.cm)
+
+    # 1. PC 4787122304: ui.language character sync fails + override restore fails ->
+    #    returns ui_language_compensation_failed, generation stays unchanged until
+    #    restore failure and advances by +1 before lock release; restore success
+    #    keeps generation unchanged.
+    chars = await env.cm.aload_characters()
+    chars[service._CHARACTER_CURRENT_KEY] = "Lan"
+    chars.setdefault(service._CHARACTER_CATGIRL_KEY, {}).setdefault("Lan", {})
+    await env.cm.asave_characters(chars)
+
+    ui_spec = service.resolve_setting_spec("ui.language")
+    assert ui_spec is not None
+
+    async def _fail_apply_char_lang(_name: str, _lang: str, **_kwargs: Any) -> dict[str, Any]:
+        return {"success": False, "error": "sync_boom"}
+
+    # 1a. Character sync fails AND override compensation fails -> gen + 1.
+    await env.prefs.asave_ui_language_override("ja")
+    gen_1a = service.get_settings_write_generation("Lan")
+    orig_save_ui = service.asave_ui_language_override
+    save_calls = [0]
+    gen_at_comp_fail: list[int] = []
+
+    async def _fail_on_restore(val: Any) -> bool:
+        save_calls[0] += 1
+        if save_calls[0] == 1:
+            return await orig_save_ui(val)
+        gen_at_comp_fail.append(service.get_settings_write_generation("Lan"))
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setitem(service._HOST_HOOKS, "apply_character_language_preference", _fail_apply_char_lang)
+        patch.setattr(service, "asave_ui_language_override", _fail_on_restore)
+        res_comp_fail = await service._apply_setting_mutation(
+            ui_spec,
+            None,
+            lanlan_name="Lan",
+            lang="zh",
+            via="card",
+            session_manager=env.managers,
+            ledger=env.ledger,
+        )
+    assert res_comp_fail["success"] is False
+    assert res_comp_fail["error"] == "ui_language_compensation_failed"
+    assert gen_at_comp_fail == [gen_1a]
+    assert service.get_settings_write_generation("Lan") == gen_1a + 1
+
+    # 1b. Character sync fails BUT override compensation succeeds -> generation unchanged.
+    await env.prefs.asave_ui_language_override("ja")
+    gen_1b = service.get_settings_write_generation("Lan")
+    with monkeypatch.context() as patch:
+        patch.setitem(service._HOST_HOOKS, "apply_character_language_preference", _fail_apply_char_lang)
+        res_comp_ok = await service._apply_setting_mutation(
+            ui_spec,
+            None,
+            lanlan_name="Lan",
+            lang="zh",
+            via="card",
+            session_manager=env.managers,
+            ledger=env.ledger,
+        )
+    assert res_comp_ok["success"] is False
+    assert res_comp_ok["error"] == "sync_boom"
+    assert await env.prefs.aload_ui_language_override() == "ja"
+    assert service.get_settings_write_generation("Lan") == gen_1b
+
+    # 2. PC 4787122318: authoritative via="tool" creates card outside slot_lock and
+    #    is cancelled while awaiting slot_lock -> withdraws its own unsent card,
+    #    and preserves a successor card if superseded before cancellation.
+    fake_catalog = {
+        "Puck": {"display_name": "Puck"},
+        "Leda": {"display_name": "Leda"},
+    }
+
+    async def _fake_collect_voices(_cm: Any) -> dict[str, dict[str, Any]]:
+        return dict(fake_catalog)
+
+    monkeypatch.setattr(service, "_collect_available_voices", _fake_collect_voices)
+    monkeypatch.setattr(env.cm, "validate_voice_id", lambda vid: vid in fake_catalog)
+
+    # 2a. Cancelled while awaiting slot_lock -> unsent card is withdrawn.
+    cards.reset_for_tests()
+    lock_waiter_arrived = asyncio.Event()
+    slot_lock = _ObservableSlotLock(lock_waiter_arrived)
+    service._CARD_SEND_LOCKS[("Lan", "character.voice_id")] = slot_lock
+
+    async with slot_lock:
+        task_cancel_own = asyncio.create_task(
+            service.handle_self_settings_action(
+                lanlan_name="Lan",
+                lang="zh",
+                action="set",
+                request="把音色换成 Puck",
+                raw_user_text="帮我换成 Puck 音色",
+                via="tool",
+                websocket=env.mgr.websocket,
+                session_manager=env.managers,
+                ledger=env.ledger,
+                abort_if_stale=lambda: False,
+                pre_extracted=extractor.ExtractedIntent(
+                    action="set",
+                    key="character.voice_id",
+                    value="Puck",
+                    user_requested_this_change=True,
+                    confidence=1.0,
+                ),
+            )
+        )
+        try:
+            await asyncio.wait_for(lock_waiter_arrived.wait(), timeout=5.0)
+            assert len(cards.waiting_rows()) == 1
+            task_cancel_own.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task_cancel_own
+        finally:
+            if not task_cancel_own.done():
+                task_cancel_own.cancel()
+                await asyncio.gather(task_cancel_own, return_exceptions=True)
+
+    assert cards.waiting_rows() == []
+
+    # 2b. Replaced by a successor card while awaiting slot_lock, then cancelled ->
+    #     successor card MUST stay intact and NOT be withdrawn!
+    cards.reset_for_tests()
+    lock_waiter_2 = asyncio.Event()
+    slot_lock_2 = _ObservableSlotLock(lock_waiter_2)
+    service._CARD_SEND_LOCKS[("Lan", "character.voice_id")] = slot_lock_2
+
+    async with slot_lock_2:
+        task_cancel_superseded = asyncio.create_task(
+            service.handle_self_settings_action(
+                lanlan_name="Lan",
+                lang="zh",
+                action="set",
+                request="把音色换成 Puck",
+                raw_user_text="帮我换成 Puck 音色",
+                via="tool",
+                websocket=env.mgr.websocket,
+                session_manager=env.managers,
+                ledger=env.ledger,
+                abort_if_stale=lambda: False,
+                pre_extracted=extractor.ExtractedIntent(
+                    action="set",
+                    key="character.voice_id",
+                    value="Puck",
+                    user_requested_this_change=True,
+                    confidence=1.0,
+                ),
+            )
+        )
+        try:
+            await asyncio.wait_for(lock_waiter_2.wait(), timeout=5.0)
+            rows_before = cards.waiting_rows()
+            assert len(rows_before) == 1
+            old_card = cards.get_card(rows_before[0]["task_id"])
+            assert old_card is not None and old_card.target_value == "Puck"
+
+            # Successor replaces old_card in the same slot before task_cancel_superseded is cancelled.
+            _, successor = cards.create_card(
+                lanlan_name="Lan",
+                lang="zh",
+                setting_key="character.voice_id",
+                risk="medium",
+                via="tool",
+                target_name="Lan",
+                target_value="Leda",
+                old_value="",
+                restarts_session=True,
+                clears_recent_history=False,
+                conflict_warnings=[],
+                diffs=[{"field": "character.voice_id", "before": "", "after": "Leda"}],
+                short_summary="successor",
+            )
+            task_cancel_superseded.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task_cancel_superseded
+        finally:
+            if not task_cancel_superseded.done():
+                task_cancel_superseded.cancel()
+                await asyncio.gather(task_cancel_superseded, return_exceptions=True)
+
+    rows_after = cards.waiting_rows()
+    assert len(rows_after) == 1
+    surviving = cards.get_card(rows_after[0]["task_id"])
+    assert surviving is not None
+    assert surviving.question_id == successor.question_id
+    assert surviving.target_value == "Leda"

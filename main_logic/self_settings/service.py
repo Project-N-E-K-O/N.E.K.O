@@ -1482,6 +1482,10 @@ async def _apply_setting_mutation(
                                 char_name,
                                 prev_override,
                             )
+                            # Disk state is now partially split (new UI override persisted while
+                            # character sync failed and override restoration also failed), so
+                            # advance the global write generation before releasing the lock.
+                            bump_settings_write_generation(lanlan_name, scope="global")
                             # Whenever restoring the pre-existing UI override fails, surface an
                             # explicit 500 error regardless of whether character sync reported
                             # drift or a regular sync failure (disk state is now partially split).
@@ -3001,75 +3005,84 @@ async def _emit_confirmation_card(
 
     sent = False
     superseded_before_send = False
-    async with slot_lock:
-        if defer_create_to_lock:
-            # Stale-guarded sidecar callers acquire slot_lock BEFORE create_card
-            # so a stale check can never remove an authoritative card while it is mid-send.
-            if abort_if_stale():
-                return "", False, None
-            outcome, card = _create_slot_card()
-            if outcome == cards.WAITING:
-                _mark_card_emitted()
-                return loc_self_settings(RESULT_CARD_WAITING, lang).format(label=label), True, card
-        elif outcome == cards.WAITING:
-            # Wait for any in-flight sender holding ``slot_lock`` to finish sending or
-            # withdraw on failure/staleness before reporting WAITING or bumping generation.
-            if has_stale_guard and abort_if_stale():
-                return "", False, None
+    entered_send_guard = False
+    try:
+        async with slot_lock:
+            if defer_create_to_lock:
+                # Stale-guarded sidecar callers acquire slot_lock BEFORE create_card
+                # so a stale check can never remove an authoritative card while it is mid-send.
+                if abort_if_stale():
+                    return "", False, None
+                outcome, card = _create_slot_card()
+                if outcome == cards.WAITING:
+                    _mark_card_emitted()
+                    return loc_self_settings(RESULT_CARD_WAITING, lang).format(label=label), True, card
+            elif outcome == cards.WAITING:
+                # Wait for any in-flight sender holding ``slot_lock`` to finish sending or
+                # withdraw on failure/staleness before reporting WAITING or bumping generation.
+                if has_stale_guard and abort_if_stale():
+                    return "", False, None
+                assert card is not None
+                active_card = cards.get_card(card.task_id)
+                if active_card is not None and active_card.question_id == card.question_id:
+                    _mark_card_emitted()
+                    return loc_self_settings(RESULT_CARD_WAITING, lang).format(label=label), True, active_card
+                outcome, card = _create_slot_card()
+                if outcome == cards.WAITING:
+                    _mark_card_emitted()
+                    return loc_self_settings(RESULT_CARD_WAITING, lang).format(label=label), True, card
+
             assert card is not None
+            entered_send_guard = True
+            try:
+                for old_qid in card.superseded_question_ids:
+                    try:
+                        async with asyncio.timeout(_CARD_FRAME_SEND_TIMEOUT_SECONDS):
+                            await ws.send_json(cards.closed_frame(lanlan_name, old_qid))
+                    except TimeoutError:
+                        logger.warning(
+                            "[%s] self_settings supersede close send timed out after %.1fs (question_id=%s)",
+                            lanlan_name,
+                            _CARD_FRAME_SEND_TIMEOUT_SECONDS,
+                            old_qid,
+                        )
+                    except Exception as exc:
+                        logger.debug(
+                            "[%s] self_settings supersede close send failed: %s",
+                            lanlan_name,
+                            type(exc).__name__,
+                        )
+
+                # Re-verify that ``card`` is still the active pending card for this slot
+                # before emitting its frame so a superseded card can never render over its successor.
+                active_card = cards.get_card(card.task_id)
+                if active_card is None or active_card.question_id != card.question_id:
+                    superseded_before_send = True
+                elif not (has_stale_guard and abort_if_stale()):
+                    try:
+                        async with asyncio.timeout(_CARD_FRAME_SEND_TIMEOUT_SECONDS):
+                            await ws.send_json(cards.card_frame(card))
+                        sent = True
+                    except TimeoutError:
+                        logger.warning(
+                            "[%s] self_settings card send timed out after %.1fs (question_id=%s)",
+                            lanlan_name,
+                            _CARD_FRAME_SEND_TIMEOUT_SECONDS,
+                            card.question_id,
+                        )
+                    except Exception as exc:
+                        logger.warning("[%s] self_settings card send failed: %s", lanlan_name, type(exc).__name__)
+            finally:
+                if sent:
+                    _mark_card_emitted()
+                elif not superseded_before_send:
+                    cards.withdraw(lanlan_name, card.question_id)
+    except BaseException:
+        if not entered_send_guard and outcome != cards.WAITING and card is not None:
             active_card = cards.get_card(card.task_id)
             if active_card is not None and active_card.question_id == card.question_id:
-                _mark_card_emitted()
-                return loc_self_settings(RESULT_CARD_WAITING, lang).format(label=label), True, active_card
-            outcome, card = _create_slot_card()
-            if outcome == cards.WAITING:
-                _mark_card_emitted()
-                return loc_self_settings(RESULT_CARD_WAITING, lang).format(label=label), True, card
-
-        assert card is not None
-        try:
-            for old_qid in card.superseded_question_ids:
-                try:
-                    async with asyncio.timeout(_CARD_FRAME_SEND_TIMEOUT_SECONDS):
-                        await ws.send_json(cards.closed_frame(lanlan_name, old_qid))
-                except TimeoutError:
-                    logger.warning(
-                        "[%s] self_settings supersede close send timed out after %.1fs (question_id=%s)",
-                        lanlan_name,
-                        _CARD_FRAME_SEND_TIMEOUT_SECONDS,
-                        old_qid,
-                    )
-                except Exception as exc:
-                    logger.debug(
-                        "[%s] self_settings supersede close send failed: %s",
-                        lanlan_name,
-                        type(exc).__name__,
-                    )
-
-            # Re-verify that ``card`` is still the active pending card for this slot
-            # before emitting its frame so a superseded card can never render over its successor.
-            active_card = cards.get_card(card.task_id)
-            if active_card is None or active_card.question_id != card.question_id:
-                superseded_before_send = True
-            elif not (has_stale_guard and abort_if_stale()):
-                try:
-                    async with asyncio.timeout(_CARD_FRAME_SEND_TIMEOUT_SECONDS):
-                        await ws.send_json(cards.card_frame(card))
-                    sent = True
-                except TimeoutError:
-                    logger.warning(
-                        "[%s] self_settings card send timed out after %.1fs (question_id=%s)",
-                        lanlan_name,
-                        _CARD_FRAME_SEND_TIMEOUT_SECONDS,
-                        card.question_id,
-                    )
-                except Exception as exc:
-                    logger.warning("[%s] self_settings card send failed: %s", lanlan_name, type(exc).__name__)
-        finally:
-            if sent:
-                _mark_card_emitted()
-            elif not superseded_before_send:
                 cards.withdraw(lanlan_name, card.question_id)
+        raise
 
     if not sent:
         return loc_self_settings(RESULT_CARD_UNAVAILABLE, lang), False, None
