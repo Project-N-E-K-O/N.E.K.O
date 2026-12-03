@@ -106,9 +106,6 @@ def _viewer_static_assets_ctx():
             continue
     version = f"{APP_VERSION}-{latest_mtime or 0}"
     _STATIC_ASSET_VERSION_CACHE = (now, version)
-    # No theme loader versions here on purpose: the monitor process does not
-    # serve /api/theme_studio, so templates skip the Theme Studio loader when
-    # ``theme_loader_css_version`` is absent from the context.
     return {"static_asset_version": version}
 
 

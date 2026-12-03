@@ -44,6 +44,77 @@ from nekopower.host.media_artifacts import MEDIA_ARTIFACTS_OUTPUT_HINT
 from nekopower.host.reports import CHANNEL_TASK_AGENT
 
 
+class _VirtualTimerHandle:
+    def __init__(self, fire_at: float, seq: int, callback: Any, args: tuple[Any, ...]) -> None:
+        self.fire_at = fire_at
+        self.seq = seq
+        self.callback = callback
+        self.args = args
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def cancelled(self) -> bool:
+        return self._cancelled
+
+
+class _VirtualProactiveTimers:
+    """Deterministic virtual call_later clock scoped to main_logic.core.proactive."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from main_logic.core import proactive as proactive_mod
+        from tests.fake_clock import patch_module_asyncio
+
+        self.now = 0.0
+        self._seq = 0
+        self._handles: list[_VirtualTimerHandle] = []
+        timers = self
+
+        class _LoopProxy:
+            def __init__(self, real_loop: asyncio.AbstractEventLoop) -> None:
+                self._real = real_loop
+
+            def call_later(
+                self, delay: float, callback: Any, *args: Any, context: Any = None
+            ) -> _VirtualTimerHandle:
+                timers._seq += 1
+                handle = _VirtualTimerHandle(
+                    timers.now + max(0.0, float(delay)),
+                    timers._seq,
+                    callback,
+                    args,
+                )
+                timers._handles.append(handle)
+                return handle
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._real, name)
+
+        real_get_running_loop = asyncio.get_running_loop
+        patch_module_asyncio(
+            monkeypatch,
+            proactive_mod,
+            get_running_loop=lambda: _LoopProxy(real_get_running_loop()),
+        )
+
+    async def advance(self, seconds: float) -> None:
+        target = self.now + max(0.0, float(seconds))
+        while True:
+            due = [h for h in self._handles if not h._cancelled and h.fire_at <= target]
+            if not due:
+                break
+            due.sort(key=lambda h: (h.fire_at, h.seq))
+            nxt = due[0]
+            self._handles.remove(nxt)
+            self.now = max(self.now, nxt.fire_at)
+            if not nxt._cancelled:
+                nxt.callback(*nxt.args)
+                await asyncio.sleep(0)
+        self.now = target
+        await asyncio.sleep(0)
+
+
 class _ConnectedWS:
     client_state = WebSocketState.CONNECTED
 
@@ -469,7 +540,8 @@ async def test_voice_proactive_attaches_and_expiry_goodbye_supersede_switch_clea
 
     # 5. Voice proactive delivery attaches to rotated speech_id after ack grace window.
     ws.sent.clear()
-    monkeypatch.setattr("main_logic.core.proactive._VOICE_PROACTIVE_ACK_GRACE_S", 0.01)
+    timers = _VirtualProactiveTimers(monkeypatch)
+    monkeypatch.setattr("main_logic.core.proactive._VOICE_PROACTIVE_ACK_GRACE_S", 0.05)
 
     class _FakeRealtime(OmniRealtimeClient):
         @classmethod
@@ -509,7 +581,7 @@ async def test_voice_proactive_attaches_and_expiry_goodbye_supersede_switch_clea
     }
     mgr.enqueue_agent_callback(cb_voice)
     assert await mgr.trigger_agent_callbacks() is True
-    await asyncio.sleep(0.05)
+    await timers.advance(0.06)
     await mgr.flush_bg()
     voice_commits = [f for f in ws.sent if f.get("delivery_id") == "del-voice"]
     assert len(voice_commits) == 1
@@ -554,16 +626,24 @@ async def test_voice_proactive_attaches_and_expiry_goodbye_supersede_switch_clea
 
 
 @pytest.mark.asyncio
-async def test_proactive_delivery_manager_ttl_drop_emits_standalone_commit() -> None:
+async def test_proactive_delivery_manager_ttl_drop_emits_standalone_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """When ProactiveDeliveryManager drops a staged callback via TTL, ack watcher emits standalone commit."""
+    from main_logic import proactive_delivery as proactive_delivery_mod
+    from tests.fake_clock import patch_module_clock
+
+    now = [100.0]
+    patch_module_clock(monkeypatch, proactive_delivery_mod, monotonic=lambda: now[0])
+
     ws = _ConnectedWS()
     mgr = _OutcomeManager(ws)
-    # Configure a tiny TTL with release blocked so the manager expires the item cleanly.
+    # Configure a bounded TTL with release blocked so the manager expires the item cleanly.
     mgr.proactive_manager = ProactiveDeliveryManager(
         deliver=mgr._deliver_proactive_batch,
         name="Neko",
         min_gap_s=0.0,
-        ttl_s=0.05,
+        ttl_s=1.0,
         can_release=lambda: False,
     )
     cb = {
@@ -576,10 +656,12 @@ async def test_proactive_delivery_manager_ttl_drop_emits_standalone_commit() -> 
         "summary": "Dropped by pacing TTL",
     }
     mgr.submit_proactive_callback(cb)
-    await asyncio.sleep(0.12)
+    now[0] += 2.0
     # Trigger a wake/sweep so the manager drops expired items cleanly.
     mgr.proactive_manager.on_playback_end()
-    await asyncio.sleep(0.05)
+    # Yield a few loop turns so _pump -> ack watcher -> commit task settle deterministically.
+    for _ in range(5):
+        await asyncio.sleep(0)
     await mgr.flush_bg()
     commits = [f for f in ws.sent if f.get("delivery_id") == "del-ttl-drop"]
     assert len(commits) == 1
@@ -1159,7 +1241,8 @@ async def test_clear_chat_non_blocking_withdraw_and_drops_inflight_voice_timer(
 
     ws = _SlowWS()
     mgr = _OutcomeManager(ws)
-    monkeypatch.setattr("main_logic.core.proactive._VOICE_PROACTIVE_ACK_GRACE_S", 0.04)
+    timers = _VirtualProactiveTimers(monkeypatch)
+    monkeypatch.setattr("main_logic.core.proactive._VOICE_PROACTIVE_ACK_GRACE_S", 0.05)
 
     class _FakeRealtimeGen(OmniRealtimeClient):
         @classmethod
@@ -1193,7 +1276,7 @@ async def test_clear_chat_non_blocking_withdraw_and_drops_inflight_voice_timer(
     }
     mgr.enqueue_agent_callback(cb_inflight)
     assert await mgr.trigger_agent_callbacks() is True
-    # Immediately clear chat BEFORE the 40ms ack grace window expires AND while WS withdraw is blocked!
+    # Immediately clear chat BEFORE the ack grace window expires AND while WS withdraw is blocked!
     mgr.input_cache_lock = asyncio.Lock()
     mgr.pending_input_data = []
     mgr._current_start_request = lambda: None
@@ -1201,10 +1284,10 @@ async def test_clear_chat_non_blocking_withdraw_and_drops_inflight_voice_timer(
     mgr._clear_pending_context_appends = lambda **_kw: None
 
     # Must return immediately even though ws_slow_gate is NOT set!
-    await asyncio.wait_for(LifecycleMixin._start_session_reset_state_for_new(mgr), timeout=0.2)
+    await asyncio.wait_for(LifecycleMixin._start_session_reset_state_for_new(mgr), timeout=2.0)
 
-    # Wait past the 40ms voice ack window -> old in-flight voice timer must NOT emit attach/standalone!
-    await asyncio.sleep(0.08)
+    # Advance past the voice ack window -> old in-flight voice timer must NOT emit attach/standalone!
+    await timers.advance(0.1)
     assert not any(
         f.get("delivery_id") == "del-voice-old" and f.get("mode") in ("attach", "standalone")
         for f in ws.sent
@@ -2114,7 +2197,8 @@ async def test_voice_inject_skips_stale_attach_and_keeps_callbacks_queued_on_res
     ws = _ConnectedWS()
     mgr = _OutcomeManager(ws)
     mgr.current_speech_id = "stale-voice-turn"
-    monkeypatch.setattr("main_logic.core.proactive._VOICE_PROACTIVE_ACK_GRACE_S", 0.02)
+    timers = _VirtualProactiveTimers(monkeypatch)
+    monkeypatch.setattr("main_logic.core.proactive._VOICE_PROACTIVE_ACK_GRACE_S", 0.05)
 
     class _ResettingVoiceRealtime(OmniRealtimeClient):
         @classmethod
@@ -2152,8 +2236,8 @@ async def test_voice_inject_skips_stale_attach_and_keeps_callbacks_queued_on_res
     assert cb["_task_outcome_generation"] == 1
     assert not cb.get("_task_outcome_committed")
 
-    # Wait past the ack grace window -> zero attach/standalone frames sent for the stale turn.
-    await asyncio.sleep(0.05)
+    # Advance past the ack grace window -> zero attach/standalone frames sent for the stale turn.
+    await timers.advance(0.1)
     await mgr.flush_bg()
     assert not any(
         f.get("delivery_id") == "del-voice-reset-inject"
@@ -2759,8 +2843,9 @@ async def test_voice_outcome_binds_to_actual_rotated_response_turn_and_degrades_
     import re
     from main_logic.core.turn import TurnMixin
 
-    monkeypatch.setattr("main_logic.core.proactive._VOICE_PROACTIVE_ACK_GRACE_S", 0.02)
-    monkeypatch.setattr("main_logic.core.proactive._VOICE_OUTCOME_ATTACH_WAIT_S", 0.06)
+    timers = _VirtualProactiveTimers(monkeypatch)
+    monkeypatch.setattr("main_logic.core.proactive._VOICE_PROACTIVE_ACK_GRACE_S", 0.05)
+    monkeypatch.setattr("main_logic.core.proactive._VOICE_OUTCOME_ATTACH_WAIT_S", 0.5)
 
     class _VoiceTurnOutcomeManager(_OutcomeManager, TurnMixin):
         def __init__(self, ws: Any) -> None:
@@ -2844,7 +2929,7 @@ async def test_voice_outcome_binds_to_actual_rotated_response_turn_and_degrades_
     # Simulate Gemini-style on_new_message rotating current_speech_id right before first response chunk.
     mgr_a.current_speech_id = "gemini-rotated-in-grace"
     await mgr_a.handle_text_data("Finished checking the files.", True)
-    await asyncio.sleep(0.04)
+    await timers.advance(0.06)
     await mgr_a.flush_bg()
     commits_a = [f for f in ws_a.sent if f.get("delivery_id") == "del-grace-in"]
     assert len(commits_a) == 1
@@ -2858,7 +2943,7 @@ async def test_voice_outcome_binds_to_actual_rotated_response_turn_and_degrades_
     mgr_b.current_speech_id = "pre-inject-stale-b"
     mgr_b.enqueue_agent_callback(_make_voice_cb("del-grace-after"))
     assert await mgr_b.trigger_agent_callbacks() is True
-    await asyncio.sleep(0.035)
+    await timers.advance(0.06)
     # Not committed yet: waiting for actual response turn_id.
     assert [f for f in ws_b.sent if f.get("delivery_id") == "del-grace-after"] == []
     mgr_b.current_speech_id = "gemini-rotated-after-grace"
@@ -2877,7 +2962,7 @@ async def test_voice_outcome_binds_to_actual_rotated_response_turn_and_degrades_
     mgr_c.enqueue_agent_callback(_make_voice_cb("del-user-in-grace"))
     assert await mgr_c.trigger_agent_callbacks() is True
     mgr_c._note_voice_user_input_interrupted()
-    await asyncio.sleep(0.04)
+    await timers.advance(0.06)
     await mgr_c.flush_bg()
     commits_c = [f for f in ws_c.sent if f.get("delivery_id") == "del-user-in-grace"]
     assert len(commits_c) == 1
@@ -2889,7 +2974,7 @@ async def test_voice_outcome_binds_to_actual_rotated_response_turn_and_degrades_
     mgr_d.session = _VoiceRT.create()
     mgr_d.enqueue_agent_callback(_make_voice_cb("del-user-after-grace"))
     assert await mgr_d.trigger_agent_callbacks() is True
-    await asyncio.sleep(0.035)
+    await timers.advance(0.06)
     assert [f for f in ws_d.sent if f.get("delivery_id") == "del-user-after-grace"] == []
     # Trigger real handle_input_transcript admission path (is_voice_source=False skips voice-only side effects).
     mgr_d.sync_message_queue = SimpleNamespace(put=lambda *_a, **_kw: None)
@@ -2905,7 +2990,7 @@ async def test_voice_outcome_binds_to_actual_rotated_response_turn_and_degrades_
     mgr_e.session = _VoiceRT.create()
     mgr_e.enqueue_agent_callback(_make_voice_cb("del-audio-only"))
     assert await mgr_e.trigger_agent_callbacks() is True
-    await asyncio.sleep(0.035)
+    await timers.advance(0.06)
     await mgr_e.handle_response_complete()
     await mgr_e.flush_bg()
     commits_e = [f for f in ws_e.sent if f.get("delivery_id") == "del-audio-only"]
@@ -2918,7 +3003,7 @@ async def test_voice_outcome_binds_to_actual_rotated_response_turn_and_degrades_
     mgr_f.session = _VoiceRT.create()
     mgr_f.enqueue_agent_callback(_make_voice_cb("del-timeout"))
     assert await mgr_f.trigger_agent_callbacks() is True
-    await asyncio.sleep(0.11)
+    await timers.advance(0.6)
     await mgr_f.flush_bg()
     commits_f = [f for f in ws_f.sent if f.get("delivery_id") == "del-timeout"]
     assert len(commits_f) == 1
@@ -2929,9 +3014,9 @@ async def test_voice_outcome_binds_to_actual_rotated_response_turn_and_degrades_
     mgr_g.session = _VoiceRT.create()
     mgr_g.enqueue_agent_callback(_make_voice_cb("del-reset-cancel"))
     assert await mgr_g.trigger_agent_callbacks() is True
-    await asyncio.sleep(0.035)
+    await timers.advance(0.06)
     mgr_g.invalidate_staged_task_outcomes_for_reset()
-    await asyncio.sleep(0.09)
+    await timers.advance(0.6)
     await mgr_g.flush_bg()
     assert not any(
         f.get("delivery_id") == "del-reset-cancel" and f.get("mode") in ("attach", "standalone")
