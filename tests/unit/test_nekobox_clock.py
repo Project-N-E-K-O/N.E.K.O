@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -80,7 +81,9 @@ def test_short_pollers_are_swept_along_not_stepped_through(selfcheck):
     # A 0.5 s poller would run 7200 times in a real hour; here it only runs
     # when a step lands, so about once per step.
     assert selfcheck["polled"] <= selfcheck["advance"]["steps"] + 20
-    assert selfcheck["advance"]["steps"] < 400
+    # At most one step per wake-up of the stand-in loops: 360 (every 10 s) + 90
+    # + 60 + 12 and the two one-off waits. Many coincide; none is a poller's.
+    assert selfcheck["advance"]["steps"] <= 360 + 90 + 60 + 12 + 2
 
 
 def test_no_jump_while_a_call_is_in_flight(selfcheck):
@@ -119,3 +122,69 @@ def test_file_times_map_to_the_simulated_time_of_the_write(selfcheck):
     assert selfcheck["raw_mtime_is_real"] is True
     assert selfcheck["mtime_early_error"] < 5.0
     assert selfcheck["mtime_late_error"] < 5.0
+
+
+def test_a_sleep_of_exactly_the_threshold_is_stepped_to(selfcheck):
+    # The loop under test steps to timers of 10 seconds and more; this one
+    # sleeps exactly 10. An hour is 360 of them, ten simulated seconds apart.
+    assert selfcheck["every_10_count"] in (359, 360)
+    assert selfcheck["every_10_gaps"] == [10.0]
+    assert selfcheck["wakes"]["fakeproduct/loops.py:at_threshold"] in (359, 360, 361)
+
+
+def test_a_cancelled_executor_future_does_not_hide_the_running_thread(selfcheck):
+    # Cancelling the future run_in_executor() returned does not stop the
+    # thread. Fast-forward must go on waiting for it ...
+    assert selfcheck["busy_while_a_cancelled_job_still_runs"] is True
+    assert selfcheck["busy_after_the_cancelled_job_returned"] is False
+    # ... but not for a job that was cancelled before any thread picked it up.
+    assert selfcheck["jobs_after_a_queued_job_was_cancelled"] == []
+
+
+class _TickingClock:
+    """A clock that never gives the same reading twice: each is a millisecond later."""
+
+    def __init__(self) -> None:
+        self._now = 1000.0
+
+    def monotonic(self) -> float:
+        self._now += 0.001
+        return self._now
+
+    real_monotonic = monotonic
+
+
+def test_the_wake_threshold_is_judged_on_the_delay_asked_for(tmp_path):
+    # call_later(30) becomes "at now + 30", and by the time the loop looks at
+    # the clock again a little time has passed. Judged on what is left, a
+    # 30 second timer would fall just under a 30 second threshold and
+    # fast-forward would sail past it.
+    from tests.nekobox.clock.sim_loop import SimEventLoop
+
+    source = """
+        def later(loop, delay):
+            return loop.call_later(delay, print)
+
+        def at(loop, delay):
+            return loop.call_at(loop.time() + delay, print)
+    """
+    product: dict = {}
+    # Compiled under a file name below the "repository root", the way the loop sees product code.
+    exec(compile(textwrap.dedent(source), str(tmp_path / "memory" / "loops.py"), "exec"), product)  # noqa: S102
+    loop = SimEventLoop(_TickingClock(), repo_root=str(tmp_path), wake_min_delay=30.0)
+    try:
+        product["later"](loop, 29.0)
+        product["at"](loop, 29.0)
+        assert loop.nb_next_wake() is None
+        exact = product["later"](loop, 30.0)
+        assert loop.nb_next_wake() == exact.when()
+        exact.cancel()
+        assert loop.nb_next_wake() is None
+        deadline = product["at"](loop, 30.0)
+        assert loop.nb_next_wake() == deadline.when()
+        delays = sorted(row["delay"] for row in loop.nb_pending_timers() if row["product"])
+        # call_later keeps the number it was given; call_at can only work it out.
+        assert delays == [pytest.approx(28.999), 29.0, pytest.approx(29.999)]
+        assert {row["origin"] for row in loop.nb_pending_timers()} == {"memory/loops.py:later", "memory/loops.py:at"}
+    finally:
+        loop.close()

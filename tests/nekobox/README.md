@@ -55,7 +55,7 @@ NEKO 一侧不用配：沙箱给被测栈写的是免费版配置（`coreApi`、
 | `record/advances.jsonl`、`events.jsonl`、`wakes.json`、`plan.json`、`run_config.json` | 每次快进、会话和主动搭话事件、后台任务醒来的时间、日程、所用配置 |
 | `logs/child.log` | 被测栈子进程的标准输出 |
 
-`run` 的退出码：0 正常；1 运行失败；2 配置或 key 有问题；3 运行完成但真实数据目录有变化或有被拦下的写入。
+`run` 的退出码：0 正常；1 运行失败；2 配置或 key 有问题；3 运行完成但真实数据目录有变化、有被拦下的写入，或者有目录没读到（核对不完整，`summary.json` 的 `real_data.unreadable` 列出是哪些）。
 
 ## 它是怎么搭的
 

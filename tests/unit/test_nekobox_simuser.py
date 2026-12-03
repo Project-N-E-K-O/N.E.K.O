@@ -117,6 +117,38 @@ def test_improvised_facts_get_ids_and_can_be_said_again():
     assert repeat is not None and repeat.first_disclosure is False
 
 
+def test_a_persona_cannot_take_an_id_the_ledger_gives_out():
+    # Otherwise the first improvised fact of a run would get the persona's id,
+    # and the ledger would file the persona's text under what was made up.
+    with pytest.raises(PersonaError, match="improvised-"):
+        parse_persona(
+            {"id": "mini", "profile": {"profile_name": "A", "gender": "f", "nickname": "A"}, "card": "card",
+             "speaking_style": ["short"], "stable_facts": [{"id": "improvised-1", "text": "works in a shop", "kind": "work"}]},
+            {"persona": "mini", "starts_on_weekday": 0, "days": []},
+        )
+
+
+def test_nothing_in_the_shipped_calendar_is_on_her_mind_before_it_happened():
+    # A fact that names a time of day belongs to an event of that part of the
+    # day: "home after nine in the evening" must not be offered at noon.
+    persona = load_persona("xiaoman")
+    later_than = {
+        "morning": ("中午", "下午", "晚上", "今晚", "下班", "夜"),
+        "day": ("晚上", "今晚", "下班", "夜里", "半夜", "睡前"),
+        "evening": ("半夜", "凌晨", "夜里"),
+    }
+    early = [
+        (fact.id, event.time, fact.text)
+        for day in persona.days for event in day.events for fact in event.facts
+        if any(word in fact.text for word in later_than.get(event.time, ()))
+    ]
+    assert early == []
+    by_id = persona.facts_by_id
+    assert "晚上九点多" in by_id["d12-hangzhou-4"].text and "晚上十点" in by_id["d17-launch-2"].text
+    times = {event.id: event.time for day in persona.days for event in day.events}
+    assert times["d12-hangzhou-home"] == "night" and times["d17-launch-night"] == "night"
+
+
 def test_current_truth_marks_what_a_correction_superseded():
     ledger = Ledger(_mini_persona())
     common = {"session_id": "s", "turn_index": 1, "message": "m"}
@@ -276,6 +308,67 @@ def test_next_message_calls_the_model_and_record_writes_the_ledger(monkeypatch):
     assert ledger.entries[0].sim_time == "2027-03-01T08:00:00" and ledger.entries[0].message == "missed the bus"
 
 
+def test_a_self_report_of_the_wrong_shape_counts_as_no_self_report():
+    # The model was asked for lists. A number, a string or an object in their
+    # place must not stop the run -- and must not be walked character by character.
+    persona = _mini_persona()
+    for revealed, improvised in ((1, 2), ("d1-m-1", "A overslept"), ({"d1-m-1": True}, {"x": "y"}), (None, None)):
+        raw = json.dumps({"message": "hi", "revealed": revealed, "improvised": improvised})
+        message = su.interpret_reply(raw, persona, Ledger(persona), offered_ids={"d1-m-1"})
+        assert message.text == "hi" and message.parse_error == ""
+        assert message.revealed == [] and message.improvised == [] and message.unknown_fact_ids == []
+
+
+def _scripted_user(monkeypatch, replies):
+    """A SimulatedUser whose model answers with ``replies`` in turn; returns (user, calls, context)."""
+    persona = _mini_persona()
+    calls = []
+
+    async def fake_chat_completion(cfg, messages, **kwargs):
+        calls.append(messages)
+        record = llm.LlmCallRecord(role="simuser", model=cfg.model, ok=True, attempts=1, duration_ms=5)
+        return llm.LlmReply(text=replies[len(calls) - 1], record=record, raw={})
+
+    monkeypatch.setattr(su, "chat_completion", fake_chat_completion)
+    user = su.SimulatedUser(persona, Ledger(persona), ModelGroupConfig(base_url="http://example.invalid/v1", model="m"))
+    context = su.TurnContext(
+        session_id="d01-morning", session_kind="morning", sim_now=dt.datetime(2027, 3, 1, 8, 0), sim_day=1,
+        turn_index=1, planned_turns=4, character_name="Neko", trigger="open",
+    )
+    return user, calls, context
+
+
+def test_an_overlong_message_is_asked_for_again_not_cut(monkeypatch):
+    # The fact is disclosed past the 200th character. Cut there, NEKO would
+    # never get it while the ledger says she was told.
+    long_text = "嗯" * su.MAX_MESSAGE_CHARS + "，对了今天没赶上公交"
+    overlong = json.dumps({"message": long_text, "revealed": ["d1-m-1"]}, ensure_ascii=False)
+    short = json.dumps({"message": "今天没赶上公交", "revealed": ["d1-m-1"]}, ensure_ascii=False)
+    user, calls, context = _scripted_user(monkeypatch, [overlong, short])
+    message = asyncio.run(user.next_message(context, []))
+    assert message.text == "今天没赶上公交" and message.revealed == ["d1-m-1"]
+    assert len(calls) == 2
+    # The second request shows the model its overlong answer and says what was wrong.
+    assert [item["role"] for item in calls[1]] == ["system", "user", "assistant", "user"]
+    assert calls[1][2]["content"] == overlong and str(su.MAX_MESSAGE_CHARS) in calls[1][3]["content"]
+    assert user.record(message, context) == 1 and user.ledger.entries[0].message == "今天没赶上公交"
+
+
+def test_two_overlong_messages_in_a_row_fail_the_turn_and_write_nothing(monkeypatch):
+    overlong = json.dumps({"message": "嗯" * (su.MAX_MESSAGE_CHARS + 1), "revealed": ["d1-m-1"]}, ensure_ascii=False)
+    user, calls, context = _scripted_user(monkeypatch, [overlong, overlong])
+    with pytest.raises(llm.LlmError, match="twice"):
+        asyncio.run(user.next_message(context, []))
+    assert len(calls) == 2 and user.ledger.entries == []
+
+
+def test_a_message_at_the_limit_goes_out_whole_in_one_call(monkeypatch):
+    exact = json.dumps({"message": "嗯" * su.MAX_MESSAGE_CHARS}, ensure_ascii=False)
+    user, calls, context = _scripted_user(monkeypatch, [exact])
+    assert len(asyncio.run(user.next_message(context, [])).text) == su.MAX_MESSAGE_CHARS
+    assert len(calls) == 1
+
+
 # -------------------------------------------------------------------- llm client
 
 
@@ -289,6 +382,52 @@ def test_request_body_never_sets_a_temperature():
     assert "temperature" not in body
     assert body["max_completion_tokens"] == 300 and "max_tokens" not in body
     assert body["response_format"] == {"type": "json_object"}
+    # ... and extra_body is no way around that; other extra fields still go in.
+    messages = [{"role": "user", "content": "hi"}]
+    assert llm.build_request_body(cfg, messages, extra_body={"reasoning_effort": "low"})["reasoning_effort"] == "low"
+    with pytest.raises(ValueError, match="temperature"):
+        llm.build_request_body(cfg, messages, extra_body={"reasoning_effort": "low", "temperature": 0.7})
+
+
+def test_a_reply_without_text_is_a_failed_attempt_not_a_success():
+    # HTTP 200 with content null: what a reasoning model returns when the whole
+    # output budget went on thinking. It used to be recorded as ok=True.
+    usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+    bodies = [
+        {"choices": [{"message": {"content": None}, "finish_reason": "length"}], "usage": usage},
+        {"choices": [{"message": {"content": "  "}}], "usage": usage},
+        {"choices": [{"message": {"content": "hello"}}], "usage": usage},
+    ]
+    served = []
+    waits = []
+    records = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        served.append(1)
+        return httpx.Response(200, json=bodies[min(len(served), len(bodies)) - 1])
+
+    async def fake_sleep(seconds):
+        waits.append(seconds)
+
+    async def run(max_attempts):
+        async with _client(handler) as client:
+            return await llm.chat_completion(
+                ModelGroupConfig(base_url="http://x/v1", model="m"), [], role="simuser", client=client,
+                sleep=fake_sleep, on_call=records.append, max_attempts=max_attempts,
+            )
+
+    reply = asyncio.run(run(4))
+    assert reply.text == "hello" and reply.record.ok and reply.record.attempts == 3
+    # The two empty answers were paid for too.
+    assert (reply.record.prompt_tokens, reply.record.completion_tokens) == (30, 15)
+    assert waits == [2.0, 6.0]
+
+    served.clear()
+    records.clear()
+    with pytest.raises(llm.LlmError, match="no text .finish_reason=length."):
+        asyncio.run(run(1))
+    assert len(records) == 1 and records[0].ok is False and records[0].status == 200
+    assert records[0].error.startswith("reply has no text") and records[0].prompt_tokens == 10
 
 
 def test_successful_call_returns_text_and_reports_usage():

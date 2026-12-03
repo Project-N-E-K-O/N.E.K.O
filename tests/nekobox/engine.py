@@ -301,8 +301,18 @@ class Engine:
             self._record_unsolicited(turn, session, kind="greeting")
 
     def _record_unsolicited(self, turn: Turn, session: PlannedSession, *, kind: str) -> bool:
+        """Record a turn nobody was waiting for. True when it was a message NEKO sent on its own."""
         if not turn.text:
             self._event("empty_unsolicited_turn", session_id=session.session_id, kind=kind, turn=turn.to_dict())
+            return False
+        if turn.request_id:
+            # The answer to an earlier user message that had already been given
+            # up on. It was said, and it is on the screen, so it belongs in the
+            # conversation -- but as what it is, not as proactive chat.
+            self._say(
+                role="assistant", kind="late_reply", text=turn.text, session=session, moment=self.sim_now(),
+                request_id=turn.request_id, statuses=turn.statuses, end_marker=turn.end_marker,
+            )
             return False
         self._say(
             role="assistant", kind=kind, text=turn.text, session=session, moment=self.sim_now(),
@@ -434,7 +444,10 @@ class Engine:
                 if turns and not self.front.turn_in_progress:
                     break
                 await asyncio.sleep(0.2)
-            delivered = any(self._record_unsolicited(turn, session, kind="proactive") for turn in turns)
+            # Record every turn before asking whether any was delivered: any() over
+            # a generator would stop at the first and drop the rest.
+            recorded = [self._record_unsolicited(turn, session, kind="proactive") for turn in turns]
+            delivered = any(recorded)
             # Someone who walked away is not looking at the screen: nothing is answered.
             answers = session.ending != "walk_away" and self.rng.random() < proactive.reply_probability
             if delivered and answers and self.sim_epoch() < end_epoch:

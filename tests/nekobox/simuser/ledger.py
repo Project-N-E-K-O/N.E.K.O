@@ -24,9 +24,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from tests.nekobox.simuser.persona import Fact, Persona
-
-IMPROVISED_PREFIX = "improvised-"
+from tests.nekobox.simuser.persona import IMPROVISED_PREFIX, Fact, Persona
 
 
 @dataclass

@@ -71,6 +71,10 @@ def run_paths(run_dir: Path) -> RunPaths:
 
 def new_run_dir(name: str, *, stamp: dt.datetime | None = None) -> Path:
     """A run directory that does not exist yet: ``<name>-<real date and time>``."""
+    if not name or name in (".", "..") or Path(name).name != name:
+        # Run configurations are checked before they get here; this keeps a
+        # caller that builds one by hand from landing outside the runs directory.
+        raise ProvisionError(f"run name {name!r} is not a plain directory name")
     moment = stamp or dt.datetime.now()
     base = paths.runs_dir() / f"{name}-{moment.strftime('%Y%m%d-%H%M%S')}"
     candidate = base

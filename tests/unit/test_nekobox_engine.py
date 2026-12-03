@@ -234,3 +234,43 @@ async def test_a_reply_without_text_counts_as_a_failed_turn(tmp_path):
     assert [kind for _role, kind, _text in _conversation(engine)] == ["message", "message"]
     failed = [event for event in engine.recorder.read_stream("events") if event["event"] == "reply_failed"]
     assert failed and failed[0]["turn"]["statuses"] == ["LLM_CONNECTION_EXHAUSTED"]
+
+
+async def test_every_message_of_a_proactive_burst_is_recorded(tmp_path):
+    # One proactive request can come back as two messages. Both are on the
+    # screen and in NEKO's history; the record used to stop at the first.
+    class TwoMessagePage(FakePage):
+        async def proactive_chat(self, *, enabled_modes, base_interval_seconds) -> dict:
+            result = await super().proactive_chat(enabled_modes=enabled_modes, base_interval_seconds=base_interval_seconds)
+            self._pushed.append(Turn(kind="unsolicited", text="look at this", end_marker="turn end"))
+            return result
+
+    engine = _engine(tmp_path, page=TwoMessagePage(), max_requests=1)
+    assert await engine._run_session(_session("walk_away", linger=900.0)) is True
+    proactive = [text for _role, kind, text in _conversation(engine) if kind == "proactive"]
+    assert proactive == ["are you there?", "look at this"]
+    assert [item["text"] for item in engine.dialogue[-2:]] == ["are you there?", "look at this"]
+
+
+async def test_a_late_answer_to_an_earlier_message_is_not_recorded_as_proactive(tmp_path):
+    # The wait for r1 timed out; its answer arrives while the next message is
+    # being answered. It keeps its request id, and that is how it is told from
+    # a message NEKO sent on its own.
+    class LatePage(FakePage):
+        async def send_text(self, text: str, *, timeout: float = 0.0) -> Turn:
+            self.sent.append(text)
+            if len(self.sent) == 1:
+                return Turn(kind="reply", request_id="r1", error="timeout", real_seconds=timeout)
+            if len(self.sent) == 2:
+                self._pushed.append(Turn(kind="reply", request_id="r1", text="sorry, here is the answer to m1"))
+            return Turn(kind="reply", request_id=f"r{len(self.sent)}", text=f"reply to {text}", real_seconds=1.0)
+
+    engine = _engine(tmp_path, page=LatePage(), max_requests=0)
+    assert await engine._run_session(_session("close", turns=2)) is True
+    rows = engine.recorder.read_stream("conversation")
+    late = [row for row in rows if row["kind"] == "late_reply"]
+    assert [(row["text"], row["request_id"]) for row in late] == [("sorry, here is the answer to m1", "r1")]
+    assert not [row for row in rows if row["kind"] == "proactive"]
+    assert engine._counts["assistant:late_reply"] == 1 and engine._counts["assistant:proactive"] == 0
+    # She did see it, so it is part of what the next message is written against.
+    assert "sorry, here is the answer to m1" in [item["text"] for item in engine.dialogue]

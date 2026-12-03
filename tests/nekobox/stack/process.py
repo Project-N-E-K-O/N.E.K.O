@@ -7,11 +7,13 @@ servers answer their health check, and wraps the control channel.
 The environment is where isolation starts:
 
 - The storage root and anchor point at the run directory, telemetry is off and
-  the real-data write guard is armed in the child, all through
-  ``tests.process_isolation.child_process_env``. The guard is armed in this
-  process first (``arm_write_guard``): it works out this machine's real data
-  directories and from then on refuses any write below them, here and in the
-  child, and keeps what it refused for the run record.
+  the real-data write guard is armed in the child: the same three things
+  ``tests.process_isolation.child_process_env`` sets, set here directly so
+  that this process imports no product module (see ``build_child_env``). The
+  guard is armed in this process first (``arm_write_guard``): it works out
+  this machine's real data directories and from then on refuses any write
+  below them, here and in the child, and keeps what it refused for the run
+  record.
 - Every port the product reads from the environment is moved off the
   application's defaults, so a sandbox can run next to the real application.
 - Cloud save is off, the community base URL points at a dead loopback port,
@@ -53,6 +55,10 @@ _PORT_ENV = {
 #: Ports the child binds itself; they must be free before it starts.
 _BOUND_PORTS = ("main", "memory", "control", "zmq_session_pub", "zmq_agent_push", "zmq_analyze_push")
 _DROPPED_ENV_PREFIXES = ("NEKO_STORAGE_",)
+#: The variables the product takes its storage root from (selected root and
+#: anchor). The names belong to ``utils/storage/layout.py``; they are spelled
+#: out here so that this process does not have to import the product for them.
+STORAGE_ROOT_ENV = ("NEKO_STORAGE_SELECTED_ROOT", "NEKO_STORAGE_ANCHOR_ROOT")
 _DROPPED_ENV = ("_NEKO_MAIN_SERVER_INITIALIZED", "NEKO_MERGED", "NEKO_LAUNCH_MODE")
 
 
@@ -93,8 +99,16 @@ def pick_ports(plan_for_base, base: int, *, attempts: int = 8, step: int = 100) 
 
 
 def build_child_env(layout: RunPaths, ports: dict[str, int], *, language: str, instance_id: str) -> dict[str, str]:
-    """The environment of the child process. Requires :func:`arm_write_guard` first."""
-    from tests.process_isolation import child_process_env
+    """The environment of the child process. Requires :func:`arm_write_guard` first.
+
+    Sets what ``tests.process_isolation.child_process_env`` sets (storage root,
+    telemetry off, the write guard) without calling it: that helper imports
+    ``utils.storage.layout`` for the two variable names, which brings
+    ``config`` and the product's logger module into this process. The
+    orchestrator imports no product module; a unit test holds the two in step.
+    """
+    from tests import real_data_write_guard
+    from tests.process_isolation import TELEMETRY_OPT_OUT_ENV
 
     env = {
         key: value
@@ -138,7 +152,10 @@ def build_child_env(layout: RunPaths, ports: dict[str, int], *, language: str, i
             "PYTHONUNBUFFERED": "1",
         }
     )
-    env = child_process_env(layout.root, base=env)
+    for variable in STORAGE_ROOT_ENV:
+        env[variable] = str(layout.root)
+    env[TELEMETRY_OPT_OUT_ENV] = "1"
+    env = real_data_write_guard.core.carry_into(env)
     if not env.get("NEKO_TEST_REAL_DATA_ROOTS"):
         raise StackError("the write guard is not armed; call arm_write_guard() before building the child environment")
     return env

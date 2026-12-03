@@ -22,6 +22,9 @@ from typing import Any
 from tests.nekobox import paths
 
 SHARE_LEVELS = ("eager", "normal", "reluctant")
+#: Ids of facts the simulated user made up during a run. The ledger numbers
+#: them; no fact of a persona card or calendar may use the prefix.
+IMPROVISED_PREFIX = "improvised-"
 
 
 class PersonaError(ValueError):
@@ -107,6 +110,8 @@ def parse_persona(persona_raw: dict[str, Any], calendar_raw: dict[str, Any]) -> 
             raise PersonaError(f"fact without id or text near {fact.event_id or 'persona card'}")
         if fact.id in facts_by_id:
             raise PersonaError(f"duplicate fact id {fact.id!r}")
+        if fact.id.startswith(IMPROVISED_PREFIX):
+            raise PersonaError(f"fact id {fact.id!r}: ids starting with {IMPROVISED_PREFIX!r} are given out by the ledger")
         facts_by_id[fact.id] = fact
 
     stable_facts = []
@@ -189,4 +194,4 @@ def load_persona(persona_id: str, *, data_dir: Path | None = None) -> Persona:
     )
 
 
-__all__ = ["Day", "Event", "Fact", "Persona", "PersonaError", "load_persona", "parse_persona"]
+__all__ = ["IMPROVISED_PREFIX", "Day", "Event", "Fact", "Persona", "PersonaError", "load_persona", "parse_persona"]

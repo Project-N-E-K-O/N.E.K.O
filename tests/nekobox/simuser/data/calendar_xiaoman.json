@@ -140,9 +140,16 @@
       "events": [
         {"id": "d12-hangzhou", "time": "day", "share": "eager", "summary": "去杭州出差一天",
          "facts": [
-           {"id": "d12-hangzhou-1", "kind": "event", "text": "今天去杭州出差，早上七点的高铁，晚上九点多才到家"},
+           {"id": "d12-hangzhou-1", "kind": "event", "text": "今天去杭州出差，早上七点的高铁"}
+         ]},
+        {"id": "d12-hangzhou-result", "time": "evening", "share": "eager", "summary": "出差谈完往回走",
+         "facts": [
            {"id": "d12-hangzhou-2", "kind": "event", "text": "和猫砂供应商谈得挺顺利，对方答应把起订量降到五百箱"},
            {"id": "d12-hangzhou-3", "kind": "event", "text": "在杭州东站买了两盒龙井酥带给同事"}
+         ]},
+        {"id": "d12-hangzhou-home", "time": "night", "share": "normal", "summary": "出差到家",
+         "facts": [
+           {"id": "d12-hangzhou-4", "kind": "event", "text": "从杭州出差回来，晚上九点多才到家"}
          ]}
       ]
     },
@@ -198,8 +205,11 @@
       "events": [
         {"id": "d17-launch", "time": "day", "share": "eager", "summary": "春季上新活动上线",
          "facts": [
-           {"id": "d17-launch-1", "kind": "event", "text": "春季上新活动今天上线，第一天销售额比预期高了两成"},
-           {"id": "d17-launch-2", "kind": "event", "text": "盯数据盯到晚上十点才下班"}
+           {"id": "d17-launch-1", "kind": "event", "text": "春季上新活动今天上线，一上午都在盯数据"}
+         ]},
+        {"id": "d17-launch-night", "time": "night", "share": "eager", "summary": "上线第一天收工",
+         "facts": [
+           {"id": "d17-launch-2", "kind": "event", "text": "上新活动第一天销售额比预期高了两成，盯数据盯到晚上十点才下班"}
          ]}
       ]
     },

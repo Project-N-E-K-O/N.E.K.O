@@ -75,6 +75,8 @@ KINDS: tuple[str, ...] = (
     "sql_clock",
 )
 
+_TIMER_CALLS = frozenset({"threading.Timer", "sched.scheduler", "signal.alarm", "signal.setitimer"})
+_TIMER_MODULES = frozenset(call.split(".", 1)[0] for call in _TIMER_CALLS)
 _CPU_CLOCKS = frozenset({"perf_counter", "perf_counter_ns", "process_time", "process_time_ns", "thread_time", "thread_time_ns"})
 _MTIME_FUNCTIONS = frozenset({"getmtime", "getctime", "getatime", "utime"})
 _MTIME_ATTRIBUTES = frozenset({"st_mtime", "st_mtime_ns", "st_ctime", "st_ctime_ns", "st_atime", "st_atime_ns"})
@@ -108,6 +110,9 @@ class _Scanner(ast.NodeVisitor):
         #: local names bound to the ``time`` module or to functions taken from it
         self._time_modules = {"time"}
         self._time_functions: dict[str, str] = {}
+        #: local names bound to a module that has thread timers, and to what was taken from one
+        self._timer_modules = {name: name for name in _TIMER_MODULES}
+        self._timer_names: dict[str, str] = {}
 
     def _add(self, kind: str, node: ast.AST, detail: str) -> None:
         self.found.append((kind, getattr(node, "lineno", 0), detail))
@@ -116,13 +121,30 @@ class _Scanner(ast.NodeVisitor):
         for alias in node.names:
             if alias.name == "time":
                 self._time_modules.add(alias.asname or "time")
+            elif alias.name in _TIMER_MODULES:
+                self._timer_modules[alias.asname or alias.name] = alias.name
         self.generic_visit(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if node.module == "time":
             for alias in node.names:
                 self._time_functions[alias.asname or alias.name] = alias.name
+        elif node.module in _TIMER_MODULES:
+            for alias in node.names:
+                self._timer_names[alias.asname or alias.name] = f"{node.module}.{alias.name}"
         self.generic_visit(node)
+
+    def _timer_call(self, func: ast.AST, name: str) -> str:
+        """The real dotted name when this call starts a thread timer, else ''.
+
+        Sees through ``import threading as th`` and ``from threading import Timer``.
+        """
+        if isinstance(func, ast.Name):
+            resolved = self._timer_names.get(func.id, "")
+        else:
+            head, _, rest = name.partition(".")
+            resolved = f"{self._timer_modules[head]}.{rest}" if head in self._timer_modules and rest else ""
+        return resolved if resolved in _TIMER_CALLS else ""
 
     def visit_Await(self, node: ast.Await) -> None:
         if isinstance(node.value, ast.Call):
@@ -155,8 +177,8 @@ class _Scanner(ast.NodeVisitor):
             self._add("thread_sleep", node, name)
         elif from_time and time_function in _CPU_CLOCKS:
             self._add("real_cpu_clock", node, name)
-        elif name in ("threading.Timer", "sched.scheduler", "signal.alarm", "signal.setitimer"):
-            self._add("thread_timer", node, name)
+        elif self._timer_call(func, name):
+            self._add("thread_timer", node, self._timer_call(func, name))
         elif tail in _MTIME_FUNCTIONS and isinstance(func, ast.Attribute):
             self._add("file_mtime", node, name or tail)
         elif (
@@ -183,8 +205,14 @@ def scan_file(path: Path) -> list[tuple[str, int, str]]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Await) and isinstance(node.value, ast.Call):
             scanner._awaited.add(id(node.value))
-        elif isinstance(node, ast.Call) and _dotted(node.func).startswith("asyncio."):
-            # asyncio.wait_for(event.wait(), 5) / to_thread(queue.get, ...): the inner call is not blocking here.
+        elif (
+            isinstance(node, ast.Call)
+            and _dotted(node.func).startswith("asyncio.")
+            and _dotted(node.func) != "asyncio.to_thread"
+        ):
+            # asyncio.wait_for(event.wait(), 5): the inner call makes a coroutine, it does not block here.
+            # Not so for to_thread: its arguments are worked out in the calling
+            # thread, so to_thread(consume, queue.get(timeout=60)) does block.
             for argument in node.args:
                 if isinstance(argument, ast.Call):
                     scanner._awaited.add(id(argument))

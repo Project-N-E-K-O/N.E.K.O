@@ -24,9 +24,22 @@ from typing import Any
 REAL_APP_PORTS = (48911, 48912)
 
 
-def snapshot(roots: tuple[str, ...] | list[str]) -> dict[str, tuple[int, int]]:
+class Snapshot(dict):
+    """``{file path: (size, mtime_ns)}``, plus what the listing could not read.
+
+    A directory that could not be listed, or a file that could not be looked
+    at, is in ``unreadable``: nothing is known about it, which is not the same
+    as knowing it did not change.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.unreadable: list[str] = []
+
+
+def snapshot(roots: tuple[str, ...] | list[str]) -> Snapshot:
     """Map every file below ``roots`` to ``(size, mtime_ns)``. Missing roots are skipped."""
-    files: dict[str, tuple[int, int]] = {}
+    files = Snapshot()
     for root in roots:
         if not os.path.isdir(root):
             continue
@@ -43,9 +56,9 @@ def snapshot(roots: tuple[str, ...] | list[str]) -> dict[str, tuple[int, int]]:
                                 info = entry.stat(follow_symlinks=False)
                                 files[entry.path] = (info.st_size, info.st_mtime_ns)
                         except OSError:
-                            continue
+                            files.unreadable.append(entry.path)
             except OSError:
-                continue
+                files.unreadable.append(current)
     return files
 
 
@@ -77,9 +90,15 @@ def report(
     real_app_ports_before: list[int],
     real_app_ports_after: list[int],
 ) -> dict[str, Any]:
-    """The real-data section of a run summary."""
+    """The real-data section of a run summary.
+
+    ``clean`` is only true when the whole of every root could be listed both
+    times, nothing differs, and the guard refused nothing. ``complete`` says
+    whether the listing itself was whole.
+    """
     changes = diff(before, after)
     total_changes = sum(len(paths) for paths in changes.values())
+    unreadable = sorted(set(getattr(before, "unreadable", [])) | set(getattr(after, "unreadable", [])))
     return {
         "guarded_roots": list(roots),
         "files_before": len(before),
@@ -88,13 +107,16 @@ def report(
         "removed": changes["removed"][:200],
         "changed": changes["changed"][:200],
         "total_changes": total_changes,
+        "complete": not unreadable,
+        "unreadable": unreadable[:200],
+        "unreadable_count": len(unreadable),
         "refused_writes": [
             {"event": item.get("event"), "path": item.get("path"), "pid": item.get("pid")} for item in refused
         ],
         "real_app_ports_listening_before": real_app_ports_before,
         "real_app_ports_listening_after": real_app_ports_after,
-        "clean": total_changes == 0 and not refused,
+        "clean": total_changes == 0 and not refused and not unreadable,
     }
 
 
-__all__ = ["REAL_APP_PORTS", "diff", "real_app_ports_in_use", "report", "snapshot"]
+__all__ = ["REAL_APP_PORTS", "Snapshot", "diff", "real_app_ports_in_use", "report", "snapshot"]

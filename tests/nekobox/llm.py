@@ -23,6 +23,8 @@ from tests.nekobox.model_config import ModelGroupConfig
 #: HTTP statuses worth another attempt: rate limit and transient server errors.
 RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
 DEFAULT_MAX_ATTEMPTS = 4
+#: Request fields a caller's ``extra_body`` may not add.
+FORBIDDEN_EXTRA_BODY_KEYS = frozenset({"temperature"})
 _BACKOFF_SECONDS = (2.0, 6.0, 15.0)
 
 
@@ -99,6 +101,12 @@ def _reply_text(payload: dict[str, Any]) -> str:
     return ""
 
 
+def _finish_reason(payload: dict[str, Any]) -> str:
+    choices = payload.get("choices")
+    reason = choices[0].get("finish_reason") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
+    return f" (finish_reason={reason})" if isinstance(reason, str) and reason else ""
+
+
 def build_request_body(
     cfg: ModelGroupConfig,
     messages: list[dict[str, Any]],
@@ -115,6 +123,9 @@ def build_request_body(
     if response_format is not None:
         body["response_format"] = response_format
     if extra_body:
+        refused = sorted(key for key in extra_body if key in FORBIDDEN_EXTRA_BODY_KEYS)
+        if refused:
+            raise ValueError(f"extra_body must not set {refused}: nekobox never sends a temperature")
         body.update(extra_body)
     return body
 
@@ -151,6 +162,7 @@ async def chat_completion(
     attempts = 0
     status: int | None = None
     error: str | None = None
+    usage: dict[str, int] = {}
     try:
         while attempts < max_attempts:
             attempts += 1
@@ -166,19 +178,28 @@ async def chat_completion(
                     except ValueError:
                         payload = None
                     if isinstance(payload, dict):
-                        record = LlmCallRecord(
-                            role=role,
-                            model=cfg.model,
-                            ok=True,
-                            attempts=attempts,
-                            duration_ms=int((time.perf_counter() - started) * 1000),
-                            status=status,
-                            **_usage_numbers(payload.get("usage")),
-                        )
-                        if on_call is not None:
-                            on_call(record)
-                        return LlmReply(text=_reply_text(payload), record=record, raw=payload)
-                    error = "response body is not a JSON object"
+                        # Tokens are billed whether or not the reply is usable.
+                        for name, value in _usage_numbers(payload.get("usage")).items():
+                            usage[name] = usage.get(name, 0) + value
+                        text = _reply_text(payload)
+                        if text.strip():
+                            record = LlmCallRecord(
+                                role=role,
+                                model=cfg.model,
+                                ok=True,
+                                attempts=attempts,
+                                duration_ms=int((time.perf_counter() - started) * 1000),
+                                status=status,
+                                **usage,
+                            )
+                            if on_call is not None:
+                                on_call(record)
+                            return LlmReply(text=text, record=record, raw=payload)
+                        # A 200 without text (the output budget went on reasoning,
+                        # a filtered reply): not a reply, and worth another attempt.
+                        error = "reply has no text" + _finish_reason(payload)
+                    else:
+                        error = "response body is not a JSON object"
                 else:
                     # The body of an error response never carries the key, but
                     # keep it short: it ends up in a record file.
@@ -199,6 +220,7 @@ async def chat_completion(
         duration_ms=int((time.perf_counter() - started) * 1000),
         status=status,
         error=error,
+        **usage,
     )
     if on_call is not None:
         on_call(record)
@@ -206,6 +228,7 @@ async def chat_completion(
 
 
 __all__ = [
+    "FORBIDDEN_EXTRA_BODY_KEYS",
     "LlmCallRecord",
     "LlmError",
     "LlmReply",

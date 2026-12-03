@@ -29,6 +29,7 @@ retry wait must not be skipped).
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import os
 import sys
 import time
@@ -49,6 +50,10 @@ _TIMEOUT_FRAME_NAMES = frozenset({"wait_for", "reschedule", "timeout", "timeout_
 _NON_PRODUCT_TOP_LEVEL = frozenset({"tests", ".venv", "venv", "node_modules", ".claude", ".git"})
 
 DEFAULT_WAKE_MIN_DELAY = 30.0
+#: A timer scheduled with ``call_at`` carries a deadline, not a delay; the delay
+#: is worked out from a second clock reading and comes out short by the time
+#: between the two. This much shortfall still counts as reaching the threshold.
+CALL_AT_SLACK = 0.05
 #: Wake points this close after the one being jumped to are taken in the same
 #: step. They still fire in order; their simulated times are off by at most this.
 DEFAULT_COALESCE_SECONDS = 1.0
@@ -86,6 +91,9 @@ class TimerTag:
     origin: str  # "<relative file>:<function>"
     line: int
     delay: float
+    #: True when ``delay`` is what the caller asked for (``call_later``), False
+    #: when it was worked out from a deadline (``call_at``).
+    exact: bool = False
 
 
 @dataclass
@@ -162,6 +170,8 @@ class SimEventLoop(_BaseLoop):  # type: ignore[misc, valid-type]
         self._nb_coalesce_seconds = max(0.0, coalesce_seconds)
         self._nb_busy_probe = busy_probe
         self._nb_tags: dict[int, TimerTag] = {}
+        # The delay call_later() was asked for, on its way down to call_at().
+        self._nb_requested_delay: float | None = None
         # key -> (real start, function name, parked from the start)
         self._nb_executor_jobs: dict[int, tuple[float, str, bool]] = {}
         self._nb_executor_seq = 0
@@ -180,9 +190,21 @@ class SimEventLoop(_BaseLoop):  # type: ignore[misc, valid-type]
 
     # ----------------------------------------------------------------- timers
 
+    def call_later(self, delay, callback, *args, context=None):  # type: ignore[override]
+        # The base class turns the delay into a deadline and hands it to
+        # call_at(). Working the delay back out there needs a second clock
+        # reading, and "30 seconds" would come out as 29.99999: just under a
+        # 30 second threshold. Keep what was asked for.
+        self._nb_requested_delay = delay
+        try:
+            return super().call_later(delay, callback, *args, context=context)
+        finally:
+            self._nb_requested_delay = None
+
     def call_at(self, when, callback, *args, context=None):  # type: ignore[override]
-        tag = self._nb_tag_for(when)
-        if tag.product and tag.delay >= self._nb_wake_min_delay:
+        requested, self._nb_requested_delay = self._nb_requested_delay, None
+        tag = self._nb_tag_for(when, requested)
+        if self._nb_is_wake_point(tag):
             handle = super().call_at(when, self._nb_fire, tag, callback, args, context=context)
         else:
             handle = super().call_at(when, callback, *args, context=context)
@@ -201,8 +223,12 @@ class SimEventLoop(_BaseLoop):  # type: ignore[misc, valid-type]
         self._nb_wakes.append((time.time(), index))
         callback(*args)
 
-    def _nb_tag_for(self, when: float) -> TimerTag:
-        delay = when - self.time()
+    def _nb_is_wake_point(self, tag: TimerTag) -> bool:
+        return tag.product and tag.delay >= self._nb_wake_min_delay - (0.0 if tag.exact else CALL_AT_SLACK)
+
+    def _nb_tag_for(self, when: float, requested: float | None = None) -> TimerTag:
+        exact = requested is not None
+        delay = float(requested) if requested is not None else when - self.time()
         kind = "timer"
         frame = sys._getframe(2)
         depth = 0
@@ -220,7 +246,7 @@ class SimEventLoop(_BaseLoop):  # type: ignore[misc, valid-type]
             frame = frame.f_back
             depth += 1
         if frame is None:
-            return TimerTag(kind=kind, product=False, origin="<unknown>", line=0, delay=delay)
+            return TimerTag(kind=kind, product=False, origin="<unknown>", line=0, delay=delay, exact=exact)
         code = frame.f_code
         product, short = self._nb_classifier.classify(code.co_filename)
         return TimerTag(
@@ -229,6 +255,7 @@ class SimEventLoop(_BaseLoop):  # type: ignore[misc, valid-type]
             origin=f"{short}:{getattr(code, 'co_qualname', code.co_name)}",
             line=frame.f_lineno,
             delay=delay,
+            exact=exact,
         )
 
     def _nb_prune_tags(self) -> None:
@@ -260,12 +287,11 @@ class SimEventLoop(_BaseLoop):  # type: ignore[misc, valid-type]
         """Loop time of the earliest pending wake point, or None."""
         earliest: float | None = None
         tags = self._nb_tags
-        minimum = self._nb_wake_min_delay
         for handle in self._scheduled:
             if handle._cancelled:
                 continue
             tag = tags.get(id(handle))
-            if tag is None or not tag.product or tag.delay < minimum:
+            if tag is None or not self._nb_is_wake_point(tag):
                 continue
             when = handle._when
             if earliest is None or when < earliest:
@@ -275,9 +301,27 @@ class SimEventLoop(_BaseLoop):  # type: ignore[misc, valid-type]
     # --------------------------------------------------------------- executor
 
     def run_in_executor(self, executor, func, *args):  # type: ignore[override]
-        future = super().run_in_executor(executor, func, *args)
         self._nb_executor_seq += 1
         key = self._nb_executor_seq
+        # A job counts as in flight until the function has returned in its
+        # thread, not until the future the caller holds is done: cancelling
+        # that future does not stop the thread. So the function reports its own
+        # return. Only for thread pools: a process pool needs the function
+        # itself (it is pickled), and there the future is all there is to go by.
+        in_thread = executor is None or isinstance(executor, concurrent.futures.ThreadPoolExecutor)
+        entered: list[bool] = []
+        if in_thread:
+
+            def tracked(*call_args):
+                entered.append(True)
+                try:
+                    return func(*call_args)
+                finally:
+                    self._nb_executor_returned(key)
+
+            future = super().run_in_executor(executor, tracked, *args)
+        else:
+            future = super().run_in_executor(executor, func, *args)
         name = getattr(func, "__qualname__", None) or getattr(func, "__name__", None) or type(func).__name__
         wrapped = getattr(func, "func", None)  # functools.partial, as asyncio.to_thread passes
         if wrapped is not None:
@@ -289,8 +333,26 @@ class SimEventLoop(_BaseLoop):  # type: ignore[misc, valid-type]
         self._nb_executor_jobs[key] = (self._nb_clock.real_monotonic(), str(name), str(name) in PARKING_CALLS)
         if self._nb_advance_executor is not None:
             self._nb_advance_executor[str(name)] += 1
-        future.add_done_callback(lambda _future, _key=key: self._nb_executor_done(_key))
+        future.add_done_callback(lambda done, _key=key: self._nb_executor_future_done(_key, done, entered))
         return future
+
+    def _nb_executor_future_done(self, key: int, future: asyncio.Future, entered: list[bool]) -> None:
+        if future.cancelled() and entered:
+            # Cancelled by the caller while the thread is inside the function:
+            # the work goes on, and ``tracked`` reports when it returns. (A job
+            # cancelled before a thread picked it up never runs and is dropped
+            # here. A thread picking it up at this very moment is dropped too;
+            # that is a window of microseconds.)
+            return
+        self._nb_executor_done(key)
+
+    def _nb_executor_returned(self, key: int) -> None:
+        """Called in the worker thread when a tracked function has returned."""
+        try:
+            self.call_soon_threadsafe(self._nb_executor_done, key)
+        except RuntimeError:
+            # The loop is closed: nobody is fast-forwarding any more.
+            pass
 
     def _nb_executor_done(self, key: int) -> None:
         self._nb_executor_jobs.pop(key, None)

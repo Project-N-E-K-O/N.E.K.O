@@ -158,3 +158,59 @@ def test_compare_reports_only_what_exceeds_the_registry():
     assert len(timing_inventory.compare(found, registry)) == 2
     # Fewer than registered is not a problem: removing a blind spot needs no paperwork.
     assert timing_inventory.compare({}, registry) == []
+
+
+def test_scanner_sees_thread_timers_through_import_aliases(tmp_path):
+    found = _scan_source(
+        tmp_path,
+        """
+        import sched
+        import threading as th
+        from signal import alarm, setitimer as arm
+        from threading import Timer
+        from threading import Timer as Later
+        from mylib import Timer as NotATimer, scheduler
+
+        def start(work):
+            Timer(60, work).start()
+            Later(60, work).start()
+            th.Timer(60, work).start()
+            sched.scheduler()
+            alarm(5)
+            arm(0, 5)
+            th.Thread(target=work).start()
+            scheduler()
+        """,
+    )
+    assert found == {"thread_timer": [10, 11, 12, 13, 14, 15]}
+
+
+def test_a_name_from_another_module_is_not_taken_for_a_thread_timer(tmp_path):
+    found = _scan_source(
+        tmp_path,
+        """
+        from mylib import Timer
+
+        def start(work):
+            Timer(60, work).start()
+        """,
+    )
+    assert found == {}
+
+
+def test_arguments_of_to_thread_run_in_the_calling_thread(tmp_path):
+    # to_thread(queue.get, timeout=60) hands the function over: nothing blocks here.
+    # to_thread(consume, queue.get(timeout=60)) calls queue.get first, in this thread.
+    found = _scan_source(
+        tmp_path,
+        """
+        import asyncio
+
+        async def loop(queue, stop, client, consume):
+            await asyncio.to_thread(queue.get, timeout=60)
+            await asyncio.to_thread(consume, queue.get(timeout=60))
+            await asyncio.wait_for(client.get("u", timeout=5), 10)
+            await asyncio.wait_for(stop.wait(), timeout=30)
+        """,
+    )
+    assert found == {"blocking_timeout": [6]}

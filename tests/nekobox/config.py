@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from tests.nekobox import paths
+from tests.nekobox.llm import FORBIDDEN_EXTRA_BODY_KEYS
 
 
 class RunConfigError(ValueError):
@@ -169,6 +170,42 @@ class RunConfig:
         data["start"] = self.start.isoformat(timespec="seconds")
         return data
 
+    def validate(self) -> "RunConfig":
+        """Check what a file and a command-line override can both set. Returns self.
+
+        Every way of building a configuration ends here, so an override cannot
+        slip in a value the file would have been refused for.
+        """
+        name = self.name
+        if not name or name in (".", "..") or any(ch in name for ch in _NAME_FORBIDDEN):
+            # The name becomes a directory below the runs directory, nothing else.
+            raise RunConfigError("'name' must be a short name usable as a directory name (no path separators, no spaces)")
+        if self.days < 1:
+            raise RunConfigError("'days' must be at least 1")
+        if self.start.tzinfo is not None:
+            raise RunConfigError("'start' is local time and takes no UTC offset")
+        extra_body = self.simuser.extra_body
+        if not isinstance(extra_body, dict):
+            raise RunConfigError("'simuser.extra_body' must be an object")
+        refused = sorted(key for key in extra_body if key in FORBIDDEN_EXTRA_BODY_KEYS)
+        if refused:
+            raise RunConfigError(f"'simuser.extra_body' must not set {refused}: nekobox never sends a temperature")
+        return self
+
+
+#: Characters a run name may not contain: path separators, what Windows refuses in a file name, spaces.
+_NAME_FORBIDDEN = '\\/:*?"<>| '
+
+
+def _whole_number(value: Any, key: str) -> int:
+    """An integer out of a configuration value; anything else is a configuration error."""
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        raise RunConfigError(f"{key!r} must be a whole number, not {value!r}")
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise RunConfigError(f"{key!r} must be a whole number, not {value!r}") from exc
+
 
 def _tupled(section_cls: type, values: dict[str, Any]) -> dict[str, Any]:
     """JSON has no tuples; turn lists back into them where the dataclass wants one."""
@@ -205,19 +242,11 @@ def parse_run_config(raw: dict[str, Any], *, source_path: str = "") -> RunConfig
         start = dt.datetime.fromisoformat(str(raw["start"]))
     except (KeyError, ValueError) as exc:
         raise RunConfigError("'start' must be an ISO local datetime such as 2027-03-01T07:30:00") from exc
-    if start.tzinfo is not None:
-        raise RunConfigError("'start' is local time and takes no UTC offset")
-    days = int(raw.get("days", 1))
-    if days < 1:
-        raise RunConfigError("'days' must be at least 1")
-    name = str(raw.get("name") or "").strip()
-    if not name or any(ch in name for ch in '\\/:*?"<>| '):
-        raise RunConfigError("'name' must be a short name usable as a directory name")
-    return RunConfig(
-        name=name,
+    config = RunConfig(
+        name=str(raw.get("name") or "").strip(),
         start=start,
-        days=days,
-        seed=int(raw.get("seed", 20261203)),
+        days=_whole_number(raw.get("days", 1), "days"),
+        seed=_whole_number(raw.get("seed", 20261203), "seed"),
         persona=str(raw.get("persona", "xiaoman")),
         greeting=bool(raw.get("greeting", True)),
         simuser=_section(SimUserModel, raw.get("simuser"), "simuser"),
@@ -229,6 +258,7 @@ def parse_run_config(raw: dict[str, Any], *, source_path: str = "") -> RunConfig
         ports=_section(Ports, raw.get("ports"), "ports"),
         source_path=source_path,
     )
+    return config.validate()
 
 
 def load_run_config(path_or_name: str) -> RunConfig:

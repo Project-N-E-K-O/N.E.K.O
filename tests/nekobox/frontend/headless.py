@@ -353,11 +353,19 @@ class HeadlessFrontend:
                 turn.error = turn.error or ("no reply: " + ",".join(turn.statuses))
                 turn.real_seconds = time.perf_counter() - started
                 return turn
-            # A proactive message or greeting that finished while waiting.
+            # Not the answer to this message: a proactive message or greeting
+            # that finished while waiting (no request id), or the late answer to
+            # an earlier message that timed out (its own request id, which it
+            # keeps so the caller can tell the two apart).
             self._unsolicited.append(turn)
 
     def take_unsolicited(self) -> list[Turn]:
-        """Turns the server pushed on its own (greeting, proactive chat) since the last call."""
+        """Turns nobody was waiting for since the last call.
+
+        Mostly what the server pushed on its own (greeting, proactive chat);
+        those have no ``request_id``. A turn that has one is the late answer to
+        a message whose wait had already timed out.
+        """
         turns = list(self._unsolicited)
         self._unsolicited.clear()
         while not self._turns.empty():

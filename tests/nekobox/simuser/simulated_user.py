@@ -25,7 +25,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from tests.nekobox.llm import LlmCallRecord, LlmError, chat_completion
+from tests.nekobox.llm import LlmCallRecord, LlmError, LlmReply, chat_completion
 from tests.nekobox.model_config import ModelGroupConfig
 from tests.nekobox.simuser.ledger import Ledger
 from tests.nekobox.simuser.persona import Fact, Persona
@@ -44,6 +44,9 @@ SESSION_KIND_TEXT = {
     "evening": "晚上，下班回到家，比较放松，可以多聊一会儿",
     "late_night": "深夜，本来该睡了，睡不着",
 }
+#: Longest message a turn may send. A longer one is asked for again, never cut:
+#: the model reports which facts its message disclosed, and a cut message with
+#: the report of the whole one would put facts into the ledger that NEKO never got.
 MAX_MESSAGE_CHARS = 200
 
 
@@ -72,6 +75,10 @@ class SimUserMessage:
     parse_error: str = ""
     unknown_fact_ids: list[str] = field(default_factory=list)
     record: LlmCallRecord | None = None
+
+    @property
+    def too_long(self) -> bool:
+        return len(self.text) > MAX_MESSAGE_CHARS
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -253,7 +260,12 @@ def _clean_message(text: str, persona: Persona) -> str:
                 text = text[len(prefix) + 1 :].strip()
     if len(text) >= 2 and text[0] in "\"“「" and text[-1] in "\"”」":
         text = text[1:-1].strip()
-    return text[:MAX_MESSAGE_CHARS]
+    return text
+
+
+def _listed(value: Any) -> list[Any]:
+    """A field the model was asked to fill with a list; anything else counts as empty."""
+    return value if isinstance(value, list) else []
 
 
 def interpret_reply(raw: str, persona: Persona, ledger: Ledger, offered_ids: set[str]) -> SimUserMessage:
@@ -268,14 +280,14 @@ def interpret_reply(raw: str, persona: Persona, ledger: Ledger, offered_ids: set
     allowed |= {fact.id for fact in ledger.improvised_facts()}
     revealed: list[str] = []
     unknown: list[str] = []
-    for item in data.get("revealed") or []:
+    for item in _listed(data.get("revealed")):
         fact_id = str(item).strip().strip("[]")
         if fact_id in allowed:
             if fact_id not in revealed:
                 revealed.append(fact_id)
         elif fact_id:
             unknown.append(fact_id)
-    improvised = [str(item).strip() for item in data.get("improvised") or [] if isinstance(item, str) and item.strip()]
+    improvised = [item.strip() for item in _listed(data.get("improvised")) if isinstance(item, str) and item.strip()]
     return SimUserMessage(
         text=text,
         revealed=revealed,
@@ -319,7 +331,29 @@ class SimulatedUser:
             {"role": "system", "content": self._system_prompt(context.character_name)},
             {"role": "user", "content": turn_prompt},
         ]
-        reply = await chat_completion(
+        reply = await self._ask(messages)
+        message = interpret_reply(reply.text, self.persona, self.ledger, offered_ids)
+        if message.too_long:
+            # Asked again once, with the overlong answer in view. Each call is
+            # reported through on_call, so the extra one shows in the run record.
+            messages = messages + [
+                {"role": "assistant", "content": reply.text},
+                {
+                    "role": "user",
+                    "content": f"这一条太长了（{len(message.text)} 个字）。重新写一条，{MAX_MESSAGE_CHARS} 字以内，还是只输出 JSON。",
+                },
+            ]
+            reply = await self._ask(messages)
+            message = interpret_reply(reply.text, self.persona, self.ledger, offered_ids)
+            if message.too_long:
+                raise LlmError(f"simulated user wrote {len(message.text)} characters twice; the limit is {MAX_MESSAGE_CHARS}")
+        message.record = reply.record
+        if not message.text:
+            raise LlmError(f"simulated user produced no message ({message.parse_error})")
+        return message
+
+    async def _ask(self, messages: list[dict[str, Any]]) -> LlmReply:
+        return await chat_completion(
             self.model,
             messages,
             role="simuser",
@@ -327,11 +361,6 @@ class SimulatedUser:
             extra_body=self.extra_body,
             on_call=self.on_call,
         )
-        message = interpret_reply(reply.text, self.persona, self.ledger, offered_ids)
-        message.record = reply.record
-        if not message.text:
-            raise LlmError(f"simulated user produced no message ({message.parse_error})")
-        return message
 
     def record(self, message: SimUserMessage, context: TurnContext) -> int:
         """Write what this message disclosed into the ledger. Returns the number of entries."""

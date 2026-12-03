@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import importlib
 import json
+import os
 import pkgutil
 import subprocess
 import sys
@@ -12,11 +13,13 @@ from pathlib import Path
 import pytest
 
 import tests.nekobox
-from tests.nekobox import keys, loops, paths, realroot
+from tests.nekobox import __main__ as cli
+from tests.nekobox import atomic_io, keys, loops, paths, realroot
 from tests.nekobox.config import Ports, RunConfigError, load_run_config, parse_run_config
 from tests.nekobox.frontend.headless import HeadlessFrontend
 from tests.nekobox.recorder import RunRecorder
 from tests.nekobox.stack import instrument, provision
+from tests.nekobox.stack import process as stack_process
 from tests.process_isolation import child_process_env
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -42,20 +45,34 @@ def test_nothing_of_the_old_testbench_is_left_importable():
     names = _module_names()
     removed = ("pipeline", "routers", "sandbox", "virtual_clock", "session_store", "chat_runner", "memory_runner")
     assert not [name for name in names if name.rsplit(".", 1)[-1] in removed]
-    assert not (REPO_ROOT / "tests" / "testbench").exists()
+    # A checkout that had the old directory keeps it after switching branches
+    # (git leaves untracked caches and local data behind), so "is it gone" is
+    # asked of its source files, not of the directory.
+    leftover = REPO_ROOT / "tests" / "testbench"
+    assert not leftover.exists() or not list(leftover.rglob("*.py"))
 
 
 def test_orchestrator_side_imports_no_product_module(tmp_path):
     # The parent process must be able to plan and drive a run without building
     # a ConfigManager or a product logger; only the child loads the product.
+    # That covers what it does to start a run, not only what it imports at the
+    # top: arming the write guard, laying out the run directory, and building
+    # the child's environment.
     code = (
         "import json, sys\n"
+        "from pathlib import Path\n"
         "import tests.nekobox.engine, tests.nekobox.__main__, tests.nekobox.judge.judge_runner\n"
+        "from tests.nekobox.config import Ports\n"
+        "from tests.nekobox.stack import process, provision\n"
+        "process.arm_write_guard()\n"
+        "layout = provision.provision(Path(sys.argv[1]), core_api='free', assist_api='free', character_name='Nana',\n"
+        "    language='zh-CN', user_profile={'profile_name': 'Mia', 'gender': 'f', 'nickname': 'Mimi'})\n"
+        "env = process.build_child_env(layout, Ports().plan(), language='zh-CN', instance_id='import-check')\n"
         "tops = ('app', 'main_logic', 'main_routers', 'memory', 'utils', 'config', 'plugin', 'services')\n"
         "print(json.dumps(sorted(name for name in sys.modules if name.split('.')[0] in tops)))\n"
     )
     completed = subprocess.run(
-        [sys.executable, "-c", code],
+        [sys.executable, "-c", code, str(tmp_path / "run")],
         cwd=REPO_ROOT,
         env=child_process_env(tmp_path / "runtime"),
         capture_output=True,
@@ -65,6 +82,27 @@ def test_orchestrator_side_imports_no_product_module(tmp_path):
     )
     assert completed.returncode == 0, completed.stderr[-3000:]
     assert json.loads(completed.stdout.strip().splitlines()[-1]) == []
+
+
+def test_child_environment_carries_what_the_shared_isolation_helper_sets(tmp_path):
+    # build_child_env spells out the storage-root variables instead of calling
+    # child_process_env (which imports the product for their names). If the
+    # helper ever sets something else, or the product renames a variable, this
+    # is where it shows.
+    from utils.storage.layout import NEKO_STORAGE_ANCHOR_ROOT_ENV, NEKO_STORAGE_SELECTED_ROOT_ENV
+
+    assert set(stack_process.STORAGE_ROOT_ENV) == {NEKO_STORAGE_SELECTED_ROOT_ENV, NEKO_STORAGE_ANCHOR_ROOT_ENV}
+    layout = provision.run_paths(tmp_path / "run")
+    stack_process.arm_write_guard()
+    env = stack_process.build_child_env(layout, Ports().plan(), language="zh-CN", instance_id="t")
+    shared = child_process_env(layout.root, base={})
+    assert shared, "the shared helper sets nothing?"
+    for key, value in shared.items():
+        if key == "PYTHONPATH":
+            # The guard's directory is in front of whatever the path already held.
+            assert env[key].split(os.pathsep)[: len(value.split(os.pathsep))] == value.split(os.pathsep)
+        else:
+            assert env.get(key) == value, key
 
 
 def test_judge_material_loads_its_shipped_schemas():
@@ -112,6 +150,55 @@ def test_config_rejects_unknown_keys_and_zoned_start():
         parse_run_config({**base, "name": "a/b"})
     with pytest.raises(RunConfigError):
         parse_run_config({**base, "days": 0})
+
+
+def test_config_numbers_that_are_not_numbers_are_configuration_errors():
+    base = {"name": "x", "start": "2027-03-01T07:30:00"}
+    assert parse_run_config({**base, "days": "3", "seed": 7.0}).days == 3
+    for key, value in (("days", "abc"), ("days", None), ("days", 1.5), ("days", True), ("seed", "seven"), ("seed", [7])):
+        with pytest.raises(RunConfigError, match=key):
+            parse_run_config({**base, key: value})
+
+
+def test_config_refuses_a_temperature_for_the_simulated_user():
+    base = {"name": "x", "start": "2027-03-01T07:30:00"}
+    assert parse_run_config({**base, "simuser": {"extra_body": {"reasoning_effort": "low"}}}).simuser.extra_body
+    with pytest.raises(RunConfigError, match="temperature"):
+        parse_run_config({**base, "simuser": {"extra_body": {"temperature": 0.7}}})
+    with pytest.raises(RunConfigError, match="extra_body"):
+        parse_run_config({**base, "simuser": {"extra_body": ["temperature"]}})
+
+
+def _cli_load(*arguments: str):
+    parser_arguments = ["plan", "--config", "one_day", *arguments]
+    return cli.main(parser_arguments)
+
+
+def test_command_line_overrides_pass_the_same_checks_as_the_file(capsys):
+    assert _cli_load("--days", "2", "--name", "two-days", "--seed", "0") == 0
+    assert "day  2" in capsys.readouterr().out
+    # Each of these used to slip through: 0 was dropped as "not given", a
+    # negative number reached the scheduler, a path left the runs directory.
+    for arguments, said in (
+        (("--days", "0"), "'days' must be at least 1"),
+        (("--days", "-1"), "'days' must be at least 1"),
+        (("--name", "../outside"), "directory name"),
+        (("--name", "C:" + chr(92) + "elsewhere"), "directory name"),
+        (("--name", ".."), "directory name"),
+        (("--name", " "), "directory name"),
+        (("--start", "next tuesday"), "--start"),
+        (("--start", "2027-03-01T07:30:00+08:00"), "UTC offset"),
+    ):
+        assert _cli_load(*arguments) == 2, arguments
+        assert said in capsys.readouterr().err, arguments
+
+
+def test_a_run_directory_is_always_a_plain_child_of_the_runs_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "runs_dir", lambda: tmp_path / "runs")
+    assert provision.new_run_dir("day1").parent == tmp_path / "runs"
+    for name in ("../outside", "a/b", "", "..", str(tmp_path / "abs")):
+        with pytest.raises(provision.ProvisionError, match="plain directory name"):
+            provision.new_run_dir(name)
 
 
 def test_config_lists_become_tuples_and_override_defaults():
@@ -308,6 +395,64 @@ def test_real_data_report_is_clean_only_without_changes_or_refusals(tmp_path):
                               refused=[{"event": "open", "path": "x", "pid": 1}],
                               real_app_ports_before=[], real_app_ports_after=[])
     assert refused["clean"] is False
+
+
+def test_a_directory_that_could_not_be_listed_is_not_reported_as_unchanged(tmp_path, monkeypatch):
+    root = tmp_path / "N.E.K.O"
+    (root / "memory").mkdir(parents=True)
+    (root / "locked").mkdir()
+    (root / "memory" / "a.json").write_text("{}", encoding="utf-8")
+    whole = realroot.snapshot([str(root)])
+    assert whole.unreadable == []
+    real_scandir = os.scandir
+
+    def scandir(path):
+        if os.path.basename(path) == "locked":
+            raise PermissionError(13, "Access is denied", path)
+        return real_scandir(path)
+
+    monkeypatch.setattr(realroot.os, "scandir", scandir)
+    before = realroot.snapshot([str(root)])
+    after = realroot.snapshot([str(root)])
+    assert before.unreadable == [str(root / "locked")] and len(before) == 1
+    report = realroot.report(roots=[str(root)], before=before, after=after, refused=[],
+                             real_app_ports_before=[], real_app_ports_after=[])
+    # Nothing differs between the two listings, and still this is not "clean":
+    # one subtree was never looked at.
+    assert report["total_changes"] == 0
+    assert report["complete"] is False and report["unreadable"] == [str(root / "locked")]
+    assert report["clean"] is False
+    complete = realroot.report(roots=[str(root)], before=whole, after=whole, refused=[],
+                               real_app_ports_before=[], real_app_ports_after=[])
+    assert complete["complete"] is True and complete["clean"] is True
+
+
+def test_two_writers_of_one_file_never_share_a_temporary_file(tmp_path, monkeypatch):
+    # The second writer starts and finishes while the first is about to move
+    # its temporary file into place. With one shared "<target>.tmp" the second
+    # would have overwritten and then moved away the first one's file.
+    target = tmp_path / "schemas" / "mine.json"
+    moved: list[Path] = []
+    real_replace = os.replace
+
+    def replace(source, destination):
+        moved.append(Path(source))
+        if len(moved) == 1:
+            atomic_io.atomic_write_json(target, {"writer": "second"})
+        real_replace(source, destination)
+
+    monkeypatch.setattr(atomic_io.os, "replace", replace)
+    atomic_io.atomic_write_json(target, {"writer": "first"})
+    assert len(moved) == 2 and moved[0] != moved[1]
+    assert all(source.parent == target.parent for source in moved)
+    # The replace that came last wins, with its writer's whole payload ...
+    assert json.loads(target.read_text(encoding="utf-8")) == {"writer": "first"}
+    # ... and nobody left a temporary file behind, also not after a failed write.
+    with pytest.raises(TypeError):
+        atomic_io.atomic_write_json(target, {"not": {1, 2}})
+    atomic_io.atomic_write_bytes(target.with_name("blob.bin"), b"x")
+    atomic_io.atomic_write_gzip_json(target.with_name("blob.json.gz"), {"a": 1})
+    assert sorted(path.name for path in target.parent.iterdir()) == ["blob.bin", "blob.json.gz", "mine.json"]
 
 
 # -------------------------------------------------------------- child-side pieces

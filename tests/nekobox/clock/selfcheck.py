@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import concurrent.futures
 import datetime as dt
 import importlib.util
 import json
@@ -34,6 +35,12 @@ import time
 
 
 async def periodic(interval, log):
+    while True:
+        await asyncio.sleep(interval)
+        log.append(time.time())
+
+
+async def at_threshold(interval, log):
     while True:
         await asyncio.sleep(interval)
         log.append(time.time())
@@ -142,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
     async def scenario() -> None:
         every_40: list[float] = []
         every_300: list[float] = []
+        every_10: list[float] = []
         timeouts_60: list[float] = []
         polled = [0]
         in_flight: list[tuple[float, float]] = []
@@ -151,6 +159,8 @@ def main(argv: list[str] | None = None) -> int:
         tasks = [
             asyncio.create_task(fake.periodic(40.0, every_40)),
             asyncio.create_task(fake.periodic(300.0, every_300)),
+            # Exactly the wake threshold of this loop: must still be stepped to.
+            asyncio.create_task(fake.at_threshold(10.0, every_10)),
             asyncio.create_task(fake.poller(0.5, polled)),
             asyncio.create_task(fake.interruptible(60.0, stop, timeouts_60)),
             asyncio.create_task(fake.call_in_flight(100.0, 0.3, busy, in_flight)),
@@ -175,6 +185,8 @@ def main(argv: list[str] | None = None) -> int:
         result["every_40_gaps"] = [round(b - a, 3) for a, b in zip(every_40, every_40[1:])]
         result["every_40_first_offset"] = round(every_40[0] - started_sim, 3) if every_40 else None
         result["every_300_count"] = len(every_300)
+        result["every_10_count"] = len(every_10)
+        result["every_10_gaps"] = sorted({round(b - a, 1) for a, b in zip(every_10, every_10[1:])})
         result["timeouts_60_count"] = len(timeouts_60)
         result["polled"] = polled[0]
         result["in_flight"] = [round(end - begin, 3) for begin, end in in_flight]
@@ -186,6 +198,26 @@ def main(argv: list[str] | None = None) -> int:
         result["wakes"] = counts
         result["executor_jobs"] = loop.nb_executor_jobs()
         result["quiet_after"] = await loop.wait_quiet(max_real_seconds=5.0)
+
+        # A job whose future the caller cancels goes on running in its thread.
+        abandoned = loop.run_in_executor(None, real_sleep, 0.6)
+        await asyncio.sleep(0.1)
+        abandoned.cancel()
+        await asyncio.sleep(0.1)
+        result["busy_while_a_cancelled_job_still_runs"] = loop._nb_executor_busy()
+        await asyncio.sleep(0.8)
+        result["busy_after_the_cancelled_job_returned"] = loop._nb_executor_busy()
+        # A job cancelled before any thread picked it up never runs at all.
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        first = loop.run_in_executor(pool, real_sleep, 0.3)
+        queued = loop.run_in_executor(pool, real_sleep, 30.0)
+        queued.cancel()
+        await first
+        await asyncio.sleep(0.05)
+        result["jobs_after_a_queued_job_was_cancelled"] = [
+            job["func"] for job in loop.nb_executor_jobs() if not job["parked"]
+        ]
+        pool.shutdown(wait=True)
         stop.set()
         blocking_queue.put(None)  # release the parked reader so the process can exit
         for task in tasks:

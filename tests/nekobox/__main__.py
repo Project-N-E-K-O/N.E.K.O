@@ -20,21 +20,27 @@ import sys
 
 from tests.nekobox import keys, paths, realroot
 from tests.nekobox.config import RunConfig, RunConfigError, load_run_config
-from tests.nekobox.schedule import build_schedule, summarize
+from tests.nekobox.schedule import ScheduleError, build_schedule, summarize
 from tests.nekobox.simuser.persona import PersonaError, load_persona
 
 
 def _load(args: argparse.Namespace) -> RunConfig:
     config = load_run_config(args.config)
-    if getattr(args, "days", None):
-        config.days = int(args.days)
-    if getattr(args, "start", None):
-        config.start = dt.datetime.fromisoformat(args.start)
-    if getattr(args, "name", None):
-        config.name = args.name
-    if getattr(args, "seed", None) is not None:
-        config.seed = int(args.seed)
-    return config
+    # "is not None", not truthiness: ``--days 0`` is a mistake to report, not an
+    # override to drop while the run quietly uses the file's number of days.
+    if args.days is not None:
+        config.days = args.days
+    if args.start is not None:
+        try:
+            config.start = dt.datetime.fromisoformat(args.start)
+        except ValueError as exc:
+            raise RunConfigError("--start must be an ISO local datetime such as 2027-03-01T07:30:00") from exc
+    if args.name is not None:
+        config.name = args.name.strip()
+    if args.seed is not None:
+        config.seed = args.seed
+    # The overrides go through the same checks as the file they replace.
+    return config.validate()
 
 
 def _print_summary(summary: dict) -> None:
@@ -62,7 +68,9 @@ def _print_summary(summary: dict) -> None:
     forward = summary["fast_forward"]
     line("fast-forward", f"{forward['jumped_sim_seconds'] / 3600:.1f} simulated hours in {forward['steps']} steps, {forward['real_seconds']:.0f} real s")
     line("truth ledger", summary["ledger"])
-    line("real data untouched", summary["real_data"]["clean"])
+    real_data = summary["real_data"]
+    unreadable = real_data.get("unreadable_count", 0)
+    line("real data untouched", f"{real_data['clean']}" + (f" (check incomplete: {unreadable} unreadable)" if unreadable else ""))
     worked = [row["loop"] for row in summary["loops"] if row["work_log_lines"]]
     line("loops that logged work", ", ".join(worked) or "none")
     print("  summary file: " + summary["run_dir"] + "/record/summary.json")
@@ -150,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.handler(args)
-    except RunConfigError as exc:
+    except (RunConfigError, ScheduleError) as exc:
         print(f"nekobox: {exc}", file=sys.stderr)
         return 2
 
