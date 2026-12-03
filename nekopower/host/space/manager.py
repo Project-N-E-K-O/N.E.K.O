@@ -1777,12 +1777,14 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         ) or (note.external_tainted and not force_pending)
         # Clear retired tombstone only after replacement proof is actually saved on disk.
         should_clear_tombstone = bool(
-            hit_retired_tombstone and not force_pending and (known.confidence == VERIFIED or has_file_vouch)
+            hit_retired_tombstone
+            and not force_pending
+            and (known.confidence == VERIFIED or has_file_vouch or seen >= SPACE_SEEN_TO_TAKE_EFFECT)
         )
         # Independent multi-witness activation/revival supersedes prior single-call
-        # downgrade markers so an expired call-audit note revived by sightings does
-        # not keep its stale ``call_verified_at`` and expire again on next upkeep.
-        if not force_pending and not call_vouched and seen >= SPACE_SEEN_TO_TAKE_EFFECT:
+        # downgrade markers so an entry corroborated by >= SPACE_SEEN_TO_TAKE_EFFECT
+        # independent commissions is permanent even if call_evidence is also present.
+        if not force_pending and seen >= SPACE_SEEN_TO_TAKE_EFFECT:
             known = replace(known, clear_call_audit=True, call_vouched=False, call_evidence="", call_verified_at="")
         elif not force_pending and call_vouched:
             known = replace(known, call_vouched=True)

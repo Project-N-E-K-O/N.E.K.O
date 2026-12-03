@@ -303,7 +303,8 @@ async def test_call_audit_ttl_expiry_revival_upgrade_and_retired_tombstones(
     assert expired.outdated == CALL_AUDIT_TTL_OUTDATED
     assert "quote-format" not in await space.read_index(stray_scope("finance"))
 
-    # Fresh clean call-audit re-corroboration revives it automatically.
+    # Fresh clean call-audit re-corroboration by a second independent commission revives
+    # and graduates it out of single-witness call_audit TTL.
     revive_reply = await space.submit(
         _commission(id="c2"),
         _lesson("Quote format", "Prices are returned in cents.", confidence="observed", topic="finance"),
@@ -312,18 +313,27 @@ async def test_call_audit_ttl_expiry_revival_upgrade_and_retired_tombstones(
     assert "in effect again" in revive_reply
     revived = await space.read_entry("quote-format", stray_scope("finance"))
     assert revived is not None and revived.status == ENTRY_ACTIVE
+    assert revived.evidence_kind == "" and revived.call_evidence == ""
 
-    # Upgrading to verified clears call_audit metadata so 60-day TTL no longer expires it.
+    # Upgrading a single-witness call_audit entry to verified clears call_audit metadata
+    # so 60-day TTL no longer expires it.
     await space.submit(
-        _commission(id="c3"),
-        _lesson("Quote format", "Verified in code.", confidence="verified", topic="finance"),
+        _commission(id="c3-call"),
+        _lesson("Single call note", "Single commission call-backed fact.", confidence="observed", topic="finance"),
+        call_evidence=call_ev,
     )
-    upgraded = await space.read_entry("quote-format", stray_scope("finance"))
+    before_upgrade = await space.read_entry("single-call-note", stray_scope("finance"))
+    assert before_upgrade is not None and before_upgrade.evidence_kind == EVIDENCE_KIND_CALL_AUDIT
+    await space.submit(
+        _commission(id="c3-call"),
+        _lesson("Single call note", "Verified in code.", confidence="verified", topic="finance"),
+    )
+    upgraded = await space.read_entry("single-call-note", stray_scope("finance"))
     assert upgraded is not None and upgraded.evidence_kind == "" and upgraded.call_evidence == ""
     clock.now += SPACE_CALL_AUDIT_TTL_SECONDS + 86400.0 * 10
     outcome2 = await space.check_evidence()
     assert outcome2["expired"] == 0
-    still_active = await space.read_entry("quote-format", stray_scope("finance"))
+    still_active = await space.read_entry("single-call-note", stray_scope("finance"))
     assert still_active is not None and still_active.status == ENTRY_ACTIVE
     assert "[call-verified" not in await space.brief(DEFAULT_PROJECT, topic="finance")
 
@@ -832,7 +842,8 @@ async def test_coderabbit_round2_space_and_call_audit_regressions(
     assert "kept" in verified_reply
     monkeypatch.undo()
 
-    # 6. _tidy_merge keeps the newer call_verified_at / call_evidence pair.
+    # 6. _tidy_merge keeps the newer call_verified_at / call_evidence pair when still single-witness
+    #    (same commission), while promoting independent multi-witness merges to permanent.
     t_old = clock.now - 40 * 86400
     t_new = clock.now - 2 * 86400
     await space.submit(
@@ -841,7 +852,7 @@ async def test_coderabbit_round2_space_and_call_audit_regressions(
         call_evidence=("plugin", "m:new", t_new),
     )
     await space.submit(
-        _commission(id="c-m2"),
+        _commission(id="c-m1"),
         _lesson("Merge B", "Second call-backed note.", confidence="observed", topic="merge-t"),
         call_evidence=("plugin", "m:old", t_old),
     )
@@ -854,6 +865,7 @@ async def test_coderabbit_round2_space_and_call_audit_regressions(
     assert m_res == "made"
     merged_entry = await space.read_entry("merge-a", stray_scope("merge-t"))
     assert merged_entry is not None
+    assert merged_entry.evidence_kind == EVIDENCE_KIND_CALL_AUDIT
     assert merged_entry.call_verified_at == datetime.fromtimestamp(t_new, tz=timezone.utc).strftime("%Y-%m-%d")
     assert "m:new" in merged_entry.call_evidence
 
@@ -1038,6 +1050,77 @@ async def test_coderabbit_round2_space_and_call_audit_regressions(
     rp_survivor = await space.read_entry("older-perm-note", stray_scope("perm-merge-rev"))
     assert rp_survivor is not None and rp_survivor.status == ENTRY_ACTIVE
     assert rp_survivor.evidence_kind == "" and rp_survivor.call_verified_at == "" and rp_survivor.call_evidence == ""
+
+    # 13. Pending-to-active merge (_tidy_count_in): counting an independent untainted pending
+    #     note into an active call-audit entry reaches SPACE_SEEN_TO_TAKE_EFFECT and MUST clear
+    #     call_audit TTL markers; same-commission pending MUST keep call_audit TTL.
+    await space.submit(
+        _commission(id="c-pa-1"),
+        _lesson("Call Active Note", "Original call-backed observation.", confidence="observed", topic="pend-count"),
+        call_evidence=("plugin", "ops:check", clock.now),
+    )
+    await space.submit(
+        _commission(id="c-pa-1"),
+        _lesson("Same Comm Pending", "Same commission follow-up.", confidence="observed", topic="pend-count"),
+    )
+    pc_layer1 = await space.read_layer(STRAY_LAYER_SENTINEL)
+    pc_res1, _ = await space.tidy_entries(
+        STRAY_LAYER_SENTINEL,
+        {"op": "merge", "from": "pend-count:same-comm-pending", "into": "pend-count:call-active-note"},
+        pc_layer1.marks,
+    )
+    assert pc_res1 == "made"
+    after_same = await space.read_entry("call-active-note", stray_scope("pend-count"))
+    assert after_same is not None and after_same.evidence_kind == EVIDENCE_KIND_CALL_AUDIT
+
+    await space.submit(
+        _commission(id="c-pa-2"),
+        _lesson("Other Comm Pending", "Independent witness observation.", confidence="observed", topic="pend-count"),
+    )
+    pc_layer2 = await space.read_layer(STRAY_LAYER_SENTINEL)
+    pc_res2, _ = await space.tidy_entries(
+        STRAY_LAYER_SENTINEL,
+        {"op": "merge", "from": "pend-count:other-comm-pending", "into": "pend-count:call-active-note"},
+        pc_layer2.marks,
+    )
+    assert pc_res2 == "made"
+    after_other = await space.read_entry("call-active-note", stray_scope("pend-count"))
+    assert after_other is not None and after_other.status == ENTRY_ACTIVE
+    assert after_other.seen >= 2
+    assert after_other.evidence_kind == "" and after_other.call_verified_at == "" and after_other.call_evidence == ""
+
+    # Two independent call-audit active entries merged together also promote to permanent.
+    await space.submit(
+        _commission(id="c-2call-1"),
+        _lesson("Call One", "First independent call note.", confidence="observed", topic="two-calls"),
+        call_evidence=("plugin", "ops:a", clock.now),
+    )
+    await space.submit(
+        _commission(id="c-2call-2"),
+        _lesson("Call Two", "Second independent call note.", confidence="observed", topic="two-calls"),
+        call_evidence=("plugin", "ops:b", clock.now),
+    )
+    tc_layer = await space.read_layer(STRAY_LAYER_SENTINEL)
+    tc_res, _ = await space.tidy_entries(
+        STRAY_LAYER_SENTINEL,
+        {"op": "merge", "from": "two-calls:call-two", "into": "two-calls:call-one"},
+        tc_layer.marks,
+    )
+    assert tc_res == "made"
+    tc_entry = await space.read_entry("call-one", stray_scope("two-calls"))
+    assert tc_entry is not None and tc_entry.seen >= 2
+    assert tc_entry.evidence_kind == "" and tc_entry.call_verified_at == ""
+
+    # Advancing past 60d TTL MUST NOT expire either independently corroborated entry.
+    clock.now += SPACE_CALL_AUDIT_TTL_SECONDS + 5 * 86400
+    await space.check_evidence()
+    pa_post_ttl = await space.read_entry("call-active-note", stray_scope("pend-count"))
+    assert pa_post_ttl is not None and pa_post_ttl.status == ENTRY_ACTIVE
+    assert "call-active-note.md" in await space.read_index(stray_scope("pend-count"))
+    tc_post_ttl = await space.read_entry("call-one", stray_scope("two-calls"))
+    assert tc_post_ttl is not None and tc_post_ttl.status == ENTRY_ACTIVE
+    assert "call-one.md" in await space.read_index(stray_scope("two-calls"))
+
 
 
 

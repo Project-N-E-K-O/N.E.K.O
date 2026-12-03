@@ -65,6 +65,7 @@ from .markdown import (
     _days_of,
     _status_of,
     _listed,
+    _seen_in,
     _points_at,
     _with_line_first,
     _lines_as_text,
@@ -438,13 +439,20 @@ class TidyMixin:
         if not self._fits_into(holds, said, source.updated):
             raise _NotMade(f"{target.id} would say too much with what {source.id} says")
         # Both in effect, or both pending.
+        from config.nekopower_settings import SPACE_SEEN_TO_TAKE_EFFECT
+
         pending = target.status == ENTRY_PENDING
         rested, untold = _space_facade._recorded(source.evidence, source.evidence_outside, allowed)
         either_permanent = not pending and (
             (source.status == ENTRY_ACTIVE and source.evidence_kind != EVIDENCE_KIND_CALL_AUDIT)
             or (target.status == ENTRY_ACTIVE and target.evidence_kind != EVIDENCE_KIND_CALL_AUDIT)
         )
-        if either_permanent:
+        target_seen_by = target.seen_by or target.sources
+        source_seen_by = source.seen_by or source.sources
+        new_witnesses = [obs for obs in dict.fromkeys(source_seen_by) if obs and obs not in target_seen_by]
+        combined_seen = max(target.seen + len(new_witnesses), source.seen)
+        promote_permanent = either_permanent or (not pending and combined_seen >= SPACE_SEEN_TO_TAKE_EFFECT)
+        if promote_permanent:
             best_call_ev = ""
             best_call_at = ""
         else:
@@ -468,7 +476,7 @@ class TidyMixin:
             call_evidence=best_call_ev,
             call_verified_at=best_call_at,
             call_vouched=bool(best_call_ev),
-            clear_call_audit=either_permanent,
+            clear_call_audit=promote_permanent,
         )
         into: Entry = target
         # Each text is written only into the entry as it was shown, or as
@@ -747,17 +755,26 @@ class TidyMixin:
         changed since the model was shown them. Returns the marks of what
         both say then.
         """
-        from config.nekopower_settings import SPACE_CONSOLIDATE_REASON_MAX_TOKENS
+        from config.nekopower_settings import SPACE_CONSOLIDATE_REASON_MAX_TOKENS, SPACE_SEEN_TO_TAKE_EFFECT
 
         directory = self._paths().memory_dir(project)
         today = _date(self._clock())
-        seen = _Known(confidence="", seen_before=pending.seen_by)
         p_key = pending_key or pending.id
         i_key = into_key or into.id
 
         def count(document: _Document) -> None:
             # Nobody new to count is no failure: the guess was its own commission's.
-            _keep_known(document, seen)
+            # When the counted independent sightings reach the permanent-activation
+            # threshold, clear any single-witness call_audit TTL markers so the
+            # corroborated entry does not expire on its original call date.
+            seen_by = _listed(document, "seen_by") or _listed(document, "sources")
+            base_seen = _seen_in(document) if document.get("seen") else max(len(seen_by), 1)
+            new_witnesses = [obs for obs in dict.fromkeys(pending.seen_by) if obs and obs not in seen_by]
+            meets_threshold = (base_seen + len(new_witnesses)) >= SPACE_SEEN_TO_TAKE_EFFECT
+            _keep_known(
+                document,
+                _Known(confidence="", seen_before=pending.seen_by, clear_call_audit=meets_threshold),
+            )
 
         def expire(document: _Document) -> None:
             document.set("status", ENTRY_EXPIRED)
