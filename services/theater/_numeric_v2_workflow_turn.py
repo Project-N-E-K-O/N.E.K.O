@@ -1542,6 +1542,8 @@ async def _execute_numeric_v2_turn_impl(
     authored_recovery_receipt: tuple[TurnOutcomeV2, dict[str, Any]] | None = None
     authored_invitation_recovered = False
     cited_dialogue_recovered = False
+    # True only while the cited crop's replacement body is being audited.
+    cropping_authority = False
     recovery_author_original_conflict = False
 
     def is_authored_recovery(candidate: Mapping[str, Any]) -> bool:
@@ -1631,6 +1633,10 @@ async def _execute_numeric_v2_turn_impl(
                     (discovery_collection_open or _wf.optimized_turn_enabled() and adopted_completion_facts is not None)
                     and not _wf.numeric_v2_options.MODEL_REVIEWS_ENABLED
                     and not cited_dialogue_recovered
+                    # A cropped body is never the draft its completion evidence belonged
+                    # to; neither the recheck nor the delivered crop may bind or approve results.
+                    and not cropping_authority
+                    and not diagnostics.get("player_authority_crops")
                     and module_options.get("evaluator") and module_options.get("review_contract")
                     and not module_options.get("review") and kwargs.get("session") is current.session
                     and kwargs.get("target_node") is None and not kwargs.get("terminal_input_closed")
@@ -2159,17 +2165,25 @@ async def _execute_numeric_v2_turn_impl(
                 and set(remaining_problems) <= {_wf._PLAYER_AUTHORITY_RULE, *(rule for rule in remaining_problems
                                                  if rule.startswith("本轮未授权换幕"))}
                 and not module_options.get("review") and not current.session.transition_offered
-                and not outcome.ledger_event.get("fact_operations")
+                and not outcome.ledger_event.get("fact_operations") and not performance.get("fact_candidates")
+                # A completed scene keeps the ordinary rejection: deleting the cited clause
+                # could still complete it while hiding its result from the player.
+                and outcome.ledger_event.get("scene_complete") is not True
                 and authored_recovery_receipt is None and reviewed_transition_source is None
                 and not deferred_delivery_claims and not approved_delivery_claims and adopted_completion_facts is None
-                and not cited_dialogue_recovered and not diagnostics.get("player_authority_crops")):
+                and not cited_dialogue_recovered and not diagnostics.get("player_authority_crop_attempts")):
             cropped = _wf._cited_player_authority_crop(performance, contract_findings.get(contract_key(performance), []),
                 rules=set(remaining_problems), dialogue_policy=outcome.session.dialogue_policy)
+            diagnostics["player_authority_crop_attempts"] = 1
             if cropped is not None:
-                diagnostics["player_authority_crops"] = 1
                 actor_publishes_transition_offer = reviewed_transition_offered = False
                 _wf.trace_event("contract.player_authority_cropped", candidate=cropped)
-                performance, remaining_problems = await checked_delivery(cropped)
+                cropping_authority = True
+                try:
+                    performance, remaining_problems = await checked_delivery(cropped)
+                finally:
+                    cropping_authority = False
+                diagnostics["player_authority_crops"] = int(not remaining_problems)
         if remaining_problems:
             recovered = recover_authored_transition("contract_rewrite_exhausted")
             if recovered is None:
