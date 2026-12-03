@@ -1,0 +1,55 @@
+[plugin]
+name = "N.E.K.O. 回复策略"
+description = "按私聊/群聊分别配置回复概率、关键词与唤醒词，用人设生成回复，并支持用 […] 保持沉默。"
+short_description = "Per-chat reply policy (probability, keywords, wake words) and persona replies over a QQ OneBot connection."
+keywords = ["回复策略", "reply", "persona", "人设", "概率", "probability", "关键词", "keyword", "唤醒词", "wake word", "QQ", "silence"]
+version = "0.1.0"
+id = "neko_reply"
+entry = "plugin.plugins.neko_reply:NekoReplyPlugin"
+
+[plugin.author]
+name = "Iridium-Tetroxide"
+
+[plugin.sdk]
+recommended = ">=0.1.0,<0.2.0"
+supported = ">=0.1.0,<0.3.0"
+
+[plugin.i18n]
+default_locale = "zh-CN"
+locales_dir = "i18n"
+
+[plugin_runtime]
+enabled = true
+auto_start = false
+
+[plugin.store]
+enabled = false
+
+# Plugin-owned QQ connection. The plugin drains the connector itself and attaches
+# its sink through the documented ChatConnector surface.
+[connection]
+onebot_url = "ws://127.0.0.1:6199"
+token = ""
+mode = "napcat"
+
+[persona]
+name = "N.E.K.O."
+prompt = "你是 N.E.K.O.，一个温柔、好奇、说话简短自然的桌面伙伴。用对方使用的语言回复。"
+
+[reply]
+private_probability = 1.0
+group_probability = 0.3
+preference_probability = 0.9
+preference_keywords = []
+wake_words = []
+silence_marker = "[…]"
+bubble_split = false
+bubble_separator = "||"
+typing_delay_ms = 0
+
+[models]
+name = "chat"
+max_tokens = 220
+
+[permissions.require."plugin_sdk.models:invoke"]
+reason = { zh-CN = "用绑定的人设模型生成 QQ 回复。", zh-TW = "用綁定的人設模型產生 QQ 回覆。", en = "Generate QQ replies with the bound persona model.", ja = "紐付けられた人格モデルで QQ の返信を生成します。", ko = "연결된 인격 모델로 QQ 답장을 생성합니다.", ru = "Генерировать ответы в QQ связанной моделью персонажа.", es = "Generar respuestas de QQ con el modelo de personaje vinculado.", pt = "Gerar respostas do QQ com o modelo de persona vinculado." }
