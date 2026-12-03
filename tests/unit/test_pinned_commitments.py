@@ -734,6 +734,10 @@ def test_a_release_cancels_a_check_waiting_on_the_model(monkeypatch):
         reached = asyncio.ensure_future(asked.wait())
         await asyncio.wait({reached, check}, timeout=30, return_when=asyncio.FIRST_COMPLETED)
         reached.cancel()
+        if check.done() and not asked.is_set():
+            # A check that failed before it got to the model: show that failure,
+            # not just the fact that the model was never asked.
+            check.result()
         assert events == ["asked"], "the check never reached the model"
         cancelled = await review.cancel_character_derived_tasks(_NAME)
         # Bounded: a check the release cannot reach would wait forever.
