@@ -990,9 +990,11 @@ class TidyMixin:
         """
         from config.nekopower_settings import (
             SPACE_CONSOLIDATE_REASON_MAX_TOKENS,
+            SPACE_PROJECT_IDLE_SECONDS,
             SPACE_UNUSED_ENTRY_EXPIRE_SECONDS,
             SPACE_UNUSED_MIN_LAYER_READS,
         )
+        from nekopower.host.paths import DEFAULT_PROJECT
 
         if SPACE_UNUSED_ENTRY_EXPIRE_SECONDS <= 0:
             return {"expired": 0}
@@ -1003,7 +1005,18 @@ class TidyMixin:
 
         def scan() -> list[tuple[str | None, str, str]]:
             paths = self._paths()
-            scopes: list[str | None] = [None, *(project.name for project in self._active_projects())]
+            scopes: list[str | None] = [
+                None,
+                *(
+                    project.name
+                    for project in self._active_projects()
+                    if not (
+                        project.name != DEFAULT_PROJECT
+                        and project.last_commission_at > 0
+                        and now - project.last_commission_at >= SPACE_PROJECT_IDLE_SECONDS
+                    )
+                ),
+            ]
             candidates: list[tuple[str | None, str, str]] = []
             for scope in scopes:
                 directory = paths.memory_dir(scope)
@@ -1060,6 +1073,12 @@ class TidyMixin:
             expired_count = 0
             for scope, entry_id, expected_mark in stale:
                 path = paths.memory_dir(scope) / f"{entry_id}.md"
+                current_text = self._read_text(path)
+                if current_text is None:
+                    continue
+                live_stats = self._usage_for_entry(scope, entry_id, current_text).get(entry_id)
+                if live_stats and int(live_stats.get("reads") or 0) > 0:
+                    continue
 
                 def mark_expired(document: _Document) -> None:
                     if not _listed(document, "texts") or _status_of(document) != ENTRY_ACTIVE:

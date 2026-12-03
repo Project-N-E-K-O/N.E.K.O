@@ -1029,6 +1029,28 @@ class BillingUsageMixin:
         except Exception:  # noqa: BLE001 - token observability must never affect runtime execution
             logger.debug("forwarding task-agent usage to TokenTracker failed", exc_info=True)
 
+    @staticmethod
+    def _record_token_tracker_error(
+        *,
+        model: str,
+        call_type: str,
+    ) -> None:
+        """Forward a failed runtime model request into the host ``TokenTracker`` (best-effort, non-fatal)."""
+        try:
+            from utils.token_tracker import TokenTracker
+
+            TokenTracker.get_instance().record(
+                model=model or "task_agent",
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                call_type=call_type,
+                source="nekopower",
+                success=False,
+            )
+        except Exception:  # noqa: BLE001 - token observability must never affect runtime execution
+            logger.debug("forwarding task-agent model error to TokenTracker failed", exc_info=True)
+
     async def _on_usage(self, session: _Session, event: dict[str, Any]) -> None:
         """Count one model request; a commission whose quota is used up fails.
 
@@ -1110,7 +1132,6 @@ class BillingUsageMixin:
                     raise
                 except Exception:  # noqa: BLE001 - TTL observation is best effort
                     logger.debug("observing prompt-cache TTL usage failed", exc_info=True)
-        await self._note_usage(session.session_id, session.commission_id, event)
         if event.get("summary"):
             tracker_call_type = "task_agent_compact"
         elif is_ephemeral:
@@ -1129,6 +1150,7 @@ class BillingUsageMixin:
             model=tracker_model or "task_agent",
             call_type=tracker_call_type,
         )
+        await self._note_usage(session.session_id, session.commission_id, event)
         uses_free_key = bool(getattr(session, "fallback_free", False)) if is_fallback else bool(session.free)
         if not uses_free_key:
             return

@@ -1083,7 +1083,13 @@ class ChannelService:
                         error_reason = str(ev.get("reason") or ev.get("message") or "rejected")
                         return
                     elif ev_type == "ended":
+                        from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
+
                         ended_reason = str(ev.get("reason") or "completed")
+                        if ended_reason == "error" and ev.get("error") != PROCESS_EXITED_ERROR:
+                            record_err = getattr(self._task_agents, "record_dialogue_error", None)
+                            if callable(record_err):
+                                record_err(model=str(getattr(model_cfg, "model", "") or ""))
                         raw_stop_reason = ev.get("stop_reason")
                         ended_stop_reason = str(raw_stop_reason) if isinstance(raw_stop_reason, str) else None
                         raw_ended_text = ev.get("text")

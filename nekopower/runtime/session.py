@@ -2074,6 +2074,13 @@ class TaskAgentSession(SessionInbox):
         r"^- \[[^\n]*?\] \(([^\n]+?), updated \d{4}-\d{2}-\d{2}\):$",
         re.MULTILINE,
     )
+    _REREAD_FILE_HEADING_RE = re.compile(r"^--- ([^\r\n]+?) ---\r?$", re.MULTILINE)
+    _REREAD_BOUNDARY_RE = re.compile(
+        r"^(?:--- ([^\r\n]+?) ---|- [^\r\n]+?: \[deleted on disk since last read\])\r?$",
+        re.MULTILINE,
+    )
+    _DOUBLE_NEWLINE_RE = re.compile(r"(?:\r?\n){2,}")
+    _XML_SECTION_START_RE = re.compile(r"^<[A-Za-z_][A-Za-z0-9_-]*>")
 
     def _space_memory_note_path(self, raw_path: Any) -> Path | None:
         """Return the normalized path if ``raw_path`` points to a space memory ``.md`` note, else None.
@@ -2160,10 +2167,27 @@ class TaskAgentSession(SessionInbox):
                     while block_end > block_start and span_text[block_end - 1] in "\r\n":
                         block_end -= 1
                 else:
-                    # Legacy pre-tag transcripts: stop at the first blank-line paragraph break
-                    # so subsequent opening sections (documents, language hint) remain untouched.
-                    blank = span_text.find("\n\n", match.end())
-                    block_end = blank if blank != -1 else len(span_text)
+                    # Legacy pre-tag transcripts: consume multi-paragraph note bodies
+                    # until a known post-prefetch opening section marker (or end of text).
+                    from config.prompts import prompts_nekopower as runtime_texts
+                    from config.prompts import prompts_nekopower_brain as brain_texts
+
+                    trailing_prefixes = (
+                        brain_texts.TASK_AGENT_COMMISSION_CANDIDATES_HEADER,
+                        brain_texts.TASK_AGENT_BRIEF_REPO_DOCUMENTS_NOTE.split("{root}", 1)[0],
+                        "[Voice-transcribed request:",
+                        runtime_texts.REPLY_LANGUAGE_SENTENCE.split("<<LANGUAGE>>", 1)[0],
+                    )
+                    block_end = len(span_text)
+                    for sep in self._DOUBLE_NEWLINE_RE.finditer(span_text, match.end()):
+                        after = span_text[sep.end() :]
+                        if any(after.startswith(prefix) for prefix in trailing_prefixes) or self._XML_SECTION_START_RE.match(
+                            after
+                        ):
+                            block_end = sep.start()
+                            break
+                    while block_end > block_start and span_text[block_end - 1] in "\r\n":
+                        block_end -= 1
                 out_parts.append(span_text[cursor:block_start])
                 out_parts.append(f"- [Withdrawn space note] ({raw_target}): {placeholder}")
                 cursor = block_end
@@ -2204,6 +2228,100 @@ class TaskAgentSession(SessionInbox):
         prefix = text[:header_idx]
         tail_redacted, changed = redact_span(text[header_idx:], bounded=False)
         return (prefix + tail_redacted, True) if changed else (text, False)
+
+    def _extract_reread_note_paths(self, msg: CustomMessage) -> list[Path]:
+        """Collect space memory ``.md`` paths referenced by a ``notice:compaction_reread`` message."""
+        found: list[Path] = []
+        if isinstance(msg.details, dict):
+            raw_paths = msg.details.get("paths")
+            if isinstance(raw_paths, list):
+                for raw in raw_paths:
+                    note_path = self._space_memory_note_path(raw)
+                    if note_path is not None:
+                        found.append(note_path)
+        texts_to_scan: list[str] = []
+        if isinstance(msg.content, str):
+            texts_to_scan.append(msg.content)
+        elif isinstance(msg.content, list):
+            for block in msg.content:
+                if isinstance(block, TextContent):
+                    texts_to_scan.append(block.text)
+        for text in texts_to_scan:
+            for match in self._REREAD_FILE_HEADING_RE.finditer(text):
+                note_path = self._space_memory_note_path(match.group(1))
+                if note_path is not None:
+                    found.append(note_path)
+        return found
+
+    def _redact_withdrawn_reread_text(
+        self,
+        text: str,
+        missing_keys: frozenset[str],
+        placeholder: str,
+    ) -> tuple[str, bool, set[str]]:
+        """Replace only withdrawn space-note excerpts inside a compaction reread notice."""
+        from config.prompts import prompts_nekopower_space as space_texts
+
+        def redact_span(span_text: str) -> tuple[str, bool, set[str]]:
+            matches = list(self._REREAD_BOUNDARY_RE.finditer(span_text))
+            if not matches:
+                return span_text, False, set()
+            out_parts: list[str] = []
+            cursor = 0
+            changed = False
+            used: set[str] = set()
+            for idx, match in enumerate(matches):
+                raw_target = match.group(1)
+                if raw_target is None:
+                    continue
+                note_path = self._space_memory_note_path(raw_target)
+                if note_path is None:
+                    continue
+                key = os.path.normcase(str(note_path))
+                if key not in missing_keys:
+                    continue
+                block_start = match.start()
+                block_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(span_text)
+                while block_end > block_start and span_text[block_end - 1] in "\r\n":
+                    block_end -= 1
+                out_parts.append(span_text[cursor:block_start])
+                out_parts.append(f"--- {raw_target} ---\n{placeholder}")
+                cursor = block_end
+                used.add(key)
+                changed = True
+            if not changed:
+                return span_text, False, set()
+            out_parts.append(span_text[cursor:])
+            return "".join(out_parts), True, used
+
+        open_tag = "<post_compaction_reread>"
+        close_tag = space_texts.COMPACTION_REREAD_FOOTER
+        if open_tag in text and close_tag in text:
+            out_chunks: list[str] = []
+            pos = 0
+            any_changed = False
+            used_all: set[str] = set()
+            while True:
+                start_tag = text.find(open_tag, pos)
+                if start_tag == -1:
+                    out_chunks.append(text[pos:])
+                    break
+                body_start = start_tag + len(open_tag)
+                end_tag = text.find(close_tag, body_start)
+                if end_tag == -1:
+                    out_chunks.append(text[pos:])
+                    break
+                out_chunks.append(text[pos:body_start])
+                redacted_body, span_changed, span_used = redact_span(text[body_start:end_tag])
+                if span_changed:
+                    any_changed = True
+                    used_all.update(span_used)
+                out_chunks.append(redacted_body)
+                out_chunks.append(close_tag)
+                pos = end_tag + len(close_tag)
+            return ("".join(out_chunks), True, used_all) if any_changed else (text, False, set())
+
+        return redact_span(text)
 
     async def _project_withdrawn_space_notes(
         self,
@@ -2254,6 +2372,8 @@ class TaskAgentSession(SessionInbox):
                     for block in msg.content:
                         if isinstance(block, TextContent):
                             candidates.update(self._extract_prefetch_note_paths(block.text))
+            elif isinstance(msg, CustomMessage) and msg.custom_type == "notice:compaction_reread":
+                candidates.update(self._extract_reread_note_paths(msg))
 
         if not candidates:
             return messages, ()
@@ -2332,6 +2452,34 @@ class TaskAgentSession(SessionInbox):
                                     k = os.path.normcase(str(path))
                                     if k in missing_keys:
                                         used_missing.add(k)
+                                continue
+                        new_blocks.append(block)
+                    if msg_changed:
+                        projected.append(msg.model_copy(update={"content": new_blocks}))
+                        changed = True
+                        continue
+            elif isinstance(msg, CustomMessage) and msg.custom_type == "notice:compaction_reread":
+                if isinstance(msg.content, str):
+                    redacted, msg_changed, msg_used = self._redact_withdrawn_reread_text(
+                        msg.content, missing_keys, placeholder
+                    )
+                    if msg_changed:
+                        projected.append(msg.model_copy(update={"content": redacted}))
+                        changed = True
+                        used_missing.update(msg_used)
+                        continue
+                elif isinstance(msg.content, list):
+                    new_blocks = []
+                    msg_changed = False
+                    for block in msg.content:
+                        if isinstance(block, TextContent):
+                            redacted, block_changed, block_used = self._redact_withdrawn_reread_text(
+                                block.text, missing_keys, placeholder
+                            )
+                            if block_changed:
+                                msg_changed = True
+                                used_missing.update(block_used)
+                                new_blocks.append(block.model_copy(update={"text": redacted}))
                                 continue
                         new_blocks.append(block)
                     if msg_changed:
@@ -2609,6 +2757,9 @@ class TaskAgentSession(SessionInbox):
                     self._last_request_prefix_changed = (
                         self._last_sent_prefix_sig is not None and cur_prefix_sig != self._last_sent_prefix_sig
                     )
+                    if self._last_request_prefix_changed:
+                        self.context.invalidate()
+                        sent = await self.context.measure(history)
                     self._last_sent_prefix_sig = cur_prefix_sig
                     self._last_request_started_at = time.time()
                     async for event in self._model.stream_response(
@@ -3058,6 +3209,19 @@ class TaskAgentSession(SessionInbox):
         if compaction is None:
             await self._clear_sidecar()
             return False
+        if self._space_root is not None and sidecar.replaced_entry_ids:
+            replaced_set = set(sidecar.replaced_entry_ids)
+            replaced_messages = [row.message for row in rows if row.entry_id in replaced_set]
+            if replaced_messages:
+                _projected, withdrawn = await self._project_withdrawn_space_notes(replaced_messages)
+                if withdrawn:
+                    logger.info(
+                        "session %s: discarding precompact sidecar because %d referenced space note(s) were withdrawn",
+                        self.session_id,
+                        len(withdrawn),
+                    )
+                    await self._clear_sidecar()
+                    return False
         before, due_before, as_it_was = self._compactions, self._compaction_due, rows
         self.transcript.rewrite(compaction.rows)
         self.context.invalidate()
@@ -3634,6 +3798,13 @@ class TaskAgentSession(SessionInbox):
                 decoded = raw.decode("utf-8", errors="replace").strip()
                 if not decoded:
                     continue
+                decoded = re.sub(
+                    r"<(/?)post_compaction_reread>",
+                    r"&lt;\1post_compaction_reread&gt;",
+                    decoded,
+                    flags=re.IGNORECASE,
+                )
+                decoded = re.sub(r"(?m)^(?=--- [^\r\n]+ ---\r?$)", "  ", decoded)
                 header_prefix = f"--- {path} ---\n"
                 raw_tokens = count_tokens(decoded)
                 plain_cap = min(per_file_cap, available - used - count_tokens(header_prefix) - 2)

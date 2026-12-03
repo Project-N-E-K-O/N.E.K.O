@@ -1829,9 +1829,9 @@ class SpaceKeeper:
                 # after it reads indexes that no longer list what expired.
                 ("call audit", lambda: self._ledger.run(lambda conn: call_audit.reclaim(conn, now))),
                 ("evidence", self._check_evidence),
-                ("unused entries", self._expire_unused),
                 ("late reviews", lambda: self._late_reviews(now, float(since))),
                 ("archiving", lambda: self._archive_idle(now)),
+                ("unused entries", self._expire_unused),
                 ("old sessions", lambda: self._clean_sessions(now, state)),
             ]
             if self._reap_work_dirs is not None:

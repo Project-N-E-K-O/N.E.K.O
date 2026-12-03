@@ -394,16 +394,21 @@ _PREFETCH_GENERIC_SINGLE_TOKENS = frozenset({
     "details", "summary", "check", "error", "issue", "fix", "help", "todo",
     "plan", "log", "data", "code", "app", "api", "web", "run", "build",
     "setup", "config",
+    "not", "but", "can", "out", "new", "old", "all", "any", "one", "two",
+    "use", "get", "set", "add", "end", "key", "map", "dir", "tmp", "etc",
+    "how", "why", "who", "may", "per", "via", "now", "too", "yet", "try",
+    "see", "way", "day", "bad", "big", "top", "sub", "pre", "raw", "src",
+    "ref", "val", "var", "num", "str", "int", "obj", "arg", "msg", "err",
+    "req", "res", "idx",
     "笔记", "记录", "说明", "指南", "规则", "总结", "备忘", "提示",
     "问题", "错误", "配置", "任务", "测试", "文档", "信息", "通用", "其他",
 })
 
 
 def _content_tokens(text: str) -> frozenset[str]:
-    """Return ``token_set(text)`` with trivial English stopwords removed when content tokens exist."""
+    """Return ``token_set(text)`` with trivial English stopwords removed."""
     raw = token_set(text)
-    filtered = frozenset(tok for tok in raw if tok not in _PREFETCH_STOPWORDS)
-    return filtered or raw
+    return frozenset(tok for tok in raw if tok not in _PREFETCH_STOPWORDS)
 
 
 def _is_distinctive_single_token(token: str) -> bool:
@@ -412,7 +417,7 @@ def _is_distinctive_single_token(token: str) -> bool:
         return False
     if _PAIRED_CHAR_RE.search(token):
         return len(token) >= 2
-    return len(token) >= 4
+    return len(token) >= 3
 
 
 def score_overflow_entries(

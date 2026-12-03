@@ -1223,9 +1223,10 @@ class ContextManager:
                     on_compaction(compaction)
                 if await self.measure(transcript.messages) <= threshold:
                     break
-            if skip_prune and not done and or_drop and await self.measure(transcript.messages) > threshold:
-                # Compaction could not shrink the conversation (e.g. every row
-                # sits inside the retained tail); fall back to in-place pruning.
+            if skip_prune and or_drop and await self.measure(transcript.messages) > threshold:
+                # Compaction could not shrink the conversation under threshold
+                # (e.g. every row sits inside the retained tail, or partial
+                # compaction left the prompt oversized); fall back to pruning.
                 pruned = await asyncio.to_thread(
                     prune_rows, transcript.rows(), self.policy, include_latest=force
                 )

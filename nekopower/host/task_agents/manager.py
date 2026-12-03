@@ -1287,6 +1287,13 @@ class TaskAgentManager(
                 return False, "quota_exhausted"
         return True, ""
 
+    def record_dialogue_error(self, *, model: str = "") -> None:
+        """Forward a failed dialogue-channel model request into the host ``TokenTracker``."""
+        self._record_token_tracker_error(
+            model=model or "task_agent_messenger",
+            call_type="task_agent_messenger",
+        )
+
     async def record_dialogue_usage(
         self,
         session_id: str,
@@ -1305,6 +1312,16 @@ class TaskAgentManager(
 
         Returns False if the free quota has been exhausted so the turn can halt cleanly.
         """
+        self._record_token_tracker_usage(
+            {
+                "input": input_tokens,
+                "output": output_tokens,
+                "cache_read": cache_read,
+                "cache_write": cache_write,
+            },
+            model=model or "task_agent_messenger",
+            call_type="task_agent_messenger_compact" if summary else "task_agent_messenger",
+        )
         try:
             await self._ledger.add_usage(
                 session_id=session_id,
@@ -1320,16 +1337,6 @@ class TaskAgentManager(
             raise
         except Exception:  # noqa: BLE001 - best-effort ledger accounting
             logger.debug("recording dialogue session usage failed for %s", session_id, exc_info=True)
-        self._record_token_tracker_usage(
-            {
-                "input": input_tokens,
-                "output": output_tokens,
-                "cache_read": cache_read,
-                "cache_write": cache_write,
-            },
-            model=model or "task_agent_messenger",
-            call_type="task_agent_messenger_compact" if summary else "task_agent_messenger",
-        )
         if not free:
             return True
         now = self._ledger._clock()
@@ -3996,6 +4003,18 @@ class TaskAgentManager(
         spoken_of = str(event.get("session_id") or "")
         if kind == "ephemeral_answer":
             ask_id = str(event.get("ask_id") or "")
+            if event.get("error") and not event.get("cancelled"):
+                eph_session = next(
+                    (item for item in self._sessions.values() if item.session_id == spoken_of),
+                    None,
+                )
+                eph_model = ""
+                if eph_session is not None and eph_session.model is not None and len(eph_session.model) >= 2:
+                    eph_model = str(eph_session.model[1] or "")
+                self._record_token_tracker_error(
+                    model=eph_model or "task_agent",
+                    call_type="task_agent_ephemeral",
+                )
             waiter = self._ephemeral_waiters.pop(ask_id, None)
             if waiter is not None and not waiter.done():
                 waiter.set_result(event)
@@ -4763,6 +4782,12 @@ class TaskAgentManager(
 
     async def _on_model_fallback(self, session: _Session, event: dict[str, Any]) -> None:
         """Log a runtime single-hop availability fallback without exposing credentials."""
+        fallback_from = str(
+            event.get("from_model")
+            or (session.model[1] if session.model is not None and len(session.model) >= 2 else "")
+            or "task_agent"
+        )
+        self._record_token_tracker_error(model=fallback_from, call_type="task_agent")
         logger.warning(
             "task agent %s fell back from %s to %s (reason=%s, status=%s, window_shrunk=%s, compacted=%s)",
             session.session_id,
@@ -5097,6 +5122,14 @@ class TaskAgentManager(
                 # down as stuck before its run was stopped: it stays so.)
                 await self._end(commission_id, "cancelled", reason="the run was stopped", text="")
         elif reason == "error":
+            if event.get("error") != PROCESS_EXITED_ERROR:
+                err_model = ""
+                if session.model is not None and len(session.model) >= 2:
+                    err_model = str(session.model[1] or "")
+                self._record_token_tracker_error(
+                    model=err_model or "task_agent",
+                    call_type="task_agent",
+                )
             error_kind = event.get("error_kind")
             if isinstance(error_kind, str) and error_kind:
                 try:

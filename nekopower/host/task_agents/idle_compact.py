@@ -623,6 +623,17 @@ class IdleCompactMixin:
                     elif kind in ("ended", "error"):
                         # The summing up is over, or was refused; or the
                         # session could not be opened at all.
+                        from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
+
+                        if (
+                            kind == "ended"
+                            and event.get("reason") == "error"
+                            and event.get("error") != PROCESS_EXITED_ERROR
+                        ):
+                            self._record_token_tracker_error(
+                                model=compact_model_name or "task_agent",
+                                call_type="task_agent_precompact",
+                            )
                         return
 
             await asyncio.wait_for(summed_up(), TASK_AGENT_IDLE_COMPACT_SECONDS)
@@ -702,12 +713,12 @@ class IdleCompactMixin:
         call_type: str = "task_agent_precompact",
     ) -> None:
         """Record one service-session usage event into ledger, TokenTracker, and (when free) daily token quota."""
-        await self._note_usage(session_id, None, event)
         self._record_token_tracker_usage(
             event,
             model=model_name or "task_agent",
             call_type=call_type,
         )
+        await self._note_usage(session_id, None, event)
         if free:
             ledger = getattr(self, "_ledger", None)
             clock = getattr(ledger, "_clock", None)
@@ -1081,6 +1092,17 @@ class IdleCompactMixin:
                     elif kind == "compacted":
                         compacted = True
                     elif kind in ("ended", "error"):
+                        from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
+
+                        if (
+                            kind == "ended"
+                            and event.get("reason") == "error"
+                            and event.get("error") != PROCESS_EXITED_ERROR
+                        ):
+                            self._record_token_tracker_error(
+                                model=compact_model_name or "task_agent",
+                                call_type="task_agent_precompact",
+                            )
                         return
 
             await asyncio.wait_for(run_compact(), TASK_AGENT_IDLE_COMPACT_SECONDS)

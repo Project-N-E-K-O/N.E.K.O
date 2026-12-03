@@ -4477,6 +4477,13 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 + 4
             )
             used = wrapper_overhead
+            def sanitize_prefetch_tags(text: str) -> str:
+                return re.sub(r"<(/?)space_prefetch>", r"&lt;\1space_prefetch&gt;", text, flags=re.IGNORECASE)
+
+            def sanitize_prefetch_body(text: str) -> str:
+                escaped = sanitize_prefetch_tags(text)
+                return re.sub(r"(?m)^(?=-\s*\[)", "  ", escaped)
+
             for _score, dedup_key, path, scope_project, _meta_entry in candidates:
                 if len(picked_keys) >= SPACE_PREFETCH_MAX_ENTRIES:
                     break
@@ -4487,7 +4494,9 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 preview = truncate_to_tokens(body, SPACE_PREFETCH_ENTRY_MAX_TOKENS)
                 if len(preview) < len(body):
                     preview = f"{preview.rstrip()}\n{texts.SPACE_PREFETCH_TRUNCATED_NOTE.format(path=path)}"
-                block = f"- [{full_entry.title}] ({path}, updated {full_entry.updated}):\n{preview}"
+                safe_title = sanitize_prefetch_tags(full_entry.title).replace("\r", " ").replace("\n", " ")
+                safe_preview = sanitize_prefetch_body(preview)
+                block = f"- [{safe_title}] ({path}, updated {full_entry.updated}):\n{safe_preview}"
                 cost = count_tokens(block) + 2
                 if used + cost > SPACE_PREFETCH_TOTAL_MAX_TOKENS:
                     continue
