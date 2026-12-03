@@ -1,0 +1,778 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Unit tests for cache-preserving pruning, module token observability, and space memory polish."""
+
+from __future__ import annotations
+
+import atexit
+import json
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from config.nekopower_settings import (
+    SPACE_UNUSED_ENTRY_EXPIRE_SECONDS,
+    SPACE_UNUSED_MIN_LAYER_READS,
+)
+from config.prompts import prompts_nekopower_space as space_texts
+from nekopower.host.ledger import Commission, Ledger
+from nekopower.host.paths import DEFAULT_PROJECT, HostPaths, SpacePaths
+from nekopower.host.selection import score_overflow_entries
+from nekopower.host.space import ENTRY_ACTIVE, ENTRY_EXPIRED, TaskAgentSpace
+from nekopower.host.space_keeper import SpaceKeeper
+from nekopower.host.task_agents.billing_usage import BillingUsageMixin
+from nekopower.host.task_agents.types import _Session
+from nekopower.runtime.context import (
+    ContextManager,
+    ContextPolicy,
+    Transcript,
+)
+from nekopower.runtime.host import HostCallbacks
+from nekopower.runtime.loop.messages import (
+    AssistantMessage,
+    TextContent,
+    ToolCall,
+    ToolResultMessage,
+    Usage,
+    UserMessage,
+)
+from tests.unit.nekopower.fakes import ScriptedLLM, allow_all, call, finish, make_spec, open_session, say
+from utils import token_tracker as tt
+from utils.llm_client.messages import LLMStreamChunk
+from utils.token_tracker import (
+    classify_call_type_module,
+    is_token_tracking_suppressed,
+    suppress_token_tracking,
+)
+
+
+# ---------------------------------------------------------------------------
+# P1-1a: Cache-preserving Layer-2 pruning gate
+# ---------------------------------------------------------------------------
+
+
+def _build_prunable_transcript() -> Transcript:
+    """Build a transcript whose old large tool result pushes size past the 1,000-token threshold."""
+    large_output = "\n".join(f"line {i}: " + ("payload " * 25) for i in range(60))
+    messages = [
+        UserMessage(content="Start the investigation"),
+        AssistantMessage(content=[ToolCall(id="call-old", name="read", arguments={"path": "big.log"})]),
+        ToolResultMessage(tool_call_id="call-old", tool_name="read", content=[TextContent(text=large_output)]),
+        AssistantMessage(content=[TextContent(text="I inspected big.log and found clues.")]),
+        UserMessage(content="Keep checking the next file"),
+        AssistantMessage(content=[ToolCall(id="call-new", name="read", arguments={"path": "small.py"})]),
+        ToolResultMessage(tool_call_id="call-new", tool_name="read", content=[TextContent(text="ok small output")]),
+        AssistantMessage(content=[TextContent(text="Checked small.py as well.")]),
+    ]
+    counter = [0]
+
+    def next_id() -> str:
+        counter[0] += 1
+        return f"e{counter[0]}"
+
+    return Transcript(messages, next_id)
+
+
+@pytest.mark.asyncio
+async def test_fit_preserve_cache_skips_in_place_pruning_and_compacts_unmutated_prefix(tmp_path: Path) -> None:
+    """When preserve_cache=True and summarize=True, fit() skips Layer-2 pruning so summary hits warm cache."""
+    from nekopower.runtime.tools.base import SpillStore
+
+    seen_summary_inputs: list[list[Any]] = []
+
+    async def fake_summarize(messages: list[Any], max_tokens: int, **_kw: Any) -> tuple[str, Usage]:
+        seen_summary_inputs.append(list(messages))
+        return "Summary of big.log investigation.", Usage(input=50, output=10, cache_read=40)
+
+    policy = ContextPolicy(
+        window=12_000,
+        max_output=400,
+        threshold_ratio=0.1,
+        prune_threshold_tokens=100,
+        prune_head_tokens=40,
+        prune_tail_tokens=20,
+    )
+    counter = [100]
+
+    def next_id() -> str:
+        counter[0] += 1
+        return f"c{counter[0]}"
+
+    # Default (preserve_cache=False): Layer-2 pruning shrinks big.log in place and skips compaction.
+    tx_non_cache = _build_prunable_transcript()
+    orig_old_text = tx_non_cache.messages[2].text
+    mgr_non_cache = ContextManager(
+        policy=policy,
+        spill=SpillStore(tmp_path / "spill1"),
+        summarize=fake_summarize,
+        new_entry_id=next_id,
+    )
+    compactions_default = await mgr_non_cache.fit(tx_non_cache, preserve_cache=False)
+    assert compactions_default == []
+    assert seen_summary_inputs == []
+    pruned_msg = tx_non_cache.messages[2]
+    assert isinstance(pruned_msg, ToolResultMessage)
+    assert len(pruned_msg.text) < len(orig_old_text)
+
+    # Cache-preserving path (preserve_cache=True): skips Layer-2 prune and sends unmutated prefix to summary.
+    tx_cache = _build_prunable_transcript()
+    mgr_cache = ContextManager(
+        policy=policy,
+        spill=SpillStore(tmp_path / "spill2"),
+        summarize=fake_summarize,
+        new_entry_id=next_id,
+    )
+    compactions_cached = await mgr_cache.fit(tx_cache, preserve_cache=True)
+    assert len(compactions_cached) == 1
+    assert len(seen_summary_inputs) == 1
+    summarized_tool = next(m for m in seen_summary_inputs[0] if isinstance(m, ToolResultMessage))
+    assert summarized_tool.text == orig_old_text
+
+
+@pytest.mark.asyncio
+async def test_fit_preserve_cache_still_prunes_when_breaker_tripped_or_overflow_forced(tmp_path: Path) -> None:
+    """Circuit-breaker (summarize=False) and overflow recovery (force=True, or_drop=True) still prune."""
+    from nekopower.runtime.tools.base import SpillStore
+
+    summary_calls = [0]
+
+    async def fake_summarize(messages: list[Any], max_tokens: int, **_kw: Any) -> tuple[str, Usage]:
+        summary_calls[0] += 1
+        return "Forced overflow summary.", Usage(input=20, output=10)
+
+    policy = ContextPolicy(
+        window=12_000,
+        max_output=400,
+        threshold_ratio=0.1,
+        prune_threshold_tokens=100,
+        prune_head_tokens=40,
+        prune_tail_tokens=20,
+    )
+
+    # Breaker tripped: summarize=False -> must prune even with preserve_cache=True.
+    tx_breaker = _build_prunable_transcript()
+    orig_len = len(tx_breaker.messages[2].text)
+    mgr_breaker = ContextManager(
+        policy=policy,
+        spill=SpillStore(tmp_path / "spill_breaker"),
+        summarize=fake_summarize,
+        new_entry_id=lambda: "b1",
+    )
+    res_breaker = await mgr_breaker.fit(tx_breaker, summarize=False, preserve_cache=True)
+    assert res_breaker == []
+    assert summary_calls[0] == 0
+    assert len(tx_breaker.messages[2].text) < orig_len
+
+    # Forced overflow recovery (force=True, or_drop=True) -> prunes before summarizing.
+    seen_forced: list[str] = []
+
+    async def inspect_forced(messages: list[Any], max_tokens: int, **_kw: Any) -> tuple[str, Usage]:
+        for msg in messages:
+            if isinstance(msg, ToolResultMessage):
+                seen_forced.append(msg.text)
+        return "Overflow compacted.", Usage(input=10, output=5)
+
+    tx_force = _build_prunable_transcript()
+    # Add enough tail tokens (> policy.retain_tokens // 4) so choose_cut compacts the older pruned turn on force=True.
+    tx_force.messages.extend(
+        [
+            UserMessage(content="Follow up step " + ("detail " * 400)),
+            AssistantMessage(content=[TextContent(text="Follow up answer " + ("detail " * 400))]),
+        ]
+    )
+    mgr_force = ContextManager(
+        policy=policy,
+        spill=SpillStore(tmp_path / "spill_force"),
+        summarize=inspect_forced,
+        new_entry_id=lambda: "f1",
+    )
+    res_force = await mgr_force.fit(tx_force, force=True, or_drop=True, preserve_cache=True)
+    assert len(res_force) == 1
+    assert seen_forced and len(seen_forced[0]) < orig_len
+
+    # precompute(preserve_cache=True) also sends unpruned prefix when it fits room.
+    seen_precompute: list[str] = []
+
+    async def inspect_precompute(messages: list[Any], max_tokens: int, **_kw: Any) -> tuple[str, Usage]:
+        for msg in messages:
+            if isinstance(msg, ToolResultMessage):
+                seen_precompute.append(msg.text)
+        return "Precomputed summary.", Usage(input=50, output=10, cache_read=45)
+
+    tx_pre = _build_prunable_transcript()
+    orig_pre_text = tx_pre.messages[2].text
+    mgr_pre = ContextManager(
+        policy=policy,
+        spill=SpillStore(tmp_path / "spill_pre"),
+        summarize=inspect_precompute,
+        new_entry_id=lambda: "p1",
+    )
+    computed = await mgr_pre.precompute(tx_pre.rows(), tokens_before=2_000, preserve_cache=True)
+    assert computed is not None
+    assert seen_precompute == [orig_pre_text]
+
+
+@pytest.mark.asyncio
+async def test_session_observes_prompt_cache_and_threads_preserve_cache_to_fit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TaskAgentSession sets _cache_observed from spec hint or observed cache_read/cache_write usage."""
+    cached_usage = LLMStreamChunk(
+        content="",
+        usage_metadata={
+            "prompt_tokens": 190,
+            "completion_tokens": 20,
+            "total_tokens": 210,
+            "prompt_tokens_details": {"cached_tokens": 80},
+        },
+    )
+    llm = ScriptedLLM([[say("First reply"), cached_usage, finish()]])
+    spec = make_spec(tmp_path, session_id="s-cache-obs")
+    session, recorder = await open_session(spec, llm)
+    try:
+        assert session._cache_observed is False
+        session.prompt("hello")
+        await recorder.wait_ended()
+        assert session._cache_observed is True
+
+        captured: dict[str, Any] = {}
+
+        async def fake_fit(self_ctx: Any, *_args: Any, **kwargs: Any) -> list[Any]:
+            del self_ctx
+            captured.update(kwargs)
+            return []
+
+        monkeypatch.setattr(ContextManager, "fit", fake_fit)
+        await session._fit(force=False)
+        assert captured.get("preserve_cache") is True
+    finally:
+        await session.close()
+
+
+# ---------------------------------------------------------------------------
+# P1-1b: Cross-module token cost & prompt-cache observability
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def isolated_tracker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from utils.token_tracker import reporting
+
+    monkeypatch.setattr(tt, "get_config_manager", lambda: SimpleNamespace(config_dir=tmp_path))
+    monkeypatch.setattr(reporting, "_DO_NOT_TRACK", True)
+
+    def _make() -> tt.TokenTracker:
+        tracker = tt.TokenTracker()
+        atexit.unregister(tracker._atexit_save)
+        return tracker
+
+    return _make
+
+
+def test_token_tracker_cache_write_hit_rate_by_module_and_legacy_merge(isolated_tracker, tmp_path: Path) -> None:
+    """TokenTracker tracks cache_write_tokens, merges legacy JSON safely, and computes by_module + cache_hit_rate."""
+    today = date.today().isoformat()
+    legacy_file = tmp_path / "token_usage.json"
+    # Legacy JSON on disk without cache_write_tokens anywhere.
+    legacy_file.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "daily_stats": {
+                    today: {
+                        "total_prompt_tokens": 1000,
+                        "total_completion_tokens": 200,
+                        "total_tokens": 1200,
+                        "cached_tokens": 500,
+                        "total_prompt_chars": 0,
+                        "call_count": 2,
+                        "error_count": 0,
+                        "by_model": {
+                            "gpt-legacy": {
+                                "prompt_tokens": 1000,
+                                "completion_tokens": 200,
+                                "total_tokens": 1200,
+                                "cached_tokens": 500,
+                                "prompt_chars": 0,
+                                "call_count": 2,
+                            }
+                        },
+                        "by_call_type": {
+                            "conversation": {
+                                "prompt_tokens": 1000,
+                                "completion_tokens": 200,
+                                "total_tokens": 1200,
+                                "cached_tokens": 500,
+                                "prompt_chars": 0,
+                                "call_count": 2,
+                            }
+                        },
+                    }
+                },
+                "recent_records": [],
+                "last_saved": "",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    tracker = isolated_tracker()
+    tracker.record(
+        model="claude-sonnet",
+        prompt_tokens=1000,
+        completion_tokens=100,
+        total_tokens=1100,
+        cached_tokens=800,
+        cache_write_tokens=150,
+        call_type="task_agent",
+        source="nekopower",
+    )
+    tracker.record(
+        model="claude-sonnet",
+        prompt_tokens=500,
+        completion_tokens=50,
+        total_tokens=550,
+        cached_tokens=400,
+        cache_write_tokens=0,
+        call_type="task_agent_compact",
+        source="nekopower",
+    )
+    tracker.record(
+        model="qwen-flash",
+        prompt_tokens=300,
+        completion_tokens=30,
+        total_tokens=330,
+        cached_tokens=0,
+        call_type="task_agent_review",
+    )
+    tracker.record(
+        model="qwen-flash",
+        prompt_tokens=200,
+        completion_tokens=20,
+        total_tokens=220,
+        cached_tokens=100,
+        call_type="memory_behavior_review",
+    )
+
+    today_view = tracker.get_today_stats()["stats"]
+    assert today_view["total_prompt_tokens"] == 3000
+    assert today_view["cached_tokens"] == 1800
+    assert today_view["cache_write_tokens"] == 150
+    assert today_view["cache_hit_rate"] == pytest.approx(1800 / 3000)
+
+    by_module = today_view["by_module"]
+    assert by_module["conversation"]["prompt_tokens"] == 1000
+    assert by_module["conversation"]["cache_hit_rate"] == pytest.approx(0.5)
+    assert by_module["task_agent"]["cache_write_tokens"] == 150
+    assert by_module["task_agent"]["cache_hit_rate"] == pytest.approx(0.8)
+    assert by_module["task_agent_compact"]["prompt_tokens"] == 500
+    assert by_module["task_agent_compact"]["cache_hit_rate"] == pytest.approx(0.8)
+    assert by_module["task_agent_space_decision"]["prompt_tokens"] == 300
+    assert by_module["memory"]["prompt_tokens"] == 200
+
+    # Window stats carry additive summary without mutating persisted deltas.
+    window = tracker.get_stats(days=7)
+    assert "summary" in window
+    assert window["summary"]["cache_write_tokens"] == 150
+    assert window["summary"]["cache_hit_rate"] == pytest.approx(1800 / 3000)
+    assert window["summary"]["by_module"]["task_agent"]["call_count"] == 1
+
+    # Persisted save merges cleanly and preserves cache_write_tokens across reload.
+    tracker.save()
+    reloaded = isolated_tracker()
+    reloaded_today = reloaded.get_today_stats()["stats"]
+    assert reloaded_today["cache_write_tokens"] == 150
+    assert reloaded_today["by_module"]["task_agent"]["cache_write_tokens"] == 150
+
+
+def test_classify_call_type_module_taxonomy() -> None:
+    assert classify_call_type_module("conversation") == "conversation"
+    assert classify_call_type_module("conversation_realtime_gemini") == "conversation"
+    assert classify_call_type_module("memory_fact_dedup") == "memory"
+    assert classify_call_type_module("summary") == "memory"
+    assert classify_call_type_module("proactive") == "proactive"
+    assert classify_call_type_module("activity_enrichment") == "proactive"
+    assert classify_call_type_module("task_agent") == "task_agent"
+    assert classify_call_type_module("task_agent_ephemeral") == "task_agent"
+    assert classify_call_type_module("task_agent_messenger") == "task_agent"
+    assert classify_call_type_module("task_agent_compact") == "task_agent_compact"
+    assert classify_call_type_module("task_agent_precompact") == "task_agent_compact"
+    assert classify_call_type_module("task_agent_messenger_compact") == "task_agent_compact"
+    assert classify_call_type_module("task_agent_review") == "task_agent_space_decision"
+    assert classify_call_type_module("task_agent_goal_evaluate") == "task_agent_space_decision"
+    assert classify_call_type_module("tts") == "speech"
+    assert classify_call_type_module("app_start") == "system"
+    assert classify_call_type_module("mystery_custom") == "other"
+
+
+def test_suppress_token_tracking_blocks_direct_and_hook_recorders() -> None:
+    """suppress_token_tracking() prevents client-level recorders from double-counting."""
+    rec = MagicMock()
+    with patch.object(tt.TokenTracker, "get_instance", return_value=SimpleNamespace(record=rec)):
+        assert is_token_tracking_suppressed() is False
+        with suppress_token_tracking():
+            assert is_token_tracking_suppressed() is True
+            tt.record_anthropic_usage(
+                "claude-test",
+                {"input_tokens": 50, "output_tokens": 10, "cache_creation_input_tokens": 20, "cache_read_input_tokens": 30},
+            )
+            tt._record_usage_from_response(
+                SimpleNamespace(
+                    model="gpt-test",
+                    usage={"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110},
+                ),
+                "conversation",
+            )
+        assert is_token_tracking_suppressed() is False
+    rec.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_billing_usage_on_usage_forwards_classified_usage_to_token_tracker() -> None:
+    """TaskAgentManager._on_usage forwards main, compact, ephemeral, and fallback usage into TokenTracker."""
+
+    class _DummyManager(BillingUsageMixin):
+        def __init__(self) -> None:
+            self._model_capabilities = None
+            self._note_usage = AsyncMock()
+            self._last_request_at: dict[str, float] = {}
+            self._last_cache_request_at: dict[str, Any] = {}
+
+    mgr = _DummyManager()
+    session = _Session(
+        commission_id="c1",
+        session_id="s1",
+        model=("https://api.anthropic.com/v1", "claude-primary"),
+        free=False,
+        fallback_free=False,
+        fallback_model="gpt-fallback",
+    )
+    recorded: list[dict[str, Any]] = []
+
+    def fake_record(**kwargs: Any) -> None:
+        recorded.append(kwargs)
+
+    with patch.object(tt.TokenTracker, "get_instance", return_value=SimpleNamespace(record=fake_record)):
+        await mgr._on_usage(session, {"input": 100, "output": 40, "cache_read": 900, "cache_write": 200})
+        await mgr._on_usage(session, {"input": 50, "output": 20, "cache_read": 500, "cache_write": 0, "summary": True})
+        await mgr._on_usage(session, {"input": 10, "output": 5, "cache_read": 400, "cache_write": 0, "ephemeral": True})
+        await mgr._on_usage(session, {"input": 300, "output": 30, "cache_read": 0, "cache_write": 0, "fallback": True})
+
+    assert len(recorded) == 4
+    assert recorded[0]["call_type"] == "task_agent"
+    assert recorded[0]["model"] == "claude-primary"
+    assert recorded[0]["prompt_tokens"] == 1200
+    assert recorded[0]["cached_tokens"] == 900
+    assert recorded[0]["cache_write_tokens"] == 200
+
+    assert recorded[1]["call_type"] == "task_agent_compact"
+    assert recorded[2]["call_type"] == "task_agent_ephemeral"
+    assert recorded[3]["call_type"] == "task_agent_fallback"
+    assert recorded[3]["model"] == "gpt-fallback"
+
+
+# ---------------------------------------------------------------------------
+# P1-4a: Zero-LLM overflow prefetch Option A (long queries + noise guard)
+# ---------------------------------------------------------------------------
+
+
+def test_score_overflow_entries_handles_long_queries_cjk_and_rejects_noise() -> None:
+    """One-way containment + BM25 matches short titles against long Chinese/English queries while rejecting noise."""
+    candidates = [
+        ("Postgres deadlock retry guide", "Retry serialization error 40001 with exponential backoff"),
+        ("Postgres 死锁重试指南", "处理订单服务 40001 死锁异常与指数退避策略"),
+        ("Note", "Misc reminder"),
+        ("Notes of the build pipeline", "General build summary"),
+        *[
+            (f"Filler entry {i}", f"Generic filler description number {i}")
+            for i in range(20)
+        ],
+    ]
+
+    # Realistic 50+ token English query that symmetric Jaccard would dilute below 0.15.
+    long_en_query = (
+        "Please investigate why the staging checkout worker repeatedly fails during overnight "
+        "batch reconciliation with a Postgres deadlock retry issue and check whether our transaction "
+        "isolation settings or connection pool timeouts need adjustment without changing schema"
+    )
+    en_scores = score_overflow_entries(long_en_query, candidates, min_coverage=0.35)
+    assert en_scores[0] > 0.0
+    assert en_scores[0] == max(en_scores)
+    assert en_scores[2] == 0.0  # Generic single-token "Note" must not match.
+    assert en_scores[3] == 0.0  # Stopword-only overlap ("of", "the") must not match.
+    assert all(s == 0.0 for s in en_scores[4:])
+
+    # Realistic long Chinese query matching Chinese overflow title.
+    long_zh_query = (
+        "帮我排查一下昨晚订单服务定时对账任务为什么一直报 postgres 死锁重试 相关的 40001 异常，"
+        "看看代码里的事务提交顺序有没有问题，先别改数据库表结构，只给修复方案和回归测试"
+    )
+    zh_scores = score_overflow_entries(long_zh_query, candidates, min_coverage=0.35)
+    assert zh_scores[1] > 0.0
+    assert zh_scores[1] == max(zh_scores)
+    assert all(s == 0.0 for s in zh_scores[2:])
+
+    # Completely unrelated query produces all zeros.
+    unrelated = score_overflow_entries("change the navbar icon color to pastel blue in css", candidates)
+    assert all(s == 0.0 for s in unrelated)
+
+
+@pytest.mark.asyncio
+async def test_prefetch_overflow_retrieves_short_title_for_long_production_query_and_wraps_tags(tmp_path: Path) -> None:
+    """TaskAgentSpace.prefetch_overflow() matches long realistic queries and wraps output in <space_prefetch> tags."""
+    root = tmp_path / "nekopower" / "task_agent_space"
+    space = TaskAgentSpace(lambda: SpacePaths(root), clock=lambda: 1_760_000_000.0)
+    for idx in range(55):
+        await space.file_entry(
+            None,
+            title=f"Filler note {idx}",
+            content=f"Generic filler content {idx}.",
+            description="Generic filler description " + ("word " * 12),
+        )
+    target, _ = await space.file_entry(
+        None,
+        title="Postgres 死锁重试指南",
+        content="遇到 40001 序列化冲突时使用指数退避重试。",
+        description="Postgres 死锁重试策略",
+    )
+    # Move target to the overflow tail of MEMORY.md.
+    index_path = root / "MEMORY.md"
+    lines = [ln for ln in index_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    target_lines = [ln for ln in lines if f"({SpacePaths.MEMORY_DIR}/{target.id}.md)" in ln]
+    other_lines = [ln for ln in lines if f"({SpacePaths.MEMORY_DIR}/{target.id}.md)" not in ln]
+    index_path.write_text("\n".join([*other_lines, *target_lines]) + "\n", encoding="utf-8")
+
+    long_query = (
+        "请帮我排查一下生产环境夜间批处理任务里偶发的 postgres 死锁重试 报错问题，"
+        "顺便确认一下连接池和事务回滚日志，不要修改现有数据表结构"
+    )
+    rendered, keys = await space.prefetch_overflow(None, long_query)
+    assert len(keys) == 1
+    assert space_texts.SPACE_PREFETCH_OPEN in rendered
+    assert space_texts.SPACE_PREFETCH_CLOSE in rendered
+    assert "Postgres 死锁重试指南" in rendered
+    assert "40001" in rendered
+
+
+# ---------------------------------------------------------------------------
+# P1-4b-1: Active-session space memory withdrawal projection
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_active_session_projects_withdrawn_space_note_without_mutating_transcript(tmp_path: Path) -> None:
+    """Deleting a space note withdraws its read result and prefetch block from future requests without mutating transcript."""
+    space_root = tmp_path / "task_agent_space"
+    mem_dir = space_root / "memory"
+    mem_dir.mkdir(parents=True)
+    secret_note = mem_dir / "old-token-rule.md"
+    keep_note = mem_dir / "keep-me.md"
+    rules_file = space_root / "AGENTS.md"
+    secret_note.write_text("---\nname: Old rule\n---\n\nSECRET_DELETED_RULE_BODY\n", encoding="utf-8")
+    keep_note.write_text("---\nname: Keep me\n---\n\nSTILL_ALIVE_NOTE_BODY\n", encoding="utf-8")
+    rules_file.write_text("User rules content\n", encoding="utf-8")
+
+    spec = make_spec(tmp_path, session_id="s-withdraw", space_root=str(space_root))
+    code_file = Path(spec.workdir) / "temp.py"
+    code_file.write_text("TEMP_WORK_CODE = 1\n", encoding="utf-8")
+
+    llm = ScriptedLLM(
+        [
+            [
+                call("read", {"path": str(secret_note)}, call_id="c-space", index=0),
+                call("read", {"path": str(code_file)}, call_id="c-code", index=1),
+                finish("tool_calls"),
+            ],
+            [say("I read both files."), finish()],
+            [say("Acknowledged on follow-up turn."), finish()],
+        ]
+    )
+    session, recorder = await open_session(spec, llm, host=HostCallbacks(decide_permission=allow_all()))
+    try:
+        opening_with_prefetch = (
+            "Please help with the task.\n\n"
+            f"{space_texts.SPACE_PREFETCH_OPEN}\n"
+            f"{space_texts.SPACE_PREFETCH_HEADER}\n\n"
+            f"- [Old rule] ({secret_note}, updated 2026-01-01):\nSECRET_PREFETCH_PARA_1\n\nSECRET_PREFETCH_PARA_2\n\n"
+            f"- [Keep me] ({keep_note}, updated 2026-01-02):\nSTILL_ALIVE_PREFETCH\n"
+            f"{space_texts.SPACE_PREFETCH_CLOSE}\n\n"
+            "Trailing opening instructions."
+        )
+        session.prompt(opening_with_prefetch, opening=True)
+        await recorder.wait_ended()
+
+        # Before deletion, full secret content was visible in the wire request.
+        before_wire = json.dumps(llm.requests[-1], ensure_ascii=False)
+        assert "SECRET_DELETED_RULE_BODY" in before_wire
+        assert "SECRET_PREFETCH_PARA_1" in before_wire
+
+        # User deletes the space note AND an ordinary workspace code file.
+        secret_note.unlink()
+        code_file.unlink()
+
+        # On the next turn in the same active session, the deleted space note is withdrawn from projection.
+        start_idx = len(recorder.events)
+        session.prompt("Now summarize what rules apply.")
+        await recorder.wait_ended(start=start_idx)
+
+        projected_wire = llm.requests[-1]
+        space_result = next(m for m in projected_wire if m.get("role") == "tool" and m.get("tool_call_id") == "c-space")
+        code_result = next(m for m in projected_wire if m.get("role") == "tool" and m.get("tool_call_id") == "c-code")
+        opening_wire = next(
+            m for m in projected_wire
+            if m.get("role") == "user" and "Please help with the task." in str(m.get("content", ""))
+        )
+
+        assert space_result["content"] == space_texts.SPACE_NOTE_WITHDRAWN_PLACEHOLDER
+        assert "SECRET_DELETED_RULE_BODY" not in str(space_result["content"])
+        # Ordinary deleted workspace code file must NOT be touched.
+        assert "TEMP_WORK_CODE" in str(code_result["content"])
+        # Prefetched block for deleted note is redacted; surviving note and trailing instructions stay intact.
+        opening_text = str(opening_wire["content"])
+        assert "SECRET_PREFETCH_PARA_1" not in opening_text
+        assert "SECRET_PREFETCH_PARA_2" not in opening_text
+        assert space_texts.SPACE_NOTE_WITHDRAWN_PLACEHOLDER in opening_text
+        assert "STILL_ALIVE_PREFETCH" in opening_text
+        assert "Trailing opening instructions." in opening_text
+
+        # Live harness message_list and persisted transcript.jsonl remain completely unmutated.
+        live_space_result = next(
+            m for m in session.harness.message_list if isinstance(m, ToolResultMessage) and m.tool_call_id == "c-space"
+        )
+        assert "SECRET_DELETED_RULE_BODY" in live_space_result.text
+        transcript_text = (Path(spec.session_dir) / "transcript.jsonl").read_text(encoding="utf-8")
+        assert "SECRET_DELETED_RULE_BODY" in transcript_text
+
+        # If space_root itself disappears (e.g. unmounted drive), fail-safe leaves messages untouched.
+        keep_note.unlink()
+        rules_file.unlink()
+        mem_dir.rmdir()
+        space_root.rmdir()
+        proj_offline, withdrawn_offline = await session._project_withdrawn_space_notes(
+            list(session.harness.message_list)
+        )
+        assert withdrawn_offline == ()
+        assert any("SECRET_DELETED_RULE_BODY" in getattr(m, "text", "") for m in proj_offline)
+    finally:
+        await session.close()
+
+
+# ---------------------------------------------------------------------------
+# P1-4b-2: Zero-read cold-entry expiry in SpaceKeeper / TaskAgentSpace
+# ---------------------------------------------------------------------------
+
+
+def _dummy_commission(cid: str = "c1") -> Commission:
+    return Commission(
+        id=cid,
+        lanlan_name="Lan",
+        title="work",
+        dispatch_text="do work",
+        user_text="do work",
+        source="dispatch",
+        route="task_agent",
+        project=DEFAULT_PROJECT,
+        workdir=None,
+        status="working",
+        status_reason="",
+        runtime="builtin",
+        created_at=1000.0,
+        updated_at=1000.0,
+        started_at=1000.0,
+        ended_at=None,
+        result_summary=None,
+        pending_question=None,
+        delivery=None,
+        parent_id=None,
+        conversation_id=None,
+        lang="en",
+        plugin_id=None,
+        entry_id=None,
+        name=None,
+        deferred_until=None,
+        host_instance=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_expire_unused_entries_respects_layer_activity_verified_user_and_read_guards(tmp_path: Path) -> None:
+    """Zero-read non-verified host notes expire after 60d only in actively read layers, reviving cleanly if re-filed."""
+    clock_now = [1_800_000_000.0]
+    paths = HostPaths(tmp_path / "nekopower")
+    ledger = Ledger(paths.ledger_db, clock=lambda: clock_now[0])
+    space = TaskAgentSpace(paths.space, ledger=ledger, clock=lambda: clock_now[0])
+    keeper = SpaceKeeper(space=space, ledger=ledger, llm=None, clock=lambda: clock_now[0], review_delay=0)
+    try:
+        cold, _ = await space.file_entry(None, title="Cold unread guess", content="Unverified note never read.")
+        hot, _ = await space.file_entry(None, title="Hot evergreen note", content="Frequently read note.")
+        await space.submit(
+            _dummy_commission("c-ver"),
+            {
+                "title": "Verified durable fact",
+                "content": "Verified note never read.",
+                "category": "lesson",
+                "scope": "global",
+                "confidence": "verified",
+            },
+        )
+        verified = await space.read_entry("verified-durable-fact", None)
+        assert verified is not None and verified.confidence == "verified"
+
+        # User-written note without `texts` front-matter.
+        user_path = paths.space().memory_dir(None) / "user-handwritten.md"
+        user_path.write_text(
+            "---\nname: User rule\ncreated: 2020-01-01\nupdated: 2020-01-01\n---\n\nKeep me.\n",
+            encoding="utf-8",
+        )
+
+        # Advance past 60 days WITHOUT layer read activity: nothing expires (protects idle layers & vacationing users).
+        clock_now[0] += SPACE_UNUSED_ENTRY_EXPIRE_SECONDS + 2 * 86400.0
+        assert await space.expire_unused_entries() == {"expired": 0}
+        assert (await space.read_entry(cold.id, None)).status == ENTRY_ACTIVE
+
+        # Record enough reads on the hot entry to prove this layer is actively read.
+        hot_path = paths.space().memory_dir(None) / f"{hot.id}.md"
+        for idx in range(SPACE_UNUSED_MIN_LAYER_READS):
+            assert await space.record_read(str(hot_path), f"c{idx}") is True
+
+        # Also add a freshly updated zero-read entry today (must NOT expire).
+        fresh, _ = await space.file_entry(None, title="Fresh unread note", content="Added today.")
+
+        # Run SpaceKeeper.tidy(force=True) with llm=None (zero LLM calls).
+        await keeper.tidy(force=True)
+
+        cold_after = await space.read_entry(cold.id, None)
+        assert cold_after is not None and cold_after.status == ENTRY_EXPIRED
+        assert (paths.space().memory_dir(None) / f"{cold.id}.md").is_file()
+        assert f"({SpacePaths.MEMORY_DIR}/{cold.id}.md)" not in await space.read_index(None)
+        # Never added to removed blacklist.
+        assert (await space.read_notes(None)).get("removed", []) == []
+
+        # Protected entries all stay active.
+        assert (await space.read_entry(hot.id, None)).status == ENTRY_ACTIVE
+        assert (await space.read_entry(verified.id, None)).status == ENTRY_ACTIVE
+        assert (await space.read_entry(fresh.id, None)).status == ENTRY_ACTIVE
+        assert (await space.read_entry("user-handwritten", None)).status == ENTRY_ACTIVE
+
+        # Re-filing the expired cold entry revives it cleanly.
+        revived, _ = await space.file_entry(None, title="Cold unread guess", content="Unverified note never read.")
+        assert revived.status == ENTRY_ACTIVE
+    finally:
+        await keeper.aclose()
+        await ledger.close()

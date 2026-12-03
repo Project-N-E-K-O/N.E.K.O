@@ -1065,6 +1065,8 @@ class ChannelService:
                             cache_write=cache_w,
                             context_tokens=int(ctx_tok) if isinstance(ctx_tok, int) and ctx_tok > 0 else None,
                             count_request=not is_summary,
+                            model=str(getattr(model_cfg, "model", "") or ""),
+                            summary=is_summary,
                         )
                         if not still_ok:
                             quota_exhausted = True

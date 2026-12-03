@@ -1298,6 +1298,8 @@ class TaskAgentManager(
         cache_write: int = 0,
         context_tokens: int | None = None,
         count_request: bool = True,
+        model: str = "",
+        summary: bool = False,
     ) -> bool:
         """Record dialogue turn usage on the session row and account against free quota when metered.
 
@@ -1318,6 +1320,16 @@ class TaskAgentManager(
             raise
         except Exception:  # noqa: BLE001 - best-effort ledger accounting
             logger.debug("recording dialogue session usage failed for %s", session_id, exc_info=True)
+        self._record_token_tracker_usage(
+            {
+                "input": input_tokens,
+                "output": output_tokens,
+                "cache_read": cache_read,
+                "cache_write": cache_write,
+            },
+            model=model or "task_agent_messenger",
+            call_type="task_agent_messenger_compact" if summary else "task_agent_messenger",
+        )
         if not free:
             return True
         now = self._ledger._clock()
@@ -2359,6 +2371,9 @@ class TaskAgentManager(
             session.fallback_free = (
                 is_free_key(model.fallback_model.api_key) if model.fallback_model is not None else False
             )
+            session.fallback_model = (
+                model.fallback_model.model if model.fallback_model is not None else None
+            )
 
             runtime_name, runtime, fallback = await self._choose_runtime(
                 commission, model, begun_in, builtin_only=builtin_only
@@ -3075,6 +3090,24 @@ class TaskAgentManager(
         instructions = self._base_instructions(
             commission, with_gateway=gateway is not None, template=template, roster=roster
         )
+        space_root: str | None = None
+        if self._space is not None:
+            try:
+                space_root = str(self._paths.space().root)
+            except Exception:  # noqa: BLE001 - optional hint must not block opening
+                space_root = None
+        cache_supported = False
+        if self._model_capabilities is not None and getattr(model, "model", None):
+            try:
+                ttl_info = await self._model_capabilities.cache_ttl_info(
+                    getattr(model, "base_url", None),
+                    model.model,
+                )
+                cache_supported = ttl_info.get("cache_supported") is True
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - optional hint must not block opening
+                cache_supported = False
         return TaskAgentSpec(
             session_id=kept.id,
             workdir=workdir,
@@ -3093,6 +3126,8 @@ class TaskAgentManager(
             limits=limits,
             task_board_path=task_board_path,
             task_owner=task_owner,
+            space_root=space_root,
+            cache_supported=cache_supported,
         )
 
     async def _leader_has_active_team(self, commission_id: str, leader_board_path: str) -> bool:

@@ -456,6 +456,7 @@ class IdleCompactMixin:
         marked = opened = compacted = staged = asked = cut_short = False
         free_compact = False
         fallback_free_compact = False
+        compact_model_name = ""
         usage_key = session_id
         # Set when the timer brought this here a moment early: how long to wait still.
         too_early: float | None = None
@@ -561,6 +562,7 @@ class IdleCompactMixin:
             fallback_free_compact = (
                 is_free_key(model.fallback_model.api_key) if model.fallback_model is not None else False
             )
+            compact_model_name = str(getattr(model, "model", "") or config.get("model") or "")
             usage_key = commission.id
             service_free_map = getattr(self, "_service_free", None)
             if isinstance(service_free_map, dict):
@@ -605,7 +607,12 @@ class IdleCompactMixin:
                     elif kind == "usage":
                         uses_free = fallback_free_compact if event.get("fallback") else free_compact
                         await self._record_service_usage(
-                            session_id, event, free=uses_free, usage_key=usage_key
+                            session_id,
+                            event,
+                            free=uses_free,
+                            usage_key=usage_key,
+                            model_name=compact_model_name,
+                            call_type="task_agent_precompact",
                         )
                     elif kind == "compacted":
                         # Written, whatever becomes of this from here on.
@@ -647,6 +654,7 @@ class IdleCompactMixin:
                     marked=marked, compacted=compacted, staged=staged, too_early=too_early, stops=stops,
                     asked=asked, cut_short=cut_short, idle_for=after, model=model,
                     free=free_compact, fallback_free=fallback_free_compact, usage_key=usage_key,
+                    model_name=compact_model_name,
                 )
             )
             self._idle_over[session_id] = over
@@ -690,9 +698,16 @@ class IdleCompactMixin:
         *,
         free: bool = False,
         usage_key: str | None = None,
+        model_name: str = "",
+        call_type: str = "task_agent_precompact",
     ) -> None:
-        """Record one service-session usage event into ledger and (when free) daily token quota."""
+        """Record one service-session usage event into ledger, TokenTracker, and (when free) daily token quota."""
         await self._note_usage(session_id, None, event)
+        self._record_token_tracker_usage(
+            event,
+            model=model_name or "task_agent",
+            call_type=call_type,
+        )
         if free:
             ledger = getattr(self, "_ledger", None)
             clock = getattr(ledger, "_clock", None)
@@ -724,6 +739,7 @@ class IdleCompactMixin:
         free: bool = False,
         fallback_free: bool = False,
         usage_key: str | None = None,
+        model_name: str = "",
     ) -> None:
         """Give a session back after the host had it to sum it up (``_idle_compact``).
 
@@ -744,6 +760,7 @@ class IdleCompactMixin:
                 free=free,
                 fallback_free=fallback_free,
                 usage_key=usage_key,
+                model_name=model_name,
             ):
                 # Said while the session was being closed.
                 compacted = True
@@ -790,6 +807,8 @@ class IdleCompactMixin:
         free: bool = False,
         fallback_free: bool = False,
         usage_key: str | None = None,
+        model_name: str = "",
+        call_type: str = "task_agent_precompact",
     ) -> bool:
         """Close a session the host opened by itself and wait until the runtime says it is gone.
 
@@ -811,7 +830,12 @@ class IdleCompactMixin:
                     if kind == "usage":
                         uses_free = fallback_free if event.get("fallback") else free
                         await self._record_service_usage(
-                            session_id, event, free=uses_free, usage_key=usage_key
+                            session_id,
+                            event,
+                            free=uses_free,
+                            usage_key=usage_key,
+                            model_name=model_name,
+                            call_type=call_type,
                         )
                     elif kind == "compacted":
                         if event.get("staged"):
@@ -984,6 +1008,7 @@ class IdleCompactMixin:
         opened = compacted = asked = cancelled_in_flight = False
         free_compact = bool(prev_choice.free)
         fallback_free_compact = False
+        compact_model_name = str(getattr(prev_model, "model", "") or "")
         usage_key = commission.id
         try:
             gateway_spec = None
@@ -1046,7 +1071,12 @@ class IdleCompactMixin:
                     elif kind == "usage":
                         uses_free = fallback_free_compact if event.get("fallback") else free_compact
                         await self._record_service_usage(
-                            session_id, event, free=uses_free, usage_key=usage_key
+                            session_id,
+                            event,
+                            free=uses_free,
+                            usage_key=usage_key,
+                            model_name=compact_model_name,
+                            call_type="task_agent_precompact",
                         )
                     elif kind == "compacted":
                         compacted = True
@@ -1079,6 +1109,7 @@ class IdleCompactMixin:
                             free=free_compact,
                             fallback_free=fallback_free_compact,
                             usage_key=usage_key,
+                            model_name=compact_model_name,
                         ):
                             compacted = True
                     finally:

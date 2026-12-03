@@ -975,3 +975,114 @@ class TidyMixin:
                 logger.warning("the line of an entry whose date was put could not be changed", exc_info=True)
                 self._line_to_put(project, entry.id).described.add(described)
         return "made", {entry.id: written}
+
+    async def expire_unused_entries(self) -> dict[str, int]:
+        """Expire long-unused zero-read non-verified host entries in actively read layers (zero LLM calls).
+
+        Only host-made active entries whose confidence is not ``verified``,
+        whose validated read count is ``0``, and whose last update is older
+        than ``SPACE_UNUSED_ENTRY_EXPIRE_SECONDS`` are expired — and only in
+        layers that have accumulated at least ``SPACE_UNUSED_MIN_LAYER_READS``
+        total reads across their notes (so idle layers or fresh installs never
+        expire entries simply because the user took a break). Files remain on
+        disk and are not added to the user-removed blacklist, so filing them
+        again revives them cleanly.
+        """
+        from config.nekopower_settings import (
+            SPACE_CONSOLIDATE_REASON_MAX_TOKENS,
+            SPACE_UNUSED_ENTRY_EXPIRE_SECONDS,
+            SPACE_UNUSED_MIN_LAYER_READS,
+        )
+
+        if SPACE_UNUSED_ENTRY_EXPIRE_SECONDS <= 0:
+            return {"expired": 0}
+        now = self._clock()
+        today = _date(now)
+        cutoff = _date(now - SPACE_UNUSED_ENTRY_EXPIRE_SECONDS)
+        days = max(1, int(round(SPACE_UNUSED_ENTRY_EXPIRE_SECONDS / 86400.0)))
+
+        def scan() -> list[tuple[str | None, str, str]]:
+            paths = self._paths()
+            scopes: list[str | None] = [None, *(project.name for project in self._active_projects())]
+            candidates: list[tuple[str | None, str, str]] = []
+            for scope in scopes:
+                directory = paths.memory_dir(scope)
+                try:
+                    files = sorted(item for item in directory.iterdir() if item.suffix == ".md" and item.is_file())
+                except (OSError, ValueError):
+                    continue
+                if not files:
+                    continue
+                loaded: list[tuple[Path, str]] = []
+                raw_by_id: dict[str, str] = {}
+                for path in files:
+                    text = self._read_text(path)
+                    if text is None:
+                        continue
+                    loaded.append((path, text))
+                    raw_by_id[path.stem] = text
+                usage = self._usage_for_layer(scope, raw_by_id=raw_by_id)
+                layer_reads = sum(max(0, int(stats.get("reads") or 0)) for stats in usage.values())
+                if layer_reads < SPACE_UNUSED_MIN_LAYER_READS:
+                    continue
+                for path, text in loaded:
+                    document = _parse_document(text)
+                    if not _listed(document, "texts"):
+                        continue
+                    if _status_of(document) != ENTRY_ACTIVE:
+                        continue
+                    if document.get("confidence").strip().lower() == VERIFIED:
+                        continue
+                    entry_stats = usage.get(path.stem)
+                    if entry_stats and int(entry_stats.get("reads") or 0) > 0:
+                        continue
+                    updated = (document.get("updated") or document.get("created") or "").strip()
+                    if not updated:
+                        continue
+                    try:
+                        datetime.strptime(updated, "%Y-%m-%d")
+                    except ValueError:
+                        continue
+                    if updated < cutoff:
+                        candidates.append((scope, path.stem, _text_mark(text)))
+            return candidates
+
+        stale = await self._read(scan)
+        if not stale:
+            return {"expired": 0}
+        reason = _space_facade._cut(
+            _one_line(f"unused for {days} days (never read)"),
+            SPACE_CONSOLIDATE_REASON_MAX_TOKENS,
+        )
+
+        def apply_all() -> int:
+            paths = self._paths()
+            expired_count = 0
+            for scope, entry_id, expected_mark in stale:
+                path = paths.memory_dir(scope) / f"{entry_id}.md"
+
+                def mark_expired(document: _Document) -> None:
+                    if not _listed(document, "texts") or _status_of(document) != ENTRY_ACTIVE:
+                        raise _NotMade("entry no longer active")
+                    if document.get("confidence").strip().lower() == VERIFIED:
+                        raise _NotMade("entry became verified")
+                    document.set("status", ENTRY_EXPIRED)
+                    document.set("expired", today)
+                    document.drop("notice")
+                    document.drop(_RULE_CONFLICT)
+                    document.set(_OUTDATED, reason)
+                    document.set(_SUPERSEDED_BY, "unused")
+
+                try:
+                    self._edit_as_shown(path, expected_mark, mark_expired)
+                except (_NotMade, OSError):
+                    continue
+                try:
+                    self._index_remove(paths.index(scope), f"{paths.MEMORY_DIR}/{entry_id}.md")
+                except OSError:
+                    logger.warning("removing index line for unused expired entry %s failed", entry_id, exc_info=True)
+                expired_count += 1
+            return expired_count
+
+        expired_count = await self._write(apply_all)
+        return {"expired": expired_count}

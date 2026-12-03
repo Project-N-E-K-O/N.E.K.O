@@ -725,7 +725,7 @@ class TaskAgentSession(SessionInbox):
         self._context_injected_at = 0.0
         self._time_context_injected_at = 0.0
         self._last_request_started_at: float | None = None
-        self._last_sent_prefix_sig: tuple[str, str, str] | None = None
+        self._last_sent_prefix_sig: tuple[str, str, str, str] | None = None
         self._last_request_prefix_changed = False
         self._pending_taken_flush = False
         self._diag_head: tuple[str, tuple[AgentTool, ...], int] | None = None
@@ -824,7 +824,14 @@ class TaskAgentSession(SessionInbox):
         self._max_output = output_allowance(spec.model.context_window, spec.model.max_output_tokens)
         self._gateway: Any = None
         self._file_state: FileStateTracker | None = None
-        self._space_root: Path | None = None
+        self._space_root: Path | None = (
+            Path(os.path.abspath(spec.space_root))
+            if isinstance(spec.space_root, str) and spec.space_root.strip()
+            else None
+        )
+        # True once prompt caching is confirmed for the session's primary model
+        # (from host capability hint or observed cache_read/cache_write usage).
+        self._cache_observed: bool = bool(spec.cache_supported)
         # Set in _open.
         self._recorder: SessionRecorder
         self.harness: SessionHarness
@@ -1588,7 +1595,9 @@ class TaskAgentSession(SessionInbox):
         adjusted_max_tokens = min(fb_allowance, room)
         if request_max_tokens is not None:
             adjusted_max_tokens = min(adjusted_max_tokens, request_max_tokens)
-        prepared_messages = _provider_context(self.harness.message_list)
+        prepared_messages, _withdrawn = await self._project_withdrawn_space_notes(
+            _provider_context(self.harness.message_list)
+        )
         if window_shrunk:
             notice = wrap_system_reminder(
                 texts.model_fallback_window_notice(
@@ -2035,6 +2044,8 @@ class TaskAgentSession(SessionInbox):
                 else:
                     # The loop appends the response right after this event.
                     self.context.note_usage(usage, len(self.harness.message_list) + 1)
+                    if usage.cache_read > 0 or usage.cache_write > 0:
+                        self._cache_observed = True
                 self._emit(
                     protocol.UsageEvent(
                         session_id=self.session_id,
@@ -2054,6 +2065,284 @@ class TaskAgentSession(SessionInbox):
                 )
                 if not answered_by_fallback:
                     self._maybe_schedule_active_precompute(prompt_tokens)
+
+    # ------------------------------------------------------------------
+    # Active-session space note withdrawal projection
+    # ------------------------------------------------------------------
+
+    _PREFETCH_ENTRY_HEADING_RE = re.compile(
+        r"^- \[[^\n]*?\] \(([^\n]+?), updated \d{4}-\d{2}-\d{2}\):$",
+        re.MULTILINE,
+    )
+
+    def _space_memory_note_path(self, raw_path: Any) -> Path | None:
+        """Return the normalized path if ``raw_path`` points to a space memory ``.md`` note, else None.
+
+        Matches only ``<space_root>/memory/<entry>.md`` and
+        ``<space_root>/projects/<project>/memory/<entry>.md`` using lexical
+        path checks (no disk IO). Never matches workspace code files, rules
+        (``AGENTS.md``), indexes (``MEMORY.md``), or review logs.
+        """
+        if self._space_root is None or not isinstance(raw_path, str) or not raw_path.strip():
+            return None
+        try:
+            resolved = resolve_path(self._workdir, raw_path.strip())
+            abs_root = os.path.normpath(os.path.abspath(str(self._space_root)))
+            abs_target = os.path.normpath(os.path.abspath(str(resolved)))
+            norm_root = os.path.normcase(abs_root)
+            norm_target = os.path.normcase(abs_target)
+            if os.path.commonpath([norm_root, norm_target]) != norm_root or norm_target == norm_root:
+                return None
+            rel = os.path.relpath(abs_target, abs_root)
+        except (OSError, ValueError):
+            return None
+        parts = Path(rel).parts
+        if (
+            len(parts) == 2
+            and parts[0].lower() == "memory"
+            and parts[1].lower().endswith(".md")
+        ):
+            return Path(abs_target)
+        if (
+            len(parts) == 4
+            and parts[0].lower() == "projects"
+            and parts[2].lower() == "memory"
+            and parts[3].lower().endswith(".md")
+        ):
+            return Path(abs_target)
+        return None
+
+    def _extract_prefetch_note_paths(self, text: str) -> list[Path]:
+        """Collect space memory ``.md`` paths embedded in a prefetched space section."""
+        from config.prompts import prompts_nekopower_space as space_texts
+
+        if space_texts.SPACE_PREFETCH_HEADER not in text and space_texts.SPACE_PREFETCH_OPEN not in text:
+            return []
+        found: list[Path] = []
+        for match in self._PREFETCH_ENTRY_HEADING_RE.finditer(text):
+            note_path = self._space_memory_note_path(match.group(1))
+            if note_path is not None:
+                found.append(note_path)
+        return found
+
+    def _redact_withdrawn_prefetch_text(
+        self,
+        text: str,
+        missing_keys: frozenset[str],
+        placeholder: str,
+    ) -> tuple[str, bool]:
+        """Replace only withdrawn prefetched space-note blocks in ``text``, preserving everything else."""
+        from config.prompts import prompts_nekopower_space as space_texts
+
+        if space_texts.SPACE_PREFETCH_HEADER not in text and space_texts.SPACE_PREFETCH_OPEN not in text:
+            return text, False
+
+        def redact_span(span_text: str, *, bounded: bool) -> tuple[str, bool]:
+            matches = list(self._PREFETCH_ENTRY_HEADING_RE.finditer(span_text))
+            if not matches:
+                return span_text, False
+            out_parts: list[str] = []
+            cursor = 0
+            changed = False
+            for idx, match in enumerate(matches):
+                raw_target = match.group(1)
+                note_path = self._space_memory_note_path(raw_target)
+                if note_path is None or os.path.normcase(str(note_path)) not in missing_keys:
+                    continue
+                block_start = match.start()
+                if idx + 1 < len(matches):
+                    next_start = matches[idx + 1].start()
+                    block_end = next_start
+                    while block_end > block_start and span_text[block_end - 1] in "\r\n":
+                        block_end -= 1
+                elif bounded:
+                    block_end = len(span_text)
+                    while block_end > block_start and span_text[block_end - 1] in "\r\n":
+                        block_end -= 1
+                else:
+                    # Legacy pre-tag transcripts: stop at the first blank-line paragraph break
+                    # so subsequent opening sections (documents, language hint) remain untouched.
+                    blank = span_text.find("\n\n", match.end())
+                    block_end = blank if blank != -1 else len(span_text)
+                out_parts.append(span_text[cursor:block_start])
+                out_parts.append(f"- [Withdrawn space note] ({raw_target}): {placeholder}")
+                cursor = block_end
+                changed = True
+            if not changed:
+                return span_text, False
+            out_parts.append(span_text[cursor:])
+            return "".join(out_parts), True
+
+        open_tag = space_texts.SPACE_PREFETCH_OPEN
+        close_tag = space_texts.SPACE_PREFETCH_CLOSE
+        if open_tag in text and close_tag in text:
+            out_chunks: list[str] = []
+            pos = 0
+            any_changed = False
+            while True:
+                start_tag = text.find(open_tag, pos)
+                if start_tag == -1:
+                    out_chunks.append(text[pos:])
+                    break
+                body_start = start_tag + len(open_tag)
+                end_tag = text.find(close_tag, body_start)
+                if end_tag == -1:
+                    out_chunks.append(text[pos:])
+                    break
+                out_chunks.append(text[pos:body_start])
+                redacted_body, span_changed = redact_span(text[body_start:end_tag], bounded=True)
+                if span_changed:
+                    any_changed = True
+                out_chunks.append(redacted_body)
+                out_chunks.append(close_tag)
+                pos = end_tag + len(close_tag)
+            return ("".join(out_chunks), True) if any_changed else (text, False)
+
+        header_idx = text.find(space_texts.SPACE_PREFETCH_HEADER)
+        if header_idx == -1:
+            return text, False
+        prefix = text[:header_idx]
+        tail_redacted, changed = redact_span(text[header_idx:], bounded=False)
+        return (prefix + tail_redacted, True) if changed else (text, False)
+
+    async def _project_withdrawn_space_notes(
+        self,
+        messages: list[AgentMessage],
+    ) -> tuple[list[AgentMessage], tuple[str, ...]]:
+        """Project deleted space notes out of an in-memory request copy without touching the transcript.
+
+        Inspects prior ``read`` tool calls targeting space memory ``.md`` files
+        and prefetched space blocks inside user messages. When a referenced
+        note file no longer exists on disk (while ``self._space_root`` itself
+        still exists), replaces only the projected content with
+        ``SPACE_NOTE_WITHDRAWN_PLACEHOLDER``, preserving ``tool_call_id``
+        pairing and leaving ``transcript.jsonl`` and live history untouched.
+        Returns ``(projected_messages, withdrawn_path_keys)``.
+        """
+        from config.prompts import prompts_nekopower_space as space_texts
+        from nekopower.runtime.permissions import is_inside
+
+        space_root = self._space_root
+        if space_root is None or not messages:
+            return messages, ()
+
+        # Pass 1: pure in-memory scan for space memory .md references.
+        read_call_paths: dict[str, Path] = {}
+        for msg in messages:
+            if not isinstance(msg, AssistantMessage):
+                continue
+            for tool_call in msg.tool_calls:
+                if tool_call.name != "read" or not isinstance(tool_call.arguments, dict):
+                    continue
+                raw = tool_call.arguments.get("file_path") or tool_call.arguments.get("path")
+                note_path = self._space_memory_note_path(raw)
+                if note_path is not None:
+                    read_call_paths[tool_call.id] = note_path
+
+        active_read_paths: dict[str, Path] = {}
+        candidates: set[Path] = set()
+        for msg in messages:
+            if isinstance(msg, ToolResultMessage):
+                if not msg.is_error and msg.tool_call_id in read_call_paths:
+                    target = read_call_paths[msg.tool_call_id]
+                    active_read_paths[msg.tool_call_id] = target
+                    candidates.add(target)
+            elif isinstance(msg, UserMessage):
+                if isinstance(msg.content, str):
+                    candidates.update(self._extract_prefetch_note_paths(msg.content))
+                elif isinstance(msg.content, list):
+                    for block in msg.content:
+                        if isinstance(block, TextContent):
+                            candidates.update(self._extract_prefetch_note_paths(block.text))
+
+        if not candidates:
+            return messages, ()
+
+        # Pass 2: single off-loop filesystem check (fail-safe if space_root is unavailable).
+        ordered_candidates = tuple(candidates)
+
+        def find_missing() -> frozenset[str]:
+            try:
+                if not space_root.is_dir():
+                    return frozenset()
+                real_root = Path(os.path.realpath(space_root))
+            except OSError:
+                return frozenset()
+            missing: set[str] = set()
+            for candidate in ordered_candidates:
+                try:
+                    parent = candidate.parent
+                    if parent.exists() and not is_inside(parent, real_root):
+                        continue
+                    if not candidate.is_file():
+                        missing.add(os.path.normcase(str(candidate)))
+                except OSError:
+                    continue
+            return frozenset(missing)
+
+        missing_keys = await asyncio.to_thread(find_missing)
+        if not missing_keys:
+            return messages, ()
+
+        # Pass 3: build projected shallow copy with deleted note contents withdrawn.
+        placeholder = space_texts.SPACE_NOTE_WITHDRAWN_PLACEHOLDER
+        projected: list[AgentMessage] = []
+        changed = False
+        used_missing: set[str] = set()
+        for msg in messages:
+            if isinstance(msg, ToolResultMessage) and not msg.is_error and msg.tool_call_id in active_read_paths:
+                key = os.path.normcase(str(active_read_paths[msg.tool_call_id]))
+                if key in missing_keys:
+                    projected.append(
+                        msg.model_copy(
+                            update={
+                                "content": [TextContent(text=placeholder)],
+                                "details": None,
+                            }
+                        )
+                    )
+                    used_missing.add(key)
+                    changed = True
+                    continue
+            elif isinstance(msg, UserMessage):
+                if isinstance(msg.content, str):
+                    redacted, msg_changed = self._redact_withdrawn_prefetch_text(
+                        msg.content, missing_keys, placeholder
+                    )
+                    if msg_changed:
+                        projected.append(msg.model_copy(update={"content": redacted}))
+                        changed = True
+                        for path in self._extract_prefetch_note_paths(msg.content):
+                            k = os.path.normcase(str(path))
+                            if k in missing_keys:
+                                used_missing.add(k)
+                        continue
+                elif isinstance(msg.content, list):
+                    new_blocks: list[TextContent | ImageContent] = []
+                    msg_changed = False
+                    for block in msg.content:
+                        if isinstance(block, TextContent):
+                            redacted, block_changed = self._redact_withdrawn_prefetch_text(
+                                block.text, missing_keys, placeholder
+                            )
+                            if block_changed:
+                                msg_changed = True
+                                new_blocks.append(block.model_copy(update={"text": redacted}))
+                                for path in self._extract_prefetch_note_paths(block.text):
+                                    k = os.path.normcase(str(path))
+                                    if k in missing_keys:
+                                        used_missing.add(k)
+                                continue
+                        new_blocks.append(block)
+                    if msg_changed:
+                        projected.append(msg.model_copy(update={"content": new_blocks}))
+                        changed = True
+                        continue
+            projected.append(msg)
+
+        if not changed:
+            return messages, ()
+        return projected, tuple(sorted(used_missing))
 
     # ------------------------------------------------------------------
     # Model provider (the harness calls this for every model request)
@@ -2293,7 +2582,9 @@ class TaskAgentSession(SessionInbox):
                             stopped = AssistantMessage(model=model, stop_reason="aborted", error_message="stopped")
                             yield AssistantErrorEvent(reason="aborted", error=stopped)
                             return
-                history = _provider_context(self.harness.message_list)
+                history, withdrawn_sig = await self._project_withdrawn_space_notes(
+                    _provider_context(self.harness.message_list)
+                )
                 # Held back until output follows, so a request that is retried after
                 # an overflow does not announce two responses.
                 held: AssistantStartEvent | None = None
@@ -2314,7 +2605,7 @@ class TaskAgentSession(SessionInbox):
                             ensure_ascii=False,
                         ).encode("utf-8")
                     ).hexdigest()
-                    cur_prefix_sig = (self._system, tools_digest, head_id)
+                    cur_prefix_sig = (self._system, tools_digest, head_id, "|".join(withdrawn_sig))
                     self._last_request_prefix_changed = (
                         self._last_sent_prefix_sig is not None and cur_prefix_sig != self._last_sent_prefix_sig
                     )
@@ -2721,7 +3012,9 @@ class TaskAgentSession(SessionInbox):
         pinned = self._pinned()
         token = _SUMMARY_REQUIRED.set(False)
         try:
-            computed = await self.context.precompute(rows, tokens_before, pinned=pinned)
+            computed = await self.context.precompute(
+                rows, tokens_before, pinned=pinned, preserve_cache=self._cache_observed
+            )
         except (_SummaryQuotaStopped, _SummaryQuotaSkipped):
             return
         finally:
@@ -2874,6 +3167,7 @@ class TaskAgentSession(SessionInbox):
                 or_drop=or_drop,
                 reserve_tokens=reserve_tokens,
                 summarize=self._compacting or not self._compaction_breaker_tripped or allow_overflow_once,
+                preserve_cache=self._cache_observed,
             )
         finally:
             if self._compactions > before:
@@ -3454,6 +3748,7 @@ class TaskAgentSession(SessionInbox):
         )
         request = [*messages, UserMessage(content=instruction)]
         repaired = list(repair_tool_history(tuple(request)).messages)
+        repaired, _withdrawn = await self._project_withdrawn_space_notes(repaired)
         signal = self.harness.current_signal
         if "budget" in self._host.capabilities and self._has_free_model_slot(
             fallback_only=self._summarize_with_fallback
@@ -3534,6 +3829,8 @@ class TaskAgentSession(SessionInbox):
     def _tell_summary_usage(self, usage: Usage | None, *, fallback: bool = False) -> None:
         """Tell what a request that sums the conversation up used, whether or not its summary is taken."""
         if usage is not None and (usage.input + usage.cache_read + usage.cache_write or usage.output):
+            if not fallback and (usage.cache_read > 0 or usage.cache_write > 0):
+                self._cache_observed = True
             # The request that wrote the summary is one the session made:
             # counted with what it used, apart from those of its runs.
             self._emit(
@@ -4766,7 +5063,7 @@ class TaskAgentSession(SessionInbox):
                             )
             ephemeral_prompt = f"{question}\n\n{wrap_system_reminder(texts.EPHEMERAL_SIDE_QUESTION_REMINDER)}"
             snapshot.append(UserMessage(content=ephemeral_prompt))
-            repaired = _provider_context(snapshot)
+            repaired, _withdrawn = await self._project_withdrawn_space_notes(_provider_context(snapshot))
             if "budget" in self._host.capabilities and self._has_free_model_slot():
                 if await self._budget_spent(token, quota_only=True, ephemeral_ask_id=ask_id):
                     error = "stopped: free agent daily quota exceeded"
@@ -4789,6 +5086,9 @@ class TaskAgentSession(SessionInbox):
                     **ephem_extra,
                 )
                 if reply.usage is not None:
+                    ephem_fallback = bool(ephem_fallback_flag[-1]) if ephem_fallback_flag else False
+                    if not ephem_fallback and (reply.usage.cache_read > 0 or reply.usage.cache_write > 0):
+                        self._cache_observed = True
                     # Report side-question usage so ledger and request quota count it
                     # without overwriting the session's live context_tokens measurement.
                     self._emit(
@@ -4802,7 +5102,7 @@ class TaskAgentSession(SessionInbox):
                             context_tokens=0,
                             summary=False,
                             ephemeral=True,
-                            fallback=bool(ephem_fallback_flag[-1]) if ephem_fallback_flag else False,
+                            fallback=ephem_fallback,
                             request_started_at=ephem_started_at,
                         )
                     )
@@ -4977,7 +5277,9 @@ class TaskAgentSession(SessionInbox):
                 rows = self.transcript.rows()
                 if rows:
                     tokens_before = await self._size()
-                    computed = await self.context.precompute(rows, tokens_before, pinned=self._pinned())
+                    computed = await self.context.precompute(
+                        rows, tokens_before, pinned=self._pinned(), preserve_cache=self._cache_observed
+                    )
                     if computed is not None:
                         stored_summary, replaced_ids, anchor_id, tail_id, _usage, complete = computed
                         stored = PrecompactSidecar(

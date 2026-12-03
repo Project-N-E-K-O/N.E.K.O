@@ -1008,6 +1008,7 @@ class ContextManager:
         tokens_before: int,
         *,
         pinned: Collection[str] = (),
+        preserve_cache: bool = False,
     ) -> tuple[str, tuple[str, ...], str, str, Usage | None, bool] | None:
         """Summarize the older prefix of ``rows`` without mutating ``transcript``.
 
@@ -1036,7 +1037,9 @@ class ContextManager:
         replaced = [row for row in region if row.entry_id not in kept_ids]
         if not any(row.kind in ("assistant", "tool", "notice") for row in replaced):
             return None
-        summary, usage, complete, head_truncated = await self._summarize_region(replaced, or_drop=False)
+        summary, usage, complete, head_truncated = await self._summarize_region(
+            replaced, or_drop=False, preserve_cache=preserve_cache
+        )
         if summary is None:
             return None
         stored = frame_summary(
@@ -1102,6 +1105,7 @@ class ContextManager:
         or_drop: bool = True,
         reserve_tokens: int = 0,
         summarize: bool = True,
+        preserve_cache: bool = False,
     ) -> list[Compaction]:
         """Bring the conversation under the threshold; rewrites ``transcript`` in place.
 
@@ -1125,6 +1129,13 @@ class ContextManager:
         was dropped, or by the summary as far as it got with a note that
         it ends early. False, for a conversation with nothing wrong with
         its length: it is left as it is, and no summary is returned.
+
+        ``preserve_cache`` skips in-place Layer-2 tool-result pruning before
+        compaction when summarization is enabled and this is not an overflow
+        recovery (``force and or_drop``), avoiding mid-prefix mutations that
+        would invalidate a warm provider KV cache right before summarizing. If
+        compaction makes no progress and ``or_drop`` is True, pruning still
+        runs as a last-resort fallback.
 
         ``on_compaction`` is how the caller persists them. It is called for each
         summary as soon as that summary has replaced the older messages, with
@@ -1166,17 +1177,20 @@ class ContextManager:
         # As it is before anything is cut for the summary: put back when
         # the conversation is to stay as it is and no summary is made.
         as_it_was = None if or_drop else transcript.rows()
-        pruned = await asyncio.to_thread(
-            prune_rows, transcript.rows(), self.policy, include_latest=force
-        )
-        if pruned is not None:
-            transcript.rewrite(pruned)
-            self.invalidate()
-            if not force and await self.measure(transcript.messages) <= threshold:
-                if as_it_was is not None:
-                    transcript.rewrite(as_it_was)
-                    self.invalidate()
-                return []
+        pruned: list[Row] | None = None
+        skip_prune = preserve_cache and summarize and (not force or not or_drop)
+        if not skip_prune:
+            pruned = await asyncio.to_thread(
+                prune_rows, transcript.rows(), self.policy, include_latest=force
+            )
+            if pruned is not None:
+                transcript.rewrite(pruned)
+                self.invalidate()
+                if not force and await self.measure(transcript.messages) <= threshold:
+                    if as_it_was is not None:
+                        transcript.rewrite(as_it_was)
+                        self.invalidate()
+                    return []
         if not summarize:
             if as_it_was is not None and pruned is not None:
                 transcript.rewrite(as_it_was)
@@ -1196,6 +1210,7 @@ class ContextManager:
                     tight=(force if tight is None else tight) or attempt > 0,
                     pinned=pinned,
                     or_drop=or_drop,
+                    preserve_cache=skip_prune,
                 )
                 if compaction is None:
                     break
@@ -1208,6 +1223,15 @@ class ContextManager:
                     on_compaction(compaction)
                 if await self.measure(transcript.messages) <= threshold:
                     break
+            if skip_prune and not done and or_drop and await self.measure(transcript.messages) > threshold:
+                # Compaction could not shrink the conversation (e.g. every row
+                # sits inside the retained tail); fall back to in-place pruning.
+                pruned = await asyncio.to_thread(
+                    prune_rows, transcript.rows(), self.policy, include_latest=force
+                )
+                if pruned is not None:
+                    transcript.rewrite(pruned)
+                    self.invalidate()
         finally:
             # Also when this is cancelled, or fails, while the summary is
             # asked for. (One that was made stays, whatever comes after.)
@@ -1219,7 +1243,14 @@ class ContextManager:
         return done
 
     async def _compact(
-        self, rows: list[Row], tokens_before: int, *, tight: bool, pinned: Collection[str] = (), or_drop: bool = True
+        self,
+        rows: list[Row],
+        tokens_before: int,
+        *,
+        tight: bool,
+        pinned: Collection[str] = (),
+        or_drop: bool = True,
+        preserve_cache: bool = False,
     ) -> Compaction | None:
         policy = self.policy
         sizes = [estimate_tokens(row.message, policy.image_tokens) for row in rows]
@@ -1240,7 +1271,9 @@ class ContextManager:
             # Nothing but earlier summaries or oversized user text: no gain.
             return None
 
-        summary, usage, complete, head_truncated = await self._summarize_region(replaced, or_drop=or_drop)
+        summary, usage, complete, head_truncated = await self._summarize_region(
+            replaced, or_drop=or_drop, preserve_cache=preserve_cache
+        )
         if summary is None:
             # No summary to be had, and nothing that has to go: left as it is.
             return None
@@ -1290,7 +1323,11 @@ class ContextManager:
         return await self.summarize(prepared, max_tokens)
 
     async def _summarize_region(
-        self, region: Sequence[Row], *, or_drop: bool = True
+        self,
+        region: Sequence[Row],
+        *,
+        or_drop: bool = True,
+        preserve_cache: bool = False,
     ) -> tuple[str | None, Usage | None, bool, bool]:
         """Ask the model for a checkpoint of ``region`` and say whether it is complete.
 
@@ -1308,10 +1345,14 @@ class ContextManager:
         from nekopower.runtime.model import ContextOverflowError, RequestRefusedError
 
         policy = self.policy
-        # The request must fit the window itself: shrink tool results first,
-        # then drop the oldest messages of the part being condensed.
+        # The request must fit the window itself: when preserve_cache is True and
+        # the unmutated prefix already fits ``room``, send it untouched so the
+        # summary call hits the warm provider KV cache; otherwise shrink tool
+        # results first, then drop the oldest messages of the part being condensed.
         room = policy.window - policy.summary_cap - self.fixed_tokens - 2_000
-        prepared, size = await asyncio.to_thread(_shrink_for_summary, list(region), policy, room)
+        prepared, size = await asyncio.to_thread(
+            _shrink_for_summary, list(region), policy, room, preserve_cache=preserve_cache
+        )
         head_truncated = len(prepared) < len(region)
         if not or_drop and (head_truncated or size > room or _leaves_results_out(prepared)):
             # The oldest messages do not fit into the request, so a summary
@@ -1450,12 +1491,27 @@ def _leaves_results_out(messages: Sequence[AgentMessage]) -> bool:
     return bool(repair.dropped_orphan_results or repair.dropped_duplicate_results)
 
 
-def _shrink_for_summary(region: list[Row], policy: ContextPolicy, room: int) -> tuple[list[AgentMessage], int]:
+def _shrink_for_summary(
+    region: list[Row],
+    policy: ContextPolicy,
+    room: int,
+    *,
+    preserve_cache: bool = False,
+) -> tuple[list[AgentMessage], int]:
     """Return the messages handed to the summarizer, cut to fit ``room`` tokens, and how long they are.
 
     The last message is never left out, whatever its length: the
-    length returned says whether what is handed over fits.
+    length returned says whether what is handed over fits. When
+    ``preserve_cache`` is True and the unpruned prefix already fits within
+    ``room``, returns the original messages untouched so the summary request
+    reuses the warm provider KV cache instead of busting it via tool-result
+    pruning.
     """
+    if preserve_cache:
+        raw_messages = [row.message for row in region]
+        raw_total = sum(estimate_tokens(message, policy.image_tokens) for message in raw_messages)
+        if raw_total <= room:
+            return raw_messages, raw_total
     messages: list[AgentMessage] = []
     for row in region:
         message = row.message

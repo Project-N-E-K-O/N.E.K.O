@@ -4413,7 +4413,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             SPACE_PREFETCH_TOTAL_MAX_TOKENS,
         )
         from config.prompts import prompts_nekopower_space as texts
-        from nekopower.host.selection import similarity
+        from nekopower.host.selection import score_overflow_entries
         from utils.tokenize import count_tokens, truncate_to_tokens
 
         text_query = str(query or "").strip()
@@ -4432,7 +4432,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 _brief_text, _shown_by_scope, overflow_map, _fp = self._compose_brief_blocking(
                     project, rules_only=False
                 )
-            candidates: list[tuple[float, str, Path, str | None, Entry]] = []
+            raw_candidates: list[tuple[str, Path, str | None, Entry]] = []
             for scope_project in (None, name):
                 overflow_ids = overflow_map.get(scope_project)
                 if not overflow_ids:
@@ -4452,16 +4452,31 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     entry = self._entry_from(path, scope_project, with_content=False)
                     if entry is None or entry.status != ENTRY_ACTIVE:
                         continue
-                    haystack = f"{entry.title} {entry.description}".strip()
-                    score = max(similarity(text_query, entry.title), similarity(text_query, haystack))
-                    if score >= SPACE_PREFETCH_MIN_SIMILARITY:
-                        candidates.append((score, dedup_key, path, scope_project, entry))
+                    raw_candidates.append((dedup_key, path, scope_project, entry))
+            if not raw_candidates:
+                return "", []
+            scores = score_overflow_entries(
+                text_query,
+                [(item[3].title, item[3].description) for item in raw_candidates],
+                min_coverage=SPACE_PREFETCH_MIN_SIMILARITY,
+            )
+            candidates: list[tuple[float, str, Path, str | None, Entry]] = [
+                (score, dedup_key, path, scope_project, entry)
+                for score, (dedup_key, path, scope_project, entry) in zip(scores, raw_candidates, strict=True)
+                if score > 0.0
+            ]
             if not candidates:
                 return "", []
             candidates.sort(key=lambda item: (item[0], item[4].updated), reverse=True)
             blocks: list[str] = []
             picked_keys: list[str] = []
-            used = count_tokens(texts.SPACE_PREFETCH_HEADER) + 2
+            wrapper_overhead = (
+                count_tokens(texts.SPACE_PREFETCH_OPEN)
+                + count_tokens(texts.SPACE_PREFETCH_HEADER)
+                + count_tokens(texts.SPACE_PREFETCH_CLOSE)
+                + 4
+            )
+            used = wrapper_overhead
             for _score, dedup_key, path, scope_project, _meta_entry in candidates:
                 if len(picked_keys) >= SPACE_PREFETCH_MAX_ENTRIES:
                     break
@@ -4481,7 +4496,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 picked_keys.append(dedup_key)
             if not blocks:
                 return "", []
-            return "\n\n".join([texts.SPACE_PREFETCH_HEADER, *blocks]), picked_keys
+            body_text = "\n\n".join([texts.SPACE_PREFETCH_HEADER, *blocks])
+            return f"{texts.SPACE_PREFETCH_OPEN}\n{body_text}\n{texts.SPACE_PREFETCH_CLOSE}", picked_keys
 
         try:
             return await self._read(collect)

@@ -376,3 +376,104 @@ def similarity(first: str, second: str) -> float:
     if not left or not right:
         return 0.0
     return len(left & right) / len(left | right)
+
+
+# Common English function words excluded from asymmetric overflow-prefetch
+# matching so generic phrasing ("of the", "in a") cannot trigger false hits.
+_PREFETCH_STOPWORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "by", "do", "for", "from",
+    "has", "have", "in", "into", "is", "it", "its", "of", "on", "or", "that",
+    "the", "their", "this", "to", "was", "were", "with",
+})
+
+# Generic single-token titles that should not match on a lone token hit.
+_PREFETCH_GENERIC_SINGLE_TOKENS = frozenset({
+    "note", "notes", "guide", "info", "rule", "rules", "tip", "tips",
+    "memo", "doc", "docs", "file", "files", "item", "list", "task", "test",
+    "work", "misc", "other", "general", "update", "record", "entry", "detail",
+    "details", "summary", "check", "error", "issue", "fix", "help", "todo",
+    "plan", "log", "data", "code", "app", "api", "web", "run", "build",
+    "setup", "config",
+    "笔记", "记录", "说明", "指南", "规则", "总结", "备忘", "提示",
+    "问题", "错误", "配置", "任务", "测试", "文档", "信息", "通用", "其他",
+})
+
+
+def _content_tokens(text: str) -> frozenset[str]:
+    """Return ``token_set(text)`` with trivial English stopwords removed when content tokens exist."""
+    raw = token_set(text)
+    filtered = frozenset(tok for tok in raw if tok not in _PREFETCH_STOPWORDS)
+    return filtered or raw
+
+
+def _is_distinctive_single_token(token: str) -> bool:
+    """Return True when a lone matched token is specific enough to trigger prefetch."""
+    if not token or token in _PREFETCH_GENERIC_SINGLE_TOKENS or token in _PREFETCH_STOPWORDS:
+        return False
+    if _PAIRED_CHAR_RE.search(token):
+        return len(token) >= 2
+    return len(token) >= 4
+
+
+def score_overflow_entries(
+    query: str,
+    candidates: Sequence[tuple[str, str]],
+    *,
+    min_coverage: float = 0.35,
+) -> list[float]:
+    """Score overflow space ``(title, description)`` candidates against an arbitrarily long ``query``.
+
+    Combines asymmetric one-way candidate containment (so long dispatch+user
+    queries do not dilute short note titles the way symmetric Jaccard does)
+    with local BM25 ranking over the candidate set (zero LLM calls). Returns
+    one non-negative float per candidate; candidates below ``min_coverage``
+    or failing the single-token noise guard receive ``0.0``.
+    """
+    if not candidates:
+        return []
+    query_tokens = _content_tokens(query)
+    if not query_tokens:
+        return [0.0] * len(candidates)
+
+    title_sets: list[frozenset[str]] = []
+    hay_sets: list[frozenset[str]] = []
+    bm25_docs: list[list[str]] = []
+    df: Counter[str] = Counter()
+    for title, description in candidates:
+        t_toks = _content_tokens(title)
+        d_toks = _content_tokens(description)
+        h_toks = t_toks | d_toks
+        title_sets.append(t_toks)
+        hay_sets.append(h_toks)
+        # Weight title tokens 2x in BM25 so title hits outrank incidental description overlap.
+        bm25_docs.append([*sorted(t_toks), *sorted(t_toks), *sorted(d_toks)])
+        for tok in h_toks:
+            df[tok] += 1
+
+    corpus_size = len(candidates)
+    bm25_vals = _BM25(bm25_docs).score(sorted(query_tokens))
+
+    def field_coverage(target: frozenset[str]) -> float:
+        if not target:
+            return 0.0
+        hits = query_tokens & target
+        if not hits:
+            return 0.0
+        if len(hits) == 1:
+            if len(target) != 1:
+                return 0.0
+            lone = next(iter(hits))
+            if not _is_distinctive_single_token(lone):
+                return 0.0
+            if corpus_size >= 3 and df.get(lone, 1) * 2 >= corpus_size:
+                return 0.0
+        return len(hits) / len(target)
+
+    scores: list[float] = []
+    for idx in range(corpus_size):
+        best_cov = max(field_coverage(title_sets[idx]), field_coverage(hay_sets[idx]))
+        if best_cov < min_coverage:
+            scores.append(0.0)
+        else:
+            scores.append(bm25_vals[idx] + best_cov)
+    return scores

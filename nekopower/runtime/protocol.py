@@ -258,6 +258,12 @@ class TaskAgentSpec(_Strict):
     # System prompt profile: "task" (default coding/execution identity) or
     # "dialogue" (lightweight conversational/messenger identity).
     prompt_profile: PromptProfile = "task"
+    # Optional absolute path to the host's task-agent space root so the runtime
+    # can project withdrawn space notes even before the first compaction.
+    space_root: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # True when prompt caching has already been observed for the session's model
+    # (allows cache-preserving context management from the first resumed turn).
+    cache_supported: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 # ---------------------------------------------------------------------------
