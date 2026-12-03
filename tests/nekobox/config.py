@@ -26,9 +26,11 @@ class RunConfigError(ValueError):
 @dataclass
 class SimUserModel:
     provider: str = "openai"
-    #: Empty means "the model the key file names" (``sim_user_model``).
+    #: Empty means "the model the key source names" (``sim_user_model``).
     model: str = ""
-    base_url: str = ""
+    #: Where the key AND its base URL come from; see ``tests/nekobox/keys.py``.
+    #: There is deliberately no base-URL field here: a run configuration
+    #: cannot send somebody's key to a host of its own choosing.
     key_source: dict[str, Any] = field(default_factory=lambda: {"file_section": "openai"})
     max_tokens: int | None = None
     timeout: float = 90.0

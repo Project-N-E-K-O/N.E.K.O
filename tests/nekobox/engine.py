@@ -248,7 +248,6 @@ class Engine:
         model = keys.resolve_model_config(
             provider=config.simuser.provider,
             model=config.simuser.model,
-            base_url=config.simuser.base_url,
             key_source=config.simuser.key_source,
             max_tokens=config.simuser.max_tokens,
             timeout=config.simuser.timeout,

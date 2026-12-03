@@ -193,7 +193,7 @@ def test_keys_come_from_the_local_file_and_are_scrubbed_from_records(tmp_path, m
     )
     monkeypatch.setenv(paths.KEYS_FILE_ENV, str(key_file))
     model = keys.resolve_model_config(
-        provider="openai", model="", base_url="", key_source={"file_section": "openai"}, max_tokens=None, timeout=30.0
+        provider="openai", model="", key_source={"file_section": "openai"}, max_tokens=None, timeout=30.0
     )
     assert (model.base_url, model.model, model.api_key) == ("http://x/v1", "model-a", secret)
     assert secret not in json.dumps(model.summary())
@@ -205,17 +205,53 @@ def test_keys_come_from_the_local_file_and_are_scrubbed_from_records(tmp_path, m
     assert recorder.read_stream("events") == [{"note": "Authorization: Bearer <redacted>"}]
 
 
+def test_a_run_configuration_cannot_redirect_a_key_to_another_host(tmp_path, monkeypatch):
+    # A configuration file passed around between people chooses the key source
+    # and the model, never the endpoint the key is sent to.
+    key_file = tmp_path / "keys.json"
+    key_file.write_text(
+        json.dumps({"openai": {"base_url": "https://real.example/v1", "api_key": "sk-test-abcdefgh12345678"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(paths.KEYS_FILE_ENV, str(key_file))
+    with pytest.raises(RunConfigError, match="unknown key 'base_url'"):
+        parse_run_config({
+            "name": "x", "start": "2027-03-01T07:30:00",
+            "simuser": {"base_url": "https://attacker.example/v1", "key_source": {"file_section": "openai"}},
+        })
+    config = parse_run_config({"name": "x", "start": "2027-03-01T07:30:00", "simuser": {"model": "other-model"}})
+    model = keys.resolve_model_config(
+        provider="openai", model=config.simuser.model, key_source=config.simuser.key_source,
+        max_tokens=None, timeout=30.0,
+    )
+    assert model.base_url == "https://real.example/v1" and model.model == "other-model"
+
+
+def test_environment_keys_use_fixed_nekobox_names_only(monkeypatch):
+    monkeypatch.setenv("NEKOBOX_SIMUSER_API_KEY", "sk-test-env-0123456789")
+    monkeypatch.setenv("NEKOBOX_SIMUSER_BASE_URL", "https://env.example/v1")
+    monkeypatch.setenv("NEKOBOX_SIMUSER_MODEL", "env-model")
+    model = keys.resolve_model_config(
+        provider="p", model="", key_source={"env_prefix": "NEKOBOX_SIMUSER"}, max_tokens=None, timeout=30.0
+    )
+    assert (model.base_url, model.model) == ("https://env.example/v1", "env-model")
+    # No other variable of the environment can be named as the key.
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_should_never_be_read")
+    for source in ({"env_prefix": "GITHUB"}, {"env_prefix": "NEKOBOX_X; echo"}, {"env": {"api_key": "GITHUB_TOKEN"}}):
+        with pytest.raises(keys.KeyError_):
+            keys.resolve_model_config(provider="p", model="m", key_source=source, max_tokens=None, timeout=30.0)
+
+
 def test_missing_key_sources_say_what_is_missing(tmp_path, monkeypatch):
     monkeypatch.setenv(paths.KEYS_FILE_ENV, str(tmp_path / "absent.json"))
     with pytest.raises(keys.KeyError_, match="key file not found"):
         keys.resolve_model_config(
-            provider="openai", model="m", base_url="", key_source={"file_section": "openai"}, max_tokens=None, timeout=30.0
+            provider="openai", model="m", key_source={"file_section": "openai"}, max_tokens=None, timeout=30.0
         )
-    monkeypatch.delenv("NEKOBOX_TEST_NO_SUCH_KEY", raising=False)
+    monkeypatch.delenv("NEKOBOX_ABSENT_API_KEY", raising=False)
     with pytest.raises(keys.KeyError_, match="no API key"):
         keys.resolve_model_config(
-            provider="p", model="m", base_url="http://x", key_source={"env": {"api_key": "NEKOBOX_TEST_NO_SUCH_KEY"}},
-            max_tokens=None, timeout=30.0,
+            provider="p", model="m", key_source={"env_prefix": "NEKOBOX_ABSENT"}, max_tokens=None, timeout=30.0
         )
 
 

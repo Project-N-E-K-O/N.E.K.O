@@ -6,8 +6,15 @@ Keys never live in a tracked file. A run configuration names a source:
   ``tests/nekobox_data/nekobox_keys.local.json`` (the whole directory is
   ignored by git; ``NEKOBOX_KEYS_FILE`` points elsewhere). The section holds
   ``base_url``, ``api_key`` and optionally ``sim_user_model``.
-- ``{"env": {"api_key": "OPENAI_API_KEY", "base_url": "OPENAI_BASE_URL"}}`` --
-  environment variables.
+- ``{"env_prefix": "NEKOBOX_SIMUSER"}`` -- the environment variables
+  ``<prefix>_API_KEY``, ``<prefix>_BASE_URL`` and optionally ``<prefix>_MODEL``.
+  The prefix must start with ``NEKOBOX_``.
+
+**A key is only ever sent to the endpoint stored next to it.** The run
+configuration can pick the source and the model name, but not the base URL
+and not the name of an arbitrary environment variable: a configuration file
+passed around between people must not be able to point somebody's key at
+another host, or read some other secret out of their environment.
 
 :func:`scrub` removes any key this module handed out from a string, and the
 recorder passes everything it writes through it.
@@ -69,35 +76,48 @@ def _from_file(section: str) -> dict[str, Any]:
     return block
 
 
+ENV_PREFIX_REQUIRED = "NEKOBOX_"
+
+
+def _from_env(prefix: str) -> dict[str, Any]:
+    if not prefix.startswith(ENV_PREFIX_REQUIRED) or not prefix.replace("_", "").isalnum():
+        raise KeyError_(f"key_source.env_prefix must start with {ENV_PREFIX_REQUIRED!r}, got {prefix!r}")
+    return {
+        "api_key": os.environ.get(f"{prefix}_API_KEY", ""),
+        "base_url": os.environ.get(f"{prefix}_BASE_URL", ""),
+        "model": os.environ.get(f"{prefix}_MODEL", ""),
+    }
+
+
 def resolve_model_config(
     *,
     provider: str,
     model: str,
-    base_url: str,
     key_source: dict[str, Any],
     max_tokens: int | None,
     timeout: float,
     default_model_field: str = "sim_user_model",
 ) -> ModelGroupConfig:
-    """Build the endpoint configuration of one role from its key source."""
-    api_key = ""
+    """Build the endpoint configuration of one role from its key source.
+
+    The base URL always comes from the same place as the key. ``model`` may
+    come from the run configuration; when empty, the source's own default
+    applies.
+    """
     if "file_section" in key_source:
         block = _from_file(str(key_source["file_section"]))
-        api_key = str(block.get("api_key") or "")
-        base_url = base_url or str(block.get("base_url") or "")
         model = model or str(block.get(default_model_field) or "")
-    elif "env" in key_source:
-        names = key_source["env"]
-        if not isinstance(names, dict):
-            raise KeyError_("key_source.env must map field names to environment variable names")
-        api_key = os.environ.get(str(names.get("api_key", "")), "")
-        base_url = base_url or os.environ.get(str(names.get("base_url", "")), "")
+    elif "env_prefix" in key_source:
+        block = _from_env(str(key_source["env_prefix"]))
+        model = model or str(block.get("model") or "")
     else:
-        raise KeyError_("key_source must have 'file_section' or 'env'")
+        raise KeyError_("key_source must have 'file_section' or 'env_prefix'")
+    api_key = str(block.get("api_key") or "")
+    base_url = str(block.get("base_url") or "")
     if not api_key:
         raise KeyError_(f"no API key found for provider {provider!r}")
     if not base_url or not model:
-        raise KeyError_(f"provider {provider!r} needs a base_url and a model")
+        raise KeyError_(f"provider {provider!r} needs a base_url next to its key, and a model")
     _remember(api_key)
     return ModelGroupConfig(
         provider=provider,
