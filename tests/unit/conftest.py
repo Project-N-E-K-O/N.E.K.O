@@ -449,6 +449,52 @@ def _reset_pending_retirements():
         fenced.clear()
 
 
+def _reset_character_config_mutation_lock_instance(lock) -> None:
+    reset = getattr(lock, "_reset_for_tests", None)
+    if callable(reset):
+        reset()
+
+
+@pytest.fixture(autouse=True)
+def _reset_character_config_mutation_lock():
+    """Keep the process-wide ``character_config_mutation_lock`` unbound between tests.
+
+    ``utils.character_memory.character_config_mutation_lock`` is imported by value
+    across more than a dozen routers and services so cooperating mutations share
+    one lock. In Python 3.11, ``asyncio.Lock`` lazily binds ``_loop`` on its first
+    contended ``acquire()`` and never clears it on ``release()``. Once any test
+    contends on the lock in its function-scoped event loop (e.g.
+    ``test_self_settings.py`` or ``test_chat_avatar_router.py``), any later test
+    in the same xdist worker that contends on it in a new loop fails with
+    ``RuntimeError: ... is bound to a different event loop`` (issue #4403).
+
+    Resetting the singleton in place before and after each unit test preserves
+    cross-module lock identity inside every test while clearing ``_loop``,
+    ``_waiters``, ``_locked``, ``generation``, and ``_settled`` between tests.
+    Looked up through ``sys.modules`` so tests that never import
+    ``utils.character_memory`` pay no import cost.
+    """
+    character_memory = sys.modules.get("utils.character_memory")
+    initial_lock = (
+        getattr(character_memory, "character_config_mutation_lock", None)
+        if character_memory is not None
+        else None
+    )
+    _reset_character_config_mutation_lock_instance(initial_lock)
+    try:
+        yield
+    finally:
+        character_memory = sys.modules.get("utils.character_memory")
+        current_lock = (
+            getattr(character_memory, "character_config_mutation_lock", None)
+            if character_memory is not None
+            else None
+        )
+        _reset_character_config_mutation_lock_instance(current_lock)
+        if initial_lock is not None and initial_lock is not current_lock:
+            _reset_character_config_mutation_lock_instance(initial_lock)
+
+
 def _is_theater_test_module(request) -> bool:
     """Return whether the requesting test lives in a ``test_theater_*`` file."""
 
