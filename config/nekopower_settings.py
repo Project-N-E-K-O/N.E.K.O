@@ -1266,11 +1266,12 @@ RELATED_SESSIONS_SHOWN = 2
 that was taken as new work while other sessions did work that shares words
 with it (``TaskAgentManager._related_said``): the best matches the
 orchestrator found and did not attach it to. Each is one line: its name, its
-id, and the title of the commission it finished last."""
+id, the title of the commission it finished last, and its workdir if set."""
 
-RELATED_SESSIONS_MAX_TOKENS = 120
+RELATED_SESSIONS_MAX_TOKENS = 280
 """Cap on those lines together (the note in front of them not counted); a
-name and a title are each cut at ``AGENT_PAST_TITLE_MAX_TOKENS``."""
+name and a title are each cut at ``AGENT_PAST_TITLE_MAX_TOKENS`` and each
+line may include a full ``workdir`` path."""
 
 AGENT_PAST_JOBS = 3
 """How many of the commissions a task agent finished last it is told of where it

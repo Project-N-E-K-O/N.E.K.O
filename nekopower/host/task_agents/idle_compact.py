@@ -651,7 +651,9 @@ class IdleCompactMixin:
                     compact_fallback_model,
                     compact_call_type,
                 )
-            self._closed_dialogue_sessions.pop(session_id, None)
+            closed_dialogue = getattr(self, "_closed_dialogue_sessions", None)
+            if isinstance(closed_dialogue, dict):
+                closed_dialogue.pop(session_id, None)
             self._service[session_id] = events
             opened = True
             await runtime.start(spec)
@@ -1185,7 +1187,9 @@ class IdleCompactMixin:
                     compact_fallback_model,
                     "task_agent_precompact",
                 )
-            self._closed_dialogue_sessions.pop(session_id, None)
+            closed_dialogue = getattr(self, "_closed_dialogue_sessions", None)
+            if isinstance(closed_dialogue, dict):
+                closed_dialogue.pop(session_id, None)
             self._service[session_id] = events
             opened = True
             await runtime.start(spec)
