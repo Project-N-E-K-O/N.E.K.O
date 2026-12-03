@@ -125,7 +125,7 @@ def _parse_clarification_ts(raw: object) -> float | None:
 
 def _is_legacy_private_clarification_row(item: dict) -> bool:
     """Return True when a correction row belongs strictly to legacy private chat."""
-    from memory.scopes import SCOPED_PERSONA_PREFIX
+    from memory.scopes import SCOPED_PERSONA_PREFIX, is_legacy_private_entry
 
     entity_raw = item.get('entity')
     entity = entity_raw.strip() if isinstance(entity_raw, str) else ''
@@ -133,7 +133,7 @@ def _is_legacy_private_clarification_row(item: dict) -> bool:
         return False
     if entity not in _CLARIFICATION_ALLOWED_ENTITIES:
         return False
-    if item.get('subject_kind') or item.get('subject_id') or item.get('scope'):
+    if not is_legacy_private_entry(item):
         return False
     return True
 
@@ -145,12 +145,12 @@ def _clarification_marker_key(
     new_text: str,
     event_fields: dict | None = None,
 ) -> str:
-    """Build an unambiguous, whitespace-/case-/event-window-normalized sidecar key."""
+    """Build an unambiguous, whitespace- and event-window-normalized sidecar key."""
     parts: list[str] = [
         str(entity or '').strip(),
         str(scope or '').strip(),
-        str(old_text or '').strip().casefold(),
-        str(new_text or '').strip().casefold(),
+        str(old_text or '').strip(),
+        str(new_text or '').strip(),
     ]
     if isinstance(event_fields, dict):
         when_raw = str(event_fields.get('new_event_when_raw') or '').strip()
@@ -192,14 +192,14 @@ def _marker_matches_conflict(
     new_text: str,
     event_fields: dict | None = None,
 ) -> bool:
-    """Verify stored marker fields match the exact conflict to prevent legacy delimiter collisions."""
+    """Verify stored marker fields match the exact conflict to prevent legacy delimiter/case collisions."""
     if str(marker.get('entity') or '').strip() != str(entity or '').strip():
         return False
     if str(marker.get('scope') or '').strip() != str(scope or '').strip():
         return False
-    if str(marker.get('old_text') or '').strip().casefold() != str(old_text or '').strip().casefold():
+    if str(marker.get('old_text') or '').strip() != str(old_text or '').strip():
         return False
-    if str(marker.get('new_text') or '').strip().casefold() != str(new_text or '').strip().casefold():
+    if str(marker.get('new_text') or '').strip() != str(new_text or '').strip():
         return False
     ev = event_fields if isinstance(event_fields, dict) else {}
     for ev_key in ('new_event_when_raw', 'new_event_start_at', 'new_event_end_at'):
@@ -268,6 +268,8 @@ def _live_private_section_state(
                 if not allow_restatement or retirement_blocks_restatement(entry):
                     is_blocked = True
             else:
+                if not allow_restatement and bool(entry.get('protected')):
+                    is_blocked = True
                 is_live = True
         elif isinstance(entry, str) and entry.strip() == target:
             is_live = True
@@ -1086,9 +1088,12 @@ class CorrectionsMixin:
         if settled_state == 'skip':
             return
         corrections = self.load_pending_corrections(name)
+        max_valid_prior = time.time() + 60.0
         prior_surfaced = [
             ts for c in corrections
-            if (ts := _parse_clarification_ts(c.get('clarification_last_surfaced_at'))) is not None
+            if isinstance(c, dict)
+            and (ts := _parse_clarification_ts(c.get('clarification_last_surfaced_at'))) is not None
+            and ts <= max_valid_prior
         ]
         updated = self._build_correction_list(
             corrections, old_text, new_text, entity, subject_fields,
@@ -1196,9 +1201,12 @@ class CorrectionsMixin:
         if settled_state == 'skip':
             return
         corrections = await self.aload_pending_corrections(name)
+        max_valid_prior = time.time() + 60.0
         prior_surfaced = [
             ts for c in corrections
-            if (ts := _parse_clarification_ts(c.get('clarification_last_surfaced_at'))) is not None
+            if isinstance(c, dict)
+            and (ts := _parse_clarification_ts(c.get('clarification_last_surfaced_at'))) is not None
+            and ts <= max_valid_prior
         ]
         updated = self._build_correction_list(
             corrections, old_text, new_text, entity, subject_fields,
@@ -2006,6 +2014,11 @@ class CorrectionsMixin:
             if not already_applied and action == 'needs_confirm':
                 live_old = _find_live_entry(old_text)
                 old_retired = _is_blocked_by_retirement(old_text)
+                old_is_protected = (
+                    live_old is not None
+                    and isinstance(live_old[1], dict)
+                    and bool(live_old[1].get('protected'))
+                )
                 can_clarify = (
                     item_subject is None
                     and not is_truncated
@@ -2013,16 +2026,12 @@ class CorrectionsMixin:
                     and _is_legacy_private_clarification_row(item)
                     and _renderable_clarification_pair(item) is not None
                     and not old_retired
+                    and not old_is_protected
                     and live_old is not None
                     and _find_live_entry(new_text) is None
                     and not _is_blocked_by_retirement(new_text)
                 )
                 if not can_clarify:
-                    old_is_protected = (
-                        live_old is not None
-                        and isinstance(live_old[1], dict)
-                        and bool(live_old[1].get('protected'))
-                    )
                     is_eligible_domain = (
                         item_subject is None
                         and not is_truncated
@@ -3457,6 +3466,7 @@ class CorrectionsMixin:
             if isinstance(initial_evidence, dict)
             else ''
         )
+        incoming_event_fields = _queued_new_event_fields(initial_evidence)
         persona = self._read_persona_readonly(name)
 
         def _matches_claim(row: dict) -> bool:
@@ -3464,6 +3474,9 @@ class CorrectionsMixin:
                 return False
             if incoming_entity and incoming_entity != str(row.get('entity') or '').strip():
                 return False
+            for ev_key in ('new_event_when_raw', 'new_event_start_at', 'new_event_end_at'):
+                if str(row.get(ev_key) or '').strip() != str(incoming_event_fields.get(ev_key) or '').strip():
+                    return False
             return True
 
         corrections = self._read_corrections_readonly(name) or []
@@ -3656,6 +3669,8 @@ class CorrectionsMixin:
             name, now=ts,
         )
         for item in corrections:
+            if not isinstance(item, dict):
+                continue
             surfaced_ts = _parse_clarification_ts(
                 item.get('clarification_last_surfaced_at')
             )

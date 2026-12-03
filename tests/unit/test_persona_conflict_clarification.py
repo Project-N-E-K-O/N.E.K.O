@@ -994,9 +994,11 @@ def test_intent_leak_labels_include_clarification_intros_and_hooks_preserve_long
 
 
 def test_reopen_preserves_cooldown_when_sidecar_write_fails(tmp_path, monkeypatch):
+    import time as _time
     import memory.persona.corrections as corr_mod
 
     pm = _make_pm(tmp_path)
+    t0 = _time.time() - 600.0
     _write_persona(tmp_path, _NAME, {
         "master": {
             "facts": [
@@ -1012,7 +1014,7 @@ def test_reopen_preserves_cooldown_when_sidecar_write_fails(tmp_path, monkeypatc
             "old_text": "平时不喝咖啡",
             "new_text": "最近每天喝美式",
             "status": "needs_confirm",
-            "clarification_marked_at": _T0,
+            "clarification_marked_at": t0,
             "clarification_ask_count": 0,
             "clarification_last_surfaced_at": None,
         },
@@ -1022,7 +1024,7 @@ def test_reopen_preserves_cooldown_when_sidecar_write_fails(tmp_path, monkeypatc
             "old_text": "养了一只蓝猫",
             "new_text": "养了一只橘猫",
             "status": "needs_confirm",
-            "clarification_marked_at": _T0 + 60,
+            "clarification_marked_at": t0 + 60,
             "clarification_ask_count": 0,
             "clarification_last_surfaced_at": None,
         },
@@ -1040,7 +1042,7 @@ def test_reopen_preserves_cooldown_when_sidecar_write_fails(tmp_path, monkeypatc
     cooldown = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * _HOUR
     # Both surfaced write and reopen write fail on the sidecar.
     assert asyncio.run(
-        pm.amark_clarification_surfaced(_NAME, ["clr_fail_a"], now=_T0 + 120)
+        pm.amark_clarification_surfaced(_NAME, ["clr_fail_a"], now=t0 + 120)
     ) == ["clr_fail_a"]
     asyncio.run(pm._aqueue_correction(_NAME, "平时不喝咖啡", "最近每天喝美式", "master"))
 
@@ -1048,14 +1050,14 @@ def test_reopen_preserves_cooldown_when_sidecar_write_fails(tmp_path, monkeypatc
     rows = _read_corrections(tmp_path, _NAME)
     reopened = next(r for r in rows if r["correction_id"] == "clr_fail_a")
     assert reopened.get("clarification_reopened") is True
-    assert reopened.get("clarification_last_surfaced_at") == _T0 + 120
+    assert reopened.get("clarification_last_surfaced_at") == t0 + 120
 
     # Same instance AND a fresh PersonaManager (simulating restart) both honor 24h cooldown.
-    assert pm.get_due_clarification(_NAME, now=_T0 + 180) is None
+    assert pm.get_due_clarification(_NAME, now=t0 + 180) is None
     fresh_pm = _make_pm(tmp_path)
-    assert fresh_pm.get_due_clarification(_NAME, now=_T0 + 180) is None
-    assert fresh_pm.get_due_clarification(_NAME, now=_T0 + 120 + cooldown - 60) is None
-    assert fresh_pm.get_due_clarification(_NAME, now=_T0 + 120 + cooldown + 60)["id"] == "clr_fail_b"
+    assert fresh_pm.get_due_clarification(_NAME, now=t0 + 180) is None
+    assert fresh_pm.get_due_clarification(_NAME, now=t0 + 120 + cooldown - 60) is None
+    assert fresh_pm.get_due_clarification(_NAME, now=t0 + 120 + cooldown + 60)["id"] == "clr_fail_b"
 
 
 def test_pass_cooldown_does_not_burn_ask_count_and_delivery_counts_idempotently(tmp_path):
@@ -2706,6 +2708,197 @@ def test_sidecar_invalid_utf8_and_pipe_delimiter_and_manual_keep_new_whitespace(
     )) == 1
     assert asyncio.run(pm2.aresolve_correction_manual(_NAME, 0, "keep_new"))["action"] == "keep_new"
     assert [f["text"] for f in _read_persona(tmp_path, _NAME)["master"]["facts"]] == ["住在上海"]
+
+
+def test_clarification_edge_guards_protected_non_dict_empty_subject_case_and_partial_ack(
+    tmp_path, monkeypatch,
+):
+    """Protected old facts must not enter or surface for clarification; non-dict
+    queue items must be skipped safely; empty subject strings must be rejected;
+    settled markers must preserve meaningful case; partial clarification ack
+    must return False; and event-window changes must not be masked."""
+    import time as _time
+    from app.memory_server import routes as mem_routes
+
+    pm = _make_pm(tmp_path)
+    # 1. Protected old fact cannot enter needs_confirm, and newly-protected old fact is skipped on selection.
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "p1", "text": "对花生严重过敏", "protected": True}]},
+    })
+    asyncio.run(pm._aqueue_correction(_NAME, "对花生严重过敏", "偶尔吃一点花生", "master"))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+    assert _read_corrections(tmp_path, _NAME) == []
+
+    # 2. Non-dict element in queue + empty subject_id="" row must not crash or surface.
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "住在北京"}]},
+    })
+    _write_corrections(tmp_path, _NAME, [
+        None,
+        {
+            "correction_id": "bad_empty_subject",
+            "entity": "master",
+            "subject_id": "",
+            "old_text": "住在北京",
+            "new_text": "住在成都",
+            "status": "needs_confirm",
+            "clarification_marked_at": _time.time(),
+        },
+        {
+            "correction_id": "good_row",
+            "entity": "master",
+            "old_text": "住在北京",
+            "new_text": "住在上海",
+            "status": "needs_confirm",
+            "clarification_marked_at": _time.time(),
+        },
+    ])
+    picked = pm.get_due_clarification(_NAME)
+    assert picked is not None and picked["id"] == "good_row"
+
+    # Once the old fact becomes protected by character-card sync, get_due_clarification skips it.
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "住在北京", "protected": True}]},
+    })
+    assert pm.get_due_clarification(_NAME) is None
+
+    # 3. Settled marker preserves meaningful case differences ('US' vs 'us').
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "c1", "text": "Region is EU"}]},
+    })
+    _write_corrections(tmp_path, _NAME, [])
+    pm2 = _make_pm(tmp_path)
+    asyncio.run(pm2._aqueue_correction(
+        _NAME, "Region is EU", "My code is US", "master",
+        new_source="external_import",
+        new_source_id="md:fusion:master:fp1",
+    ))
+    r_case = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm2._apply_correction_results(
+        _NAME, r_case, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+    assert asyncio.run(pm2.aresolve_correction_manual(_NAME, 0, "keep_old"))["action"] == "keep_old"
+    asyncio.run(pm2._aqueue_correction(
+        _NAME, "Region is EU", "My code is us", "master",
+        new_source="external_import",
+        new_source_id="md:fusion:master:fp1",
+    ))
+    assert len(_read_corrections(tmp_path, _NAME)) == 1
+
+    # 4. Partial clarification ack in _record_surfaced_clarifications returns False.
+    class _PartialPM:
+        async def amark_clarification_surfaced(self, name, cids, *, count_ask=True):
+            return [cids[0]]
+
+    monkeypatch.setattr(mem_routes.runtime, "persona_manager", _PartialPM())
+    assert asyncio.run(mem_routes._record_surfaced_clarifications(_NAME, ["A"])) is True
+    assert asyncio.run(mem_routes._record_surfaced_clarifications(_NAME, ["A", "B"])) is False
+
+    # 5. has_pending_clarification_for_source distinguishes event windows on the same reflection ID.
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "e1", "text": "每周一跑步"}]},
+    })
+    _write_corrections(tmp_path, _NAME, [])
+    pm3 = _make_pm(tmp_path)
+    ref_mon = {
+        "id": "ref_ev_win",
+        "entity": "master",
+        "text": "每周二跑步",
+        "user_fact_reinforce_count": 1,
+        "user_confirm_count": 1,
+        "confirmed_at": "2026-11-01T10:00:00",
+        "event_when_raw": "周一",
+        "event_start_at": "2026-11-02",
+        "event_end_at": "2026-11-02",
+    }
+    asyncio.run(pm3._aqueue_correction(
+        _NAME, "每周一跑步", "每周二跑步", "master",
+        new_speaker_provenance=ref_mon,
+        new_source="reflection",
+        new_source_id="ref_ev_win",
+        new_initial_evidence=ref_mon,
+    ))
+    r_ev = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm3._apply_correction_results(
+        _NAME, r_ev, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+    assert pm3.has_pending_clarification_for_source(
+        _NAME, source="reflection", source_id="ref_ev_win", initial_evidence=ref_mon,
+    ) is True
+    ref_tue = {
+        **ref_mon,
+        "event_when_raw": "周二",
+        "event_start_at": "2026-11-03",
+        "event_end_at": "2026-11-03",
+    }
+    assert pm3.has_pending_clarification_for_source(
+        _NAME, source="reflection", source_id="ref_ev_win", initial_evidence=ref_tue,
+    ) is False
+
+    # 6. Reopening ignores future-skewed (> now + 60s) timestamps in prior_surfaced
+    #    in both async and sync paths, preserving the valid past cooldown timestamp.
+    import memory.persona.corrections as corr_mod
+
+    valid_ts = _time.time() - 300.0
+    future_ts = _time.time() + 7200.0
+    for use_sync in (False, True):
+        state_path = tmp_path / _NAME / "clarification_state.json"
+        if state_path.exists():
+            state_path.unlink()
+        pm_skew = _make_pm(tmp_path)
+        _write_persona(tmp_path, _NAME, {
+            "master": {
+                "facts": [
+                    {"id": "s1", "text": "早上不喝茶"},
+                    {"id": "s2", "text": "养了一只黑猫"},
+                ],
+            },
+        })
+        _write_corrections(tmp_path, _NAME, [
+            {
+                "correction_id": "clr_skew_valid",
+                "entity": "master",
+                "old_text": "早上不喝茶",
+                "new_text": "早上常喝绿茶",
+                "status": "needs_confirm",
+                "clarification_marked_at": valid_ts - 60.0,
+                "clarification_ask_count": 1,
+                "clarification_last_surfaced_at": valid_ts,
+            },
+            {
+                "correction_id": "clr_skew_future",
+                "entity": "master",
+                "old_text": "养了一只黑猫",
+                "new_text": "养了一只白猫",
+                "status": "needs_confirm",
+                "clarification_marked_at": valid_ts - 30.0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": future_ts,
+            },
+        ])
+        real_write = corr_mod.atomic_write_json
+
+        def _fail_sidecar(path, data, **kwargs):
+            if str(path).endswith("clarification_state.json"):
+                raise OSError("disk full")
+            return real_write(path, data, **kwargs)
+
+        monkeypatch.setattr(corr_mod, "atomic_write_json", _fail_sidecar)
+        if use_sync:
+            pm_skew._queue_correction(_NAME, "早上不喝茶", "早上常喝绿茶", "master")
+        else:
+            asyncio.run(pm_skew._aqueue_correction(_NAME, "早上不喝茶", "早上常喝绿茶", "master"))
+        monkeypatch.setattr(corr_mod, "atomic_write_json", real_write)
+        reopened_skew = next(
+            r for r in _read_corrections(tmp_path, _NAME)
+            if r["correction_id"] == "clr_skew_valid"
+        )
+        assert reopened_skew.get("clarification_reopened") is True
+        assert reopened_skew.get("clarification_last_surfaced_at") == valid_ts
+
 
 
 

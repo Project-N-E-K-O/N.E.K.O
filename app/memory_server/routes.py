@@ -681,6 +681,12 @@ async def _record_surfaced_clarifications(
     pm = runtime.persona_manager
     if pm is None or not clarification_ids:
         return False
+    requested = {
+        str(cid).strip() for cid in clarification_ids
+        if isinstance(cid, str) and cid.strip()
+    }
+    if not requested:
+        return False
     marker = getattr(pm, "amark_clarification_surfaced", None)
     if marker is None:
         return False
@@ -689,6 +695,12 @@ async def _record_surfaced_clarifications(
     except Exception as e:
         logger.debug(f"[ReflectAPI] {lanlan_name}: 冲突澄清 surfaced 记录失败: {type(e).__name__}")
         return False
+    if isinstance(written, (list, tuple, set, frozenset)):
+        confirmed = {
+            str(cid).strip() for cid in written
+            if isinstance(cid, str) and cid.strip()
+        }
+        return requested.issubset(confirmed)
     return bool(written)
 
 
