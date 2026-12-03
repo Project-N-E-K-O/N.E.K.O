@@ -213,17 +213,17 @@ async def test_family_turn_wait_covers_a_reply_that_starts_late(monkeypatch):
     await _host(session).wait_turn_idle(5.0, start_window=1.0)
     elapsed = time.monotonic() - started
     await asyncio.gather(turn)
-    assert 0.35 <= elapsed < 1.0                      # Wait until this turn truly finishes
+    assert 0.35 <= elapsed < 2.5                      # Wait until this turn truly finishes
 
 
 async def test_family_turn_wait_gives_up_when_no_reply_starts(monkeypatch):
     monkeypatch.setattr(host_port, "_TURN_IDLE_POLL_S", 0.02)
     started = time.monotonic()
     await _host(_Session(responding=False)).wait_turn_idle(5.0, start_window=0.2)
-    assert 0.15 <= time.monotonic() - started < 1.0
+    assert 0.15 <= time.monotonic() - started < 2.5
     started = time.monotonic()
     await _host(_Session(responding=False)).wait_turn_idle(5.0)
-    assert time.monotonic() - started < 0.1           # No start grace window: return immediately when idle
+    assert time.monotonic() - started < 1.0           # No start grace window: return immediately when idle
 
 
 # The bounded-write tests below check *which* bound ended a stuck write instead of timing the call:

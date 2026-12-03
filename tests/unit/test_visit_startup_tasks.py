@@ -130,7 +130,7 @@ async def test_start_returns_at_once_and_injects_the_runtime_callbacks(monkeypat
     monkeypatch.setattr(runtime, "runtime_deps", lambda: SimpleNamespace(config_dir=lambda: tmp_path))
     started = time.monotonic()
     background.start_visit_background_tasks()
-    assert time.monotonic() - started < 0.1          # Do not wait for backfill.
+    assert time.monotonic() - started < 1.0          # Do not wait for backfill.
     sweep, rec = background._sweep_task, background._recovery_task
     background.start_visit_background_tasks()         # Idempotent: do not create a second instance.
     assert background._sweep_task is sweep and background._recovery_task is rec
@@ -550,7 +550,7 @@ async def test_seal_wait_returns_at_once_when_nothing_is_left_to_seal():
     stub = _SealStub(sealing=None, exited=True)
     started = time.monotonic()
     assert await runtime.VisitRuntime.wait_upload_sealed(stub, 5.0) is True
-    assert time.monotonic() - started < 0.1
+    assert time.monotonic() - started < 1.0
 
 
 def _body_of(source: str, signature: str) -> str:

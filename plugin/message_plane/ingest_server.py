@@ -83,6 +83,7 @@ class MessagePlaneIngestServer:
         pub_server: Optional[MessagePlanePubServer],
         auth_token: str,
         on_record_accepted: Optional[Callable[[Dict[str, Any]], None]] = None,
+        ctx: Optional[zmq.Context] = None,
     ) -> None:
         self.endpoint = str(endpoint)
         self._stores = stores
@@ -92,14 +93,18 @@ class MessagePlaneIngestServer:
         if not self._auth_token:
             raise ValueError("message-plane ingest requires an auth token")
 
-        self._ctx = zmq.Context.instance()
+        self._ctx = ctx if ctx is not None else zmq.Context.instance()
         self._sock = self._ctx.socket(zmq.PULL)
         self._sock.linger = 0
         try:
             self._sock.setsockopt(zmq.RCVHWM, int(MESSAGE_PLANE_INGEST_RCVHWM))
         except Exception:
             pass
-        self._sock.bind(self.endpoint)
+        try:
+            self._sock.bind(self.endpoint)
+        except Exception:
+            self._sock.close(linger=0)
+            raise
         self._running = False
 
         self._stats_last_ts = time.time()

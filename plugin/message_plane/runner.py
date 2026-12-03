@@ -186,6 +186,15 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         self._ingest = None
         self._pub = None
         self._stores = None
+        self._owned_ctx: Any = None
+        self._owned_ctx_pid: int | None = None
+
+    @staticmethod
+    def _endpoints_use_inproc(endpoints: MessagePlaneEndpoints) -> bool:
+        return any(
+            str(ep or "").strip().lower().startswith("inproc://")
+            for ep in (endpoints.rpc, endpoints.pub, endpoints.ingest)
+        )
 
     def get_conversation_message(self, message_id: str) -> dict[str, Any] | None:
         stores = self._stores
@@ -222,6 +231,8 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         pub_srv=None,
         ingest_thread: threading.Thread | None = None,
         rpc_thread: threading.Thread | None = None,
+        owned_ctx: Any = None,
+        owned_ctx_pid: int | None = None,
     ) -> None:
         try:
             if rpc_srv is not None:
@@ -233,31 +244,57 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
                 ingest_srv.stop()
         except Exception:
             pass
-        try:
-            if rpc_srv is not None:
-                rpc_srv.close()
-        except Exception:
-            pass
-        try:
-            if ingest_srv is not None:
-                ingest_srv.close()
-        except Exception:
-            pass
+        # Wait for the serving threads to exit and close their own ZMQ sockets
+        # before touching them from the caller thread: libzmq sockets are not
+        # thread-safe, and both loops close their socket in their own finally
+        # block once poller.poll(250) wakes up.
         try:
             if ingest_thread is not None and ingest_thread.is_alive():
-                ingest_thread.join(timeout=1.0)
+                ingest_thread.join(timeout=2.0)
         except Exception:
             pass
         try:
             if rpc_thread is not None and rpc_thread.is_alive():
-                rpc_thread.join(timeout=1.0)
+                rpc_thread.join(timeout=2.0)
         except Exception:
             pass
-        try:
-            if pub_srv is not None:
+
+        ingest_alive = ingest_thread is not None and ingest_thread.is_alive()
+        rpc_alive = rpc_thread is not None and rpc_thread.is_alive()
+
+        if not rpc_alive and rpc_srv is not None:
+            try:
+                rpc_srv.close()
+            except Exception:
+                pass
+        if not ingest_alive and ingest_srv is not None:
+            try:
+                ingest_srv.close()
+            except Exception:
+                pass
+        if not ingest_alive and not rpc_alive and pub_srv is not None:
+            try:
                 pub_srv.close()
-        except Exception:
-            pass
+            except Exception:
+                pass
+        if owned_ctx is not None:
+            if ingest_alive or rpc_alive:
+                logger.warning(
+                    "skipping message_plane zmq context termination because worker thread is still alive "
+                    "(ingest_alive={}, rpc_alive={})",
+                    ingest_alive,
+                    rpc_alive,
+                )
+            elif owned_ctx_pid is not None and owned_ctx_pid != os.getpid():
+                pass
+            else:
+                # Synchronously closes any lingering sockets on this context and
+                # waits for libzmq's reaper and I/O threads to close all TCP
+                # listener fds before stop() returns.
+                try:
+                    owned_ctx.destroy(linger=0)
+                except Exception:
+                    pass
 
         self._rpc = None
         self._ingest = None
@@ -265,6 +302,8 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         self._stores = None
         self._thread = None
         self._ingest_thread = None
+        self._owned_ctx = None
+        self._owned_ctx_pid = None
 
     def start(self) -> MessagePlaneEndpoints:
         return self._start_embedded()
@@ -277,6 +316,8 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         pub_srv = None
         ingest_thread = None
         t = None
+        owned_ctx = None
+        owned_ctx_pid = None
         try:
             from plugin.message_plane.ingest_server import MessagePlaneIngestServer
             from plugin.message_plane.pub_server import MessagePlanePubServer
@@ -292,15 +333,33 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
                 frames_maxlen=MESSAGE_PLANE_FRAMES_STORE_MAXLEN,
             )
 
-            pub_srv = MessagePlanePubServer(endpoint=str(self._endpoints.pub))
+            # Use a runner-owned ZMQ context for non-inproc endpoints so stop()
+            # can call ctx.term() and synchronously wait for libzmq's I/O thread
+            # to release TCP listeners. inproc:// endpoints must keep sharing
+            # zmq.Context.instance() with in-process clients.
+            ctx_kwargs: dict[str, Any] = {}
+            if not self._endpoints_use_inproc(self._endpoints):
+                import zmq
+
+                owned_ctx = zmq.Context()
+                owned_ctx_pid = os.getpid()
+                ctx_kwargs["ctx"] = owned_ctx
+
+            pub_srv = MessagePlanePubServer(endpoint=str(self._endpoints.pub), **ctx_kwargs)
             ingest_srv = MessagePlaneIngestServer(
                 endpoint=str(self._endpoints.ingest),
                 stores=stores,
                 pub_server=pub_srv,
                 auth_token=self._auth_token,
                 on_record_accepted=self._on_record_accepted,
+                **ctx_kwargs,
             )
-            rpc_srv = MessagePlaneRpcServer(endpoint=str(self._endpoints.rpc), pub_server=pub_srv, stores=stores)
+            rpc_srv = MessagePlaneRpcServer(
+                endpoint=str(self._endpoints.rpc),
+                pub_server=pub_srv,
+                stores=stores,
+                **ctx_kwargs,
+            )
 
             ingest_thread = threading.Thread(target=ingest_srv.serve_forever, daemon=True, name="message-plane-ingest")
             ingest_thread.start()
@@ -323,6 +382,8 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
             self._stores = stores
             self._ingest = ingest_srv
             self._pub = pub_srv
+            self._owned_ctx = owned_ctx
+            self._owned_ctx_pid = owned_ctx_pid
             logger.info("message_plane embedded started")
         except Exception as e:
             logger.warning("message_plane embedded start failed: {}", e)
@@ -332,6 +393,8 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
                 pub_srv=pub_srv,
                 ingest_thread=ingest_thread,
                 rpc_thread=t,
+                owned_ctx=owned_ctx,
+                owned_ctx_pid=owned_ctx_pid,
             )
             raise
         return self._endpoints
@@ -357,6 +420,8 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         pub_srv = self._pub
         ingest_thread = self._ingest_thread
         rpc_thread = self._thread
+        owned_ctx = self._owned_ctx
+        owned_ctx_pid = self._owned_ctx_pid
 
         self._rpc = None
         self._ingest = None
@@ -364,6 +429,8 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         self._stores = None
         self._thread = None
         self._ingest_thread = None
+        self._owned_ctx = None
+        self._owned_ctx_pid = None
 
         self._cleanup_embedded(
             rpc_srv=rpc_srv,
@@ -371,6 +438,8 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
             pub_srv=pub_srv,
             ingest_thread=ingest_thread,
             rpc_thread=rpc_thread,
+            owned_ctx=owned_ctx,
+            owned_ctx_pid=owned_ctx_pid,
         )
 
     def health_check(self, *, timeout_s: float = 1.0) -> bool:

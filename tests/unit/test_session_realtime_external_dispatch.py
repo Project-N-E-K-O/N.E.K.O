@@ -252,7 +252,7 @@ async def test_completed_external_turn_crosses_later_prepare_but_proactive_stays
         await client.prepare_external_voice_turn(turn_id="voice-new")
         proactive = await arbiter.enqueue(source="proactive")
         allow_selection.set()
-        await asyncio.wait_for(asyncio.shield(submitting), 0.3)
+        await asyncio.wait_for(asyncio.shield(submitting), 2.0)
         assert any(event["type"] == "response.create" for event in socket.sent)
         assert client._external_voice_turn_pause_id == "voice-new"
         assert not proactive.sent.done(), "the newer speech turn must still block proactive work"

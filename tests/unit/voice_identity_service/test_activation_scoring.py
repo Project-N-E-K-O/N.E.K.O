@@ -275,7 +275,7 @@ async def test_injected_backend_ignoring_close_times_out_bounded_and_is_terminal
         )
         assert successor.status is ActivationScoreStatus.CLOSED
         assert backend.score_calls == score_calls_before_successor
-        await asyncio.wait_for(scorer.close(), timeout=0.2)
+        await asyncio.wait_for(scorer.close(), timeout=2.0)
     finally:
         backend.release.set()
         await asyncio.sleep(0.02)

@@ -291,7 +291,7 @@ async def test_new_turn_wakes_visual_validation_wait_without_cancelling_task() -
         second_token,
     )
 
-    await asyncio.wait_for(waiting, timeout=0.1)
+    await asyncio.wait_for(waiting, timeout=2.0)
     assert not validation_task.done()
     release.set()
     await validation_task

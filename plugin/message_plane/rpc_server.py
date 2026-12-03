@@ -66,15 +66,20 @@ class MessagePlaneRpcServer:
         pub_server: Optional[MessagePlanePubServer] = None,
         store_maxlen: int = MESSAGE_PLANE_STORE_MAXLEN,
         stores: Optional[StoreRegistry] = None,
+        ctx: Optional[zmq.Context] = None,
     ) -> None:
         self.endpoint = endpoint
-        self._ctx = zmq.Context.instance()
+        self._ctx = ctx if ctx is not None else zmq.Context.instance()
         self._sock = self._ctx.socket(zmq.ROUTER)
         self._sock.linger = 0
         # Warn if binding to non-localhost address
         if not any(x in endpoint for x in ("127.0.0.1", "localhost", "::1")):
             logger.warning("binding to non-localhost endpoint: {} - ensure this is intentional", endpoint)
-        self._sock.bind(self.endpoint)
+        try:
+            self._sock.bind(self.endpoint)
+        except Exception:
+            self._sock.close(linger=0)
+            raise
         if stores is not None:
             self._stores = stores
         else:

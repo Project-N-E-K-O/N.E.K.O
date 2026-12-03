@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import base64
 import json
-from dataclasses import dataclass
-from typing import Any, Dict
+from dataclasses import dataclass, field
+from typing import Any, Dict, Optional
 
 import zmq
 from plugin.logging_config import logger
@@ -28,9 +28,10 @@ def _json_default(obj: Any) -> Any:
 @dataclass
 class MessagePlanePubServer:
     endpoint: str
+    ctx: Optional[zmq.Context] = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
-        self._ctx = zmq.Context.instance()
+        self._ctx = self.ctx if self.ctx is not None else zmq.Context.instance()
         self._sock = self._ctx.socket(zmq.PUB)
         self._sock.linger = 0
         try:
