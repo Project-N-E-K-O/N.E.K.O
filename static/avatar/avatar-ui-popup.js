@@ -1114,6 +1114,80 @@ function createCatSettingsSidePanel(manager, prefix, popup) {
         }
     });
 
+    // 毛线球重量滑块：Playground 毛线球（聊天最小化球）的物理质量，
+    // 与「重力猫猫」同一分组，实时生效并持久化到 localStorage。
+    const yarnMassHost = window.nekoIdleCat1Playground;
+    if (yarnMassHost && typeof yarnMassHost.getYarnMass === 'function'
+        && typeof yarnMassHost.setYarnMass === 'function') {
+        const yarnMassWrap = document.createElement('div');
+        Object.assign(yarnMassWrap.style, {
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '4px',
+            padding: '6px 10px 4px',
+            userSelect: 'none',
+            WebkitUserSelect: 'none'
+        });
+
+        const yarnMassLabelRow = document.createElement('div');
+        Object.assign(yarnMassLabelRow.style, {
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '8px'
+        });
+
+        const yarnMassLabel = document.createElement('span');
+        yarnMassLabel.textContent = '毛线球重量';
+        yarnMassLabel.setAttribute('data-i18n', 'settings.toggles.yarnMass');
+        Object.assign(yarnMassLabel.style, {
+            fontSize: '12px',
+            color: 'var(--neko-popup-text, #333)',
+            flexShrink: '0'
+        });
+
+        const yarnMassValue = document.createElement('span');
+        Object.assign(yarnMassValue.style, {
+            fontSize: '12px',
+            color: 'var(--neko-popup-active, #2a7bc4)',
+            fontWeight: '500',
+            minWidth: '36px',
+            textAlign: 'right'
+        });
+
+        yarnMassLabelRow.appendChild(yarnMassLabel);
+        yarnMassLabelRow.appendChild(yarnMassValue);
+
+        const yarnMassSlider = document.createElement('input');
+        yarnMassSlider.type = 'range';
+        yarnMassSlider.min = '0.15';
+        yarnMassSlider.max = '5';
+        yarnMassSlider.step = '0.05';
+        yarnMassSlider.id = `${prefix}-yarn-mass`;
+        Object.assign(yarnMassSlider.style, { width: '100%', margin: '0', cursor: 'pointer' });
+
+        const syncYarnMassDisplay = () => {
+            const current = yarnMassHost.getYarnMass();
+            yarnMassSlider.value = String(current);
+            yarnMassValue.textContent = Number(current).toFixed(2);
+        };
+        yarnMassSlider.addEventListener('input', () => {
+            const next = yarnMassHost.setYarnMass(Number.parseFloat(yarnMassSlider.value));
+            yarnMassValue.textContent = Number(next).toFixed(2);
+        });
+
+        yarnMassWrap.appendChild(yarnMassLabelRow);
+        yarnMassWrap.appendChild(yarnMassSlider);
+        container.appendChild(yarnMassWrap);
+        syncYarnMassDisplay();
+        // 展开面板时与其它开关一起重读存储值（双入口同步）
+        const originalExpandYarn = container._expand;
+        container._expand = () => {
+            if (typeof originalExpandYarn === 'function') originalExpandYarn();
+            syncYarnMassDisplay();
+        };
+    }
+
     // 双入口同步：弹层 DOM 在页面加载时只创建一次，桌面壳聚合设置页回写状态层后
     // （N.E.K.O.-PC petPreference 管线），复选框会停留在创建时的旧值。展开面板时
     // 重读三个 getter 再刷样式，保证两个入口看到同一份状态。
