@@ -1933,7 +1933,7 @@ PLAN_APPROVAL_FALLBACK_EN: dict[str, str] = {
     "approve_clear_label": "Approve and clear exploration context",
     "approve_clear_desc": "Lift the write lock, clear noisy exploration history, and start implementation cleanly from the approved plan.",
     "revise_label": "Request revisions",
-    "revise_desc": "Keep plan mode active so the task agent revises the plan before editing.",
+    "revise_desc": "Keep plan mode active so the familiar revises the plan before editing.",
 }
 
 # Stands where the middle of a long command or path was left out of a

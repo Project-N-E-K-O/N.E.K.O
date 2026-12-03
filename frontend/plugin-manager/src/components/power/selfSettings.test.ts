@@ -447,7 +447,7 @@ describe('AskBubble.vue self-settings quick-approve guard', () => {
     }, 'zh-CN')
     expect(inheritedBox.container.querySelector('strong')?.textContent).toBe(powerZhCN.ask.categories.self_setting)
     expect(inheritedBox.container.querySelector('[data-testid="familiar-asked"]')).toBeNull()
-    expect(inheritedBox.container.querySelector('[data-testid="ask-setting-diff-before"]')?.textContent).toBe('Default (zh-CN)')
+    expect(inheritedBox.container.querySelector('[data-testid="ask-setting-diff-before"]')?.textContent).toBe(`${powerZhCN.settings.values.default} (zh-CN)`)
     expect(inheritedBox.container.querySelector('[data-testid="ask-setting-diff-after"]')?.textContent).toBe('zh-CN')
   })
 })
