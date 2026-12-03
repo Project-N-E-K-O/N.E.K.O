@@ -53,9 +53,11 @@ def scrub(text: str) -> str:
 def _from_file(section: str) -> dict[str, Any]:
     path = paths.keys_file()
     if not path.exists():
+        legacy = paths.PROJECT_ROOT / "tests" / "testbench_data" / paths.KEYS_FILE_NAME
+        moved_hint = f" One exists at the pre-rename location {legacy}; move it to {path}." if legacy.exists() else ""
         raise KeyError_(
             f"key file not found: {path}. Create it with a {section!r} section holding base_url and api_key "
-            f"(the directory is ignored by git)."
+            f"(the directory is ignored by git).{moved_hint}"
         )
     try:
         data = json.loads(path.read_bytes().decode("utf-8"))
