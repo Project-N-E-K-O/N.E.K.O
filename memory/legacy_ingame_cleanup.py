@@ -506,9 +506,20 @@ def validate_batch_decisions(batch: list[dict], raw_decisions: object) -> dict[s
     return out
 
 
-def pre_merge_compatible_titles(titles: list[str]) -> dict[str, str]:
+def pre_merge_compatible_titles(
+    titles: list[str],
+    *,
+    established_titles: list[str] | tuple[str, ...] = (),
+) -> dict[str, str]:
     """Deterministically map normalization-equivalent and parenthetical alias titles."""
-    ordered = [t for t in dict.fromkeys(clean_game_title(x) for x in titles) if t]
+    established = [
+        t for t in dict.fromkeys(clean_game_title(x) for x in established_titles) if t
+    ]
+    ordered = [
+        t
+        for t in dict.fromkeys([*established, *(clean_game_title(x) for x in titles)])
+        if t
+    ]
     clusters: list[tuple[list[str], set[str]]] = []
     for title in ordered:
         variants = _title_variants(title)
@@ -525,19 +536,68 @@ def pre_merge_compatible_titles(titles: list[str]) -> dict[str, str]:
                 del clusters[idx]
     mapping: dict[str, str] = {}
     for cluster_titles, _ in clusters:
-        canon = _prefer_formal_title(cluster_titles)
+        established_matches = [t for t in established if t in cluster_titles]
+        canon = established_matches[0] if established_matches else _prefer_formal_title(cluster_titles)
         for t in cluster_titles:
             mapping[t] = canon
     return mapping
 
 
-def apply_alias_map(titles: list[str], raw_alias_response: object) -> dict[str, str]:
+def _resolve_alias_target(
+    title: str,
+    direct_map: dict[str, str],
+) -> str:
+    cur = title
+    seen = {cur}
+    while cur in direct_map and direct_map[cur] != cur and direct_map[cur] not in seen:
+        cur = direct_map[cur]
+        seen.add(cur)
+    return cur
+
+
+def _anchor_cluster_to_established(
+    direct_map: dict[str, str],
+    members: list[str],
+    target: str,
+    established_canon_set: set[str],
+) -> None:
+    """Redirect non-established members and their prior aliases to an established title."""
+    redirect_sources = set()
+    for member in members:
+        if member in established_canon_set:
+            continue
+        redirect_sources.add(member)
+        root = _resolve_alias_target(member, direct_map)
+        if root not in established_canon_set:
+            redirect_sources.add(root)
+    if not redirect_sources:
+        return
+    for key, val in list(direct_map.items()):
+        if key not in established_canon_set and (key in redirect_sources or val in redirect_sources):
+            direct_map[key] = target
+
+
+def apply_alias_map(
+    titles: list[str],
+    raw_alias_response: object,
+    *,
+    established_titles: list[str] | tuple[str, ...] = (),
+) -> dict[str, str]:
     """Merge compatible aliases using validated Stage 1.5 LLM groups without fabrication.
 
-    Every ``canonical`` and ``alias`` must exist in the input title set; unknown
-    names or cyclic mappings are discarded so distinct games never collide.
+    Every ``canonical`` and ``alias`` must exist in the combined title set;
+    unknown names or cyclic mappings are discarded, and any merged group
+    containing an already-established title preserves that title as canonical.
     """
-    base_map = pre_merge_compatible_titles(titles)
+    established = [
+        t for t in dict.fromkeys(clean_game_title(x) for x in established_titles) if t
+    ]
+    base_map = pre_merge_compatible_titles(titles, established_titles=established)
+    established_canon_order = list(
+        dict.fromkeys(base_map[t] for t in established if t in base_map)
+    )
+    established_canon_set = set(established_canon_order)
+
     unique_titles = sorted(set(base_map.values()))
     direct_map = {t: t for t in unique_titles}
     valid_set = set(unique_titles)
@@ -554,25 +614,34 @@ def apply_alias_map(titles: list[str], raw_alias_response: object) -> dict[str, 
             aliases = group.get("aliases")
             if not isinstance(aliases, list):
                 continue
-            resolved_aliases = []
+            resolved_aliases: list[str] = []
             for raw_alias in aliases:
                 cleaned_alias = clean_game_title(raw_alias)
                 mapped_alias = base_map.get(cleaned_alias, cleaned_alias)
                 if mapped_alias in valid_set:
                     resolved_aliases.append(mapped_alias)
-            for alias in resolved_aliases:
-                direct_map[alias] = canonical
-            direct_map[canonical] = canonical
+
+            members = list(dict.fromkeys([canonical, *resolved_aliases]))
+            group_established = [t for t in established_canon_order if t in members]
+            if group_established:
+                _anchor_cluster_to_established(
+                    direct_map,
+                    members,
+                    group_established[0],
+                    established_canon_set,
+                )
+            else:
+                for alias in resolved_aliases:
+                    if alias not in established_canon_set:
+                        direct_map[alias] = canonical
+                if _resolve_alias_target(canonical, direct_map) not in established_canon_set:
+                    direct_map[canonical] = canonical
 
     # Resolve transitive chains safely with cycle guard, keeping canonical fixed points.
     final_map: dict[str, str] = {}
     for orig in [clean_game_title(x) for x in titles if clean_game_title(x)]:
         cur = base_map.get(orig, orig)
-        seen = {cur}
-        while cur in direct_map and direct_map[cur] != cur and direct_map[cur] not in seen:
-            cur = direct_map[cur]
-            seen.add(cur)
-        final_map[orig] = cur
+        final_map[orig] = _resolve_alias_target(cur, direct_map)
     return final_map
 
 

@@ -1046,3 +1046,167 @@ async def test_incremental_cleanup_queues_sync_capture_even_when_maintenance_alr
     updated = await env.runner.run(NAME)
     assert updated is not None and "f_inc" in updated["archived"]
     assert queued == [NAME]
+
+
+@pytest.mark.asyncio
+async def test_restore_interrupts_in_flight_run_without_overwriting_rollback(env, monkeypatch):
+    import asyncio
+
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    env.facts._facts[NAME] = [
+        _fact("f_g1", "旅人在《方块大陆》搭建石桥", created=old_ts),
+        _fact("f_g2", "旅人在《星海工坊》组装熔炉", created=old_ts),
+    ]
+    await env.facts.asave_facts(NAME)
+
+    def _judge(prompt: str, call_type: str, _kw: dict):
+        if call_type == "memory_legacy_ingame_judge":
+            lines = [ln for ln in prompt.splitlines() if ln.startswith("[") and "] (" in ln]
+            out = []
+            for idx, ln in enumerate(lines):
+                title = "方块大陆" if "方块大陆" in ln else "星海工坊"
+                out.append({"index": idx, "action": "archive_cold", "title": title, "title_source": "explicit", "unknown_title": False})
+            return out
+        if call_type == "memory_legacy_ingame_alias":
+            return {"groups": []}
+        return {"summary": "游戏汇总。", "progress": "", "outcome": "", "user_reaction": ""}
+
+    model = _FakeModel(_judge)
+    env.facts._allm_call_with_retries = model
+
+    entered_second = asyncio.Event()
+    release_second = asyncio.Event()
+    orig_synth = env.runner._synthesize_game_card
+    call_count = {"n": 0}
+
+    async def _blocking_synth(name, canon_title, rows, *, existing_card=None):
+        call_count["n"] += 1
+        if call_count["n"] == 2:
+            entered_second.set()
+            await release_second.wait()
+        return await orig_synth(name, canon_title, rows, existing_card=existing_card)
+
+    monkeypatch.setattr(env.runner, "_synthesize_game_card", _blocking_synth)
+
+    run_task = asyncio.create_task(env.runner.run(NAME))
+    await asyncio.wait_for(entered_second.wait(), timeout=5.0)
+
+    # /restore must execute immediately without deadlocking on Group 2's LLM await.
+    res = await asyncio.wait_for(env.runner.restore(NAME), timeout=5.0)
+    assert res == {"restored": 1, "removed_cards": 1}
+
+    release_second.set()
+    aborted = await asyncio.wait_for(run_task, timeout=5.0)
+    assert aborted is None
+
+    # Group 2 must not be archived and Group 1's card/ledger rollback must not be clobbered.
+    assert env.experiences.load_cards(NAME) == []
+    live = await env.facts.aload_facts(NAME)
+    live_ids = {r["id"] for r in live}
+    restored_rows = [r for r in live if r.get("restored_from") == "f_g1"]
+    assert "f_g2" in live_ids
+    assert len(restored_rows) == 1
+
+    marker = legacy_ingame_cleanup.read_marker(env.directory)
+    assert marker is not None
+    assert marker["stage"] == "done"
+    assert "f_g1" in marker["restored"]
+    assert "f_g2" not in marker["archived"]
+    assert restored_rows[0]["id"] in marker["judgedIds"]
+
+    # Next idle tick must not re-archive either restored Group 1 or untouched Group 2.
+    calls_after_restore = len(model.calls)
+    assert await env.runner.run(NAME) is None
+    assert len(model.calls) == calls_after_restore
+
+
+@pytest.mark.asyncio
+async def test_orphan_reflection_retirement_uses_counted_fact_ids(env):
+    from memory.introspection import is_permanently_suppressed
+
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    env.facts._facts[NAME] = [
+        _fact("g_game", "旅人在《星海工坊》合成炉具", created=old_ts),
+        _fact("f_live_batch", "旅人平时喜欢早起喝乌龙茶", created=old_ts),
+    ]
+    await env.facts.asave_facts(NAME)
+
+    # Older/synthesized reflection whose absorbed batch includes an unrelated live fact
+    # while `counted_fact_ids` points solely to the withdrawn gameplay fact.
+    await env.reflections.asave_reflections(NAME, [{
+        "id": "r_counted",
+        "entity": "master",
+        "text": "旅人爱在游戏里反复建造产线",
+        "status": "pending",
+        "source_fact_ids": ["g_game", "f_live_batch"],
+        "counted_fact_ids": ["g_game"],
+        "fact_source_counts": {"user": 0, "ai": 1},
+        "created_at": old_ts,
+    }])
+
+    def _handler(prompt: str, call_type: str, _kw: dict):
+        if call_type == "memory_legacy_ingame_judge":
+            lines = [ln for ln in prompt.splitlines() if ln.startswith("[") and "] (" in ln]
+            return [
+                (
+                    {"index": i, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False}
+                    if "星海工坊" in ln
+                    else {"index": i, "action": "keep", "title": "", "title_source": "", "unknown_title": False}
+                )
+                for i, ln in enumerate(lines)
+            ]
+        return {"summary": "在《星海工坊》合成炉具。", "progress": "", "outcome": "", "user_reaction": ""}
+
+    env.facts._allm_call_with_retries = _FakeModel(_handler)
+    done = await env.runner.run(NAME)
+    assert done is not None
+    assert done["archived"] == ["g_game"]
+    assert done["retiredReflections"] == ["r_counted"]
+
+    refs = {r["id"]: r for r in await env.reflections._aload_reflections_full(NAME)}
+    assert is_permanently_suppressed(refs["r_counted"])
+    assert refs["r_counted"]["permanent_suppression"]["issue"] == "ingame_or_plot_detail"
+
+
+@pytest.mark.asyncio
+async def test_incremental_alias_merges_into_existing_legacy_card_key(env):
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    env.facts._facts[NAME] = [_fact("f_en", "旅人在《Minecraft》造了红石门", created=old_ts)]
+    await env.facts.asave_facts(NAME)
+
+    alias_prompts: list[str] = []
+
+    def _handler(prompt: str, call_type: str, _kw: dict):
+        if call_type == "memory_legacy_ingame_judge":
+            lines = [ln for ln in prompt.splitlines() if ln.startswith("[") and "] (" in ln]
+            out = []
+            for idx, ln in enumerate(lines):
+                title = "Minecraft" if "Minecraft" in ln else "我的世界"
+                out.append({"index": idx, "action": "archive_cold", "title": title, "title_source": "explicit", "unknown_title": False})
+            return out
+        if call_type == "memory_legacy_ingame_alias":
+            alias_prompts.append(prompt)
+            # Deliberately propose the new alias as canonical; cleanup must preserve existing legacy:minecraft!
+            return {"groups": [{"canonical": "我的世界", "aliases": ["Minecraft"]}]}
+        return {"summary": "在《Minecraft》搭建红石门并开采钻石。", "progress": "", "outcome": "", "user_reaction": ""}
+
+    env.facts._allm_call_with_retries = _FakeModel(_handler)
+
+    first = await env.runner.run(NAME)
+    assert first is not None and first["cardsWritten"] == ["legacy:minecraft"]
+    assert alias_prompts == []
+
+    # Pre-cutoff fact later arrives via sync using the Chinese alias "我的世界".
+    env.facts._facts[NAME].append(_fact("f_zh", "旅人在《我的世界》挖到钻石", created=old_ts))
+    await env.facts.asave_facts(NAME)
+
+    second = await env.runner.run(NAME)
+    assert second is not None and "f_zh" in second["archived"]
+    assert len(alias_prompts) == 1
+    assert "Minecraft" in alias_prompts[0] and "我的世界" in alias_prompts[0]
+
+    cards = env.experiences.load_cards(NAME)
+    assert len(cards) == 1
+    assert cards[0]["upsert_key"] == "legacy:minecraft"
+    assert cards[0]["title"] == "Minecraft"
+    assert "钻石" in cards[0]["summary"]
