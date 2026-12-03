@@ -42,20 +42,50 @@ def test_recent_sync_deferred_refresh_skips_after_editing_inside_debounce_window
     rows = mock_page.locator('#memory-chat-edit .chat-item')
     expect(rows).to_have_count(3)
     memo = mock_page.locator('#memory-chat-edit .memo-textarea').first
-    # 视图还干净时收到远端变更通知：700ms 防抖计时开始
     current = json.loads(seed_memory_file.read_text())
     current.append({'type': 'human', 'data': {'content': 'remote chat during debounce'}})
     seed_memory_file.write_text(json.dumps(current, ensure_ascii=False))
-    notify = """() => { const channel = new BroadcastChannel('neko_page_channel');
-        channel.postMessage({action:'recent_memory_changed',catgirl_name:'测试猫娘'}); channel.close(); }"""
-    mock_page.evaluate(notify)
-    # 在防抖窗口内开始编辑：回调触发时草稿已变脏
+
+    # Hold the real debounce callback as soon as the page schedules it.
+    mock_page.evaluate("""() => {
+        const setTimeout = window.setTimeout;
+        window.setTimeout = function (callback, delay, ...args) {
+            if (delay !== 700) return setTimeout.call(window, callback, delay, ...args);
+            window.setTimeout = setTimeout;
+            const timer = setTimeout.call(window, callback, 60000, ...args);
+            window.__finishRecentMemoryRefresh = () => {
+                window.clearTimeout(timer);
+                callback(...args);
+            };
+            return timer;
+        };
+        const channel = new BroadcastChannel('neko_page_channel');
+        channel.postMessage({action:'recent_memory_changed',catgirl_name:'测试猫娘'});
+        channel.close();
+    }""")
+    mock_page.wait_for_function("typeof window.__finishRecentMemoryRefresh === 'function'")
     memo.fill('draft started inside debounce window')
-    expect(memo).to_have_value('draft started inside debounce window')
-    mock_page.wait_for_timeout(900)
+
+    # Reloading the file list starts its fetch synchronously inside the callback.
+    refresh_requests = mock_page.evaluate("""() => {
+        const fetch = window.fetch;
+        let requests = 0;
+        window.fetch = function (input, ...args) {
+            const url = new URL(input instanceof Request ? input.url : input, location.href);
+            if (url.pathname === '/api/memory/recent_files') requests += 1;
+            return fetch.call(window, input, ...args);
+        };
+        try {
+            window.__finishRecentMemoryRefresh();
+            return requests;
+        } finally {
+            window.fetch = fetch;
+        }
+    }""")
+    assert refresh_requests == 0
     expect(rows).to_have_count(3)
     expect(memo).to_have_value('draft started inside debounce window')
-    # 防抖只是跳过本次刷新：草稿离开后重新进入，远端行照常可见
+
     mock_page.reload()
     expect(rows).to_have_count(4)
 
