@@ -86,7 +86,7 @@
       '#neko-gal-sources label.off{opacity:.55;cursor:default;}',
       '#neko-gal-sources small{margin-left:auto;opacity:.75;}',
       // During the show her floating buttons, lock and return button are hidden and unclickable
-      // (she herself can still be dragged and clicked).
+      // (she can still be clicked; dragging is blocked during the show, see live2d-interaction.js).
       'body.neko-gal-curtain-on [id$="-floating-buttons"],body.neko-gal-curtain-on [id$="-lock-icon"],',
       'body.neko-gal-curtain-on [id$="-return-button-container"],body.neko-gal-curtain-on #agent-task-hud,',
       'body.neko-gal-curtain-on #status-toast{display:none!important;visibility:hidden!important;pointer-events:none!important;clip-path:inset(50%)!important;}',
@@ -214,9 +214,10 @@
   //     from its message handler, which is not throttled. Only a window that answers nothing
   //     for the whole timeout counts as gone;
   //   - the character's window sends 'curtain-showing' whenever a picture goes up or away and in
-  //     reply to every beat, so hidesNarration() agrees in both windows and the chat window knows
-  //     a curtain is really being shown. A chat page open on its own (web /chat_full with no home
-  //     page) hears no answer and keeps its ordinary suggestion buttons (state().host is false).
+  //     reply to every beat, so the chat window knows a curtain is really being shown. Nothing
+  //     hides the narration any more: the sticky chat box is mirrored into this window instead.
+  //     A chat page open on its own (web /chat_full with no home page) hears no answer and keeps
+  //     its ordinary suggestion buttons (state().host is false).
   var WIN_ID = Math.random().toString(36).slice(2);
   var BEAT_MS = 1000, BEAT_TIMEOUT_MS = 8000;
   function postStage(m) {
@@ -245,25 +246,19 @@
   function beat() {
     checkHost();
     if (!S.active) { clearInterval(S.beatTimer); S.beatTimer = 0; return; }
-    postStage({ kind: 'curtain-beat', showing: !!S.showing });
+    postStage({ kind: 'curtain-beat', showing: !!(S.active && curPicture()) });
   }
   function curPicture() {
     if (cgEl && cgEl.classList.contains('show')) return cgEl.style.backgroundImage;
     var b = (bgA && bgA.classList.contains('show')) ? bgA : bgB;
     return b && b.classList.contains('show') ? b.style.backgroundImage : '';
   }
-  // Both windows track whether a picture is up; the theater re-renders when it flips.
-  function markShowing(on) {
-    on = !!on;
-    if (S.showing === on) return;
-    S.showing = on;
-    try { var rt = global.nekoTheaterRuntime; if (rt && typeof rt.refresh === 'function') rt.refresh(); } catch (e) { }
-  }
   // Character's window: recompute after every picture change and tell the other window.
+  // The message is the host's answer to the beats (hostSpoke), not a narration switch: nothing
+  // hides the narration any more, so the "on" field carries no rendering meaning.
   function syncShowing() {
     if (!HOST) return;
-    markShowing(S.active && !!curPicture());
-    postStage({ kind: 'curtain-showing', on: !!S.showing });
+    postStage({ kind: 'curtain-showing', on: S.active && !!curPicture() });
   }
 
   function preload(url) {
@@ -409,7 +404,7 @@
     if (typeof global.showConfirm !== 'function') return;   // no dialog available: stay off
     var parts = [tr('theater.galMediaConsentIntro', 'This show can make its own pictures and music. Allow it?')];
     if (ask.indexOf('image') >= 0) parts.push(tr('theater.galImageConsent',
-      '- Backgrounds and illustrations: scene descriptions and lines are sent to the image service set in API settings, which may charge per image. Each picture takes at most two requests (one redraw if the first fails the quality check).'));
+      '- Backgrounds and illustrations: scene descriptions and lines are sent to the image service set in API settings, which may charge per image. Each picture takes at most two requests (one redraw if the first fails the quality check). Your chat model also writes a short scene description before each background (up to 3 calls per scene) and one prompt per illustration.'));
     if (ask.indexOf('music') >= 0) parts.push(tr('theater.galMusicConsent',
       '- Scene music: composed on this computer by the music plugin (it uses the GPU and a lot of memory for a few minutes per track). Your chat model first writes a short description of the scene (up to 3 calls per scene).'));
     parts.push(tr('theater.galMediaConsentLater', 'You can change this at any time during a show with the \u2699 button next to \u2715.'));
@@ -688,8 +683,10 @@
     }
     S.quiet = (S.quiet || 0) + 1;
     if (S.cgCount >= 8) return;
-    if (!canGenImage()) { askConsent(); return; }
     var text = line.text || '';
+    // With images off an illustration that was already paid for can still be shown: the request
+    // asks for the cache only (the backend answers 200 cached, or 409 when there is none).
+    var cacheOnly = !canGenImage();
     var act = CG_ACT.test(text), peak = CG_PEAK.test(text), item = !act && line.type === 'narration' && CG_ITEM.test(text);
     var quiet = !act && !peak && !item && line.type === 'narration' && S.quiet >= CG_QUIET_LINES && text.length >= 12;
     if (!act && !peak && !item && !quiet) return;
@@ -698,13 +695,14 @@
     var key = text.replace(/\s+/g, '').slice(0, 30);
     if (S.cgShown[key]) return;
     S.cgShown[key] = 1;
-    S.cgCount += 1;
     var kind = item ? 'item' : (act ? 'event' : 'memory');
     var before = S.lines.slice(-3, -1).map(function (x) { return x.text; });
     var body = { lang: uiLang(), heroine: S.heroine || '', scene: S.sceneKey.replace(/地点：|时间：|天气：|氛围：/g, '').replace(/；/g, '，'), before: before, line: text,
                  cg: { kind: kind, show: text.slice(0, 110), because: (before[before.length - 1] || '这一刻').slice(0, 110) } };
-    var mine = S.cg = { kind: kind, pending: true };
+    if (cacheOnly) body.cache_only = true;
+    var mine = S.cg = { kind: kind, pending: true, cacheOnly: cacheOnly };
     S.cgLeft = kind === 'item' ? 2 : 3;
+    if (!cacheOnly) S.cgCount += 1;
     api('/cg', 'POST', body).then(function (b) {
         if (!b.ok) return null;
         if (b.cached) return b.result;
@@ -712,6 +710,14 @@
       }).then(function (r) {
         // A late answer for an older request (hidden, replaced, or a previous show) is dropped.
         if (S.cg !== mine || !mine.pending) return;
+        if (!r) {
+          // Nothing cached behind the same line (or the backend failed): this one would have to
+          // be drawn. With images off ask about turning them on; the dialog is shown at most once
+          // per page, and the request was cache-only so the show's illustration cap is untouched.
+          if (cacheOnly) askConsent();
+          hideCg();
+          return;
+        }
         var url = r && r.cg && r.cg.url;
         if (!url) { hideCg(); return; }
         mine.pending = false;
@@ -816,7 +822,6 @@
     toggleSourcesPanel(false);
     document.body.classList.remove('neko-gal-waiting');
     remoteShow = false;
-    markShowing(false);
     if (HOST) postStage({ kind: 'curtain-showing', on: false });
     clearTimeout(endWatch);
     hideCg();
@@ -845,7 +850,7 @@
     bc.onmessage = function (ev) {
       var d = (ev && ev.data) || {};
       if (d.from && d.from === WIN_ID) return;   // our own message, echoed by the other channel object
-      if (d.kind === 'curtain-showing') { if (!HOST) { hostSpoke(); markShowing(!!(S.active && d.on)); } return; }
+      if (d.kind === 'curtain-showing') { if (!HOST) { hostSpoke(); } return; }
       // The character's window did not hear a beat lately (our timers may be throttled while
       // this window is hidden): answer right away.
       if (d.kind === 'curtain-ping') { if (!HOST && S.active) { hostSpoke(); beat(); } return; }
@@ -854,7 +859,7 @@
         remoteShow = true; lastBeat = Math.max(lastBeat, Date.now());
       }
       if (d.kind === 'curtain-beat') {
-        if (HOST && S.active) postStage({ kind: 'curtain-showing', on: !!S.showing });
+        if (HOST && S.active) postStage({ kind: 'curtain-showing', on: !!(S.active && curPicture()) });
         return;
       }
       onStage(d);
@@ -877,7 +882,6 @@
       } else if (d.kind === 'end') {
         S.active = false;
         clearInterval(S.beatTimer); S.beatTimer = 0;
-        markShowing(false);
       }
       return;
     }
@@ -923,12 +927,10 @@
   }
 
   global.nekoGalCurtain = {
-    // Narration is hidden only while the curtain really shows a picture; with no
-    // background / illustration (no library, generation off, service down) the
-    // dialog box keeps narration and actions exactly as before.
+    // Nothing hides the narration any more: the sticky chat box is mirrored into this window
+    // while a show runs, so there is no narration flag to report.
     // Confirm in this visible window, open the selector in the click, then end the show.
     requestEnd: function () { requestEnd(); },
-    hidesNarration: function () { return S.active && !!S.showing; },
     enabled: enabled,
     // Switch picture / music generation: { image, music } as true / false (or a stored value such
     // as 'api' / 'plugin' / 'off'); resolves with the new sources (null on failure).

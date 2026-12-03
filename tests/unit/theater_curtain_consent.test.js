@@ -113,6 +113,11 @@ test('image API available but off: one dialog; accepting stores image:"api" and 
     assert.equal(h.confirms.length, 1);
     assert.match(h.confirms[0].message, /image service/);
     assert.match(h.confirms[0].message, /at most two requests/, 'the request bound is stated');
+    // Turning on pictures also calls the chat model, so the dialog has to say so.
+    assert.match(h.confirms[0].message, /chat model also writes a short scene description/,
+        'the scene-card call is disclosed');
+    assert.match(h.confirms[0].message, /one prompt per illustration/,
+        'the per-illustration call is disclosed');
     assert.doesNotMatch(h.confirms[0].message, /Scene music/, 'music is not available: not asked');
     assert.deepEqual(h.posts(), [{ image: 'api' }]);
     assert.ok(h.requests.some((r) => r.method === 'POST' && r.url === '/api/theater-numeric/stage/media' && r.body.want.includes('bg')),
@@ -133,7 +138,10 @@ test('declining stores nothing and does not ask again on this page', async () =>
     await settle();
     assert.equal(h.confirms.length, 1, 'no second dialog');
     assert.deepEqual(h.posts(), []);
-    assert.ok(!h.requests.some((r) => r.url === '/api/theater-numeric/stage/cg'), 'no illustration request without consent');
+    // With images off the curtain still asks, but only for what is already cached: the request
+    // must never be able to start a paid illustration without consent.
+    const cg = h.requests.filter((r) => r.url === '/api/theater-numeric/stage/cg');
+    assert.ok(cg.every((r) => r.body && r.body.cache_only === true), 'cache-only while images are off');
 });
 
 test('image already allowed: no dialog', async () => {
@@ -251,3 +259,53 @@ test('a finished background goes up while the music for the scene is still being
     assert.ok(polls >= 1);
     assert.equal(h.curtain.state().bg, '/bg-ready.jpg', 'shown before the job is done');
 });
+
+// ---------------------------------------------------------------- illustrations with images off
+
+function imageOffWithCg(cgReply) {
+    const state = { ok: true, image: 'off', music: 'none', status: { image: { available: true } , music: { available: false } },
+                    effective: { image: false, music: false } };
+    const h = createHost({ sources: state, confirmAnswer: false });
+    const orig = h.window.nekoTheaterTransport;
+    h.window.nekoTheaterTransport = { requestJson(url, opts) {
+        if (url === '/api/theater-numeric/stage/cg') return cgReply(opts && opts.body);
+        return orig.requestJson(url, opts);
+    } };
+    return h;
+}
+
+test('images off: an illustration already in the index is shown without asking again', async () => {
+    // The image source is off, but a paid illustration for this line exists; asking only for the
+    // cache keeps it visible the way a background already in the index stays visible.
+    let sent = null;
+    const h = imageOffWithCg((body) => {
+        sent = body;
+        return Promise.resolve({ ok: true, cached: true, result: { cg: { url: '/cg-cached.png' } }, _status: 200 });
+    });
+    h.stage(snapshot());
+    await settle();
+    const confirmsAfterSnapshot = h.confirms.length;
+    h.stage({ kind: 'line', type: 'narration', text: '她牵起你的手，眼泪掉了下来。' });
+    await settle();
+    assert.ok(sent, 'the curtain asks the backend even with images off');
+    assert.equal(sent.cache_only, true, 'it only asks for what already exists');
+    assert.equal(h.body.classList.contains('neko-gal-cg-full'), true, 'the cached illustration is on screen');
+    assert.equal(h.curtain.state().cgCount, 0, 'a cached illustration is not charged to this show\'s cap');
+    assert.equal(h.confirms.length, confirmsAfterSnapshot, 'no extra dialog for an already-paid illustration');
+});
+
+test('images off: a cache miss asks about enabling images once, and does not count against the cap', async () => {
+    const h = imageOffWithCg(() => Promise.resolve({ ok: false, reason: 'source_disabled', _status: 409 }));
+    h.stage(snapshot());
+    await settle();
+    const confirmsAfterSnapshot = h.confirms.length;   // the snapshot asks once (images available but off)
+    h.stage({ kind: 'line', type: 'narration', text: '她牵起你的手，眼泪掉了下来。' });
+    await settle();
+    // The miss goes through askConsent, but that dialog is shown at most once per page, so the
+    // snapshot's dialog is all the user sees: never two consent boxes for one turn.
+    assert.equal(h.confirms.length, confirmsAfterSnapshot, 'no second consent dialog');
+    assert.ok(confirmsAfterSnapshot >= 1, 'the user was asked at least once');
+    assert.equal(h.curtain.state().cg, null);
+    assert.equal(h.curtain.state().cgCount, 0, 'a refused cache-only request must not use up the cap');
+});
+

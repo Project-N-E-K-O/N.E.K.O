@@ -132,23 +132,28 @@ test('a chat window that dies (no beats, no end) closes the curtain after the ti
     assert.equal(host.curtain.state().active, false);
 });
 
-test('narration state follows the host window; a stale beat gets an answer', () => {
-    const { clock, host, chat, emit } = setup();
-    emit({ kind: 'snapshot', storyId: 's1', sessionId: 'x', revision: 1, scene: {} });
-    assert.equal(chat.curtain.hidesNarration(), false);
+test('a picture going up and away is announced; a stale beat gets an answer', () => {
+    const { host, chat } = setup();
     // The host announces a picture (as syncShowing does after setBg / showCg).
     const hostChannel = new host.window.BroadcastChannel('neko-gal-curtain');
     hostChannel.postMessage({ kind: 'curtain-showing', on: true });
-    assert.equal(chat.curtain.hidesNarration(), true);
-    assert.ok(chat.refreshes.length >= 1, 'the theater re-renders when it flips');
-    // The host has no picture: the next beat (showing: true) is answered with on: false.
-    clock.now += 1000;
-    chat.tick(clock.now);
-    assert.equal(chat.curtain.hidesNarration(), false);
-    // The host window itself never hid narration (no picture), and the end clears both.
-    assert.equal(host.curtain.hidesNarration(), false);
-    emit({ kind: 'end', reason: 'test' });
-    assert.equal(chat.curtain.hidesNarration(), false);
+    hostChannel.postMessage({ kind: 'curtain-showing', on: false });
+    // Nothing hangs off that announcement any more: narration is never hidden, and only the
+    // presence of an answering host window drives the theater's re-render. The answer itself is
+    // covered by 'the chat window knows whether a window really shows the curtain'.
+    assert.equal(typeof chat.curtain.hidesNarration, 'undefined', 'the narration flag is gone');
+    assert.equal(chat.curtain.state().host, false, 'an announcement alone is not a live host');
+    chat.stage({ kind: 'snapshot', storyId: 's1', sessionId: 'x', revision: 1, scene: {} });
+    assert.equal(chat.curtain.state().active, true, 'the theater still runs without the flag');
+});
+
+test('narration is never hidden, in either window', () => {
+    const { host, chat, emit } = setup();
+    emit({ kind: 'snapshot', storyId: 's1', sessionId: 'x', revision: 1, scene: {} });
+    // The theater used to ask this to decide whether to hide the narration; the flag is gone
+    // because the curtain no longer hides anything (the sticky chat box is mirrored instead).
+    assert.equal(typeof chat.curtain.hidesNarration, 'undefined');
+    assert.equal(typeof host.curtain.hidesNarration, 'undefined');
 });
 
 test('a hidden chat window whose timers are throttled still keeps the curtain up', () => {
