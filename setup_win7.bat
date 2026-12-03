@@ -48,12 +48,9 @@ echo [N.E.K.O] creating virtual environment .venv ...
 if errorlevel 1 goto :venv_failed
 
 :venv_ready
-rem build_frontend.bat steps 0 and 1, without uv or tar.exe. They only need
-rem the standard library, so run them before pip: a failed pip install (for
-rem example a network error) then still leaves the models in place.
-echo [N.E.K.O] unpacking built-in PNGTuber models ...
-"%VENV_PY%" scripts\unpack_builtin_pngtuber.py
-if errorlevel 1 goto :unpack_failed
+rem build_frontend.bat step 1, without uv or tar.exe. It only needs the
+rem standard library, so run it before pip: a failed pip install (for example
+rem a network error) then still leaves the Live2D models in place.
 echo [N.E.K.O] unpacking built-in Live2D models ...
 "%VENV_PY%" scripts\unpack_builtin_live2d.py
 if errorlevel 1 goto :unpack_failed
@@ -72,6 +69,12 @@ if errorlevel 1 echo [N.E.K.O] WARN: pip upgrade failed, continuing with the bun
 echo [N.E.K.O] installing pinned dependencies with pip, this may take a few minutes ...
 "%VENV_PY%" -m pip install -r requirements.txt
 if errorlevel 1 goto :pip_failed
+
+rem build_frontend.bat step 0. The PNGTuber unpacker validates images with
+rem Pillow, so it has to run after the pinned dependencies are installed.
+echo [N.E.K.O] unpacking built-in PNGTuber models ...
+"%VENV_PY%" scripts\unpack_builtin_pngtuber.py
+if errorlevel 1 goto :unpack_failed
 
 set "FRONTEND_MISSING=0"
 if not exist "static\react\neko-chat\neko-chat-window.iife.js" set "FRONTEND_MISSING=1"

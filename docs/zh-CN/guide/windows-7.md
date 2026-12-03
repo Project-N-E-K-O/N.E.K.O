@@ -17,7 +17,7 @@ Windows 7 **不是官方支持的平台**。项目正常要求 Windows 8.1+（Py
 | 后端三服务器（源码运行 `launcher.py`） | ⚠️ 实验性 | 依赖非官方的 Python 3.11 Win7 构建 |
 | Web 浏览器访问（`http://localhost:48911`） | ✅ 预期可用 | 请用 Chrome 109 或 Firefox 115 ESR |
 | 依赖安装 `setup_win7.bat` | ✅ 设计目标 | 纯 `pip`，不依赖 uv / Node |
-| 内置 Live2D / PNGTuber 模型 | ✅ 脚本自动解包 | `setup_win7.bat` 用 Python 标准库解包，不需要 `tar` / uv |
+| 内置 Live2D / PNGTuber 模型 | ✅ 脚本自动解包 | `setup_win7.bat` 用 Python 解包，不需要 `tar` / uv（PNGTuber 校验图片要用 Pillow，所以在 pip 之后） |
 | 聊天窗口、插件管理页（Node 构建产物） | ⚠️ 需在其他系统构建后拷贝 | 仓库不含这两份构建产物，项目要求的 Node.js 版本不支持 Win7，见[第三步](#copy-frontend-builds) |
 | Electron 桌面端（`N.E.K.O.exe`） | ❌ 不可用 | Electron 41 基于 Chromium 14x，要求 Windows 10+ |
 | `uv` 包管理 | ❌ 不可用 | uv 官方最低 Windows 10；请用 pip |
@@ -65,17 +65,18 @@ setup_win7.bat "C:\path\to\python.exe"
 
 1. 没有 `.venv` 时，确认解释器是 Python 3.11 后创建 `.venv`；
 2. 已有 `.venv` 时，确认它是 3.11 且有 pip（不是就报错，请删掉 `.venv` 后重跑）。这时不需要再传解释器路径；
-3. 解包内置的 PNGTuber 与 Live2D 模型（默认角色要用；只用标准库，放在 pip 之前，pip 失败也不影响）；
+3. 解包内置的 Live2D 模型（默认角色要用；只用标准库，放在 pip 之前，pip 失败也不影响）；
 4. 用 pip 安装 `requirements.txt` 中锁定的全部依赖；
-5. 检查聊天窗口、插件管理页的构建产物，缺失时打印提示。
+5. 解包内置的 PNGTuber 模型（校验图片要用 Pillow，所以放在 pip 之后）；
+6. 检查聊天窗口、插件管理页的构建产物，缺失时打印提示。
 
 **方式 B：手动**
 
 ```bat
 python -m venv .venv
-.venv\Scripts\python.exe scripts\unpack_builtin_pngtuber.py
 .venv\Scripts\python.exe scripts\unpack_builtin_live2d.py
 .venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe scripts\unpack_builtin_pngtuber.py
 ```
 
 ::: tip

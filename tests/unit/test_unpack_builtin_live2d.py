@@ -191,5 +191,10 @@ def test_missing_archive_is_an_error(tmp_path):
 def test_setup_win7_unpacks_builtin_models():
     setup_script = (PROJECT_ROOT / "setup_win7.bat").read_text(encoding="utf-8")
 
-    assert "scripts\\unpack_builtin_pngtuber.py" in setup_script
-    assert "scripts\\unpack_builtin_live2d.py" in setup_script
+    live2d = setup_script.index("scripts\\unpack_builtin_live2d.py")
+    pip_install = setup_script.index("-m pip install -r requirements.txt")
+    pngtuber = setup_script.index("scripts\\unpack_builtin_pngtuber.py")
+    # The Live2D unpacker is standard-library only, so it runs before pip.
+    # The PNGTuber unpacker validates images with Pillow, so it must wait
+    # for the pinned dependencies.
+    assert live2d < pip_install < pngtuber
