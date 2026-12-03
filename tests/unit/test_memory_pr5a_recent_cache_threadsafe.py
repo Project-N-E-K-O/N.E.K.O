@@ -857,6 +857,16 @@ def test_parse_llm_json_response_prioritizes_json_tagged_fences_after_many_code_
         f"{many_untagged}```json\n{target}\n```\n"
     ) == {"summary": "found after many blocks"}
 
+    # Attribute-style info strings (e.g. Pandoc ```{.python}, Quarto ```{python},
+    # or ```[python]) must stay recognized as top-level code blocks so parity is
+    # preserved for a subsequent untagged JSON block containing embedded ```json.
+    for attr_info in ("{.python}", "{#demo .python}", "{python}", "[python]"):
+        attr_response = (
+            f"Notes:\n```{attr_info}\nprint(1)\n```\n"
+            f"Answer:\n```\n{json.dumps(scalar_embedded, ensure_ascii=False)}\n```"
+        )
+        assert _parse_llm_json_response(attr_response) == scalar_embedded
+
 
 @pytest.mark.asyncio
 async def test_review_history_preserves_additional_kwargs_on_ordinary_messages_and_drops_length_on_edit(

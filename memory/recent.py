@@ -323,6 +323,11 @@ _FENCE_LINE_ANY_RE = re.compile(
     r'^[ \t]*(?P<fence>`{3,})[ \t]*(?P<info>[^\r\n]*?)[ \t]*\r?$',
     re.MULTILINE,
 )
+_SAME_LINE_JSON_INFO_RE = re.compile(
+    r'^(?:json[c5]?[ \t]+)?'
+    r'(?:\{[ \t]*(?:["}]|$)|\[[ \t]*(?:[\{\["\-\d\]]|(?:true|false|null)\b|$))',
+    re.IGNORECASE,
+)
 _INLINE_FENCE_OPEN_RE = re.compile(
     r'(?<!`)(?P<fence>`{3,})(?!`)(?:[ \t]*(?P<lang>json)(?![a-zA-Z0-9_-]))?[ \t]*',
     re.IGNORECASE,
@@ -456,16 +461,9 @@ def _parse_llm_json_response(response_content: str):
             # backticks (so single-line inline spans like ```` ```json {...}``` ````
             # are not block openers); also skip immediate JSON payloads placed
             # on the opening fence line itself (e.g. ```` ```{"a": 1} ```` or
-            # ```` ```json {"a": 1} ````).
-            fm_info_lower = fm_info.lower()
-            if (
-                "`" in fm_info
-                or fm_info.startswith(("{", "["))
-                or (
-                    fm_info_lower.startswith(("json ", "json\t"))
-                    and fm_info[4:].lstrip().startswith(("{", "["))
-                )
-            ):
+            # ```` ```json {"a": 1} ````) without misclassifying attribute-style
+            # info strings like ```` ```{.python} ```` or ```` ```{r} ````.
+            if "`" in fm_info or _SAME_LINE_JSON_INFO_RE.match(fm_info):
                 continue
             open_end = fm.end()
             if open_end < len(text) and text[open_end] == "\n":
