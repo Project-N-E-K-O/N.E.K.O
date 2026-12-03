@@ -2287,14 +2287,14 @@ async def test_turn_check_request_is_the_prompt_and_the_two_sentences(lang):
 
 
 _TURN_CHECK_PROMPT_MAX_TOKENS_BY_LANG = {
-    "zh": 315,
+    "zh": 310,
     "zh-TW": 360,
     "en": 320,
-    "ja": 435,
+    "ja": 420,
     "ko": 375,
-    "ru": 355,
-    "es": 340,
-    "pt": 325,
+    "ru": 350,
+    "es": 335,
+    "pt": 315,
 }
 
 
