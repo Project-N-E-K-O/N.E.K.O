@@ -393,15 +393,11 @@ def _cited_player_authority_crop(candidate, findings, *, rules, dialogue_policy)
         if not isinstance(quote, str) or not quote.strip():
             return None
         quote = quote.strip()
-        if any(quote == old or quote in old or old in quote for _, old in cuts):
-            # Two rules citing the same / overlapping words: cut the longer passage once.
-            cuts = [(k, old) for k, old in cuts if not (old in quote and old != quote)]
-            if any(quote in old for _, old in cuts):
-                continue
         hits = [key for key, text in fields.items() if text.count(quote) == 1]
         if len(hits) != 1 or sum(text.count(quote) for text in fields.values()) != 1:
             return None
         cuts.append((hits[0], quote))
+    cuts_of: dict[str, list[tuple[int, int]]] = {}
     for key, quote in cuts:
         text = fields[key]
         start = text.find(quote)
@@ -411,7 +407,21 @@ def _cited_player_authority_crop(candidate, findings, *, rules, dialogue_policy)
         # An action quote may omit its parentheses: take the whole bracketed action.
         if start > 0 and text[start - 1] in "（(" and end < len(text) and text[end] in "）)":
             start, end = start - 1, end + 1
-        fields[key] = (text[:start] + text[end:]).strip()
+        cuts_of.setdefault(key, []).append((start, end))
+    for key, spans in cuts_of.items():
+        text = fields[key]
+        merged: list[list[int]] = []
+        # Overlapping or touching citations of one sentence are one passage: the audit
+        # flagged the whole stretch, and removing them one at a time would make the later
+        # quotes unfindable in the shortened text.
+        for start, end in sorted(spans):
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        for start, end in reversed(merged):
+            text = text[:start] + text[end:]
+        fields[key] = text.strip()
     recovered = {**candidate, **fields, "suggested_inputs": [], "fact_candidates": [], "transition_offered": False}
     for key in ("_published_transition_offer", "_transition_offer_provided", "transition_offer_presented"):
         recovered.pop(key, None)
