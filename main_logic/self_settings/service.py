@@ -2974,6 +2974,8 @@ async def _emit_confirmation_card(
     gen_scope = str(state.get("target_scope") or spec.scope)
     slot_lock = _CARD_SEND_LOCKS.setdefault((lanlan_name or "", spec.key), asyncio.Lock())
     has_stale_guard = callable(abort_if_stale)
+    is_sidecar_card = via == "turn_check" or turn_check_order is not None
+    defer_create_to_lock = is_sidecar_card and has_stale_guard
     outcome = ""
     card: cards.PendingSettingCard | None = None
 
@@ -2989,16 +2991,19 @@ async def _emit_confirmation_card(
         else:
             bump_settings_write_generation(lanlan_name, scope=gen_scope)
 
-    if not has_stale_guard:
-        # Authoritative callers (no stale guard) create outside slot_lock so a newer
-        # superseding card can preempt an in-flight sender before it pushes its frame.
+    if not defer_create_to_lock:
+        # Authoritative callers (including main-dialogue tool calls carrying a
+        # turn-stale guard) create outside slot_lock so a newer superseding card
+        # can preempt an in-flight sender before it pushes its frame.
+        if has_stale_guard and abort_if_stale():
+            return "", False, None
         outcome, card = _create_slot_card()
 
     sent = False
     superseded_before_send = False
     async with slot_lock:
-        if has_stale_guard:
-            # Stale-guarded callers (sidecar turn_check) acquire slot_lock BEFORE create_card
+        if defer_create_to_lock:
+            # Stale-guarded sidecar callers acquire slot_lock BEFORE create_card
             # so a stale check can never remove an authoritative card while it is mid-send.
             if abort_if_stale():
                 return "", False, None
@@ -3009,6 +3014,8 @@ async def _emit_confirmation_card(
         elif outcome == cards.WAITING:
             # Wait for any in-flight sender holding ``slot_lock`` to finish sending or
             # withdraw on failure/staleness before reporting WAITING or bumping generation.
+            if has_stale_guard and abort_if_stale():
+                return "", False, None
             assert card is not None
             active_card = cards.get_card(card.task_id)
             if active_card is not None and active_card.question_id == card.question_id:

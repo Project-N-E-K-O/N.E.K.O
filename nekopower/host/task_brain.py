@@ -2525,15 +2525,14 @@ class TaskBrain:
             return TurnCheck("skipped", skipped="empty")
         request = await self._request(user_text, "", lanlan_name, lang)
         has_external_cap = bool(request.plugins or request.task_agent_available)
+        external_gate_passed = has_external_cap and looks_like_a_task(
+            external_intent, user_text, request.plugins
+        )
         settings_candidate = looks_like_settings_request(user_text, reply_text)
         if not has_external_cap and not settings_candidate:
             # Nothing could take a task or setting change whatever she said.
             return TurnCheck("skipped", skipped="no_capability")
-        if (
-            has_external_cap
-            and not looks_like_a_task(external_intent, user_text, request.plugins)
-            and not settings_candidate
-        ):
+        if has_external_cap and not external_gate_passed and not settings_candidate:
             return TurnCheck("skipped", skipped="gate")
 
         verdict = await self._decision.judge_turn(user_text, reply_text, lang)
@@ -2564,12 +2563,14 @@ class TaskBrain:
         gate_label = (
             "settings_only"
             if not has_external_cap
-            else ("settings_cue" if settings_candidate else "external")
+            else ("settings_cue" if (settings_candidate and not external_gate_passed) else "external")
         )
 
         if effective_scope == "external":
             if not has_external_cap:
                 result.skipped = "no_capability"
+            elif not external_gate_passed:
+                result.skipped = "gate"
             else:
                 await self._run_external_turn_check_action(
                     verdict_kind=verdict.kind,
@@ -2602,7 +2603,7 @@ class TaskBrain:
                     lang=lang,
                     dispatch_generation=generation,
                     looked_up_status=looked_up_status,
-                    allow_external_fallback=has_external_cap,
+                    allow_external_fallback=external_gate_passed,
                     raw_scope=raw_scope,
                     effective_scope=effective_scope,
                     promoted_by_guard=promoted_by_guard,
@@ -2611,13 +2612,13 @@ class TaskBrain:
                 )
                 result.action = "handoff_settings"
         else:
-            # effective_scope == "both": run external side (when available) AND
+            # effective_scope == "both": run external side (when external gate passed) AND
             # hand off the settings side with allow_external_fallback=False so
             # external work is never dispatched twice.
             if verdict.kind == "promised" and generation != self._dispatch_generation:
                 result.skipped = "stopped"
             else:
-                if has_external_cap:
+                if external_gate_passed:
                     try:
                         await self._run_external_turn_check_action(
                             verdict_kind=verdict.kind,
@@ -2687,7 +2688,7 @@ class TaskBrain:
             raw_scope or "-",
             effective_scope or "-",
             promoted_by_guard,
-            bool(effective_scope == "settings" and has_external_cap),
+            bool(effective_scope == "settings" and external_gate_passed),
             result.skipped or "-",
             result.action or "-",
             result.model_calls,

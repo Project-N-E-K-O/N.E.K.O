@@ -571,3 +571,38 @@ def test_r3_9_ja_ko_merge_messages_ui_labels_hit_both_gate_and_strict_with_plain
 ) -> None:
     assert turn_check.looks_like_settings_request(user_text, reply_text) is True
     assert turn_check.looks_like_strict_neko_setting(user_text, "") is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cfg",
+    [
+        {"model": "", "api_key": "", "base_url": ""},
+        {"model": "gpt-4o-mini", "api_key": "", "provider_type": "openai"},
+        {},
+    ],
+)
+async def test_r15_1_judge_turn_with_llm_skips_quietly_when_recognition_slot_unconfigured(
+    cfg: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    class _FakeCM:
+        def get_model_api_config(self, tier: str) -> dict[str, Any]:
+            assert tier == "recognition"
+            return dict(cfg)
+
+    async def _unexpected_create(**kwargs: Any) -> Any:
+        raise AssertionError(f"create_chat_llm_async should not be called when unconfigured: {kwargs}")
+
+    monkeypatch.setattr("utils.config_manager.get_config_manager", lambda migrate=False: _FakeCM())
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", _unexpected_create)
+
+    llm = turn_check.ConfiguredTurnCheckLLM()
+    with caplog.at_level(logging.WARNING, logger=turn_check.__name__):
+        verdict = await turn_check.judge_turn_with_llm(llm, "帮我打开字幕", "好的这就开", "zh")
+
+    assert verdict == turn_check.TurnVerdict(kind="none", task="", model_calls=0, scope="", raw_scope="")
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []

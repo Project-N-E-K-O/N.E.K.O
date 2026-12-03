@@ -5751,3 +5751,260 @@ async def test_r14_1_round13_review_fixes(env, monkeypatch) -> None:
     assert out_str.action == ""
     assert out_str.reason == "recent_ledger_match"
     assert env.mgr.proactive_callbacks == []
+
+
+@pytest.mark.asyncio
+async def test_r15_1_cross_server_local_turn_check_lifecycle_and_tool_card_preemption(
+    env, monkeypatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from main_logic import cross_server
+    from utils import config_manager as cm_mod
+
+    monkeypatch.setattr(cm_mod, "get_config_manager", lambda: env.cm)
+
+    # 1. cross_server (NekoPower OFF) lifecycle:
+    #    1a) turn end -> renew session MUST NOT cancel the in-flight local check;
+    #    1b) turn end -> session end MUST NOT cancel the in-flight local check;
+    #    1c) session end with cut_off_mid_turn MUST start the local check.
+    calls: list[dict[str, Any]] = []
+    cancelled: list[int] = []
+    completed: list[int] = []
+    started_events: list[asyncio.Event] = []
+    release_events: list[asyncio.Event] = []
+    done_events: list[asyncio.Event] = []
+
+    async def _spy_local_turn_check(
+        lanlan_name: str,
+        *,
+        user_text: str,
+        reply_text: str,
+        conversation_id: str | None = None,
+        language: str | None = None,
+        source_message_ref: str | None = None,
+        initial_write_generation: int | None = None,
+        **_kwargs: Any,
+    ) -> None:
+        del source_message_ref
+        idx = len(calls)
+        calls.append({
+            "idx": idx,
+            "lanlan_name": lanlan_name,
+            "user_text": user_text,
+            "reply_text": reply_text,
+            "language": language,
+            "conversation_id": conversation_id,
+            "initial_write_generation": initial_write_generation,
+        })
+        started_events[idx].set()
+        try:
+            await asyncio.wait_for(release_events[idx].wait(), timeout=5.0)
+            completed.append(idx)
+        except asyncio.CancelledError:
+            cancelled.append(idx)
+            raise
+        finally:
+            done_events[idx].set()
+
+    for _ in range(3):
+        started_events.append(asyncio.Event())
+        release_events.append(asyncio.Event())
+        done_events.append(asyncio.Event())
+
+    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    with monkeypatch.context() as patch:
+        patch.setattr(cross_server, "_post_memory_server", AsyncMock(return_value=(True, "", {})))
+        patch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+        patch.setattr(cross_server, "_run_local_self_settings_turn_check", _spy_local_turn_check)
+
+        connector = asyncio.create_task(
+            cross_server.run_sync_connector(
+                queue,
+                "Lan",
+                config={"monitor": False, "bullet": False},
+                user_language_provider=lambda: "zh",
+                agent_enabled_provider=lambda: False,
+                conversation_id_provider=lambda: "conv-live-1",
+            )
+        )
+        try:
+            loop = asyncio.get_running_loop()
+
+            # 1a: turn end -> renew session must NOT cancel the running local check.
+            queue.put_nowait({"type": "user", "data": {"data": "帮我打开悬浮字幕", "input_type": "transcript"}})
+            queue.put_nowait({"type": "json", "data": {"type": "gemini_response", "text": "好的我这就帮你打开悬浮字幕", "isNewMessage": True}})
+            queue.put_nowait({"type": "system", "data": "turn end"})
+            await asyncio.wait_for(started_events[0].wait(), timeout=5.0)
+
+            queue.put_nowait({"type": "system", "data": "renew session"})
+            flush_after_renew = loop.create_future()
+            queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": flush_after_renew})
+            await asyncio.wait_for(flush_after_renew, timeout=5.0)
+            assert cancelled == []
+            release_events[0].set()
+            await asyncio.wait_for(done_events[0].wait(), timeout=5.0)
+            assert completed == [0]
+
+            # 1b: turn end -> session end must NOT cancel the running local check.
+            queue.put_nowait({"type": "user", "data": {"data": "帮我关闭悬浮字幕", "input_type": "transcript"}})
+            queue.put_nowait({"type": "json", "data": {"type": "gemini_response", "text": "好的我这就帮你关闭悬浮字幕", "isNewMessage": True}})
+            queue.put_nowait({"type": "system", "data": "turn end"})
+            await asyncio.wait_for(started_events[1].wait(), timeout=5.0)
+
+            settle_1 = loop.create_future()
+            queue.put_nowait({"type": "system", "data": "session end", "_memory_settlement_done": settle_1})
+            await asyncio.wait_for(settle_1, timeout=5.0)
+            assert cancelled == []
+            release_events[1].set()
+            await asyncio.wait_for(done_events[1].wait(), timeout=5.0)
+            assert completed == [0, 1]
+
+            # 1c: session end hitting cut_off_mid_turn (no preceding turn end) starts local check.
+            queue.put_nowait({"type": "user", "data": {"data": "帮我把主动搭话间隔改成 30 秒", "input_type": "transcript"}})
+            queue.put_nowait({"type": "json", "data": {"type": "gemini_response", "text": "好的我这就改成 30 秒", "isNewMessage": True}})
+            settle_2 = loop.create_future()
+            queue.put_nowait({"type": "system", "data": "session end", "_memory_settlement_done": settle_2})
+            await asyncio.wait_for(started_events[2].wait(), timeout=5.0)
+            release_events[2].set()
+            await asyncio.wait_for(done_events[2].wait(), timeout=5.0)
+            await asyncio.wait_for(settle_2, timeout=5.0)
+            assert cancelled == []
+            assert completed == [0, 1, 2]
+            assert "30 秒" in calls[2]["user_text"]
+        finally:
+            for ev in release_events:
+                ev.set()
+            connector.cancel()
+            await asyncio.gather(connector, return_exceptions=True)
+
+    # 2. service._emit_confirmation_card preemption:
+    #    authoritative main-dialogue via="tool" carrying abort_if_stale MUST create
+    #    its card outside slot_lock and preempt an in-flight sidecar card mid-send.
+    fake_catalog = {
+        "Puck": {"display_name": "Puck"},
+        "Leda": {"display_name": "Leda"},
+    }
+
+    async def _fake_collect_voices(_cm: Any) -> dict[str, dict[str, Any]]:
+        return dict(fake_catalog)
+
+    monkeypatch.setattr(service, "_collect_available_voices", _fake_collect_voices)
+    monkeypatch.setattr(env.cm, "validate_voice_id", lambda vid: vid in fake_catalog)
+
+    cards.reset_for_tests()
+    _, seed_card = cards.create_card(
+        lanlan_name="Lan",
+        lang="zh",
+        setting_key="character.voice_id",
+        risk="medium",
+        via="tool",
+        target_name="Lan",
+        target_value="OldVoice",
+        old_value="",
+        restarts_session=True,
+        clears_recent_history=False,
+        conflict_warnings=[],
+        diffs=[{"field": "character.voice_id", "before": "", "after": "OldVoice"}],
+        short_summary="seed",
+    )
+
+    sidecar_paused_on_close = asyncio.Event()
+    resume_sidecar = asyncio.Event()
+    sent_frames: list[dict[str, Any]] = []
+
+    class _PreemptWS:
+        async def send_json(self, frame: dict[str, Any]) -> None:
+            sent_frames.append(copy.deepcopy(frame))
+            if (
+                frame.get("question") is None
+                and frame.get("question_id") == seed_card.question_id
+                and not sidecar_paused_on_close.is_set()
+            ):
+                sidecar_paused_on_close.set()
+                await asyncio.wait_for(resume_sidecar.wait(), timeout=5.0)
+
+    ws = _PreemptWS()
+    env.mgr.websocket = ws
+
+    sidecar_task = asyncio.create_task(
+        service.handle_self_settings_action(
+            lanlan_name="Lan",
+            lang="zh",
+            action="set",
+            request="把音色换成 Puck",
+            raw_user_text="帮我换成 Puck 音色",
+            via="turn_check",
+            websocket=ws,
+            session_manager=env.managers,
+            ledger=env.ledger,
+            abort_if_stale=lambda: False,
+            turn_check_order=(1000.0, 1),
+            pre_extracted=extractor.ExtractedIntent(
+                action="set",
+                key="character.voice_id",
+                value="Puck",
+                user_requested_this_change=True,
+                confidence=1.0,
+            ),
+        )
+    )
+    tool_task: asyncio.Task[dict[str, Any]] | None = None
+    try:
+        await asyncio.wait_for(sidecar_paused_on_close.wait(), timeout=5.0)
+        # While sidecar holds slot_lock mid-close, authoritative via="tool" with
+        # abort_if_stale=_is_turn_stale preempts the slot outside slot_lock!
+        tool_task = asyncio.create_task(
+            service.handle_self_settings_action(
+                lanlan_name="Lan",
+                lang="zh",
+                action="set",
+                request="把音色换成 Leda",
+                raw_user_text="帮我换成 Leda 音色",
+                via="tool",
+                websocket=ws,
+                session_manager=env.managers,
+                ledger=env.ledger,
+                abort_if_stale=lambda: False,
+                pre_extracted=extractor.ExtractedIntent(
+                    action="set",
+                    key="character.voice_id",
+                    value="Leda",
+                    user_requested_this_change=True,
+                    confidence=1.0,
+                ),
+            )
+        )
+        await wait_until(
+            lambda: (
+                len(cards.waiting_rows()) == 1
+                and (c := cards.get_card(cards.waiting_rows()[0]["task_id"])) is not None
+                and c.target_value == "Leda"
+            ),
+            timeout=5.0,
+            what="authoritative tool card replacing sidecar card outside slot_lock",
+        )
+        resume_sidecar.set()
+        sidecar_res, tool_res = await asyncio.wait_for(
+            asyncio.gather(sidecar_task, tool_task),
+            timeout=5.0,
+        )
+    finally:
+        resume_sidecar.set()
+        for t in (sidecar_task, tool_task):
+            if t is not None and not t.done():
+                t.cancel()
+        await asyncio.gather(*(t for t in (sidecar_task, tool_task) if t is not None), return_exceptions=True)
+
+    assert tool_res["status"] == "card_sent"
+    assert sidecar_res["status"] != "card_sent"
+    # Sidecar's Puck card frame must NEVER be rendered over the preempting Leda card.
+    card_frames = [f for f in sent_frames if f.get("question") is not None]
+    assert len(card_frames) == 1
+    assert card_frames[0]["question_id"] == tool_res["card"].question_id
+    active_rows = cards.waiting_rows()
+    assert len(active_rows) == 1
+    active_card = cards.get_card(active_rows[0]["task_id"])
+    assert active_card is not None
+    assert active_card.target_value == "Leda"
+    assert active_card.via == "tool"

@@ -1623,7 +1623,6 @@ async def run_sync_connector(
                                 ))
 
                             if message["data"] == "renew session":
-                                _cancel_local_turn_check()
                                 # Check shutdown state.
                                 if shutdown_event.is_set():
                                     logger.info(f"[{lanlan_name}] 进程正在关闭，跳过renew session处理")
@@ -1894,7 +1893,6 @@ async def run_sync_connector(
                                     ))
 
                             elif message["data"] == 'session end': # Current session ended.
-                                _cancel_local_turn_check()
                                 is_context_reset_barrier = callable(
                                     message.get("_after_memory_settlement")
                                 )
@@ -1960,9 +1958,11 @@ async def run_sync_connector(
                                             # She called a tool that acts in the turn that was cut
                                             # off. Its result was the judgement of that turn; checking
                                             # her words now could dispatch the same task again.
+                                            _cancel_local_turn_check()
                                             logger.debug(f"[{lanlan_name}] turn check skipped (acted through a tool before session end)")
                                         elif recent and has_user and cut_off_mid_turn:
                                             if _is_agent_enabled():
+                                                _cancel_local_turn_check()
                                                 sent = await _publish_turn_check_with_fallback(
                                                     lanlan_name=lanlan_name,
                                                     trigger="session_end",
@@ -1973,6 +1973,13 @@ async def run_sync_connector(
                                                 )
                                                 if sent:
                                                     logger.debug(f"[{lanlan_name}] turn check sent (session_end), messages={len(recent)}")
+                                            else:
+                                                _start_local_self_settings_turn_check(
+                                                    recent,
+                                                    conversation_id=session_conversation_id,
+                                                    language=_current_analyze_language(),
+                                                    settings_write_generation=session_settings_write_generation,
+                                                )
                                     except asyncio.TimeoutError:
                                         logger.debug(f"[{lanlan_name}] 发送轮次核对请求超时 (session end)")
                                     except RuntimeError as e:

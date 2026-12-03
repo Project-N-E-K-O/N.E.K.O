@@ -345,6 +345,9 @@ async def judge_turn_with_llm(llm: Any, user_text: str, reply_text: str, lang: s
         raw = await llm.complete(TIER_TURN_CHECK, messages)
     except asyncio.CancelledError:
         raise
+    except _TurnCheckUnconfiguredError:
+        logger.debug("turn check skipped: recognition model slot is not configured")
+        return TurnVerdict(kind="none", model_calls=0)
     except Exception as exc:  # noqa: BLE001 - an unanswered check changes nothing
         logger.warning("turn check failed: %s", type(exc).__name__)
         return TurnVerdict(kind="none", model_calls=1)
@@ -381,6 +384,10 @@ async def judge_turn_with_llm(llm: Any, user_text: str, reply_text: str, lang: s
 # ---------------------------------------------------------------------------
 # ConfiguredTurnCheckLLM for in-process main_server execution (NekoPower OFF)
 # ---------------------------------------------------------------------------
+
+
+class _TurnCheckUnconfiguredError(RuntimeError):
+    """Raised when the recognition slot has no usable model or credentials configured."""
 
 
 class ConfiguredTurnCheckLLM:
@@ -440,6 +447,12 @@ class ConfiguredTurnCheckLLM:
         from utils.llm_client import create_chat_llm_async
 
         config = await asyncio.to_thread(get_config_manager(migrate=False).get_model_api_config, "recognition")
+        if (
+            not isinstance(config, dict)
+            or not config.get("model")
+            or (not config.get("api_key") and config.get("provider_type") != "chatgpt")
+        ):
+            raise _TurnCheckUnconfiguredError("recognition model slot is not configured")
         key = ("recognition", config.get("api_key"), config.get("base_url"), config.get("model"), config.get("provider_type"), budget)
         cached = self._clients.get(budget)
         if cached is not None and cached[0] == key:
@@ -450,8 +463,8 @@ class ConfiguredTurnCheckLLM:
             return chosen
         client = await create_chat_llm_async(
             model=config["model"],
-            base_url=config["base_url"],
-            api_key=config["api_key"],
+            base_url=config.get("base_url"),
+            api_key=config.get("api_key"),
             max_completion_tokens=budget,
             max_retries=0,
             timeout=120.0,

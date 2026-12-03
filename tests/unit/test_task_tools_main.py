@@ -1473,19 +1473,31 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
         assert len(started_events) == 2
         await asyncio.wait_for(started_events[1].wait(), timeout=2.0)
 
-        # 5. renew session cancels the in-flight local turn check (#1).
+        # 5. renew session MUST NOT cancel the in-flight local turn check (#1).
         queue.put_nowait({"type": "system", "data": "renew session"})
+        await _drained(queue)
+        await asyncio.sleep(0.02)
+        assert not cancelled_events[1].is_set()
+
+        # 6. session end without acted_through_tools MUST NOT cancel #1, while
+        # session end with acted_through_tools DOES cancel it cleanly; connector teardown
+        # cancels any subsequently spawned local turn check (#2).
+        queue.put_nowait({"type": "system", "data": "session end"})
+        await _drained(queue)
+        await asyncio.sleep(0.02)
+        assert not cancelled_events[1].is_set()
+
+        queue.put_nowait({"type": "system", "data": "session end", "acted_through_tools": True})
         await _drained(queue)
         await asyncio.wait_for(cancelled_events[1].wait(), timeout=2.0)
 
-        # 6. Spawn slot #2, then verify session end cancels it cleanly.
         for item in (_said("帮我打开悬浮字幕"), _replied("马上"), {"type": "system", "data": "turn end"}):
             queue.put_nowait(item)
         await _drained(queue)
         assert len(started_events) == 3
         await asyncio.wait_for(started_events[2].wait(), timeout=2.0)
-        queue.put_nowait({"type": "system", "data": "session end"})
-        await _drained(queue)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
         await asyncio.wait_for(cancelled_events[2].wait(), timeout=2.0)
     finally:
         allow_finish.set()

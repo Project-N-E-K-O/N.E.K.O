@@ -1649,7 +1649,8 @@ async def test_gate_matrix_allows_settings_candidate_without_external_capability
 
 
 async def test_gate_matrix_case4_low_external_intent_enters_judge_turn_on_settings_cue(server, hosts, tmp_path):
-    # Case 4: external cap present, external_intent below threshold, settings cue hits -> enters judge_turn.
+    # Case 4: external cap present, external_intent below threshold, settings cue hits -> enters judge_turn,
+    # and disables external fallback because external_gate_passed is False.
     _weather(server)
     llm = FakeDecisionLLM(turn=[{"verdict": "promised", "scope": "settings", "task": "打开悬浮字幕"}])
     host = _host(hosts, tmp_path, server, llm)
@@ -1658,7 +1659,7 @@ async def test_gate_matrix_case4_low_external_intent_enters_judge_turn_on_settin
 
     assert (result.verdict, result.action, result.scope) == ("promised", "handoff_settings", "settings")
     (handoff,) = await outbox(host, "self_settings_turn_check")
-    assert handoff.payload["allow_external_fallback"] is True
+    assert handoff.payload["allow_external_fallback"] is False
 
 
 async def test_strict_narrow_guard_promotes_misclassified_external_setting_and_keeps_traps_external(
@@ -2233,3 +2234,162 @@ async def test_r5_4_external_turn_check_action_skips_if_stopped_or_expired_durin
     assert res_claimed_exp.skipped == "expired"
     assert res_claimed_exp.action == ""
     assert await outbox(host, "turn_notice") == []
+
+
+async def test_r15_1_settings_cue_bypass_blocks_external_actions_and_fallback(server, hosts, tmp_path):
+    _weather(server)
+    llm = FakeDecisionLLM(
+        turn=[
+            {"verdict": "promised", "scope": "external", "task": "查上海天气"},
+            {"verdict": "promised", "scope": "both", "task": "查上海天气并打开字幕"},
+            {"verdict": "promised", "scope": "settings", "task": "打开悬浮字幕"},
+            {"verdict": "promised", "scope": "external", "task": "查上海天气"},
+            {"verdict": "promised", "scope": "settings", "task": "打开悬浮字幕"},
+        ],
+        fine=[pick_plugin("weather", "today", {"city": "Shanghai"})],
+    )
+    host = _host(hosts, tmp_path, server, llm)
+
+    # 1. external_gate_passed=False + broad settings cue (not promoted by strict N.E.K.O. guard)
+    #    -> enters judge_turn via settings cue, gets scope="external", then skipped="gate" with 0 dispatches.
+    r_ext_blocked = await _check(
+        host, "把Windows界面语言改成英文", "好的马上办", external_intent=0.01, event_id="ev-r15-ext-gate"
+    )
+    assert (r_ext_blocked.scope, r_ext_blocked.skipped, r_ext_blocked.action) == ("external", "gate", "")
+    assert r_ext_blocked.model_calls == 1
+    assert await host.ledger.select(lanlan_name="Lan") == []
+    assert await outbox(host, "turn_notice") == []
+
+    # 2. external_gate_passed=False + settings cue (no plugin keyword hit) -> scope="both"
+    #    skips external half and hands off settings only.
+    r_both_blocked = await _check(
+        host, "帮我打开字幕顺便整理一下桌面", "好的我都办", external_intent=0.01, event_id="ev-r15-both-gate"
+    )
+    assert (r_both_blocked.scope, r_both_blocked.skipped, r_both_blocked.action) == (
+        "both",
+        "",
+        "handoff_settings",
+    )
+    assert await host.ledger.select(lanlan_name="Lan") == []
+    rows_after_both = await outbox(host, "self_settings_turn_check")
+    assert len(rows_after_both) == 1
+    assert rows_after_both[0].payload["event_id"] == "ev-r15-both-gate"
+    assert rows_after_both[0].payload["allow_external_fallback"] is False
+
+    # 3. external_gate_passed=False + settings cue -> scope="settings" passes allow_external_fallback=False.
+    r_set_blocked = await _check(
+        host, "帮我打开悬浮字幕", "好的马上开", external_intent=0.01, event_id="ev-r15-set-gate"
+    )
+    assert (r_set_blocked.scope, r_set_blocked.action) == ("settings", "handoff_settings")
+    rows_after_set = await outbox(host, "self_settings_turn_check")
+    assert len(rows_after_set) == 2
+    assert rows_after_set[1].payload["allow_external_fallback"] is False
+
+    # 4. external_gate_passed=True -> external dispatches normally and settings gets allow_external_fallback=True.
+    r_ext_ok = await _check(
+        host, "帮我查上海天气", "好的我去查", external_intent=0.9, event_id="ev-r15-ext-ok"
+    )
+    assert (r_ext_ok.scope, r_ext_ok.skipped, r_ext_ok.action) == ("external", "", "dispatched")
+    await wait_status(host, r_ext_ok.receipt.commission_id, "done")
+
+    r_set_ok = await _check(
+        host, "帮我打开悬浮字幕", "好的马上开", external_intent=0.9, event_id="ev-r15-set-ok"
+    )
+    assert (r_set_ok.scope, r_set_ok.action) == ("settings", "handoff_settings")
+    rows_final = await outbox(host, "self_settings_turn_check")
+    assert len(rows_final) == 3
+    assert rows_final[2].payload["allow_external_fallback"] is True
+
+
+async def test_r15_2_outbox_sender_prunes_expired_startup_rows_and_drops_unretryable_ttl_failures(
+    server, hosts, tmp_path
+):
+    from contextlib import closing
+    import sqlite3
+    import time
+
+    from nekopower.host.outbox import OutboxSender
+
+    now = [time.time()]
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+
+    # 1. Startup prune: expired row with next_attempt_at far in the FUTURE is dropped before flushing.
+    expired_id = await host.reporter.self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="打开字幕",
+        user_text="STALE_FUTURE_RETRY_USER",
+        reply_text="STALE_FUTURE_RETRY_REPLY",
+        lang="zh",
+        event_id="ev-r15-expired-future",
+        created_at=now[0] - 120.0,
+    )
+    fresh_id = await host.reporter.self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="打开字幕",
+        user_text="FRESH_USER",
+        reply_text="FRESH_REPLY",
+        lang="zh",
+        event_id="ev-r15-fresh",
+        created_at=now[0] - 5.0,
+    )
+    assert host.ledger.path is not None
+    now[0] = time.time() + 1.0
+    with closing(sqlite3.connect(host.ledger.path)) as conn:
+        conn.execute("UPDATE outbox SET next_attempt_at = ? WHERE id = ?", (now[0] + 600.0, expired_id))
+        conn.commit()
+
+    delivered_ids: list[str] = []
+    fresh_done = asyncio.Event()
+
+    async def _send_ok(item: Any) -> bool:
+        delivered_ids.append(item.payload["event_id"])
+        if item.payload["event_id"] == "ev-r15-fresh":
+            fresh_done.set()
+        return True
+
+    sender = OutboxSender(host.ledger, clock=lambda: now[0])
+    try:
+        sender.attach(_send_ok)
+        await asyncio.wait_for(fresh_done.wait(), timeout=5.0)
+        await wait_until(
+            lambda: _count_outbox_rows(host.ledger.path, expired_id) == 0
+            and _count_outbox_rows(host.ledger.path, fresh_id) == 0,
+            timeout=5.0,
+            what="startup prune dropping expired future-scheduled row and fresh row dropping after delivery",
+        )
+        assert delivered_ids == ["ev-r15-fresh"]
+    finally:
+        await sender.close()
+
+    # 2. Failed delivery whose next retry exceeds TTL is dropped immediately instead of kept in SQLite.
+    near_ttl_id = await host.reporter.self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="打开字幕",
+        user_text="NEAR_TTL_USER",
+        reply_text="NEAR_TTL_REPLY",
+        lang="zh",
+        event_id="ev-r15-near-ttl",
+        created_at=now[0] - 59.5,
+    )
+    now[0] = max(now[0], time.time() + 1.0)
+    with closing(sqlite3.connect(host.ledger.path)) as conn:
+        conn.execute("UPDATE outbox SET next_attempt_at = 0 WHERE id = ?", (near_ttl_id,))
+        conn.commit()
+    sender2 = OutboxSender(host.ledger, clock=lambda: now[0])
+    try:
+        sender2._send = lambda _item: asyncio.sleep(0, result=False)
+        assert await sender2.flush() == 0
+        assert _count_outbox_rows(host.ledger.path, near_ttl_id) == 0
+    finally:
+        await sender2.close()
+
+
+def _count_outbox_rows(db_path: Any, item_id: int) -> int:
+    from contextlib import closing
+    import sqlite3
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        return int(conn.execute("SELECT COUNT(*) FROM outbox WHERE id = ?", (item_id,)).fetchone()[0])
