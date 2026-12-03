@@ -58,6 +58,7 @@ from config.prompts.prompts_activity import (
     TOPIC_CANDIDATE_PROMPTS,
 )
 from utils.file_utils import robust_json_loads
+from utils.prompt_fence import fence_safe
 from utils.tokenize import truncate_to_tokens
 
 # Named into the Main service tree, not __name__. setup_logging(service_name=
@@ -96,6 +97,9 @@ _SCORED_STATES: tuple[str, ...] = (
 
 # Prompt templates moved to config/prompts/prompts_activity.py per the project's
 # i18n convention (multi-language str→str dicts must live in config/prompts/prompts_*).
+
+# A ``======...======`` line of a prompt, as a model may copy it into a reply.
+_ECHOED_MARKER_RE = re.compile(r"={6,}[^=\n]{0,80}={6,}")
 
 
 # ── Failure reporting ───────────────────────────────────────────────
@@ -211,7 +215,9 @@ def _format_conversation(
 
     Each side is capped to ``_MAX_CONV_TURNS_PER_SIDE`` (most recent),
     each text truncated to ``_MAX_CONV_TOKENS_PER_TURN`` tokens. Empty
-    input returns a placeholder so the prompt still parses.
+    input returns a placeholder so the prompt still parses. Each text goes
+    through ``fence_safe`` first, so a turn cannot close the block the
+    caller puts these lines in.
     """
     items: list[tuple[float, str, str]] = []
     for ts, text in user_msgs[-_MAX_CONV_TURNS_PER_SIDE:]:
@@ -232,7 +238,7 @@ def _format_conversation(
             age_str = f'{int(age / 60)}min ago'
         else:
             age_str = f'{int(age / 3600)}h ago'
-        stripped = text.strip()
+        stripped = fence_safe(text).strip()
         clip = truncate_to_tokens(stripped, _MAX_CONV_TOKENS_PER_TURN)
         if clip != stripped:
             clip = clip + '…'
@@ -241,8 +247,14 @@ def _format_conversation(
 
 
 def _format_signals(snapshot_view: dict[str, Any]) -> str:
-    """Render a structured-signals dict as compact ``key: value`` lines."""
-    return '\n'.join(f'{k}: {v}' for k, v in snapshot_view.items() if v is not None)
+    """Render a structured-signals dict as compact ``key: value`` lines.
+
+    Values are window titles and the like, so each goes through ``fence_safe``
+    (as a string first: it reads a bare ``0`` or ``False`` as empty).
+    """
+    return '\n'.join(
+        f'{k}: {fence_safe(str(v))}' for k, v in snapshot_view.items() if v is not None
+    )
 
 
 def _strip_json_fences(text: str) -> str:
@@ -383,7 +395,7 @@ async def call_topic_candidates(
     if not evidence:
         return []
 
-    prompt = template.format(global_signals=evidence)
+    prompt = template.format(global_signals=fence_safe(evidence))
 
     raw = await _invoke_emotion_tier(prompt, timeout=timeout, label='topic_candidates')
     if raw is None:
@@ -567,19 +579,23 @@ async def derive_deep_search_query(
     Returns None when nothing usable comes back, so callers fall back to the
     keyword-joined floor query.
     """
-    interest = (interest or "").strip()
+    # The three values come from a model's reading of the conversation and from
+    # a web search; fence_safe keeps them from closing the block they sit in.
+    interest = fence_safe(interest).strip()
     if not interest:
         return None
     lang_key = _normalize_lang(lang)
     template = _select_lang_template(DEEP_SEARCH_QUERY_PROMPTS, lang_key)
     prompt = template.format(
         interest=interest[:120],
-        keywords=", ".join(k for k in (keywords or []) if k)[:120] or "(none)",
-        floor_angle=(floor_angle or "").strip()[:200] or "(none)",
+        keywords=fence_safe(", ".join(k for k in (keywords or []) if k)).strip()[:120] or "(none)",
+        floor_angle=fence_safe(floor_angle).strip()[:200] or "(none)",
     )
     raw = await _invoke_capable_tier(prompt, timeout=timeout, label='topic_deep_query')
     if raw is None:
         return None
+    # A block marker copied out of the prompt is not part of the answer.
+    raw = _ECHOED_MARKER_RE.sub(" ", raw)
     parsed = _safe_parse_json(raw)
     query = ""
     if isinstance(parsed, dict):

@@ -20,18 +20,12 @@ Two kinds of model request are made out of that file:
   ``main_logic/activity/llm_enrichment.py`` (activity guess, open threads,
   topic candidates, deep-search query);
 * the break-reminder notices of ``main_logic/proactive_chat/break_reminders.py``,
-  sent as a system prompt behind the character prompt, which a user may have
-  rewritten into anything.
+  sent as a system prompt behind the character prompt.
 
-The built-in free tier turns away (HTTP 400) a request with no paired block
-marker in it, and neither kind of request has anything else that can be counted
-on to carry one. The deep-search query prompt had none and failed on every call
-there, so the "search first, then chat" query silently fell back to joined
-keywords; the notices passed only while the character prompt was the default
-one (both measured on the free tier, 2026-12-03).
-
-The pair is one Simplified wording in every language; a translated pair does
-not count.
+Each of them carries one pair of the untranslated block markers, in every
+language. The rules for that pair are in
+``.agent/skills/llm-providers-and-prompts/references/prompt-conventions.md``;
+``test_prompt_watermark_locale_policy.py`` is the guard next to this one.
 """
 
 from __future__ import annotations
@@ -171,14 +165,13 @@ def _notice_rows():
     from config.prompts import prompts_activity
 
     for name in sorted(_NOTICE_TABLES):
-        table = getattr(prompts_activity, name)
-        if name == "WORK_BREAK_GAME_INVITE_PROMPTS_BY_GAME":
-            for game, per_lang in sorted(table.items()):
-                for lang, text in per_lang.items():
-                    yield f"{name}[{game}][{lang}]", text
-        else:
-            for lang, text in table.items():
-                yield f"{name}[{lang}]", text
+        for key, value in sorted(getattr(prompts_activity, name).items()):
+            if isinstance(value, dict):
+                # one more level: game -> language -> notice
+                for lang, text in value.items():
+                    yield f"{name}[{key}][{lang}]", text
+            else:
+                yield f"{name}[{key}]", value
 
 
 def test_every_table_the_break_reminders_import_is_sorted_into_a_kind():
