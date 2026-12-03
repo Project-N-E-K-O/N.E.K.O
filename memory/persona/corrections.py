@@ -1011,10 +1011,25 @@ class CorrectionsMixin:
                     existing['reopened_at'] = datetime.now().isoformat()
                     changed = True
                 elif incoming_token is not None:
+                    has_fresh_positive = _source_has_new_positive_evidence(
+                        existing, new_source, new_source_id, new_initial_evidence,
+                    )
                     if _record_seen_positive_evidence(
                         existing, new_source, new_source_id, new_initial_evidence,
                     ):
                         changed = True
+                    if has_fresh_positive:
+                        existing['clarification_evidence_rev'] = (
+                            safe_int_field(existing, 'clarification_evidence_rev') + 1
+                        )
+                        changed = True
+                elif new_source is not None and _source_has_new_positive_evidence(
+                    existing, new_source, new_source_id, new_initial_evidence,
+                ):
+                    existing['clarification_evidence_rev'] = (
+                        safe_int_field(existing, 'clarification_evidence_rev') + 1
+                    )
+                    changed = True
                 return corrections if changed else None
         item = {
             'old_text': old_text,
@@ -1574,6 +1589,8 @@ class CorrectionsMixin:
         resolved = 0
         resolved_indices: set[int] = set()
         clarification_indices: set[int] = set()
+        concurrently_reopened_indices: set[int] = set()
+        prompt_evidence_rev_by_idx: dict[int, int] = {}
         replaced_old_entries: dict[
             tuple[str, tuple[str, str, str] | None, str], dict
         ] = {}
@@ -1652,6 +1669,9 @@ class CorrectionsMixin:
                 if idx in resolved_indices:
                     continue
                 item = corrections[idx]
+                prompt_evidence_rev = safe_int_field(item, 'clarification_evidence_rev')
+                prompt_evidence_rev_by_idx[idx] = prompt_evidence_rev
+                concurrent_evidence_advanced = False
                 if fresh_by_identity is not None:
                     prompt_trust = _correction_prompt_trust_signature(item)
                     identity = _correction_queue_identity(item)
@@ -1675,6 +1695,11 @@ class CorrectionsMixin:
                             stale_prompt_indices.add(idx)
                         continue
                     item = fresh_item
+                    concurrent_evidence_advanced = (
+                        not bool(item.get('clarification_reopened'))
+                        and safe_int_field(item, 'clarification_evidence_rev')
+                        > prompt_evidence_rev
+                    )
                 if is_clarification_pending(item) or is_pending_settle_sync(item):
                     continue
             except (ValueError, TypeError):
@@ -2023,11 +2048,22 @@ class CorrectionsMixin:
                     and bool(e.get('protected'))
                     for e in section_facts
                 )
-                can_clarify = (
+                is_eligible_domain = (
                     item_subject is None
                     and not is_truncated
-                    and not item.get('clarification_reopened')
                     and _is_legacy_private_clarification_row(item)
+                )
+                if concurrent_evidence_advanced and is_eligible_domain:
+                    # Fresh user-backed confirmation arrived while the initial
+                    # arbitration LLM call was in flight: do not park the
+                    # updated watermark inside needs_confirm; treat as reopened
+                    # so eligible conflicts converge cleanly.
+                    item = dict(item)
+                    item['clarification_reopened'] = True
+                    concurrently_reopened_indices.add(idx)
+                can_clarify = (
+                    is_eligible_domain
+                    and not item.get('clarification_reopened')
                     and _renderable_clarification_pair(item) is not None
                     and not old_retired
                     and not old_is_protected
@@ -2036,11 +2072,6 @@ class CorrectionsMixin:
                     and not _is_blocked_by_retirement(new_text)
                 )
                 if not can_clarify:
-                    is_eligible_domain = (
-                        item_subject is None
-                        and not is_truncated
-                        and _is_legacy_private_clarification_row(item)
-                    )
                     if not is_eligible_domain:
                         # Scoped / non-master / truncated rows are outside the
                         # clarification domain: never write new_text over a live
@@ -2487,8 +2518,18 @@ class CorrectionsMixin:
                 _correction_queue_identity(corrections[idx])
                 for idx in consumed_indices
             ]
-            clarification_identities = [
-                _correction_queue_identity(corrections[idx])
+            concurrently_reopened_identities = {
+                ident for ident in (
+                    _correction_queue_identity(corrections[idx])
+                    for idx in (consumed_indices & concurrently_reopened_indices)
+                )
+                if ident is not None
+            }
+            clarification_entries = [
+                (
+                    _correction_queue_identity(corrections[idx]),
+                    prompt_evidence_rev_by_idx.get(idx, 0),
+                )
                 for idx in clarification_indices
             ]
             # Reread the file and delete only consumed entries, preserving additions made while the LLM was running
@@ -2503,8 +2544,13 @@ class CorrectionsMixin:
                 for position, correction in enumerate(remaining):
                     if _correction_queue_identity(correction) == identity:
                         popped = remaining.pop(position)
-                        if popped.get('clarification_reopened'):
-                            consumed_reopened.append(popped)
+                        if (
+                            popped.get('clarification_reopened')
+                            or identity in concurrently_reopened_identities
+                        ):
+                            reopened_copy = dict(popped)
+                            reopened_copy['clarification_reopened'] = True
+                            consumed_reopened.append(reopened_copy)
                         popped_ts = _parse_clarification_ts(
                             popped.get('clarification_last_surfaced_at')
                         )
@@ -2534,14 +2580,22 @@ class CorrectionsMixin:
                 await self._awrite_clarification_last_surfaced_at(
                     name, max(consumed_surfaced),
                 )
-            if clarification_identities:
+            if clarification_entries:
                 marked_ts = time.time()
-                for identity in clarification_identities:
+                for identity, prompt_rev in clarification_entries:
                     if identity is None:
                         continue
                     for position, correction in enumerate(remaining):
                         if _correction_queue_identity(correction) == identity:
                             updated_row = dict(correction)
+                            if (
+                                safe_int_field(updated_row, 'clarification_evidence_rev')
+                                > prompt_rev
+                            ):
+                                updated_row['clarification_reopened'] = True
+                                updated_row['reopened_at'] = datetime.now().isoformat()
+                                remaining[position] = updated_row
+                                break
                             if not _clarification_id(updated_row):
                                 updated_row['correction_id'] = uuid.uuid4().hex
                             updated_row['status'] = _CORRECTION_STATUS_NEEDS_CONFIRM

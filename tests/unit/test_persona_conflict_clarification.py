@@ -2923,6 +2923,125 @@ def test_clarification_edge_guards_protected_non_dict_empty_subject_case_and_par
         assert reopened_skew.get("clarification_last_surfaced_at") == valid_ts
 
 
+def test_concurrent_fresh_confirmation_during_initial_arbitration_is_not_parked(tmp_path):
+    """Fresh positive confirmation arriving while an initial resolve_corrections
+    LLM call is in flight must not be swallowed into a parked needs_confirm row,
+    while unchanged alias retries still park normally and protected old facts
+    remain untouched."""
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "平时不喝咖啡"}]},
+    })
+    ref_v1 = {
+        "id": "ref_inflight",
+        "entity": "master",
+        "text": "最近每天喝美式",
+        "user_fact_reinforce_count": 1,
+        "user_confirm_count": 1,
+        "confirmed_at": "2026-11-01T10:00:00",
+    }
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "平时不喝咖啡", "最近每天喝美式", "master",
+        new_source="reflection",
+        new_source_id="ref_inflight",
+        new_initial_evidence=ref_v1,
+    ))
+    # Snapshot taken when the initial resolve_corrections LLM call starts.
+    prompt_snapshot = _read_corrections(tmp_path, _NAME)
+
+    # While the LLM call is in flight, fresh user confirmation advances the watermark.
+    ref_v2 = {
+        **ref_v1,
+        "user_confirm_count": 2,
+        "confirmed_at": "2026-11-02T10:00:00",
+    }
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "平时不喝咖啡", "最近每天喝美式", "master",
+        new_source="reflection",
+        new_source_id="ref_inflight",
+        new_initial_evidence=ref_v2,
+    ))
+
+    # In-flight needs_confirm verdict applies with refresh_pending=True:
+    # must converge to keep_new instead of parking with the advanced watermark.
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, prompt_snapshot, {0}, [{"index": 0, "action": "needs_confirm"}],
+        refresh_pending=True,
+    )) == 1
+    assert _read_corrections(tmp_path, _NAME) == []
+    assert [f["text"] for f in _read_persona(tmp_path, _NAME)["master"]["facts"]] == ["最近每天喝美式"]
+
+    # Contrast 1: unchanged alias retry in flight does NOT advance evidence rev,
+    # so the in-flight needs_confirm verdict still parks cleanly.
+    pm2 = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m2", "text": "住在北京"}]},
+    })
+    _write_corrections(tmp_path, _NAME, [])
+    ref_alias = {
+        "id": "ref_inflight_alias",
+        "entity": "master",
+        "text": "住在上海",
+        "user_fact_reinforce_count": 1,
+        "user_confirm_count": 1,
+        "confirmed_at": "2026-11-01T10:00:00",
+    }
+    asyncio.run(pm2._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_inflight_alias",
+        new_initial_evidence=ref_alias,
+    ))
+    alias_snapshot = _read_corrections(tmp_path, _NAME)
+    asyncio.run(pm2._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection_time_driven",
+        new_source_id="ref_inflight_alias",
+        new_initial_evidence=ref_alias,
+    ))
+    assert asyncio.run(pm2._apply_correction_results(
+        _NAME, alias_snapshot, {0}, [{"index": 0, "action": "needs_confirm"}],
+        refresh_pending=True,
+    )) == 1
+    parked = _read_corrections(tmp_path, _NAME)
+    assert len(parked) == 1 and parked[0]["status"] == "needs_confirm"
+
+    # Contrast 2: concurrent fresh confirmation against a protected old fact
+    # still preserves the protected fact (keep_old) and never parks.
+    pm3 = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "p1", "text": "对花生严重过敏", "protected": True}]},
+    })
+    _write_corrections(tmp_path, _NAME, [])
+    ref_prot_v1 = {
+        "id": "ref_inflight_prot",
+        "entity": "master",
+        "text": "偶尔吃一点花生",
+        "user_fact_reinforce_count": 1,
+        "user_confirm_count": 1,
+        "confirmed_at": "2026-11-01T10:00:00",
+    }
+    asyncio.run(pm3._aqueue_correction(
+        _NAME, "对花生严重过敏", "偶尔吃一点花生", "master",
+        new_source="reflection",
+        new_source_id="ref_inflight_prot",
+        new_initial_evidence=ref_prot_v1,
+    ))
+    prot_snapshot = _read_corrections(tmp_path, _NAME)
+    asyncio.run(pm3._aqueue_correction(
+        _NAME, "对花生严重过敏", "偶尔吃一点花生", "master",
+        new_source="reflection",
+        new_source_id="ref_inflight_prot",
+        new_initial_evidence={**ref_prot_v1, "user_confirm_count": 2},
+    ))
+    assert asyncio.run(pm3._apply_correction_results(
+        _NAME, prot_snapshot, {0}, [{"index": 0, "action": "needs_confirm"}],
+        refresh_pending=True,
+    )) == 1
+    assert _read_corrections(tmp_path, _NAME) == []
+    assert [f["text"] for f in _read_persona(tmp_path, _NAME)["master"]["facts"]] == ["对花生严重过敏"]
+
+
 
 
 
