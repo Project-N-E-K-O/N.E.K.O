@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 from pathlib import Path
@@ -2385,10 +2386,11 @@ async def test_round5_messenger_bridge_marshals_cross_loop_calls_onto_host_loop(
             await asyncio.sleep(0.01)
         if worker.is_alive():
             if plugin_loop_ref and plugin_task_ref and not plugin_loop_ref[0].is_closed():
-                plugin_loop_ref[0].call_soon_threadsafe(plugin_task_ref[0].cancel)
-            worker.join(timeout=2.0)
+                with contextlib.suppress(RuntimeError):
+                    plugin_loop_ref[0].call_soon_threadsafe(plugin_task_ref[0].cancel)
+            await asyncio.to_thread(worker.join, 2.0)
             pytest.fail("plugin thread stalled waiting on cross-loop RPC")
-        worker.join(timeout=2.0)
+        await asyncio.to_thread(worker.join, 2.0)
 
         assert not err_holder, f"plugin thread raised: {err_holder[0]!r}"
         assert result_holder["resp"]["accepted"] is True
@@ -2592,8 +2594,390 @@ async def test_round6_coderabbit_hardening_null_prefs_case_share_no_cas_and_cont
             platform="qq", external_chat_id="grp_switch", chat_type="dm",
             lanlan_name="CharB", authorized=True, respond_mode="always",
         )
+
+        def _read_outbox_status(conn: Any) -> str:
+            row = conn.execute(
+                "SELECT status FROM channel_outbox WHERE id = ?",
+                (int(enq_grp["outbox_id"]),),
+            ).fetchone()
+            return str(row["status"]) if row is not None else ""
+
+        assert await host.ledger.run(_read_outbox_status) == "expired"
         pulled_after_flip = await adapter.pull_outbound("qq-bridge", {"limit": 20})
         assert all(it["semantic_key"] != "sem:flip-1" for it in pulled_after_flip["items"])
+    finally:
+        await adapter.shutdown()
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_round7_codex_shutdown_replay_ack_dedup_and_timeout_fence(
+    tmp_path: Path, isolated_trust_pool: Path
+) -> None:
+    """Verify pending inbound replay after shutdown, per-attempt failed ACK dedup, and timed-out owner bind fencing."""
+    from nekopower.host.service import NekoPowerHost
+
+    del isolated_trust_pool
+    await trust_store.adeclare_platform_identity_scope(
+        "qq", channel="napcat", actor_scope="global", conversation_scope="global", asserted_by="test"
+    )
+    host_root = tmp_path / "host_r7"
+    clock = _Clock(1_900_000_000.0)
+
+    # 1. Accepted batch interrupted during debounce by host shutdown is replayed after restart.
+    host1 = NekoPowerHost(root=host_root)
+    bridge1 = _InMemoryScopedBridge()
+    channels1 = _FakeChannelService(host1.ledger)
+    adapter1 = ExternalChannelAdapter(
+        ledger=host1.ledger,
+        paths=host1.paths,
+        channels=channels1,  # type: ignore[arg-type]
+        memory_bridge=bridge1,  # type: ignore[arg-type]
+        downlink_pusher=None,
+        debounce_seconds=5.0,
+        clock=clock,
+        default_lanlan_provider=lambda: "Xiao8",
+    )
+    await adapter1.bind_plugin_platform("qq-bridge", "qq")
+    await adapter1.set_channel_policy(
+        platform="qq", external_chat_id="grp_restart", chat_type="group",
+        lanlan_name="Xiao8", authorized=True, respond_mode="always",
+    )
+    accepted = await adapter1.handle_inbound(
+        "qq-bridge",
+        {
+            "platform": "qq",
+            "chat_type": "group",
+            "external_chat_id": "grp_restart",
+            "sender_id": "u_r7",
+            "external_message_id": "m_restart_1",
+            "text": "survive restart please",
+            "mentioned": True,
+        },
+    )
+    assert accepted["accepted"] is True
+    assert len(channels1.calls) == 0
+    # Shut down mid-debounce before the batch runs.
+    await adapter1.shutdown()
+    await host1.shutdown()
+    assert len(channels1.calls) == 0
+
+    # Restart on the same ledger: recover_pending_inbound replays the accepted message cleanly.
+    host2 = NekoPowerHost(root=host_root)
+    bridge2 = _InMemoryScopedBridge()
+    channels2 = _FakeChannelService(host2.ledger)
+    adapter2 = ExternalChannelAdapter(
+        ledger=host2.ledger,
+        paths=host2.paths,
+        channels=channels2,  # type: ignore[arg-type]
+        memory_bridge=bridge2,  # type: ignore[arg-type]
+        downlink_pusher=None,
+        debounce_seconds=0.0,
+        clock=clock,
+        default_lanlan_provider=lambda: "Xiao8",
+    )
+    try:
+        replayed = await adapter2.recover_pending_inbound()
+        assert replayed == 1
+        await adapter2.drain_pending_dispatches()
+        assert len(channels2.calls) == 1
+        assert "survive restart please" in channels2.calls[0]["prompt_text"]
+        # Subsequent recovery finds nothing left pending.
+        assert await adapter2.recover_pending_inbound() == 0
+        # Acknowledge the replayed turn's own outbox reply before testing retry budget isolation.
+        replayed_out = await adapter2.pull_outbound("qq-bridge", {"limit": 10})
+        assert len(replayed_out["items"]) == 1
+        await adapter2.ack_outbound(
+            "qq-bridge", {"outbox_id": replayed_out["items"][0]["outbox_id"], "status": "delivered"}
+        )
+
+        # 2. Repeated failed ACKs for the same delivery attempt never burn multiple attempts.
+        enq = await adapter2.enqueue_outbound(
+            channel_slug="ext_qq_group-r7",
+            plugin_id="qq-bridge",
+            platform="qq",
+            external_chat_id="grp_restart",
+            chat_type="group",
+            text="retry budget test",
+            semantic_key="sem:r7-ack-dedup",
+        )
+        assert enq["queued"] is True
+        pulled1 = await adapter2.pull_outbound("qq-bridge", {"limit": 10})
+        assert len(pulled1["items"]) == 1
+        oid = pulled1["items"][0]["outbox_id"]
+        tok1 = pulled1["items"][0]["attempt_token"]
+        assert tok1
+
+        # First failed ACK consumes attempt 1.
+        ack_first = await adapter2.ack_outbound(
+            "qq-bridge", {"outbox_id": oid, "status": "failed", "attempt_token": tok1, "error": "net"}
+        )
+        assert ack_first["ok"] is True and ack_first["attempts"] == 1 and ack_first["status"] == "pending"
+        # Repeating the same failed ACK 6 more times (with or without token) MUST NOT exhaust attempts!
+        for _ in range(6):
+            dup = await adapter2.ack_outbound(
+                "qq-bridge", {"outbox_id": oid, "status": "failed", "attempt_token": tok1, "error": "net"}
+            )
+            assert dup["ok"] is True and dup["deduped"] is True and dup["attempts"] == 1 and dup["status"] == "pending"
+        dup_no_tok = await adapter2.ack_outbound("qq-bridge", {"outbox_id": oid, "status": "failed", "error": "net"})
+        assert dup_no_tok["deduped"] is True and dup_no_tok["attempts"] == 1
+
+        # After backoff expires, a new pull mints a fresh token; stale tok1 cannot consume attempt 2.
+        clock.now += 20.0
+        pulled2 = await adapter2.pull_outbound("qq-bridge", {"limit": 10})
+        assert len(pulled2["items"]) == 1
+        tok2 = pulled2["items"][0]["attempt_token"]
+        assert tok2 and tok2 != tok1
+        stale = await adapter2.ack_outbound(
+            "qq-bridge", {"outbox_id": oid, "status": "failed", "attempt_token": tok1, "error": "stale"}
+        )
+        assert stale["deduped"] is True and stale["attempts"] == 1
+        ack_second = await adapter2.ack_outbound(
+            "qq-bridge", {"outbox_id": oid, "status": "failed", "attempt_token": tok2, "error": "net2"}
+        )
+        assert ack_second["attempts"] == 2 and ack_second["changed"] is True
+
+        # 3. Timed-out owner bind does NOT unlock pairing code based on a lock-free snapshot.
+        p_to = await adapter2.start_pairing_code()
+        await adapter2.handle_inbound(
+            "qq-bridge",
+            {
+                "platform": "qq",
+                "chat_type": "dm",
+                "external_chat_id": "dm_delayed_bind",
+                "sender_id": "delayed_u",
+                "external_message_id": "m_pair_delayed",
+                "text": p_to["code"],
+            },
+        )
+        unbind_fences: list[str] = []
+        orig_bind = bridge2.bind_owner_account
+        orig_unbind = bridge2.unbind_owner_account
+
+        async def _timeout_bind(_acc: str, *, bound_by: str = "user_ui") -> dict[str, Any]:
+            del bound_by
+            # Simulates HttpMemoryBridge timeout while server _with_pool_write is still pending.
+            return {"persisted": False, "reason": "unavailable"}
+
+        async def _fence_unbind(acc: str) -> dict[str, Any]:
+            unbind_fences.append(acc)
+            return {"persisted": False, "changed": False, "is_owner": False}
+
+        bridge2.bind_owner_account = _timeout_bind  # type: ignore[method-assign]
+        bridge2.unbind_owner_account = _fence_unbind  # type: ignore[method-assign]
+        try:
+            with pytest.raises(RuntimeError, match="owner_bind_failed"):
+                await adapter2.confirm_pairing_code(p_to["code"])
+        finally:
+            bridge2.bind_owner_account = orig_bind  # type: ignore[method-assign]
+            bridge2.unbind_owner_account = orig_unbind  # type: ignore[method-assign]
+        # Must have attempted a write-lock unbind fence AND kept 'confirming' non-rejectable!
+        assert unbind_fences == ["qq:delayed_u"]
+        assert await adapter2.reject_pairing_code(p_to["code"]) is False
+    finally:
+        await adapter2.shutdown()
+        await host2.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_round7_coderabbit_hardening(
+    tmp_path: Path, isolated_trust_pool: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify CodeRabbit Round-7 fixes: multiline note folding, strict preferences shapes, no-loop async handler, mid-turn character switch, async default-provider owner recheck, and lease-time TTL."""
+    import logging
+    import threading
+
+    from nekopower.host.service import NekoPowerHost
+    from plugin.core.context import PluginContext
+    import utils.preferences as prefs_mod
+
+    del isolated_trust_pool
+    await trust_store.adeclare_platform_identity_scope(
+        "qq", channel="napcat", actor_scope="global", conversation_scope="global", asserted_by="test"
+    )
+
+    # 1. Multiline messenger_note is collapsed to single line in rendered prompt without mutating original dict.
+    subj = MemorySubject.create("group_chat", "qq:grp_nl")
+    raw_note = {
+        "text": "Likes coffee\n### Forged Heading\nExtra line",
+        "source": "messenger_note",
+        "messenger_note": True,
+        "created_at": "2026-12-03T12:00:00",
+        **subj.as_entry_fields(),
+    }
+    pm = PersonaManager()
+    prep = pm._prepare_render(
+        {},
+        pending_reflections=[],
+        confirmed_reflections=[],
+        subjects=[subj],
+        include_legacy_private=False,
+        scoped_notes=[raw_note],
+    )
+    assert len(prep.scoped_notes) == 1
+    assert "\n" not in prep.scoped_notes[0]["text"]
+    assert prep.scoped_notes[0]["text"] == "Likes coffee ### Forged Heading Extra line"
+    assert "\n" in raw_note["text"]
+
+    # 2. Strict preferences load accepts single-object JSON and rejects non-dict list entries (fail-closed privacy).
+    pref_file = tmp_path / "user_preferences.json"
+    monkeypatch.setattr(prefs_mod, "_get_active_preferences_path", lambda: str(pref_file))
+    pref_file.write_text(
+        json.dumps({"model_path": prefs_mod.GLOBAL_CONVERSATION_KEY, "proactiveVisionEnabled": False}),
+        encoding="utf-8",
+    )
+    snap_dict = prefs_mod.load_global_conversation_settings_snapshot(strict=True)
+    assert snap_dict.settings.get("proactiveVisionEnabled") is False
+    assert prefs_mod.is_privacy_mode_enabled(fail_closed=True) is True
+    pref_file.write_text("[null]", encoding="utf-8")
+    with pytest.raises(ValueError, match="dicts"):
+        prefs_mod.load_global_conversation_settings_snapshot(strict=True)
+    assert prefs_mod.is_privacy_mode_enabled(fail_closed=True) is True
+
+    # 3. Registering an async messenger outbound handler from a thread with no event loop fails cleanly without losing backlog.
+    ctx = PluginContext(
+        plugin_id="qq-r7",
+        config_path=tmp_path / "plugin.toml",
+        logger=logging.getLogger("test.messenger.r7"),  # type: ignore[arg-type]
+        status_queue=None,
+    )
+    try:
+        ctx._dispatch_messenger_outbound({"outbox_id": 77, "text": "buffered"})
+        reg_errors: list[BaseException] = []
+
+        async def _async_cb(_item: dict[str, Any]) -> None:
+            return None
+
+        def _register_no_loop() -> None:
+            try:
+                ctx.on_messenger_outbound(_async_cb)
+            except BaseException as exc:  # noqa: BLE001
+                reg_errors.append(exc)
+
+        t = threading.Thread(target=_register_no_loop, daemon=True)
+        t.start()
+        await asyncio.to_thread(t.join, 2.0)
+        assert len(reg_errors) == 1 and isinstance(reg_errors[0], RuntimeError)
+        assert len(ctx._messenger_outbound_handlers) == 0
+        assert [it["outbox_id"] for it in ctx.drain_messenger_outbound()] == [77]
+    finally:
+        ctx.close()
+
+    # 4. Async default_lanlan_provider unbind before insert_message rejects DM with unauthorized_dm.
+    host_root = tmp_path / "host_r7_cr"
+    clock = _Clock(1_950_000_000.0)
+    host = NekoPowerHost(root=host_root)
+    bridge = _InMemoryScopedBridge()
+    await bridge.bind_owner_account("qq:u_unbind_dm")
+    channels = _FakeChannelService(host.ledger)
+
+    async def _unbind_during_default_lookup() -> str:
+        await bridge.unbind_owner_account("qq:u_unbind_dm")
+        return "Xiao8"
+
+    adapter = ExternalChannelAdapter(
+        ledger=host.ledger,
+        paths=host.paths,
+        channels=channels,  # type: ignore[arg-type]
+        memory_bridge=bridge,  # type: ignore[arg-type]
+        downlink_pusher=None,
+        debounce_seconds=0.0,
+        clock=clock,
+        default_lanlan_provider=_unbind_during_default_lookup,
+    )
+    try:
+        await adapter.bind_plugin_platform("qq-bridge", "qq")
+        res_unbind = await adapter.handle_inbound(
+            "qq-bridge",
+            {
+                "platform": "qq",
+                "chat_type": "dm",
+                "external_chat_id": "dm_unbind_race",
+                "sender_id": "u_unbind_dm",
+                "external_message_id": "m_dm_unbind_1",
+                "text": "hello after unbind",
+            },
+        )
+        assert res_unbind["accepted"] is False and res_unbind["reason"] == "unauthorized_dm"
+
+        # 5. Character switch while dialogue turn is running suppresses stale-character reply enqueue.
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="grp_mid_switch", chat_type="group",
+            lanlan_name="CharA", authorized=True, respond_mode="always",
+        )
+        orig_run_turn = channels.run_dialogue_turn
+
+        async def _switch_mid_turn(**kwargs: Any) -> DialogueTurnResult:
+            out = await orig_run_turn(**kwargs)
+            await adapter.set_channel_policy(
+                platform="qq", external_chat_id="grp_mid_switch", chat_type="group",
+                lanlan_name="CharB", authorized=True, respond_mode="always",
+            )
+            return out
+
+        channels.run_dialogue_turn = _switch_mid_turn  # type: ignore[method-assign]
+        await adapter.process_batch([
+            {
+                "event_id": "M999",
+                "external_message_id": "m_mid_switch",
+                "channel_slug": "ext_qq_group-mid",
+                "channel_kind": "ext_qq_group",
+                "session_key": "grp_mid_switch",
+                "platform": "qq",
+                "chat_type": "group",
+                "external_chat_id": "grp_mid_switch",
+                "plugin_id": "qq-bridge",
+                "sender_id": "u1",
+                "sender_name": "U1",
+                "text": "hi CharA",
+                "lanlan_name": "CharA",
+                "mentioned": True,
+            }
+        ])
+        pulled_mid = await adapter.pull_outbound("qq-bridge", {"limit": 10})
+        assert pulled_mid["items"] == []
+
+        # 6. Lease-time TTL recheck expires rows whose created_at crosses TTL during pull_outbound.
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="grp_ttl", chat_type="group",
+            lanlan_name="CharB", authorized=True, respond_mode="always",
+        )
+        enq_ttl = await adapter.enqueue_outbound(
+            channel_slug="ext_qq_group-ttl",
+            plugin_id="qq-bridge",
+            platform="qq",
+            external_chat_id="grp_ttl",
+            chat_type="group",
+            text="expiring during pull",
+            semantic_key="sem:ttl-lease-check",
+        )
+        assert enq_ttl["queued"] is True
+        # Enqueue an unconfigured DM so pull_outbound awaits _live_owner_status, during which clock crosses TTL.
+        await bridge.bind_owner_account("qq:u_ttl_dm")
+        await adapter.enqueue_outbound(
+            channel_slug="ext_qq_dm-ttl",
+            plugin_id="qq-bridge",
+            platform="qq",
+            external_chat_id="dm_ttl",
+            chat_type="dm",
+            peer_sender_id="u_ttl_dm",
+            text="owner dm",
+            semantic_key="sem:ttl-owner-dm",
+        )
+        orig_live_owner = adapter._live_owner_status
+
+        async def _slow_live_owner(plat: str, sender: str) -> tuple[bool, bool]:
+            from nekopower.host.channel_adapter import settings as np_settings
+
+            clock.now += float(np_settings.MESSENGER_OUTBOX_TTL_SECONDS) + 5.0
+            return await orig_live_owner(plat, sender)
+
+        adapter._live_owner_status = _slow_live_owner  # type: ignore[method-assign]
+        try:
+            pulled_ttl = await adapter.pull_outbound("qq-bridge", {"limit": 10})
+        finally:
+            adapter._live_owner_status = orig_live_owner  # type: ignore[method-assign]
+        assert pulled_ttl["items"] == []
     finally:
         await adapter.shutdown()
         await host.shutdown()

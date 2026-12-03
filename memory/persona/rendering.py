@@ -1676,8 +1676,13 @@ class RenderingMixin:
                 raw_note_text = note_entry.get('text')
                 if not isinstance(raw_note_text, str):
                     continue
-                note_text = raw_note_text.strip()
-                if not note_text or raw_note_text in suppressed_text_set or note_text in suppressed_text_set:
+                note_text = " ".join(raw_note_text.split())
+                if (
+                    not note_text
+                    or raw_note_text in suppressed_text_set
+                    or raw_note_text.strip() in suppressed_text_set
+                    or note_text in suppressed_text_set
+                ):
                     continue
                 if retired_hides({
                     **note_entry,
@@ -1686,7 +1691,7 @@ class RenderingMixin:
                     ),
                 }):
                     continue
-                filtered_notes.append(note_entry)
+                filtered_notes.append({**note_entry, 'text': note_text})
         return _RenderPrep(
             persona_view=persona_view,
             protected_entries=protected_entries,

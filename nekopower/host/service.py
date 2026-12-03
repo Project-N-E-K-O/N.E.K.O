@@ -538,6 +538,7 @@ class NekoPowerHost:
         if not self._cron_kicked:
             self._cron_kicked = True
             self.cron.kick()
+            self.channel_adapter.kick_recovery()
         if self._trees_looked_at is not None:
             return
         # Likewise the git worktrees an earlier run left: gone through in the

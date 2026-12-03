@@ -727,8 +727,11 @@ def load_global_conversation_settings_snapshot(
         if os.path.exists(PREFERENCES_FILE):
             with open(PREFERENCES_FILE, 'r', encoding='utf-8') as f:
                 raw_data = json.load(f)
-            if strict and not isinstance(raw_data, list):
-                raise ValueError(f"Expected preferences list, got {type(raw_data).__name__}")
+            if strict:
+                if not isinstance(raw_data, (list, dict)):
+                    raise ValueError(f"Expected preferences list or dict, got {type(raw_data).__name__}")
+                if isinstance(raw_data, list) and any(not isinstance(item, dict) for item in raw_data):
+                    raise ValueError("Expected preference entries to be dicts")
             return _snapshot_from_preferences_data(raw_data)
     except Exception as e:
         if strict:

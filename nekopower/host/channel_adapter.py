@@ -129,6 +129,9 @@ CREATE TABLE IF NOT EXISTS channel_messages (
     trust_tier TEXT NOT NULL,
     is_owner INTEGER NOT NULL DEFAULT 0,
     mentioned INTEGER NOT NULL DEFAULT 0,
+    chat_type TEXT NOT NULL DEFAULT 'group',
+    lanlan_name TEXT NOT NULL DEFAULT '',
+    dispatch_pending INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL,
     UNIQUE (plugin_id, platform, external_chat_id, external_message_id)
 );
@@ -147,6 +150,7 @@ CREATE TABLE IF NOT EXISTS channel_outbox (
     status TEXT NOT NULL DEFAULT 'pending',
     attempts INTEGER NOT NULL DEFAULT 0,
     next_attempt_at REAL NOT NULL,
+    lease_token TEXT NOT NULL DEFAULT '',
     external_msg_id TEXT NOT NULL DEFAULT '',
     last_error TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL,
@@ -456,20 +460,105 @@ class ExternalChannelAdapter:
         self._rate_windows: dict[str, deque[float]] = defaultdict(deque)
         self._pairing_fail_windows: dict[str, deque[float]] = defaultdict(deque)
         self._pending_batches: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        self._scheduled_msg_ids: set[int] = set()
         self._channel_runners: dict[str, asyncio.Task[Any]] = {}
         self._dispatch_tasks: set[asyncio.Task[Any]] = set()
+        self._recovery_kicked: bool = False
         self._inflight_inbound: int = 0
         self._inbound_idle = asyncio.Event()
         self._inbound_idle.set()
         self._closed = False
 
+    def kick_recovery(self) -> None:
+        """Schedule one-shot startup replay of any accepted inbound messages left pending before restart."""
+        if self._closed or self._recovery_kicked:
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._recovery_kicked = True
+        task = asyncio.create_task(self.recover_pending_inbound())
+        self._dispatch_tasks.add(task)
+        task.add_done_callback(self._dispatch_tasks.discard)
+
+    async def recover_pending_inbound(self) -> int:
+        """Reload and re-schedule any accepted inbound messages whose batch did not finish before shutdown."""
+        if self._closed:
+            return 0
+        now = self._clock()
+        ttl_cutoff = now - float(settings.MESSENGER_OUTBOX_TTL_SECONDS)
+
+        def load_pending(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+            conn.execute(
+                "UPDATE channel_messages SET dispatch_pending = 0 "
+                "WHERE direction = 'in' AND dispatch_pending = 1 AND created_at < ?",
+                (ttl_cutoff,),
+            )
+            rows = conn.execute(
+                "SELECT m.id, m.channel_slug, m.plugin_id, m.platform, m.external_chat_id, "
+                "m.external_message_id, m.sender_id, m.sender_name, m.text, m.trust_tier, "
+                "m.is_owner, m.mentioned, m.chat_type, m.lanlan_name, p.respond_mode AS pol_respond_mode "
+                "FROM channel_messages m "
+                "LEFT JOIN channel_policies p "
+                "  ON p.platform = m.platform AND p.external_chat_id = m.external_chat_id "
+                "WHERE m.direction = 'in' AND m.dispatch_pending = 1 "
+                "ORDER BY m.id ASC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+        rows = await self._ledger.run(load_pending)
+        if self._closed or not rows:
+            return 0
+        recovered = 0
+        for r in rows:
+            msg_id = int(r["id"])
+            if msg_id in self._scheduled_msg_ids:
+                continue
+            chat_type = str(r.get("chat_type") or "group")
+            lanlan_name = str(r.get("lanlan_name") or "").strip()
+            if not lanlan_name:
+                continue
+            platform = str(r["platform"])
+            channel_slug = str(r["channel_slug"])
+            channel_kind = f"ext_{platform}_{chat_type}"
+            item = {
+                "id": msg_id,
+                "event_id": f"M{msg_id}",
+                "channel_slug": channel_slug,
+                "channel_kind": channel_kind,
+                "session_key": str(r["external_chat_id"]),
+                "plugin_id": str(r["plugin_id"]),
+                "platform": platform,
+                "chat_type": chat_type,
+                "external_chat_id": str(r["external_chat_id"]),
+                "external_message_id": str(r["external_message_id"]),
+                "sender_id": str(r["sender_id"]),
+                "sender_name": str(r["sender_name"]),
+                "text": str(r["text"]),
+                "trust_tier": str(r["trust_tier"]),
+                "is_owner": bool(r["is_owner"]),
+                "mentioned": bool(r["mentioned"]),
+                "lanlan_name": lanlan_name,
+                "respond_mode": str(r.get("pol_respond_mode") or ("always" if chat_type == "dm" else "mention_only")),
+            }
+            self._schedule_batch_dispatch(channel_slug, item)
+            recovered += 1
+        return recovered
+
     async def shutdown(self) -> None:
-        """Stop accepting inbound writes and cancel pending debounce/dispatch tasks cleanly."""
+        """Stop accepting inbound writes and cancel pending debounce/dispatch tasks cleanly.
+
+        Any accepted inbound messages whose batch did not finish before shutdown retain
+        ``dispatch_pending = 1`` in SQLite so ``recover_pending_inbound()`` replays them
+        automatically when the host starts again.
+        """
         self._closed = True
         await self._inbound_idle.wait()
         tasks = list(self._channel_runners.values()) + list(self._dispatch_tasks)
         self._channel_runners.clear()
         self._pending_batches.clear()
+        self._scheduled_msg_ids.clear()
         for task in tasks:
             if not task.done():
                 task.cancel()
@@ -973,8 +1062,13 @@ class ExternalChannelAdapter:
             return all_ok
 
         async def _reconcile_failed_bind(bind_result: Any = None) -> None:
-            # Only revert to rejectable 'claimed' when we have positive confirmation that no
-            # unintended remote binding remains; otherwise retain non-rejectable 'confirming'.
+            # Only revert to rejectable 'claimed' on a synchronous 4xx client rejection from
+            # memory_server (which guarantees no remote write was started or committed) or when
+            # the account was already an owner beforehand with no added_accounts.
+            # On timeouts / transport errors / 5xx responses, a remote _with_pool_write may still
+            # be in flight behind the lock-free snapshot: fence via best-effort unbind (acquiring
+            # the same write lock) and KEEP non-rejectable 'confirming' so a delayed commit can
+            # never elevate an account after a user believes the code was rejected.
             reported_added = (
                 [
                     str(x).strip()
@@ -987,33 +1081,19 @@ class ExternalChannelAdapter:
             if was_owner_before and not reported_added:
                 await self._ledger.run(revert_confirming)
                 return
-            try:
-                post_owner = await self._memory_bridge.get_owner_identity()
-            except Exception as exc:  # noqa: BLE001 - uncertain remote state -> keep 'confirming'
-                logger.warning(
-                    "[Messenger] owner post-check failed for %s; keeping confirming lock (exc_type=%s)",
-                    account_id,
-                    type(exc).__name__,
-                )
+            status_code = bind_result.get("status_code") if isinstance(bind_result, dict) else None
+            definitive_client_refusal = (
+                isinstance(status_code, int)
+                and 400 <= status_code < 500
+                and not reported_added
+            )
+            if definitive_client_refusal:
+                await self._ledger.run(revert_confirming)
                 return
-            if not isinstance(post_owner, dict) or post_owner.get("loaded") is False:
-                logger.warning("[Messenger] owner post-check unreadable for %s; keeping confirming lock", account_id)
-                return
-            post_owner_map = {
-                _canonical_account_id(a.get("account_id")): _canonical_account_id(a.get("account_id"))
-                for a in (post_owner.get("accounts") or ())
-                if isinstance(a, dict) and _canonical_account_id(a.get("account_id"))
-            }
-            still_bound: list[str] = []
-            for cand in [account_id, *reported_added]:
-                canon = _canonical_account_id(cand)
-                if canon and canon not in pre_owner_accounts and canon in post_owner_map:
-                    still_bound.append(post_owner_map[canon])
-            if still_bound:
-                compensated = await _compensate_unbind(still_bound)
-                if not compensated:
-                    return
-            await self._ledger.run(revert_confirming)
+            # Uncertain / timed-out / 5xx failure: best-effort compensation unbind fences any
+            # in-flight remote write that has entered _with_pool_write, while keeping 'confirming'
+            # locked so reject_pairing_code cannot falsely mark the code rejected.
+            await _compensate_unbind(reported_added)
 
         try:
             bind_result = await self._memory_bridge.bind_owner_account(
@@ -1314,19 +1394,25 @@ class ExternalChannelAdapter:
                 await self._ledger.run(record_dm_rejection)
                 return {"accepted": False, "reason": "unauthorized_dm"}
 
-        trust_tier = "T1" if (chat_type == "dm" and is_owner) else "T2"
-
         # Never trust plugin-supplied lanlan_name: use Console policy or host default character only.
         lanlan_name = ""
+        awaited_default_lanlan = False
         if policy_row is not None and policy_row["lanlan_name"]:
             lanlan_name = policy_row["lanlan_name"]
         elif self._default_lanlan_provider is not None:
             raw_default = self._default_lanlan_provider()
             if inspect.isawaitable(raw_default):
                 raw_default = await raw_default
+                awaited_default_lanlan = True
             lanlan_name = str(raw_default or "").strip()
         if not lanlan_name:
             return {"accepted": False, "reason": "no_character_bound"}
+
+        # Re-confirm live owner status right before the write transaction if awaiting the
+        # default character provider could have interleaved with an owner unbind.
+        if chat_type == "dm" and awaited_default_lanlan:
+            is_owner = await self._is_live_owner(platform, sender_id)
+        trust_tier = "T1" if (chat_type == "dm" and is_owner) else "T2"
 
         if self._closed:
             return {"accepted": False, "reason": "host_shutting_down"}
@@ -1382,8 +1468,9 @@ class ExternalChannelAdapter:
             cur = conn.execute(
                 "INSERT INTO channel_messages "
                 "(channel_slug, plugin_id, platform, external_chat_id, external_message_id, direction, "
-                "sender_id, sender_name, text, trust_tier, is_owner, mentioned, created_at) "
-                "VALUES (?, ?, ?, ?, ?, 'in', ?, ?, ?, ?, ?, ?, ?)",
+                "sender_id, sender_name, text, trust_tier, is_owner, mentioned, chat_type, lanlan_name, "
+                "dispatch_pending, created_at) "
+                "VALUES (?, ?, ?, ?, ?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
                 (
                     channel_slug,
                     clean_plugin,
@@ -1396,6 +1483,8 @@ class ExternalChannelAdapter:
                     trust_tier,
                     1 if is_owner else 0,
                     1 if mentioned else 0,
+                    chat_type,
+                    lanlan_name,
                     now,
                 ),
             )
@@ -1461,8 +1550,27 @@ class ExternalChannelAdapter:
         task.add_done_callback(self._dispatch_tasks.discard)
 
     def _schedule_batch_dispatch(self, channel_slug: str, item: dict[str, Any]) -> None:
+        raw_id = item.get("id")
+        if isinstance(raw_id, int):
+            self._scheduled_msg_ids.add(raw_id)
         self._pending_batches[channel_slug].append(item)
         self._ensure_channel_runner(channel_slug)
+
+    async def _mark_batch_dispatched(self, batch: Sequence[dict[str, Any]]) -> None:
+        msg_ids = [int(it["id"]) for it in batch if isinstance(it.get("id"), int)]
+        if not msg_ids:
+            return
+        placeholders = ",".join("?" for _ in msg_ids)
+
+        def work(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                f"UPDATE channel_messages SET dispatch_pending = 0 WHERE id IN ({placeholders})",
+                tuple(msg_ids),
+            )
+
+        await self._ledger.run(work)
+        for mid in msg_ids:
+            self._scheduled_msg_ids.discard(mid)
 
     @staticmethod
     def _split_fitting_batch(
@@ -1513,7 +1621,7 @@ class ExternalChannelAdapter:
                 if overflow:
                     self._pending_batches[channel_slug] = overflow + self._pending_batches.get(channel_slug, [])
                 try:
-                    await self.process_batch(batch)
+                    outcome = await self.process_batch(batch)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 - background dispatch must never crash loop
@@ -1522,6 +1630,14 @@ class ExternalChannelAdapter:
                         channel_slug,
                         type(exc).__name__,
                     )
+                    if not self._closed:
+                        await self._mark_batch_dispatched(batch)
+                else:
+                    shutting_down = self._closed or (
+                        outcome is not None and not outcome.ok and outcome.reason == "host_shutting_down"
+                    )
+                    if not shutting_down:
+                        await self._mark_batch_dispatched(batch)
         finally:
             if self._channel_runners.get(channel_slug) is asyncio.current_task():
                 self._channel_runners.pop(channel_slug, None)
@@ -2039,7 +2155,7 @@ class ExternalChannelAdapter:
                     type(exc).__name__,
                 )
         if result.text.strip():
-            still_authorized, _ = await self._channel_is_currently_authorized(
+            still_authorized, live_policy_after = await self._channel_is_currently_authorized(
                 plugin_id=plugin_id,
                 platform=platform,
                 chat_type=chat_type,
@@ -2047,6 +2163,14 @@ class ExternalChannelAdapter:
                 peer_sender_id=peer_sender_id,
             )
             if not still_authorized:
+                return result
+            if (
+                live_policy_after is not None
+                and live_policy_after.get("lanlan_name")
+                and str(live_policy_after["lanlan_name"]) != lanlan_name
+            ):
+                # Channel was reassigned to another character while the turn was running;
+                # drop the stale-character reply instead of delivering it under the new policy.
                 return result
             semantic_key = f"reply:{channel_slug}:{last['event_id']}"
             await self.enqueue_outbound(
@@ -2094,6 +2218,7 @@ class ExternalChannelAdapter:
         initial_next_attempt = (
             now + self._outbox_lease_seconds if self._downlink_pusher is not None else now
         )
+        initial_lease_token = secrets.token_hex(8) if self._downlink_pusher is not None else ""
         payload = {
             "platform": platform,
             "external_chat_id": external_chat_id,
@@ -2128,8 +2253,9 @@ class ExternalChannelAdapter:
             cur = conn.execute(
                 "INSERT INTO channel_outbox "
                 "(channel_slug, plugin_id, platform, external_chat_id, chat_type, peer_sender_id, "
-                "reply_to_message_id, semantic_key, payload_json, status, attempts, next_attempt_at, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)",
+                "reply_to_message_id, semantic_key, payload_json, status, attempts, next_attempt_at, "
+                "lease_token, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)",
                 (
                     channel_slug,
                     plugin_id,
@@ -2141,6 +2267,7 @@ class ExternalChannelAdapter:
                     semantic_key,
                     payload_json,
                     initial_next_attempt,
+                    initial_lease_token,
                     now,
                 ),
             )
@@ -2157,7 +2284,7 @@ class ExternalChannelAdapter:
         outbox_id, deduped, authorized = await self._ledger.run(insert_outbox)
         if not authorized:
             return {"queued": False, "reason": "channel_revoked"}
-        wire_item = {"outbox_id": outbox_id, **payload}
+        wire_item = {"outbox_id": outbox_id, "attempt_token": initial_lease_token, **payload}
         pushed = False
         if not deduped and self._downlink_pusher is not None:
             pushed = await self._downlink_pusher(plugin_id, wire_item)
@@ -2166,9 +2293,9 @@ class ExternalChannelAdapter:
                 # push failure can never clobber a newer Pull lease taken after expiry.
                 def release_lease(conn: sqlite3.Connection) -> None:
                     conn.execute(
-                        "UPDATE channel_outbox SET next_attempt_at = ? "
-                        "WHERE id = ? AND status = 'pending' AND next_attempt_at = ?",
-                        (self._clock(), outbox_id, initial_next_attempt),
+                        "UPDATE channel_outbox SET next_attempt_at = ?, lease_token = '' "
+                        "WHERE id = ? AND status = 'pending' AND next_attempt_at = ? AND lease_token = ?",
+                        (self._clock(), outbox_id, initial_next_attempt, initial_lease_token),
                     )
 
                 await self._ledger.run(release_lease)
@@ -2318,7 +2445,16 @@ class ExternalChannelAdapter:
             items: list[dict[str, Any]] = []
             lease_now = self._clock()
             lease_until = lease_now + self._outbox_lease_seconds
+            lease_ttl_cutoff = lease_now - float(settings.MESSENGER_OUTBOX_TTL_SECONDS)
             for r in approved_rows:
+                # Re-verify TTL at lease time in case owner-lookup awaits crossed expiry.
+                if float(r["created_at"]) < lease_ttl_cutoff:
+                    conn.execute(
+                        "UPDATE channel_outbox SET status = 'expired' "
+                        "WHERE id = ? AND plugin_id = ? AND status = 'pending'",
+                        (int(r["id"]), clean_plugin),
+                    )
+                    continue
                 # Re-verify current channel policy & chat_type atomically inside the lease transaction
                 # so a concurrent type flip (e.g. group -> dm) cannot leak an old-type reply.
                 row_type = str(r.get("chat_type") or "group")
@@ -2340,25 +2476,31 @@ class ExternalChannelAdapter:
                         (int(r["id"]), clean_plugin),
                     )
                     continue
+                attempt_token = secrets.token_hex(8)
                 cur = conn.execute(
-                    "UPDATE channel_outbox SET next_attempt_at = ? "
+                    "UPDATE channel_outbox SET next_attempt_at = ?, lease_token = ? "
                     "WHERE id = ? AND plugin_id = ? AND status = 'pending' AND next_attempt_at <= ?",
-                    (lease_until, int(r["id"]), clean_plugin, lease_now),
+                    (lease_until, attempt_token, int(r["id"]), clean_plugin, lease_now),
                 )
                 if cur.rowcount == 0:
                     continue
+                current = conn.execute(
+                    "SELECT attempts FROM channel_outbox WHERE id = ?",
+                    (int(r["id"]),),
+                ).fetchone()
                 try:
                     body = json.loads(r["payload_json"])
                 except ValueError:
                     body = {}
                 items.append({
                     "outbox_id": int(r["id"]),
+                    "attempt_token": attempt_token,
                     "platform": str(r["platform"]),
                     "external_chat_id": str(r["external_chat_id"]),
                     "reply_to_message_id": str(r["reply_to_message_id"]),
                     "semantic_key": str(r["semantic_key"]),
                     "text": str(body.get("text") or ""),
-                    "attempts": int(r["attempts"]),
+                    "attempts": int(current["attempts"]) if current is not None else int(r["attempts"]),
                     "created_at": float(r["created_at"]),
                 })
             return items
@@ -2376,6 +2518,7 @@ class ExternalChannelAdapter:
         status = str(payload.get("status") or "").strip().lower()
         if status not in _OUTBOX_ACK_STATUSES:
             return {"ok": False, "reason": "invalid_status"}
+        attempt_token = str(payload.get("attempt_token") or "").strip()
         external_msg_id = str(payload.get("external_msg_id") or "").strip()[:128]
         error_text = " ".join(str(payload.get("error") or "").split())[:200]
         now = self._clock()
@@ -2383,7 +2526,7 @@ class ExternalChannelAdapter:
 
         def work(conn: sqlite3.Connection) -> dict[str, Any]:
             row = conn.execute(
-                "SELECT id, plugin_id, status, attempts FROM channel_outbox WHERE id = ?",
+                "SELECT id, plugin_id, status, attempts, lease_token FROM channel_outbox WHERE id = ?",
                 (outbox_id,),
             ).fetchone()
             if row is None or str(row["plugin_id"]) != clean_plugin:
@@ -2396,30 +2539,61 @@ class ExternalChannelAdapter:
             if status == "delivered":
                 conn.execute(
                     "UPDATE channel_outbox SET status = 'delivered', external_msg_id = ?, "
-                    "delivered_at = ?, last_error = '' WHERE id = ?",
+                    "delivered_at = ?, last_error = '', lease_token = '' WHERE id = ?",
                     (external_msg_id, now, outbox_id),
                 )
                 return {"ok": True, "status": "delivered", "changed": True}
             if status == "unknown_delivery":
                 # Do NOT blindly retry unknown delivery (avoids sending duplicate messages).
                 conn.execute(
-                    "UPDATE channel_outbox SET status = 'unknown_delivery', last_error = ? WHERE id = ?",
+                    "UPDATE channel_outbox SET status = 'unknown_delivery', last_error = ?, "
+                    "lease_token = '' WHERE id = ?",
                     (error_text or "delivery_confirmation_timed_out", outbox_id),
                 )
                 return {"ok": True, "status": "unknown_delivery", "changed": True}
+            if current_status == "failed":
+                return {"ok": True, "status": "failed", "attempts": int(row["attempts"]), "changed": False}
+            active_token = str(row["lease_token"] or "")
+            if not active_token or (attempt_token and active_token != attempt_token):
+                # Duplicate or stale failure ACK for an already-consumed/superseded delivery attempt:
+                # never double-increment attempts or reset backoff.
+                return {
+                    "ok": True,
+                    "status": current_status,
+                    "attempts": int(row["attempts"]),
+                    "changed": False,
+                    "deduped": True,
+                }
             attempts = int(row["attempts"]) + 1
             if attempts >= max_attempts:
-                conn.execute(
-                    "UPDATE channel_outbox SET status = 'failed', attempts = ?, last_error = ? WHERE id = ?",
-                    (attempts, error_text, outbox_id),
+                cur = conn.execute(
+                    "UPDATE channel_outbox SET status = 'failed', attempts = ?, last_error = ?, "
+                    "lease_token = '' WHERE id = ? AND status = 'pending' AND lease_token = ?",
+                    (attempts, error_text, outbox_id, active_token),
                 )
+                if cur.rowcount == 0:
+                    return {
+                        "ok": True,
+                        "status": current_status,
+                        "attempts": int(row["attempts"]),
+                        "changed": False,
+                        "deduped": True,
+                    }
                 return {"ok": True, "status": "failed", "attempts": attempts, "changed": True}
             backoff = min(3600.0, 15.0 * (2 ** (attempts - 1)))
-            conn.execute(
+            cur = conn.execute(
                 "UPDATE channel_outbox SET status = 'pending', attempts = ?, next_attempt_at = ?, "
-                "last_error = ? WHERE id = ?",
-                (attempts, now + backoff, error_text, outbox_id),
+                "last_error = ?, lease_token = '' WHERE id = ? AND status = 'pending' AND lease_token = ?",
+                (attempts, now + backoff, error_text, outbox_id, active_token),
             )
+            if cur.rowcount == 0:
+                return {
+                    "ok": True,
+                    "status": current_status,
+                    "attempts": int(row["attempts"]),
+                    "changed": False,
+                    "deduped": True,
+                }
             return {
                 "ok": True,
                 "status": "pending",

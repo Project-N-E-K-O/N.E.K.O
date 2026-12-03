@@ -1929,8 +1929,12 @@ class Ledger:
                                             ("schedule_revision", "INTEGER NOT NULL DEFAULT 0"),
                                             ("claim_token", "TEXT"))),
                              ("channel_policies", (("expand_cross_group", "INTEGER NOT NULL DEFAULT 0"),)),
+                             ("channel_messages", (("chat_type", "TEXT NOT NULL DEFAULT 'group'"),
+                                                   ("lanlan_name", "TEXT NOT NULL DEFAULT ''"),
+                                                   ("dispatch_pending", "INTEGER NOT NULL DEFAULT 0"))),
                              ("channel_outbox", (("chat_type", "TEXT NOT NULL DEFAULT 'group'"),
-                                                 ("peer_sender_id", "TEXT NOT NULL DEFAULT ''")))):
+                                                 ("peer_sender_id", "TEXT NOT NULL DEFAULT ''"),
+                                                 ("lease_token", "TEXT NOT NULL DEFAULT ''")))):
             present = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
             for name, kind in added:
                 if name not in present:

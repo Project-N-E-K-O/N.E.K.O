@@ -519,10 +519,21 @@ class PluginContext:
 
         Any outbound frames pushed before a handler registered are buffered
         (bounded FIFO) and flushed immediately when the first handler subscribes.
-        Returns an unsubscribe callable.
+        Registering a coroutine function (or flushing buffered frames through a
+        handler returning an awaitable) requires a running asyncio event loop;
+        otherwise ``RuntimeError`` is raised without modifying subscription state
+        or dropping buffered frames. Returns an unsubscribe callable.
         """
         if not callable(handler):
             raise TypeError("messenger outbound handler must be callable")
+        is_async_handler = inspect.iscoroutinefunction(handler) or inspect.iscoroutinefunction(
+            getattr(handler, "__call__", None)
+        )
+        if is_async_handler:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError as exc:
+                raise RuntimeError("Async messenger outbound handler requires a running event loop") from exc
         with self._runtime_lock:
             if self._rpc_closed:
                 raise RuntimeError("Plugin context is closed")
@@ -536,9 +547,12 @@ class PluginContext:
                 break
         if undelivered:
             with self._runtime_lock:
+                with contextlib.suppress(ValueError):
+                    self._messenger_outbound_handlers.remove(handler)
                 if not self._rpc_closed:
                     for item in reversed(undelivered):
                         self._messenger_outbound_queue.appendleft(item)
+            raise RuntimeError("Async messenger outbound handler requires a running event loop")
 
         def _unsubscribe() -> None:
             with self._runtime_lock:
