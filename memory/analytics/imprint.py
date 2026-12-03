@@ -783,6 +783,9 @@ def build_memory_overview(
     for idx, item in enumerate(corrections_raw):
         if not isinstance(item, dict):
             continue
+        status = str(item.get("status") or "").strip()
+        if status == "pending_settle_sync":
+            continue
         old_text = str(item.get("old_text") or "").strip()
         new_text = str(item.get("new_text") or "").strip()
         if not (old_text or new_text):
@@ -793,7 +796,7 @@ def build_memory_overview(
                 "correction_id": str(item.get("correction_id") or "").strip(),
                 "entity": str(item.get("entity") or "master"),
                 "scope": str(item.get("scope") or ""),
-                "status": str(item.get("status") or "").strip(),
+                "status": status,
                 "old_text": old_text,
                 "new_text": new_text,
                 "queued_at": item.get("queued_at") or item.get("created_at"),

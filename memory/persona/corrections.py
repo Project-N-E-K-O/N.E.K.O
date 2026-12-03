@@ -63,6 +63,7 @@ from ._shared import (
 )
 
 _CORRECTION_STATUS_NEEDS_CONFIRM = 'needs_confirm'
+_CORRECTION_STATUS_PENDING_SETTLE_SYNC = 'pending_settle_sync'
 _CLARIFICATION_ALLOWED_ENTITIES = frozenset({'master', 'relationship'})
 
 _VALID_CORRECTION_ACTIONS = frozenset({
@@ -75,6 +76,14 @@ def is_clarification_pending(item: object) -> bool:
     return (
         isinstance(item, dict)
         and item.get('status') == _CORRECTION_STATUS_NEEDS_CONFIRM
+    )
+
+
+def is_pending_settle_sync(item: object) -> bool:
+    """Return True when an already-applied reopened row is only awaiting sidecar persistence."""
+    return (
+        isinstance(item, dict)
+        and item.get('status') == _CORRECTION_STATUS_PENDING_SETTLE_SYNC
     )
 
 
@@ -134,13 +143,22 @@ def _clarification_marker_key(
     scope: str | None,
     old_text: str,
     new_text: str,
+    event_fields: dict | None = None,
 ) -> str:
-    """Build a whitespace- and case-normalized settled-clarification sidecar key."""
-    return (
+    """Build a whitespace-, case-, and event-window-normalized settled-clarification sidecar key."""
+    base = (
         f"{str(entity or '').strip()}|{str(scope or '').strip()}"
         f"|{str(old_text or '').strip().casefold()}"
         f"|{str(new_text or '').strip().casefold()}"
     )
+    if not isinstance(event_fields, dict):
+        return base
+    when_raw = str(event_fields.get('new_event_when_raw') or '').strip()
+    start_at = str(event_fields.get('new_event_start_at') or '').strip()
+    end_at = str(event_fields.get('new_event_end_at') or '').strip()
+    if not (when_raw or start_at or end_at):
+        return base
+    return f"{base}|w={when_raw}|s={start_at}|e={end_at}"
 
 
 def _live_private_section_state(
@@ -588,17 +606,31 @@ def _source_key_lookup_candidates(source_key: str) -> tuple[str, ...]:
     return (source_key,)
 
 
+def _confirmed_at_is_newer(candidate: str, baseline: str) -> bool:
+    """Return True only when ``candidate`` represents a strictly newer confirmation time."""
+    cand = str(candidate or '').strip()
+    base = str(baseline or '').strip()
+    if not cand or cand == base:
+        return False
+    if not base:
+        return True
+    cand_ts = _parse_clarification_ts(cand)
+    base_ts = _parse_clarification_ts(base)
+    if cand_ts is not None and base_ts is not None:
+        return cand_ts > base_ts
+    return cand > base
+
+
 def _merge_watermark_dict(base: dict | None, incoming: dict | None) -> dict:
     prev = base if isinstance(base, dict) else {}
     inc = incoming if isinstance(incoming, dict) else {}
+    prev_c = str(prev.get('confirmed_at') or '').strip()
+    inc_c = str(inc.get('confirmed_at') or '').strip()
     return {
         'ufr': max(safe_int_field(prev, 'ufr'), safe_int_field(inc, 'ufr')),
         'uc': max(safe_int_field(prev, 'uc'), safe_int_field(inc, 'uc')),
         'ufc': max(safe_int_field(prev, 'ufc'), safe_int_field(inc, 'ufc')),
-        'confirmed_at': (
-            str(inc.get('confirmed_at') or '').strip()
-            or str(prev.get('confirmed_at') or '').strip()
-        ),
+        'confirmed_at': inc_c if _confirmed_at_is_newer(inc_c, prev_c) else prev_c,
     }
 
 
@@ -692,6 +724,11 @@ def _source_has_new_positive_evidence(
     if extracted is None or incoming_token is None:
         return True
     source_key, state = extracted
+    if _canonical_source_name(source) == 'external_import' and not isinstance(initial_evidence, dict):
+        # Batch/fingerprint changes on an external import file without explicit
+        # positive user confirmation evidence must never reopen a waiting or
+        # settled clarification into forced keep_new.
+        return False
     seen_tokens = _row_seen_evidence_tokens(existing)
     if incoming_token in seen_tokens:
         return False
@@ -711,7 +748,7 @@ def _source_has_new_positive_evidence(
                 state['ufr'] > prev_ufr
                 or state['uc'] > prev_uc
                 or state['ufc'] > prev_ufc
-                or (state['confirmed_at'] and state['confirmed_at'] != prev_confirmed)
+                or _confirmed_at_is_newer(state['confirmed_at'], prev_confirmed)
             )
     if isinstance(initial_evidence, dict):
         return bool(
@@ -864,10 +901,10 @@ class CorrectionsMixin:
                         if conservative != current_trust:
                             existing[f'{prefix}_speaker_trust'] = conservative
                             changed = True
-                if is_clarification_pending(existing):
+                if is_clarification_pending(existing) or is_pending_settle_sync(existing):
                     # An idempotent background retry or non-confirming signal
                     # (such as ``ignored`` feedback lowering reinforcement) must
-                    # NOT reopen a pending clarification row into forced keep_new.
+                    # NOT reopen a pending clarification or settle-sync row into forced keep_new.
                     if not _source_has_new_positive_evidence(
                         existing, new_source, new_source_id, new_initial_evidence,
                     ):
@@ -954,6 +991,7 @@ class CorrectionsMixin:
         new_initial_evidence: dict | None = None,
     ) -> None:
         scope_key = (subject_fields or {}).get('scope')
+        new_event_fields = _queued_new_event_fields(new_speaker_provenance)
         settled_state = self._check_settled_clarification_source(
             name,
             entity=entity,
@@ -963,6 +1001,7 @@ class CorrectionsMixin:
             source=new_source,
             source_id=new_source_id,
             initial_evidence=new_initial_evidence,
+            event_fields=new_event_fields,
         )
         if settled_state == 'skip':
             return
@@ -981,7 +1020,6 @@ class CorrectionsMixin:
         if updated is None:
             return
         if settled_state == 'reopened':
-            new_event_fields = _queued_new_event_fields(new_speaker_provenance)
             for row in updated:
                 if (
                     row.get('old_text') == old_text
@@ -997,6 +1035,7 @@ class CorrectionsMixin:
                         )
                     )
                     and not is_clarification_pending(row)
+                    and not is_pending_settle_sync(row)
                 ):
                     row['clarification_reopened'] = True
                     row['reopened_at'] = datetime.now().isoformat()
@@ -1025,6 +1064,7 @@ class CorrectionsMixin:
                 source=new_source,
                 source_id=new_source_id,
                 initial_evidence=new_initial_evidence,
+                event_fields=new_event_fields,
             )
         logger.info(f"[Persona] {name}: 发现潜在矛盾，加入审视队列")
 
@@ -1060,6 +1100,7 @@ class CorrectionsMixin:
         """Inner body. Caller must hold self._get_alock(name).
         Used by aadd_fact which already has the lock."""
         scope_key = (subject_fields or {}).get('scope')
+        new_event_fields = _queued_new_event_fields(new_speaker_provenance)
         settled_state = await asyncio.to_thread(
             self._check_settled_clarification_source,
             name,
@@ -1070,6 +1111,7 @@ class CorrectionsMixin:
             source=new_source,
             source_id=new_source_id,
             initial_evidence=new_initial_evidence,
+            event_fields=new_event_fields,
         )
         if settled_state == 'skip':
             return
@@ -1088,7 +1130,6 @@ class CorrectionsMixin:
         if updated is None:
             return
         if settled_state == 'reopened':
-            new_event_fields = _queued_new_event_fields(new_speaker_provenance)
             for row in updated:
                 if (
                     row.get('old_text') == old_text
@@ -1104,6 +1145,7 @@ class CorrectionsMixin:
                         )
                     )
                     and not is_clarification_pending(row)
+                    and not is_pending_settle_sync(row)
                 ):
                     row['clarification_reopened'] = True
                     row['reopened_at'] = datetime.now().isoformat()
@@ -1133,6 +1175,7 @@ class CorrectionsMixin:
                 source=new_source,
                 source_id=new_source_id,
                 initial_evidence=new_initial_evidence,
+                event_fields=new_event_fields,
             )
         logger.info(f"[Persona] {name}: 发现潜在矛盾，加入审视队列")
 
@@ -1201,6 +1244,12 @@ class CorrectionsMixin:
                 corrections = await self.aload_pending_corrections(name)
             if not corrections:
                 return 0
+            if any(is_pending_settle_sync(c) for c in corrections):
+                await self.aprune_settled_clarifications(name)
+                async with self._get_alock(name):
+                    corrections = await self.aload_pending_corrections(name)
+                if not corrections:
+                    return 0
 
             # Merge all contradictions into one prompt. PERSONA_CORRECTION_BATCH_LIMIT
             # limits the batch: the corrections queue may build up, so process only the first N entries per call
@@ -1225,7 +1274,7 @@ class CorrectionsMixin:
             pairs = []
             batch_domain = None
             for i, item in enumerate(corrections):
-                if is_clarification_pending(item):
+                if is_clarification_pending(item) or is_pending_settle_sync(item):
                     continue
                 if safe_int_field(item, 'resolve_attempts') >= MEMORY_LIVENESS_MAX_ATTEMPTS:
                     continue
@@ -1538,7 +1587,7 @@ class CorrectionsMixin:
                             stale_prompt_indices.add(idx)
                         continue
                     item = fresh_item
-                if is_clarification_pending(item):
+                if is_clarification_pending(item) or is_pending_settle_sync(item):
                     continue
             except (ValueError, TypeError):
                 continue
@@ -1766,23 +1815,26 @@ class CorrectionsMixin:
                 return src
 
             def _is_blocked_by_retirement(text_value: str) -> bool:
+                target = str(text_value or '').strip()
+                old_stripped = str(old_text or '').strip()
                 return any(
                     isinstance(e, dict)
-                    and e.get('text', '') == text_value
+                    and str(e.get('text') or '').strip() == target
                     and _entry_in_scope(e)
                     and is_permanently_suppressed(e)
                     and (
-                        text_value == old_text
+                        target == old_stripped
                         or retirement_blocks_restatement(e)
                     )
                     for e in section_facts
                 )
 
             def _find_live_entry(target_text: str):
+                target = str(target_text or '').strip()
                 legacy_match = None
                 for j, e in enumerate(section_facts):
                     if (
-                        (e.get('text', '') if isinstance(e, dict) else str(e)) == target_text
+                        (str(e.get('text') or '') if isinstance(e, dict) else str(e)).strip() == target
                         and _entry_in_scope(e)
                         and not is_permanently_suppressed(e)
                     ):
@@ -1951,8 +2003,8 @@ class CorrectionsMixin:
                 )
                 matched = False
                 for j, existing in enumerate(section_facts):
-                    et = existing.get('text', '') if isinstance(existing, dict) else str(existing)
-                    if et == old_text and _entry_in_scope(existing) and not is_permanently_suppressed(existing):
+                    et = (str(existing.get('text') or '') if isinstance(existing, dict) else str(existing)).strip()
+                    if et == str(old_text or '').strip() and _entry_in_scope(existing) and not is_permanently_suppressed(existing):
                         matched = True
                         prev_existing_id = id(existing)
                         if merged_text != old_text and _is_blocked_by_retirement(merged_text):
@@ -2108,9 +2160,11 @@ class CorrectionsMixin:
                             _stamp_applied_cid(new_entry, item_cid)
                             section_facts.append(new_entry)
             elif action == 'keep_new':
+                old_stripped = str(old_text or '').strip()
+                new_stripped = str(new_text or '').strip()
                 old_matches = [
                     (j, e) for j, e in enumerate(section_facts)
-                    if (e.get('text', '') if isinstance(e, dict) else str(e)) == old_text
+                    if (str(e.get('text') or '') if isinstance(e, dict) else str(e)).strip() == old_stripped
                     and _entry_in_scope(e)
                     and not is_permanently_suppressed(e)
                 ]
@@ -2121,7 +2175,7 @@ class CorrectionsMixin:
                         if cid not in inherited_cids:
                             inherited_cids.append(cid)
                 has_other_live_new = (
-                    new_text != old_text and _find_live_entry(new_text) is not None
+                    new_stripped != old_stripped and _find_live_entry(new_text) is not None
                 )
                 if not has_other_live_new and _is_blocked_by_retirement(new_text):
                     # Replacement wording is blocked by permanent suppression:
@@ -2153,7 +2207,7 @@ class CorrectionsMixin:
                 else:
                     section_facts[:] = [
                         e for e in section_facts
-                        if (e.get('text', '') if isinstance(e, dict) else str(e)) != old_text
+                        if (str(e.get('text') or '') if isinstance(e, dict) else str(e)).strip() != old_stripped
                         or not _entry_in_scope(e)
                         or is_permanently_suppressed(e)
                     ]
@@ -2231,8 +2285,8 @@ class CorrectionsMixin:
                 # version_history, preserving full text, speaker, and trust so it can be manually restored.
                 matched = False
                 for j, existing in enumerate(section_facts):
-                    et = existing.get('text', '') if isinstance(existing, dict) else str(existing)
-                    if et == old_text and _entry_in_scope(existing) and not is_permanently_suppressed(existing):
+                    et = (str(existing.get('text') or '') if isinstance(existing, dict) else str(existing)).strip()
+                    if et == str(old_text or '').strip() and _entry_in_scope(existing) and not is_permanently_suppressed(existing):
                         matched = True
                         if not isinstance(existing, dict):
                             existing = self._normalize_entry_for_section(
@@ -2376,7 +2430,12 @@ class CorrectionsMixin:
                     # settled watermark is durably persisted to the sidecar,
                     # otherwise retrying the same confirmation could reopen and
                     # overturn a keep_old decision after a transient OSError.
-                    remaining.extend(consumed_reopened)
+                    # Mark them pending_settle_sync so retries flush the sidecar
+                    # directly without invoking the LLM or hitting dead-letter.
+                    for row in consumed_reopened:
+                        retry_row = dict(row)
+                        retry_row['status'] = _CORRECTION_STATUS_PENDING_SETTLE_SYNC
+                        remaining.append(retry_row)
             if consumed_surfaced:
                 await self._awrite_clarification_last_surfaced_at(
                     name, max(consumed_surfaced),
@@ -2919,11 +2978,26 @@ class CorrectionsMixin:
         if isinstance(watermarks, dict) and any(k in watermarks for k in candidates):
             return True
         seen_tokens = _row_seen_evidence_tokens(row)
-        return any(
+        if any(
             tok == cand or tok.startswith(f"{cand}|")
             for cand in candidates
             for tok in seen_tokens
-        )
+        ):
+            return True
+        # External import fusion keys include a batch fingerprint suffix
+        # (``external_import:<format>:fusion:<entity>:<fp>``). Match any batch
+        # from the same external import source prefix so editing an unrelated
+        # entry in the imported file does not recreate a settled conflict.
+        if source_key.startswith('external_import:') and source_key.count(':') >= 2:
+            batch_prefix = source_key.rsplit(':', 1)[0] + ':'
+            if isinstance(watermarks, dict) and any(
+                isinstance(k, str) and k.startswith(batch_prefix)
+                for k in watermarks
+            ):
+                return True
+            if any(tok.startswith(batch_prefix) for tok in seen_tokens):
+                return True
+        return False
 
     def _read_clarification_state_dict(self, name: str) -> dict:
         path = self._clarification_state_path_readonly(name)
@@ -2936,6 +3010,20 @@ class CorrectionsMixin:
         except (json.JSONDecodeError, OSError):
             return {}
 
+    def _read_clarification_state_dict_strict(self, name: str) -> dict | None:
+        """Read clarification sidecar strictly, distinguishing absence from read/parse errors."""
+        path = self._clarification_state_path_readonly(name)
+        if not path:
+            return None
+        if not os.path.exists(path):
+            return {}
+        try:
+            with open(path, encoding='utf-8') as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else None
+        except (json.JSONDecodeError, OSError):
+            return None
+
     def _check_settled_clarification_source(
         self,
         name: str,
@@ -2947,6 +3035,7 @@ class CorrectionsMixin:
         source: str | None,
         source_id: str | None,
         initial_evidence: dict | None,
+        event_fields: dict | None = None,
     ) -> str:
         """Check settled clarification sidecar before recreating a pruned conflict row.
 
@@ -2962,7 +3051,9 @@ class CorrectionsMixin:
         settled = state.get('settled_sources')
         if not isinstance(settled, dict) or not settled:
             return 'normal'
-        marker_key = _clarification_marker_key(entity, scope, old_text, new_text)
+        marker_key = _clarification_marker_key(
+            entity, scope, old_text, new_text, event_fields=event_fields,
+        )
         marker = settled.get(marker_key)
         if not isinstance(marker, dict):
             return 'normal'
@@ -2985,6 +3076,7 @@ class CorrectionsMixin:
         source: str | None,
         source_id: str | None,
         initial_evidence: dict | None,
+        event_fields: dict | None = None,
     ) -> None:
         """Merge reopened positive evidence into the settled sidecar marker.
 
@@ -2994,11 +3086,15 @@ class CorrectionsMixin:
         path = self._clarification_state_path_readonly(name)
         if not path or not os.path.exists(path):
             return
-        state = self._read_clarification_state_dict(name)
+        state = self._read_clarification_state_dict_strict(name)
+        if state is None:
+            return
         settled = state.get('settled_sources')
         if not isinstance(settled, dict):
             return
-        marker_key = _clarification_marker_key(entity, scope, old_text, new_text)
+        marker_key = _clarification_marker_key(
+            entity, scope, old_text, new_text, event_fields=event_fields,
+        )
         marker = settled.get(marker_key)
         if not isinstance(marker, dict):
             return
@@ -3038,7 +3134,9 @@ class CorrectionsMixin:
         path = self._clarification_state_path_readonly(name)
         if not path:
             return True
-        state = self._read_clarification_state_dict(name)
+        state = self._read_clarification_state_dict_strict(name)
+        if state is None:
+            return False
         raw_settled = state.get('settled_sources')
         settled: dict = dict(raw_settled) if isinstance(raw_settled, dict) else {}
         now_ts = float(ts if ts is not None else time.time())
@@ -3057,7 +3155,9 @@ class CorrectionsMixin:
             new_text = str(row.get('new_text') or '').strip()
             if not entity or not old_text or not new_text:
                 continue
-            marker_key = _clarification_marker_key(entity, scope, old_text, new_text)
+            marker_key = _clarification_marker_key(
+                entity, scope, old_text, new_text, event_fields=row,
+            )
             marker = settled.get(marker_key)
             if not isinstance(marker, dict):
                 if not _is_legacy_private_clarification_row(row):
@@ -3073,6 +3173,9 @@ class CorrectionsMixin:
                     'seen_source_watermarks': {},
                     'settled_at': now_ts,
                 }
+                for ev_key in ('new_event_when_raw', 'new_event_start_at', 'new_event_end_at'):
+                    if row.get(ev_key):
+                        marker[ev_key] = row[ev_key]
                 settled[marker_key] = marker
                 changed = True
             prev_tokens = _row_seen_evidence_tokens(marker)
@@ -3150,8 +3253,10 @@ class CorrectionsMixin:
             scope = row.get('scope')
             old_text = str(row.get('old_text') or '').strip()
             new_text = str(row.get('new_text') or '').strip()
-            marker_key = _clarification_marker_key(entity, scope, old_text, new_text)
-            candidates.append((marker_key, {
+            marker_key = _clarification_marker_key(
+                entity, scope, old_text, new_text, event_fields=row,
+            )
+            entry = {
                 'entity': entity,
                 'scope': scope,
                 'old_text': old_text,
@@ -3161,13 +3266,19 @@ class CorrectionsMixin:
                     dict(watermarks) if isinstance(watermarks, dict) else {}
                 ),
                 'settled_at': ts,
-            }))
+            }
+            for ev_key in ('new_event_when_raw', 'new_event_start_at', 'new_event_end_at'):
+                if row.get(ev_key):
+                    entry[ev_key] = row[ev_key]
+            candidates.append((marker_key, entry))
         if not candidates:
             return True
         path = self._clarification_state_path_readonly(name)
         if not path:
             return False
-        state = self._read_clarification_state_dict(name)
+        state = self._read_clarification_state_dict_strict(name)
+        if state is None:
+            return False
         settled_map = state.get('settled_sources')
         if not isinstance(settled_map, dict):
             settled_map = {}
@@ -3267,7 +3378,9 @@ class CorrectionsMixin:
 
         corrections = self._read_corrections_readonly(name) or []
         for row in corrections:
-            if not isinstance(row, dict) or not is_clarification_pending(row):
+            if not isinstance(row, dict) or not (
+                is_clarification_pending(row) or is_pending_settle_sync(row)
+            ):
                 continue
             if row.get('scope') != scope_key:
                 continue
@@ -3387,7 +3500,13 @@ class CorrectionsMixin:
                 operation="save",
                 target=f"memory/{name}/clarification_state.json",
             )
-            state = self._read_clarification_state_dict(name)
+            state = self._read_clarification_state_dict_strict(name)
+            if state is None:
+                logger.debug(
+                    "[Persona] %s: clarification state sidecar unreadable; refusing to clobber",
+                    name,
+                )
+                return False
             state['last_surfaced_at'] = effective_ts
             atomic_write_json(
                 path, state, indent=2, ensure_ascii=False,
@@ -3704,12 +3823,17 @@ class CorrectionsMixin:
                 return 0
             raw = await asyncio.to_thread(self._read_corrections_readonly, name)
             if not isinstance(raw, list) or not any(
-                is_clarification_pending(item) for item in raw
+                is_clarification_pending(item) or is_pending_settle_sync(item)
+                for item in raw
             ):
                 return 0
             kept: list[dict] = []
             pruned_rows: list[dict] = []
+            pending_sync_rows: list[dict] = []
             for item in raw:
+                if is_pending_settle_sync(item):
+                    pending_sync_rows.append(item)
+                    continue
                 if not is_clarification_pending(item):
                     kept.append(item)
                     continue
@@ -3731,21 +3855,38 @@ class CorrectionsMixin:
                     pruned_rows.append(item)
                     continue
                 kept.append(item)
-            if not pruned_rows:
+            if not pruned_rows and not pending_sync_rows:
                 return 0
-            # Persist settled watermarks into clarification_state.json BEFORE
-            # removing the pruned rows so unchanged reflection evidence cannot
-            # recreate the expired conflict with reset TTL/ask_count.
-            saved_settled = await asyncio.to_thread(
-                self._record_settled_clarification_rows_sync,
-                name,
-                pruned_rows,
-                persona,
-                ts=ts,
-            )
-            if not saved_settled:
+            removed = 0
+            if pending_sync_rows:
+                synced_pending = await asyncio.to_thread(
+                    self._sync_reopened_settled_markers_sync,
+                    name,
+                    pending_sync_rows,
+                    persona,
+                    ts=ts,
+                )
+                if synced_pending:
+                    removed += len(pending_sync_rows)
+                else:
+                    kept.extend(pending_sync_rows)
+            if pruned_rows:
+                # Persist settled watermarks into clarification_state.json BEFORE
+                # removing the pruned rows so unchanged reflection evidence cannot
+                # recreate the expired conflict with reset TTL/ask_count.
+                saved_settled = await asyncio.to_thread(
+                    self._record_settled_clarification_rows_sync,
+                    name,
+                    pruned_rows,
+                    persona,
+                    ts=ts,
+                )
+                if saved_settled:
+                    removed += len(pruned_rows)
+                else:
+                    kept.extend(pruned_rows)
+            if not removed:
                 return 0
-            pruned = len(pruned_rows)
             try:
                 assert_cloudsave_writable(
                     self._config_manager,
@@ -3763,6 +3904,6 @@ class CorrectionsMixin:
                 return 0
             logger.info(
                 "[Persona] %s: pruned %d settled clarification rows, remaining=%d",
-                name, pruned, len(kept),
+                name, removed, len(kept),
             )
-            return pruned
+            return removed

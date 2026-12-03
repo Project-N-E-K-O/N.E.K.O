@@ -1939,18 +1939,31 @@ def test_reopened_row_retained_when_settled_sidecar_write_fails_until_recovery(
     assert asyncio.run(pm._apply_correction_results(
         _NAME, reopened, {0}, [{"index": 0, "action": "keep_old"}],
     )) == 1
-    # Row must NOT be dropped while sidecar watermark sync failed!
-    assert len(_read_corrections(tmp_path, _NAME)) == 1
+    # Row must NOT be dropped while sidecar watermark sync failed, and must be
+    # parked in pending_settle_sync so retries flush the sidecar directly with 0 LLM calls.
+    retained = _read_corrections(tmp_path, _NAME)
+    assert len(retained) == 1
+    assert retained[0].get("status") == "pending_settle_sync"
+    # While awaiting sidecar flush, unchanged count=2 stays paused and resolve_corrections makes 0 LLM calls.
+    assert pm.has_pending_clarification_for_source(
+        _NAME, source="reflection", source_id="ref_retry_wm", initial_evidence=ref_v2,
+    ) is True
+    llm_called = []
+    monkeypatch.setattr(
+        "utils.llm_client.create_chat_llm_async",
+        lambda *a, **kw: llm_called.append(True),
+    )
+    assert asyncio.run(pm.resolve_corrections(_NAME)) == 0
+    assert llm_called == []
+    assert len(_read_corrections(tmp_path, _NAME)) == 1  # Still failed sidecar; not dead-lettered!
 
-    # Once sidecar writes recover, retrying keep_old persists the watermark and deletes the row.
+    # Once sidecar writes recover, resolve_corrections flushes pending_settle_sync with 0 LLM calls.
     fail_sidecar[0] = False
-    reopened2 = _read_corrections(tmp_path, _NAME)
-    assert asyncio.run(pm._apply_correction_results(
-        _NAME, reopened2, {0}, [{"index": 0, "action": "keep_old"}],
-    )) == 1
+    assert asyncio.run(pm.resolve_corrections(_NAME)) == 0
+    assert llm_called == []
     assert _read_corrections(tmp_path, _NAME) == []
 
-    # Now same count=2 is skipped, while newer count=3 reopens cleanly.
+    # Now same count=2 is skipped, while newer count=3 reopens cleanly with clarification_reopened=True.
     asyncio.run(pm._aqueue_correction(
         _NAME, "住在北京", "住在上海", "master",
         new_source="reflection",
@@ -1965,7 +1978,9 @@ def test_reopened_row_retained_when_settled_sidecar_write_fails_until_recovery(
         new_source_id="ref_retry_wm",
         new_initial_evidence=ref_v3,
     ))
-    assert len(_read_corrections(tmp_path, _NAME)) == 1
+    reopened_v3 = _read_corrections(tmp_path, _NAME)
+    assert len(reopened_v3) == 1
+    assert reopened_v3[0].get("clarification_reopened") is True
 
 
 def test_promotion_merge_rechecks_clarification_under_write_lock_and_scoped_needs_confirm(
@@ -2046,12 +2061,15 @@ def test_promotion_merge_rechecks_clarification_under_write_lock_and_scoped_need
     engine = ReflectionEngine(fs, pm, event_log=ev_log)
     engine._config_manager = cm
 
+    parked: list[bool] = []
+
     async def llm_while_arbitration_parks(*args, **kwargs):
         # Concurrently park the pending correction as needs_confirm mid-LLM-await!
         pending = _read_corrections(tmp_path, _NAME)
         await pm._apply_correction_results(
             _NAME, pending, {0}, [{"index": 0, "action": "needs_confirm"}],
         )
+        parked.append(True)
         return {
             "action": "merge_into",
             "target_id": "persona.master.m1",
@@ -2061,6 +2079,7 @@ def test_promotion_merge_rechecks_clarification_under_write_lock_and_scoped_need
     monkeypatch.setattr(engine, "_allm_call_promotion_merge", llm_while_arbitration_parks)
     outcome = asyncio.run(engine._apromote_with_merge(_NAME, dict(reflection)))
     assert outcome == "skip_retry_pending"
+    assert parked == [True]
     assert [e["text"] for e in _read_persona(tmp_path, _NAME)["master"]["facts"]] == ["住在北京"]
 
 
@@ -2377,4 +2396,179 @@ def test_promotion_checks_backoff_before_reading_clarification_files(tmp_path, m
     outcome = asyncio.run(engine._apromote_with_merge(_NAME, dict(ref_entry)))
     assert outcome == "skip_retry_pending"
     assert clarification_spy.await_count == 0
+
+
+def test_external_import_batch_fingerprint_change_never_reopens_clarification(tmp_path):
+    """Changing an unrelated entry in an imported file (changing batch fingerprint)
+    must neither reopen a waiting clarification nor resurrect a settled one,
+    while genuine user chat confirmation still reopens it."""
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "住在北京"}]},
+    })
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="external_import",
+        new_source_id="markdown:fusion:master:fp_v1",
+    ))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+
+    # New batch fingerprint from the same external import source must NOT reopen.
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="external_import",
+        new_source_id="markdown:fusion:master:fp_v2",
+    ))
+    after = _read_corrections(tmp_path, _NAME)
+    assert len(after) == 1
+    assert after[0]["status"] == "needs_confirm"
+    assert not after[0].get("clarification_reopened")
+
+    # After manual keep_old settlement, a third batch fingerprint stays skipped too.
+    assert asyncio.run(pm.aresolve_correction_manual(_NAME, 0, "keep_old"))["action"] == "keep_old"
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="external_import",
+        new_source_id="markdown:fusion:master:fp_v3",
+    ))
+    assert _read_corrections(tmp_path, _NAME) == []
+
+    # Direct user chat observation (no external_import source) still queues cleanly.
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+    ))
+    assert len(_read_corrections(tmp_path, _NAME)) == 1
+
+
+def test_reflection_alias_watermark_merge_preserves_newer_confirmed_at(tmp_path):
+    """Merging legacy reflection alias watermarks must keep the chronologically
+    newer confirmed_at and only treat strictly newer confirmed_at as fresh evidence."""
+    from memory.persona.corrections import (
+        _merge_watermark_dict,
+        _source_has_new_positive_evidence,
+    )
+
+    newer = {"ufr": 2, "uc": 2, "ufc": 0, "confirmed_at": "2026-11-05T10:00:00"}
+    older = {"ufr": 1, "uc": 1, "ufc": 0, "confirmed_at": "2026-11-01T10:00:00"}
+    merged = _merge_watermark_dict(newer, older)
+    assert merged["uc"] == 2
+    assert merged["confirmed_at"] == "2026-11-05T10:00:00"
+
+    existing = {
+        "seen_evidence_tokens": ["reflection_time_driven:r_alias|ufr=1|uc=1|ufc=0|c=2026-11-01T10:00:00"],
+        "seen_source_watermarks": {
+            "reflection:r_alias": newer,
+            "reflection_time_driven:r_alias": older,
+        },
+    }
+    # Same or older confirmed_at retry must NOT be treated as fresh evidence.
+    assert _source_has_new_positive_evidence(
+        existing, "reflection", "r_alias",
+        {"user_fact_reinforce_count": 2, "user_confirm_count": 2, "confirmed_at": "2026-11-05T10:00:00"},
+    ) is False
+    assert _source_has_new_positive_evidence(
+        existing, "reflection_time_driven", "r_alias",
+        {"user_fact_reinforce_count": 2, "user_confirm_count": 2, "confirmed_at": "2026-11-02T10:00:00"},
+    ) is False
+    # Strictly newer confirmed_at still counts as fresh confirmation even with unchanged count.
+    assert _source_has_new_positive_evidence(
+        existing, "reflection", "r_alias",
+        {"user_fact_reinforce_count": 2, "user_confirm_count": 2, "confirmed_at": "2026-11-06T10:00:00"},
+    ) is True
+
+
+def test_arbitration_matches_whitespace_padded_persona_old_text(tmp_path):
+    """A whitespace-padded persona fact ('住在北京 ') must match a stripped queued
+    old_text ('住在北京') during arbitration so needs_confirm parks cleanly."""
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "住在北京 "}]},
+    })
+    asyncio.run(pm._aqueue_correction(_NAME, "住在北京", "住在上海", "master"))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+    after_rows = _read_corrections(tmp_path, _NAME)
+    assert len(after_rows) == 1
+    assert after_rows[0]["status"] == "needs_confirm"
+    assert [f["text"] for f in _read_persona(tmp_path, _NAME)["master"]["facts"]] == ["住在北京 "]
+
+
+def test_sidecar_read_failure_never_clobbers_settled_sources(tmp_path, monkeypatch):
+    """When clarification_state.json exists but cannot be read/parsed, writing
+    last_surfaced_at must fail closed (return False) without wiping settled_sources."""
+    pm = _make_pm(tmp_path)
+    state_path = os.path.join(str(tmp_path), _NAME, "clarification_state.json")
+    os.makedirs(os.path.dirname(state_path), exist_ok=True)
+    raw_content = "{corrupt-json"
+    with open(state_path, "w", encoding="utf-8") as f:
+        f.write(raw_content)
+
+    assert pm._write_clarification_last_surfaced_at_sync(_NAME, 1_700_000_000.0, now=1_700_000_010.0) is False
+    with open(state_path, encoding="utf-8") as f:
+        assert f.read() == raw_content
+
+
+def test_settled_marker_separates_event_windows_from_windowless_conflicts(tmp_path):
+    """A settled windowless conflict must block windowless retries without
+    suppressing or falsely marking reopened a distinct windowed conflict."""
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "喜欢喝冰美式"}]},
+    })
+    ref_v1 = {
+        "id": "ref_win_sep",
+        "entity": "master",
+        "text": "喜欢喝热拿铁",
+        "user_fact_reinforce_count": 1,
+        "user_confirm_count": 1,
+        "confirmed_at": "2026-11-01T10:00:00",
+    }
+    # Settle windowless conflict via manual keep_old.
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "喜欢喝冰美式", "喜欢喝热拿铁", "master",
+        new_source="reflection",
+        new_source_id="ref_win_sep",
+        new_initial_evidence=ref_v1,
+    ))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+    assert asyncio.run(pm.aresolve_correction_manual(_NAME, 0, "keep_old"))["action"] == "keep_old"
+
+    # Unchanged windowless retry stays skipped.
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "喜欢喝冰美式", "喜欢喝热拿铁", "master",
+        new_source="reflection",
+        new_source_id="ref_win_sep",
+        new_initial_evidence=ref_v1,
+    ))
+    assert _read_corrections(tmp_path, _NAME) == []
+
+    # Same text with a distinct explicit event window ("冬天") queues normally
+    # (NOT skipped by the windowless settlement, and NOT falsely marked reopened
+    # even when confirmation count increases).
+    ref_v2 = {**ref_v1, "user_confirm_count": 2}
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "喜欢喝冰美式", "喜欢喝热拿铁", "master",
+        new_speaker_provenance={
+            "event_when_raw": "冬天",
+            "event_start_at": "2026-12-01",
+            "event_end_at": "2027-02-28",
+        },
+        new_source="reflection",
+        new_source_id="ref_win_sep",
+        new_initial_evidence=ref_v2,
+    ))
+    queued = _read_corrections(tmp_path, _NAME)
+    assert len(queued) == 1
+    assert queued[0].get("new_event_when_raw") == "冬天"
+    assert queued[0].get("new_event_start_at") == "2026-12-01"
+    assert not queued[0].get("clarification_reopened")
+
 
