@@ -160,6 +160,11 @@ MIGRATED_RUNTIME_ENTRY_NAMES = (
     # so they keep working at the new root without downloading them again.
     "runtimes",
     "embedding_models",
+    # Self-settings audit and rollback ledger (WAL-mode SQLite). Its write-ahead
+    # log is paired via ``_COMPANION_ENTRIES`` so a log is never copied onto a
+    # target's own ledger or left behind while its database moves.
+    "self_settings_ledger.db",
+    "self_settings_ledger.db-wal",
     # Mini-game scores. ``state`` itself never moves: at the anchor root it
     # holds the storage policy and this checkpoint. An entry below a top-level
     # directory is written with forward slashes and handled as one unit; the
@@ -191,7 +196,10 @@ V1_MIGRATED_RUNTIME_ENTRY_NAMES = (
 # beside a database from the other root it would corrupt that database. So
 # the log is copied only together with its database; where the target keeps
 # its own database, its own log (or none) stays with it.
-_COMPANION_ENTRIES = {"nekopower/ledger.db-wal": "nekopower/ledger.db"}
+_COMPANION_ENTRIES = {
+    "nekopower/ledger.db-wal": "nekopower/ledger.db",
+    "self_settings_ledger.db-wal": "self_settings_ledger.db",
+}
 
 # Completed migrations may already have different plugin approvals and code
 # at the target. Only move installed code as part of a full storage migration.
@@ -226,7 +234,7 @@ def migrated_runtime_entry_names(root: Path) -> tuple[str, ...]:
         scoped_locks = []
     return (*MIGRATED_RUNTIME_ENTRY_NAMES, *scoped_locks)
 
-# Top-level runtime directories the app recreates by itself. They are not
+# Top-level runtime entries the app recreates by itself. They are not
 # migrated (logs follow the new root from the first start), and cleaning a
 # non-anchor retained root removes them so the old root can go entirely.
 REGENERABLE_RUNTIME_ENTRY_NAMES = (
@@ -236,6 +244,8 @@ REGENERABLE_RUNTIME_ENTRY_NAMES = (
     # migration; its ledger names paths under this root's memory only.
     ".rollback_tmp",
     ".mig-staging",
+    # SQLite WAL shared-memory index for self_settings_ledger.db; recreated on open.
+    "self_settings_ledger.db-shm",
 )
 
 _WINDOWS_IO_REPARSE_TAG_NAME_SURROGATE = 0x20000000
@@ -3139,7 +3149,7 @@ def run_pending_storage_migration(
         def _companion_conflict(companion_entry: str) -> StorageMigrationError:
             return StorageMigrationError(
                 "companion_entry_conflict",
-                "目标路径里留有任务账本上次没写完的日志，和要搬过去的账本不是一套，放在一起会损坏账本。"
+                "目标路径里留有账本上次没写完的日志，和要搬过去的账本不是一套，放在一起会损坏账本。"
                 f"请选择空目录后重试: {companion_entry}",
             )
 

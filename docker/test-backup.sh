@@ -62,6 +62,8 @@ make_home() {
     printf 'jukebox\n'   > "$state/jukebox/list.json"
     printf 'watch\n'     > "$state/watch_together/lib.json"
     printf '{}\n'        > "$state/theme_studio/theme.json"
+    printf 'self-db\n'   > "$state/self_settings_ledger.db"
+    printf 'self-wal\n'  > "$state/self_settings_ledger.db-wal"
     printf 'runtime\n'   > "$state/runtimes/ocr.bin"
     printf 'embed\n'     > "$state/embedding_models/model.bin"
     printf 'recent\n'    > "$state/memory/recent.json"
@@ -122,6 +124,8 @@ if sh "$BACKUP" --home "$WORK/t2home" --out "$WORK/t2out" --no-stop >"$WORK/t2.l
                     .local/share/N.E.K.O/jukebox/list.json \
                     .local/share/N.E.K.O/watch_together/lib.json \
                     .local/share/N.E.K.O/theme_studio/theme.json \
+                    .local/share/N.E.K.O/self_settings_ledger.db \
+                    .local/share/N.E.K.O/self_settings_ledger.db-wal \
                     .local/share/N.E.K.O/runtimes/ocr.bin \
                     .local/share/N.E.K.O/embedding_models/model.bin \
                     .local/share/N.E.K.O/instance_access.key \

@@ -5380,3 +5380,61 @@ def test_recovery_fails_closed_when_published_entry_has_no_manifest(tmp_path, mo
 
     assert retry["error_code"] == "migration_rollback_required", retry
     assert (target_root / "workshop" / "mods" / "item.txt").read_bytes() == b"mod"
+
+
+@pytest.mark.unit
+def test_self_settings_ledger_and_wal_migrate_together_and_keep_target_pair_intact(tmp_path):
+    """self_settings_ledger.db and its -wal move together, skip -shm, and never mix across roots."""
+    config_manager = _make_config_manager(tmp_path)
+    source_root = config_manager.app_docs_dir
+    target_root = tmp_path / "target-self-settings" / "N.E.K.O"
+    (source_root / "config").mkdir(parents=True)
+    (source_root / "config" / "characters.json").write_text("source", encoding="utf-8")
+    (source_root / "self_settings_ledger.db").write_bytes(b"self-ledger")
+    (source_root / "self_settings_ledger.db-wal").write_bytes(b"self-wal")
+    (source_root / "self_settings_ledger.db-shm").write_bytes(b"self-shm")
+    create_pending_storage_migration(
+        config_manager,
+        source_root=source_root,
+        target_root=target_root,
+        selection_source="custom",
+    )
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["completed"] is True, result
+    assert (target_root / "self_settings_ledger.db").read_bytes() == b"self-ledger"
+    assert (target_root / "self_settings_ledger.db-wal").read_bytes() == b"self-wal"
+    assert not (target_root / "self_settings_ledger.db-shm").exists()
+    assert {"self_settings_ledger.db", "self_settings_ledger.db-wal"} <= set(
+        result["payload"]["copied_entries"]
+    )
+
+    # When an existing target keeps its own ledger, the source's -wal must not be copied onto it.
+    config_manager2, _src2, tgt2 = _ledger_roots(
+        tmp_path / "keep-target",
+        source={
+            "self_settings_ledger.db": b"source-ledger",
+            "self_settings_ledger.db-wal": b"source-wal",
+        },
+        target={"self_settings_ledger.db": b"target-ledger"},
+        selection_source="legacy",
+    )
+    result2 = run_pending_storage_migration(config_manager2)
+
+    assert result2["completed"] is True, result2
+    assert (tgt2 / "self_settings_ledger.db").read_bytes() == b"target-ledger"
+    assert not (tgt2 / "self_settings_ledger.db-wal").exists()
+
+    # An orphaned non-empty -wal on the target must block copying the source ledger on top of it.
+    config_manager3, _src3, tgt3 = _ledger_roots(
+        tmp_path / "orphan-wal",
+        source={"self_settings_ledger.db": b"source-ledger"},
+        target={"self_settings_ledger.db-wal": b"stray-target-wal"},
+        selection_source="legacy",
+    )
+    result3 = run_pending_storage_migration(config_manager3)
+
+    assert result3["completed"] is False, result3
+    assert result3["error_code"] == "companion_entry_conflict", result3
+    assert not (tgt3 / "self_settings_ledger.db").exists()
