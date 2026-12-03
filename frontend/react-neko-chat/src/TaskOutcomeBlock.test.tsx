@@ -775,6 +775,24 @@ describe('MinimizedChatMessageReport & Compact caption blind-spot fixes', () => 
       expect(getCompactMessagePreview([landedMsg])?.text).toBe('Refactor auth · Fixed token refresh');
       landedView.unmount();
 
+      // When has_prefix completed highlights only duplicate the English fallback of uiNotice,
+      // compact preview deduplicates them just like the card and shows the localized notice.
+      const dedupedPreviewMsg = makeMessage([makeOutcomeBlock({
+        commissionId: 'c-tree-dedup-preview',
+        status: 'completed',
+        title: 'Refactor auth',
+        highlights: ['Landed 2 files.'],
+        uiNotice: {
+          has_prefix: true,
+          parts: [{
+            key: 'agent.hudNotice.treeLanded.files',
+            params: { count: 2 },
+            fallback: 'Landed 2 files.',
+          }],
+        },
+      })]);
+      expect(getCompactMessagePreview([dedupedPreviewMsg])?.text).toBe('Refactor auth · 已将 2 个文件落地到工作目录。');
+
       const blockedMsg = makeMessage([makeOutcomeBlock({
         commissionId: 'c-tree-blocked',
         status: 'blocked',
