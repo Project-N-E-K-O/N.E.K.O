@@ -27,8 +27,12 @@ Pool composition
   archive commit leaves the row in both files (see ``_drop_archive_overlap``).
 
 - **Embedding pool**: facts (active) + reflections (active)
-  Excludes archive (cost + recency window) and *persona* (already rendered
-  into system prompt every turn — re-surfacing it via recall is redundant).
+  Excludes archive (cost + recency window).
+
+- **Persona** (tier ``persona``): in both pools, private scope only, and only
+  the entries the private render leaves out of the system prompt (over its
+  budget; ``PersonaManager.arecall_residency``). The entries it keeps are
+  already in front of the model every turn, so recalling them is redundant.
 
 - **Shared experiences** (``memory/experiences.py``, tier ``experience``):
   in both pools when the caller passes ``experience_store``. Private scope
@@ -40,8 +44,7 @@ Pipeline
 ========
 1. Hard filter — reuse ``MemoryRecallReranker._hard_filter`` to drop
    ``score<0`` / suppressed / terminal-status reflections / protected
-   persona (last one is a no-op since persona never enters the pool, kept
-   for defensive parity).
+   persona (applies to the left-out persona entries in the pool).
 2. BM25 path — tokenize query + each doc via ``memory.persona._extract_keywords``
    (2/3-gram for CJK, whitespace split for Latin — covers zh/ja/ko/en
    uniformly without per-language tokenizers), score with standard Okapi
