@@ -1,6 +1,6 @@
 # 喵能力（NekoPower）重写设计
 
-状态：已批准方向的提案。第 16 节的第 1 个 PR（内置运行时，`nekopower/runtime/`）、第 2 个 PR（宿主新部件，`nekopower/host/`）、第 3 个 PR（接主对话）、第 4 个 PR（键鼠与浏览器，`nekopower/builtin/`）、第 5 个 PR（使魔空间与插件共享空间）和第 6 个 PR 的后端（dsh 运行时，`nekopower/dsh/`）已实现，落地时的出入分别见 8.9、6.9、6.10、11.9、12.5 和 9.1 节；其余尚未实现。六个 PR 之后的新方向「一切皆会话」（会话从委托里拆出来）的第 1 个 PR（会话本身）和第 2 个 PR（会话上的功能）也已实现，见第 17 节；正文里和它不一致的说法（「会话号就是委托号」「候选入口列进工具清单」「委托结束 30 天后清」等）已就地改过或标了去处，以第 17 节为准。写于 2026-11-11。同日修订：派工部分改成「任务大脑」方案（第 2、4、5、6、10、12 节相应改写），原来「主对话自己记委托号、每件事都开使魔」的写法作废。
+状态：已批准方向的提案。第 16 节的第 1 个 PR（内置运行时，`nekopower/runtime/`）、第 2 个 PR（宿主新部件，`nekopower/host/`）、第 3 个 PR（接主对话）、第 4 个 PR（键鼠与浏览器，`nekopower/builtin/`）、第 5 个 PR（使魔空间与插件共享空间）和第 6 个 PR 的后端（dsh 运行时，`nekopower/dsh/`）已实现，落地时的出入分别见 8.9、6.9、6.10、11.9、12.5 和 9.1 节；其余尚未实现。六个 PR 之后的新方向「一切皆会话」（会话从委托里拆出来）的第 1 个 PR（会话本身）和第 2 个 PR（会话上的功能）也已实现，见第 17 节；正文里和它不一致的说法（「会话号就是委托号」「候选入口列进工具清单」「委托结束 30 天后清」等）已就地改过或标了去处，以第 17 节为准。2026-12-03 核对：原先标「没做」的 12.3 节（她自己写插件）、12.4 节（她改自己的设置）和第 13 节四位一体的第一批界面也已落地，汇总见第 19 节；本文整体是「方向已批准的提案 + 各 PR 的落地记录」，现行行为以代码和测试为准。写于 2026-11-11。同日修订：派工部分改成「任务大脑」方案（第 2、4、5、6、10、12 节相应改写），原来「主对话自己记委托号、每件事都开使魔」的写法作废。
 
 本文是重写 agent 模块的设计稿。界面名是喵能力（NekoPower），原来叫猫爪（NekoClaw）；代码里的包名、路由、环境变量和数据目录也已改成 `nekopower`（原来是 `nekoclaw`）。「已定」的条目是 owner 拍过板的，实现时不再重新讨论；「待定」的条目在第 15 节集中列出。代码落地后以代码和测试为准。
 
@@ -1317,6 +1317,8 @@ Claude Code 和 dsh 也是这个形态：Claude Code 的键鼠、浏览器各是
 
 ### 12.3 她自己写插件
 
+（2026-12-03：已由 #4289、#4290 落地，做法和下面的设想有出入，见第 19 节。下面保留原设想。）
+
 目标是「给自己写一个能查快递的插件」这类事开箱即用。它是一个普通的委托：她派发，任务大脑交给使魔。现成的基础：
 
 - 插件工作台：建项目并登记、发布前检查。登记的项目当源码插件加载，不自动启动。
@@ -1334,6 +1336,8 @@ Claude Code 和 dsh 也是这个形态：Claude Code 的键鼠、浏览器各是
 
 ### 12.4 她改自己的设置
 
+（2026-12-03：已由 #4389、#4390、#4391、#4395 落地，代码在主服务的 `main_logic/self_settings/`，不在喵能力宿主里；`proactive_controller` 插件已删除、收进宿主。见第 19 节。下面保留原设想。）
+
 先例是内置的 `proactive_controller` 插件，它经主服务接口改主动搭话的设置。
 
 - 一张设置白名单登记在能力清单里：每项带给模型看的说明、类型和取值范围、风险级。读写都走现有接口，不直接改文件。
@@ -1347,7 +1351,7 @@ Claude Code 和 dsh 也是这个形态：Claude Code 的键鼠、浏览器各是
 
 ### 12.5 落地说明（第 5 个 PR）
 
-代码在 `nekopower/host/space.py`（使魔空间的文件）、`nekopower/host/space_keeper.py`（复盘和整理）、`nekopower/host/paths.py`（`SpacePaths`），接线在 `nekopower/host/task_agents/`（使魔空间摘要在 `opening.py`）和 `service.py`；提示词在 `config/prompts/prompts_nekopower_space.py`，上限在 `config/nekopower_settings.py`（`SPACE_*`、`TASK_AGENT_REVIEW_*`）。下面是和 12.1、12.2 节最初的写法不一样、或那里没写到的地方，以这里和代码为准。12.3、12.4 节没有做。
+代码在 `nekopower/host/space/`（使魔空间的文件，`TaskAgentSpace` 在 `manager.py`）、`nekopower/host/space_keeper.py`（复盘和整理）、`nekopower/host/paths.py`（`SpacePaths`），接线在 `nekopower/host/task_agents/`（使魔空间摘要在 `opening.py`）和 `service.py`；提示词在 `config/prompts/prompts_nekopower_space.py`，上限在 `config/nekopower_settings.py`（`SPACE_*`、`TASK_AGENT_REVIEW_*`）。下面是和 12.1、12.2 节最初的写法不一样、或那里没写到的地方，以这里和代码为准。12.3、12.4 节这个 PR 没有做（后来另有 PR 落地，见第 19 节）。
 
 **目录为什么分成两棵**
 
@@ -1468,7 +1472,7 @@ Claude Code 和 dsh 也是这个形态：Claude Code 的键鼠、浏览器各是
 
 ### 12.6 落地说明（经验的依据、被观察到几次和过期；仓库自带的 agent 文档）
 
-「一切皆会话」这批 PR 里的第 4 个（owner 2026-11-15 到 11-18 定的方向）。代码在 `nekopower/host/space.py`（判断和存放）、`space_keeper.py`（复盘的条目、整理里查依据）、`nekopower/host/repo_docs.py`（仓库文档清单）、`nekopower/runtime/tools/host_tools.py` 和 `config/prompts/prompts_nekopower_tools.py`（`note_lesson` 的两项参数）；设置在 `config/nekopower_settings.py`（`SPACE_EVIDENCE_*`、`SPACE_SEEN_*`、`SPACE_HELD_*`、`SPACE_REMOVED_*`、`REPO_DOCUMENT*`）。使魔空间没有上线过，没有存量数据，所以没有做兼容和迁移。12.5 节里和这里不一样的地方，以这里为准。owner 2026-11-18 答了开 PR 时待定的五件事（复盘输出加依据项、没生效的经验改成待定条目文件、工作目录外的依据在一律允许读外面时才核对、使魔自己确认猜测、上限整体放宽），下面是照答复改完以后的样子；答复列在本节最后。
+「一切皆会话」这批 PR 里的第 4 个（owner 2026-11-15 到 11-18 定的方向）。代码在 `nekopower/host/space/`（判断和存放）、`space_keeper.py`（复盘的条目、整理里查依据）、`nekopower/host/repo_docs.py`（仓库文档清单）、`nekopower/runtime/tools/host_tools.py` 和 `config/prompts/prompts_nekopower_tools.py`（`note_lesson` 的两项参数）；设置在 `config/nekopower_settings.py`（`SPACE_EVIDENCE_*`、`SPACE_SEEN_*`、`SPACE_HELD_*`、`SPACE_REMOVED_*`、`REPO_DOCUMENT*`）。使魔空间没有上线过，没有存量数据，所以没有做兼容和迁移。12.5 节里和这里不一样的地方，以这里为准。owner 2026-11-18 答了开 PR 时待定的五件事（复盘输出加依据项、没生效的经验改成待定条目文件、工作目录外的依据在一律允许读外面时才核对、使魔自己确认猜测、上限整体放宽），下面是照答复改完以后的样子；答复列在本节最后。
 
 **`note_lesson` 多了两项**
 
@@ -1673,7 +1677,7 @@ token 数是本地按 `count_tokens` 数的。
 
 ### 12.7 落地说明（用模型的定期整理）
 
-「一切皆会话」这批 PR 里的第 5 个。owner 2026-11-18 的话：要有定期整理（去重、合并、消歧、去除过时），类似 autodream 但是我们自己的版本，那时可以合并同类项并确认复现。代码在 `nekopower/host/space_keeper.py`（`SpaceKeeper._consolidate`、`_look_over`、`_consolidate_messages`）和 `nekopower/host/space.py`（`TaskAgentSpace.read_layer`、`tidy_entries` 和它下面的 `_tidy_*`）；提示词在 `config/prompts/prompts_nekopower_space.py`（`SPACE_CONSOLIDATE_*`）；设置在 `config/nekopower_settings.py`（`SPACE_CONSOLIDATE_*`）；模型档位 `TIER_CONSOLIDATE`（`decision.py`，`summary` 模型，计量类型 `task_agent_consolidate`，和复盘、归档总结一样不计入使魔的每日额度）。
+「一切皆会话」这批 PR 里的第 5 个。owner 2026-11-18 的话：要有定期整理（去重、合并、消歧、去除过时），类似 autodream 但是我们自己的版本，那时可以合并同类项并确认复现。代码在 `nekopower/host/space_keeper.py`（`SpaceKeeper._consolidate`、`_look_over`、`_consolidate_messages`）和 `nekopower/host/space/tidy.py`（`TaskAgentSpace.read_layer`、`tidy_entries` 和它下面的 `_tidy_*`）；提示词在 `config/prompts/prompts_nekopower_space.py`（`SPACE_CONSOLIDATE_*`）；设置在 `config/nekopower_settings.py`（`SPACE_CONSOLIDATE_*`）；模型档位 `TIER_CONSOLIDATE`（`decision.py`，`summary` 模型，计量类型 `task_agent_consolidate`，和复盘、归档总结一样不计入使魔的每日额度）。
 
 **什么时候做**
 
@@ -1750,7 +1754,7 @@ token 数是本地按 `count_tokens` 数的。
 - **同一个信息，四种界面**：语音（她说出来的话）、文本对话（聊天窗里的字）、HUD（委托板、问话卡、小球这类随手看一眼的）、使魔详文（喵能力界面里的完整原文，比如完整命令、对话记录）。四处说的是同一件事，只是详略不同。会展示信息的功能（问话、汇报、进度、叫停回执）都要写明这四处各显示什么，不只做其中一处。已有的例子：使魔等回话时的几个作答入口（17.16 节）。
 - **同一个角色，四种形象**：Live2D、3D、GIF、猫咪。这里的「模型」指形象，不是大语言模型。不管用户选哪种形象，都是同一个她，功能不能只在某一种形象下能用。
 - 和之前说法的关系：owner 2026-11-26 说过问话、通知这类信息以后做成「语音播报、面板显示、后台 agent 用的信息一本体三呈现」。本节按 2026-11-27 的四种界面写；给后台 agent 读的那一份和这四种怎么对应，待定。
-- 这是方向，不是落地说明：四处各自的详略规则、口头和原文怎么对应，都还没定。
+- 这是方向，不是落地说明：四处各自的详略规则、口头和原文怎么对应，都还没定。（2026-12-03：第一批已由 #4375（后端）、#4374（前端）落地，见第 19 节。）
 
 ### 13.1 落地说明（界面第 1 个 PR：喵能力界面、使魔空间、使魔运行时）
 
@@ -2115,7 +2119,7 @@ owner 定的上限是六个。每个 PR 合并后应用都照常可用，按顺�
 2. **宿主新部件**。任务大脑（台账、任务偏好、能力清单、决策模型的两轮、查询）、驱动接口、使魔管理、能力网关（旧插件入口和 MCP 工具）、权限。挂进现有 agent 进程但不接主对话，旧路径照常。先补插件契约测试。
 3. **切换与界面**。主对话两个工具和开场提示的改动、处理中气泡、旁听检查、改口提醒、汇报回流、换会话注入改读台账；键鼠和浏览器先包着旧实现接进网关；删旧判断器、通道分派、OpenClaw。委托板、开关面板、控制台改名和新增页面，八种语言，连同新手教程。实测各家模型的调用顺序和工具往返延迟；更新 `docs/plugins` 里讲 Agent 怎么选插件的段落。落地时界面只做了最小改动，委托板和控制台的新页面没做，见 6.10 节。
 4. **键鼠与浏览器**。改成使魔循环里的两组细粒度工具，删 `brain/` 里的旧实现；浏览器直接走调试协议，按第 11 节统一，不再随包带浏览器，去掉 browser-use 和运行期的 Playwright；主仓库这一半的横幅事件和 Esc 叫停入口。落地说明见 11.9 节。
-5. **使魔空间与插件共享空间**。守则、索引、复盘、归档；插件共享目录和声明。落地说明见 12.5 节。控制台的「使魔空间」页随前端 PR（这个 PR 只有宿主上的接口）；写插件的工具组和设置能力（12.3、12.4 节）没有并进来，待 owner 定。
+5. **使魔空间与插件共享空间**。守则、索引、复盘、归档；插件共享目录和声明。落地说明见 12.5 节。控制台的「使魔空间」页随前端 PR（这个 PR 只有宿主上的接口）；写插件的工具组和设置能力（12.3、12.4 节）没有并进来，待 owner 定（后来各自另开 PR 落地，见第 19 节）。
 6. **dsh**。驱动、下载和卸载、控制台「使魔运行时」页和 dsh 插件管理。owner 2026-11-15 定：这个 PR 只做后端（驱动、选运行时、下载和卸载、只读的插件清单，以及宿主上给界面用的接口），落地说明见 9.1 节；「使魔运行时」页随前端 PR（13.1 节）；dsh 插件的安装、配置还没做。
 
 第 4 个之后有一个补的 PR（owner 2026-11-14 定另开，不算在这六个里）：两组内置工具从默认全列改成用到才加载，见 11.4 和 11.9 节。
@@ -3290,7 +3294,7 @@ owner 要的面板参考了 Antigravity 的 Swarm：成员之间的线（做完�
 - 问话的汇报（outbox，`send_report`）：`proactive_message` 上多带 `question`、`title`、`route`。主服务器照旧把那句话交给她转述，同时给聊天窗推一帧 `nekopower_question`。两样在同一个事件上，卡片不会在她那句话没送到时单独出现。
 - 委托离开 `waiting_user` 时，`_on_commission_change` 再发一个不带问题的 `nekopower_question`，带上它刚才问的那条的编号（台账在委托不再等时就把问话清掉了，编号由这个进程自己记着）。带编号是因为开卡和关卡走两条路：批准之后紧跟着又问一条时，上一条的「已结束」可能晚到，不带编号会把新卡关掉。task agent 自己起的 task agent 也发（HUD 不列它们，问话卡照出）。
 
-给页面的问话经过 `reports.page_question`：权限问话多一行 `line`（就是她转述时用的那套措辞，按委托的语言，不带选项），以及 `line_cut`（这一行里的命令或路径被截过）。页面不用再各抄一份 8 种语言的权限措辞。
+给页面的问话经过 `reports.page_question`：权限问话多一行 `line`（就是她转述时用的那套措辞，按委托的语言，不带选项），以及 `line_cut`（这一行里的命令或路径被截过）。页面不用再各抄一份 8 种语言的权限措辞。（#4395 起改了：权限问话带结构化字段 `wording`、`subject`、`subject_cut` 等，`line` / `line_cut` 只是一份英文兜底，传进来的 `lang` 不再起作用，页面用自己的语言包拼这一行。）
 
 `GET /console/questions` 列出现在还在等的问话（同样经过 `page_question`）。页面打开得晚、或者连接断过，推送就错过了；连上时读一次，答晚了（409）以后也读一次。
 
@@ -3312,11 +3316,11 @@ owner 要的面板参考了 Antigravity 的 Swarm：成员之间的线（做完�
 **没动的。** 回答怎么读（`decision.py`）、权限怎么判（`PermissionGate`）、插件契约、她转述问话的那句话。主对话里打字回答照旧。
 
 **已知边界。**
-- task agent 自己起的 task agent 的问话，HUD 上看不到（HUD 只列最外层的委托）；聊天窗的问话卡和使魔面板能答。
+- task agent 自己起的 task agent 的问话，HUD 上看不到（HUD 只列最外层的委托）；聊天窗的问话卡和使魔面板能答。（#4139 起已能：外层任务推送带 `sub_questions`，HUD 在外层任务卡下方用连线挂出子使魔的问话直接作答，几只同时问时先问的展开、其余收成一行。）
 - 聊天窗的问话卡不进聊天记录：页面刷新后已经答过的卡片不再显示，还在等的会重新读出来。
-- `line` 按委托的语言写，不跟界面语言；两者不一致时卡片上这一行是委托的语言。
+- `line` 按委托的语言写，不跟界面语言；两者不一致时卡片上这一行是委托的语言。（#4133 起改为跟界面语言；#4395 后 `page_question` 只给结构化字段（`wording`、`subject`、`subject_cut` 等）加一份英文兜底的 `line` / `line_cut`，页面用自己的语言包拼这一行。）
 - 用户用按钮答了以后，她不会被另外告知；她每一轮看到的「还在等什么」来自台账，那条问话自然不在了。
-- 聊天窗缩成小球时没有提示有问话在等，HUD 和使魔面板照常显示。
+- 聊天窗缩成小球时没有提示有问话在等，HUD 和使魔面板照常显示。（#4134 起小球上挂角标、不自动展开，外壳标 `data-nekopower-ask-waiting`，并派发 `react-chat-window:nekopower-ask-waiting-change` 给桌面壳；#4374 又把角标扩成按任务状态分四色。）
 
 ### 17.17 落地说明（分诊：回答、叫停、补充改由小模型读）
 
@@ -4216,3 +4220,46 @@ dsh 运行时里 dsh 自带的那套子代理没有开（`nekopower/dsh/profile.
 
 1. 第 3 步（使魔自己的动作）：做按需入口，按「使魔这一层的唯一入口」来设计，先只挂编制那一组（交出去、合并、淘汰、改职能、请求配老大、成家族）。现有工具一个不动，所以没有旧行为可回归。
 2. 紧接着的一个 PR（工具纠正）：子使魔做薄（上表「纠正以后」一列）；找会话、读会话、写信、问一句、定时唤醒和目标那三个搬进按需入口。每次请求预计省 2200 token 左右。这一个要成对实测，拿不准的有两件：会话工具改成按需以后，小模型会不会不去找以前办过这件事的会话、直接重做；组队去掉「等」以后，猫老大会不会队伍还没交回就提前汇报。（已落地，17.23：成员实际每次请求少带约 2220 token；两件拿不准的事各做了一样：提前汇报有一道不靠模型的拦截（自己起的子使魔还在办时报办完被拒）；找以前的会话是宿主在开头给线索，只在编排器算出过候选时才有，去不去读仍然看模型。）
+
+## 19. 2026-12-03 状况（近 21 天合并的、本文正文没写全的）
+
+这一节只列事实和 PR 号，细节以代码和测试为准；正文对应处已加了指向这里的注。已经在正文里就地写过的（如 #4169 总开关单独即算开着、#4192 磁盘空间管理、#4224 截图滞回淘汰、#4245 使魔空间增强、#4246 无头浏览器轨、#4264 截屏局部裁剪、`task_agents/` 拆成包）不再重复。
+
+**12.3 她自己写插件（#4289、#4290）**
+- 插件工作台的项目记录多了「所属使魔项目」和「开发中」两项；开发中的插件不进任务大脑、不注册进主对话的工具，也不被自动热重载（`plugin/server/application/plugins/` 的 `project_sources.py`、`hot_reload_service.py`、`lifecycle_service.py`）。
+- 写插件的使魔项目目录在 `<数据根>/plugin_dev/<项目名>`，或接手的那个插件自己的目录（`nekopower/host/families.py`）。
+- 工具组是 `more_tools` 里的 `plugins` 组，按需加载：`plugin_list`、`plugin_create`、`plugin_adopt`、`plugin_check`、`plugin_run`、`plugin_try`、`plugin_dev_mode`，都是包插件服务器现成的工作台和插件管理接口（`nekopower/host/plugin_dev.py`）。只能动绑在调用者自己项目下的插件。
+- 新权限类 `plugin_run`（`plugin_run` 启动或重载、`plugin_check` 检查都归它，默认先问）；装 Python 依赖前列给用户看（`plugin_dependencies`，不是设置里的一类，不记成规则）。见 `nekopower/host/permissions.py`。
+- 写插件的指南用脚手架自带的 `AGENTS.md` 和 `neko-plugin` 技能，使魔用文件工具读；不是原设想的「任务大脑把随包指南交给使魔」。
+
+**12.4 她改自己的设置（#4389、#4390、#4391、#4395）**
+- 引擎在主服务 `main_logic/self_settings/`（白名单 `registry.py`、确认卡片 `cards.py`、冲突检查 `conflicts.py`、改动台账 `ledger.py`），提示词在 `config/prompts/prompts_self_settings.py`。不经喵能力宿主，也不是一个使魔委托。
+- 主对话的内置工具 `self_settings`，两个参数：`action`（`list` / `get` / `set` / `undo`）和一句自然语言 `request`。
+- 风险分级 `low`、`medium`、`persona`、`guided`、`denied`（`RiskTier`）。
+- 回滚和历史走 `/api/self-settings`（`GET /changes`、`GET /questions`、`POST /changes/{change_id}/rollback`），控制台有「设置变更」页签（`SettingChangesTab.vue`）。
+- 多窗口的对话设置变更经 WebSocket 热刷新（#4389）。
+- `proactive_controller` 插件已删除，功能收进宿主（#4390）。
+- 卡片上给用户看的文案不再由后端提示词带，改为结构化字段加前端八语包（#4395）。
+
+**第 13 节四位一体，第一批（#4375 后端、#4374 前端）**
+- 汇报改为一份规则清洗过的口语简报 `spoken_brief`（上限 250 token）交给她，完整原文落进台账附表 `commission_archives`（台账 schema 当时升到 v15，现在是 v16）。
+- 聊天窗新增使魔结果的伴随卡（`task_outcome` block，`task_outcome_stage` / `task_outcome_commit`）。
+- HUD 问话分三档，毛线球（小球）按任务状态挂四色角标，小球上可悬停预览。
+- 控制台新增委托详文页，读 `GET /console/commissions/{id}`、`/events`、`/diff`、`/plan`、`/artifacts` 几个只读端点。
+- 计划确认（`exit_plan_mode`）口头只转述标题和步数，计划全文看详文页。
+
+**主对话侧**
+- 喵能力总开关关着时，她有 `enable_nekopower` 工具：在聊天里出一张问话卡，用户点同意后打开喵能力（#4155，`main_logic/nekopower_enable.py`）。连续两次点「不」后冷却一段时间。远程后端部署时这个工具不出卡，直接回 `ENABLE_REMOTE` 错误（远程部署下主服务器拒掉 agent 命令，卡片答不了），所以远程部署不能从聊天里打开喵能力。
+- 内置信使猫：1:1 绑在对话上的只读 dialogue 档使魔；喵能力开着时主动搭话走它（agent 进程的 `POST /nekopower/dialogue/proactive_turn`），关着时仍走旧的单轮链路，开着但信使猫不可用、超时或出错时也回退旧链路（#4376）。
+
+**运行时和宿主**
+- 定时任务：宿主内置 cron 调度器（`nekopower/host/cron.py`，任务存在台账 `cron_jobs` 表，默认被动投递），控制台有「定时任务」页签（`CronTab.vue`）（#4245、#4296）。
+- 运行时自带工具新增 `monitor`、`enter_plan_mode` / `exit_plan_mode`、目标的独立停止评审等（#4259；工具在 `nekopower/runtime/tools/`）。
+- 系统提示词重写，加了静态 / 动态两段的缓存边界 `SYSTEM_PROMPT_DYNAMIC_BOUNDARY`（#4244）。
+- 备用模型槽 `TASK_AGENT_FALLBACK_MODEL_SLOT`（默认空）、只读工具流式派发、子进程环境变量剥离敏感令牌（#4293）。
+- 单轮工具调用上限 `TASK_AGENT_MAX_TOOL_CALLS_PER_TURN = 100`（#4303）。
+- 使魔产出的本地图片经受控通道在主对话里内联显示（#4291，`nekopower/host/media_artifacts.py`）。
+
+**仍未定或未核实的**
+- 第 13 节四位一体里「给后台 agent 读的那一份」怎么对应四种界面，仍未定。
+- 12.3 原设想里「过了检查、用户点同意才进能力清单」和「启动失败自动停用」这两条，这次没有逐条对照代码，以代码为准。

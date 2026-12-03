@@ -1,5 +1,7 @@
 # Public Knowledge
 
+> **Status: current contract.** Describes the knowledge subsystem on `main`; the module ownership table was checked against the code on 2026-12-03.
+
 Public knowledge is reference material the user imports as packs: meme explanations, setting notes, encyclopedia-style entries, dialogue or writing examples. It is not memory. Nothing in it is about the user or a character, and nothing the user says is ever written into it.
 
 ## Principle: data isolation, process co-location
@@ -57,7 +59,10 @@ to that owner; they do not clone its registry, model, locks, queues or snapshots
 
 | Module | Responsibility | Ownership boundary |
 | --- | --- | --- |
-| `services/knowledge/service.py` | Startup/recovery, source/import/export admission, removal, policy writes, registry/SQLite commit and rollback, management reads | Owns the shared write lock, registry and vector publication, model state, worker pools, query embedding admission, query leases and background task lifetimes |
+| `services/knowledge/service.py` — `KnowledgeService` | Construction, start/stop, startup recovery and reconciliation, job persistence, the shared lock helper and registry record updates; composes the three mixins below | Owns the shared write lock, registry and vector publication, model state, worker pools, query embedding admission, query leases and background task lifetimes |
+| `services/knowledge/_service_packs.py` — `_KnowledgePacksMixin` | Pack policy switches, pack/subscription/source removal, source preview/commit/restore, export and import entry methods | Methods of `KnowledgeService`; state stays on the service instance |
+| `services/knowledge/_service_jobs.py` — `_KnowledgeJobsMixin` | Import/export admission, staging, the job loop and job lifecycle (cancel, discard, retry), commit/rollback checks, subscription state | Methods of `KnowledgeService`; state stays on the service instance |
+| `services/knowledge/_service_vectors.py` — `_KnowledgeVectorsMixin` | Vector snapshot publication and refresh, replanning, query/turn-context entry points, query leases, entry/pack listings and status | Methods of `KnowledgeService`; state stays on the service instance |
 | `services/knowledge/querying.py` — `QueryEngine` | Tool lookup/sample and passive turn context, candidate filtering, fusion and rendering | Uses the service's query lease and current snapshots; thresholds and query budgets live here |
 | `services/knowledge/indexing.py` — `VectorIndexer` | Background batches and duty pauses, retained archive seeds and vector refresh orchestration | Scheduling constants live here; the service publishes matrix/key pairs, registers the single refresh task, validates model compatibility and coordinates transactional replanning/capacity |
 | `services/knowledge/exports.py` — `ExportManager` | Export format and frozen job identity, snapshot validation, publication, download and explicit export deletion | Submits jobs to runtime-owned admission/queueing; publication keeps the original cancellation gate, persistence and reference accounting |
@@ -65,7 +70,9 @@ to that owner; they do not clone its registry, model, locks, queues or snapshots
 | `services/knowledge/pack_files.py` | Bounded canonical-pack reads, file identity and verified history copies | Callers retain path selection, locking and retention decisions |
 | `services/knowledge/importing/commit_policy.py` | Pure construction of the next pack registry record, including disclosure defaults and retained user choices | Receives the checked pack/job, previous record and time; performs no IO, admission or publication |
 
-Import, source removal and startup recovery deliberately remain together where
+Since PR #4218 the `KnowledgeService` methods are spread over `service.py` and
+the three `_service_*.py` mixin modules; this was a file split with no behavior
+change, and the mixins are not separate objects. Import, source removal and startup recovery deliberately remain together where
 they coordinate one registry/SQLite transaction. Splitting these writes into
 independent managers would obscure arrival ordering, shared capacity and rollback.
 The query thread lease and detached writer tracking also stay with the runtime
