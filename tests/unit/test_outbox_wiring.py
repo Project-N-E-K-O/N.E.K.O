@@ -19,7 +19,14 @@ from utils.llm_client import AIMessage, HumanMessage
 
 @pytest.fixture(autouse=True)
 def _isolate_prompt_locale_sidecar(monkeypatch, tmp_path):
+    from app import memory_server
     from app.memory_server import locale_state
+
+    # Snapshot and restore module globals overwritten by _install_fresh_memory_state()
+    # so MagicMock config managers never leak to later tests in the same xdist worker.
+    monkeypatch.setattr(memory_server.runtime, "outbox", memory_server.runtime.outbox)
+    monkeypatch.setattr(memory_server.runtime, "_config_manager", memory_server.runtime._config_manager)
+    monkeypatch.setattr(memory_server.outbox_infra, "_replay_semaphore", memory_server.outbox_infra._replay_semaphore)
 
     locale_path = tmp_path / "prompt_locale.json"
     monkeypatch.setattr(locale_state, "_locale_path", lambda _name: str(locale_path))

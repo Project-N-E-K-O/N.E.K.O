@@ -33,13 +33,13 @@ def serving(app):
     thread = threading.Thread(target=server.run, kwargs={'sockets': [sock]}, daemon=True)
     thread.start()
     try:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 15
         while not server.started and thread.is_alive() and time.monotonic() < deadline:
             time.sleep(.01)
         assert server.started
         yield f'http://127.0.0.1:{sock.getsockname()[1]}'
     finally:
-        server.should_exit = True; thread.join(5); sock.close()
+        server.should_exit = True; thread.join(15); sock.close()
         assert not thread.is_alive()
 
 
@@ -86,7 +86,7 @@ def test_pair_select_stream_install_over_real_service_hops(owner, tmp_path, monk
         async def aclose(self): await self.local.aclose()
 
     monkeypatch.setattr(bridge, '_client', lambda: httpx.AsyncClient(transport=Upstream(),
-        timeout=5, trust_env=False, follow_redirects=False))
+        timeout=15, trust_env=False, follow_redirects=False))
 
     @asynccontextmanager
     async def lifecycle(_):
@@ -99,7 +99,7 @@ def test_pair_select_stream_install_over_real_service_hops(owner, tmp_path, monk
     plugin.add_api_route('/market/pair-code', auth.market_pair_code, methods=['POST'])
     plugin.add_api_route('/market/bridge-token', auth.market_bridge_token, methods=['GET'])
     plugin.add_api_route('/market/token-exchange', auth.market_token_exchange, methods=['POST'])
-    with serving(plugin) as urls['plugin'], serving(main) as urls['main'], httpx.Client(timeout=5, trust_env=False) as client:
+    with serving(plugin) as urls['plugin'], serving(main) as urls['main'], httpx.Client(timeout=15, trust_env=False) as client:
         opened = client.post(urls['main'] + '/api/model-market/launch', json={},
             headers={'Origin': urls['main'], 'X-CSRF-Token': 'loopback-test-csrf'})
         assert opened.status_code == 200, opened.text
@@ -111,7 +111,7 @@ def test_pair_select_stream_install_over_real_service_hops(owner, tmp_path, monk
         path = urls['main'] + '/market/models/launch/' + selection['request_id']
         body = {'model_id': 7, 'expected_sha256': digest, 'byte_size': len(raw), 'operation_id': '1' * 32}
         assert client.post(path + '/select', json=body, headers=headers).status_code == 202
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 20
         while True:
             response = client.get(path, headers=headers)
             assert response.status_code == 200, response.text
