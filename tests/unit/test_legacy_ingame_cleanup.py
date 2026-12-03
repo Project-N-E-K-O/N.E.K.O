@@ -2382,32 +2382,40 @@ def test_split_clauses_handles_nul_bytes_and_extract_ignores_game_words_inside_q
         _fact("m0", "在 Terraria 里建了传送塔", created=day_quoted),
         _fact("m1", 'I watched "Before the Game Was Over".', created=day_quoted),
         _fact("m2", "我看了电影《鱿鱼游戏》。", created=day_quoted),
+        _fact("m_novel", "在《三体》里读到黑暗森林法则", created=day_quoted),
         _fact("m3", "在游戏里击败了地下城 Boss", created=day_quoted),
     ]
     raw_movie = [
         {"index": 0, "action": "archive_cold", "title": "Terraria", "title_source": "explicit", "unknown_title": False},
         {"index": 1, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
         {"index": 2, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
-        {"index": 3, "action": "archive_cold", "title": "Terraria", "title_source": "same_day_context", "unknown_title": False},
+        {"index": 3, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
+        {"index": 4, "action": "archive_cold", "title": "Terraria", "title_source": "same_day_context", "unknown_title": False},
     ]
     out_movie = legacy_ingame_cleanup.validate_batch_decisions(batch_movie, raw_movie)
     assert out_movie is not None
     assert out_movie["m3"]["action"] == "archive_cold"
     assert out_movie["m3"]["title"] == "Terraria"
 
-    batch_game_quote = [
-        _fact("g0", "在 Terraria 里建了传送塔", created=day_quoted),
-        _fact("g1", 'playing "Before Your Eyes"', created=day_quoted),
-        _fact("g2", "在游戏里击败了地下城 Boss", created=day_quoted),
-    ]
-    raw_game_quote = [
-        {"index": 0, "action": "archive_cold", "title": "Terraria", "title_source": "explicit", "unknown_title": False},
-        {"index": 1, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
-        {"index": 2, "action": "archive_cold", "title": "Terraria", "title_source": "same_day_context", "unknown_title": False},
-    ]
-    out_game_quote = legacy_ingame_cleanup.validate_batch_decisions(batch_game_quote, raw_game_quote)
-    assert out_game_quote is not None
-    assert out_game_quote["g2"]["action"] == "keep" and out_game_quote["g2"]["unknown_title"] is True
+    for sample_id, keep_text in (
+        ("g1_en", 'playing "Before Your Eyes"'),
+        ("g1_gacha", "在《游戏王：大师决斗》里抽到了稀有卡"),
+        ("g1_act", "在《动物森友会》里抓了蝴蝶"),
+        ("g1_play", "玩《星海工坊》很解压"),
+    ):
+        batch_game_quote = [
+            _fact("g0", "在 Terraria 里建了传送塔", created=day_quoted),
+            _fact(sample_id, keep_text, created=day_quoted),
+            _fact("g2", "在游戏里击败了地下城 Boss", created=day_quoted),
+        ]
+        raw_game_quote = [
+            {"index": 0, "action": "archive_cold", "title": "Terraria", "title_source": "explicit", "unknown_title": False},
+            {"index": 1, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
+            {"index": 2, "action": "archive_cold", "title": "Terraria", "title_source": "same_day_context", "unknown_title": False},
+        ]
+        out_game_quote = legacy_ingame_cleanup.validate_batch_decisions(batch_game_quote, raw_game_quote)
+        assert out_game_quote is not None
+        assert out_game_quote["g2"]["action"] == "keep" and out_game_quote["g2"]["unknown_title"] is True
 
 
 def test_upsert_keyed_enforces_legacy_capacity_atomically_under_store_lock(tmp_path, monkeypatch):
@@ -2430,7 +2438,22 @@ def test_upsert_keyed_enforces_legacy_capacity_atomically_under_store_lock(tmp_p
 
     entered = threading.Event()
     release = threading.Event()
+    legacy_waiting = threading.Event()
     orig_write = store._write
+    orig_lock = store._lock
+    legacy_ident: dict[str, int] = {}
+
+    class _LockProxy:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __enter__(self):
+            if threading.get_ident() == legacy_ident.get("id"):
+                legacy_waiting.set()
+            return self._inner.__enter__()
+
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            return self._inner.__exit__(exc_type, exc_val, exc_tb)
 
     def _delayed_concurrent_write(char_name: str, state: dict, *, create_dir: bool = True):
         if any(c.get("upsert_key") == "watch:vid-concurrent" for c in state.get("experiences") or ()):
@@ -2439,6 +2462,7 @@ def test_upsert_keyed_enforces_legacy_capacity_atomically_under_store_lock(tmp_p
         return orig_write(char_name, state, create_dir=create_dir)
 
     monkeypatch.setattr(store, "_write", _delayed_concurrent_write)
+    monkeypatch.setattr(store, "_lock", lambda char_name: _LockProxy(orig_lock(char_name)))
 
     results: dict[str, tuple[str, str]] = {}
     errors: list[BaseException] = []
@@ -2459,6 +2483,7 @@ def test_upsert_keyed_enforces_legacy_capacity_atomically_under_store_lock(tmp_p
             errors.append(exc)
 
     def _writer_legacy():
+        legacy_ident["id"] = threading.get_ident()
         try:
             results["legacy"] = store.upsert_keyed(
                 NAME,
@@ -2478,12 +2503,13 @@ def test_upsert_keyed_enforces_legacy_capacity_atomically_under_store_lock(tmp_p
 
     t_user = threading.Thread(target=_writer_concurrent)
     t_user.start()
-    assert entered.wait(timeout=5.0)
-
-    t_legacy = threading.Thread(target=_writer_legacy)
-    t_legacy.start()
-    threading.Event().wait(timeout=0.05)
-    release.set()
+    try:
+        assert entered.wait(timeout=5.0)
+        t_legacy = threading.Thread(target=_writer_legacy)
+        t_legacy.start()
+        assert legacy_waiting.wait(timeout=5.0)
+    finally:
+        release.set()
 
     t_user.join(timeout=5.0)
     t_legacy.join(timeout=5.0)
@@ -2593,3 +2619,140 @@ async def test_restore_persists_owed_capture_before_final_ledger_save(env, monke
     with pytest.raises(RuntimeError, match="simulated_crash_on_final_ledger"):
         await env.runner.restore(NAME)
     assert events == [f"queue:{NAME}", "final_save"]
+
+
+def test_can_admit_legacy_card_checks_entire_overflow_slice_when_active_exceeds_cap(tmp_path):
+    store = experiences.ExperienceStore(SimpleNamespace(memory_dir=str(tmp_path)))
+    now = datetime(2026, 6, 1, 10, 0, 0)
+
+    # 201 cards: 1st oldest is 2024 user card, 2nd oldest is 2026 user card, 199 more 2026 user cards.
+    # Admitting a 2025 legacy card makes overflow=2 -> would displace the 2026 user card, so reject.
+    oversized = [{"source": "watch_together", "status": "completed", "updated_at": "2024-01-01T10:00:00"}]
+    oversized.extend(
+        {"source": "watch_together", "status": "completed", "updated_at": f"2026-01-01T10:{idx // 60:02d}:{idx % 60:02d}"}
+        for idx in range(experiences.EXPERIENCE_MAX_ACTIVE)
+    )
+    assert not store.can_admit_legacy_card(
+        oversized,
+        event_start_at="2025-01-01T10:00:00",
+        event_end_at="2025-01-01T12:00:00",
+        now=now,
+    )
+
+    # Reject if the 2nd evicted card in overflow=2 is an existing legacy_cleanup card.
+    oversized_with_legacy = [
+        {"source": "watch_together", "status": "completed", "updated_at": "2024-01-01T10:00:00"},
+        {
+            "source": experiences.SOURCE_LEGACY_CLEANUP,
+            "status": "completed",
+            "event_start_at": "2024-06-01T10:00:00",
+            "event_end_at": "2024-06-01T12:00:00",
+        },
+    ]
+    oversized_with_legacy.extend(
+        {"source": "watch_together", "status": "completed", "updated_at": f"2026-02-01T10:{idx // 60:02d}:{idx % 60:02d}"}
+        for idx in range(experiences.EXPERIENCE_MAX_ACTIVE - 1)
+    )
+    assert not store.can_admit_legacy_card(
+        oversized_with_legacy,
+        event_start_at="2025-01-01T10:00:00",
+        event_end_at="2025-01-01T12:00:00",
+        now=now,
+    )
+
+    # Admit when BOTH evicted cards are non-legacy and strictly older than the 2025 candidate.
+    oversized_two_old = [
+        {"source": "watch_together", "status": "completed", "updated_at": "2023-01-01T10:00:00"},
+        {"source": "watch_together", "status": "completed", "updated_at": "2024-01-01T10:00:00"},
+    ]
+    oversized_two_old.extend(
+        {"source": "watch_together", "status": "completed", "updated_at": f"2026-02-01T10:{idx // 60:02d}:{idx % 60:02d}"}
+        for idx in range(experiences.EXPERIENCE_MAX_ACTIVE - 1)
+    )
+    assert store.can_admit_legacy_card(
+        oversized_two_old,
+        event_start_at="2025-01-01T10:00:00",
+        event_end_at="2025-01-01T12:00:00",
+        now=now,
+    )
+
+
+@pytest.mark.asyncio
+async def test_backfill_resynthesizes_without_evicted_legacy_card_summary(env):
+    # Pre-seed 200 active cards: 1 older (2020) legacy card + 199 user cards from 2022.
+    # During the first merge call, a new 2022 user card arrives and evicts the 2020 legacy card.
+    # The new 2025 fact CAN still be admitted over the 2022 user cards, so cleanup must detect
+    # `missing_existing`, re-synthesize WITHOUT the evicted 2020 summary, and write only 2025 content.
+    env.experiences.upsert_keyed(
+        NAME,
+        "legacy:星海工坊",
+        kind="game",
+        source=experiences.SOURCE_LEGACY_CLEANUP,
+        title="星海工坊",
+        status="completed",
+        summary="2020年遗忘神殿开荒。",
+        event_start_at="2020-01-01T10:00:00",
+        event_end_at="2020-01-01T12:00:00",
+        event_time_approximate=True,
+        now=datetime(2026, 2, 1, 10, 0, 0),
+    )
+    base_2022 = datetime(2022, 6, 1, 10, 0, 0)
+    for idx in range(experiences.EXPERIENCE_MAX_ACTIVE - 1):
+        env.experiences.upsert_keyed(
+            NAME,
+            f"watch:vid-{idx}",
+            kind="video",
+            source="watch_together",
+            title=f"Video {idx}",
+            status="completed",
+            summary=f"Watched video {idx}.",
+            now=base_2022 + timedelta(minutes=idx),
+        )
+
+    env.facts._facts[NAME] = [_fact("f_2025", "旅人在《星海工坊》建成太空电梯", created="2025-03-01T10:00:00")]
+    await env.facts.asave_facts(NAME)
+
+    merge_prompts: list[str] = []
+
+    def _model_evict_old_legacy(prompt: str, ct: str, _kw):
+        if ct == "memory_legacy_ingame_judge":
+            return [{"index": 0, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False}]
+        merge_prompts.append(prompt)
+        if len(merge_prompts) == 1:
+            # Evicts the 2020 legacy card before first commit; 200 user cards from 2022 remain.
+            env.experiences.upsert_keyed(
+                NAME,
+                "watch:vid-evictor",
+                kind="video",
+                source="watch_together",
+                title="Evictor Video",
+                status="completed",
+                summary="Watched evictor video.",
+                now=base_2022 + timedelta(days=1),
+            )
+            return {
+                "summary": "2020年遗忘神殿开荒，2025年建成太空电梯。",
+                "progress": "",
+                "outcome": "",
+                "user_reaction": "",
+            }
+        return {
+            "summary": "在《星海工坊》建成太空电梯。",
+            "progress": "",
+            "outcome": "",
+            "user_reaction": "",
+        }
+
+    env.facts._allm_call_with_retries = _FakeModel(_model_evict_old_legacy)
+    done = await env.runner.run(NAME)
+    assert done is not None and done["stage"] == "done"
+    assert len(merge_prompts) == 2
+    assert "2020年遗忘神殿开荒" in merge_prompts[0]
+    assert "2020年遗忘神殿开荒" not in merge_prompts[1]
+
+    legacy_cards = [
+        c for c in env.experiences.load_cards(NAME) if c.get("upsert_key") == "legacy:星海工坊"
+    ]
+    assert len(legacy_cards) == 1
+    assert legacy_cards[0]["summary"] == "在《星海工坊》建成太空电梯。"
+    assert "2020年遗忘神殿开荒" not in legacy_cards[0]["summary"]

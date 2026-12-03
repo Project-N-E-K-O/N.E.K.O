@@ -1796,7 +1796,14 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
                         event_start_at=start_at,
                         event_end_at=end_at,
                         event_time_approximate=True,
+                        require_existing=existing_card is not None,
                     )
+                    if card_status == "missing_existing":
+                        # Target legacy card was evicted during synthesis; drop stale
+                        # snapshot and re-synthesize strictly from current facts.
+                        existing_by_key.pop(key, None)
+                        resynth = True
+                        continue
                     if card_status == "capacity_full":
                         existing_by_key.pop(key, None)
                         for row in valid_rows:

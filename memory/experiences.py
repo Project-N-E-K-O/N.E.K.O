@@ -883,6 +883,7 @@ class ExperienceStore:
         event_start_at: str | None = None, event_end_at: str | None = None,
         event_time_approximate: bool = False,
         forget_keys: Iterable[str] = (), replace_window: bool = False,
+        require_existing: bool = False,
         order: tuple[str, int] | None = None, now: datetime | None = None,
     ) -> tuple[str, str]:
         """Write the card of one structured channel event; the same ``key`` updates the same card.
@@ -891,10 +892,11 @@ class ExperienceStore:
         ``"updated"``, ``"unchanged"`` (nothing differs; the file is written
         only to record a later ``order``, which the card has to hold either way),
         ``"fenced"`` (one of ``forget_keys`` was forgotten moments ago),
-        ``"stale"`` (the card already holds a later write of the same writer), or
+        ``"stale"`` (the card already holds a later write of the same writer),
         ``"capacity_full"`` (a new ``legacy_cleanup`` card cannot fit into a
         full active roster without displacing a newer user card or an existing
-        legacy card).
+        legacy card), or ``"missing_existing"`` (``require_existing=True`` was
+        set, but no active card holds ``key`` under the store lock).
         What a conversation added to the card (its notes and the user's
         reaction) is kept unless ``user_reaction`` is explicitly provided; the
         channel owns the rest. A card the compression made for the same title is
@@ -943,6 +945,8 @@ class ExperienceStore:
                 self._remove_cold(name, lambda row: row.get("upsert_key") == key)
             cards = state["experiences"]
             card = next((item for item in cards if item.get("upsert_key") == key), None)
+            if card is None and require_existing:
+                return "missing_existing", ""
             if card is not None and order is not None:
                 held = card.get("write_order")
                 if (isinstance(held, list) and len(held) == 2 and held[0] == order[0]
@@ -1104,12 +1108,17 @@ class ExperienceStore:
         now: datetime | None = None,
     ) -> bool:
         """Return whether a new historical ``legacy:`` card fits without displacing newer user cards."""
-        if len(cards) < EXPERIENCE_MAX_ACTIVE:
+        overflow = len(cards) + 1 - EXPERIENCE_MAX_ACTIVE
+        if overflow <= 0:
             return True
         current = now or datetime.now()
         stale_before = current - timedelta(days=EXPERIENCE_ONGOING_STALE_DAYS)
-        oldest = min(cards, key=lambda card: self._card_overflow_key(card, stale_before=stale_before))
-        if oldest.get("source") == SOURCE_LEGACY_CLEANUP:
+        ranked = sorted(
+            cards,
+            key=lambda card: self._card_overflow_key(card, stale_before=stale_before),
+        )
+        evicted = ranked[:overflow]
+        if any(card.get("source") == SOURCE_LEGACY_CLEANUP for card in evicted):
             return False
         candidate_key = self._card_overflow_key(
             {
@@ -1120,7 +1129,7 @@ class ExperienceStore:
             },
             stale_before=stale_before,
         )
-        return self._card_overflow_key(oldest, stale_before=stale_before) < candidate_key
+        return self._card_overflow_key(evicted[-1], stale_before=stale_before) < candidate_key
 
     def _move_overflow_to_cold(self, name: str, state: dict, now: datetime, *, keep: Iterable[dict] = ()) -> set[str]:
         """Move the least recently updated cards past the cap into today's cold shard; the ids that moved.
