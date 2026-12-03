@@ -407,3 +407,55 @@ def test_preflight_refuses_a_start_on_the_wrong_weekday():
     config.days = 19
     with pytest.raises(EngineError, match="18-day calendar"):
         preflight(config, persona)
+
+
+# ------------------------------------------------------- child start-up interlock
+
+
+def _start_child(tmp_path, env_changes: dict[str, str | None], *, root_name: str = "runtime"):
+    """Run the child entry up to its isolation check; it must stop there."""
+    config = {
+        "repo_root": str(REPO_ROOT),
+        "run_dir": str(tmp_path),
+        "root": str(tmp_path / root_name),
+        "start": "2027-03-01T07:30:00",
+        "ports": {"main": 1, "memory": 2, "control": 3},
+    }
+    config_path = tmp_path / "child_config.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    env = child_process_env(tmp_path / "runtime")
+    for key, value in env_changes.items():
+        if value is None:
+            env.pop(key, None)
+        else:
+            env[key] = value
+    return subprocess.run(
+        [sys.executable, "-m", "tests.nekobox.stack.child_main", "--config", str(config_path)],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+
+
+def test_child_refuses_to_start_when_the_storage_root_points_elsewhere(tmp_path):
+    completed = _start_child(tmp_path, {}, root_name="another-root")
+    assert completed.returncode != 0
+    assert "must point at the run root" in completed.stderr
+    assert "importing memory_server" not in completed.stdout
+
+
+def test_child_refuses_to_start_without_the_write_guard(tmp_path):
+    completed = _start_child(tmp_path, {"NEKO_TEST_REAL_DATA_ROOTS": None})
+    assert completed.returncode != 0
+    assert "write guard is not armed" in completed.stderr
+    assert "importing memory_server" not in completed.stdout
+
+
+def test_child_refuses_to_start_with_telemetry_on(tmp_path):
+    completed = _start_child(tmp_path, {"NEKO_DO_NOT_TRACK": "0"})
+    assert completed.returncode != 0
+    assert "telemetry must be off" in completed.stderr
+    assert "importing memory_server" not in completed.stdout
