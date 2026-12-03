@@ -2021,6 +2021,23 @@ def _read_json(path):
         return json.load(fh)
 
 
+def _is_fact_archive_write(path) -> bool:
+    text = str(path).replace("\\", "/")
+    return text.endswith("facts_archive.json") or "/fact_archive/" in text
+
+
+def _read_fact_archive(fs, name: str):
+    from memory.archive_shards import read_fact_archive_sync
+    from memory.facts._shared import _fact_scoped_identity
+
+    return read_fact_archive_sync(
+        fs._character_dir(name),
+        strict=True,
+        identity_fn=_fact_scoped_identity,
+        legacy_path=fs._facts_archive_path(name),
+    )
+
+
 def _fail_facts_json_after_archive():
     """Patch context: let the archive write through, blow up on facts.json.
 
@@ -2033,7 +2050,7 @@ def _fail_facts_json_after_archive():
 
     def _guard(path, data, **kw):
         text = str(path)
-        if text.endswith("facts_archive.json"):
+        if _is_fact_archive_write(text):
             state["archive_written"] = True
             return real(path, data, **kw)
         if state["archive_written"] and text.endswith("facts.json"):
@@ -2058,7 +2075,7 @@ def test_archive_does_not_touch_cache_until_facts_json_is_durable(tmp_path):
     # The cache must not move ahead of the durable file: the save_facts eviction fallback covers only the previous try block,
     # so a fork here would remain alive until restart, then be read as a duplicate.
     assert _ids(fs._facts[name]) == _ids(disk)
-    assert _ids(_read_json(fs._facts_archive_path(name))) == ["old1", "old2"]
+    assert _ids(_read_fact_archive(fs, name)) == ["old1", "old2"]
 
 
 def test_archive_keeps_a_fact_appended_during_the_two_file_commit(tmp_path):
@@ -2073,7 +2090,7 @@ def test_archive_keeps_a_fact_appended_during_the_two_file_commit(tmp_path):
 
     def _guard(path, data, **kw):
         text = str(path)
-        if text.endswith("facts_archive.json"):
+        if _is_fact_archive_write(text):
             state["archive_written"] = True
         elif state["archive_written"] and text.endswith("facts.json"):
             # add_facts calls aload_facts and appends directly without holding _get_lock (existing repository convention),
@@ -2089,10 +2106,12 @@ def test_archive_keeps_a_fact_appended_during_the_two_file_commit(tmp_path):
     assert _ids(fs._facts[name]) == ["live", "concurrent"], _ids(fs._facts[name])
     # This run writes only the snapshot to disk (the new fact is persisted by the next save); archive normally.
     assert _ids(_read_json(fs._facts_path(name))) == ["live"]
-    assert _ids(_read_json(fs._facts_archive_path(name))) == ["old1"]
+    assert _ids(_read_fact_archive(fs, name)) == ["old1"]
 
 
 def test_archive_retry_is_idempotent_by_id(tmp_path):
+    from memory.archive_shards import fact_archive_file_paths
+
     fs = _archive_fact_store(str(tmp_path))
     name = "小天"
     fs._facts[name] = [
@@ -2103,7 +2122,8 @@ def test_archive_retry_is_idempotent_by_id(tmp_path):
 
     archive_path = fs._facts_archive_path(name)
     stale = (datetime.now() - timedelta(hours=48)).timestamp()
-    os.utime(archive_path, (stale, stale))
+    for p in fact_archive_file_paths(fs._character_dir(name), legacy_path=archive_path):
+        os.utime(p, (stale, stale))
     os.utime(archive_path + ".last_attempt", (stale, stale))
 
     # Replace with a fresh store = restart: disk is the sole source of truth.
@@ -2111,7 +2131,7 @@ def test_archive_retry_is_idempotent_by_id(tmp_path):
     fs2.load_facts(name)
     fs2.save_facts(name)
 
-    assert _ids(_read_json(archive_path)) == ["old1", "old2"]
+    assert _ids(_read_fact_archive(fs2, name)) == ["old1", "old2"]
     assert _ids(_read_json(fs2._facts_path(name))) == ["live"]
 
 
@@ -2128,9 +2148,9 @@ def test_archive_heals_duplicates_already_on_disk(tmp_path):
     fs._facts[name] = [_old_absorbed_fact("old2"), _live_fact()]
     fs.save_facts(name)
 
-    # Catch the incomplete "prevents new duplicates but does not fix existing ones" implementation: filtering incoming IDs against existing ones leaves
-    # the duplicate pair already on disk untouched.
-    assert _ids(_read_json(archive_path)) == ["old1", "old2"]
+    # Catch the incomplete "prevents new duplicates but does not fix existing ones" implementation:
+    # reading the sharded + legacy archive collapses the duplicate pair already on disk.
+    assert _ids(_read_fact_archive(fs, name)) == ["old1", "old2"]
 
 
 def test_archive_replay_keeps_the_incoming_copy_of_a_duplicate(tmp_path):
@@ -2154,7 +2174,7 @@ def test_archive_replay_keeps_the_incoming_copy_of_a_duplicate(tmp_path):
     ]
     fs.save_facts(name)
 
-    archived = _read_json(archive_path)
+    archived = _read_fact_archive(fs, name)
     assert _ids(archived) == ["old1"]
     assert archived[0]["signal_processed"] is True, archived[0]
     assert archived[0]["note"] == "live", archived[0]
@@ -2171,7 +2191,7 @@ def test_archive_keeps_every_row_without_a_usable_id(tmp_path):
     ]
     fs.save_facts(name)
 
-    archived = _read_json(fs._facts_archive_path(name))
+    archived = _read_fact_archive(fs, name)
     assert len(archived) == 3, (
         "rows without a usable id share no key, so folding them together "
         f"trades a duplicate for data loss: {_ids(archived)}"
@@ -2188,7 +2208,7 @@ def test_archive_failure_warns_and_touches_the_marker(tmp_path):
     real = facts_mod.atomic_write_json
 
     def _guard(path, data, **kw):
-        if str(path).endswith("facts_archive.json"):
+        if _is_fact_archive_write(path):
             raise OSError("simulated archive write failure")
         return real(path, data, **kw)
 
@@ -2315,7 +2335,7 @@ def test_archive_absorbed_normalizes_aware_timestamps_and_skips_non_dicts(tmp_pa
         fs.save_facts(name)
 
     assert sink.at_least(logging.WARNING) == []
-    archived = _read_json(fs._facts_archive_path(name))
+    archived = _read_fact_archive(fs, name)
     assert sorted(r["id"] for r in archived) == ["old_extreme", "old_offset", "old_z"]
     active = _read_json(fs._facts_path(name))
     active_ids = [r["id"] for r in active if isinstance(r, dict)]

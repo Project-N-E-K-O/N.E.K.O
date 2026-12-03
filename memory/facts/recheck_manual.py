@@ -30,7 +30,7 @@ from utils.token_tracker import set_call_type
 from memory import facts as _facts_facade
 from ._shared import (
     _RECHECK_MEM_BOOTSTRAP,
-    _merge_archive_entries,
+    _fact_scoped_identity,
     _readable_fact_id,
     safe_importance,
     safe_int_field,
@@ -731,24 +731,20 @@ class RecheckManualMixin:
                 target = matches[0]
                 removed = dict(target)
                 kept = [fact for fact in current if fact is not target]
-                now_iso = datetime.now().isoformat()
+                now_dt = datetime.now()
+                now_iso = now_dt.isoformat()
                 removed["archived_at"] = now_iso
                 removed["arbitration_archived_at"] = now_iso
                 removed["arbitration_reason"] = "manual_forget"
                 removed["archive_reason"] = "manual_forget"
-                archive_path = self._facts_archive_path(name)
-                existing_archive: list[dict] = []
-                if os.path.exists(archive_path):
-                    with open(archive_path, encoding="utf-8") as fh:
-                        loaded = json.load(fh)
-                    if not isinstance(loaded, list):
-                        raise ValueError(
-                            f"facts_archive.json expected list, got {type(loaded).__name__}"
-                        )
-                    existing_archive = loaded
-                merged_archive = _merge_archive_entries(existing_archive, [removed])
-                _facts_facade.atomic_write_json(
-                    archive_path, merged_archive, indent=2, ensure_ascii=False,
+                from memory.archive_shards import append_fact_archive_sync
+
+                append_fact_archive_sync(
+                    self._character_dir(name),
+                    [removed],
+                    today=now_dt,
+                    identity_fn=_fact_scoped_identity,
+                    write_fn=_facts_facade.atomic_write_json,
                 )
                 # Mutate cached list in-place to preserve list identity for concurrent holders.
                 current[:] = kept
@@ -810,20 +806,21 @@ class RecheckManualMixin:
                 ):
                     raise ValueError("Cannot merge facts from different subjects or scopes")
 
-                archive_path = self._facts_archive_path(name)
-                orig_archive_bytes: bytes | None = None
-                existing_archive: list[dict] = []
-                if os.path.exists(archive_path):
-                    with open(archive_path, "rb") as raw_fh:
-                        orig_archive_bytes = raw_fh.read()
-                    loaded = json.loads(orig_archive_bytes.decode("utf-8"))
-                    if not isinstance(loaded, list):
-                        raise ValueError(
-                            f"facts_archive.json expected list, got {type(loaded).__name__}"
-                        )
-                    existing_archive = loaded
+                from memory.archive_shards import (
+                    append_fact_archive_sync,
+                    fact_archive_shard_paths,
+                )
 
-                now_iso = datetime.now().isoformat()
+                now_dt = datetime.now()
+                now_iso = now_dt.isoformat()
+                today_prefix = f"{now_dt.date().isoformat()}_"
+                char_dir = self._character_dir(name)
+                orig_today_bytes: dict[str, bytes] = {}
+                for shard_path in fact_archive_shard_paths(char_dir):
+                    if os.path.basename(shard_path).startswith(today_prefix):
+                        with open(shard_path, "rb") as raw_fh:
+                            orig_today_bytes[shard_path] = raw_fh.read()
+
                 removed = dict(drop_obj)
                 removed["archived_at"] = now_iso
                 removed["arbitration_archived_at"] = now_iso
@@ -832,10 +829,14 @@ class RecheckManualMixin:
                 removed["merged_into"] = keep_id
 
                 orig_current = [dict(f) if isinstance(f, dict) else f for f in current]
-                merged_archive = _merge_archive_entries(existing_archive, [removed])
+                written_shards: list[str] = []
                 try:
-                    _facts_facade.atomic_write_json(
-                        archive_path, merged_archive, indent=2, ensure_ascii=False,
+                    written_shards = append_fact_archive_sync(
+                        char_dir,
+                        [removed],
+                        today=now_dt,
+                        identity_fn=_fact_scoped_identity,
+                        write_fn=_facts_facade.atomic_write_json,
                     )
                     keep_obj["text"] = cleaned
                     keep_obj["hash"] = self._recompute_fact_hash(keep_obj, cleaned)
@@ -848,14 +849,16 @@ class RecheckManualMixin:
                     self.save_facts(name, _fact_lock_held=True)
                 except Exception:
                     current[:] = orig_current
-                    try:
-                        if orig_archive_bytes is not None:
-                            from utils.file_utils import atomic_write_bytes
-                            atomic_write_bytes(archive_path, orig_archive_bytes)
-                        elif os.path.exists(archive_path):
-                            os.remove(archive_path)
-                    except OSError as rb_exc:
-                        _facts_facade.logger.warning(f"[FactStore] {name}: 合并回滚 archive 失败: {rb_exc}")
+                    from utils.file_utils import atomic_write_bytes
+
+                    for shard_path in written_shards:
+                        try:
+                            if shard_path in orig_today_bytes:
+                                atomic_write_bytes(shard_path, orig_today_bytes[shard_path])
+                            elif os.path.exists(shard_path):
+                                os.remove(shard_path)
+                        except OSError as rb_exc:
+                            _facts_facade.logger.warning(f"[FactStore] {name}: 合并回滚 archive 失败: {rb_exc}")
                     raise
                 return dict(keep_obj)
 

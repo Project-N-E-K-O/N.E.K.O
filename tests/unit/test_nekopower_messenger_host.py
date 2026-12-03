@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import inspect
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -2232,6 +2234,64 @@ async def test_dialogue_turn_bounds_hung_status_write_and_busy_lookup_without_cl
         assert isinstance(results[0], asyncio.CancelledError)
         after_shutdown = await host.ledger.get_session(r0.session_id)
         assert after_shutdown is not None and after_shutdown.status == "closed"
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_dialogue_turn_busy_lookup_early_timer_wakeup_honors_caller_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Early asyncio timeout wakeup before monotonic deadline must return timeout when caller deadline bound the busy lookup."""
+    host = NekoPowerHost(
+        root=tmp_path / "busy_early_wakeup",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-user"}
+        ),
+        runtime_factory=lambda on_ev, cb: _FakeDialogueRuntime(on_ev, cb, reply_text="Turn OK"),
+    )
+    try:
+        from config import nekopower_settings as np_settings
+
+        monkeypatch.setattr(np_settings, "DIALOGUE_TURN_MIN_TIMEOUT_SECONDS", 0.2)
+        lock = host.channels._lock_for("Xiao8\0main\0main")
+        seen_deadlines: list[float] = []
+
+        async def _early_timeout(awaitable: Any, busy_deadline: float) -> Any:
+            seen_deadlines.append(busy_deadline)
+            if inspect.iscoroutine(awaitable):
+                awaitable.close()
+            raise asyncio.TimeoutError
+
+        monkeypatch.setattr(channel_mod, "_await_with_deadline", _early_timeout)
+
+        async with lock:
+            # Caller deadline <= cap deadline -> early TimeoutError wakeup must still report timeout.
+            monkeypatch.setattr(channel_mod, "_STATUS_CLEANUP_TIMEOUT_SECONDS", 2.0)
+            before_a = time.monotonic()
+            res_caller = await host.run_dialogue_turn(
+                lanlan_name="Xiao8", prompt_text="Early caller wakeup", timeout_seconds=0.5
+            )
+            assert res_caller.ok is False
+            assert res_caller.fallback is True
+            assert res_caller.reason == "timeout"
+            assert res_caller.session_id is None
+            assert len(seen_deadlines) == 1
+            assert seen_deadlines[0] <= before_a + 1.0
+
+            # Cap deadline < caller deadline -> early TimeoutError wakeup must fast-reject as session_busy.
+            monkeypatch.setattr(channel_mod, "_STATUS_CLEANUP_TIMEOUT_SECONDS", 0.5)
+            before_b = time.monotonic()
+            res_cap = await host.run_dialogue_turn(
+                lanlan_name="Xiao8", prompt_text="Early cap wakeup", timeout_seconds=5.0
+            )
+            assert res_cap.ok is False
+            assert res_cap.fallback is True
+            assert res_cap.reason == "session_busy"
+            assert res_cap.session_id is None
+            assert len(seen_deadlines) == 2
+            assert seen_deadlines[1] <= before_b + 1.5
     finally:
         await host.shutdown()
 

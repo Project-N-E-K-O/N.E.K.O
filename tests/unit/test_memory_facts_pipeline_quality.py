@@ -711,8 +711,9 @@ async def test_aarchive_stale_weak_facts_archives_aged_weak_clues_after_30_days(
     assert moved == 1
     active_ids = {r["id"] for r in await fs.aload_facts("小天")}
     assert active_ids == {"w_new", "s_old"}
-    archive_path = fs._facts_archive_path("小天")
-    archived = json.loads(Path(archive_path).read_text(encoding="utf-8"))
+    from memory.archive_shards import read_fact_archive_sync
+
+    archived = read_fact_archive_sync(fs._character_dir("小天"), strict=True)
     assert [r["id"] for r in archived] == ["w_old"]
     assert archived[0].get("weak_archived_at")
 
@@ -749,8 +750,10 @@ async def test_weak_fact_archive_does_not_starve_save_facts_absorbed_archival(tm
 
     active_ids = {r["id"] for r in await fs.aload_facts("小天")}
     assert active_ids == {"live_s"}
+    from memory.archive_shards import read_fact_archive_sync
+
     archived_ids = {
-        r["id"] for r in json.loads(Path(fs._facts_archive_path("小天")).read_text(encoding="utf-8"))
+        r["id"] for r in read_fact_archive_sync(fs._character_dir("小天"), strict=True)
     }
     assert archived_ids == {"w_old_1", "w_old_2", "abs_old"}
 

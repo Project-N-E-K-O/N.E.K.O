@@ -887,12 +887,15 @@ def test_parse_llm_json_response_prioritizes_json_tagged_fences_after_many_code_
         'Notes:\n```python\n```json\n123\n```\n```\nFinal: ```json {"summary": "ok"} ```'
     ) == {"summary": "ok"}
 
-    # Linear-time regex guard: long trailing whitespace before non-whitespace
-    # on fence lines must not trigger quadratic regex backtracking.
+    # Linear-time regex guard: long trailing whitespace or backticks before
+    # non-whitespace or bare CR on fence lines must not trigger quadratic
+    # regex backtracking.
     for adversarial in (
         f'x\n```json{" " * 40000}y\n```json\n{{"ok": 1}}\n```',
         f'x\n```{" " * 40000}x\n```json\n{{"ok": 1}}\n```',
         f'```{" " * 40000}x\n```json\n{{"ok": 1}}\n```',
+        f'x\n```{" " * 20000}\rz\n```json\n{{"ok": 1}}\n```',
+        f'x\n{"`" * 20000}\rz\n```json\n{{"ok": 1}}\n```',
     ):
         t0 = time.perf_counter()
         assert _parse_llm_json_response(adversarial) == {"ok": 1}

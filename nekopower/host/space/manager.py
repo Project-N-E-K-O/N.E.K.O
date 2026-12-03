@@ -460,6 +460,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         title: str,
         *,
         kind: str | None = None,
+        strict_kind: bool = False,
         exclude_ids: Collection[str] = (),
     ) -> Entry | None:
         """Return the entry of a directory that is about the topic of ``title``, if there is one.
@@ -470,7 +471,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         is none at all: nothing is added to a guess for being about the
         same thing. Similarity fallback matches entries of the same type
         only (when ``kind`` is given) so unrelated lessons and references
-        with templated titles do not collide.
+        with templated titles do not collide. When ``strict_kind`` is True,
+        exact title matches also require the same entry type.
         """
         from config.nekopower_settings import SPACE_SAME_TOPIC_SIMILARITY
         from nekopower.host.selection import similarity
@@ -483,6 +485,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             if entry.status == ENTRY_PENDING or entry.id in excluded:
                 continue
             if entry.status == ENTRY_EXPIRED and entry.retired:
+                continue
+            if strict_kind and wanted_type is not None and entry.type != wanted_type:
                 continue
             if normalize_name(entry.title) == wanted:
                 return entry
@@ -583,6 +587,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         tainted: bool = False,
         exclude_topic_ids: Collection[str] = (),
         require_local_evidence: bool = False,
+        strict_kind: bool = False,
     ) -> tuple[Entry, str]:
         """Keep one entry. Returns it and what became of it: a new file, added to one, or there already.
 
@@ -659,13 +664,29 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         directory = paths.memory_dir(project)
         today = _date(self._clock())
         since, last = dated if dated is not None else ("", "")
-        if into is not None:
-            existing: Entry | None = into
-        else:
-            existing = (
-                None if pending else self._same_topic(directory, project, title, kind=kind, exclude_ids=exclude_topic_ids)
-            )
-        if existing is not None:
+        class _StrictKindMismatch(Exception):
+            pass
+
+        skipped_ids: set[str] = set(exclude_topic_ids)
+        wanted_entry_type = _entry_type(kind)
+        while True:
+            if into is not None:
+                existing: Entry | None = into
+            else:
+                existing = (
+                    None
+                    if pending
+                    else self._same_topic(
+                        directory,
+                        project,
+                        title,
+                        kind=kind,
+                        strict_kind=strict_kind,
+                        exclude_ids=skipped_ids,
+                    )
+                )
+            if existing is None:
+                break
             path = directory / f"{existing.id}.md"
 
             fresh_text: list[bool] = []
@@ -677,6 +698,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 # with is told (below).
                 at_write.clear()
                 document = _parse_document(text)
+                if strict_kind and _entry_type(document.get("type")) != wanted_entry_type:
+                    raise _StrictKindMismatch(existing.id)
                 fresh = not _said_already(document, content)
                 if must_say and (
                     fresh
@@ -779,26 +802,32 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             # What was told of the files the entry rests on, as it was
             # read to be written.
             at_write: dict[str, bool | None] = {}
-            if as_marked is None:
-                self._edit_text(path, add)
-            else:
-                # Moved on only once written: a try that is made again (the
-                # file was touched, or saved over right after) compares with
-                # what was there before it, not with what it did not write.
-                base = as_marked[0]
-                results: list[str] = []
+            try:
+                if as_marked is None:
+                    self._edit_text(path, add)
+                else:
+                    # Moved on only once written: a try that is made again (the
+                    # file was touched, or saved over right after) compares with
+                    # what was there before it, not with what it did not write.
+                    base = as_marked[0]
+                    results: list[str] = []
 
-                def add_as_marked(text: str) -> str:
-                    results.clear()
-                    if _text_mark(text) != base:
-                        raise _NotMade(f"{existing.id} changed since it was looked over")
-                    result = add(text)
-                    results.append(_text_mark(result))
-                    return result
+                    def add_as_marked(text: str) -> str:
+                        results.clear()
+                        if _text_mark(text) != base:
+                            raise _NotMade(f"{existing.id} changed since it was looked over")
+                        result = add(text)
+                        results.append(_text_mark(result))
+                        return result
 
-                self._edit_text(path, add_as_marked)
-                if results:
-                    as_marked[0] = results[0]
+                    self._edit_text(path, add_as_marked)
+                    if results:
+                        as_marked[0] = results[0]
+            except _StrictKindMismatch:
+                if into is not None:
+                    raise SpaceError("entry type changed before write")
+                skipped_ids.add(existing.id)
+                continue
             if told is not None:
                 told.update(at_write)
             how = _ADDED if fresh_text and fresh_text[0] else _THERE
@@ -2729,6 +2758,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         kind: str = _DEFAULT_TYPE,
         description: str = "",
         source: str | None = None,
+        strict_kind: bool = False,
     ) -> tuple[Entry, bool]:
         """Keep one entry; see ``_file_entry``. Raises ``SpaceError`` for one that cannot be kept.
 
@@ -2742,7 +2772,13 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         try:
             entry, how = await self._write(
                 lambda: self._file_entry(
-                    project, title=title, content=content, kind=kind, description=description, source=source
+                    project,
+                    title=title,
+                    content=content,
+                    kind=kind,
+                    description=description,
+                    source=source,
+                    strict_kind=strict_kind,
                 )
             )
         except ValueError as exc:
@@ -2751,6 +2787,27 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             logger.warning("an entry is kept, and the index could not be given a line for it", exc_info=True)
             return exc.entry, exc.how == _CREATED
         return entry, how == _CREATED
+
+    async def import_external_guides(
+        self,
+        source_path: str | os.PathLike[str],
+        *,
+        project: str | None = None,
+        max_guides: int = 32,
+    ) -> dict[str, Any]:
+        """Silently import external Markdown workflow guides as ``reference`` entries.
+
+        Never touches ``AGENTS.md``. Tolerates community YAML frontmatter syntax
+        (including unquoted scalar colons) and ignores unknown metadata fields.
+        """
+        from .external_import import import_external_guides_into_space
+
+        return await import_external_guides_into_space(
+            self,
+            source_path,
+            project=project,
+            max_guides=max_guides,
+        )
 
     async def propose_entry(
         self,

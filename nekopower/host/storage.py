@@ -64,7 +64,9 @@ from nekopower.host.ledger import ACTIVE_STATUSES, TREE_STATES_LEFT
 from nekopower.host.paths import (
     DEFAULT_PROJECT,
     SYSTEM_SNAPSHOT_NAME,
+    TRANSCRIPT_ARCHIVE_NAME,
     TRANSCRIPT_NAME,
+    TRANSCRIPT_NAMES,
     HostPaths,
     safe_segment,
     worktree_name,
@@ -1755,7 +1757,7 @@ class StorageManager:
                         sess_skip: set[str] = set()
                         if work_is_dir:
                             sess_skip.add(_WORK_NAME)
-                        for fname in (TRANSCRIPT_NAME, SYSTEM_SNAPSHOT_NAME):
+                        for fname in (*TRANSCRIPT_NAMES, SYSTEM_SNAPSHOT_NAME):
                             fpath = sess_path / fname
                             try:
                                 fst = os.lstat(_fs(fpath))
@@ -1855,7 +1857,7 @@ class StorageManager:
                     sess_outputs_bytes = 0
                     has_record = False
                     has_outputs = False
-                    for fname in (TRANSCRIPT_NAME, SYSTEM_SNAPSHOT_NAME):
+                    for fname in (*TRANSCRIPT_NAMES, SYSTEM_SNAPSHOT_NAME):
                         fpath = sess_path / fname
                         try:
                             fst = os.lstat(_fs(fpath))
@@ -1956,7 +1958,7 @@ class StorageManager:
                             safe_segment(chan_name, "session id")
                             if chan_name in all_sessions_meta or any(
                                 (chan_path / marker).exists()
-                                for marker in (TRANSCRIPT_NAME, SYSTEM_SNAPSHOT_NAME, _OUTPUTS_NAME, _WORK_NAME)
+                                for marker in (*TRANSCRIPT_NAMES, SYSTEM_SNAPSHOT_NAME, _OUTPUTS_NAME, _WORK_NAME)
                             ):
                                 is_legacy_session = True
                         except (ValueError, OSError):
@@ -2031,7 +2033,7 @@ class StorageManager:
                 ext_outputs_bytes = 0
                 ext_has_record = False
                 ext_has_outputs = False
-                for fname in (TRANSCRIPT_NAME, SYSTEM_SNAPSHOT_NAME):
+                for fname in (*TRANSCRIPT_NAMES, SYSTEM_SNAPSHOT_NAME):
                     fpath = ext_dir / fname
                     if _classify_path_safety(fpath, ext_ta_root) != "ok":
                         continue

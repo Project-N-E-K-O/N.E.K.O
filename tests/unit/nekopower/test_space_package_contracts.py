@@ -52,6 +52,7 @@ _EXPECTED_MODULES = frozenset({
     "storage",
     "projects",
     "tidy",
+    "external_import",
     "manager",
 })
 
@@ -91,7 +92,7 @@ _BASELINE_PATCHED_SYMBOLS = frozenset({
     "evidence_of",
 })
 
-_NON_MODELS_SUBMODULES = ("markdown", "evidence", "fs", "storage", "projects", "tidy", "manager")
+_NON_MODELS_SUBMODULES = ("markdown", "evidence", "fs", "storage", "projects", "tidy", "external_import", "manager")
 _OWNER_MODULES = frozenset({"models", "markdown", "evidence", "fs"})
 _SPACE_MODULE_PREFIX = "nekopower.host.space."
 _FACADE_NAME = "nekopower.host.space"

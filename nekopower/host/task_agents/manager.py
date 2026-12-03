@@ -6989,6 +6989,334 @@ class TaskAgentManager(
             self._prepaid_ephemeral_asks.discard(ask_id)
             self._ephemeral_waiters.pop(ask_id, None)
 
+    async def side_ask(
+        self,
+        session_id: str,
+        question: str,
+        *,
+        allow_tools: bool = False,
+        timeout: float = 45.0,
+        max_turns: int = 4,
+        model_override: Any = None,
+    ) -> dict[str, Any]:
+        """Answer a read-only side question against any session without mutating parent state.
+
+        When the session is actively running in the built-in runtime and
+        ``allow_tools`` is False, delegates to the fast zero-tool ``ask_ephemeral``
+        path (reusing the live prompt cache). When the session is idle/asleep/
+        archived or ``allow_tools`` is True, forks the parent's transcript into a
+        temporary directory, opens an isolated strictly read-only session framed
+        with ``SIDE_CONVERSATION_BOUNDARY``, runs up to ``max_turns``, and removes
+        all temporary files on exit.
+        """
+        import shutil
+        import tempfile
+        from pathlib import Path
+
+        from config.prompts import prompts_nekopower as texts
+        from nekopower.runtime.fork import ForkError, fork_record
+        from nekopower.runtime.host import HostCallbacks
+        from nekopower.runtime.protocol import RuntimeLimits, TaskAgentSpec
+        from nekopower.runtime.session import TaskAgentSession
+        from nekopower.runtime.tools import STREAM_PRE_DISPATCH_TOOLS, tool_schemas
+        from .types import _in_builtin, _in_dsh
+
+        if self._closed:
+            from nekopower.host.service import HostShuttingDown
+
+            raise HostShuttingDown("the host is shutting down")
+        cleaned = str(question or "").strip()
+        if not cleaned:
+            raise ValueError("question must be a non-empty string")
+
+        # Fast path: live built-in session with zero-tool side-question.
+        if not allow_tools and model_override is None:
+            holder = self._held_by.get(session_id)
+            live = self._sessions.get(holder) if holder is not None else None
+            if (
+                holder is not None
+                and live is not None
+                and not live.closing
+                and live.runtime_name == RUNTIME_BUILTIN
+            ):
+                ephemeral = await self.ask_ephemeral(holder, cleaned, timeout=timeout)
+                return {
+                    **ephemeral,
+                    "session_id": session_id,
+                    "mode": "ephemeral",
+                    "read_only": True,
+                    "allow_tools": False,
+                }
+
+        kept = await self._ledger.get_session(session_id)
+        if kept is None:
+            raise LookupError(f"session not found: {session_id}")
+        source_dir = self._session_dir_of(kept)
+        has_record = await asyncio.to_thread(_in_builtin, source_dir)
+        if not has_record:
+            if await asyncio.to_thread(_in_dsh, source_dir):
+                raise RuntimeError("read-only side-ask fork is only supported in the built-in runtime")
+            raise LookupError(f"session has no readable transcript: {session_id}")
+
+        choice = await self.session_model(kept, record=False)
+        if choice.config is None:
+            if model_override is None:
+                raise RuntimeError("no model configured for side-ask")
+            model_cfg = await self._model_of({"model": "side-ask-override"}, resolve_fallback=False)
+        else:
+            cfg = {
+                **choice.config,
+                "max_output_tokens": min(int(choice.config.get("max_output_tokens") or 2_048), 2_048),
+                "request_timeout_seconds": max(5.0, float(timeout)),
+                "max_retries": 0,
+            }
+            model_cfg = await self._model_of(cfg, resolve_fallback=False)
+
+        # Resolve any active / under-way commission tied to this session so token
+        # budget checks and UsageEvent ledger accounting share the same budget and
+        # quota enforcement as ``ask_ephemeral`` and normal commission turns.
+        commission_id = self._held_by.get(session_id)
+        if commission_id is None:
+            hand = await self._ledger.usage_in_hand(session_id)
+            if hand is not None and hand[1] is not None:
+                commission_id = hand[1].id
+        uses_free = bool(getattr(choice, "free", False))
+        usage_key = commission_id or f"side_ask:{session_id}"
+        usage_tasks: list[asyncio.Task[Any]] = []
+        budget_stop_reason: str | None = None
+        prepaid_requests = 0
+
+        async def _flush_usage_tasks() -> None:
+            while usage_tasks:
+                batch = list(usage_tasks)
+                usage_tasks.clear()
+                results = await asyncio.gather(*batch, return_exceptions=True)
+                for res in results:
+                    if isinstance(res, BaseException) and not isinstance(res, asyncio.CancelledError):
+                        logger.warning("recording side-ask usage failed: %s", res)
+            await self._caught_up()
+
+        async def _check_and_charge_request(*, charge: bool = True) -> str | None:
+            if self._closed:
+                from nekopower.host.service import HostShuttingDown
+
+                raise HostShuttingDown("the host is shutting down")
+            await _flush_usage_tasks()
+            if self._closed:
+                from nekopower.host.service import HostShuttingDown
+
+                raise HostShuttingDown("the host is shutting down")
+            if commission_id is not None:
+                active_sess = self._sessions.get(commission_id)
+                if active_sess is not None and (active_sess.wind_up_left is not None or active_sess.wound_up):
+                    return "commission token budget exhausted"
+                limit = await self._usage_limit()
+                if limit > 0:
+                    async with self._usage_read():
+                        standing = await self._ledger.usage_standing(commission_id)
+                        owed = await self._owed_tokens(standing.root) if standing is not None else 0
+                    if standing is not None:
+                        cap = standing.allowed if standing.allowed is not None else limit
+                        if standing.used + owed >= cap:
+                            return "commission token budget exhausted"
+            if uses_free:
+                if self._quota_out:
+                    now = self._ledger._clock()
+                    asked_again_at = float(getattr(self, "_quota_asked_again_at", 0.0))
+                    if now < asked_again_at:
+                        return "daily free quota exhausted"
+                if getattr(self, "_quota_check", None) is not None:
+                    if await self._check_shared_free_quota_blocked(usage_key):
+                        return "daily free quota exhausted"
+                if charge and self._meter is not None:
+                    req_checked_at = self._ledger._clock()
+                    deny_epoch = int(getattr(self, "_quota_deny_epoch", 0))
+                    metered_ok = False
+                    try:
+                        allowed = bool(await self._meter(usage_key))
+                        metered_ok = True
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # noqa: BLE001 - a meter that cannot count does not block
+                        logger.warning("counting a side-ask request failed", exc_info=True)
+                        allowed = True
+                    if metered_ok:
+                        if allowed:
+                            if int(getattr(self, "_quota_deny_epoch", 0)) == deny_epoch:
+                                self._note_quota(True)
+                        else:
+                            self._note_quota(False, asked_again=bool(self._quota_out), now=req_checked_at)
+                            return "daily free quota exhausted"
+            return None
+
+        # Pre-flight read-only budget/quota check before allocating tempdir or copying records.
+        # Actual free-request metering happens only after the forked session opens cleanly.
+        denied_reason = await _check_and_charge_request(charge=False)
+        if denied_reason is not None:
+            raise RuntimeError(denied_reason)
+
+        async def _side_ask_budget(_fork_sid: str, payload: dict[str, Any]) -> dict[str, Any]:
+            nonlocal prepaid_requests, budget_stop_reason
+            del _fork_sid, payload
+            if self._closed:
+                return {"stop": True}
+            if prepaid_requests > 0:
+                prepaid_requests -= 1
+                return {}
+            reason = await _check_and_charge_request()
+            if reason is not None:
+                budget_stop_reason = reason
+                return {"stop": True}
+            return {}
+
+        async def _account_usage(usage_ev: dict[str, Any]) -> None:
+            await self._note_usage(session_id, commission_id, usage_ev)
+            if uses_free:
+                clock = getattr(self._ledger, "_clock", None)
+                checked_at: float | None = clock() if callable(clock) else None
+                if not await self._record_free_tokens(True, usage_key, usage_ev):
+                    if checked_at is not None:
+                        self._note_quota(False, now=checked_at)
+                    else:
+                        self._note_quota(False)
+
+        ask_id = uuid.uuid4().hex
+        temp_dir = Path(await asyncio.to_thread(tempfile.mkdtemp, prefix="neko-sideask-"))
+        session_obj: TaskAgentSession | None = None
+        try:
+            try:
+                await asyncio.to_thread(fork_record, source_dir, temp_dir)
+            except ForkError as exc:
+                raise LookupError(str(exc)) from exc
+
+            all_known = set(tool_schemas()) | {
+                "more_tools",
+                "subagent",
+                "report",
+                "ask_user",
+                "note_lesson",
+                "read_session",
+                "message_session",
+                "schedule",
+            }
+            if allow_tools:
+                disabled = sorted(all_known - set(STREAM_PRE_DISPATCH_TOOLS))
+                turn_limit = min(max(1, int(max_turns)), 6)
+                head_tag = "side_ask_readonly"
+            else:
+                disabled = sorted(all_known)
+                turn_limit = 1
+                head_tag = "side_ask_notools"
+
+            resolved_workdir = Path(self._workdir_of(kept, source_dir))
+            if not kept.workdir and not resolved_workdir.is_dir():
+                resolved_workdir = source_dir
+
+            spec = TaskAgentSpec(
+                session_id=f"sideask-{ask_id[:12]}",
+                workdir=str(resolved_workdir),
+                session_dir=str(temp_dir),
+                model=model_cfg,
+                head_of=head_tag,
+                top_level=False,
+                limits=RuntimeLimits(max_turns=turn_limit),
+                disabled_tools=disabled,
+            )
+
+            chunks: list[str] = []
+            loop = asyncio.get_running_loop()
+            done: asyncio.Future[dict[str, Any]] = loop.create_future()
+
+            def _ev_get(event: Any, field: str, default: Any = None) -> Any:
+                return event.get(field, default) if isinstance(event, dict) else getattr(event, field, default)
+
+            def _emit(event: Any) -> None:
+                kind = _ev_get(event, "type")
+                if kind == "text":
+                    delta = _ev_get(event, "delta", "")
+                    if delta:
+                        chunks.append(str(delta))
+                elif kind == "usage":
+                    # Omit context_tokens (0) so the ephemeral fork never overwrites
+                    # the parent session's recorded context length while still billing
+                    # all tokens/requests to the ledger and free quota.
+                    usage_ev = {
+                        "type": "usage",
+                        "input": _ev_get(event, "input", 0) or 0,
+                        "output": _ev_get(event, "output", 0) or 0,
+                        "cache_read": _ev_get(event, "cache_read", 0) or 0,
+                        "cache_write": _ev_get(event, "cache_write", 0) or 0,
+                        "context_tokens": 0,
+                        "fallback": bool(_ev_get(event, "fallback", False)),
+                    }
+                    usage_tasks.append(loop.create_task(_account_usage(usage_ev)))
+                elif kind == "ended" and not done.done():
+                    done.set_result(
+                        {
+                            "reason": _ev_get(event, "reason", "completed"),
+                            "text": _ev_get(event, "text", ""),
+                            "error": _ev_get(event, "error"),
+                        }
+                    )
+
+            session_obj = await TaskAgentSession.open(
+                spec,
+                HostCallbacks(budget=_side_ask_budget),
+                _emit,
+                model=model_override,
+            )
+            # Charge the first turn only once the temp fork & session are ready to prompt.
+            denied_reason = await _check_and_charge_request(charge=True)
+            if denied_reason is not None:
+                raise RuntimeError(denied_reason)
+            prepaid_requests = 1
+            framed = (
+                f"{texts.SIDE_CONVERSATION_BOUNDARY}\n\n"
+                f"User side question:\n{cleaned}"
+            )
+            session_obj.prompt(framed, human=True)
+            try:
+                outcome = await asyncio.wait_for(done, timeout=max(0.5, float(timeout)))
+            except asyncio.TimeoutError:
+                session_obj.abort()
+                return {
+                    "ask_id": ask_id,
+                    "session_id": session_id,
+                    "answer": "",
+                    "text": "",
+                    "mode": "readonly_fork",
+                    "read_only": True,
+                    "allow_tools": bool(allow_tools),
+                    "cancelled": True,
+                    "error": "side-ask timed out",
+                }
+
+            answer_text = (str(outcome.get("text") or "") or "".join(chunks)).strip()
+            reason = str(outcome.get("reason") or "completed")
+            error_msg = outcome.get("error") or budget_stop_reason
+            return {
+                "ask_id": ask_id,
+                "session_id": session_id,
+                "answer": answer_text,
+                "text": answer_text,
+                "mode": "readonly_fork",
+                "read_only": True,
+                "allow_tools": bool(allow_tools),
+                "cancelled": reason == "aborted",
+                "error": error_msg,
+            }
+        finally:
+            if session_obj is not None:
+                try:
+                    await session_obj.close()
+                except Exception:  # noqa: BLE001 - best-effort cleanup of temp side-ask session
+                    pass
+            try:
+                await _flush_usage_tasks()
+            except Exception:  # noqa: BLE001 - best-effort flush of fork usage accounting
+                logger.warning("flushing side-ask usage tasks failed", exc_info=True)
+            await asyncio.to_thread(shutil.rmtree, temp_dir, True)
+
     async def context_breakdown(self, session_id: str) -> dict[str, Any] | None:
         """Return a 6-part token diagnostic breakdown for ``session_id`` (LOOP-26)."""
         from config.nekopower_settings import TASK_AGENT_CONTEXT_WINDOW
@@ -7047,18 +7375,17 @@ class TaskAgentManager(
                 if snapshot is not None
                 else 0
             )
-            transcript_path = session_dir / "transcript.jsonl"
+            from nekopower.runtime.loop.session.jsonl import entries_from_json_lines
+            from nekopower.runtime.transcript_io import read_transcript_bytes, resolve_transcript_path
+
+            transcript_path = resolve_transcript_path(session_dir)
             messages_tokens = 0
             parse_fallback = False
-            if transcript_path.is_file():
+            if transcript_path is not None and transcript_path.is_file():
                 try:
-                    storage = JsonlSessionStorage(transcript_path)
-                    coro = storage.read_all()
-                    try:
-                        coro.send(None)
-                        entries = []
-                    except StopIteration as stop:
-                        entries = stop.value
+                    raw_bytes = read_transcript_bytes(transcript_path)
+                    lines = raw_bytes.decode("utf-8").splitlines()
+                    entries = entries_from_json_lines(lines)
                     state = SessionState.from_entries(entries) if entries else None
                     if state is not None:
                         messages_tokens = sum(estimate_tokens(msg) for msg in state.messages)

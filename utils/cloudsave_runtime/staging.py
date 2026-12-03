@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -95,6 +96,146 @@ def _stage_json_file(stage_root: Path, relative_path: str, payload: Any) -> Path
     target_path = stage_root / relative_path
     atomic_write_json(target_path, payload, ensure_ascii=False, indent=2)
     return target_path
+
+
+def _stage_bytes_file(stage_root: Path, relative_path: str, data: bytes) -> Path:
+    from utils.file_utils import atomic_write_bytes
+
+    target_path = stage_root / relative_path
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_bytes(str(target_path), data)
+    return target_path
+
+
+_FACT_ARCHIVE_SHARD_NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_[0-9a-f]{8}\.json$")
+_TYPED_FACT_ID_PREFIX = "__neko_typed_fact_id_v1__:"
+_VALID_SUBJECT_KINDS = frozenset({"group_chat", "participant", "group_participant"})
+
+
+def _list_fact_archive_shard_paths(character_dir: Path) -> list[Path]:
+    """Return sorted valid ``fact_archive/`` shard paths under ``character_dir``."""
+    shard_dir = character_dir / "fact_archive"
+    if not shard_dir.is_dir():
+        return []
+    return sorted(
+        (
+            child
+            for child in shard_dir.iterdir()
+            if child.is_file() and _FACT_ARCHIVE_SHARD_NAME_RE.match(child.name)
+        ),
+        key=lambda p: p.name,
+    )
+
+
+def _fact_archive_typed_id(fact_id: object) -> str:
+    """Layer-1 mirror of ``memory.facts._shared._speaker_trust_fact_id``."""
+    if isinstance(fact_id, str) and not fact_id.startswith(_TYPED_FACT_ID_PREFIX):
+        return fact_id
+    try:
+        payload = json.dumps(
+            fact_id,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+            allow_nan=False,
+        )
+    except (TypeError, ValueError):
+        payload = repr(fact_id)
+    kind = "str" if isinstance(fact_id, str) else type(fact_id).__name__
+    return f"{_TYPED_FACT_ID_PREFIX}{kind}:{payload}"
+
+
+def _fact_archive_row_identity(row: dict[str, Any]) -> tuple[str, str, str, str] | None:
+    """Layer-1 mirror of ``memory.facts._shared._fact_scoped_identity`` without importing ``memory``.
+
+    Preserves typed fact IDs as well as ``subject_kind``, ``subject_id``, and
+    ``scope`` so rows sharing an ID/entity/scope across distinct subjects never
+    overwrite one another when flattening sharded archives for cloudsave.
+    """
+    raw_id = row.get("id")
+    if raw_id is None or raw_id == "":
+        return None
+    try:
+        hash(raw_id)
+    except TypeError:
+        return None
+    typed_id = _fact_archive_typed_id(raw_id)
+    kind_raw = row.get("subject_kind")
+    subj_raw = row.get("subject_id")
+    scope_raw = row.get("scope")
+    if (
+        isinstance(kind_raw, str)
+        and isinstance(subj_raw, str)
+        and isinstance(scope_raw, str)
+    ):
+        kind_s = kind_raw.strip()
+        subj_s = subj_raw.strip()
+        scope_s = scope_raw.strip()
+        if (
+            kind_s in _VALID_SUBJECT_KINDS
+            and subj_s
+            and scope_s
+            and scope_s != "legacy_private"
+            and (
+                kind_s != "group_participant"
+                or (len(subj_s.split(":")) == 3 and all(subj_s.split(":")))
+            )
+        ):
+            return (typed_id, kind_s, subj_s, scope_s)
+    return (
+        typed_id,
+        str(kind_raw or ""),
+        str(subj_raw or ""),
+        str(scope_raw or ""),
+    )
+
+
+def _materialize_facts_archive_bytes(character_dir: Path) -> tuple[bytes, list[Path]] | None:
+    """Materialize canonical flat ``facts_archive.json`` UTF-8 bytes from legacy + shards.
+
+    Used by BOTH cloudsave staging (``_stage_facts_archive_file``) and local
+    fingerprint hashing (``_memory_file_hashes_from_root``) so local and cloud
+    hashes remain byte-for-byte identical after flat-to-shard migration.
+    """
+    from utils.file_utils import read_json_tolerating_replace
+
+    flat_path = character_dir / "facts_archive.json"
+    shard_paths = _list_fact_archive_shard_paths(character_dir)
+    if not shard_paths:
+        if not flat_path.is_file():
+            return None
+        return flat_path.read_bytes(), [flat_path]
+
+    source_files: list[Path] = []
+    if flat_path.is_file():
+        source_files.append(flat_path)
+    source_files.extend(shard_paths)
+
+    merged: list[dict[str, Any]] = []
+    positions: dict[tuple[str, str, str, str], int] = {}
+    for src in source_files:
+        loaded = read_json_tolerating_replace(str(src))
+        if not isinstance(loaded, list):
+            raise ValueError(f"facts archive is not a list: {src.name}")
+        for row in loaded:
+            if not isinstance(row, dict):
+                continue
+            ident = _fact_archive_row_identity(row)
+            if ident is not None and ident in positions:
+                previous = merged[positions[ident]]
+                replacement = row
+                if previous.get("arbitration_archived_at") and not row.get("arbitration_archived_at"):
+                    replacement = dict(row)
+                    for marker_key in ("arbitration_archived_at", "arbitration_reason", "superseded_by"):
+                        if marker_key in previous:
+                            replacement[marker_key] = previous[marker_key]
+                merged[positions[ident]] = replacement
+                continue
+            if ident is not None:
+                positions[ident] = len(merged)
+            merged.append(row)
+    payload = json.dumps(merged, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+    return payload, source_files
 
 
 def _stage_file_copy(stage_root: Path, relative_path: str, source_path: Path) -> Path:
