@@ -110,7 +110,7 @@ def test_legacy_nested_i18n_ratchet_enforces_exact_budget(
     violations, _ = mod.scan_paths([fake_repo])
     assert violations == []
 
-    # Growing past budget: fails on the extra nested dict.
+    # Growing past budget: fails on the extra nested dict and lists all matched lines.
     legacy_file.write_text(
         'OLD = {"en": {"k": "Hi"}, "zh": {"k": "你好"}}\n'
         'NEW = {"en": {"k": "Bye"}, "zh": {"k": "再见"}}\n',
@@ -121,6 +121,7 @@ def test_legacy_nested_i18n_ratchet_enforces_exact_budget(
     assert violations[0][3] == mod.CODE_I18N
     assert violations[0][1] == 2
     assert "budget" in violations[0][4]
+    assert "lines 1, 2" in violations[0][4]
 
     # Flat multi-language dict inside a legacy-exempt file is NEVER exempt.
     legacy_file.write_text(
@@ -133,11 +134,85 @@ def test_legacy_nested_i18n_ratchet_enforces_exact_budget(
     assert violations[0][3] == mod.CODE_I18N
     assert violations[0][1] == 2
 
+    # Flat multi-language dict nested INSIDE a legacy-exempt nested dict must STILL be caught.
+    legacy_file.write_text(
+        'OLD = {\n'
+        '    "en": {"k": "Hi"},\n'
+        '    "zh": {"k": "你好", "sub": {"en": "a", "zh": "啊"}},\n'
+        '}\n',
+        encoding="utf-8",
+    )
+    violations, _ = mod.scan_paths([fake_repo])
+    assert len(violations) == 1
+    assert violations[0][3] == mod.CODE_I18N
+    assert violations[0][1] == 3
+
+    # Nested multi-language dict added INSIDE a legacy-exempt nested dict exceeds budget.
+    legacy_file.write_text(
+        'OLD = {\n'
+        '    "en": {"k": "Hi"},\n'
+        '    "zh": {"k": "你好", "sub": {"en": ["a"], "zh": ["啊"]}},\n'
+        '}\n',
+        encoding="utf-8",
+    )
+    violations, _ = mod.scan_paths([fake_repo])
+    assert len(violations) == 1
+    assert violations[0][3] == mod.CODE_I18N
+    assert violations[0][1] == 3
+    assert "lines 1, 3" in violations[0][4]
+
     # Shrinking below budget on whole-repo scan reports stale exemption.
     legacy_file.write_text("CLEAN = 1\n", encoding="utf-8")
     violations, _ = mod.scan_paths([fake_repo])
     assert len(violations) == 1
     assert violations[0][3] == mod.CODE_STALE_EXEMPTION
+
+
+def test_noqa_on_outer_nested_dict_header_does_not_hide_inner_flat_dict(tmp_path: Path) -> None:
+    mod = _load_hygiene_module()
+    target = tmp_path / "service.py"
+    target.write_text(
+        'OUTER = {  # noqa: I18N_NOT_IN_CONFIG\n'
+        '    "en": {"k": "Hi"},\n'
+        '    "zh": {"k": "你好", "sub": {"en": "a", "zh": "啊"}},\n'
+        '}\n',
+        encoding="utf-8",
+    )
+
+    violations, _ = mod.scan_paths([target])
+    assert len(violations) == 1
+    assert violations[0][3] == mod.CODE_I18N
+    assert violations[0][1] == 3
+
+
+def test_prompt_ui_copy_skips_docstrings_but_still_catches_html_literals(tmp_path: Path) -> None:
+    mod = _load_hygiene_module()
+    prompt_dir = tmp_path / "config" / "prompts"
+    prompt_dir.mkdir(parents=True)
+    prompt_file = prompt_dir / "prompts_sample.py"
+    prompt_file.write_text(
+        '"""Strip <div> and <button> markup from LLM outputs."""\n'
+        'class Formatter:\n'
+        '    """Example: <span data-i18n="x">ok</span>."""\n'
+        '    def clean(self) -> str:\n'
+        '        """Mentioning <div class="toast"> in docs is safe."""\n'
+        '        return "plain text"\n',
+        encoding="utf-8",
+    )
+
+    violations, _ = mod.scan_paths([tmp_path])
+    assert violations == []
+
+    # A real HTML literal right next to a docstring is still caught.
+    prompt_file.write_text(
+        '"""Strip <div> tags."""\n'
+        'HTML_SNIPPET = "<div class=\\"toast\\">saved</div>"\n',
+        encoding="utf-8",
+    )
+    violations, _ = mod.scan_paths([tmp_path])
+    assert len(violations) == 1
+    assert violations[0][3] == mod.CODE_UI_COPY
+    assert violations[0][1] == 2
 
 
 @pytest.mark.parametrize(

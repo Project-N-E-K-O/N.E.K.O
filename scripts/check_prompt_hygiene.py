@@ -924,17 +924,19 @@ class PromptHygieneChecker(ast.NodeVisitor):
                         # Filter out code-mapping dicts (lang -> short ASCII code/name
                         # like 'zh' -> 'cmn-CN' or 'zh' -> 'Chinese').
                         if any(_has_non_ascii(v) for v in flat_values if v is not None):
-                            self._flag_i18n(node, sorted(lang_keys), nested=False)
-                            flagged_here = True
+                            flagged_here = self._flag_i18n(node, sorted(lang_keys), nested=False)
                     elif (
                         all(_is_literal_data_container(v) for v in node.values)
                         and any(_container_has_non_ascii_text(v) for v in node.values)
                     ):
+                        # Do not set flagged_here: an outer nested dict exempted by
+                        # LEGACY_NESTED_I18N_EXEMPTIONS or a header-line noqa must
+                        # never suppress checks on newly added child multi-lang dicts
+                        # (especially flat dicts, which are never legacy-exempt).
                         if not self._is_noqa(node, CODE_I18N):
                             lineno = getattr(node, "lineno", 0) or 0
                             col = (getattr(node, "col_offset", 0) or 0) + 1
                             self.nested_i18n_hits.append((lineno, col, sorted(lang_keys)))
-                        flagged_here = True
 
         if flagged_here:
             self._in_i18n_dict_depth += 1
@@ -963,12 +965,13 @@ class PromptHygieneChecker(ast.NodeVisitor):
         )
         self.violations.append((lineno, col, CODE_INLINE, msg))
 
-    def _flag_i18n(self, node: ast.Dict, lang_keys: list[str], *, nested: bool) -> None:
+    def _flag_i18n(self, node: ast.Dict, lang_keys: list[str], *, nested: bool) -> bool:
         if self._is_noqa(node, CODE_I18N):
-            return
+            return False
         lineno = getattr(node, "lineno", 0) or 0
         col = (getattr(node, "col_offset", 0) or 0) + 1
         self.violations.append((lineno, col, CODE_I18N, _format_i18n_message(lang_keys, nested=nested)))
+        return True
 
     def _flag_ui_copy_usage(self, node: ast.AST, msg: str) -> None:
         if self._is_noqa(node, CODE_UI_COPY):
@@ -983,6 +986,17 @@ class PromptHygieneChecker(ast.NodeVisitor):
         return _span_has_noqa(self.source_lines, start, end, code)
 
 
+def _docstring_constant(body: list[ast.stmt]) -> ast.Constant | None:
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+        and isinstance(body[0].value.value, str)
+    ):
+        return body[0].value
+    return None
+
+
 class PromptUiCopyChecker(ast.NodeVisitor):
     """AST checker for ``config/prompts/**/*.py`` to block frontend UI copy."""
 
@@ -990,10 +1004,29 @@ class PromptUiCopyChecker(ast.NodeVisitor):
         self.path = path
         self.source_lines = source_lines
         self.violations: list[tuple[int, int, str, str]] = []
+        self._docstring_ids: set[int] = set()
+
+    def _record_docstring(self, body: list[ast.stmt]) -> None:
+        doc = _docstring_constant(body)
+        if doc is not None:
+            self._docstring_ids.add(id(doc))
 
     def visit_Module(self, node: ast.Module) -> None:
+        self._record_docstring(node.body)
         for stmt in node.body:
             self._check_top_level_symbol(stmt)
+        self.generic_visit(node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._record_docstring(node.body)
+        self.generic_visit(node)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._record_docstring(node.body)
+        self.generic_visit(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._record_docstring(node.body)
         self.generic_visit(node)
 
     def _check_top_level_symbol(self, stmt: ast.AST) -> None:
@@ -1038,6 +1071,8 @@ class PromptUiCopyChecker(ast.NodeVisitor):
                 self.visit(v)
 
     def visit_Constant(self, node: ast.Constant) -> None:
+        if id(node) in self._docstring_ids:
+            return
         if isinstance(node.value, str):
             self._check_html_snippet(node, node.value)
 
@@ -1217,9 +1252,10 @@ def scan_paths(paths: Iterable[Path]) -> tuple[list[tuple[Path, int, int, str, s
                 observed_nested[rel_repo] = len(checker.nested_i18n_hits)
             allowed = LEGACY_NESTED_I18N_EXEMPTIONS.get(rel_repo, 0) if rel_repo is not None else 0
             if len(checker.nested_i18n_hits) > allowed:
+                all_lines = ", ".join(str(ln) for ln, _, _ in checker.nested_i18n_hits)
                 extra_note = (
                     f"(legacy nested-dict budget for {rel_repo} is {allowed}, "
-                    f"found {len(checker.nested_i18n_hits)})"
+                    f"found {len(checker.nested_i18n_hits)} at lines {all_lines})"
                     if allowed
                     else ""
                 )
