@@ -62,16 +62,19 @@ def ruff_command(
     it runs and where the file sits: modules under the working directory
     (``src``) count, and so does the top-level package found by walking up
     the file's ``__init__.py`` files (``detect-same-package``). Market CI runs
-    from a workspace root that holds no plugin modules, on a plugin checked
-    out at ``plugin-repo/`` with no package above it, so neither rule finds a
-    module a plugin can import: every non-stdlib import sorts as third-party.
-    Run elsewhere, both depend on the caller; inside the N.E.K.O checkout
+    from a workspace root holding only ``neko/`` and ``plugin-repo/``, on a
+    plugin checked out at ``plugin-repo/``, whose package root is then
+    ``plugin-repo`` (not an importable name). So neither rule matches the
+    plugin's own modules or ``plugin.*``: they sort as third-party (only an
+    ``import neko`` would sort as first-party there). Run elsewhere, both
+    depend on the caller; inside the N.E.K.O checkout
     (``plugin/plugins/<id>``) the walk up reaches ``plugin`` and makes
     ``plugin.sdk`` first-party. ``sort_imports_as_market_ci`` turns both rules
     off, so the result no longer depends on the directory. It matches CI for
     a plugin at the root of its repository (the default ``plugin-directory``);
     a plugin in a subdirectory with absolute imports of its own package sorts
-    those as first-party in CI and as third-party here.
+    those as first-party in CI and as third-party here, and so does
+    ``import neko``.
 
     The default stays the exact command the workflows run.
     """

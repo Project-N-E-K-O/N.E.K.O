@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import shlex
 import shutil
@@ -257,7 +258,9 @@ print(json, helpers_mod, requests, own, sdk_plugin)
 """
 
 
+@functools.cache
 def _ruff_is_available() -> bool:
+    # Probed once per session: without network uvx retries until the timeout.
     if shutil.which("uvx") is None:
         return False
     try:
@@ -265,7 +268,7 @@ def _ruff_is_available() -> bool:
             ["uvx", f"ruff=={RUFF_LINT_SPEC.version}", "--version"],
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=60,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
