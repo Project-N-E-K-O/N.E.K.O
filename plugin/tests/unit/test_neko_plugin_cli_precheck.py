@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import shlex
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -228,3 +230,64 @@ def test_ruff_command_runs_through_a_configured_uv(monkeypatch: pytest.MonkeyPat
     assert command[:4] == ["/tools/uv", "tool", "run", f"ruff=={RUFF_LINT_SPEC.version}"]
     monkeypatch.delenv(UV_EXECUTABLE_ENV)
     assert ruff_command("some/dir")[:2] == ["uvx", f"ruff=={RUFF_LINT_SPEC.version}"]
+
+
+# Sorted as Market CI sorts it: run from a workspace root holding neither ``plugin/`` nor the
+# plugin's own modules, ``plugin.sdk`` and the plugin's top-level ``helpers_mod`` are third-party;
+# ``lint_demo`` is the plugin's own package and first-party wherever ruff runs.
+_CI_SORTED_IMPORTS = """import json
+
+import helpers_mod
+import requests
+from plugin.sdk import plugin as sdk_plugin
+
+from lint_demo import helpers_mod as own
+
+print(json, helpers_mod, requests, sdk_plugin, own)
+"""
+# Sorted as ruff would sort it run from the repository root, where ``plugin`` is first-party.
+_REPO_ROOT_SORTED_IMPORTS = """import json
+
+import helpers_mod
+import requests
+
+from lint_demo import helpers_mod as own
+from plugin.sdk import plugin as sdk_plugin
+
+print(json, helpers_mod, requests, sdk_plugin, own)
+"""
+
+
+@pytest.mark.skipif(shutil.which("uvx") is None, reason="uvx is needed to run the pinned ruff")
+@pytest.mark.parametrize(
+    ("source", "ci_exit_code"),
+    [
+        pytest.param(_CI_SORTED_IMPORTS, 0, id="ci-sorted"),
+        pytest.param(_REPO_ROOT_SORTED_IMPORTS, 1, id="repo-root-sorted"),
+    ],
+)
+@pytest.mark.parametrize("caller", ["repository root", "plugin directory", "empty directory"])
+def test_lint_sorts_imports_as_market_ci_from_any_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caller: str, source: str, ci_exit_code: int
+) -> None:
+    # Market CI's workspace: the N.E.K.O checkout and the plugin repository side by side.
+    workspace = tmp_path / "workspace"
+    (workspace / "neko" / "plugin").mkdir(parents=True)
+    plugin_dir = _make_plugin_dir(workspace / "plugin-repo", "lint_demo")
+    (plugin_dir / "helpers_mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (plugin_dir / "probe.py").write_text(source, encoding="utf-8")
+
+    ci = subprocess.run(
+        ruff_command("plugin-repo/lint_demo"), cwd=workspace, capture_output=True, text=True, check=False
+    )
+    assert ci.returncode == ci_exit_code, ci.stdout + ci.stderr
+
+    cwd = {
+        "repository root": REPO_ROOT,
+        "plugin directory": plugin_dir,
+        "empty directory": tmp_path / "elsewhere",
+    }[caller]
+    cwd.mkdir(exist_ok=True)
+    assert (REPO_ROOT / "plugin").is_dir()
+    monkeypatch.chdir(cwd)
+    assert neko_plugin_cli.main(["lint", str(plugin_dir)]) == ci_exit_code
