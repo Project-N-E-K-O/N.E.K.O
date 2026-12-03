@@ -1023,13 +1023,6 @@ class CorrectionsMixin:
                             safe_int_field(existing, 'clarification_evidence_rev') + 1
                         )
                         changed = True
-                elif new_source is not None and _source_has_new_positive_evidence(
-                    existing, new_source, new_source_id, new_initial_evidence,
-                ):
-                    existing['clarification_evidence_rev'] = (
-                        safe_int_field(existing, 'clarification_evidence_rev') + 1
-                    )
-                    changed = True
                 return corrections if changed else None
         item = {
             'old_text': old_text,
@@ -3162,18 +3155,49 @@ class CorrectionsMixin:
             return {}
 
     def _read_clarification_state_dict_strict(self, name: str) -> dict | None:
-        """Read clarification sidecar strictly, distinguishing absence from read/parse errors."""
+        """Read clarification sidecar for writers, self-healing corrupt content.
+
+        - Transient ``OSError`` returns ``None`` so callers defer writing and
+          never clobber an unreadable/locked sidecar.
+        - Confirmed corrupt content (invalid UTF-8, invalid JSON, or non-dict
+          top-level payload) is quarantined to ``clarification_state.json.corrupt-<ts>``
+          and reset to ``{}`` so clarification pruning and watermark syncing
+          cannot get permanently wedged.
+        """
         path = self._clarification_state_path_readonly(name)
         if not path:
             return None
         if not os.path.exists(path):
             return {}
+        corrupt_reason: str | None = None
         try:
             with open(path, encoding='utf-8') as f:
                 data = json.load(f)
-            return data if isinstance(data, dict) else None
-        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+            if isinstance(data, dict):
+                return data
+            corrupt_reason = f"top-level {type(data).__name__}"
+        except OSError:
             return None
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            corrupt_reason = type(exc).__name__
+
+        # Confirmed corrupt content: quarantine and reset to {} so writers can
+        # self-heal instead of wedging pending_settle_sync / TTL pruning forever.
+        quarantine = f"{path}.corrupt-{int(time.time())}"
+        try:
+            assert_cloudsave_writable(
+                self._config_manager,
+                operation="save",
+                target=f"memory/{name}/clarification_state.json",
+            )
+            os.replace(path, quarantine)
+        except (MaintenanceModeError, OSError):
+            return None
+        logger.warning(
+            "[Persona] %s: clarification state sidecar corrupt (%s); quarantined to %s and resetting",
+            name, corrupt_reason, os.path.basename(quarantine),
+        )
+        return {}
 
     def _check_settled_clarification_source(
         self,
@@ -3990,15 +4014,13 @@ class CorrectionsMixin:
                 for item in raw
             ):
                 return 0
-            kept: list[dict] = []
-            pruned_rows: list[dict] = []
-            pending_sync_rows: list[dict] = []
-            for item in raw:
+            pruned_entries: list[tuple[int, dict]] = []
+            pending_sync_entries: list[tuple[int, dict]] = []
+            for idx, item in enumerate(raw):
                 if is_pending_settle_sync(item):
-                    pending_sync_rows.append(item)
+                    pending_sync_entries.append((idx, item))
                     continue
                 if not is_clarification_pending(item):
-                    kept.append(item)
                     continue
                 surfaced_ts = _parse_clarification_ts(
                     item.get('clarification_last_surfaced_at')
@@ -4015,41 +4037,37 @@ class CorrectionsMixin:
                     max_asks=PERSONA_CLARIFICATION_MAX_ASKS,
                     ttl_seconds=ttl_seconds,
                 ):
-                    pruned_rows.append(item)
-                    continue
-                kept.append(item)
-            if not pruned_rows and not pending_sync_rows:
+                    pruned_entries.append((idx, item))
+            if not pruned_entries and not pending_sync_entries:
                 return 0
-            removed = 0
-            if pending_sync_rows:
+            remove_positions: set[int] = set()
+            if pending_sync_entries:
                 synced_pending = await asyncio.to_thread(
                     self._sync_reopened_settled_markers_sync,
                     name,
-                    pending_sync_rows,
+                    [row for _, row in pending_sync_entries],
                     persona,
                     ts=ts,
                 )
                 if synced_pending:
-                    removed += len(pending_sync_rows)
-                else:
-                    kept.extend(pending_sync_rows)
-            if pruned_rows:
+                    remove_positions.update(idx for idx, _ in pending_sync_entries)
+            if pruned_entries:
                 # Persist settled watermarks into clarification_state.json BEFORE
                 # removing the pruned rows so unchanged reflection evidence cannot
                 # recreate the expired conflict with reset TTL/ask_count.
                 saved_settled = await asyncio.to_thread(
                     self._record_settled_clarification_rows_sync,
                     name,
-                    pruned_rows,
+                    [row for _, row in pruned_entries],
                     persona,
                     ts=ts,
                 )
                 if saved_settled:
-                    removed += len(pruned_rows)
-                else:
-                    kept.extend(pruned_rows)
-            if not removed:
+                    remove_positions.update(idx for idx, _ in pruned_entries)
+            if not remove_positions:
                 return 0
+            kept = [item for idx, item in enumerate(raw) if idx not in remove_positions]
+            removed = len(remove_positions)
             try:
                 assert_cloudsave_writable(
                     self._config_manager,

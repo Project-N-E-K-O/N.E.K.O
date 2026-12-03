@@ -2498,18 +2498,115 @@ def test_arbitration_matches_whitespace_padded_persona_old_text(tmp_path):
 
 
 def test_sidecar_read_failure_never_clobbers_settled_sources(tmp_path, monkeypatch):
-    """When clarification_state.json exists but cannot be read/parsed, writing
-    last_surfaced_at must fail closed (return False) without wiping settled_sources."""
+    """Transient OSError on reading clarification_state.json must fail closed
+    without clobbering existing settled_sources, while confirmed corrupt content
+    (such as top-level [] or invalid JSON) is quarantined and self-healed so
+    pending_settle_sync rows and pruning never wedge permanently."""
+    import builtins
+    import glob
+
     pm = _make_pm(tmp_path)
     state_path = os.path.join(str(tmp_path), _NAME, "clarification_state.json")
     os.makedirs(os.path.dirname(state_path), exist_ok=True)
-    raw_content = "{corrupt-json"
+    valid_content = json.dumps({"settled_sources": {"k1": {"entity": "master"}}})
     with open(state_path, "w", encoding="utf-8") as f:
-        f.write(raw_content)
+        f.write(valid_content)
 
-    assert pm._write_clarification_last_surfaced_at_sync(_NAME, 1_700_000_000.0, now=1_700_000_010.0) is False
+    # 1. Transient OSError fails closed without clobbering existing valid sidecar.
+    real_open = builtins.open
+
+    def _transient_open(file, *args, **kwargs):
+        if str(file) == state_path:
+            raise OSError("temporarily locked")
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", _transient_open)
+    assert pm._write_clarification_last_surfaced_at_sync(
+        _NAME, 1_700_000_000.0, now=1_700_000_010.0,
+    ) is False
+    monkeypatch.setattr(builtins, "open", real_open)
     with open(state_path, encoding="utf-8") as f:
-        assert f.read() == raw_content
+        assert f.read() == valid_content
+
+    # 2. Confirmed corrupt sidecar (top-level []) is quarantined and self-healed
+    #    on the next aprune_settled_clarifications pass, unblocking pending_settle_sync.
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "平时不喝咖啡"}]},
+    })
+    _write_corrections(tmp_path, _NAME, [{
+        "correction_id": "clr_heal_sync",
+        "entity": "master",
+        "old_text": "平时不喝咖啡",
+        "new_text": "最近每天喝美式",
+        "status": "pending_settle_sync",
+        "clarification_reopened": True,
+        "seen_source_watermarks": {
+            "reflection:ref_heal": {"ufr": 1, "uc": 2, "ufc": 0, "confirmed_at": "2026-11-02T10:00:00"},
+        },
+        "seen_evidence_tokens": [
+            "reflection:ref_heal|ufr=1|uc=2|ufc=0|c=2026-11-02T10:00:00",
+        ],
+    }])
+    with open(state_path, "w", encoding="utf-8") as f:
+        f.write("[]")
+
+    assert asyncio.run(pm.aprune_settled_clarifications(_NAME, now=_T0)) == 1
+    assert _read_corrections(tmp_path, _NAME) == []
+    with open(state_path, encoding="utf-8") as f:
+        healed = json.load(f)
+    assert isinstance(healed, dict) and healed.get("settled_sources")
+    quarantined = glob.glob(f"{state_path}.corrupt-*")
+    assert len(quarantined) == 1
+    with open(quarantined[0], encoding="utf-8") as f:
+        assert f.read() == "[]"
+
+    # 3. Partial sidecar write failure during aprune_settled_clarifications preserves
+    #    original queue ordering instead of moving failed rows to the tail.
+    _write_persona(tmp_path, _NAME, {
+        "master": {
+            "facts": [
+                {"id": "m1", "text": "平时不喝咖啡"},
+                {"id": "m2", "text": "住在北京"},
+                {"id": "m3", "text": "养了一只蓝猫"},
+            ],
+        },
+    })
+    _write_corrections(tmp_path, _NAME, [
+        {
+            "correction_id": "row_first_sync",
+            "entity": "master",
+            "old_text": "平时不喝咖啡",
+            "new_text": "最近每天喝美式",
+            "status": "pending_settle_sync",
+            "clarification_reopened": True,
+            "seen_source_watermarks": {
+                "reflection:r_order": {"ufr": 1, "uc": 2, "ufc": 0, "confirmed_at": ""},
+            },
+        },
+        {
+            "correction_id": "row_middle_active",
+            "entity": "master",
+            "old_text": "住在北京",
+            "new_text": "住在上海",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0,
+            "clarification_ask_count": 0,
+        },
+        {
+            "correction_id": "row_last_expired",
+            "entity": "master",
+            "old_text": "养了一只蓝猫",
+            "new_text": "养了一只橘猫",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0 - (PERSONA_CLARIFICATION_TTL_DAYS + 1) * _DAY,
+            "clarification_ask_count": 0,
+        },
+    ])
+    monkeypatch.setattr(pm, "_sync_reopened_settled_markers_sync", lambda *a, **kw: False)
+    assert asyncio.run(pm.aprune_settled_clarifications(_NAME, now=_T0 + 60.0)) == 1
+    assert [r["correction_id"] for r in _read_corrections(tmp_path, _NAME)] == [
+        "row_first_sync", "row_middle_active",
+    ]
 
 
 def test_settled_marker_separates_event_windows_from_windowless_conflicts(tmp_path):
@@ -2654,9 +2751,12 @@ def test_reopening_pending_settle_sync_mints_fresh_correction_id_for_keep_new(
 
 
 def test_sidecar_invalid_utf8_and_pipe_delimiter_and_manual_keep_new_whitespace(tmp_path):
-    """Invalid UTF-8 sidecar bytes must fail closed without raising; pipe
-    characters in conflict texts must not collide in settled_sources; manual
-    keep_new must replace whitespace-padded old persona facts cleanly."""
+    """Invalid UTF-8 sidecar bytes must be safely ignored on read and quarantined
+    + self-healed on write; pipe characters in conflict texts must not collide
+    in settled_sources; manual keep_new must replace whitespace-padded old
+    persona facts cleanly."""
+    import glob
+
     pm = _make_pm(tmp_path)
     state_path = os.path.join(str(tmp_path), _NAME, "clarification_state.json")
     os.makedirs(os.path.dirname(state_path), exist_ok=True)
@@ -2664,11 +2764,16 @@ def test_sidecar_invalid_utf8_and_pipe_delimiter_and_manual_keep_new_whitespace(
     with open(state_path, "wb") as f:
         f.write(raw_bad)
     assert pm._read_clarification_state_dict(_NAME) == {}
-    assert pm._read_clarification_state_dict_strict(_NAME) is None
-    assert pm._write_clarification_last_surfaced_at_sync(_NAME, 1_700_000_000.0, now=1_700_000_010.0) is False
-    with open(state_path, "rb") as f:
+    assert pm._read_clarification_last_surfaced_at(_NAME, now=1_700_000_010.0) is None
+    assert pm._write_clarification_last_surfaced_at_sync(_NAME, 1_700_000_000.0, now=1_700_000_010.0) is True
+    with open(state_path, encoding="utf-8") as f:
+        assert json.load(f).get("last_surfaced_at") == 1_700_000_000.0
+    quarantined = glob.glob(f"{state_path}.corrupt-*")
+    assert len(quarantined) == 1
+    with open(quarantined[0], "rb") as f:
         assert f.read() == raw_bad
     os.remove(state_path)
+    os.remove(quarantined[0])
 
     # Pipe delimiter ambiguity check: (old='A|B', new='C') vs (old='A', new='B|C').
     _write_persona(tmp_path, _NAME, {
