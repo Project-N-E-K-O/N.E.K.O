@@ -84,7 +84,7 @@ from main_logic.visit.identity import (
     peek_ticket_claims,
     ticket_ttl_s,
 )
-from main_logic.visit.sanitize import neutralize_display_name
+from main_logic.visit.sanitize import sanitize_display_name
 from utils.config_manager.reserved_schema import is_valid_character_uid
 from utils.http.external_client import get_external_http_client
 from utils.logger_config import get_module_logger
@@ -1347,12 +1347,18 @@ class InvitePreview:
     cross_region: bool
     expires_at: float
     host_visit_uid: str = field(repr=False)
+    host_ui_display_name: str | None = None
 
     def to_public(self, *, locally_blocked: bool) -> dict[str, Any]:
         """The frontend payload: the five fields plus ``locally_blocked``, never the uid."""
+        public_name = (
+            self.host_display_name
+            if self.host_ui_display_name is None
+            else self.host_ui_display_name
+        )
         return {
             "visit_id": self.visit_id,
-            "host_display_name": self.host_display_name,
+            "host_display_name": public_name,
             "host_short_code": self.host_short_code,
             "cross_region": self.cross_region,
             "expires_at": self.expires_at,
@@ -1388,12 +1394,12 @@ def _parse_preview(
     _need(_finite(expires_at), "expires_at")
     raw_name = payload.get("host_display_name")
     _need(raw_name is None or isinstance(raw_name, str), "host_display_name")
-    name = neutralize_display_name(
-        raw_name, protected_names=protected_names, generic_label=generic_label, short_code=short_code,
-    )
+    ui_name = sanitize_display_name(raw_name, protected_names=protected_names)
+    name = ui_name if ui_name is not None else f"{generic_label} {short_code}".strip()
     return InvitePreview(
         visit_id=visit_id,
         host_display_name=name,
+        host_ui_display_name=ui_name or "",
         host_short_code=short_code,
         cross_region=cross_region,
         expires_at=float(expires_at),

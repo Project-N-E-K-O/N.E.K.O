@@ -648,7 +648,9 @@ describe('what the task agents a task agent started ask', () => {
       show([task('self-settings:Lan:light', { status: 'waiting_user', question: cleanLongSetting })]);
       const cLight = card('self-settings:Lan:light');
       expect(cLight.querySelector('.task-ask')?.dataset.tier).toBe('light');
-      expect(cLight.querySelector('.task-ask-line')?.textContent).toBe('Update proactive mode?');
+      // Light-tier structured setting cards omit the duplicate raw .task-ask-line above .task-ask-setting.
+      expect(cLight.querySelector('.task-ask-line')).toBeNull();
+      expect(cLight.querySelector('.task-ask-setting-key')?.textContent).toBe('Proactive mode');
       expect([...cLight.querySelectorAll('[data-choice]')].map(n => n.dataset.choice)).toEqual(['once', 'deny']);
       expect(cLight.querySelector('[data-ask-action="open-detail"]')).toBeNull();
       const diffsBox = cLight.querySelector('[data-ask-setting-diffs]');
@@ -658,6 +660,66 @@ describe('what the task agents a task agent started ask', () => {
       expect(diffsBox.style.display).toBe('none');
       cLight.querySelector('[data-ask-setting-diff="toggle"]').click();
       expect(diffsBox.style.display).not.toBe('none');
+
+      // 2b. Heavy-tier HUD and NekoPowerAsk.view build concise summary from UI locale (never raw backend line).
+      window.t = (key, arg) => {
+        const table = {
+          'agent.ask.settings.settingKeys.autoMemoryRecallEnabled': '记忆自动召回',
+          'agent.ask.settings.settingKeys.character.persona_preset': '人设预设',
+          'agent.ask.settings.valueOn': '开启',
+          'agent.ask.settings.valueOff': '关闭',
+          'agent.ask.settings.defaultValue': '默认',
+          'memory.characterSelection.frail_younger_sister.name': '病弱妹妹',
+        };
+        if (Object.prototype.hasOwnProperty.call(table, key)) return table[key];
+        return typeof arg === 'string' ? arg : (arg && typeof arg.defaultValue === 'string' ? arg.defaultValue : key);
+      };
+      const heavyPresetQuestion = {
+        kind: 'permission',
+        id: 'q-hud-locale-summary',
+        category: 'self_persona',
+        options: ['once', 'deny'],
+        line: 'Change character.persona_preset: default -> frail_younger_sister',
+        detail: {
+          setting_change: {
+            setting_key: 'character.persona_preset',
+            risk: 'persona',
+            target_name: 'Lan',
+            restarts_session: true,
+            clears_recent_history: true,
+            conflict_warnings: [],
+            diffs: [{ field: 'character.persona_preset', before: null, after: 'frail_younger_sister' }],
+          },
+        },
+      };
+      show([task('self-settings:Lan:heavy-locale', { status: 'waiting_user', question: heavyPresetQuestion })]);
+      const cHeavyLoc = card('self-settings:Lan:heavy-locale');
+      expect(cHeavyLoc.querySelector('.task-ask')?.dataset.tier).toBe('heavy');
+      expect(cHeavyLoc.querySelector('.task-ask-line')?.textContent).toBe('人设预设 · Lan: 默认 → 病弱妹妹');
+      expect(cHeavyLoc.querySelector('.task-ask-line')?.textContent).not.toContain('Change character.persona_preset');
+
+      const lightBoolQuestion = {
+        kind: 'permission',
+        id: 'q-hud-bool-locale',
+        category: 'self_setting',
+        options: ['once', 'deny'],
+        line: 'Change autoMemoryRecallEnabled: on -> off',
+        detail: {
+          setting_change: {
+            setting_key: 'autoMemoryRecallEnabled',
+            risk: 'medium',
+            restarts_session: false,
+            clears_recent_history: false,
+            conflict_warnings: [],
+            diffs: [{ field: 'autoMemoryRecallEnabled', before: true, after: false }],
+          },
+        },
+      };
+      show([task('self-settings:Lan:light-bool', { status: 'waiting_user', question: lightBoolQuestion })]);
+      const cLightBool = card('self-settings:Lan:light-bool');
+      expect(cLightBool.querySelector('.task-ask-line')).toBeNull();
+      expect(cLightBool.querySelector('[data-setting-diff-before]')?.textContent).toContain('开启');
+      expect(cLightBool.querySelector('[data-setting-diff-after]')?.textContent).toContain('关闭');
 
       // 3. Non-self-setting permission card keeps command/whole precedence over questionText,
       //    and empty options array falls back to choices.
@@ -809,6 +871,110 @@ describe('what the task agents a task agent started ask', () => {
       expect(card('c-running').querySelector('[data-question-id="q-running"]')).toBeTruthy();
     } finally {
       delete window.reactChatWindowHost;
+    }
+  });
+
+  it('renders task.ui_notice in active UI language ahead of English outcome_brief and re-translates on refreshHudI18n', () => {
+    const zhWords = {
+      'agent.taskHud.title': '任务',
+      'agent.hudNotice.taskFailed.hostRestart': '喵能力中途重启了，这件事没有办完。',
+      'agent.hudNotice.usageLimitStopped': '已达单件用量上限（已用 {{used}} token），任务已停止。',
+    };
+    const jaWords = {
+      'agent.taskHud.title': 'タスク',
+      'agent.hudNotice.taskFailed.hostRestart': 'NekoPower が途中で再起動したため完了できませんでした。',
+      'agent.hudNotice.usageLimitStopped': '1件あたりの上限（{{used}} トークン使用）に達したため停止しました。',
+    };
+    let activeDict = zhWords;
+    window.t = (key) => (Object.prototype.hasOwnProperty.call(activeDict, key) ? activeDict[key] : key);
+    try {
+      const restartTask = task('c-restart', {
+        status: 'failed',
+        outcome_brief: 'NekoPower restarted in the middle of this, so it was not finished.',
+        ui_notice: {
+          parts: [{
+            key: 'agent.hudNotice.taskFailed.hostRestart',
+            fallback: 'NekoPower restarted in the middle of this, so it was not finished.',
+          }],
+        },
+      });
+      const usageTask = task('c-usage', {
+        status: 'blocked',
+        outcome_brief: 'This task reached the usage limit set for one task (3k tokens used).',
+        ui_notice: {
+          parts: [{
+            key: 'agent.hudNotice.usageLimitStopped',
+            params: { used: '3k' },
+            fallback: 'This task reached the usage limit set for one task (3k tokens used).',
+          }],
+        },
+      });
+
+      show([restartTask, usageTask]);
+      expect(card('c-restart').querySelector('.task-card-desc')?.textContent).toBe('喵能力中途重启了，这件事没有办完。');
+      expect(card('c-usage').querySelector('.task-card-desc')?.textContent).toBe('已达单件用量上限（已用 3k token），任务已停止。');
+
+      // Switch UI language to Japanese and refresh HUD i18n -> re-translates from structured ui_notice.
+      activeDict = jaWords;
+      hud.refreshHudI18n();
+      hud._doUpdateAgentTaskHUD();
+      expect(card('c-restart').querySelector('.task-card-desc')?.textContent).toBe('NekoPower が途中で再起動したため完了できませんでした。');
+      expect(card('c-usage').querySelector('.task-card-desc')?.textContent).toBe('1件あたりの上限（3k トークン使用）に達したため停止しました。');
+
+      // Unknown key smoothly falls back to part.fallback / outcome_brief.
+      activeDict = { 'agent.taskHud.title': 'Tasks' };
+      hud.refreshHudI18n();
+      hud._doUpdateAgentTaskHUD();
+      expect(card('c-restart').querySelector('.task-card-desc')?.textContent).toBe('NekoPower restarted in the middle of this, so it was not finished.');
+    } finally {
+      delete window.t;
+    }
+  });
+
+  it('keeps HUD compact rows concise for worktree ui_notice with prefix_text/has_prefix and interpolates single-pass', () => {
+    const dict: Record<string, string> = {
+      'agent.taskHud.title': '任务',
+      'agent.hudNotice.treeLanded.files': '已将 {{count}} 个文件落地到工作目录。',
+      'agent.hudNotice.treeNotLanded.conflicts': '改动未能落地（冲突：{{detail}}，涉及 {{other}}）。',
+    };
+    window.t = (key) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key);
+    try {
+      const landedTask = task('c-tree-done', {
+        status: 'completed',
+        outcome_brief: '已完成认证逻辑重构',
+        ui_notice: {
+          prefix_text: '# Full Report Heading\n\nLong markdown body that must not replace outcome_brief',
+          joiner: '\n\n',
+          parts: [{
+            key: 'agent.hudNotice.treeLanded.files',
+            params: { count: 3 },
+            fallback: 'Landed 3 files.',
+          }],
+        },
+      });
+      const blockedTask = task('c-tree-blocked', {
+        status: 'blocked',
+        outcome_brief: '尝试更新配置但遇到冲突',
+        ui_notice: {
+          has_prefix: true,
+          parts: [{
+            key: 'agent.hudNotice.treeNotLanded.conflicts',
+            params: { detail: 'literal {other}', other: 'auth.ts' },
+            fallback: 'Changes were not landed.',
+          }],
+        },
+      });
+
+      show([landedTask, blockedTask]);
+      const landedDesc = card('c-tree-done').querySelector('.task-card-desc');
+      expect(landedDesc?.textContent).toBe('已完成认证逻辑重构');
+      expect(landedDesc?.textContent).not.toContain('# Full Report Heading');
+      expect(landedDesc?.getAttribute('title')).toContain('已将 3 个文件落地到工作目录。');
+
+      const blockedDesc = card('c-tree-blocked').querySelector('.task-card-desc');
+      expect(blockedDesc?.textContent).toBe('改动未能落地（冲突：literal {other}，涉及 auth.ts）。');
+    } finally {
+      delete window.t;
     }
   });
 });

@@ -1481,3 +1481,235 @@ test('all 8 static/locales JSON files have aligned keys, equal line counts, LF e
     }
     assert.equal(lineCounts.size, 1, 'all 8 locale files must have identical line counts');
 });
+
+test('app-chat-adapter normalizeTaskOutcomeBlock preserves structured uiNotice (camelCase and snake_case)', () => {
+    const ADAPTER_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-chat-adapter.js'), 'utf8');
+    const startIdx = ADAPTER_SOURCE.indexOf('    var TASK_OUTCOME_STATUSES = {');
+    const endIdx = ADAPTER_SOURCE.indexOf('    function structuredBlocksFrom(list) {', startIdx);
+    assert.ok(startIdx > 0 && endIdx > startIdx, 'normalizeTaskOutcomeBlock helpers found');
+    const helperSource = ADAPTER_SOURCE.slice(startIdx, endIdx);
+
+    const ctx = vm.createContext({ Object, Array, String, Number, Boolean });
+    const normalizeTaskOutcomeBlock = vm.runInContext(
+        `(function(){ ${helperSource}\n return normalizeTaskOutcomeBlock; })()`,
+        ctx,
+    );
+
+    const notice = {
+        parts: [
+            {
+                key: 'agent.hudNotice.usageLimitStopped',
+                params: { used: '3k', nested: { key: 'x.y', fallback: 'z' } },
+                fallback: 'This task reached the usage limit (3k tokens used).',
+            },
+        ],
+        prefix_text: 'Partial summary',
+        joiner: '\n\n',
+    };
+    const camelOut = normalizeTaskOutcomeBlock({
+        type: 'task_outcome',
+        commissionId: 'c_u1',
+        status: 'blocked',
+        title: 'Refactor billing',
+        detailRef: { page: 'commission', commission: 'c_u1', tab: 'overview' },
+        uiNotice: notice,
+    });
+    assert.deepEqual(JSON.parse(JSON.stringify(camelOut.uiNotice)), notice);
+
+    const snakeOut = normalizeTaskOutcomeBlock({
+        type: 'task_outcome',
+        commission_id: 'c_u2',
+        status: 'failed',
+        title: 'Host restart task',
+        detail_ref: { page: 'commission', commission: 'c_u2' },
+        ui_notice: {
+            parts: [{ key: 'agent.hudNotice.taskFailed.hostRestart', fallback: 'NekoPower restarted.' }],
+        },
+    });
+    assert.deepEqual(JSON.parse(JSON.stringify(snakeOut.uiNotice)), {
+        parts: [{ key: 'agent.hudNotice.taskFailed.hostRestart', fallback: 'NekoPower restarted.' }],
+    });
+});
+
+test('HUD card and yarn-ball preview localize task.ui_notice ahead of English outcome_brief', () => {
+    const dict = {
+        'agent.hudNotice.taskFailed.hostRestart': '喵能力中途重启了，这件事没有办完。',
+        'agent.hudNotice.usageLimitStopped': '已达单件用量上限（已用 {{used}} token），任务已停止。',
+    };
+    const { win, body } = loadHudAndAsk({
+        t: (key) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key),
+    });
+    const tasks = [
+        {
+            id: 'c_restart',
+            type: 'task_agent',
+            status: 'failed',
+            outcome_brief: 'NekoPower restarted in the middle of this, so it was not finished.',
+            ui_notice: {
+                parts: [{
+                    key: 'agent.hudNotice.taskFailed.hostRestart',
+                    fallback: 'NekoPower restarted in the middle of this, so it was not finished.',
+                }],
+            },
+            params: { description: '部署任务' },
+        },
+        {
+            id: 'c_usage',
+            type: 'task_agent',
+            status: 'blocked',
+            outcome_brief: 'This task reached the usage limit set for one task (5M tokens used).',
+            ui_notice: {
+                parts: [{
+                    key: 'agent.hudNotice.usageLimitStopped',
+                    params: { used: '5M' },
+                    fallback: 'This task reached the usage limit set for one task (5M tokens used).',
+                }],
+            },
+            params: { description: '分析日志' },
+        },
+    ];
+    win.AgentHUD.updateAgentTaskHUD({ tasks, running_count: 0, queued_count: 0 });
+    const restartCard = body.querySelectorAll('.task-card').find((c) => c.dataset.taskId === 'c_restart');
+    const usageCard = body.querySelectorAll('.task-card').find((c) => c.dataset.taskId === 'c_usage');
+    assert.equal(restartCard.querySelector('.task-card-desc').textContent, '喵能力中途重启了，这件事没有办完。');
+    assert.equal(usageCard.querySelector('.task-card-desc').textContent, '已达单件用量上限（已用 5M token），任务已停止。');
+
+    // Yarn-ball hover preview also consumes AgentHUD._renderUiNotice for task.ui_notice.
+    const ball = loadBallAndPreview();
+    ball.win.AgentHUD._renderUiNotice = win.AgentHUD._renderUiNotice;
+    ball.parts.syncAgentTaskBadge(tasks.map((item) => Object.assign({}, item, { terminal_at: Date.now() })));
+    const previewLines = ball.parts.getBallTasksPreview().map((item) => item.line);
+    assert.equal(previewLines[0], '喵能力中途重启了，这件事没有办完。');
+    assert.equal(previewLines[1], '已达单件用量上限（已用 5M token），任务已停止。');
+});
+
+test('app-websocket.js agent_notification renders hostRestart/usageLimitStopped ui_notice and merges ui_notice onto task by task_id', () => {
+    const startMarker = "                } else if (response.type === 'agent_notification') {";
+    const endMarker = "                // -------- agent_task_update --------";
+    const startIdx = WS_SOURCE.indexOf(startMarker);
+    const endIdx = WS_SOURCE.indexOf(endMarker, startIdx);
+    assert.ok(startIdx > 0 && endIdx > startIdx, 'agent_notification handler found');
+    const body = WS_SOURCE.slice(startIdx + startMarker.length, endIdx);
+
+    const statusCalls = [];
+    const hudSnapshots = [];
+    const dict = {
+        'agent.hudNotice.taskFailed.hostRestart': '喵能力中途重启了，这件事没有办完。',
+        'agent.hudNotice.usageLimitStopped': '已达单件用量上限（已用 {{used}} token），任务已停止。',
+    };
+    const win = {
+        t: (key) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key),
+        setFloatingAgentStatus: (msg, status) => statusCalls.push({ msg, status }),
+        maybeShowContentFilterModal: () => {},
+        _agentTaskMap: new Map([
+            ['c_restart', { id: 'c_restart', status: 'failed', outcome_brief: 'NekoPower restarted in the middle of this.' }],
+            ['c_usage', { id: 'c_usage', status: 'blocked', outcome_brief: '' }],
+        ]),
+        AgentHUD: { updateAgentTaskHUD: (snap) => hudSnapshots.push(snap) },
+    };
+    const ctx = vm.createContext({
+        window: win,
+        Object,
+        Array,
+        String,
+        Boolean,
+        Date,
+        extractNotificationOutcomeBrief: (txt) => String(txt || '').trim(),
+        emitAgentTasksUpdated: () => {},
+    });
+    const runNotif = vm.runInContext(`(function(response){ ${body} })`, ctx);
+
+    const restartNotice = {
+        parts: [{ key: 'agent.hudNotice.taskFailed.hostRestart', fallback: 'NekoPower restarted.' }],
+    };
+    runNotif({
+        type: 'agent_notification',
+        task_id: 'c_restart',
+        status: 'failed',
+        text: 'NekoPower restarted.',
+        ui_notice: restartNotice,
+    });
+    assert.deepEqual(statusCalls[0], { msg: '喵能力中途重启了，这件事没有办完。', status: 'failed' });
+    // Even when targetTask already had an English fallback outcome_brief, ui_notice is merged onto it.
+    assert.deepEqual(JSON.parse(JSON.stringify(win._agentTaskMap.get('c_restart').ui_notice)), restartNotice);
+
+    const usageNotice = {
+        parts: [{ key: 'agent.hudNotice.usageLimitStopped', params: { used: '3k' }, fallback: 'Usage limit stopped (3k).' }],
+    };
+    runNotif({
+        type: 'agent_notification',
+        task_id: 'c_usage',
+        status: 'blocked',
+        text: 'Usage limit stopped (3k).',
+        ui_notice: usageNotice,
+    });
+    assert.deepEqual(statusCalls[1], { msg: '已达单件用量上限（已用 3k token），任务已停止。', status: 'blocked' });
+    assert.equal(win._agentTaskMap.get('c_usage').outcome_brief, '已达单件用量上限（已用 3k token），任务已停止。');
+    assert.deepEqual(JSON.parse(JSON.stringify(win._agentTaskMap.get('c_usage').ui_notice)), usageNotice);
+    assert.equal(hudSnapshots.length, 2);
+});
+
+test('app-websocket.js agent_task_update clears stale ui_notice when a failed task resumes and then succeeds', () => {
+    const startMarker = "                } else if (response.type === 'agent_task_update') {";
+    const endMarker = "                // -------- agent_task_progress --------";
+    const startIdx = WS_SOURCE.indexOf(startMarker);
+    let endIdx = WS_SOURCE.indexOf(endMarker, startIdx);
+    if (endIdx === -1) {
+        endIdx = WS_SOURCE.indexOf("                        console.warn('[App] 处理 agent_task_update 失败:', e);", startIdx);
+        endIdx = WS_SOURCE.indexOf("                    }", endIdx) + "                    }".length;
+    }
+    assert.ok(startIdx > 0 && endIdx > startIdx, 'agent_task_update handler found');
+    const body = WS_SOURCE.slice(startIdx + startMarker.length, endIdx);
+
+    const staleNotice = {
+        parts: [{ key: 'agent.hudNotice.usageLimitStopped', params: { used: '3k' }, fallback: 'Usage limit stopped (3k).' }],
+    };
+    const win = {
+        _agentTaskMap: new Map([
+            ['c_retry', {
+                id: 'c_retry',
+                status: 'blocked',
+                outcome_brief: 'Usage limit stopped (3k).',
+                ui_notice: staleNotice,
+                terminal_at: 12345,
+            }],
+        ]),
+        _agentTaskRemoveTimers: new Map(),
+        AgentHUD: { updateAgentTaskHUD: () => {} },
+    };
+    const ctx = vm.createContext({
+        window: win,
+        Map,
+        Object,
+        Array,
+        Date,
+        console,
+        setTimeout: () => 1,
+        clearTimeout: () => {},
+        setInterval: () => 1,
+        clearInterval: () => {},
+        AGENT_TASK_TERMINAL_LINGER_MS: 25000,
+        isStickyTerminalAgentTask: () => true,
+        isGoodbyeUiSuppressed: () => false,
+        emitAgentTasksUpdated: () => {},
+        scheduleAgentTaskReconciliation: () => {},
+    });
+    const runUpdate = vm.runInContext(`(function(response){ ${body} })`, ctx);
+
+    // Resume even without an explicit ui_notice key clears stale failure notice on the client.
+    runUpdate({
+        type: 'agent_task_update',
+        task: { id: 'c_retry', status: 'running', params: { description: 'Retry task' } },
+    });
+    assert.equal(win._agentTaskMap.get('c_retry').ui_notice, undefined);
+    assert.equal(win._agentTaskMap.get('c_retry').terminal_at, undefined);
+
+    // Subsequent completion without a new ui_notice renders the successful outcome_brief.
+    runUpdate({
+        type: 'agent_task_update',
+        task: { id: 'c_retry', status: 'completed', outcome_brief: 'All checks passed' },
+    });
+    const finalTask = win._agentTaskMap.get('c_retry');
+    assert.equal(finalTask.ui_notice, undefined);
+    assert.equal(finalTask.outcome_brief, 'All checks passed');
+});

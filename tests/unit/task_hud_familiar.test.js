@@ -161,10 +161,10 @@ test('where the page has no words yet, the level is still told', () => {
     assert.equal(hud._familiarLevelText(task({ status: 'completed', familiar: familiar({ leveled: true }) })).endsWith(' Lv.5'), true);
 });
 
-test('every language names the seven kinds of familiar and the level reached', () => {
+test('every language names the eight kinds of familiar and the level reached', () => {
     for (const lang of ['en', 'es', 'ja', 'ko', 'pt', 'ru', 'zh-CN', 'zh-TW']) {
         const words = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, `static/locales/${lang}.json`), 'utf8')).agent.taskHud;
-        assert.deepEqual(Object.keys(words.roles).sort(), ['boss', 'general', 'inspector', 'messenger', 'planner', 'scout', 'worker'], lang);
+        assert.deepEqual(Object.keys(words.roles).sort(), ['boss', 'general', 'inspector', 'messenger', 'planner', 'scout', 'shadow', 'worker'], lang);
         assert.ok(Object.values(words.roles).every((word) => typeof word === 'string' && word.trim()), lang);
         assert.ok(typeof words.levelUp === 'string' && words.levelUp.trim(), lang);
     }

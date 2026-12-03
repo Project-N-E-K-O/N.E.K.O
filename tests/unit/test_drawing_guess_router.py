@@ -184,11 +184,14 @@ async def _begin_pending_plan_review(
 def test_drawing_guess_word_bank_has_60_easy_words_with_all_locales():
     assert len(dgr.WORDS) == 60
     assert dgr.VISION_GUESS_MAX_CANDIDATES == 60
+    assert not hasattr(dgr, "_word_hint")
     for word in dgr.WORDS:
         assert set(word.labels) == set(dgr.SUPPORTED_LOCALES)
         for locale in dgr.SUPPORTED_LOCALES:
             assert word.labels[locale].strip()
-            assert dgr._word_hint(word, locale).strip()
+            public = dgr._word_public(word, locale)
+            assert set(public) == {"id", "label", "category"}
+            assert "hint" not in public
 
 
 @pytest.mark.unit

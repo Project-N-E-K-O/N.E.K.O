@@ -13,11 +13,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Localized prompt copy, 2-param tool schemas, extractor prompts, and card summaries for self-settings.
+"""Localized LLM prompt copy, 2-param tool schemas, extractor prompts, and character-facing summaries for self-settings.
 
 All eight supported locales (``zh``, ``zh-TW``, ``en``, ``ja``, ``ko``, ``ru``,
 ``es``, ``pt``) are maintained here with distinct translations and without
-internal setting keys or forbidden terminology.
+internal setting keys or forbidden terminology. Frontend UI copy (card titles,
+labels, warnings, reload notices) belongs exclusively in frontend locale packs.
 """
 
 from __future__ import annotations
@@ -62,65 +63,7 @@ SELF_SETTINGS_SOURCE_NAME = {
     "pt": "Meus ajustes",
 }
 
-# Fallback title displayed on ask-user confirmation cards before locale packs add title_key.
-CARD_TITLE_TEXT = {
-    "zh": "确认修改设置",
-    "zh-TW": "確認修改設定",
-    "en": "Confirm setting change",
-    "ja": "設定変更の確認",
-    "ko": "설정 변경 확인",
-    "ru": "Подтверждение изменения настройки",
-    "es": "Confirmar cambio de ajuste",
-    "pt": "Confirmar alteração de configuração",
-}
-
-# Explicit text warnings embedded directly in confirmation card summaries (v5.2 §8.3 #2 / §8.7 #2).
-CARD_WARNING_SESSION_ENDS = {
-    "zh": "（注意：会结束当前语音会话）",
-    "zh-TW": "（注意：會結束目前語音會話）",
-    "en": "(Note: this will end the current voice session.)",
-    "ja": "（注意：現在の音声セッションが終了します）",
-    "ko": "(주의: 현재 음성 세션이 종료됩니다)",
-    "ru": "(Внимание: текущая голосовая сессия будет завершена.)",
-    "es": "(Aviso: esto terminará la sesión de voz actual.)",
-    "pt": "(Aviso: isso encerrará a sessão de voz atual.)",
-}
-
-CARD_WARNING_CLEARS_HISTORY = {
-    "zh": "（注意：会结束当前会话并清空近期对话记录，撤销无法恢复已清空的对话）",
-    "zh-TW": "（注意：會結束目前會話並清空近期對話紀錄，復原無法恢復已清空的對話）",
-    "en": "(Note: this will end the current session and clear recent conversation history; undoing cannot restore cleared conversation.)",
-    "ja": "（注意：現在のセッションが終了し直近の会話履歴が消去されます。取り消しても会話は復元できません）",
-    "ko": "(주의: 현재 세션이 종료되고 최근 대화 기록이 비워지며, 되돌려도 대화를 복구할 수 없습니다)",
-    "ru": "(Внимание: текущая сессия завершится, недавняя история диалога будет очищена, и отмена её не восстановит.)",
-    "es": "(Aviso: esto terminará la sesión actual y borrará el historial reciente; deshacer no puede restaurar la conversación.)",
-    "pt": "(Aviso: isso encerrará a sessão atual e limpará o histórico recente; desfazer não restaura a conversa.)",
-}
-
-CARD_WARNING_CLEARS_HISTORY_AND_RELOAD = {
-    "zh": "（注意：会结束当前会话并刷新页面，同时清空近期对话记录，撤销无法恢复已清空的对话）",
-    "zh-TW": "（注意：會結束目前會話並重新整理頁面，同時清空近期對話紀錄，復原無法恢復已清空的對話）",
-    "en": "(Note: this will end the current session, reload the page, and clear recent conversation history; undoing cannot restore cleared conversation.)",
-    "ja": "（注意：現在のセッションが終了してページが再読み込みされ、直近の会話履歴が消去されます。取り消しても会話は復元できません）",
-    "ko": "(주의: 현재 세션이 종료되고 페이지가 새로고침되며 최근 대화 기록이 비워집니다. 되돌려도 대화를 복구할 수 없습니다)",
-    "ru": "(Внимание: текущая сессия завершится, страница перезагрузится, а недавняя история диалога будет очищена; отмена её не восстановит.)",
-    "es": "(Aviso: esto terminará la sesión actual, recargará la página y borrará el historial reciente; deshacer no puede restaurar la conversación.)",
-    "pt": "(Aviso: isso encerrará a sessão atual, recarregará a página e limpará o histórico recente; desfazer não restaura a conversa.)",
-}
-
-# Reload notice pushed to the browser before reinitializing a character after persona preset change.
-RELOAD_PERSONA_NOTICE = {
-    "zh": "人格设定已更新，页面即将刷新",
-    "zh-TW": "人格設定已更新，頁面即將重新整理",
-    "en": "Persona settings updated; reloading the page shortly.",
-    "ja": "性格設定が更新されました。まもなくページを再読み込みします。",
-    "ko": "성격 설정이 업데이트되었습니다. 곧 페이지를 새로고침합니다.",
-    "ru": "Настройки характера обновлены, страница скоро перезагрузится.",
-    "es": "Ajustes de personalidad actualizados; recargando la página en breve.",
-    "pt": "Configurações de personalidade atualizadas; recarregando a página em breve.",
-}
-
-# Verified real UI menu labels mapped by ui_location_id.
+# Verified real UI menu labels mapped by ui_location_id (LLM guidance only).
 UI_LOCATION_LABELS = {
     "permissions": {
         "zh": "控制台「使魔运行时 → 权限」（总开关在设置弹窗「喵能力」）",
@@ -254,7 +197,7 @@ UI_LOCATION_LABELS = {
     },
 }
 
-# Human-readable setting names for character-facing summaries and confirmation cards.
+# Human-readable setting names for character-facing LLM tool results and callback summaries (never browser UI cards).
 SETTING_HUMAN_LABELS = {
     "proactive.mode": {
         "zh": "主动搭话模式",

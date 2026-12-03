@@ -3361,3 +3361,100 @@ async def test_text_proactive_cancellation_after_ack_finalizes_cards_only_for_va
     assert snap_unacked == [cb_unacked]
     assert [f for f in ws_unacked.sent if f.get("type") == "task_outcome_commit"] == []
     assert getattr(mgr_unacked, "_pending_task_outcome_commits", {}) == {}
+
+
+@pytest.mark.asyncio
+async def test_ui_notice_passthrough_to_hud_toast_task_update_and_task_outcome_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Structured ui_notice flows through HudTasks, agent_notification (with task_id), and TaskOutcomeBlock."""
+    from types import SimpleNamespace
+
+    from app.agent_server import nekopower_mount
+
+    notice = {
+        "parts": [
+            {
+                "key": "agent.hudNotice.usageLimitStopped",
+                "params": {"used": "5M"},
+                "fallback": "This task reached the usage limit set for one task (5M tokens used).",
+            }
+        ]
+    }
+    en_fallback = "This task reached the usage limit set for one task (5M tokens used)."
+    zh_llm_summary = "这件事用到了一件事的用量上限（已用 5M token），用户没有同意继续，已经停下。"
+
+    # 1. HudTasks attaches ui_notice and replaces commission-language outcome_brief with English fallback.
+    hud = nekopower_mount.HudTasks()
+    ended_commission = SimpleNamespace(
+        id="comm-usage-1",
+        parent_id=None,
+        status="blocked",
+        route="task_agent",
+        title="Refactor billing",
+        dispatch_text="refactor billing",
+        lanlan_name="Neko",
+        session_id="sess-1",
+        project="proj",
+        started_at=100.0,
+        created_at=99.0,
+        ended_at=200.0,
+        updated_at=200.0,
+        result_summary=zh_llm_summary,
+        status_reason="the user allowed no more",
+        question=lambda: None,
+    )
+    first_task = hud.update(ended_commission)
+    assert first_task is not None
+    updated_task = hud.note_ui_notice("comm-usage-1", notice, outcome_brief=en_fallback[:48])
+    assert updated_task is not None
+    assert updated_task["ui_notice"] == notice
+    assert updated_task["outcome_brief"] == en_fallback[:48]
+    # Subsequent update preserves ui_notice & English fallback brief until status leaves ended.
+    re_read = hud.update(ended_commission)
+    assert re_read is not None
+    assert re_read["ui_notice"] == notice
+    assert re_read["outcome_brief"] == en_fallback[:48]
+
+    # 2. character_runtime forwards task_id + ui_notice on agent_notification and uiNotice + English errorPreview on TaskOutcomeBlock.
+    ws = _ConnectedWS()
+    mgr = _OutcomeManager(ws)
+    submitted: list[dict[str, Any]] = []
+    mgr.submit_proactive_callback = lambda cb, **_kw: submitted.append(cb)  # type: ignore[method-assign]
+    monkeypatch.setattr(character_runtime, "_get_session_manager", lambda name: mgr if name == "Neko" else None)
+
+    event = {
+        "event_type": "task_result",
+        "lanlan_name": "Neko",
+        "task_id": "comm-usage-1",
+        "channel": "task_agent",
+        "status": "blocked",
+        "success": False,
+        "text": en_fallback,
+        "summary": zh_llm_summary,
+        "detail": zh_llm_summary,
+        "outcome_brief": en_fallback[:48],
+        "error_message": "",
+        "title": "Refactor billing",
+        "delivery_mode": "proactive",
+        "commission_ref": {"page": "commission", "commission": "comm-usage-1", "tab": "overview"},
+        "ui_notice": notice,
+    }
+    await character_runtime._handle_agent_event(event)
+
+    notifs = [f for f in ws.sent if f.get("type") == "agent_notification"]
+    assert len(notifs) == 1
+    assert notifs[0]["task_id"] == "comm-usage-1"
+    assert notifs[0]["ui_notice"] == notice
+    assert notifs[0]["text"] == en_fallback
+
+    staged = [f for f in ws.sent if f.get("type") == "task_outcome_stage"]
+    assert len(staged) == 1
+    block = staged[0]["block"]
+    assert block["uiNotice"] == notice
+    # errorPreview uses English fallback text rather than leaking non-English LLM summary.
+    assert block["errorPreview"] == en_fallback
+    assert "已用 5M" not in block["errorPreview"]
+    # LLM callback still keeps its localized summary independently.
+    assert len(submitted) == 1
+    assert submitted[0]["summary"] == zh_llm_summary

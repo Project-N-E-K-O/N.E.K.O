@@ -332,90 +332,11 @@ def _word_label(word: DrawingGuessWord, locale: str) -> str:
     return word.labels.get(locale) or word.labels["en"]
 
 
-def _word_hint(word: DrawingGuessWord, locale: str) -> str:
-    category_hint = {
-        "en": {
-            "food": "It is something you can eat.",
-            "animal": "It is a living thing.",
-            "nature": "You can find it in nature or the sky.",
-            "object": "It is an everyday object.",
-            "vehicle": "It helps people move around.",
-            "place": "It is a place or a building.",
-            "shape": "It is a simple shape or symbol.",
-        },
-        "zh-CN": {
-            "food": "这是可以吃的东西。",
-            "animal": "这是一个活物。",
-            "nature": "它和自然或天空有关。",
-            "object": "这是日常会见到的物品。",
-            "vehicle": "它能帮助人移动。",
-            "place": "它是一个地点或建筑。",
-            "shape": "它是一个简单形状或符号。",
-        },
-        "zh-TW": {
-            "food": "這是可以吃的東西。",
-            "animal": "這是一種活物。",
-            "nature": "它和自然或天空有關。",
-            "object": "這是日常會見到的物品。",
-            "vehicle": "它能幫助人移動。",
-            "place": "它是一個地點或建築。",
-            "shape": "它是一個簡單形狀或符號。",
-        },
-        "ja": {
-            "food": "食べられるものです。",
-            "animal": "生きものです。",
-            "nature": "自然や空に関係があります。",
-            "object": "日常で見かけるものです。",
-            "vehicle": "人が移動する時に使います。",
-            "place": "場所か建物です。",
-            "shape": "シンプルな形か記号です。",
-        },
-        "ko": {
-            "food": "먹을 수 있는 것입니다.",
-            "animal": "살아 있는 것입니다.",
-            "nature": "자연이나 하늘과 관련이 있습니다.",
-            "object": "일상에서 볼 수 있는 물건입니다.",
-            "vehicle": "사람이 이동할 때 쓰입니다.",
-            "place": "장소나 건물입니다.",
-            "shape": "간단한 모양이나 기호입니다.",
-        },
-        "ru": {
-            "food": "Это можно есть.",
-            "animal": "Это живое существо.",
-            "nature": "Это связано с природой или небом.",
-            "object": "Это повседневный предмет.",
-            "vehicle": "Это помогает людям перемещаться.",
-            "place": "Это место или здание.",
-            "shape": "Это простая форма или символ.",
-        },
-        "pt": {
-            "food": "É algo que dá para comer.",
-            "animal": "É um ser vivo.",
-            "nature": "Tem relação com a natureza ou o céu.",
-            "object": "É um objeto do dia a dia.",
-            "vehicle": "Ajuda as pessoas a se moverem.",
-            "place": "É um lugar ou construção.",
-            "shape": "É uma forma ou símbolo simples.",
-        },
-        "es": {
-            "food": "Es algo que se puede comer.",
-            "animal": "Es un ser vivo.",
-            "nature": "Tiene relación con la naturaleza o el cielo.",
-            "object": "Es un objeto cotidiano.",
-            "vehicle": "Ayuda a la gente a moverse.",
-            "place": "Es un lugar o edificio.",
-            "shape": "Es una forma o símbolo simple.",
-        },
-    }
-    return category_hint.get(locale, category_hint["en"]).get(word.category, category_hint.get(locale, category_hint["en"])["object"])
-
-
 def _word_public(word: DrawingGuessWord, locale: str) -> dict[str, Any]:
     from . import drawing_guess as _dg
     return {
         "id": word.id,
         "label": _dg._word_label(word, locale),
-        "hint": _dg._word_hint(word, locale),
         "category": word.category,
     }
 

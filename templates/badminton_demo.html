@@ -3113,7 +3113,7 @@
       }, getConversationLanguagePayload(quickLinesRequestLanguage)), 5000).then(function (res) {
         if (quickLinesRequestSeq !== generatedQuickLinesRequestSeq) return;
         if (quickLinesRequestPrimary !== normalizeRequestLanguagePrimary(getRequestLanguage())) return;
-        if (!res || !res.lines) return;
+        if (!res || res.ok === false || res.fallback === true || !res.lines) return;
         QUICK_LINE_KEYS.forEach(function (key) {
           var pool = (res.lines[key] || []).map(function (v) { return String(v).trim(); }).filter(Boolean).slice(0, 4);
           if (pool.length) {
