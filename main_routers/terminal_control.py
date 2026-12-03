@@ -1256,6 +1256,12 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
                     manager = current
                     continue
                 manager = current
+                if new.role == ROLE_SUPERSEDED and new.pid:
+                    # The requester's page reconnected during the wait and its
+                    # new connection took its queue place: the request stands,
+                    # so hand over to that connection.
+                    new = next((t for t in roster.waiting
+                                if t.role == ROLE_READONLY and t.pid == new.pid), new)
                 # ``new`` must still be a read-only terminal, and the holder must
                 # still be ``old``, or nobody: ``old`` may have closed its page
                 # during the wait, and then nobody else would hand over.

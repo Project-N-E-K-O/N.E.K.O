@@ -1114,6 +1114,31 @@ async def test_requester_leaving_while_the_switch_waits_changes_nothing(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_requester_reconnecting_while_take_now_waits_still_gets_control(monkeypatch) -> None:
+    # The approved "take now" waits for the manager's websocket lock; the
+    # requester's page reconnects meanwhile and its new connection takes its
+    # queue place. The handover goes on, to the new connection.
+    manager, session_ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    await manager.websocket_lock.acquire()
+    try:
+        await _approved_and_switching(a, b, "take_now")
+        await _until(lambda: terminal_control._rosters["Lan"].switching)
+        again = _LiveSocket("tid-b", "pid-b")
+        again_task = _connect(again)
+        await _until(lambda: again.control("queue"))
+    finally:
+        manager.websocket_lock.release()
+    await _until(lambda: again.control("role") and again.control("role")[-1]["role"] == "controller")
+
+    roster = terminal_control._rosters["Lan"]
+    assert roster.holder.websocket is again
+    assert manager.websocket is again
+    assert session_ids["Lan"] == roster.holder.session_uuid
+    assert a.control("role")[-1]["role"] == "readonly"
+    await _close((a, a_task), (b, b_task), (again, again_task))
+
+
+@pytest.mark.asyncio
 async def test_switch_gives_way_to_a_page_that_took_control_meanwhile(monkeypatch) -> None:
     # The controller refreshed (its tab is reserved); a read-only page asks in
     # that gap and its switch waits for the lock while the refreshed page
