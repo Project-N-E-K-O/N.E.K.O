@@ -1168,9 +1168,11 @@ class CallbacksMixin:
         )
         user_budget = max(128, GOAL_EVALUATOR_INPUT_MAX_TOKENS - sys_tokens - frame_tokens - 32)
         half = max(64, user_budget // 2)
+        # Escape before truncating: escaping can lengthen the text, and the
+        # budget has to hold for what is actually sent.
         bounded_user = (
             f"{GOAL_EVALUATOR_INPUT_BEGIN}\n"
-            f"{fence_safe(truncate_head_tail_tokens(raw_user, half, max(64, user_budget - half)))}\n"
+            f"{truncate_head_tail_tokens(fence_safe(raw_user), half, max(64, user_budget - half))}\n"
             f"{GOAL_EVALUATOR_INPUT_END}"
         )
         llm = None
