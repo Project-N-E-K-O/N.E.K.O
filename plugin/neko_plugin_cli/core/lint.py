@@ -45,14 +45,36 @@ RUFF_LINT_SPEC = RuffLintSpec(
     ),
 )
 
+# The settings that ``sort_imports_as_market_ci`` adds (see ``ruff_command``).
+_MARKET_CI_IMPORT_SORTING = ("--config", "src = []", "--config", "lint.isort.detect-same-package = false")
+
 
 def ruff_command(
     target: str | Path,
     *,
     respect_gitignore: bool = False,
     extra_excludes: tuple[str, ...] = (),
+    sort_imports_as_market_ci: bool = False,
 ) -> list[str]:
-    """Use the shared rules with the caller's existing file-selection policy."""
+    """Use the shared rules with the caller's existing file-selection policy.
+
+    With ``--isolated`` ruff decides which imports are first-party from where
+    it runs and where the file sits: modules under the working directory
+    (``src``) count, and so does the top-level package found by walking up
+    the file's ``__init__.py`` files (``detect-same-package``). Market CI runs
+    from a workspace root that holds no plugin modules, on a plugin checked
+    out at ``plugin-repo/`` with no package above it, so neither rule finds a
+    module a plugin can import: every non-stdlib import sorts as third-party.
+    Run elsewhere, both depend on the caller; inside the N.E.K.O checkout
+    (``plugin/plugins/<id>``) the walk up reaches ``plugin`` and makes
+    ``plugin.sdk`` first-party. ``sort_imports_as_market_ci`` turns both rules
+    off, so the result no longer depends on the directory. It matches CI for
+    a plugin at the root of its repository (the default ``plugin-directory``);
+    a plugin in a subdirectory with absolute imports of its own package sorts
+    those as first-party in CI and as third-party here.
+
+    The default stays the exact command the workflows run.
+    """
     uv = os.environ.get(UV_EXECUTABLE_ENV)
     return [
         *([uv, "tool", "run"] if uv else ["uvx"]),
@@ -60,6 +82,7 @@ def ruff_command(
         "check",
         "--ignore-noqa",
         "--isolated",
+        *(_MARKET_CI_IMPORT_SORTING if sort_imports_as_market_ci else ()),
         *([] if respect_gitignore else ["--no-respect-gitignore"]),
         *RUFF_LINT_SPEC.args,
         "--exclude",

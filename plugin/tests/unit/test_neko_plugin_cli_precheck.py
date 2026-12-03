@@ -232,62 +232,110 @@ def test_ruff_command_runs_through_a_configured_uv(monkeypatch: pytest.MonkeyPat
     assert ruff_command("some/dir")[:2] == ["uvx", f"ruff=={RUFF_LINT_SPEC.version}"]
 
 
-# Sorted as Market CI sorts it: run from a workspace root holding neither ``plugin/`` nor the
-# plugin's own modules, ``plugin.sdk`` and the plugin's top-level ``helpers_mod`` are third-party;
-# ``lint_demo`` is the plugin's own package and first-party wherever ruff runs.
+
+# Market CI sorts every non-stdlib import here as third-party: ``plugin.sdk``, the plugin's own
+# top-level module and its own package alike (see ``core.lint.ruff_command``).
 _CI_SORTED_IMPORTS = """import json
 
 import helpers_mod
 import requests
+from lint_demo import helpers_mod as own
 from plugin.sdk import plugin as sdk_plugin
 
-from lint_demo import helpers_mod as own
-
-print(json, helpers_mod, requests, sdk_plugin, own)
+print(json, helpers_mod, requests, own, sdk_plugin)
 """
-# Sorted as ruff would sort it run from the repository root, where ``plugin`` is first-party.
-_REPO_ROOT_SORTED_IMPORTS = """import json
+# Sorted as ruff sorts it for a plugin under ``plugin/plugins`` of a N.E.K.O checkout.
+_CHECKOUT_SORTED_IMPORTS = """import json
 
 import helpers_mod
 import requests
-
 from lint_demo import helpers_mod as own
+
 from plugin.sdk import plugin as sdk_plugin
 
-print(json, helpers_mod, requests, sdk_plugin, own)
+print(json, helpers_mod, requests, own, sdk_plugin)
 """
 
 
-@pytest.mark.skipif(shutil.which("uvx") is None, reason="uvx is needed to run the pinned ruff")
+def _ruff_is_available() -> bool:
+    if shutil.which("uvx") is None:
+        return False
+    try:
+        probe = subprocess.run(
+            ["uvx", f"ruff=={RUFF_LINT_SPEC.version}", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return probe.returncode == 0
+
+
+def _write_lint_demo(plugin_dir: Path, source: str) -> None:
+    (plugin_dir / "sub").mkdir(parents=True)
+    (plugin_dir / "plugin.toml").write_text('[plugin]\nid = "lint_demo"\n', encoding="utf-8")
+    (plugin_dir / "__init__.py").write_text("", encoding="utf-8")
+    (plugin_dir / "helpers_mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (plugin_dir / "probe.py").write_text(source, encoding="utf-8")
+    (plugin_dir / "sub" / "__init__.py").write_text("", encoding="utf-8")
+    (plugin_dir / "sub" / "inner.py").write_text(source, encoding="utf-8")
+
+
 @pytest.mark.parametrize(
     ("source", "ci_exit_code"),
     [
         pytest.param(_CI_SORTED_IMPORTS, 0, id="ci-sorted"),
-        pytest.param(_REPO_ROOT_SORTED_IMPORTS, 1, id="repo-root-sorted"),
+        pytest.param(_CHECKOUT_SORTED_IMPORTS, 1, id="checkout-sorted"),
     ],
 )
-@pytest.mark.parametrize("caller", ["repository root", "plugin directory", "empty directory"])
-def test_lint_sorts_imports_as_market_ci_from_any_directory(
+@pytest.mark.parametrize(
+    "caller", ["from the repository root", "from the plugin directory", "inside a N.E.K.O checkout"]
+)
+def test_lint_sorts_imports_as_market_ci_from_any_directory_and_layout(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caller: str, source: str, ci_exit_code: int
 ) -> None:
-    # Market CI's workspace: the N.E.K.O checkout and the plugin repository side by side.
+    if not _ruff_is_available():
+        pytest.skip(f"ruff {RUFF_LINT_SPEC.version} cannot be run through uvx here")
+    # Market CI's workspace: the N.E.K.O checkout and the plugin repository side by side, the
+    # plugin at the root of its repository (the default plugin-directory).
     workspace = tmp_path / "workspace"
     (workspace / "neko" / "plugin").mkdir(parents=True)
-    plugin_dir = _make_plugin_dir(workspace / "plugin-repo", "lint_demo")
-    (plugin_dir / "helpers_mod.py").write_text("VALUE = 1\n", encoding="utf-8")
-    (plugin_dir / "probe.py").write_text(source, encoding="utf-8")
-
+    _write_lint_demo(workspace / "plugin-repo", source)
     ci = subprocess.run(
-        ruff_command("plugin-repo/lint_demo"), cwd=workspace, capture_output=True, text=True, check=False
+        ruff_command("plugin-repo/"), cwd=workspace, capture_output=True, text=True, check=False
     )
     assert ci.returncode == ci_exit_code, ci.stdout + ci.stderr
 
-    cwd = {
-        "repository root": REPO_ROOT,
-        "plugin directory": plugin_dir,
-        "empty directory": tmp_path / "elsewhere",
-    }[caller]
-    cwd.mkdir(exist_ok=True)
-    assert (REPO_ROOT / "plugin").is_dir()
+    if caller == "inside a N.E.K.O checkout":
+        # The layout the docs develop plugins in: ruff walks up the __init__.py files to ``plugin``.
+        checkout = tmp_path / "checkout"
+        plugins = checkout / "plugin" / "plugins"
+        plugins.mkdir(parents=True)
+        (checkout / "plugin" / "__init__.py").write_text("", encoding="utf-8")
+        (plugins / "__init__.py").write_text("", encoding="utf-8")
+        plugin_dir = plugins / "lint_demo"
+        _write_lint_demo(plugin_dir, source)
+        cwd = checkout
+    else:
+        plugin_dir = tmp_path / "standalone" / "lint_demo"
+        _write_lint_demo(plugin_dir, source)
+        cwd = REPO_ROOT if caller == "from the repository root" else plugin_dir
+        assert (cwd / "plugin" / "__init__.py").is_file() or cwd == plugin_dir
     monkeypatch.chdir(cwd)
     assert neko_plugin_cli.main(["lint", str(plugin_dir)]) == ci_exit_code
+
+
+def test_lint_runs_the_market_ci_command_with_only_import_sorting_added() -> None:
+    plain = ruff_command("some/dir")
+    sorted_as_ci = ruff_command("some/dir", sort_imports_as_market_ci=True)
+    at = plain.index("--isolated") + 1
+    assert sorted_as_ci == [
+        *plain[:at],
+        "--config",
+        "src = []",
+        "--config",
+        "lint.isort.detect-same-package = false",
+        *plain[at:],
+    ]
