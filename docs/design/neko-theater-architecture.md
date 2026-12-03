@@ -267,7 +267,7 @@ character_state可含temporal_context={anchor, relation_to_previous}作者入幕
 | `static/app/app-theater-runtime.js` | 本体剧场控制器：启动与恢复、真实输入框接管、历史投影、内容块播放、TTS、结束与刷新恢复、主动搭话抑制。 |
 | `static/app/app-proactive.js` | 主动搭话调度；读取剧场控制器的临时抑制并随 leader 心跳传播（第 8.6 节）。 |
 | `frontend/react-neko-chat/src/*` | 胶囊 `theaterPresentation` 投影、独立剧场草稿、历史面板剧场模式、Galgame 推荐槽复用。 |
-| `app/memory_server/routes.py`、`app/memory_server/experience_routes.py`、`memory/recent.py`、`memory/timeindex.py`、`main_routers/memory_router.py` | 接收剧场单集归档、维护有界周目记忆与时间索引，隔离普通 Prompt；记忆浏览器保存时原样保留剧场胶囊。 |
+| `app/memory_server/routes.py`、`app/memory_server/experience_routes.py`、`memory/recent.py`、`memory/timeindex.py`、`main_routers/memory_router/`（记忆浏览器保存在 `recent_files.py`） | 接收剧场单集归档、维护有界周目记忆与时间索引，隔离普通 Prompt；记忆浏览器保存时原样保留剧场胶囊。 |
 | `utils/llm_client/messages.py` | 消息来源元数据与剧场记忆识别（`is_theater_memory_message`）；发送给供应商前剥离元数据。 |
 
 ### 2.3 剧本工坊 SDK（`services/theater_workshop/`）

@@ -1351,7 +1351,7 @@ Claude Code 和 dsh 也是这个形态：Claude Code 的键鼠、浏览器各是
 
 ### 12.5 落地说明（第 5 个 PR）
 
-代码在 `nekopower/host/space.py`（使魔空间的文件）、`nekopower/host/space_keeper.py`（复盘和整理）、`nekopower/host/paths.py`（`SpacePaths`），接线在 `nekopower/host/task_agents/`（使魔空间摘要在 `opening.py`）和 `service.py`；提示词在 `config/prompts/prompts_nekopower_space.py`，上限在 `config/nekopower_settings.py`（`SPACE_*`、`TASK_AGENT_REVIEW_*`）。下面是和 12.1、12.2 节最初的写法不一样、或那里没写到的地方，以这里和代码为准。12.3、12.4 节这个 PR 没有做（后来另有 PR 落地，见第 19 节）。
+代码在 `nekopower/host/space/`（使魔空间的文件，`TaskAgentSpace` 在 `manager.py`）、`nekopower/host/space_keeper.py`（复盘和整理）、`nekopower/host/paths.py`（`SpacePaths`），接线在 `nekopower/host/task_agents/`（使魔空间摘要在 `opening.py`）和 `service.py`；提示词在 `config/prompts/prompts_nekopower_space.py`，上限在 `config/nekopower_settings.py`（`SPACE_*`、`TASK_AGENT_REVIEW_*`）。下面是和 12.1、12.2 节最初的写法不一样、或那里没写到的地方，以这里和代码为准。12.3、12.4 节这个 PR 没有做（后来另有 PR 落地，见第 19 节）。
 
 **目录为什么分成两棵**
 
@@ -1472,7 +1472,7 @@ Claude Code 和 dsh 也是这个形态：Claude Code 的键鼠、浏览器各是
 
 ### 12.6 落地说明（经验的依据、被观察到几次和过期；仓库自带的 agent 文档）
 
-「一切皆会话」这批 PR 里的第 4 个（owner 2026-11-15 到 11-18 定的方向）。代码在 `nekopower/host/space.py`（判断和存放）、`space_keeper.py`（复盘的条目、整理里查依据）、`nekopower/host/repo_docs.py`（仓库文档清单）、`nekopower/runtime/tools/host_tools.py` 和 `config/prompts/prompts_nekopower_tools.py`（`note_lesson` 的两项参数）；设置在 `config/nekopower_settings.py`（`SPACE_EVIDENCE_*`、`SPACE_SEEN_*`、`SPACE_HELD_*`、`SPACE_REMOVED_*`、`REPO_DOCUMENT*`）。使魔空间没有上线过，没有存量数据，所以没有做兼容和迁移。12.5 节里和这里不一样的地方，以这里为准。owner 2026-11-18 答了开 PR 时待定的五件事（复盘输出加依据项、没生效的经验改成待定条目文件、工作目录外的依据在一律允许读外面时才核对、使魔自己确认猜测、上限整体放宽），下面是照答复改完以后的样子；答复列在本节最后。
+「一切皆会话」这批 PR 里的第 4 个（owner 2026-11-15 到 11-18 定的方向）。代码在 `nekopower/host/space/`（判断和存放）、`space_keeper.py`（复盘的条目、整理里查依据）、`nekopower/host/repo_docs.py`（仓库文档清单）、`nekopower/runtime/tools/host_tools.py` 和 `config/prompts/prompts_nekopower_tools.py`（`note_lesson` 的两项参数）；设置在 `config/nekopower_settings.py`（`SPACE_EVIDENCE_*`、`SPACE_SEEN_*`、`SPACE_HELD_*`、`SPACE_REMOVED_*`、`REPO_DOCUMENT*`）。使魔空间没有上线过，没有存量数据，所以没有做兼容和迁移。12.5 节里和这里不一样的地方，以这里为准。owner 2026-11-18 答了开 PR 时待定的五件事（复盘输出加依据项、没生效的经验改成待定条目文件、工作目录外的依据在一律允许读外面时才核对、使魔自己确认猜测、上限整体放宽），下面是照答复改完以后的样子；答复列在本节最后。
 
 **`note_lesson` 多了两项**
 
@@ -1677,7 +1677,7 @@ token 数是本地按 `count_tokens` 数的。
 
 ### 12.7 落地说明（用模型的定期整理）
 
-「一切皆会话」这批 PR 里的第 5 个。owner 2026-11-18 的话：要有定期整理（去重、合并、消歧、去除过时），类似 autodream 但是我们自己的版本，那时可以合并同类项并确认复现。代码在 `nekopower/host/space_keeper.py`（`SpaceKeeper._consolidate`、`_look_over`、`_consolidate_messages`）和 `nekopower/host/space.py`（`TaskAgentSpace.read_layer`、`tidy_entries` 和它下面的 `_tidy_*`）；提示词在 `config/prompts/prompts_nekopower_space.py`（`SPACE_CONSOLIDATE_*`）；设置在 `config/nekopower_settings.py`（`SPACE_CONSOLIDATE_*`）；模型档位 `TIER_CONSOLIDATE`（`decision.py`，`summary` 模型，计量类型 `task_agent_consolidate`，和复盘、归档总结一样不计入使魔的每日额度）。
+「一切皆会话」这批 PR 里的第 5 个。owner 2026-11-18 的话：要有定期整理（去重、合并、消歧、去除过时），类似 autodream 但是我们自己的版本，那时可以合并同类项并确认复现。代码在 `nekopower/host/space_keeper.py`（`SpaceKeeper._consolidate`、`_look_over`、`_consolidate_messages`）和 `nekopower/host/space/tidy.py`（`TaskAgentSpace.read_layer`、`tidy_entries` 和它下面的 `_tidy_*`）；提示词在 `config/prompts/prompts_nekopower_space.py`（`SPACE_CONSOLIDATE_*`）；设置在 `config/nekopower_settings.py`（`SPACE_CONSOLIDATE_*`）；模型档位 `TIER_CONSOLIDATE`（`decision.py`，`summary` 模型，计量类型 `task_agent_consolidate`，和复盘、归档总结一样不计入使魔的每日额度）。
 
 **什么时候做**
 

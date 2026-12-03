@@ -14,7 +14,7 @@
 
 插件服务器保护七个插件生命周期路由、`/plugin-cli/*` 的构建/上传/安装/删除上传路由（含 legacy alias `/pack`、`/unpack`、`/upload-and-unpack`）、`POST /runs` 与运行上传/取消、插件配置写入、模型配置写入、插件 UI 推送/安装/教程进度、hosted-ui 与 chat-card 动作，以及 `GET /security/csrf-token` 引导路由。`parse/render/inspect/verify/analyze/install-plan` 等只读或纯计算接口不在守卫范围内。主服务 `/api/plugin-cards/*` 代理在转发前用主服务共享校验拒绝跨站请求，因为转发到插件服务器后会变成无 Origin 的 loopback 请求。守卫分两档：插件生命周期、插件包构建/上传/安装（`PluginMutationGuardedRoute`）要求带 `Origin` 的浏览器请求同时通过可信来源和 token 校验；插件页面直接调用的路由（`/runs`、`/uploads`、`ui-api`、插件配置、模型配置、hosted-ui 与 chat-card 动作，`PluginPageMutationGuardedRoute`）默认只要求可信来源，token 可选，见下文“插件页面兼容”。桌面与 NAS/Docker 都是支持场景；正常页面自动获取并携带 token，普通 NAS 用户无需新增来源白名单或手动配置 token。
 
-此外还有第三档“token 必需”（`require_plugin_token_mutation_access`）：所有调用方都必须带有效 `X-CSRF-Token`，无 `Origin` 的本机原生请求也不例外，带 `Origin` 的请求还要通过可信来源校验。该档原先只用于插件权限总开关，#4353 把它扩展到插件重载（`POST /plugin/{id}/reload`、`POST /plugins/reload`）、单项权限决定、插件同意/拒绝/撤销，以及插件项目的新建、登记与“开发中”切换（见文末 2026-12-03 状态）。插件项目这三个接口用 route class `PluginTokenMutationGuardedRoute`，在读取请求体之前校验；其余几处以路由依赖方式接入。
+此外还有第三档“token 必需”（`require_plugin_token_mutation_access`）：所有调用方都必须带有效 `X-CSRF-Token`，无 `Origin` 的本机原生请求也不例外，带 `Origin` 的请求还要通过可信来源校验。该档原先只用于插件权限总开关，#4353 把它扩展到插件重载（`POST /plugin/{id}/reload`、`POST /plugins/reload`）、单项权限决定、插件同意/拒绝/撤销，以及插件项目的新建、登记与“开发中”切换（见文末 2026-12-03 状态）。插件项目这三个接口用 route class `PluginTokenMutationGuardedRoute`，在读取请求体之前校验；其余几处以路由依赖方式接入。其中插件同意（`POST /plugin-consent/plugins/{id}`）、单项权限决定（`PUT /plugin-permissions/plugins/{id}/permissions/{permission}`）与权限总开关（`PUT /plugin-permissions/master-switch`）带 JSON 请求体，是下文“新端点接入”第 2 条规则目前已知的例外：请求体先于 token 校验被解析，无法解析的请求体返回 422 而不是 403。
 
 ## 插件页面兼容（市场插件优先）
 
