@@ -1243,9 +1243,74 @@ class HttpMemoryBridge:
             return empty
 
 
+class _HostLoopMessengerBridge:
+    """Marshal messenger ZMQ bridge calls onto the host's owning event loop.
+
+    In embedded-server deployments the plugin RPC router runs on a separate
+    thread and event loop from the agent server. Executing ``ready_host()`` and
+    ``ExternalChannelAdapter`` methods directly on the plugin loop binds
+    ``_channel_runners`` tasks to that foreign loop, causing ``shutdown()`` on
+    the agent loop to fail with ``attached to a different loop``.
+    """
+
+    def __init__(self, owner_loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
+        self._owner_loop = owner_loop
+
+    async def _call_on_host_loop(
+        self, method_name: str, from_plugin: str, payload: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        from plugin.server.domain.errors import ServerDomainError
+
+        owner_loop = self._owner_loop if self._owner_loop is not None else _host_owner_loop
+
+        async def _invoke() -> Dict[str, Any]:
+            if not nekopower_on() or (owner_loop is not None and _host_owner_loop is not owner_loop):
+                raise ServerDomainError(
+                    code="MESSENGER_BRIDGE_UNAVAILABLE",
+                    message="Messenger channel bridge is unavailable",
+                    status_code=503,
+                )
+            host = await ready_host()
+            method = getattr(host.channel_adapter, method_name)
+            return await method(from_plugin, payload)
+
+        current_loop = asyncio.get_running_loop()
+        if owner_loop is None or owner_loop is current_loop:
+            return await _invoke()
+        if owner_loop.is_closed() or not owner_loop.is_running():
+            raise ServerDomainError(
+                code="MESSENGER_BRIDGE_UNAVAILABLE",
+                message="Messenger host event loop is not running",
+                status_code=503,
+            )
+        coro = _invoke()
+        try:
+            future = asyncio.run_coroutine_threadsafe(coro, owner_loop)
+        except Exception:
+            coro.close()
+            raise
+        return await asyncio.wrap_future(future)
+
+    async def handle_inbound(self, from_plugin: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return await self._call_on_host_loop("handle_inbound", from_plugin, payload)
+
+    async def pull_outbound(self, from_plugin: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return await self._call_on_host_loop("pull_outbound", from_plugin, payload)
+
+    async def ack_outbound(self, from_plugin: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return await self._call_on_host_loop("ack_outbound", from_plugin, payload)
+
+
+_host_owner_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
 def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> None:
     """Register this process with the NekoPower host. Cheap; safe to call twice."""
-    global _unsubscribe
+    global _unsubscribe, _host_owner_loop
+    try:
+        _host_owner_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        _host_owner_loop = None
     try:
         from nekopower.host import mount
         from nekopower.host.role_models import PluginModelSlots
@@ -1259,8 +1324,10 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
         async def _resolve_messenger_bridge() -> Any:
             if not nekopower_on():
                 return None
-            host = await ready_host()
-            return host.channel_adapter
+            owner_loop = _host_owner_loop
+            if owner_loop is not None and (owner_loop.is_closed() or not owner_loop.is_running()):
+                return None
+            return _HostLoopMessengerBridge(owner_loop)
 
         async def _default_messenger_lanlan() -> str:
             from utils.config_manager import get_config_manager
@@ -1365,9 +1432,13 @@ async def ready_host() -> Any:
     not get to send start going out, and deferred results get their time
     limits back.
     """
-    global _filled_from
+    global _filled_from, _host_owner_loop
     from nekopower.host import mount
     from nekopower.host.ledger import ACTIVE_STATUSES
+
+    current_loop = asyncio.get_running_loop()
+    if _host_owner_loop is None or _host_owner_loop.is_closed() or not _host_owner_loop.is_running():
+        _host_owner_loop = current_loop
 
     host = mount.get_host()
     # Before anything is awaited, and before it is started below.
@@ -1524,7 +1595,7 @@ async def shutdown_nekopower_host() -> None:
     Waits ``HOST_SHUTDOWN_BUDGET_SECONDS`` at most. The host's steps go on
     after that until the process exits; see the setting for why that is safe.
     """
-    global _unsubscribe, _filled_from, _restore_failed_at
+    global _unsubscribe, _filled_from, _restore_failed_at, _host_owner_loop
     from config.nekopower_settings import HOST_SHUTDOWN_BUDGET_SECONDS
 
     unsubscribe, _unsubscribe = _unsubscribe, None
@@ -1557,6 +1628,7 @@ async def shutdown_nekopower_host() -> None:
         logger.warning("[Agent] NekoPower host shutdown error: %s", e)
     _filled_from = None
     _restore_failed_at = None
+    _host_owner_loop = None
     hud.clear()
     _asked.clear()
     _familiar_unread.clear()

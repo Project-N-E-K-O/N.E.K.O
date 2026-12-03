@@ -2283,3 +2283,123 @@ async def test_round4_codex_fixes_case_preservation_prefilter_provider_and_upgra
     finally:
         await adapter.shutdown()
         await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_round5_messenger_bridge_marshals_cross_loop_calls_onto_host_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify plugin-thread RPCs marshal onto the agent host loop so active debounce runners shut down cleanly."""
+    import threading
+    from app.agent_server import nekopower_mount
+    from nekopower.host import mount as host_mount
+    from nekopower.host.service import NekoPowerHost
+    from plugin.server.domain.errors import ServerDomainError
+
+    agent_loop = asyncio.get_running_loop()
+    host = NekoPowerHost(root=tmp_path / "host_cross_loop")
+    fake_channels = _FakeChannelService(host.ledger)
+    host.channel_adapter._channels = fake_channels  # type: ignore[assignment]
+    host.channel_adapter._debounce_seconds = 5.0
+
+    await host.channel_adapter.bind_plugin_platform("qq-bridge", "qq")
+    await host.channel_adapter.set_channel_policy(
+        platform="qq",
+        external_chat_id="grp_cross",
+        chat_type="group",
+        lanlan_name="Xiao8",
+        authorized=True,
+        respond_mode="always",
+    )
+
+    orig_owner_loop = nekopower_mount._host_owner_loop
+    orig_ready_host = nekopower_mount.ready_host
+    orig_nekopower_on = nekopower_mount.nekopower_on
+    orig_configure = host_mount.configure
+
+    async def _fake_ready_host() -> Any:
+        assert asyncio.get_running_loop() is agent_loop
+        return host
+
+    monkeypatch.setattr(host_mount, "configure", lambda **_kw: None)
+    monkeypatch.setattr(nekopower_mount, "ready_host", _fake_ready_host)
+    monkeypatch.setattr(nekopower_mount, "nekopower_on", lambda: True)
+    monkeypatch.setattr(
+        zmq_messenger,
+        "granted_capabilities",
+        lambda _pid: (frozenset({zmq_messenger.MESSENGER_CHANNEL_BRIDGE_PERMISSION}), True),
+    )
+
+    try:
+        nekopower_mount.mount_nekopower_host()
+        assert nekopower_mount._host_owner_loop is agent_loop
+
+        result_holder: dict[str, Any] = {}
+        err_holder: list[BaseException] = []
+
+        def _plugin_thread_worker() -> None:
+            plugin_loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(plugin_loop)
+            try:
+                rpc_ctx = RpcContext(
+                    request_id="req-cross-1",
+                    from_plugin="qq-bridge",
+                    deadline=time.time() + 10.0,
+                    trace_id="trace-cross",
+                    depth=0,
+                )
+                resp = plugin_loop.run_until_complete(
+                    zmq_messenger.handle_messenger_inbound(
+                        rpc_ctx,
+                        {
+                            "from_plugin": "qq-bridge",
+                            "payload": {
+                                "platform": "qq",
+                                "chat_type": "group",
+                                "external_chat_id": "grp_cross",
+                                "sender_id": "u_cross",
+                                "external_message_id": "m_cross_1",
+                                "text": "hello across loops",
+                            },
+                        },
+                    )
+                )
+                result_holder["resp"] = resp
+            except BaseException as exc:  # noqa: BLE001 - propagate thread exception to test
+                err_holder.append(exc)
+            finally:
+                plugin_loop.close()
+
+        worker = threading.Thread(target=_plugin_thread_worker, daemon=True)
+        worker.start()
+        while worker.is_alive():
+            await asyncio.sleep(0.01)
+        worker.join(timeout=2.0)
+
+        assert not err_holder, f"plugin thread raised: {err_holder[0]!r}"
+        assert result_holder["resp"]["accepted"] is True
+
+        # Active debounce runner task MUST be bound to agent_loop, not the closed plugin_loop!
+        runners = list(host.channel_adapter._channel_runners.values())
+        assert len(runners) == 1
+        assert runners[0].get_loop() is agent_loop
+        assert not runners[0].done()
+
+        # Shutting down on agent_loop while the runner is active must succeed cleanly.
+        await host.channel_adapter.shutdown()
+        assert not host.channel_adapter._channel_runners
+
+        # Closed owner loop fails closed with MESSENGER_BRIDGE_UNAVAILABLE rather than running on foreign loop.
+        dead_loop = asyncio.new_event_loop()
+        dead_loop.close()
+        nekopower_mount._host_owner_loop = dead_loop
+        with pytest.raises(ServerDomainError) as exc_closed:
+            await zmq_messenger._resolve_bridge()
+        assert exc_closed.value.code == "MESSENGER_BRIDGE_UNAVAILABLE"
+    finally:
+        nekopower_mount._host_owner_loop = orig_owner_loop
+        nekopower_mount.ready_host = orig_ready_host  # type: ignore[assignment]
+        nekopower_mount.nekopower_on = orig_nekopower_on  # type: ignore[assignment]
+        monkeypatch.setattr(host_mount, "configure", orig_configure)
+        zmq_messenger.register_messenger_bridge(None)
+        await host.shutdown()
