@@ -1506,6 +1506,10 @@ def get_proactive_intent_leak_labels() -> frozenset[str]:
     for intro in TOPIC_COMMITMENT_CUE_INTROS.values():
         _add_before_colon(intro)
 
+    # Clarification-cue intro: opens with "<label>：…".
+    for intro in TOPIC_CLARIFICATION_CUE_INTROS.values():
+        _add_before_colon(intro)
+
     # Memory-cue per-item labels: bare labels, no colon.
     for label in TOPIC_MEMORY_CUE_LABELS.values():
         label = (label or '').strip()

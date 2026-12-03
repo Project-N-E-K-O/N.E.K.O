@@ -74,6 +74,12 @@ class PersistenceMixin:
             return None
         return os.path.join(str(self._config_manager.memory_dir), name, 'persona_corrections.json')
 
+    def _clarification_state_path_readonly(self, name: str) -> str | None:
+        from memory import character_dir_is_within_memory_root
+        if not name or not character_dir_is_within_memory_root(self._config_manager.memory_dir, name):
+            return None
+        return os.path.join(str(self._config_manager.memory_dir), name, 'clarification_state.json')
+
     def _persona_archive_dir(self, name: str) -> str:
         """Sharded archive directory for persona entries (RFC §3.5.4).
 

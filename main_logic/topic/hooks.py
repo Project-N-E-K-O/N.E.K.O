@@ -75,8 +75,10 @@ def clarification_cue_texts(
     """Cleaned ``(old_text, new_text)`` pair of a conflict clarification, or ``("", "")``."""
     if not isinstance(clarification, Mapping):
         return "", ""
-    old_text = clean_text(clarification.get("old_text"))
-    new_text = clean_text(clarification.get("new_text"))
+    # Producer already token-caps each side (PERSONA_CLARIFICATION_TEXT_MAX_TOKENS);
+    # avoid a second 120-char truncation that could collapse distinct texts into equal prefixes.
+    old_text = clean_text(clarification.get("old_text"), limit=None)
+    new_text = clean_text(clarification.get("new_text"), limit=None)
     if not old_text or not new_text or old_text == new_text:
         return "", ""
     return old_text, new_text

@@ -702,12 +702,19 @@ class CorrectionsMixin:
         new_speaker_provenance: dict | None = None,
     ) -> None:
         corrections = self.load_pending_corrections(name)
+        prior_surfaced = [
+            ts for c in corrections
+            if is_clarification_pending(c)
+            and (ts := _parse_clarification_ts(c.get('clarification_last_surfaced_at'))) is not None
+        ]
         updated = self._build_correction_list(
             corrections, old_text, new_text, entity, subject_fields,
             old_speaker_provenance, new_speaker_provenance,
         )
         if updated is None:
             return
+        if prior_surfaced:
+            self._write_clarification_last_surfaced_at_sync(name, max(prior_surfaced))
         assert_cloudsave_writable(
             self._config_manager,
             operation="save",
@@ -739,12 +746,19 @@ class CorrectionsMixin:
         """Inner body. Caller must hold self._get_alock(name).
         Used by aadd_fact which already has the lock."""
         corrections = await self.aload_pending_corrections(name)
+        prior_surfaced = [
+            ts for c in corrections
+            if is_clarification_pending(c)
+            and (ts := _parse_clarification_ts(c.get('clarification_last_surfaced_at'))) is not None
+        ]
         updated = self._build_correction_list(
             corrections, old_text, new_text, entity, subject_fields,
             old_speaker_provenance, new_speaker_provenance,
         )
         if updated is None:
             return
+        if prior_surfaced:
+            await self._awrite_clarification_last_surfaced_at(name, max(prior_surfaced))
         assert_cloudsave_writable(
             self._config_manager,
             operation="save",
@@ -2363,6 +2377,13 @@ class CorrectionsMixin:
                 remaining = [
                     c for i, c in enumerate(corrections) if i != correction_index
                 ]
+                removed_item = corrections[correction_index]
+                if is_clarification_pending(removed_item):
+                    removed_ts = _parse_clarification_ts(
+                        removed_item.get("clarification_last_surfaced_at")
+                    )
+                    if removed_ts is not None:
+                        await self._awrite_clarification_last_surfaced_at(name, removed_ts)
                 assert_cloudsave_writable(
                     self._config_manager,
                     operation="save",
@@ -2441,6 +2462,51 @@ class CorrectionsMixin:
             return None
         return None
 
+    def _read_clarification_last_surfaced_at(self, name: str) -> float | None:
+        """Read character-wide last clarification offer timestamp without creating directories."""
+        path = self._clarification_state_path_readonly(name)
+        if not path or not os.path.exists(path):
+            return None
+        try:
+            with open(path, encoding='utf-8') as f:
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        return _parse_clarification_ts(data.get('last_surfaced_at'))
+
+    def _write_clarification_last_surfaced_at_sync(self, name: str, ts: float) -> None:
+        """Synchronously persist character-wide last clarification offer timestamp."""
+        path = self._clarification_state_path_readonly(name)
+        if not path:
+            return
+        existing = self._read_clarification_last_surfaced_at(name)
+        effective_ts = max(existing, ts) if existing is not None else ts
+        try:
+            assert_cloudsave_writable(
+                self._config_manager,
+                operation="save",
+                target=f"memory/{name}/clarification_state.json",
+            )
+            atomic_write_json(
+                path, {"last_surfaced_at": effective_ts}, indent=2, ensure_ascii=False,
+            )
+        except (MaintenanceModeError, OSError) as exc:
+            logger.debug(
+                "[Persona] %s: clarification state sidecar write skipped: %s",
+                name, type(exc).__name__,
+            )
+
+    async def _awrite_clarification_last_surfaced_at(self, name: str, ts: float) -> None:
+        """Persist character-wide last clarification offer timestamp independently of queue rows.
+
+        Stored in ``memory/{name}/clarification_state.json`` (non-cloudsave
+        sidecar, moves/deletes with the character directory) so reopening or
+        consuming an offered clarification row never resets the 24h pacing cap.
+        """
+        await asyncio.to_thread(self._write_clarification_last_surfaced_at_sync, name, ts)
+
     def get_due_clarification(
         self, name: str, *, now: float | None = None,
     ) -> dict | None:
@@ -2465,9 +2531,10 @@ class CorrectionsMixin:
         cooldown_seconds = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * 3600.0
         ttl_seconds = PERSONA_CLARIFICATION_TTL_DAYS * 86400.0
 
-        # Character-wide cooldown across all clarification rows, including rows
-        # that reached max_asks and are still inside their final cooldown window.
-        latest_surfaced: float | None = None
+        # Character-wide cooldown across the independent sidecar timestamp AND
+        # all clarification rows, so reopening/consuming one answered row never
+        # lets another clarification bypass the 24h pacing limit.
+        latest_surfaced: float | None = self._read_clarification_last_surfaced_at(name)
         for item in corrections:
             if not is_clarification_pending(item):
                 continue
@@ -2637,6 +2704,7 @@ class CorrectionsMixin:
                     name, type(exc).__name__,
                 )
                 return already_recorded_ids
+            await self._awrite_clarification_last_surfaced_at(name, ts)
             logger.info(
                 "[Persona] %s: recorded clarification surfaced count=%d ids=%s",
                 name, len(matched_ids), matched_ids,

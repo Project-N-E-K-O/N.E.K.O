@@ -443,6 +443,11 @@ def test_clarification_auto_skips_when_expired_or_resolved_in_persona_and_trunca
 
 def test_followup_topics_and_record_surfaced_carry_clarification(tmp_path, monkeypatch):
     from app.memory_server import routes, runtime
+    from memory.persona import corrections as corrections_mod
+    from tests.fake_clock import patch_module_clock
+
+    # Pin clock inside TTL window so this API test never drifts with wall-clock time.
+    patch_module_clock(monkeypatch, corrections_mod, time=lambda: _T0 + _HOUR)
 
     pm = _make_pm(tmp_path)
     _write_persona(tmp_path, _NAME, {
@@ -851,5 +856,77 @@ def test_snapshot_recovery_fence_aborts_clarification_selection_and_pruning(tmp_
     assert pm.get_due_clarification(_NAME, now=_T0 + _HOUR) is None
     assert asyncio.run(pm.aprune_settled_clarifications(_NAME, now=_T0 + _HOUR)) == 0
     assert [row["correction_id"] for row in _read_corrections(tmp_path, _NAME)] == ["clr_recovery"]
+
+
+def test_reopening_and_consuming_offered_clarification_preserves_character_cooldown(tmp_path):
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {
+            "facts": [
+                {"id": "m1", "text": "平时不喝咖啡"},
+                {"id": "m2", "text": "养了一只蓝猫"},
+            ],
+        },
+    })
+    _write_corrections(tmp_path, _NAME, [
+        {
+            "correction_id": "clr_a",
+            "entity": "master",
+            "old_text": "平时不喝咖啡",
+            "new_text": "最近每天喝美式",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": None,
+        },
+        {
+            "correction_id": "clr_b",
+            "entity": "master",
+            "old_text": "养了一只蓝猫",
+            "new_text": "养了一只橘猫",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0 + 60,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": None,
+        },
+    ])
+
+    cooldown = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * _HOUR
+    # Offer clarification A at _T0 + 120.
+    assert asyncio.run(pm.amark_clarification_surfaced(_NAME, ["clr_a"], now=_T0 + 120)) == ["clr_a"]
+
+    # User immediately confirms A -> A is reopened and resolved/consumed.
+    asyncio.run(pm._aqueue_correction(_NAME, "平时不喝咖啡", "最近每天喝美式", "master"))
+    rows = _read_corrections(tmp_path, _NAME)
+    reopened_idx = next(i for i, r in enumerate(rows) if r["correction_id"] == "clr_a")
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {reopened_idx}, [{"index": reopened_idx, "action": "keep_new"}],
+    )) == 1
+    assert [r["correction_id"] for r in _read_corrections(tmp_path, _NAME)] == ["clr_b"]
+
+    # Even though A is completely gone, B must still wait out the full 24h cooldown!
+    assert pm.get_due_clarification(_NAME, now=_T0 + 180) is None
+    assert pm.get_due_clarification(_NAME, now=_T0 + 120 + cooldown - 60) is None
+    assert pm.get_due_clarification(_NAME, now=_T0 + 120 + cooldown + 60)["id"] == "clr_b"
+
+
+def test_intent_leak_labels_include_clarification_intros_and_hooks_preserve_long_distinct_texts():
+    from config.prompts.prompts_activity import get_proactive_intent_leak_labels
+    from main_logic.topic.hooks import clarification_cue_texts
+
+    leak_labels = get_proactive_intent_leak_labels()
+    assert "记忆确认线索" in leak_labels
+    assert "記憶確認線索" in leak_labels
+    assert "gentle memory check" in leak_labels
+
+    # Texts differing only after 120 characters (still well under 80 tokens) must not collapse.
+    prefix = "My preferred quiet coffee shop near the downtown park where I usually sit by the window on " * 2
+    old_t, new_t = clarification_cue_texts({
+        "old_text": prefix + "Mondays.",
+        "new_text": prefix + "Fridays.",
+    })
+    assert old_t.endswith("Mondays.") and new_t.endswith("Fridays.") and old_t != new_t
+
+
 
 
