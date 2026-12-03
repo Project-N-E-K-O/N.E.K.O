@@ -216,6 +216,9 @@ _SUMMARY_REQUIRED: contextvars.ContextVar[bool] = contextvars.ContextVar(
 _SUMMARY_WITHDRAWN_OUT: contextvars.ContextVar[list[tuple[str, ...]] | None] = contextvars.ContextVar(
     "_nekopower_summary_withdrawn_out", default=None
 )
+_FALLBACK_KIND: contextvars.ContextVar[Literal["main", "summary", "ephemeral"]] = contextvars.ContextVar(
+    "_nekopower_fallback_kind", default="main"
+)
 _REPLY_LANGUAGE_RE = re.compile(
     r"questions with their options, in ([^,.\n]+), whatever language",
 )
@@ -1443,6 +1446,7 @@ class TaskAgentSession(SessionInbox):
 
     def _on_model_fallback(self, info: ModelFallbackInfo) -> None:
         """Emit a structured fallback event without leaking credentials."""
+        fb_kind = _FALLBACK_KIND.get()
         self._emit(
             protocol.ModelFallbackEvent(
                 session_id=self.session_id,
@@ -1455,6 +1459,8 @@ class TaskAgentSession(SessionInbox):
                 to_context_window=info.to_context_window,
                 compacted=info.compacted,
                 adjusted_max_tokens=info.adjusted_max_tokens,
+                summary=(fb_kind == "summary"),
+                ephemeral=(fb_kind == "ephemeral"),
             )
         )
 
@@ -2094,12 +2100,12 @@ class TaskAgentSession(SessionInbox):
     # ------------------------------------------------------------------
 
     _PREFETCH_ENTRY_HEADING_RE = re.compile(
-        r"^- \[[^\n]*?\] \(([^\n]+?), updated \d{4}-\d{2}-\d{2}\):$",
+        r"^- \[[^\n]*?\] \(([^\n]+?), updated [^\r\n)]*\):$",
         re.MULTILINE,
     )
     _REREAD_FILE_HEADING_RE = re.compile(r"^--- ([^\r\n]+?) ---\r?$", re.MULTILINE)
     _REREAD_BOUNDARY_RE = re.compile(
-        r"^(?:--- ([^\r\n]+?) ---|- [^\r\n]+?: \[deleted on disk since last read\])\r?$",
+        r"^(?:--- ([^\r\n]+?) ---|- ([^\r\n]+?): \[deleted on disk since last read\])\r?$",
         re.MULTILINE,
     )
     _DOUBLE_NEWLINE_RE = re.compile(r"(?:\r?\n){2,}")
@@ -2255,13 +2261,12 @@ class TaskAgentSession(SessionInbox):
     def _extract_reread_note_paths(self, msg: CustomMessage) -> list[Path]:
         """Collect space memory ``.md`` paths referenced by a ``notice:compaction_reread`` message."""
         found: list[Path] = []
-        if isinstance(msg.details, dict):
-            raw_paths = msg.details.get("paths")
-            if isinstance(raw_paths, list):
-                for raw in raw_paths:
-                    note_path = self._space_memory_note_path(raw)
-                    if note_path is not None:
-                        found.append(note_path)
+        if isinstance(msg.details, dict) and isinstance(msg.details.get("paths"), list):
+            for raw in msg.details["paths"]:
+                note_path = self._space_memory_note_path(raw)
+                if note_path is not None:
+                    found.append(note_path)
+            return found
         texts_to_scan: list[str] = []
         if isinstance(msg.content, str):
             texts_to_scan.append(msg.content)
@@ -2281,12 +2286,20 @@ class TaskAgentSession(SessionInbox):
         text: str,
         missing_keys: frozenset[str],
         placeholder: str,
+        *,
+        known_paths: frozenset[str] | None = None,
+        deleted_paths: frozenset[str] | None = None,
     ) -> tuple[str, bool, set[str]]:
         """Replace only withdrawn space-note excerpts inside a compaction reread notice."""
         from config.prompts import prompts_nekopower_space as space_texts
 
         def redact_span(span_text: str) -> tuple[str, bool, set[str]]:
-            matches = list(self._REREAD_BOUNDARY_RE.finditer(span_text))
+            matches = [
+                match
+                for match in self._REREAD_BOUNDARY_RE.finditer(span_text)
+                if (match.group(1) is not None and (known_paths is None or match.group(1) in known_paths))
+                or (match.group(2) is not None and (deleted_paths is None or match.group(2) in deleted_paths))
+            ]
             if not matches:
                 return span_text, False, set()
             out_parts: list[str] = []
@@ -2319,30 +2332,14 @@ class TaskAgentSession(SessionInbox):
 
         open_tag = "<post_compaction_reread>"
         close_tag = space_texts.COMPACTION_REREAD_FOOTER
-        if open_tag in text and close_tag in text:
-            out_chunks: list[str] = []
-            pos = 0
-            any_changed = False
-            used_all: set[str] = set()
-            while True:
-                start_tag = text.find(open_tag, pos)
-                if start_tag == -1:
-                    out_chunks.append(text[pos:])
-                    break
-                body_start = start_tag + len(open_tag)
-                end_tag = text.find(close_tag, body_start)
-                if end_tag == -1:
-                    out_chunks.append(text[pos:])
-                    break
-                out_chunks.append(text[pos:body_start])
-                redacted_body, span_changed, span_used = redact_span(text[body_start:end_tag])
-                if span_changed:
-                    any_changed = True
-                    used_all.update(span_used)
-                out_chunks.append(redacted_body)
-                out_chunks.append(close_tag)
-                pos = end_tag + len(close_tag)
-            return ("".join(out_chunks), True, used_all) if any_changed else (text, False, set())
+        start_tag = text.find(open_tag)
+        end_tag = text.rfind(close_tag)
+        if start_tag != -1 and end_tag > start_tag:
+            body_start = start_tag + len(open_tag)
+            redacted_body, span_changed, span_used = redact_span(text[body_start:end_tag])
+            if not span_changed:
+                return text, False, set()
+            return text[:body_start] + redacted_body + text[end_tag:], True, span_used
 
         return redact_span(text)
 
@@ -2557,9 +2554,25 @@ class TaskAgentSession(SessionInbox):
                         changed = True
                         continue
             elif isinstance(msg, CustomMessage) and msg.custom_type == "notice:compaction_reread":
+                raw_known = msg.details.get("paths") if isinstance(msg.details, dict) else None
+                known_paths = (
+                    frozenset(str(p) for p in raw_known if isinstance(p, str))
+                    if isinstance(raw_known, list)
+                    else None
+                )
+                raw_deleted = msg.details.get("deleted_paths") if isinstance(msg.details, dict) else None
+                deleted_paths = (
+                    frozenset(str(p) for p in raw_deleted if isinstance(p, str))
+                    if isinstance(raw_deleted, list)
+                    else None
+                )
                 if isinstance(msg.content, str):
                     redacted, msg_changed, msg_used = self._redact_withdrawn_reread_text(
-                        msg.content, missing_keys, placeholder
+                        msg.content,
+                        missing_keys,
+                        placeholder,
+                        known_paths=known_paths,
+                        deleted_paths=deleted_paths,
                     )
                     if msg_changed:
                         projected.append(msg.model_copy(update={"content": redacted}))
@@ -2572,7 +2585,11 @@ class TaskAgentSession(SessionInbox):
                     for block in msg.content:
                         if isinstance(block, TextContent):
                             redacted, block_changed, block_used = self._redact_withdrawn_reread_text(
-                                block.text, missing_keys, placeholder
+                                block.text,
+                                missing_keys,
+                                placeholder,
+                                known_paths=known_paths,
+                                deleted_paths=deleted_paths,
                             )
                             if block_changed:
                                 msg_changed = True
@@ -3885,9 +3902,10 @@ class TaskAgentSession(SessionInbox):
         if not ordered:
             return
 
-        def collect() -> tuple[str, list[str]]:
+        def collect() -> tuple[str, list[str], list[str]]:
             blocks: list[str] = []
             reread_paths: list[str] = []
+            deleted_paths: list[str] = []
             used = overhead
             max_read_bytes = 262_144
             for path, _category, expected_ident in ordered:
@@ -3899,6 +3917,7 @@ class TaskAgentSession(SessionInbox):
                         cost = count_tokens(line) + 2
                         if used + cost <= available:
                             blocks.append(line)
+                            deleted_paths.append(str(path))
                             used += cost
                         file_state.mark_deleted(path)
                     continue
@@ -3922,6 +3941,7 @@ class TaskAgentSession(SessionInbox):
                     cost = count_tokens(line) + 2
                     if used + cost <= available:
                         blocks.append(line)
+                        deleted_paths.append(str(path))
                         used += cost
                     file_state.mark_deleted(path)
                     continue
@@ -3935,18 +3955,22 @@ class TaskAgentSession(SessionInbox):
                 decoded = raw.decode("utf-8", errors="replace").strip()
                 if not decoded:
                     continue
-                decoded = re.sub(
-                    r"<(/?)post_compaction_reread>",
-                    r"&lt;\1post_compaction_reread&gt;",
-                    decoded,
-                    flags=re.IGNORECASE,
-                )
-                decoded = re.sub(r"(?m)^(?=--- [^\r\n]+ ---\r?$)", "  ", decoded)
-                decoded = re.sub(
-                    r"(?m)^(?=- [^\r\n]+?: \[deleted on disk since last read\]\r?$)",
-                    "  ",
-                    decoded,
-                )
+                escaped = False
+                if self._space_memory_note_path(str(path)) is not None:
+                    orig_decoded = decoded
+                    decoded = re.sub(
+                        r"<(/?)post_compaction_reread>",
+                        r"&lt;\1post_compaction_reread&gt;",
+                        decoded,
+                        flags=re.IGNORECASE,
+                    )
+                    decoded = re.sub(r"(?m)^(?=--- [^\r\n]+ ---\r?$)", "  ", decoded)
+                    decoded = re.sub(
+                        r"(?m)^(?=- [^\r\n]+?: \[deleted on disk since last read\]\r?$)",
+                        "  ",
+                        decoded,
+                    )
+                    escaped = decoded != orig_decoded
                 header_prefix = f"--- {path} ---\n"
                 raw_tokens = count_tokens(decoded)
                 plain_cap = min(per_file_cap, available - used - count_tokens(header_prefix) - 2)
@@ -3970,22 +3994,26 @@ class TaskAgentSession(SessionInbox):
                 reread_paths.append(str(path))
                 used += cost
                 if whole_file:
-                    file_state.record_read(path, raw=raw, stat_result=st, is_partial=truncated)
+                    if escaped:
+                        file_state.forget(path)
+                    file_state.record_read(path, raw=raw, stat_result=st, is_partial=(truncated or escaped))
                 # For files larger than max_read_bytes, preserve the prior snapshot
                 # rather than triggering a full-file hash scan on disk.
             if not blocks:
-                return "", []
+                return "", [], []
             return (
                 "\n\n".join([space_texts.COMPACTION_REREAD_HEADER, *blocks, space_texts.COMPACTION_REREAD_FOOTER]),
                 reread_paths,
+                deleted_paths,
             )
 
-        text, reread_paths = await asyncio.to_thread(collect)
+        text, reread_paths, deleted_paths = await asyncio.to_thread(collect)
         if not text:
             return
         reread_details: dict[str, Any] = {"managed": bool(managed_host)}
         if reread_paths:
             reread_details["paths"] = reread_paths
+        reread_details["deleted_paths"] = deleted_paths
         message = CustomMessage(
             custom_type="notice:compaction_reread",
             content=text,
@@ -4094,6 +4122,7 @@ class TaskAgentSession(SessionInbox):
             complete_extra["use_fallback"] = True
         if isinstance(self._model, LLMClientProvider):
             complete_extra["used_fallback_out"] = fallback_flag
+        fb_kind_token = _FALLBACK_KIND.set("summary")
         try:
             reply = await self._model.complete(
                 system=self._system,
@@ -4127,6 +4156,8 @@ class TaskAgentSession(SessionInbox):
                     model=self._last_summary_error_model,
                 ) from exc
             raise
+        finally:
+            _FALLBACK_KIND.reset(fb_kind_token)
         self._last_summary_model_error = False
         self._last_summary_error_model = None
         summary_fallback = (
@@ -5404,16 +5435,20 @@ class TaskAgentSession(SessionInbox):
                 if isinstance(self._model, LLMClientProvider):
                     ephem_extra["used_fallback_out"] = ephem_fallback_flag
                 model_attempted = True
-                reply = await self._model.complete(
-                    system=self._system,
-                    messages=repaired,
-                    tools=self._wire_tools,
-                    tool_choice="none" if self._wire_tools else None,
-                    max_tokens=min(self._max_output, 1_024),
-                    signal=token,
-                    skip_cache_write=True,
-                    **ephem_extra,
-                )
+                fb_kind_token = _FALLBACK_KIND.set("ephemeral")
+                try:
+                    reply = await self._model.complete(
+                        system=self._system,
+                        messages=repaired,
+                        tools=self._wire_tools,
+                        tool_choice="none" if self._wire_tools else None,
+                        max_tokens=min(self._max_output, 1_024),
+                        signal=token,
+                        skip_cache_write=True,
+                        **ephem_extra,
+                    )
+                finally:
+                    _FALLBACK_KIND.reset(fb_kind_token)
                 if reply.usage is not None:
                     ephem_fallback = bool(ephem_fallback_flag[-1]) if ephem_fallback_flag else False
                     if not ephem_fallback and (reply.usage.cache_read > 0 or reply.usage.cache_write > 0):

@@ -1051,6 +1051,14 @@ class ChannelService:
                             tools_called.append(tname)
                     elif ev_type == "model_capability":
                         await _record_model_cap(ev)
+                    elif ev_type == "model_fallback":
+                        record_err = getattr(self._task_agents, "record_dialogue_error", None)
+                        if callable(record_err):
+                            fb_from = str(ev.get("from_model") or getattr(model_cfg, "model", "") or "")
+                            if ev.get("summary"):
+                                record_err(model=fb_from, summary=True)
+                            else:
+                                record_err(model=fb_from)
                     elif ev_type == "usage":
                         in_tok = int(ev.get("input") or 0)
                         out_tok = int(ev.get("output") or 0)
@@ -1099,7 +1107,8 @@ class ChannelService:
                         ):
                             record_err = getattr(self._task_agents, "record_dialogue_error", None)
                             if callable(record_err):
-                                record_err(model=str(getattr(model_cfg, "model", "") or ""))
+                                err_model = str(ev.get("error_model") or getattr(model_cfg, "model", "") or "")
+                                record_err(model=err_model)
                         raw_stop_reason = ev.get("stop_reason")
                         ended_stop_reason = str(raw_stop_reason) if isinstance(raw_stop_reason, str) else None
                         raw_ended_text = ev.get("text")

@@ -1290,11 +1290,11 @@ class TaskAgentManager(
                 return False, "quota_exhausted"
         return True, ""
 
-    def record_dialogue_error(self, *, model: str = "") -> None:
+    def record_dialogue_error(self, *, model: str = "", summary: bool = False) -> None:
         """Forward a failed dialogue-channel model request into the host ``TokenTracker``."""
         self._record_token_tracker_error(
             model=model or "task_agent_messenger",
-            call_type="task_agent_messenger",
+            call_type="task_agent_compact" if summary else "task_agent_messenger",
         )
 
     async def record_dialogue_usage(
@@ -4091,6 +4091,23 @@ class TaskAgentManager(
                         call_type=svc_call_type,
                     )
                     return
+            if kind == "model_fallback":
+                tracker_meta = getattr(self, "_service_tracker_meta", {}).get(spoken_of)
+                if tracker_meta is not None:
+                    svc_primary_model, _svc_fallback_model, svc_call_type = tracker_meta
+                else:
+                    svc_primary_model, svc_call_type = "", "task_agent_precompact"
+                fallback_from = str(event.get("from_model") or svc_primary_model or "task_agent")
+                self._record_token_tracker_error(model=fallback_from, call_type=svc_call_type)
+                logger.warning(
+                    "task agent service %s fell back from %s to %s (reason=%s, status=%s)",
+                    spoken_of,
+                    event.get("from_model"),
+                    event.get("to_model"),
+                    event.get("reason") or "unknown",
+                    event.get("status_code"),
+                )
+                return
             service.put_nowait(event)
             return
         # A runtime speaks of sessions; what it says is about the commission
@@ -4806,7 +4823,13 @@ class TaskAgentManager(
             or (session.model[1] if session.model is not None and len(session.model) >= 2 else "")
             or "task_agent"
         )
-        self._record_token_tracker_error(model=fallback_from, call_type="task_agent")
+        if event.get("ephemeral"):
+            fb_call_type = "task_agent_ephemeral"
+        elif event.get("summary"):
+            fb_call_type = "task_agent_compact"
+        else:
+            fb_call_type = "task_agent"
+        self._record_token_tracker_error(model=fallback_from, call_type=fb_call_type)
         logger.warning(
             "task agent %s fell back from %s to %s (reason=%s, status=%s, window_shrunk=%s, compacted=%s)",
             session.session_id,

@@ -671,6 +671,10 @@ class ModelFallbackEvent(_SessionEvent):
     to_context_window: int | None = None
     compacted: bool = False
     adjusted_max_tokens: int | None = None
+    # True when this fallback occurred during a compaction summary call.
+    summary: bool = False
+    # True when this fallback occurred during an ephemeral side-question call.
+    ephemeral: bool = False
 
 
 class CompactedEvent(_SessionEvent):
