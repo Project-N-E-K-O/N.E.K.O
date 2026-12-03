@@ -731,10 +731,14 @@ async def test_coderabbit_round2_space_and_call_audit_regressions(
     assert recent_entry.call_verified_at == expected_call_day
 
     # 2. Untold (unchecked) file path + call-audit retains call_audit markers and expires after TTL.
+    work_dir = root.parent / "untold_work"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    untold_file = work_dir / "unchecked_hint.txt"
+    untold_file.write_text("hint", encoding="utf-8")
+    untold_path = str(untold_file.resolve())
     monkeypatch.setattr("nekopower.host.space._stood", lambda paths: {p: None for p in paths})
-    untold_path = str(root / "unchecked_hint.txt")
     await space.submit(
-        _commission(id="c-untold"),
+        _commission(id="c-untold", workdir=str(work_dir)),
         _lesson(
             "Untold file note",
             "Call-backed note with unchecked file.",
@@ -748,6 +752,7 @@ async def test_coderabbit_round2_space_and_call_audit_regressions(
     assert untold_entry is not None and untold_entry.status == ENTRY_ACTIVE
     assert untold_entry.evidence_kind == EVIDENCE_KIND_CALL_AUDIT
     assert untold_entry.call_verified_at != ""
+    assert untold_file.resolve().as_posix() in untold_entry.evidence
     monkeypatch.undo()
 
     # Expire via 60-day TTL, then revive via 2nd independent witness (no call): stale call_verified_at MUST be cleared!
@@ -1353,6 +1358,110 @@ async def test_family_promotion_moves_review_only_stray_topics_without_lessons(t
         assert not host_paths.space().stray_dir("audit-only").exists()
     finally:
         await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_cr7_regressions_noncanonical_read_retired_fallback_sql_filter_and_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Regression coverage for non-canonical stray reads, retired fallback, SQL prefix filter, and dialogue recovery."""
+    from nekopower.host.ledger import Ledger
+    from nekopower.host.paths import HostPaths
+    from nekopower.host.task_agents.manager import TaskAgentManager
+
+    clock = Clock(1_790_000_000.0)
+    host_paths = HostPaths(tmp_path)
+    space = TaskAgentSpace(host_paths.space, clock=clock)
+
+    # 1. Non-canonical stray directory paths (e.g. strays/Tax 2026/memory/r.md) are rejected by _resolve_memory_entry_path.
+    bad_file = host_paths.space().strays_dir() / "Tax 2026" / "memory" / "receipt.md"
+    bad_file.parent.mkdir(parents=True, exist_ok=True)
+    bad_file.write_text("---\nname: Bad\n---\nignored", encoding="utf-8")
+    assert space._resolve_memory_entry_path(str(bad_file)) is None
+    good_file = host_paths.space().memory_dir(stray_scope("tax-2026")) / "receipt.md"
+    good_file.parent.mkdir(parents=True, exist_ok=True)
+    good_file.write_text("---\nname: Good\n---\nok", encoding="utf-8")
+    assert space._resolve_memory_entry_path(str(good_file)) == ("stray:tax-2026", "receipt")
+
+    # 2. Even if notes.json tombstone write failed, the retired .md file blocks call-audit revival of the same title.
+    await space.submit(
+        _commission(id="c-ret-1"),
+        _lesson("Legacy port", "Use port 8000.", confidence="observed", topic="ops"),
+        call_evidence=("plugin", "ops:check", clock.now),
+    )
+    orig_change_notes = space._change_notes
+
+    def _boom_notes(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(space, "_change_notes", _boom_notes)
+    forget_reply = await space.submit(
+        _commission(id="c-ret-forget"),
+        _lesson("Legacy port", "", confidence="verified", topic="ops", forget=True),
+    )
+    assert "expired" in forget_reply
+    monkeypatch.setattr(space, "_change_notes", orig_change_notes)
+    await space.submit(
+        _commission(id="c-ret-2"),
+        _lesson("Legacy port", "Use port 9000 instead.", confidence="observed", topic="ops"),
+        call_evidence=("plugin", "ops:check", clock.now + 60.0),
+    )
+    ops_entries = await space.list_entries(stray_scope("ops"))
+    new_port = [e for e in ops_entries if e.id != "legacy-port"]
+    assert new_port and new_port[0].status == ENTRY_PENDING
+
+    # 3. SQL call-evidence lookup only excludes builtin:keyboard_mouse: prefix, keeping plugins with keyboard_mouse in id.
+    ledger = Ledger(host_paths.ledger_db(), clock=clock)
+    await ledger.open()
+    try:
+        comm, _ = await ledger.create(
+            lanlan_name="Lan",
+            title="Plugin doc search",
+            dispatch_text="search keyboard_mouse docs",
+            user_text="docs",
+            source="dispatch",
+            route="task_agent",
+            project=DEFAULT_PROJECT,
+        )
+        def _insert_calls(conn: Any) -> None:
+            conn.execute(
+                "INSERT INTO host_calls(call_id, trace_id, commission_id, session_id, kind, target, status, started_at, ended_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'completed', ?, ?)",
+                ("call-1", comm.id, comm.id, "s-sql", "plugin", "plugin:keyboard_mouse_docs:search", clock.now - 5.0, clock.now),
+            )
+            conn.execute(
+                "INSERT INTO host_calls(call_id, trace_id, commission_id, session_id, kind, target, status, started_at, ended_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'completed', ?, ?)",
+                ("call-2", comm.id, comm.id, "s-sql", "builtin", "builtin:keyboard_mouse:click", clock.now - 1.0, clock.now + 1.0),
+            )
+
+        await ledger.run(_insert_calls)
+        mgr = object.__new__(TaskAgentManager)
+        mgr._ledger = ledger
+        ev = await mgr._find_eligible_call_evidence(comm.id)
+        assert ev is not None and ev[1] == "plugin:keyboard_mouse_docs:search"
+
+        # 4. Startup recovery refreshes last_active_at for recovered running dialogue sessions.
+        dlg = await ledger.create_session(
+            lanlan_name="Lan",
+            name="Dialogue Crash",
+            kind="dialogue",
+            project=DEFAULT_PROJECT,
+        )
+        old_ts = clock.now - 86400 * 30
+        await ledger.update_session(dlg.id, status="running", last_active_at=old_ts)
+    finally:
+        await ledger.close()
+
+    clock.now += 100.0
+    recovered_ledger = Ledger(host_paths.ledger_db(), clock=clock)
+    await recovered_ledger.open()
+    try:
+        after_rec = await recovered_ledger.get_session(dlg.id)
+        assert after_rec is not None and after_rec.status == "closed"
+        assert after_rec.last_active_at >= clock.now
+    finally:
+        await recovered_ledger.close()
 
 
 

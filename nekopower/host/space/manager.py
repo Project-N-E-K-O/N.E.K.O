@@ -1021,6 +1021,27 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         titles, marks = _removed_from([item for item in raw if isinstance(item, dict)])
         return titles, marks, True
 
+    def _has_retired_title(self, directory: Path, title: str) -> bool:
+        """Return whether ``directory`` contains a retired entry whose title matches ``title``."""
+        wanted = _normal(title)
+        if not wanted:
+            return False
+        try:
+            files = sorted(item for item in directory.iterdir() if item.suffix == ".md" and item.is_file())
+        except OSError:
+            return False
+        for path in files:
+            text = self._read_text(path)
+            if text is None:
+                continue
+            doc = _parse_document(text)
+            if (
+                doc.get(ENTRY_RETIRED_KEY).strip().lower() in ("yes", "true", "1")
+                and _normal(doc.get("name") or path.stem) == wanted
+            ):
+                return True
+        return False
+
     def _record_retired_tombstone(
         self, path: Path, *, title: str, marks: Iterable[str], reason: str, day: str
     ) -> None:
@@ -1754,7 +1775,9 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             and same.evidence_kind != EVIDENCE_KIND_CALL_AUDIT
         )
         tomb_titles, tomb_marks, tombstones_readable = self._retired_tombstones_of(paths.notes_file(project))
-        hit_retired_tombstone = _removed_note((tomb_titles, tomb_marks), _digest(content), title)
+        hit_retired_tombstone = _removed_note((tomb_titles, tomb_marks), _digest(content), title) or (
+            bool(known.call_evidence) and self._has_retired_title(directory, title)
+        )
         call_vouched = bool(
             note.files_vouch
             and project is not None
@@ -3232,27 +3255,39 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             if rev_dir.exists() and (not rev_dir.is_dir() or any(rev_dir.iterdir())):
                 return
             idx_empty = False
+            idx_sig = None
             if idx_path.exists():
                 if not idx_path.is_file():
                     return
+                idx_sig = self._signature(idx_path)
                 idx_text = self._read_text(idx_path)
-                # Fail closed: unreadable MEMORY.md (None) or non-empty text must be preserved.
-                if idx_text is None or idx_text.strip():
+                # Fail closed: unreadable MEMORY.md (None), changed file, or non-empty text must be preserved.
+                if idx_text is None or idx_text.strip() or self._signature(idx_path) != idx_sig:
                     return
                 idx_empty = True
             notes_empty = False
+            notes_sig = None
             if notes_path.exists():
                 if not notes_path.is_file():
                     return
+                notes_sig = self._signature(notes_path)
                 # Preserve user removal blacklists and retirement tombstones (fail-closed on unreadable notes.json).
                 notes_data = self._notes(notes_path)
-                if notes_data.get("removed") or notes_data.get("retired_tombstones"):
+                if (
+                    notes_data.get("removed")
+                    or notes_data.get("retired_tombstones")
+                    or self._signature(notes_path) != notes_sig
+                ):
                     return
                 notes_empty = True
-            # Remove only confirmed-empty known artifacts, then rmdir non-recursively so concurrent writes stay safe.
+            # Re-verify file signatures right before unlinking so concurrent editor saves are never removed.
             if idx_empty:
+                if idx_sig is None or self._signature(idx_path) != idx_sig:
+                    return
                 idx_path.unlink()
             if notes_empty:
+                if notes_sig is None or self._signature(notes_path) != notes_sig:
+                    return
                 notes_path.unlink()
             if mem_dir.is_dir():
                 mem_dir.rmdir()

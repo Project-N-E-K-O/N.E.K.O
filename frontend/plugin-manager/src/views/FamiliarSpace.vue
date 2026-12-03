@@ -112,7 +112,7 @@
         </div>
 
         <el-alert
-          v-if="projectsRead && strayUnresolved && !strayError"
+          v-if="straysRead && strayUnresolved && !strayError"
           :title="t('power.space.strayNotFound')"
           type="info"
           :closable="false"
@@ -171,6 +171,7 @@ const projects = ref<SpaceProject[]>([])
 const strayTopics = ref<SpaceStrayTopic[]>([])
 // Whether the projects were read, once at least: until then nothing is known of the one the address names.
 const projectsRead = ref(false)
+const straysRead = ref(false)
 const loading = ref(false)
 const error = ref('')
 const strayError = ref('')
@@ -202,7 +203,7 @@ const selectedStray = computed<SpaceStrayTopic | null>(() => {
 const strayUnresolved = computed(() => {
   const raw = typeof route.query.project === 'string' ? route.query.project : ''
   const year = typeof route.query.year === 'string' ? route.query.year : ''
-  return !year && (raw === '_daily' || raw.startsWith('stray:')) && !selectedStray.value
+  return (raw.startsWith('stray:') || (!year && raw === '_daily')) && !selectedStray.value
 })
 const isArchived = computed(() => !!selected.value?.archive_year)
 // Whether it is known where the familiar the address names belongs. An address that names no
@@ -279,28 +280,36 @@ function choose(project: SpaceProject | null) {
 
 async function load() {
   loading.value = true
-  try {
-    const loadStrays = async (): Promise<{ topics: SpaceStrayTopic[] }> => {
-      if (typeof listStrayTopics !== 'function') {
-        strayError.value = ''
-        return { topics: [] }
-      }
-      try {
-        const res = await listStrayTopics()
-        strayError.value = ''
-        return res
-      } catch (failure) {
-        strayError.value = describeConsoleError(failure, t, te)
-        return { topics: [] }
-      }
+  const loadProjects = async () => {
+    try {
+      const projRes = await listProjects()
+      projects.value = projRes.projects
+      projectsRead.value = true
+      error.value = ''
+    } catch (failure) {
+      error.value = describeConsoleError(failure, t, te)
     }
-    const [projRes, strayRes] = await Promise.all([listProjects(), loadStrays()])
-    projects.value = projRes.projects
-    strayTopics.value = Array.isArray(strayRes?.topics) ? strayRes.topics : []
-    projectsRead.value = true
-    error.value = ''
-  } catch (failure) {
-    error.value = describeConsoleError(failure, t, te)
+  }
+  const loadStrays = async () => {
+    if (typeof listStrayTopics !== 'function') {
+      strayTopics.value = []
+      strayError.value = ''
+      straysRead.value = true
+      return
+    }
+    try {
+      const strayRes = await listStrayTopics()
+      strayTopics.value = Array.isArray(strayRes?.topics) ? strayRes.topics : []
+      strayError.value = ''
+      straysRead.value = true
+    } catch (failure) {
+      strayTopics.value = []
+      strayError.value = describeConsoleError(failure, t, te)
+      straysRead.value = false
+    }
+  }
+  try {
+    await Promise.all([loadProjects(), loadStrays()])
   } finally {
     loading.value = false
   }

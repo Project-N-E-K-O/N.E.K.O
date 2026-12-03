@@ -463,8 +463,8 @@ class TidyMixin:
             best_call_ts = source.call_verified_ts
             if target.call_evidence and (
                 not best_call_ev
-                or (target.call_verified_ts or 0.0, target.call_verified_at or "")
-                > (best_call_ts or 0.0, best_call_at or "")
+                or (target.call_verified_at or "", target.call_verified_ts or 0.0)
+                > (best_call_at or "", best_call_ts or 0.0)
             ):
                 best_call_ev = target.call_evidence
                 best_call_at = target.call_verified_at

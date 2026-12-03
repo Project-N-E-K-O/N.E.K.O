@@ -2060,7 +2060,10 @@ class Ledger:
             call_audit.reclaim(conn, self._clock())
             marks = ", ".join("?" for _ in LIVE_SESSION_STATUSES)
             conn.execute(
-                f"UPDATE sessions SET status = 'closed' WHERE status IN ({marks})", sorted(LIVE_SESSION_STATUSES)
+                f"UPDATE sessions SET status = 'closed', "
+                f"last_active_at = CASE WHEN kind = 'dialogue' THEN MAX(last_active_at, ?) ELSE last_active_at END "
+                f"WHERE status IN ({marks})",
+                (self._clock(), *sorted(LIVE_SESSION_STATUSES)),
             )
             # A stop of everything that could not drop what waited, in a
             # process that ended before it made up for that: dropped now,

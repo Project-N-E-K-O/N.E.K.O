@@ -1441,7 +1441,7 @@ class CallbacksMixin:
                 f"SELECT kind, target, status, ended_at, started_at FROM host_calls "
                 f"WHERE commission_id = ? AND status = 'completed' "
                 f"AND lower(trim(kind)) IN ({placeholders}) "
-                f"AND lower(target) NOT LIKE '%keyboard_mouse%' "
+                f"AND substr(lower(trim(target)), 1, 23) != 'builtin:keyboard_mouse:' "
                 f"AND lower(trim(target)) NOT LIKE 'host:enable:%' "
                 f"ORDER BY COALESCE(ended_at, started_at) DESC, seq DESC LIMIT 32",
                 (commission_id, *eligible_kinds),

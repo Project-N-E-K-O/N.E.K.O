@@ -35,6 +35,7 @@ from nekopower.host.paths import (
     is_stray_scope,
     normalize_topic_slug,
     parse_stray_topic,
+    safe_segment,
     stray_scope,
 )
 
@@ -717,6 +718,12 @@ class StorageMixin:
             and parts[2] == SpacePaths.MEMORY_DIR
             and parts[3].endswith(".md")
         ):
+            try:
+                safe_segment(parts[1], "topic")
+            except ValueError:
+                return None
+            if normalize_topic_slug(parts[1]) != parts[1]:
+                return None
             return stray_scope(parts[1]), Path(parts[3]).stem
         return None
 

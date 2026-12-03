@@ -439,6 +439,40 @@ class ChannelService:
         task = asyncio.create_task(_settle())
         self._track_cleanup_task(task)
 
+    def _schedule_idle_after_close_write(
+        self,
+        session_id: str,
+        turn_gen: int,
+        close_write: asyncio.Future[Any],
+        stops: int | None,
+    ) -> None:
+        """Wait for a shielded close write to finish, then re-arm idle compaction if still the latest turn."""
+        if self._closing or self._closed:
+            return
+        schedule_idle = getattr(self._task_agents, "schedule_dialogue_idle_compact", None)
+        if not callable(schedule_idle):
+            return
+
+        async def _after() -> None:
+            try:
+                await asyncio.shield(close_write)
+            except Exception:  # noqa: BLE001 - close write failed; do not schedule against a running row
+                return
+            if self._closing or self._closed or self._session_turn_gen.get(session_id) != turn_gen:
+                return
+            try:
+                if stops is not None:
+                    try:
+                        await schedule_idle(session_id, stops=stops)
+                    except TypeError:
+                        await schedule_idle(session_id)
+                else:
+                    await schedule_idle(session_id)
+            except Exception:  # noqa: BLE001 - best-effort deferred idle timer scheduling
+                pass
+
+        self._track_cleanup_task(asyncio.create_task(_after()))
+
     async def close(self) -> None:
         """Prevent new dialogue turns, cancel active turns, and drain deferred status cleanup."""
         self._closing = True
@@ -1122,7 +1156,10 @@ class ChannelService:
                             else None
                         )
                         prefix_changed_val = bool(ev.get("prefix_changed"))
-                        is_first_counted_usage = not is_summary and not first_counted_usage_seen
+                        is_fallback = bool(ev.get("fallback"))
+                        is_first_counted_usage = (
+                            not is_summary and not is_fallback and not first_counted_usage_seen
+                        )
                         if is_first_counted_usage:
                             prev_sig = self._last_dialogue_prefix_sig.get(session.id)
                             if prev_sig is not None and prev_sig != turn_prefix_sig:
@@ -1142,7 +1179,7 @@ class ChannelService:
                             request_started_at=req_started_val,
                             prefix_changed=prefix_changed_val,
                             summary=is_summary,
-                            fallback=bool(ev.get("fallback")),
+                            fallback=is_fallback,
                             fallback_model=str(getattr(getattr(model_cfg, "fallback_model", None), "model", "") or ""),
                         )
                         if is_first_counted_usage:
@@ -1254,6 +1291,9 @@ class ChannelService:
                             release_turn = getattr(self._task_agents, "release_dialogue_turn", None)
                             if callable(release_turn):
                                 release_turn(session.id)
+                        self._schedule_idle_after_close_write(
+                            session.id, turn_gen, close_write, turn_idle_stops
+                        )
                         raise
                     except Exception:  # noqa: BLE001 - best-effort status settle
                         pass

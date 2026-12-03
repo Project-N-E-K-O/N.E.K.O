@@ -1440,11 +1440,13 @@ async def test_default_stray_scope_allows_creating_entries_before_strays_general
     assert [item["scope"] for item in topics_resp["topics"]] == ["stray:_general"]
     assert topics_resp["topics"][0]["entries"] == 2
 
-    # Nonexistent named stray topics still fail with 404 no_project.
+    # Nonexistent named stray topics still fail with 404 no_project; unsafe status scope fails 400 bad_name.
     missing_named = await client.post(
         "/console/space/entries",
         headers=HEADERS,
         json={"project": "stray:missing-topic", "title": "Nope", "content": "Rejected."},
     )
     assert missing_named.status_code == 404 and missing_named.json()["detail"]["code"] == "no_project"
+    bad_status = await client.get("/console/space/status", headers=HEADERS, params={"project": "stray:../escape"})
+    assert bad_status.status_code == 400 and bad_status.json()["detail"]["code"] == "bad_name"
 

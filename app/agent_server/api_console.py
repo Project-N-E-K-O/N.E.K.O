@@ -880,7 +880,7 @@ def build_console_router(
         """Return read-only space consolidation and review status."""
         project, _ = scope(project)
         host = await get_host()
-        return {"success": True, "status": await host.space_status(project)}
+        return {"success": True, "status": await space_call(host.space_status(project))}
 
     @router.post("/space/tidy")
     async def trigger_space_tidy(payload: dict[str, Any] | None = None) -> dict[str, Any]:

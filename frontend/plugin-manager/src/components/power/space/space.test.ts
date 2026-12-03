@@ -504,5 +504,33 @@ describe('the familiar space page', () => {
     expect(byTest('stray-error')).toBeNull()
     expect(byTest('stray-not-found')?.textContent).toContain(words.space.strayNotFound)
     expect(api.listEntries).not.toHaveBeenCalled()
+
+    // A stray:* URL carrying an unexpected ?year= parameter is treated as unresolved (never opens global notes).
+    cleanup?.()
+    api.listEntries.mockClear()
+    api.listStrayTopics.mockResolvedValueOnce({
+      topics: [
+        { topic: 'python', scope: 'stray:python', summary: 'Use uv run', entries: 2, reviews: 0, updated_at: 20 },
+      ],
+    })
+    route.query = { project: 'stray:python', year: '2025', tab: 'notes' }
+    await mount(FamiliarSpace)
+    expect(byTest('stray-not-found')?.textContent).toContain(words.space.strayNotFound)
+    expect(api.listEntries).not.toHaveBeenCalled()
+
+    // A listProjects() failure must not discard strayTopics when listStrayTopics() succeeded.
+    cleanup?.()
+    api.listEntries.mockClear()
+    api.listProjects.mockRejectedValueOnce(refusal('agent_unreachable'))
+    api.listStrayTopics.mockResolvedValueOnce({
+      topics: [
+        { topic: 'python', scope: 'stray:python', summary: 'Use uv run', entries: 2, reviews: 0, updated_at: 20 },
+      ],
+    })
+    route.query = { project: 'stray:python' }
+    await mount(FamiliarSpace)
+    expect(byTest('space-stray-topic')?.textContent).toContain('python')
+    expect(byTest('stray-not-found')).toBeNull()
+    expect(api.listEntries).toHaveBeenLastCalledWith({ project: 'stray:python' })
   })
 })
