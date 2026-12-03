@@ -1491,6 +1491,10 @@ const messages: PowerMessages = {
       unknown: 'Entrega desconhecida {n}',
       failed: 'Falhas {n}',
     },
+    labels: {
+      actorScope: { global: 'Global', per_conversation: 'Por chat' },
+      rejection: { unauthorized_group: 'Grupo não aut.', unauthorized_dm: 'DM não aut.' },
+    },
   },
 }
 

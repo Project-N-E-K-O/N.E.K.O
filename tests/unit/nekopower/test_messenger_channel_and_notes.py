@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sqlite3
 import time
 from pathlib import Path
 from typing import Any
@@ -45,7 +44,6 @@ from nekopower.host.memory_bridge import (
     is_reserved_team_subject,
     merge_policy_high_water,
     policy_tightened,
-    reserved_team_subject,
 )
 from plugin.core.rpc import RpcContext
 from plugin.sdk.shared.permissions import PLUGIN_PERMISSION_DENIED
@@ -654,9 +652,15 @@ async def test_external_channel_e2e_quarantine_pairing_tools_diff_and_outbox(
         await adapter.drain_pending_dispatches()
         assert len(pushed_frames) == prev_outbox_len
 
-        # Outbox Pull & Ack: delivered, unknown_delivery (no blind retry), failed backoff, TTL expiry.
+        # Outbox Pull & Ack: push holds lease (no immediate duplicate pull), expires into pullable,
+        # pull also leases (no second duplicate pull), delivered / unknown_delivery / failed backoff / 24h TTL.
+        pulled_while_leased = await adapter.pull_outbound("qq-bridge", {"limit": 20})
+        assert pulled_while_leased["items"] == []
+        clock.now += 61.0
         pulled = await adapter.pull_outbound("qq-bridge", {"limit": 20})
         assert len(pulled["items"]) >= 3
+        pulled_again = await adapter.pull_outbound("qq-bridge", {"limit": 20})
+        assert pulled_again["items"] == []
         first_id = pulled["items"][0]["outbox_id"]
         second_id = pulled["items"][1]["outbox_id"]
         third_id = pulled["items"][2]["outbox_id"]
@@ -1225,7 +1229,9 @@ async def test_adapter_security_races_serialization_case_sensitivity_and_revocat
         in_turn.clear()
         gate.clear()
         pulled_before = await adapter.pull_outbound("qq-bridge", {"limit": 50})
-        count_before = len(pulled_before["items"])
+        outbox_rows_before = await host.ledger.run(
+            lambda c: int(c.execute("SELECT COUNT(*) FROM channel_outbox").fetchone()[0])
+        )
         await adapter.handle_inbound(
             "qq-bridge",
             {"platform": "qq", "chat_type": "group", "external_chat_id": "rooma", "sender_id": "bob",
@@ -1238,11 +1244,15 @@ async def test_adapter_security_races_serialization_case_sensitivity_and_revocat
         )
         gate.set()
         await adapter.drain_pending_dispatches()
-        pulled_after = await adapter.pull_outbound("qq-bridge", {"limit": 50})
-        assert len(pulled_after["items"]) == count_before
+        outbox_rows_after = await host.ledger.run(
+            lambda c: int(c.execute("SELECT COUNT(*) FROM channel_outbox").fetchone()[0])
+        )
+        assert outbox_rows_after == outbox_rows_before
 
         # 6. unknown_delivery rejects stale failed ACK but accepts late delivered confirmation.
-        outbox_id = pulled_after["items"][0]["outbox_id"]
+        room_a_items = [it for it in pulled_before["items"] if it["external_chat_id"] == "RoomA"]
+        assert room_a_items
+        outbox_id = room_a_items[0]["outbox_id"]
         assert (await adapter.ack_outbound("qq-bridge", {"outbox_id": outbox_id, "status": "unknown_delivery"}))["status"] == "unknown_delivery"
         stale_fail = await adapter.ack_outbound("qq-bridge", {"outbox_id": outbox_id, "status": "failed"})
         assert stale_fail["status"] == "unknown_delivery" and stale_fail["changed"] is False
@@ -1458,3 +1468,257 @@ async def test_memory_bridge_ledger_transition_dedup_retired_notes_and_nonbool_p
     )
     assert await preferences.ais_privacy_mode_enabled(fail_closed=True) is True
     assert preferences.is_privacy_mode_enabled(fail_closed=True) is True
+
+
+async def test_round2_outbox_lease_revocation_dm_quarantine_live_owner_dedup_split_and_reflections(
+    tmp_path: Path,
+    isolated_trust_pool: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.memory_server import scoped_history_routes
+    from config import nekopower_settings as np_settings
+
+    del isolated_trust_pool
+    await trust_store.adeclare_platform_identity_scope(
+        "qq", channel="napcat", actor_scope="global", conversation_scope="global", asserted_by="test"
+    )
+    clock = _Clock(1_800_000_000.0)
+    host = make_host(tmp_path, None, decision_llm=FakeDecisionLLM())
+    bridge = _InMemoryScopedBridge()
+    note_outcomes: list[str] = []
+
+    async def _reply(rec: dict[str, Any]) -> str:
+        tools = rec.get("extra_tools") or {}
+        if "TRY_TEAM_NOTE" in rec["prompt_text"]:
+            note_outcomes.append(await tools["note"][1]({"text": "team rule", "about": "team"}))
+        return f"ack:{rec['session_key']}"
+
+    fake_channels = _FakeChannelService(host.ledger, reply_fn=_reply)
+    pushed: list[dict[str, Any]] = []
+
+    async def _push(_pid: str, item: dict[str, Any]) -> bool:
+        pushed.append(item)
+        return True
+
+    adapter = ExternalChannelAdapter(
+        ledger=host.ledger,
+        paths=host.paths,
+        channels=fake_channels,  # type: ignore[arg-type]
+        memory_bridge=bridge,  # type: ignore[arg-type]
+        downlink_pusher=_push,
+        debounce_seconds=0.0,
+        outbox_lease_seconds=60.0,
+        clock=clock,
+        default_lanlan_provider=lambda: "Xiao8",
+    )
+    try:
+        await adapter.bind_plugin_platform("qq-bridge", "qq")
+
+        # 1. Stranger DM (non-owner, no policy) is quarantined before persisting message body,
+        #    and plugin-supplied lanlan_name is ignored.
+        r_stranger = await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "dm", "external_chat_id": "stranger1", "sender_id": "stranger1",
+             "external_message_id": "dm_s1", "text": "hi bot", "lanlan_name": "SpoofedChar"},
+        )
+        assert r_stranger == {"accepted": False, "reason": "unauthorized_dm"}
+        rejs = await adapter.list_recent_rejections()
+        assert any(r["reason"] == "unauthorized_dm" and r["external_chat_id"] == "stranger1" for r in rejs)
+
+        # 2. Single open pairing code + per-sender failed attempt throttle.
+        p1 = await adapter.start_pairing_code()
+        p2 = await adapter.start_pairing_code()
+        assert p1["code"] != p2["code"]
+        # Old open code p1 was expired when p2 was issued.
+        r_old = await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "dm", "external_chat_id": "guesser", "sender_id": "guesser",
+             "external_message_id": "pg0", "text": p1["code"]},
+        )
+        assert r_old.get("pairing_claimed") is not True
+        for i in range(4):
+            await adapter.handle_inbound(
+                "qq-bridge",
+                {"platform": "qq", "chat_type": "dm", "external_chat_id": "guesser", "sender_id": "guesser",
+                 "external_message_id": f"pg_bad_{i}", "text": "000000" if p2["code"] != "000000" else "999999"},
+            )
+        # 5th failed attempt tripped throttle -> even valid p2 is now refused for guesser!
+        r_throttled = await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "dm", "external_chat_id": "guesser", "sender_id": "guesser",
+             "external_message_id": "pg_valid", "text": p2["code"]},
+        )
+        assert r_throttled.get("pairing_claimed") is not True
+
+        # 3. Live owner revocation denies queued/mid-turn privileged team note.
+        await trust_store.abind_owner_account("qq:owner_dm", bound_by="user_pairing_code")
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="owner_dm", chat_type="dm",
+            lanlan_name="Xiao8", authorized=True, respond_mode="always",
+        )
+        # Simulate queued batch whose cached trust_tier was T1, but owner was unbound before dispatch.
+        await trust_store.aunbind_owner_account("qq:owner_dm")
+        await adapter.process_batch([{
+            "id": 999,
+            "event_id": "M999",
+            "channel_slug": "ext_qq_dm-test",
+            "channel_kind": "ext_qq_dm",
+            "session_key": "owner_dm",
+            "plugin_id": "qq-bridge",
+            "platform": "qq",
+            "chat_type": "dm",
+            "external_chat_id": "owner_dm",
+            "external_message_id": "m_stale_t1",
+            "sender_id": "owner_dm",
+            "sender_name": "FormerOwner",
+            "text": "TRY_TEAM_NOTE",
+            "trust_tier": "T1",
+            "is_owner": True,
+            "mentioned": False,
+            "lanlan_name": "Xiao8",
+        }])
+        assert note_outcomes and "owner channel" in note_outcomes[-1]
+
+        # 4. Per-chat inbound deduplication: same external_message_id '1' in room1 and room2 BOTH accepted.
+        for room in ("room1", "room2"):
+            await adapter.set_channel_policy(
+                platform="qq", external_chat_id=room, chat_type="group",
+                lanlan_name="Xiao8", authorized=True, respond_mode="always",
+            )
+        r1 = await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "room1", "sender_id": "u1",
+             "external_message_id": "1", "text": "hello room1"},
+        )
+        r2 = await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "room2", "sender_id": "u1",
+             "external_message_id": "1", "text": "hello room2"},
+        )
+        assert r1["accepted"] is True and r1["deduped"] is False
+        assert r2["accepted"] is True and r2["deduped"] is False
+        assert r1["event_id"] != r2["event_id"]
+        await adapter.drain_pending_dispatches()
+
+        # 5. Outbox revocation: revoking room1 immediately expires its pending outbox row so pull skips it.
+        clock.now += 61.0
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="room1", chat_type="group",
+            lanlan_name="Xiao8", authorized=False, respond_mode="always",
+        )
+        pulled_after_revoke = await adapter.pull_outbound("qq-bridge", {"limit": 20})
+        assert all(item["external_chat_id"] != "room1" for item in pulled_after_revoke["items"])
+        assert any(item["external_chat_id"] == "room2" for item in pulled_after_revoke["items"])
+
+        # 6. Oversized batch splits at message boundaries rather than truncating later messages.
+        big_text = "word " * 900  # ~900 tokens each
+        item_a = {
+            "id": 1001, "event_id": "M1001", "channel_slug": "split-slug", "channel_kind": "ext_qq_group",
+            "session_key": "room2", "plugin_id": "qq-bridge", "platform": "qq", "chat_type": "group",
+            "external_chat_id": "room2", "external_message_id": "sp1", "sender_id": "u1",
+            "sender_name": "U1", "text": big_text + "TAIL_A", "trust_tier": "T2", "lanlan_name": "Xiao8",
+        }
+        item_b = {
+            **item_a, "id": 1002, "event_id": "M1002", "external_message_id": "sp2",
+            "text": big_text + "TAIL_B",
+        }
+        chunk1, overflow = adapter._split_fitting_batch([item_a, item_b], max_tokens=1200)
+        assert len(chunk1) == 1 and chunk1[0]["event_id"] == "M1001"
+        assert len(overflow) == 1 and overflow[0]["event_id"] == "M1002"
+
+        # 7. Linked-account share:no shrinks boundary_subjects and rotates session when alt speaks.
+        bob_entity_id = await trust_store.aensure_account("qq:bob_main")
+        await trust_store.abind_account("qq:bob_alt", bob_entity_id, bound_by="test")
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="room2", chat_type="group",
+            lanlan_name="Xiao8", authorized=True, respond_mode="always", expand_cross_group=True,
+        )
+        await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "room2", "sender_id": "bob_main",
+             "external_message_id": "b1", "text": "before alt share no"},
+        )
+        await adapter.drain_pending_dispatches()
+        sess_before = fake_channels.calls[-1]["session_id"]
+        # Block the LINKED alt account qq:bob_alt -> bob_main's boundary must shrink & rotate!
+        await adapter.set_share_no("qq:bob_alt", blocked=True, platform="qq")
+        await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "room2", "sender_id": "bob_main",
+             "external_message_id": "b2", "text": "after alt share no"},
+        )
+        await adapter.drain_pending_dispatches()
+        assert fake_channels.calls[-1]["rotated"] is True
+        assert fake_channels.calls[-1]["session_id"] != sess_before
+
+        # 8. Cross-group known_subjects in scoped_history_routes collects reflection-only participants.
+        g1_alice = MemorySubject.create("group_participant", "qq:g1:refl_alice")
+        g2_alice = MemorySubject.create("group_participant", "qq:g2:refl_alice")
+
+        class _StubPersonaMgr(PersonaManager):
+            def ensure_persona(self, _n: str) -> dict[str, Any]:
+                return {}
+
+            async def aensure_persona(self, _n: str) -> dict[str, Any]:
+                return {}
+
+        class _StubReflEng:
+            def __init__(self, rows: list[dict[str, Any]]) -> None:
+                self._rows = rows
+
+            async def aload_reflections(self, _n: str, include_archived: bool = False) -> list[dict[str, Any]]:
+                del include_archived
+                return list(self._rows)
+
+            @staticmethod
+            def _filter_active_confirmed(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                return [r for r in rows if r.get("status") == "confirmed"]
+
+            async def aupdate_suppressions(self, _n: str) -> None:
+                return None
+
+            async def aget_pending_reflections(self, _n: str, *, subjects=None, include_legacy_private=None) -> list[dict[str, Any]]:
+                from memory.scopes import filter_entries_for_subjects
+                return filter_entries_for_subjects(
+                    [r for r in self._rows if r.get("status") == "pending"],
+                    subjects,
+                    include_legacy_private=include_legacy_private,
+                )
+
+            async def aget_confirmed_reflections(self, _n: str, *, subjects=None, include_legacy_private=None) -> list[dict[str, Any]]:
+                from memory.scopes import filter_entries_for_subjects
+                return filter_entries_for_subjects(
+                    [r for r in self._rows if r.get("status") == "confirmed"],
+                    subjects,
+                    include_legacy_private=include_legacy_private,
+                )
+
+        refl_rows = [{
+            "id": "r_g2",
+            "text": "Alice brings homemade cookies to group 2",
+            "status": "confirmed",
+            "evidence_score": 5.0,
+            "importance": 6,
+            "subject_kind": g2_alice.kind,
+            "subject_id": g2_alice.subject_id,
+            "scope": g2_alice.scope,
+        }]
+        monkeypatch.setattr(scoped_history_routes._routes.runtime, "persona_manager", _StubPersonaMgr())
+        monkeypatch.setattr(scoped_history_routes._routes.runtime, "reflection_engine", _StubReflEng(refl_rows))
+        monkeypatch.setattr(scoped_history_routes._routes.runtime, "fact_store", None)
+        req = scoped_history_routes.ScopedContextRequest(
+            subjects=[{"subject_kind": g1_alice.kind, "subject_id": g1_alice.subject_id}],
+            expand_cross_group_participants=True,
+        )
+        resp = await scoped_history_routes.get_scoped_context("Xiao8", req)
+        assert "homemade cookies" in resp.body.decode("utf-8")
+
+        # 9. External request ceiling (5) reaches RuntimeLimits.max_turns instead of clamping at 3.
+        assert np_settings.DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS == 5
+        from nekopower.host.templates import SOURCE_BUILTIN, builtin_templates
+
+        messenger_tpl = builtin_templates()["messenger"]
+        assert messenger_tpl.source == SOURCE_BUILTIN and messenger_tpl.name == "messenger"
+    finally:
+        await adapter.shutdown()
+        await host.shutdown()

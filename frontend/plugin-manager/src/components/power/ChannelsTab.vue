@@ -39,7 +39,7 @@
           <div class="pairing-info">
             <span class="mono">{{ acc.account_id }}</span>
             <el-tag size="small" :type="acc.is_owner ? 'success' : 'warning'" effect="plain">
-              {{ acc.actor_scope }}
+              {{ labelFor('actorScope', acc.actor_scope) }}
             </el-tag>
           </div>
           <el-button
@@ -285,7 +285,7 @@
             <tr v-for="rej in overview.rejections" :key="rej.id" :data-rejection-id="rej.id">
               <td class="mono">{{ rej.platform }}:{{ rej.external_chat_id }}</td>
               <td>{{ rej.sender_name || rej.sender_id }}</td>
-              <td class="muted small">{{ rej.reason }}</td>
+              <td class="muted small">{{ labelFor('rejection', rej.reason) }}</td>
               <td class="act">
                 <el-button
                   size="small"
@@ -495,19 +495,29 @@ function removeBinding(pluginId: string) {
   })
 }
 
+function labelFor(kind: 'actorScope' | 'rejection', code: string): string {
+  const key = `power.channels.labels.${kind}.${code}`
+  return te(key) ? t(key) : code
+}
+
 function savePolicy() {
   const rawChat = policyForm.external_chat_id
   const platform = policyForm.platform.trim()
   const external_chat_id = rawChat.trim()
   if (!platform || !external_chat_id) return
+  const existing = overview.value?.channels.find(
+    (c) => c.platform === platform && c.external_chat_id === external_chat_id,
+  )
   void runAction('policy:save', async () => {
     await setMessengerChannelPolicy({
       platform,
       external_chat_id,
       chat_type: policyForm.chat_type,
       respond_mode: policyForm.respond_mode,
-      lanlan_name: policyForm.lanlan_name.trim() || undefined,
+      lanlan_name: policyForm.lanlan_name.trim() || existing?.lanlan_name || undefined,
       authorized: true,
+      display_name: existing?.display_name ?? '',
+      expand_cross_group: policyForm.chat_type === 'group' ? Boolean(existing?.expand_cross_group) : false,
     })
     if (policyForm.external_chat_id === rawChat) policyForm.external_chat_id = ''
   })
@@ -538,13 +548,14 @@ function removePolicy(ch: MessengerChannelPolicy) {
 }
 
 function authorizeRejection(rej: MessengerRejectionRow) {
+  const chatType: MessengerChatType = rej.chat_type === 'dm' ? 'dm' : 'group'
   void runAction(`auth:${rej.platform}:${rej.external_chat_id}`, async () => {
     await setMessengerChannelPolicy({
       platform: rej.platform,
       external_chat_id: rej.external_chat_id,
-      chat_type: 'group',
+      chat_type: chatType,
       authorized: true,
-      respond_mode: 'mention_only',
+      respond_mode: chatType === 'dm' ? 'always' : 'mention_only',
     })
   }, t('power.channels.quarantine.authorizedDone'))
 }

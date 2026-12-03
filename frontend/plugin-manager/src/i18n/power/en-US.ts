@@ -1498,6 +1498,10 @@ const messages = {
       unknown: 'Unknown {n}',
       failed: 'Failed {n}',
     },
+    labels: {
+      actorScope: { global: 'Global', per_conversation: 'Per-chat' },
+      rejection: { unauthorized_group: 'Group', unauthorized_dm: 'DM' },
+    },
   },
 }
 

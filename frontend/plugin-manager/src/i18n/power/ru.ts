@@ -1491,6 +1491,10 @@ const messages: PowerMessages = {
       unknown: 'Статус неизвестен {n}',
       failed: 'Ошибки {n}',
     },
+    labels: {
+      actorScope: { global: 'Глобальный', per_conversation: 'По чату' },
+      rejection: { unauthorized_group: 'Неразр. группа', unauthorized_dm: 'Неразр. ЛС' },
+    },
   },
 }
 

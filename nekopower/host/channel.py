@@ -850,6 +850,7 @@ class ChannelService:
             MESSENGER_WITHHELD,
             PROMPT_PROFILES,
             READ_ONLY_WITHHELD,
+            SOURCE_BUILTIN,
             TemplateError,
             builtin_templates,
         )
@@ -1083,6 +1084,11 @@ class ChannelService:
             token = self._gateway.issue_custom(turn_id, custom_tools=custom_tools)
             token_issued = True
 
+            effective_max_turns = (
+                max_requests
+                if (template.source == SOURCE_BUILTIN and template.name == "messenger")
+                else min(max_requests, template.max_requests or max_requests)
+            )
             spec_kwargs: dict[str, Any] = {
                 "session_id": session.id,
                 "workdir": work_dir,
@@ -1094,7 +1100,7 @@ class ChannelService:
                 "top_level": False,
                 "disabled_tools": disabled_tools,
                 "gateway": GatewaySpec(url=gateway_url, token=token),
-                "limits": RuntimeLimits(max_turns=min(max_requests, template.max_requests or max_requests)),
+                "limits": RuntimeLimits(max_turns=effective_max_turns),
             }
             if "prompt_profile" in getattr(TaskAgentSpec, "model_fields", {}):
                 if "dialogue" not in PROMPT_PROFILES:

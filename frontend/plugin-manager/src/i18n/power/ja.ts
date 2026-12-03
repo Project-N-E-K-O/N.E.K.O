@@ -1491,6 +1491,10 @@ const messages: PowerMessages = {
       unknown: '配信不明 {n}',
       failed: '失敗 {n}',
     },
+    labels: {
+      actorScope: { global: 'グローバル', per_conversation: '会話別' },
+      rejection: { unauthorized_group: '未許可グループ', unauthorized_dm: '未許可DM' },
+    },
   },
 }
 

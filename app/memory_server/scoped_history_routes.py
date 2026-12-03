@@ -1055,10 +1055,27 @@ async def _get_scoped_context(lanlan_name: str, req: ScopedContextRequest):
                     s = subject_from_entry(fact)
                     if s is not None:
                         known_subjects.add(s)
-        for refl in (
-            await _routes.runtime.reflection_engine.aget_pending_reflections(lanlan_name)
-            + await _routes.runtime.reflection_engine.aget_confirmed_reflections(lanlan_name)
-        ):
+        load_raw_refls = getattr(_routes.runtime.reflection_engine, "aload_reflections", None)
+        if callable(load_raw_refls):
+            raw_refls = await load_raw_refls(lanlan_name)
+            filter_confirmed = getattr(_routes.runtime.reflection_engine, "_filter_active_confirmed", None)
+            live_refls = [
+                r for r in (raw_refls or ())
+                if isinstance(r, dict) and r.get("status") == "pending"
+            ]
+            if callable(filter_confirmed):
+                live_refls.extend(filter_confirmed(raw_refls or []))
+            else:
+                live_refls.extend(
+                    r for r in (raw_refls or ())
+                    if isinstance(r, dict) and r.get("status") == "confirmed"
+                )
+        else:
+            live_refls = (
+                await _routes.runtime.reflection_engine.aget_pending_reflections(lanlan_name)
+                + await _routes.runtime.reflection_engine.aget_confirmed_reflections(lanlan_name)
+            )
+        for refl in live_refls:
             if isinstance(refl, dict):
                 s = subject_from_entry(refl)
                 if s is not None:

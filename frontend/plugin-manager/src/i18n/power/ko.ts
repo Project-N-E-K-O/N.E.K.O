@@ -1491,6 +1491,10 @@ const messages: PowerMessages = {
       unknown: '전달 불명 {n}',
       failed: '실패 {n}',
     },
+    labels: {
+      actorScope: { global: '전역', per_conversation: '대화별' },
+      rejection: { unauthorized_group: '미허용 그룹', unauthorized_dm: '미허용 DM' },
+    },
   },
 }
 
