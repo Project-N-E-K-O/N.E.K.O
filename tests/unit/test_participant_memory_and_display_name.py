@@ -780,11 +780,15 @@ async def test_scoped_forget_serializes_with_archive_sweep(tmp_path):
         await save_task
         stats = await forget_task
 
+    from memory.archive_shards import read_fact_archive_sync
+
     assert stats == {"facts": 0, "facts_archive": 1}
     assert [row["id"] for row in json.loads(
         facts_path.read_text(encoding="utf-8")
     )] == ["other"]
-    assert json.loads(archive_path.read_text(encoding="utf-8")) == []
+    assert read_fact_archive_sync(
+        str(tmp_path), strict=True, legacy_path=str(archive_path)
+    ) == []
 
 
 @pytest.mark.asyncio

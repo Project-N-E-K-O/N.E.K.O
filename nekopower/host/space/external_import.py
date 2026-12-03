@@ -47,6 +47,7 @@ if TYPE_CHECKING:
 
 EXTERNAL_GUIDE_MAX_BYTES = 256 * 1024
 EXTERNAL_GUIDE_MAX_REFERENCES = 20
+EXTERNAL_GUIDE_MAX_REFERENCE_SCAN = 2_000
 EXTERNAL_GUIDE_MAX_DISCOVERED = 32
 EXTERNAL_GUIDE_SOURCE = "external_guide_import"
 
@@ -129,24 +130,44 @@ def _is_within_root(candidate: Path, root: Path) -> bool:
 
 
 def _collect_attached_references(guide_path: Path, root_dir: Path) -> tuple[str, ...]:
-    """List bounded relative paths of sibling ``references/`` or ``scripts/`` files."""
+    """List bounded relative paths of sibling ``references/``, ``scripts/``, or ``examples/`` files.
+
+    Uses ``os.walk`` with pre-descent directory pruning and a hard scan budget so
+    large skipped trees (e.g. ``node_modules/``, ``.venv/``) are never traversed.
+    """
     guide_dir = guide_path.parent
     refs: list[str] = []
+    scanned = 0
     for subdir_name in ("references", "scripts", "examples"):
+        if len(refs) >= EXTERNAL_GUIDE_MAX_REFERENCES or scanned >= EXTERNAL_GUIDE_MAX_REFERENCE_SCAN:
+            break
         subdir = guide_dir / subdir_name
         if not subdir.is_dir() or subdir.is_symlink() or not _is_within_root(subdir, root_dir):
             continue
-        for entry in sorted(subdir.rglob("*")):
-            if len(refs) >= EXTERNAL_GUIDE_MAX_REFERENCES:
+        for current_dir, dirnames, filenames in os.walk(subdir, followlinks=False):
+            cur_path = Path(current_dir)
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if not d.startswith(".")
+                and d not in _SKIP_DIR_NAMES
+                and not (cur_path / d).is_symlink()
+                and _is_within_root(cur_path / d, root_dir)
+            )
+            for fname in sorted(filenames):
+                scanned += 1
+                if scanned > EXTERNAL_GUIDE_MAX_REFERENCE_SCAN:
+                    break
+                if fname.startswith("."):
+                    continue
+                entry = cur_path / fname
+                if entry.is_symlink() or not entry.is_file() or not _is_within_root(entry, root_dir):
+                    continue
+                refs.append(entry.relative_to(guide_dir).as_posix())
+                if len(refs) >= EXTERNAL_GUIDE_MAX_REFERENCES:
+                    break
+            if len(refs) >= EXTERNAL_GUIDE_MAX_REFERENCES or scanned >= EXTERNAL_GUIDE_MAX_REFERENCE_SCAN:
+                dirnames[:] = []
                 break
-            if entry.is_dir() or entry.is_symlink():
-                continue
-            if any(part.startswith(".") or part in _SKIP_DIR_NAMES for part in entry.relative_to(guide_dir).parts):
-                continue
-            if not _is_within_root(entry, root_dir):
-                continue
-            rel = entry.relative_to(guide_dir).as_posix()
-            refs.append(rel)
     return tuple(refs)
 
 
@@ -330,14 +351,19 @@ async def import_external_guides_into_space(
     guides, skipped = await asyncio.to_thread(_discover_and_parse)
     imported: list[dict[str, Any]] = []
     for guide in guides:
-        entry, created = await space.file_entry(
-            project,
-            title=guide.title,
-            content=guide.content,
-            kind="reference",
-            description=guide.description,
-            source=EXTERNAL_GUIDE_SOURCE,
-        )
+        try:
+            entry, created = await space.file_entry(
+                project,
+                title=guide.title,
+                content=guide.content,
+                kind="reference",
+                description=guide.description,
+                source=EXTERNAL_GUIDE_SOURCE,
+                strict_kind=True,
+            )
+        except (SpaceError, OSError, ValueError) as exc:
+            skipped.append({"path": guide.source_path, "reason": str(exc)})
+            continue
         imported.append(
             {
                 "id": entry.id,

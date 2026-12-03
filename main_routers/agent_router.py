@@ -1062,27 +1062,45 @@ async def proxy_commission_ask_ephemeral(commission_id: str, payload: dict = Bod
 @router.post('/sessions/{session_id}/side_ask')
 async def proxy_session_side_ask(session_id: str, payload: dict = Body(...)):
     """Ask a read-only side question against any active, idle, or archived session."""
+    from urllib.parse import quote
+
+    from config import AUTOSTART_CSRF_TOKEN
+    from utils.internal_http_client import InternalServiceSigningError
+
     blocked = _remote_backend_block()
     if blocked is not None:
         return blocked
     try:
         client = _get_http_client()
         r = await client.post(
-            f"{TOOL_SERVER_BASE}/sessions/{session_id}/side_ask",
+            f"{TOOL_SERVER_BASE}/console/sessions/{quote(session_id, safe='')}/side_ask",
             json=payload or {},
-            timeout=95.0,
+            headers={"X-CSRF-Token": AUTOSTART_CSRF_TOKEN},
+            timeout=httpx.Timeout(95.0, connect=1.0),
         )
         try:
             body = r.json()
-        except Exception:
-            body = {"success": False, "error": f"tool_server responded {r.status_code}"}
-        if not r.is_success:
-            return JSONResponse(body, status_code=r.status_code)
-        return body
+        except ValueError:
+            unknown = not 400 <= r.status_code < 500
+            return JSONResponse(
+                {"success": False, "error": f"tool_server responded {r.status_code}"},
+                status_code=504 if unknown else 502,
+            )
+        return JSONResponse(body, status_code=r.status_code)
+    except (
+        httpx.ConnectError,
+        httpx.ConnectTimeout,
+        httpx.PoolTimeout,
+        httpx.WriteError,
+        httpx.WriteTimeout,
+        httpx.LocalProtocolError,
+        InternalServiceSigningError,
+    ) as e:
+        return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=502)
     except httpx.ReadTimeout as e:
         return JSONResponse({"success": False, "error": f"proxy timeout: {e}"}, status_code=504)
     except Exception as e:
-        return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=502)
+        return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=504)
 
 
 @router.get('/builtin/activity')

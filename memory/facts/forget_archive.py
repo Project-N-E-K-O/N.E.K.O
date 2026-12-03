@@ -893,7 +893,7 @@ class ForgetArchiveMixin:
                 write_fn=_facts_facade.atomic_write_json,
             )
         except (ShardCorruptError, OSError) as e:
-            _facts_facade.logger.warning(f"[FactStore] {name}: 写入归档分片失败，跳过本次归档: {e}")
+            _facts_facade.logger.warning(f"[FactStore] {name}: 归档失败（写入分片异常），跳过本次归档: {e}")
             return 0
         # Two-file commit order is always archive then facts.json: interruption leaves
         # both copies (duplicates converged by load_facts_full ID deduplication and next archive's

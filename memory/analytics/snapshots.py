@@ -184,19 +184,28 @@ def _encode_for_storage(raw: bytes) -> bytes:
 
 def _is_allowed_snapshot_relpath(relpath: str) -> bool:
     """Validate a posix relative path stored in ``meta.json['files']``."""
+    from memory.archive_shards import is_fact_archive_relative
+
     if not isinstance(relpath, str) or not relpath or "\\" in relpath or relpath.startswith("/"):
         return False
     if relpath in _SNAPSHOT_FILES:
+        return True
+    if is_fact_archive_relative(relpath):
         return True
     return cold_store.is_managed_relative(relpath)
 
 
 def _collect_managed_relpaths(char_dir: Path) -> list[str]:
-    """Return all currently existing managed flat files and cold archive shard files."""
+    """Return all currently existing managed flat files and archive shard files."""
+    from memory.archive_shards import fact_archive_shard_relatives, is_fact_archive_relative
+
     relpaths: list[str] = []
     for fname in _SNAPSHOT_FILES:
         if (char_dir / fname).is_file():
             relpaths.append(fname)
+    for rel in sorted(fact_archive_shard_relatives(str(char_dir))):
+        if is_fact_archive_relative(rel) and (char_dir / rel).is_file():
+            relpaths.append(rel)
     for rel in sorted(cold_store.shard_relatives(str(char_dir))):
         if cold_store.is_managed_relative(rel) and (char_dir / rel).is_file():
             relpaths.append(rel)

@@ -439,6 +439,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         title: str,
         *,
         kind: str | None = None,
+        strict_kind: bool = False,
         exclude_ids: Collection[str] = (),
     ) -> Entry | None:
         """Return the entry of a directory that is about the topic of ``title``, if there is one.
@@ -449,7 +450,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         is none at all: nothing is added to a guess for being about the
         same thing. Similarity fallback matches entries of the same type
         only (when ``kind`` is given) so unrelated lessons and references
-        with templated titles do not collide.
+        with templated titles do not collide. When ``strict_kind`` is True,
+        exact title matches also require the same entry type.
         """
         from config.nekopower_settings import SPACE_SAME_TOPIC_SIMILARITY
         from nekopower.host.selection import similarity
@@ -462,6 +464,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             if entry.status == ENTRY_PENDING or entry.id in excluded:
                 continue
             if entry.status == ENTRY_EXPIRED and entry.retired:
+                continue
+            if strict_kind and wanted_type is not None and entry.type != wanted_type:
                 continue
             if normalize_name(entry.title) == wanted:
                 return entry
@@ -562,6 +566,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         tainted: bool = False,
         exclude_topic_ids: Collection[str] = (),
         require_local_evidence: bool = False,
+        strict_kind: bool = False,
     ) -> tuple[Entry, str]:
         """Keep one entry. Returns it and what became of it: a new file, added to one, or there already.
 
@@ -642,7 +647,16 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             existing: Entry | None = into
         else:
             existing = (
-                None if pending else self._same_topic(directory, project, title, kind=kind, exclude_ids=exclude_topic_ids)
+                None
+                if pending
+                else self._same_topic(
+                    directory,
+                    project,
+                    title,
+                    kind=kind,
+                    strict_kind=strict_kind,
+                    exclude_ids=exclude_topic_ids,
+                )
             )
         if existing is not None:
             path = directory / f"{existing.id}.md"
@@ -2532,6 +2546,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         kind: str = _DEFAULT_TYPE,
         description: str = "",
         source: str | None = None,
+        strict_kind: bool = False,
     ) -> tuple[Entry, bool]:
         """Keep one entry; see ``_file_entry``. Raises ``SpaceError`` for one that cannot be kept.
 
@@ -2545,7 +2560,13 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         try:
             entry, how = await self._write(
                 lambda: self._file_entry(
-                    project, title=title, content=content, kind=kind, description=description, source=source
+                    project,
+                    title=title,
+                    content=content,
+                    kind=kind,
+                    description=description,
+                    source=source,
+                    strict_kind=strict_kind,
                 )
             )
         except ValueError as exc:

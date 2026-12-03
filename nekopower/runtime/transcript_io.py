@@ -105,6 +105,25 @@ def _read_gzip_bounded(path: Path, max_bytes: int) -> bytes:
     return bytes(out)
 
 
+def _sibling_transcript_path(target: Path) -> Path | None:
+    """Return the companion plain/archived path for a known transcript filename."""
+    if target.name == TRANSCRIPT_FILE:
+        return target.with_name(TRANSCRIPT_ARCHIVE_FILE)
+    if target.name == TRANSCRIPT_ARCHIVE_FILE:
+        return target.with_name(TRANSCRIPT_FILE)
+    return None
+
+
+def _resolve_readable_target(path: Path) -> Path:
+    """Prefer ``path`` if present, else fall back bidirectionally between plain and ``.gz``."""
+    if path.exists():
+        return path
+    alt = _sibling_transcript_path(path)
+    if alt is not None and alt.is_file() and not alt.is_symlink():
+        return alt
+    return path
+
+
 def read_transcript_bytes(
     path_or_dir: Path,
     *,
@@ -114,17 +133,22 @@ def read_transcript_bytes(
     target = resolve_transcript_path(path_or_dir) if path_or_dir.is_dir() else path_or_dir
     if target is None:
         raise FileNotFoundError(f"no transcript found in {path_or_dir}")
-    if not target.is_file():
-        # Allow callers passing ``session_dir / transcript.jsonl`` to seamlessly fall back
-        # to ``session_dir / transcript.jsonl.gz`` when the plain file was archived.
-        alt = target.with_name(TRANSCRIPT_ARCHIVE_FILE)
-        if target.name == TRANSCRIPT_FILE and alt.is_file() and not alt.is_symlink():
-            target = alt
-        else:
-            raise FileNotFoundError(str(target))
-    if is_archived_transcript(target):
-        return _read_gzip_bounded(target, max_bytes=max_bytes)
-    return target.read_bytes()
+    target = _resolve_readable_target(target)
+    for attempt in range(2):
+        try:
+            if is_archived_transcript(target):
+                if target.is_symlink():
+                    raise FileNotFoundError(str(target))
+                return _read_gzip_bounded(target, max_bytes=max_bytes)
+            return target.read_bytes()
+        except FileNotFoundError:
+            if attempt == 0:
+                alt = _sibling_transcript_path(target)
+                if alt is not None and alt.is_file() and not alt.is_symlink():
+                    target = alt
+                    continue
+            raise
+    raise FileNotFoundError(str(target))
 
 
 def open_transcript_binary(
@@ -134,27 +158,33 @@ def open_transcript_binary(
 ) -> tuple[BinaryIO, int]:
     """Open a plain or gzip-archived transcript as a seekable binary stream with its byte length.
 
-    If ``path`` is ``.../transcript.jsonl`` and missing while ``.../transcript.jsonl.gz``
-    exists, transparently falls back to reading the gzip archive into an in-memory
-    seekable buffer bounded by ``max_decompressed_bytes``.
+    Transparently falls back in both directions between ``transcript.jsonl`` and
+    ``transcript.jsonl.gz`` so concurrent cold-archiving or decompression after
+    initial path resolution never turns an existing session into ``empty``.
     """
-    target = path
-    if not target.exists() and target.name == TRANSCRIPT_FILE:
-        alt = target.with_name(TRANSCRIPT_ARCHIVE_FILE)
-        if alt.is_file() and not alt.is_symlink():
-            target = alt
-    if is_archived_transcript(target):
-        if target.is_symlink():
-            raise FileNotFoundError(str(target))
-        data = _read_gzip_bounded(target, max_bytes=max_decompressed_bytes)
-        return io.BytesIO(data), len(data)
-    handle = target.open("rb")
-    try:
-        size = os.fstat(handle.fileno()).st_size
-    except BaseException:
-        handle.close()
-        raise
-    return handle, size
+    target = _resolve_readable_target(path)
+    for attempt in range(2):
+        try:
+            if is_archived_transcript(target):
+                if target.is_symlink():
+                    raise FileNotFoundError(str(target))
+                data = _read_gzip_bounded(target, max_bytes=max_decompressed_bytes)
+                return io.BytesIO(data), len(data)
+            handle = target.open("rb")
+            try:
+                size = os.fstat(handle.fileno()).st_size
+            except BaseException:
+                handle.close()
+                raise
+            return handle, size
+        except FileNotFoundError:
+            if attempt == 0:
+                alt = _sibling_transcript_path(target)
+                if alt is not None and alt.is_file() and not alt.is_symlink():
+                    target = alt
+                    continue
+            raise
+    raise FileNotFoundError(str(target))
 
 
 def _fsync_parent(path: Path) -> None:
@@ -170,12 +200,20 @@ def _fsync_parent(path: Path) -> None:
         pass
 
 
-def compress_transcript(session_dir: Path, *, compresslevel: int = 6) -> tuple[int, int] | None:
+def compress_transcript(
+    session_dir: Path,
+    *,
+    compresslevel: int = 6,
+    max_source_bytes: int = DEFAULT_MAX_DECOMPRESSED_BYTES,
+) -> tuple[int, int] | None:
     """Compress ``transcript.jsonl`` to ``transcript.jsonl.gz`` atomically under lock.
 
     Returns ``(bytes_before, bytes_after)`` when compression ran, or ``None`` if
-    no plain non-empty transcript exists to compress. Preserves original file
-    timestamps so downstream 30-day retention checks remain accurate.
+    no eligible plain transcript exists to compress. Skips transcripts larger
+    than ``max_source_bytes`` (default: ``DEFAULT_MAX_DECOMPRESSED_BYTES``) so
+    archiving can never trap a valid session behind the decompression safety cap.
+    Preserves original file timestamps so downstream 30-day retention checks
+    remain accurate.
     """
     plain = session_dir / TRANSCRIPT_FILE
     archived = session_dir / TRANSCRIPT_ARCHIVE_FILE
@@ -188,6 +226,14 @@ def compress_transcript(session_dir: Path, *, compresslevel: int = 6) -> tuple[i
         st = plain.lstat()
         size_before = int(st.st_size)
         if size_before <= 0:
+            return None
+        if max_source_bytes > 0 and size_before > max_source_bytes:
+            logger.warning(
+                "skipping cold transcript compression for %s: %d bytes exceeds recovery cap (%d)",
+                session_dir.name,
+                size_before,
+                max_source_bytes,
+            )
             return None
         tmp_path: Path | None = None
         try:

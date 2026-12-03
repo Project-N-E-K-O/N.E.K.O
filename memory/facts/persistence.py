@@ -304,6 +304,7 @@ class PersistenceMixin:
                 )
             )
         active_identities: set = set()
+        archive_rows: list[dict] = []
         seen_archive_identities: dict[object, int] = {}
         with consistent_view_read(paths[0]):
             for index, path in enumerate(paths):
@@ -325,19 +326,27 @@ class PersistenceMixin:
                         # Only rows still visible after the cold filter shadow archive copies.
                         if identity is not None:
                             active_identities.add(identity)
-                    elif identity is not None and identity in active_identities:
+                        rows.append(row)
+                        continue
+                    if identity is not None and identity in active_identities:
                         # Same as load_facts_full: interrupted two-file archive commits duplicate rows; active copy wins.
                         continue
-                    if index > 0 and _is_cold_row(row):
-                        if include_cold_stubs:
-                            rows.append(cold_store.stub(row))
-                        continue
-                    if index > 0 and identity is not None:
+                    # Merge duplicate identities across legacy flat archive and shards
+                    # BEFORE evaluating cold-row markers so a newer cold-marked shard
+                    # copy replaces an older non-cold legacy copy consistently with
+                    # load_facts_full.
+                    if identity is not None:
                         if identity in seen_archive_identities:
-                            rows[seen_archive_identities[identity]] = row
+                            archive_rows[seen_archive_identities[identity]] = row
                             continue
-                        seen_archive_identities[identity] = len(rows)
-                    rows.append(row)
+                        seen_archive_identities[identity] = len(archive_rows)
+                    archive_rows.append(row)
+        for row in archive_rows:
+            if _is_cold_row(row):
+                if include_cold_stubs:
+                    rows.append(cold_store.stub(row))
+                continue
+            rows.append(row)
         if include_cold_stubs:
             rows.extend(dict(row) for row in cold_stubs)
         return rows

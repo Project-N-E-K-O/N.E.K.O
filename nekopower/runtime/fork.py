@@ -119,9 +119,7 @@ class _OthersTranscript(JsonlSessionStorage):
         from nekopower.runtime.transcript_io import TRANSCRIPT_ARCHIVE_FILE, read_transcript_bytes
 
         archived_path = self.path.with_name(TRANSCRIPT_ARCHIVE_FILE)
-        has_plain = self.path.is_file()
-        has_archived = archived_path.is_file() and not archived_path.is_symlink()
-        if not has_plain and not has_archived:
+        if not self.path.parent.is_dir():
             # Before the lock is taken, which would make the directory.
             return []
         with self._locked(exclusive=False):

@@ -329,11 +329,15 @@ def _load_cloudsave_sharded_character_unit(config_manager, character_name: str) 
 
     memory_files: dict[str, Path] = {}
     memory_dir = object_dir / "memory"
-    if memory_dir.is_dir():
-        for filename in MANAGED_MEMORY_FILENAMES:
-            source_path = memory_dir / filename
-            if source_path.is_file():
-                memory_files[filename] = source_path
+    legacy_memory_dir = config_manager.cloudsave_memory_dir / character_name
+    for filename in MANAGED_MEMORY_FILENAMES:
+        source_path = memory_dir / filename
+        if source_path.is_file():
+            memory_files[filename] = source_path
+            continue
+        legacy_source_path = legacy_memory_dir / filename
+        if legacy_source_path.is_file():
+            memory_files[filename] = legacy_source_path
 
     return {
         "character_name": character_name,
@@ -386,12 +390,18 @@ def _collect_cloudsave_binding_payloads(config_manager) -> dict[str, dict[str, A
 def _collect_cloudsave_memory_hashes(config_manager, character_name: str) -> tuple[dict[str, str], list[Path]]:
     sharded_memory_root = config_manager.cloudsave_dir / "characters" / character_name / "memory"
     sharded_hashes = _memory_file_hashes_from_root(sharded_memory_root)
-    if sharded_hashes:
-        return sharded_hashes, [sharded_memory_root / filename for filename in sharded_hashes]
-
     legacy_memory_root = config_manager.cloudsave_memory_dir / character_name
     legacy_hashes = _memory_file_hashes_from_root(legacy_memory_root)
-    return legacy_hashes, [legacy_memory_root / filename for filename in legacy_hashes]
+    merged_hashes: dict[str, str] = {}
+    merged_paths: list[Path] = []
+    for filename in MANAGED_MEMORY_FILENAMES:
+        if filename in sharded_hashes:
+            merged_hashes[filename] = sharded_hashes[filename]
+            merged_paths.append(sharded_memory_root / filename)
+        elif filename in legacy_hashes:
+            merged_hashes[filename] = legacy_hashes[filename]
+            merged_paths.append(legacy_memory_root / filename)
+    return merged_hashes, merged_paths
 
 
 def _load_cloudsave_character_unit(config_manager, character_name: str) -> dict[str, Any] | None:

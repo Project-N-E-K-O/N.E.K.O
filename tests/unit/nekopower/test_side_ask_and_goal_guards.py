@@ -168,3 +168,198 @@ async def test_side_ask_readonly_fork_reads_archived_session_without_mutation(mo
         assert archived_path.read_bytes() == before_bytes
     finally:
         await host.shutdown()
+
+
+class _MeteredUsageFakeModel:
+    """Fake runtime model that reports token usage on each response."""
+
+    def __init__(self, replies: list[str], *, input_tokens: int = 120, output_tokens: int = 45) -> None:
+        self.replies = list(replies)
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
+        self.calls = 0
+
+    async def stream_response(self, *, system, messages, tools, **_kwargs):
+        from nekopower.runtime.loop.messages import Usage
+        from nekopower.runtime.loop.provider_events import (
+            AssistantDoneEvent,
+            AssistantStartEvent,
+            TextDeltaEvent,
+        )
+
+        self.calls += 1
+        text = self.replies.pop(0) if self.replies else "ok"
+        msg = AssistantMessage(
+            content=[TextContent(text=text)],
+            stop_reason="stop",
+            usage=Usage(input=self.input_tokens, output=self.output_tokens),
+        )
+        yield AssistantStartEvent(partial=msg)
+        yield TextDeltaEvent(content_index=0, delta=text, partial=msg)
+        yield AssistantDoneEvent(reason="stop", message=msg)
+
+    async def complete(self, **kwargs):
+        return AssistantMessage(content=[TextContent(text="ok")], stop_reason="stop")
+
+
+@pytest.mark.asyncio
+async def test_side_ask_fork_enforces_budget_free_quota_and_records_usage(monkeypatch, tmp_path):
+    """Forked ``side_ask`` checks commission usage limit + free quota and bills ``UsageEvent`` into ledger & meter."""
+    server = FakePluginServer.install(monkeypatch)
+    meter_calls: list[str] = []
+    token_meter_calls: list[tuple[str, int, int]] = []
+    quota_allowed = [True]
+
+    async def _meter(key: str) -> bool:
+        meter_calls.append(key)
+        return quota_allowed[0]
+
+    async def _token_meter(key: str, inp: int, out: int) -> bool:
+        token_meter_calls.append((key, inp, out))
+        return True
+
+    host = make_host(tmp_path, server, decision_llm=FakeDecisionLLM())
+    host.task_agents._meter = _meter
+    host.task_agents._token_meter = _token_meter
+    try:
+        sess = await host.ledger.create_session(
+            kind="project", project="demo", lanlan_name="Lan", workdir=str(tmp_path)
+        )
+        commission, _ = await host.ledger.create(
+            lanlan_name="Lan",
+            title="billing check",
+            dispatch_text="billing check",
+            source="dispatch",
+            route="task_agent",
+            session_id=sess.id,
+        )
+        await host.ledger.transition(commission.id, "working")
+
+        sess_dir = host.task_agents.session_dir_of(sess)
+        sess_dir.mkdir(parents=True, exist_ok=True)
+        u = MessageEntry(message=UserMessage(content="Track usage carefully."))
+        a = MessageEntry(parent_id=u.id, message=AssistantMessage(content="Understood."))
+        (sess_dir / TRANSCRIPT_NAME).write_text(
+            "".join(entry_to_json_line(item) for item in (u, a)), encoding="utf-8"
+        )
+
+        # Force choice.free = True so free quota + token metering paths are exercised.
+        from types import SimpleNamespace
+
+        async def _fake_session_model(_kept, *, record: bool = False):
+            return SimpleNamespace(
+                slot="",
+                model="fake-free",
+                ident="fake-free",
+                config={"model": "fake-free"},
+                fallback="",
+                tier="",
+                free=True,
+            )
+
+        monkeypatch.setattr(host.task_agents, "session_model", _fake_session_model)
+
+        # 1) Normal fork records UsageEvent into ledger (both session & commission) and free meters.
+        model = _MeteredUsageFakeModel(["Tracked!"], input_tokens=150, output_tokens=50)
+        res = await host.task_agents.side_ask(
+            sess.id, "Status?", allow_tools=False, model_override=model
+        )
+        assert res["answer"] == "Tracked!"
+        assert len(meter_calls) == 1
+        assert token_meter_calls == [(commission.id, 150, 50)]
+        standing = await host.ledger.usage_standing(commission.id)
+        assert standing is not None
+        assert standing.used >= 200
+
+        # 2) When commission token budget is exhausted, side_ask rejects before calling the model.
+        async def _low_limit() -> int:
+            return 100
+
+        monkeypatch.setattr(host.task_agents, "_usage_limit", _low_limit)
+        model_blocked = _MeteredUsageFakeModel(["Should not run"])
+        with pytest.raises(RuntimeError, match="token budget exhausted"):
+            await host.task_agents.side_ask(
+                sess.id, "Blocked?", allow_tools=False, model_override=model_blocked
+            )
+        assert model_blocked.calls == 0
+
+        # 3) Lift token limit, deny free quota -> rejects with daily free quota exhausted.
+        async def _high_limit() -> int:
+            return 100_000
+
+        monkeypatch.setattr(host.task_agents, "_usage_limit", _high_limit)
+        quota_allowed[0] = False
+        with pytest.raises(RuntimeError, match="daily free quota exhausted"):
+            await host.task_agents.side_ask(
+                sess.id, "Quota blocked?", allow_tools=False, model_override=model_blocked
+            )
+        assert model_blocked.calls == 0
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_side_ask_console_rejects_non_bool_allow_tools_and_router_proxy_forwards_console_csrf(monkeypatch):
+    """Console API strictly validates ``allow_tools`` as bool; agent_router forwards to ``/console/...`` with CSRF token."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.agent_server.api_console import build_console_router
+    from config import AUTOSTART_CSRF_TOKEN
+    import main_routers.agent_router as agent_router_mod
+
+    class _DummyHost:
+        def __init__(self) -> None:
+            self.called = False
+
+        async def side_ask(self, *args, **kwargs):
+            self.called = True
+            return {"answer": "ok"}
+
+    dummy_host = _DummyHost()
+
+    async def _get_host():
+        return dummy_host
+
+    app = FastAPI()
+    app.include_router(build_console_router(_get_host, lambda: AUTOSTART_CSRF_TOKEN))
+    client = TestClient(app)
+
+    bad_resp = client.post(
+        "/console/sessions/sess-1/side_ask",
+        json={"question": "hi", "allow_tools": "false"},
+        headers={"X-CSRF-Token": AUTOSTART_CSRF_TOKEN},
+    )
+    assert bad_resp.status_code == 400
+    assert dummy_host.called is False
+
+    ok_resp = client.post(
+        "/console/sessions/sess-1/side_ask",
+        json={"question": "hi", "allow_tools": False},
+        headers={"X-CSRF-Token": AUTOSTART_CSRF_TOKEN},
+    )
+    assert ok_resp.status_code == 200
+    assert dummy_host.called is True
+
+    # Verify main_routers/agent_router.py proxy hits /console/sessions/<quoted>/side_ask with X-CSRF-Token.
+    captured: dict[str, Any] = {}
+
+    class _FakeResp:
+        status_code = 200
+
+        def json(self):
+            return {"success": True, "answer": "proxied"}
+
+    class _FakeClient:
+        async def post(self, url, *, json=None, headers=None, timeout=None):
+            captured["url"] = url
+            captured["json"] = json
+            captured["headers"] = headers
+            return _FakeResp()
+
+    monkeypatch.setattr(agent_router_mod, "_remote_backend_block", lambda: None)
+    monkeypatch.setattr(agent_router_mod, "_get_http_client", lambda: _FakeClient())
+    resp = await agent_router_mod.proxy_session_side_ask("sess/with space", {"question": "ping"})
+    assert resp.status_code == 200
+    assert captured["url"].endswith("/console/sessions/sess%2Fwith%20space/side_ask")
+    assert captured["headers"] == {"X-CSRF-Token": AUTOSTART_CSRF_TOKEN}

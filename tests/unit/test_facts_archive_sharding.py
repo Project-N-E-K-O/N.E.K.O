@@ -187,3 +187,142 @@ async def test_cloudsave_roundtrip_materializes_and_restores_sharded_fact_archiv
     assert not Path(fact_archive_dir(str(target_char_dir))).exists()
     restored = read_fact_archive_sync(str(target_char_dir), strict=True)
     assert [row["id"] for row in restored] == ["sharded_1"]
+
+
+def test_corrupt_today_shard_raises_shard_corrupt_error_and_archive_handles_it(tmp_path):
+    """Unreadable or non-list today shards raise ``ShardCorruptError(path, reason)`` cleanly (not TypeError)."""
+    from memory.archive_shards import ShardCorruptError
+
+    fs, _cm = _make_fact_store(tmp_path)
+    name = "CorruptChar"
+    char_dir = Path(fs._character_dir(name))
+    archive_dir = Path(fact_archive_dir(str(char_dir)))
+    archive_dir.mkdir(parents=True)
+    today = datetime.now()
+    bad_shard = archive_dir / f"{today.date().isoformat()}_aaaaaaaa.json"
+    bad_shard.write_text("{corrupt json", encoding="utf-8")
+
+    with pytest.raises(ShardCorruptError) as exc_info:
+        append_fact_archive_sync(
+            str(char_dir),
+            [_fact("f_bad", "new row")],
+            today=today,
+            identity_fn=_fact_scoped_identity,
+        )
+    assert exc_info.value.path == str(bad_shard)
+    assert exc_info.value.reason
+
+    # Non-list JSON shard also raises ShardCorruptError with path & reason.
+    bad_shard.write_text('{"not": "a list"}', encoding="utf-8")
+    with pytest.raises(ShardCorruptError) as exc_info2:
+        append_fact_archive_sync(
+            str(char_dir),
+            [_fact("f_bad", "new row")],
+            today=today,
+            identity_fn=_fact_scoped_identity,
+        )
+    assert exc_info2.value.path == str(bad_shard)
+
+    # FactStore._archive_absorbed catches ShardCorruptError cleanly without crashing save_facts.
+    fs._facts[name] = [_fact("f_old", "absorbed old")]
+    fs.save_facts(name)
+    assert [row["id"] for row in fs._facts[name]] == ["f_old"]
+
+
+def test_append_retry_updates_full_shard_in_place_without_stale_overwrite(tmp_path, monkeypatch):
+    """Retrying an identity inside an already-full shard updates it in place instead of creating a lex-earlier duplicate."""
+    import memory.archive_shards as shard_mod
+
+    monkeypatch.setattr(shard_mod, "ARCHIVE_FILE_MAX_ENTRIES", 2)
+    char_dir = tmp_path / "memory" / "FullShardChar"
+    archive_dir = Path(fact_archive_dir(str(char_dir)))
+    archive_dir.mkdir(parents=True)
+
+    day = datetime(2026, 12, 3, 12, 0, 0)
+    full_shard = archive_dir / "2026-12-03_bbbbbbbb.json"
+    atomic_write_json(
+        str(full_shard),
+        [_fact("f1", "old text"), _fact("f2", "second row")],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    # Force any new shard name to sort lexically BEFORE bbbbbbbb.
+    monkeypatch.setattr(shard_mod, "_new_uuid8", lambda: "aaaaaaaa")
+    append_fact_archive_sync(
+        str(char_dir),
+        [_fact("f1", "updated retry text"), _fact("f3", "brand new row")],
+        today=day,
+        identity_fn=_fact_scoped_identity,
+    )
+
+    rows = read_fact_archive_sync(str(char_dir), strict=True, identity_fn=_fact_scoped_identity)
+    by_id = {row["id"]: row for row in rows}
+    assert set(by_id) == {"f1", "f2", "f3"}
+    assert by_id["f1"]["text"] == "updated retry text"
+
+
+def test_load_facts_strict_merges_archive_identities_before_cold_filter(tmp_path):
+    """A newer cold-marked shard row replaces a legacy non-cold row in ``load_facts_strict`` just like ``load_facts_full``."""
+    fs, _cm = _make_fact_store(tmp_path)
+    name = "ColdMerge"
+    char_dir = Path(fs._character_dir(name))
+    char_dir.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(str(char_dir / "facts.json"), [], indent=2, ensure_ascii=False)
+    # Legacy flat archive has non-cold copy of f1.
+    atomic_write_json(
+        str(char_dir / "facts_archive.json"),
+        [_fact("f1", "legacy full copy")],
+        indent=2,
+        ensure_ascii=False,
+    )
+    # Later shard has the same identity f1 stamped as cold-archived.
+    append_fact_archive_sync(
+        str(char_dir),
+        [_fact("f1", "cold stubbed copy", arbitration_archived_at="2026-12-01T00:00:00")],
+        today=datetime(2026, 12, 1, 10, 0, 0),
+        identity_fn=_fact_scoped_identity,
+    )
+
+    strict_no_stubs = fs.load_facts_strict(name, include_archive=True, include_cold_stubs=False)
+    full_no_stubs = fs.load_facts_full(name, include_cold_stubs=False)
+    assert strict_no_stubs == []
+    assert full_no_stubs == []
+
+    strict_with_stubs = fs.load_facts_strict(name, include_archive=True, include_cold_stubs=True)
+    assert len(strict_with_stubs) == 1
+    assert strict_with_stubs[0]["id"] == "f1"
+    assert "text" not in strict_with_stubs[0] or strict_with_stubs[0].get("arbitration_archived_at")
+
+
+@pytest.mark.asyncio
+async def test_memory_browser_snapshot_backs_up_and_restores_fact_archive_shards(tmp_path):
+    """Browser safety snapshots include ``fact_archive/`` shards and roll back post-snapshot shard mutations."""
+    from memory.analytics.snapshots import arestore_snapshot, create_snapshot_sync
+
+    memory_dir = tmp_path / "memory"
+    char_dir = memory_dir / "SnapChar"
+    char_dir.mkdir(parents=True)
+    atomic_write_json(str(char_dir / "facts.json"), [_fact("live1", "active")], indent=2, ensure_ascii=False)
+    append_fact_archive_sync(
+        str(char_dir),
+        [_fact("arch1", "original archived fact")],
+        today=datetime(2026, 11, 1, 9, 0, 0),
+        identity_fn=_fact_scoped_identity,
+    )
+
+    snap = create_snapshot_sync("SnapChar", label="v1", memory_dir=memory_dir)
+    assert any(rel.startswith("fact_archive/") for rel in snap["files"])
+
+    # Mutate after snapshot: append a brand-new shard on a later date.
+    append_fact_archive_sync(
+        str(char_dir),
+        [_fact("arch2", "added after snapshot")],
+        today=datetime(2026, 12, 2, 9, 0, 0),
+        identity_fn=_fact_scoped_identity,
+    )
+    assert {row["id"] for row in read_fact_archive_sync(str(char_dir), strict=True)} == {"arch1", "arch2"}
+
+    await arestore_snapshot("SnapChar", snap["snapshot_id"], memory_dir=memory_dir)
+    restored_rows = read_fact_archive_sync(str(char_dir), strict=True)
+    assert [row["id"] for row in restored_rows] == ["arch1"]

@@ -184,3 +184,40 @@ async def test_space_keeper_archives_7d_to_30d_and_cleans_over_30d(tmp_path):
         assert (dir_of(sess_cold) / TRANSCRIPT_ARCHIVE_NAME).is_file()
     finally:
         await ledger.close()
+
+
+def test_transcript_io_falls_back_from_missing_gz_to_restored_plain(tmp_path):
+    """Callers holding a resolved ``transcript.jsonl.gz`` path still read cleanly after concurrent restore to plain."""
+    from nekopower.runtime.transcript_io import open_transcript_binary
+
+    session_dir = tmp_path / "sessions" / "sess-fallback"
+    raw = _write_sample_transcript(session_dir, repeat=5)
+    assert compress_transcript(session_dir) is not None
+    archived_path = session_dir / TRANSCRIPT_ARCHIVE_NAME
+    assert archived_path.is_file()
+
+    # Restore plain transcript (deletes .jsonl.gz), simulating concurrent resume after path resolution.
+    assert decompress_transcript(session_dir) == session_dir / TRANSCRIPT_NAME
+    assert not archived_path.exists()
+
+    # Passing the stale .jsonl.gz path transparently falls back to transcript.jsonl.
+    assert read_transcript_bytes(archived_path) == raw
+    handle, size = open_transcript_binary(archived_path)
+    try:
+        assert size == len(raw)
+        assert handle.read() == raw
+    finally:
+        handle.close()
+
+
+def test_compress_transcript_skips_files_exceeding_recovery_cap(tmp_path):
+    """Plain transcripts larger than ``max_source_bytes`` are skipped so archiving never traps them behind the cap."""
+    session_dir = tmp_path / "sessions" / "sess-huge"
+    raw = _write_sample_transcript(session_dir, repeat=10)
+    plain_path = session_dir / TRANSCRIPT_NAME
+
+    outcome = compress_transcript(session_dir, max_source_bytes=len(raw) - 1)
+    assert outcome is None
+    assert plain_path.is_file()
+    assert plain_path.read_bytes() == raw
+    assert not (session_dir / TRANSCRIPT_ARCHIVE_NAME).exists()

@@ -1237,7 +1237,13 @@ def build_console_router(
         question = text_of(body, "question", required=True)
         if not question.strip():
             raise _refuse(400, "bad_text", field="question")
-        allow_tools = bool(body.get("allow_tools", False))
+        raw_allow_tools = body.get("allow_tools")
+        if raw_allow_tools is None:
+            allow_tools = False
+        elif isinstance(raw_allow_tools, bool):
+            allow_tools = raw_allow_tools
+        else:
+            raise _refuse(400, "bad_flag", field="allow_tools")
         parsed_timeout = parse_finite_float(body.get("timeout"), "timeout")
         timeout = 45.0 if parsed_timeout is None else max(1.0, min(90.0, parsed_timeout))
         raw_turns = body.get("max_turns")

@@ -6982,7 +6982,7 @@ class TaskAgentManager(
 
         from config.prompts import prompts_nekopower as texts
         from nekopower.runtime.fork import ForkError, fork_record
-        from nekopower.runtime.host import NoHost
+        from nekopower.runtime.host import HostCallbacks
         from nekopower.runtime.protocol import RuntimeLimits, TaskAgentSpec
         from nekopower.runtime.session import TaskAgentSession
         from nekopower.runtime.tools import STREAM_PRE_DISPATCH_TOOLS, tool_schemas
@@ -7039,6 +7039,114 @@ class TaskAgentManager(
             }
             model_cfg = await self._model_of(cfg, resolve_fallback=False)
 
+        # Resolve any active / under-way commission tied to this session so token
+        # budget checks and UsageEvent ledger accounting share the same budget and
+        # quota enforcement as ``ask_ephemeral`` and normal commission turns.
+        commission_id = self._held_by.get(session_id)
+        if commission_id is None:
+            hand = await self._ledger.usage_in_hand(session_id)
+            if hand is not None and hand[1] is not None:
+                commission_id = hand[1].id
+        uses_free = bool(getattr(choice, "free", False))
+        usage_key = commission_id or f"side_ask:{session_id}"
+        usage_tasks: list[asyncio.Task[Any]] = []
+        budget_stop_reason: str | None = None
+        prepaid_requests = 0
+
+        async def _flush_usage_tasks() -> None:
+            while usage_tasks:
+                batch = list(usage_tasks)
+                usage_tasks.clear()
+                results = await asyncio.gather(*batch, return_exceptions=True)
+                for res in results:
+                    if isinstance(res, BaseException) and not isinstance(res, asyncio.CancelledError):
+                        logger.warning("recording side-ask usage failed: %s", res)
+            await self._caught_up()
+
+        async def _check_and_charge_request() -> str | None:
+            if self._closed:
+                from nekopower.host.service import HostShuttingDown
+
+                raise HostShuttingDown("the host is shutting down")
+            await _flush_usage_tasks()
+            if self._closed:
+                from nekopower.host.service import HostShuttingDown
+
+                raise HostShuttingDown("the host is shutting down")
+            if commission_id is not None:
+                active_sess = self._sessions.get(commission_id)
+                if active_sess is not None and (active_sess.wind_up_left is not None or active_sess.wound_up):
+                    return "commission token budget exhausted"
+                limit = await self._usage_limit()
+                if limit > 0:
+                    async with self._usage_read():
+                        standing = await self._ledger.usage_standing(commission_id)
+                        owed = await self._owed_tokens(standing.root) if standing is not None else 0
+                    if standing is not None:
+                        cap = standing.allowed if standing.allowed is not None else limit
+                        if standing.used + owed >= cap:
+                            return "commission token budget exhausted"
+            if uses_free:
+                if self._quota_out:
+                    now = self._ledger._clock()
+                    asked_again_at = float(getattr(self, "_quota_asked_again_at", 0.0))
+                    if now < asked_again_at:
+                        return "daily free quota exhausted"
+                if getattr(self, "_quota_check", None) is not None:
+                    if await self._check_shared_free_quota_blocked(usage_key):
+                        return "daily free quota exhausted"
+                if self._meter is not None:
+                    req_checked_at = self._ledger._clock()
+                    deny_epoch = int(getattr(self, "_quota_deny_epoch", 0))
+                    metered_ok = False
+                    try:
+                        allowed = bool(await self._meter(usage_key))
+                        metered_ok = True
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # noqa: BLE001 - a meter that cannot count does not block
+                        logger.warning("counting a side-ask request failed", exc_info=True)
+                        allowed = True
+                    if metered_ok:
+                        if allowed:
+                            if int(getattr(self, "_quota_deny_epoch", 0)) == deny_epoch:
+                                self._note_quota(True)
+                        else:
+                            self._note_quota(False, asked_again=bool(self._quota_out), now=req_checked_at)
+                            return "daily free quota exhausted"
+            return None
+
+        # Pre-flight check & first-turn request charge before forking or opening a session.
+        denied_reason = await _check_and_charge_request()
+        if denied_reason is not None:
+            raise RuntimeError(denied_reason)
+        prepaid_requests = 1
+
+        async def _side_ask_budget(_fork_sid: str, payload: dict[str, Any]) -> dict[str, Any]:
+            nonlocal prepaid_requests, budget_stop_reason
+            del _fork_sid, payload
+            if self._closed:
+                return {"stop": True}
+            if prepaid_requests > 0:
+                prepaid_requests -= 1
+                return {}
+            reason = await _check_and_charge_request()
+            if reason is not None:
+                budget_stop_reason = reason
+                return {"stop": True}
+            return {}
+
+        async def _account_usage(usage_ev: dict[str, Any]) -> None:
+            await self._note_usage(session_id, commission_id, usage_ev)
+            if uses_free:
+                clock = getattr(self._ledger, "_clock", None)
+                checked_at: float | None = clock() if callable(clock) else None
+                if not await self._record_free_tokens(True, usage_key, usage_ev):
+                    if checked_at is not None:
+                        self._note_quota(False, now=checked_at)
+                    else:
+                        self._note_quota(False)
+
         ask_id = uuid.uuid4().hex
         temp_dir = Path(await asyncio.to_thread(tempfile.mkdtemp, prefix="neko-sideask-"))
         session_obj: TaskAgentSession | None = None
@@ -7079,26 +7187,44 @@ class TaskAgentManager(
             )
 
             chunks: list[str] = []
-            done: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+            loop = asyncio.get_running_loop()
+            done: asyncio.Future[dict[str, Any]] = loop.create_future()
+
+            def _ev_get(event: Any, field: str, default: Any = None) -> Any:
+                return event.get(field, default) if isinstance(event, dict) else getattr(event, field, default)
 
             def _emit(event: Any) -> None:
-                kind = event.get("type") if isinstance(event, dict) else getattr(event, "type", None)
+                kind = _ev_get(event, "type")
                 if kind == "text":
-                    delta = event.get("delta", "") if isinstance(event, dict) else getattr(event, "delta", "")
+                    delta = _ev_get(event, "delta", "")
                     if delta:
                         chunks.append(str(delta))
+                elif kind == "usage":
+                    # Omit context_tokens (0) so the ephemeral fork never overwrites
+                    # the parent session's recorded context length while still billing
+                    # all tokens/requests to the ledger and free quota.
+                    usage_ev = {
+                        "type": "usage",
+                        "input": _ev_get(event, "input", 0) or 0,
+                        "output": _ev_get(event, "output", 0) or 0,
+                        "cache_read": _ev_get(event, "cache_read", 0) or 0,
+                        "cache_write": _ev_get(event, "cache_write", 0) or 0,
+                        "context_tokens": 0,
+                        "fallback": bool(_ev_get(event, "fallback", False)),
+                    }
+                    usage_tasks.append(loop.create_task(_account_usage(usage_ev)))
                 elif kind == "ended" and not done.done():
                     done.set_result(
                         {
-                            "reason": event.get("reason", "completed") if isinstance(event, dict) else getattr(event, "reason", "completed"),
-                            "text": event.get("text", "") if isinstance(event, dict) else getattr(event, "text", ""),
-                            "error": event.get("error") if isinstance(event, dict) else getattr(event, "error", None),
+                            "reason": _ev_get(event, "reason", "completed"),
+                            "text": _ev_get(event, "text", ""),
+                            "error": _ev_get(event, "error"),
                         }
                     )
 
             session_obj = await TaskAgentSession.open(
                 spec,
-                NoHost(),
+                HostCallbacks(budget=_side_ask_budget),
                 _emit,
                 model=model_override,
             )
@@ -7125,6 +7251,7 @@ class TaskAgentManager(
 
             answer_text = (str(outcome.get("text") or "") or "".join(chunks)).strip()
             reason = str(outcome.get("reason") or "completed")
+            error_msg = outcome.get("error") or budget_stop_reason
             return {
                 "ask_id": ask_id,
                 "session_id": session_id,
@@ -7134,7 +7261,7 @@ class TaskAgentManager(
                 "read_only": True,
                 "allow_tools": bool(allow_tools),
                 "cancelled": reason == "aborted",
-                "error": outcome.get("error"),
+                "error": error_msg,
             }
         finally:
             if session_obj is not None:
@@ -7142,6 +7269,10 @@ class TaskAgentManager(
                     await session_obj.close()
                 except Exception:  # noqa: BLE001 - best-effort cleanup of temp side-ask session
                     pass
+            try:
+                await _flush_usage_tasks()
+            except Exception:  # noqa: BLE001 - best-effort flush of fork usage accounting
+                logger.warning("flushing side-ask usage tasks failed", exc_info=True)
             await asyncio.to_thread(shutil.rmtree, temp_dir, True)
 
     async def context_breakdown(self, session_id: str) -> dict[str, Any] | None:

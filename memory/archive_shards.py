@@ -710,6 +710,22 @@ def fact_archive_shard_paths(character_dir: str) -> list[str]:
     return [os.path.join(folder, fn) for fn, _, _ in _list_shard_files(folder)]
 
 
+def is_fact_archive_relative(relative: str) -> bool:
+    """Return whether a character-relative posix path points to a ``fact_archive/`` shard."""
+    if not isinstance(relative, str) or "\\" in relative or "/" not in relative:
+        return False
+    prefix, sep, filename = relative.partition("/")
+    if not sep or prefix != FACT_ARCHIVE_DIRNAME or "/" in filename:
+        return False
+    return bool(_SHARD_RE.match(filename))
+
+
+def fact_archive_shard_relatives(character_dir: str) -> list[str]:
+    """Return posix relative paths for all existing ``fact_archive/`` shards."""
+    folder = fact_archive_dir(character_dir)
+    return [f"{FACT_ARCHIVE_DIRNAME}/{fn}" for fn, _, _ in _list_shard_files(folder)]
+
+
 def fact_archive_file_paths(character_dir: str, *, legacy_path: str | None = None) -> list[str]:
     """Return existing archive paths: legacy flat file (if any) followed by shards."""
     paths: list[str] = []
@@ -835,46 +851,61 @@ def append_fact_archive_sync(
             loaded = read_json_tolerating_replace(path)
         except (json.JSONDecodeError, UnicodeDecodeError, OSError, RecursionError) as exc:
             raise ShardCorruptError(
-                f"fact archive shard unreadable ({fn}): {exc}"
+                path, f"fact archive shard unreadable ({fn}): {exc}"
             ) from exc
         if not isinstance(loaded, list):
-            raise ShardCorruptError(f"fact archive shard is not a list ({fn})")
+            raise ShardCorruptError(path, f"fact archive shard is not a list ({fn})")
         dict_rows = [item for item in loaded if isinstance(item, dict)]
         cached_today[fn] = dict_rows
         size_by_fn[fn] = len(dict_rows)
 
     written_paths: list[str] = []
     remaining = _dedupe_rows_by_identity(rows, identity_fn)
+
+    # First pass: update any matching identity across ALL of today's existing
+    # shards (including full shards) in place before allocating new capacity.
+    # Otherwise a retry of an entry inside a full shard ``bbbbbbbb`` would be
+    # appended to a fresh shard ``aaaaaaaa``, and lexical-order reading would
+    # let the stale copy in ``bbbbbbbb`` overwrite the newer retry.
+    if identity_fn is not None and today_shards and remaining:
+        ident_locations: dict[object, list[tuple[str, int]]] = {}
+        for fn in today_shards:
+            for idx, item in enumerate(cached_today[fn]):
+                ident = identity_fn(item)
+                if ident is not None:
+                    ident_locations.setdefault(ident, []).append((fn, idx))
+        dirty_shards: set[str] = set()
+        unmatched: list[dict] = []
+        for item in remaining:
+            ident = identity_fn(item)
+            locs = ident_locations.get(ident) if ident is not None else None
+            if locs:
+                for fn, idx in locs:
+                    cached_today[fn][idx] = item
+                    dirty_shards.add(fn)
+            else:
+                unmatched.append(item)
+        for fn in today_shards:
+            if fn in dirty_shards:
+                shard_path = os.path.join(archive_dir, fn)
+                deduped_shard = _dedupe_rows_by_identity(cached_today[fn], identity_fn)
+                cached_today[fn] = deduped_shard
+                writer(shard_path, deduped_shard, indent=2, ensure_ascii=False)
+                size_by_fn[fn] = len(deduped_shard)
+                written_paths.append(shard_path)
+        remaining = unmatched
+
     while remaining:
         target_path = _pick_shard_path_for_today(archive_dir, today_str, size_by_fn)
         target_fn = os.path.basename(target_path)
         existing = list(cached_today.get(target_fn, ()))
-        if identity_fn is not None and existing:
-            existing_pos: dict[object, int] = {}
-            for idx, item in enumerate(existing):
-                ident = identity_fn(item)
-                if ident is not None:
-                    existing_pos[ident] = idx
-            overflow: list[dict] = []
-            for item in remaining:
-                ident = identity_fn(item)
-                if ident is not None and ident in existing_pos:
-                    existing[existing_pos[ident]] = item
-                else:
-                    overflow.append(item)
-            room = max(0, ARCHIVE_FILE_MAX_ENTRIES - len(existing))
-            take = overflow[:room]
-            remaining = overflow[room:]
-            existing.extend(take)
-            merged = existing
-        else:
-            room = max(0, ARCHIVE_FILE_MAX_ENTRIES - len(existing))
-            if room == 0:
-                size_by_fn[target_fn] = len(existing)
-                continue
-            take = remaining[:room]
-            remaining = remaining[room:]
-            merged = existing + take
+        room = max(0, ARCHIVE_FILE_MAX_ENTRIES - len(existing))
+        if room == 0:
+            size_by_fn[target_fn] = len(existing)
+            continue
+        take = remaining[:room]
+        remaining = remaining[room:]
+        merged = existing + take
         writer(target_path, merged, indent=2, ensure_ascii=False)
         cached_today[target_fn] = merged
         size_by_fn[target_fn] = len(merged)

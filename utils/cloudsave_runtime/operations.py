@@ -585,6 +585,7 @@ def _evaluate_delete_safety_net(
     cloud_state: dict[str, Any],
     existing_cloud_characters: set[str] | None = None,
     live_character_names: set[str] | None = None,
+    scoped_character_name: str | None = None,
     allow_bulk_delete: bool = False,
     grace_seconds: float = CLOUDSAVE_DELETE_GRACE_SECONDS,
     max_deletes_per_sync: int = CLOUDSAVE_MAX_DELETES_PER_SYNC,
@@ -593,6 +594,10 @@ def _evaluate_delete_safety_net(
     operation: str = "export",
 ) -> tuple[set[str], set[str], dict[str, float]]:
     """Apply the local-deletion grace buffer and batch-deletion quota circuit breaker.
+
+    When ``scoped_character_name`` is set (single-character upload), pending
+    deletion timers belonging to other characters are preserved verbatim instead
+    of being pruned against this character's stale set.
 
     Returns ``(paths_to_delete, deferred_paths, updated_pending_deletions)``.
     Raises ``CloudsaveOperationError("CLOUDSAVE_DELETE_QUOTA_EXCEEDED", ...)``
@@ -614,6 +619,8 @@ def _evaluate_delete_safety_net(
             pending.pop(parsed[1], None)
 
     # Clear stale timers for tombstoned characters or files no longer in cloud.
+    # For single-character uploads, never prune other characters' timers.
+    scope_prefix = f"memory/{scoped_character_name}/" if scoped_character_name is not None else None
     active_stale_keys: set[str] = set()
     for rel in stale_relative_paths:
         parsed = _logical_managed_memory_delete_key(rel)
@@ -622,6 +629,8 @@ def _evaluate_delete_safety_net(
             if char_name not in tombstone_names:
                 active_stale_keys.add(logical_key)
     for key in list(pending):
+        if scope_prefix is not None and not key.startswith(scope_prefix):
+            continue
         if key not in active_stale_keys:
             pending.pop(key, None)
 
@@ -886,6 +895,7 @@ def export_cloudsave_character_unit(
                 staged_relative_paths=set(staged_entries),
                 tombstone_names=set(),
                 cloud_state=cloud_state,
+                scoped_character_name=character_name,
                 allow_bulk_delete=allow_bulk_delete,
                 grace_seconds=effective_grace,
                 max_deletes_per_sync=effective_max_deletes,
@@ -2298,6 +2308,7 @@ def import_local_cloudsave_snapshot(
 
         delete_file_targets: set[Path] = set()
         delete_dir_targets: set[Path] = set()
+        delete_shard_dir_targets: set[Path] = set()
         for character_name in applied_character_names:
             character_dir = Path(config_manager.memory_dir) / character_name
             for filename in MANAGED_MEMORY_FILENAMES:
@@ -2307,7 +2318,9 @@ def import_local_cloudsave_snapshot(
                     delete_file_targets.add(target_path)
             fact_archive_shard_dir = character_dir / "fact_archive"
             if fact_archive_shard_dir.exists():
-                delete_dir_targets.add(fact_archive_shard_dir)
+                # Keep shard subdirectories separate from character-level delete_dir_targets
+                # so downstream recent.json cleanup never interprets "fact_archive" as a character name.
+                delete_shard_dir_targets.add(fact_archive_shard_dir)
             # Keyed local bookkeeping advances/rolls back with rewritten memories (see keyed_write_bookkeeping_paths).
             delete_file_targets |= keyed_write_bookkeeping_paths(character_dir)
             stripped_tombstones = keyed_tombstones_without_completion(character_dir)
@@ -2435,7 +2448,7 @@ def import_local_cloudsave_snapshot(
                 # Hold the recent lock across rollback backup, or pre-fence writers can
                 # persist between copy and apply, then be overwritten by stale backup on failure rollback.
                 for target_path in sorted(
-                    set(runtime_targets) | delete_file_targets | delete_dir_targets,
+                    set(runtime_targets) | delete_file_targets | delete_dir_targets | delete_shard_dir_targets,
                     key=lambda path: len(path.parts),
                 ):
                     record = {
@@ -2474,7 +2487,11 @@ def import_local_cloudsave_snapshot(
                         target_path.unlink()
                         _cleanup_empty_parent_dirs(target_path, Path(config_manager.memory_dir))
 
-                for target_path in sorted(delete_dir_targets, key=lambda path: len(path.parts), reverse=True):
+                for target_path in sorted(
+                    delete_dir_targets | delete_shard_dir_targets,
+                    key=lambda path: len(path.parts),
+                    reverse=True,
+                ):
                     # Asked AGAIN, because the answer can change after
                     # enumeration. A cross-device migration that had returned
                     # from mkdtemp() but not yet created and locked its marker

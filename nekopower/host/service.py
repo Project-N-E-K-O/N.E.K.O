@@ -1033,16 +1033,17 @@ class NekoPowerHost:
             from nekopower.runtime.transcript_io import resolve_transcript_path
 
             session_dir = Path(self.task_agents.session_dir_of(kept))
-            path = resolve_transcript_path(session_dir) or (session_dir / TRANSCRIPT_NAME)
+            logical_path = session_dir / TRANSCRIPT_NAME
             held = False
             try:
-                written = path.stat().st_size > 0
+                resolved = resolve_transcript_path(session_dir) or logical_path
+                written = resolved.stat().st_size > 0
             except FileNotFoundError:
                 written = False
             except OSError:
                 # There, and not to be looked at now: not the same as nothing said.
                 written, held = False, True
-            return path, written, (session_dir / DSH_SESSION_NAME).is_file(), held
+            return logical_path, written, (session_dir / DSH_SESSION_NAME).is_file(), held
 
         path, in_builtin, in_dsh, held = await asyncio.to_thread(place)
         if held:
@@ -1102,11 +1103,8 @@ class NekoPowerHost:
             return None
 
         def place() -> tuple[Path, bool]:
-            from nekopower.runtime.transcript_io import resolve_transcript_path
-
             session_dir = Path(self.task_agents.session_dir_of(kept))
-            resolved = resolve_transcript_path(session_dir) or (session_dir / TRANSCRIPT_NAME)
-            return resolved, (session_dir / DSH_SESSION_NAME).is_file()
+            return session_dir / TRANSCRIPT_NAME, (session_dir / DSH_SESSION_NAME).is_file()
 
         path, in_dsh = await asyncio.to_thread(place)
         try:

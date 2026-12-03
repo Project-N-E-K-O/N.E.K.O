@@ -1196,12 +1196,9 @@ class MessagingMixin:
             return {"text": text}
 
         def place() -> Any:
-            from nekopower.runtime.transcript_io import resolve_transcript_path
-
             # Where what was said is, and whether the built-in runtime keeps it there.
             session_dir = self._session_dir_of(target)
-            resolved = resolve_transcript_path(session_dir) or (session_dir / TRANSCRIPT_NAME)
-            return resolved, _in_builtin(session_dir), _in_dsh(session_dir)
+            return session_dir / TRANSCRIPT_NAME, _in_builtin(session_dir), _in_dsh(session_dir)
 
         path, in_builtin, in_dsh = await asyncio.to_thread(place)
         if not in_builtin and in_dsh:
