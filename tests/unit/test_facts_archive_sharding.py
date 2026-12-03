@@ -443,6 +443,61 @@ def test_cloudsave_materialization_skips_corrupt_and_non_list_shards(tmp_path):
     assert truncated.exists() and not_a_list.exists()
 
 
+def test_cloudsave_materialization_skips_huge_int_and_non_finite_shards(tmp_path):
+    """Shards that parse to a plain ValueError or hold NaN/Infinity are skipped too."""
+    from utils.cloudsave_runtime.staging import _materialize_facts_archive_bytes
+
+    char_dir = tmp_path / "Odd"
+    char_dir.mkdir(parents=True)
+    written = append_fact_archive_sync(
+        str(char_dir),
+        [_fact("good", "still readable", archived_at="2026-10-01T10:00:00")],
+        today=datetime(2026, 10, 1, 10, 0, 0),
+        identity_fn=_fact_scoped_identity,
+    )
+    shard_dir = char_dir / "fact_archive"
+    # Over the int-string conversion limit: json raises ValueError, not JSONDecodeError.
+    (shard_dir / "2026-10-02_aaaaaaaa.json").write_text(
+        '[{"id": "huge", "n": ' + "9" * 5000 + "}]", encoding="utf-8",
+    )
+    # Readable by json.load, but strict json.dumps(allow_nan=False) rejects it.
+    (shard_dir / "2026-10-03_bbbbbbbb.json").write_text(
+        '[{"id": "nan", "score": NaN}]', encoding="utf-8",
+    )
+
+    materialized = _materialize_facts_archive_bytes(char_dir)
+    assert materialized is not None
+    raw, sources = materialized
+    assert [row["id"] for row in json.loads(raw.decode("utf-8"))] == ["good"]
+    assert sources == [Path(written[0])]
+
+
+def test_cloudsave_materialization_warns_once_per_damaged_file_version(tmp_path, monkeypatch):
+    """Repeated summary polls do not flood the log with the same skipped shard."""
+    from utils.cloudsave_runtime import staging
+
+    char_dir = tmp_path / "Noisy"
+    shard_dir = char_dir / "fact_archive"
+    shard_dir.mkdir(parents=True)
+    bad = shard_dir / "2026-10-02_dddddddd.json"
+    bad.write_text('[{"id": "x", "text":', encoding="utf-8")
+    fake_logger = MagicMock()
+    monkeypatch.setattr(staging, "logger", fake_logger)
+    monkeypatch.setattr(staging, "_SKIPPED_FACT_ARCHIVE_WARNED", {})
+
+    for _ in range(3):
+        staging._materialize_facts_archive_bytes(char_dir)
+    assert fake_logger.warning.call_count == 1
+    assert fake_logger.debug.call_count == 2
+
+    # A new on-disk version of the file is reported again.
+    bad.write_text('[{"id": "x", "text": "still broken"', encoding="utf-8")
+    future = bad.stat().st_mtime + 60
+    os.utime(bad, (future, future))
+    staging._materialize_facts_archive_bytes(char_dir)
+    assert fake_logger.warning.call_count == 2
+
+
 def test_cloudsave_summary_and_export_survive_corrupt_fact_shard(tmp_path):
     """A truncated fact shard must not break the cloudsave summary or export."""
     from tests.unit.test_cloudsave_runtime import _make_config_manager, _write_runtime_state

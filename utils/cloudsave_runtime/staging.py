@@ -190,62 +190,46 @@ def _fact_archive_row_identity(row: dict[str, Any]) -> tuple[str, str, str, str]
     )
 
 
-def _materialize_facts_archive_bytes(character_dir: Path) -> tuple[bytes, list[Path]] | None:
-    """Materialize canonical flat ``facts_archive.json`` UTF-8 bytes from legacy + shards.
+# Files already reported as skipped, keyed by path -> (mtime_ns, size). The
+# cloudsave page polls the summary, which materializes the archive each time; a
+# damaged shard is reported once per on-disk version, repeats go to debug.
+_SKIPPED_FACT_ARCHIVE_WARNED: dict[str, tuple[int, int]] = {}
+_SKIPPED_FACT_ARCHIVE_WARNED_MAX = 512
 
-    Used by BOTH cloudsave staging (``_stage_facts_archive_file``) and local
-    fingerprint hashing (``_memory_file_hashes_from_root``) so local and cloud
-    hashes remain byte-for-byte identical after flat-to-shard migration.
 
-    A source file that is not valid JSON, or whose top level is not a list, is
-    logged and skipped, matching the best-effort read on the recall side
-    (``read_fact_archive_sync(strict=False)``). Its rows are unreadable for
-    every consumer anyway, and raising here would take down the cloudsave
-    summary, full export and single-character upload for every character.
-    The returned source list only names files whose rows were merged. Other
-    ``OSError`` values still propagate: a transient read failure must not
-    upload an archive that silently lacks a readable shard.
-    """
-    from utils.file_utils import read_json_tolerating_replace
+def _report_skipped_fact_archive_file(character_dir: Path, src: Path, reason: str) -> None:
+    """Log a skipped facts archive file at warning level once per file version."""
+    try:
+        st = src.stat()
+        version: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        version = None
+    key = str(src)
+    if version is not None and _SKIPPED_FACT_ARCHIVE_WARNED.get(key) == version:
+        logger.debug(
+            "cloudsave: still skipping facts archive file %s/%s: %s",
+            character_dir.name,
+            src.name,
+            reason,
+        )
+        return
+    if version is not None:
+        if len(_SKIPPED_FACT_ARCHIVE_WARNED) >= _SKIPPED_FACT_ARCHIVE_WARNED_MAX:
+            _SKIPPED_FACT_ARCHIVE_WARNED.clear()
+        _SKIPPED_FACT_ARCHIVE_WARNED[key] = version
+    logger.warning(
+        "cloudsave: skipping facts archive file %s/%s: %s",
+        character_dir.name,
+        src.name,
+        reason,
+    )
 
-    flat_path = character_dir / "facts_archive.json"
-    shard_paths = _list_fact_archive_shard_paths(character_dir)
-    if not shard_paths:
-        if not flat_path.is_file():
-            return None
-        return flat_path.read_bytes(), [flat_path]
 
-    candidate_files: list[Path] = []
-    if flat_path.is_file():
-        candidate_files.append(flat_path)
-    candidate_files.extend(shard_paths)
-
-    source_files: list[Path] = []
+def _merge_fact_archive_rows(loaded_files: list[tuple[Path, list[Any]]]) -> list[dict[str, Any]]:
+    """Merge archive rows across files, later copies of an identity replacing earlier ones."""
     merged: list[dict[str, Any]] = []
     positions: dict[tuple[str, str, str, str], int] = {}
-    for src in candidate_files:
-        try:
-            loaded = read_json_tolerating_replace(str(src))
-        except FileNotFoundError:
-            # Removed between listing and reading (e.g. an emptied shard was unlinked).
-            continue
-        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
-            logger.warning(
-                "cloudsave: skipping unreadable facts archive file %s/%s: %s",
-                character_dir.name,
-                src.name,
-                exc,
-            )
-            continue
-        if not isinstance(loaded, list):
-            logger.warning(
-                "cloudsave: skipping facts archive file %s/%s whose top level is %s, not a list",
-                character_dir.name,
-                src.name,
-                type(loaded).__name__,
-            )
-            continue
-        source_files.append(src)
+    for _src, loaded in loaded_files:
         for row in loaded:
             if not isinstance(row, dict):
                 continue
@@ -263,8 +247,80 @@ def _materialize_facts_archive_bytes(character_dir: Path) -> tuple[bytes, list[P
             if ident is not None:
                 positions[ident] = len(merged)
             merged.append(row)
-    payload = json.dumps(merged, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
-    return payload, source_files
+    return merged
+
+
+def _dump_fact_archive(rows: list[dict[str, Any]]) -> bytes:
+    return json.dumps(rows, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+
+
+def _materialize_facts_archive_bytes(character_dir: Path) -> tuple[bytes, list[Path]] | None:
+    """Materialize canonical flat ``facts_archive.json`` UTF-8 bytes from legacy + shards.
+
+    Used by BOTH cloudsave staging (``_stage_facts_archive_file``) and local
+    fingerprint hashing (``_memory_file_hashes_from_root``) so local and cloud
+    hashes remain byte-for-byte identical after flat-to-shard migration.
+
+    A source file that cannot be parsed (any ``ValueError`` from the JSON
+    reader, e.g. truncated JSON or an integer literal over the int-string
+    limit), whose top level is not a list, or that holds values strict JSON
+    cannot write back (``NaN`` / ``Infinity``) is logged and skipped, matching
+    the best-effort read on the recall side (``read_fact_archive_sync(strict=False)``).
+    Raising here would take down the cloudsave summary, full export and
+    single-character upload for every character. The returned source list only
+    names files whose rows were merged. Other ``OSError`` values still
+    propagate: a transient read failure must not upload an archive that
+    silently lacks a readable shard.
+    """
+    from utils.file_utils import read_json_tolerating_replace
+
+    flat_path = character_dir / "facts_archive.json"
+    shard_paths = _list_fact_archive_shard_paths(character_dir)
+    if not shard_paths:
+        if not flat_path.is_file():
+            return None
+        return flat_path.read_bytes(), [flat_path]
+
+    candidate_files: list[Path] = []
+    if flat_path.is_file():
+        candidate_files.append(flat_path)
+    candidate_files.extend(shard_paths)
+
+    loaded_files: list[tuple[Path, list[Any]]] = []
+    for src in candidate_files:
+        try:
+            loaded = read_json_tolerating_replace(str(src))
+        except FileNotFoundError:
+            # Removed between listing and reading (e.g. an emptied shard was unlinked).
+            continue
+        except (ValueError, RecursionError) as exc:
+            # ValueError covers JSONDecodeError, UnicodeDecodeError and the
+            # int-string conversion limit.
+            _report_skipped_fact_archive_file(character_dir, src, f"unreadable: {exc}")
+            continue
+        if not isinstance(loaded, list):
+            _report_skipped_fact_archive_file(
+                character_dir, src, f"top level is {type(loaded).__name__}, not a list",
+            )
+            continue
+        loaded_files.append((src, loaded))
+
+    try:
+        payload = _dump_fact_archive(_merge_fact_archive_rows(loaded_files))
+    except ValueError:
+        # Only reached when some file carries NaN / Infinity; find the culprits
+        # file by file so the common path serializes the archive once.
+        writable: list[tuple[Path, list[Any]]] = []
+        for src, loaded in loaded_files:
+            try:
+                json.dumps(loaded, allow_nan=False)
+            except ValueError as exc:
+                _report_skipped_fact_archive_file(character_dir, src, f"not strict JSON: {exc}")
+                continue
+            writable.append((src, loaded))
+        loaded_files = writable
+        payload = _dump_fact_archive(_merge_fact_archive_rows(loaded_files))
+    return payload, [src for src, _loaded in loaded_files]
 
 
 def _stage_file_copy(stage_root: Path, relative_path: str, source_path: Path) -> Path:
