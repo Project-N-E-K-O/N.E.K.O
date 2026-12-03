@@ -533,9 +533,11 @@ def is_character_profile_shared(
     """Return whether a character is allowed to participate in the shared profile.
 
     Fails closed (returns False) when ``characters_data`` is unreadable (None or
-    non-mapping). When configuration is loaded cleanly, characters without an
-    explicit ``share_user_profile`` flag default to True; never writes defaults
-    back to ``characters.json``.
+    non-mapping), when the catgirl roster field is non-mapping, or when a
+    non-empty ``character_name`` is absent from the roster (or has a non-mapping
+    entry). Configured roster characters without an explicit
+    ``share_user_profile`` flag default to True; never writes defaults back to
+    ``characters.json``.
     """
     if not isinstance(characters_data, Mapping):
         return False
@@ -546,7 +548,7 @@ def is_character_profile_shared(
         return True
     entry = catgirls.get(character_name)
     if not isinstance(entry, Mapping):
-        return True
+        return False
     raw = get_reserved(
         dict(entry),
         "share_user_profile",
@@ -647,8 +649,40 @@ def _summarize_activity_rhythm(
     return ", ".join(picked)
 
 
+def _salvage_truncated_json_array(text: str) -> list[dict[str, Any]] | None:
+    """Salvage complete JSON object elements from a truncated top-level JSON array."""
+    start = text.find("[")
+    if start < 0:
+        return None
+    first_brace = text.find("{")
+    if first_brace >= 0 and first_brace < start:
+        return None
+    decoder = json.JSONDecoder()
+    pos = start + 1
+    length = len(text)
+    salvaged: list[dict[str, Any]] = []
+    while pos < length:
+        while pos < length and text[pos] in " \t\r\n,":
+            pos += 1
+        if pos >= length or text[pos] == "]":
+            break
+        try:
+            obj, end = decoder.raw_decode(text, pos)
+        except json.JSONDecodeError:
+            break
+        if isinstance(obj, dict):
+            salvaged.append(obj)
+        pos = end
+    return salvaged if salvaged else None
+
+
 def _parse_ops_json(resp: Any) -> list[dict[str, Any]] | None:
-    """Parse a model response into a list of operation dicts, or None on failure."""
+    """Parse a model response into a list of operation dicts, or None on failure.
+
+    When an oversized response is truncated mid-array, salvages any complete
+    JSON object entries preceding the truncation point instead of discarding the
+    whole batch and repeating the same failure daily.
+    """
     raw = getattr(resp, "content", resp)
     if not isinstance(raw, str):
         return None
@@ -659,7 +693,7 @@ def _parse_ops_json(resp: Any) -> list[dict[str, Any]] | None:
     try:
         parsed = robust_json_loads(text)
     except Exception:
-        return None
+        return _salvage_truncated_json_array(text)
     if not isinstance(parsed, list):
         return None
     return [item for item in parsed if isinstance(item, dict)]
@@ -670,6 +704,8 @@ class UserProfileStore:
 
     def __init__(self, config_manager=None) -> None:
         self._config_manager = config_manager or get_config_manager()
+        self._last_incremental_attempt_mem: float | None = None
+        self._last_weekly_attempt_mem: float | None = None
 
     @property
     def profile_path(self) -> str:
@@ -1394,6 +1430,8 @@ class UserProfileStore:
     @staticmethod
     def _serialize_profile_for_prompt_with_sources(
         profile: Mapping[str, Any],
+        *,
+        exclude_chars: set[str] | frozenset[str] = frozenset(),
     ) -> tuple[str, set[str]]:
         """Serialize current profile sections round-robin and collect shown source keys.
 
@@ -1403,41 +1441,55 @@ class UserProfileStore:
         in incremental synthesis or weekly calibration prompts. Also returns the
         ``source_keys`` backing every profile entry actually rendered into the
         prompt so commit-time provenance verification covers ``CURRENT_PROFILE``
-        as well as ``NEW_EVIDENCE``.
+        as well as ``NEW_EVIDENCE``. Entries backed by any character in
+        ``exclude_chars`` (e.g. unreadable or recovering characters) are omitted
+        from ``CURRENT_PROFILE`` so unverified traits are never sent to the
+        external LLM and never block synthesis for healthy characters.
         """
+        def _entry_excluded(skeys: list[str]) -> bool:
+            if not exclude_chars:
+                return False
+            return any(_source_key_character(sk) in exclude_chars for sk in skeys)
+
+        def _collect_rows(
+            entries: Any,
+            formatter: Callable[[Mapping[str, Any]], str],
+        ) -> list[tuple[str, list[str]]]:
+            rows: list[tuple[str, list[str]]] = []
+            for entry in (entries or []):
+                skeys = _normalize_str_list(entry.get("source_keys"), limit=12)
+                if _entry_excluded(skeys):
+                    continue
+                rows.append((formatter(entry), skeys))
+            return rows
+
         section_rows: list[list[tuple[str, list[str]]]] = [
-            [
-                (
-                    f"[identity|{entry['id']}] {entry['text']} (conf={entry.get('confidence', 0.7)})",
-                    _normalize_str_list(entry.get("source_keys"), limit=12),
-                )
-                for entry in (profile.get("identity") or [])
-            ],
-            [
-                (
+            _collect_rows(
+                profile.get("identity"),
+                lambda entry: f"[identity|{entry['id']}] {entry['text']} (conf={entry.get('confidence', 0.7)})",
+            ),
+            _collect_rows(
+                profile.get("interests"),
+                lambda entry: (
                     f"[interests|{entry['id']}] {entry['topic']} "
                     f"({entry.get('polarity', 'positive')}, heat={entry.get('heat', 0.6)})"
-                    + (f" - {entry['why']}" if entry.get("why") else ""),
-                    _normalize_str_list(entry.get("source_keys"), limit=12),
-                )
-                for entry in (profile.get("interests") or [])
-            ],
-            [
-                (
+                    + (f" - {entry['why']}" if entry.get("why") else "")
+                ),
+            ),
+            _collect_rows(
+                profile.get("communication_style"),
+                lambda entry: (
                     f"[communication_style|{entry['id']}] {entry['text']} "
-                    f"(conf={entry.get('confidence', 0.7)})",
-                    _normalize_str_list(entry.get("source_keys"), limit=12),
-                )
-                for entry in (profile.get("communication_style") or [])
-            ],
-            [
-                (
+                    f"(conf={entry.get('confidence', 0.7)})"
+                ),
+            ),
+            _collect_rows(
+                profile.get("active_concerns"),
+                lambda entry: (
                     f"[active_concerns|{entry['id']}] {entry['text']} "
-                    f"(ttl_days={entry.get('ttl_days', USER_PROFILE_CONCERN_DEFAULT_TTL_DAYS)})",
-                    _normalize_str_list(entry.get("source_keys"), limit=12),
-                )
-                for entry in (profile.get("active_concerns") or [])
-            ],
+                    f"(ttl_days={entry.get('ttl_days', USER_PROFILE_CONCERN_DEFAULT_TTL_DAYS)})"
+                ),
+            ),
         ]
         non_empty = [rows for rows in section_rows if rows]
         if not non_empty:
@@ -1701,7 +1753,13 @@ class UserProfileStore:
 
             last_at = _as_float(profile["meta"].get("last_incremental_at"))
             last_attempt = _as_float(profile["meta"].get("last_incremental_attempt_at"))
-            last_refs = [v for v in (last_at, last_attempt) if v is not None]
+            mem_attempt = (
+                self._last_incremental_attempt_mem
+                if self._last_incremental_attempt_mem is not None
+                and self._last_incremental_attempt_mem <= ts + 60.0
+                else None
+            )
+            last_refs = [v for v in (last_at, last_attempt, mem_attempt) if v is not None]
             if (
                 last_refs
                 and ts - max(last_refs) < USER_PROFILE_INCREMENTAL_INTERVAL_HOURS * _HOUR_SECONDS
@@ -1725,7 +1783,9 @@ class UserProfileStore:
 
             lang = await asyncio.to_thread(self._detect_prompt_lang, evidence)
             current_block, shown_profile_skeys = await asyncio.to_thread(
-                self._serialize_profile_for_prompt_with_sources, profile,
+                lambda: self._serialize_profile_for_prompt_with_sources(
+                    profile, exclude_chars=recovering_chars,
+                ),
             )
             evidence_block, shown_ev_map, shown_skeys = await asyncio.to_thread(
                 self._serialize_evidence_for_prompt,
@@ -1771,13 +1831,14 @@ class UserProfileStore:
             if ops is _PRECONDITION_CANCELLED:
                 return {"skipped": cancel_reason[0], "purged": purged}
             if ops is None:
-                def _record_inc_attempt() -> None:
+                def _record_inc_attempt() -> bool:
                     with _file_lock_for(self.profile_path):
                         fresh = self._read_unlocked(now=ts)
                         fresh["meta"]["last_incremental_attempt_at"] = ts
-                        self._write_unlocked(fresh)
+                        return self._write_unlocked(fresh)
 
-                await asyncio.to_thread(_record_inc_attempt)
+                attempt_saved = await asyncio.to_thread(_record_inc_attempt)
+                self._last_incremental_attempt_mem = None if attempt_saved else ts
                 return {"failed": True, "purged": purged}
 
             def _commit() -> dict[str, Any]:
@@ -1864,6 +1925,7 @@ class UserProfileStore:
             outcome = await asyncio.to_thread(_commit)
             if "skipped" in outcome:
                 return outcome
+            self._last_incremental_attempt_mem = None if outcome.get("saved") else ts
             logger.info(
                 "[UserProfile] incremental done fp=%s ev=%d shown=%d added=%d refined=%d weakened=%d expired=%d rejected=%d purged=%d saved=%s",
                 fingerprint[:8],
@@ -1911,12 +1973,21 @@ class UserProfileStore:
             profile = await self.aload_profile(now=ts)
             last_weekly = _as_float(profile["meta"].get("last_weekly_at"))
             last_weekly_attempt = _as_float(profile["meta"].get("last_weekly_attempt_at"))
+            mem_weekly_attempt = (
+                self._last_weekly_attempt_mem
+                if self._last_weekly_attempt_mem is not None
+                and self._last_weekly_attempt_mem <= ts + 60.0
+                else None
+            )
+            weekly_attempt_refs = [
+                v for v in (last_weekly_attempt, mem_weekly_attempt) if v is not None
+            ]
             if (
                 last_weekly is not None
                 and ts - last_weekly < USER_PROFILE_WEEKLY_INTERVAL_DAYS * _DAY_SECONDS
             ) or (
-                last_weekly_attempt is not None
-                and ts - last_weekly_attempt
+                weekly_attempt_refs
+                and ts - max(weekly_attempt_refs)
                 < USER_PROFILE_INCREMENTAL_INTERVAL_HOURS * _HOUR_SECONDS
             ):
                 return {"skipped": "cooldown"}
@@ -1967,8 +2038,12 @@ class UserProfileStore:
 
             lang = await asyncio.to_thread(self._detect_prompt_lang, evidence)
             current_block, shown_profile_skeys = await asyncio.to_thread(
-                self._serialize_profile_for_prompt_with_sources, profile,
+                lambda: self._serialize_profile_for_prompt_with_sources(
+                    profile, exclude_chars=recovering_chars,
+                ),
             )
+            if current_block == "(empty)":
+                return {"skipped": "empty_profile", "purged": purged}
             evidence_block, shown_ev_map, _ = await asyncio.to_thread(
                 self._serialize_evidence_for_prompt,
                 evidence,
@@ -2011,13 +2086,14 @@ class UserProfileStore:
             if ops is _PRECONDITION_CANCELLED:
                 return {"skipped": cancel_reason[0], "purged": purged}
             if ops is None:
-                def _record_weekly_attempt() -> None:
+                def _record_weekly_attempt() -> bool:
                     with _file_lock_for(self.profile_path):
                         fresh = self._read_unlocked(now=ts)
                         fresh["meta"]["last_weekly_attempt_at"] = ts
-                        self._write_unlocked(fresh)
+                        return self._write_unlocked(fresh)
 
-                await asyncio.to_thread(_record_weekly_attempt)
+                attempt_saved = await asyncio.to_thread(_record_weekly_attempt)
+                self._last_weekly_attempt_mem = None if attempt_saved else ts
                 return {"failed": True, "purged": purged}
 
             def _commit() -> dict[str, Any]:
@@ -2083,6 +2159,7 @@ class UserProfileStore:
             outcome = await asyncio.to_thread(_commit)
             if "skipped" in outcome:
                 return outcome
+            self._last_weekly_attempt_mem = None if outcome.get("saved") else ts
             logger.info(
                 "[UserProfile] weekly calibration done refined=%d weakened=%d expired=%d rejected=%d purged=%d saved=%s",
                 outcome.get("refined", 0),
@@ -2276,22 +2353,14 @@ class UserProfileStore:
         )
         return filtered
 
-    def render_for_dialog(
+    def _format_dialog_from_profile(
         self,
-        lang: str = "zh",
+        profile: Mapping[str, Any],
+        norm_lang: str,
         *,
-        character_name: str | None = None,
-        characters_data: Mapping[str, Any] | None = None,
+        chars: Mapping[str, Any],
         master_card: Mapping[str, Any] | None = None,
-        now: float | None = None,
     ) -> str:
-        """Render the main-dialog ``/new_dialog`` slice (<= 250 tokens)."""
-        chars = characters_data if characters_data is not None else self._load_characters_readonly()
-        if chars is None or (character_name and not is_character_profile_shared(chars, character_name)):
-            return ""
-        profile = self._load_validated_profile_for_render(chars=chars, now=now)
-        norm_lang = normalize_user_profile_locale(lang)
-
         has_synthesized = bool(
             profile["identity"]
             or profile["communication_style"]
@@ -2330,23 +2399,14 @@ class UserProfileStore:
             max_tokens=USER_PROFILE_DIALOG_RENDER_MAX_TOKENS,
         )
 
-    def render_for_proactive_phase1(
+    def _format_proactive_p1_from_profile(
         self,
-        lang: str = "zh",
-        *,
-        character_name: str | None = None,
-        characters_data: Mapping[str, Any] | None = None,
-        now: float | None = None,
+        profile: Mapping[str, Any],
+        norm_lang: str,
     ) -> str:
-        """Render the proactive Phase 1 slice (interests & fatigue zones, <= 200 tokens)."""
-        chars = characters_data if characters_data is not None else self._load_characters_readonly()
-        if chars is None or (character_name and not is_character_profile_shared(chars, character_name)):
-            return ""
-        profile = self._load_validated_profile_for_render(chars=chars, now=now)
         interests = profile["interests"]
         if not interests:
             return ""
-        norm_lang = normalize_user_profile_locale(lang)
         likes = [
             f"{it['topic']} ({it['why']})" if it.get("why") else it["topic"]
             for it in interests if it.get("polarity") == "positive"
@@ -2370,6 +2430,69 @@ class UserProfileStore:
             max_tokens=USER_PROFILE_PROACTIVE_P1_RENDER_MAX_TOKENS,
         )
 
+    def _format_proactive_p2_from_profile(
+        self,
+        profile: Mapping[str, Any],
+        norm_lang: str,
+        *,
+        chars: Mapping[str, Any],
+    ) -> str:
+        rhythm_summary = _summarize_activity_rhythm(
+            profile["activity_rhythm"], norm_lang, characters_data=chars,
+        )
+        if not rhythm_summary:
+            return ""
+        groups: list[tuple[str, list[str]]] = [
+            (
+                get_user_profile_group_label("rhythm", norm_lang),
+                [rhythm_summary],
+            ),
+        ]
+        return self._render_grouped_section(
+            "proactive_p2",
+            groups,
+            lang=norm_lang,
+            max_tokens=USER_PROFILE_PROACTIVE_P2_RENDER_MAX_TOKENS,
+        )
+
+    def render_for_dialog(
+        self,
+        lang: str = "zh",
+        *,
+        character_name: str | None = None,
+        characters_data: Mapping[str, Any] | None = None,
+        master_card: Mapping[str, Any] | None = None,
+        now: float | None = None,
+    ) -> str:
+        """Render the main-dialog ``/new_dialog`` slice (<= 250 tokens)."""
+        chars = characters_data if characters_data is not None else self._load_characters_readonly()
+        if chars is None or (character_name and not is_character_profile_shared(chars, character_name)):
+            return ""
+        profile = self._load_validated_profile_for_render(chars=chars, now=now)
+        return self._format_dialog_from_profile(
+            profile,
+            normalize_user_profile_locale(lang),
+            chars=chars,
+            master_card=master_card,
+        )
+
+    def render_for_proactive_phase1(
+        self,
+        lang: str = "zh",
+        *,
+        character_name: str | None = None,
+        characters_data: Mapping[str, Any] | None = None,
+        now: float | None = None,
+    ) -> str:
+        """Render the proactive Phase 1 slice (interests & fatigue zones, <= 200 tokens)."""
+        chars = characters_data if characters_data is not None else self._load_characters_readonly()
+        if chars is None or (character_name and not is_character_profile_shared(chars, character_name)):
+            return ""
+        profile = self._load_validated_profile_for_render(chars=chars, now=now)
+        return self._format_proactive_p1_from_profile(
+            profile, normalize_user_profile_locale(lang),
+        )
+
     def render_for_proactive_phase2(
         self,
         lang: str = "zh",
@@ -2389,24 +2512,45 @@ class UserProfileStore:
         if chars is None or (character_name and not is_character_profile_shared(chars, character_name)):
             return ""
         profile = self.load_profile(now=now)
+        return self._format_proactive_p2_from_profile(
+            profile, normalize_user_profile_locale(lang), chars=chars,
+        )
+
+    def render_all_slices(
+        self,
+        lang: str = "zh",
+        *,
+        character_name: str | None = None,
+        characters_data: Mapping[str, Any] | None = None,
+        master_card: Mapping[str, Any] | None = None,
+        now: float | None = None,
+        include_dialog: bool = True,
+    ) -> dict[str, Any]:
+        """Render requested user-profile slices from a single validated disk scan."""
+        chars = characters_data if characters_data is not None else self._load_characters_readonly()
+        if chars is None or not is_character_profile_shared(chars, character_name):
+            return {
+                "enabled": False,
+                "dialog": "",
+                "proactive_p1": "",
+                "proactive_p2": "",
+            }
         norm_lang = normalize_user_profile_locale(lang)
-        rhythm_summary = _summarize_activity_rhythm(
-            profile["activity_rhythm"], norm_lang, characters_data=chars,
-        )
-        if not rhythm_summary:
-            return ""
-        groups: list[tuple[str, list[str]]] = [
-            (
-                get_user_profile_group_label("rhythm", norm_lang),
-                [rhythm_summary],
+        profile = self._load_validated_profile_for_render(chars=chars, now=now)
+        return {
+            "enabled": True,
+            "dialog": (
+                self._format_dialog_from_profile(
+                    profile, norm_lang, chars=chars, master_card=master_card,
+                )
+                if include_dialog
+                else ""
             ),
-        ]
-        return self._render_grouped_section(
-            "proactive_p2",
-            groups,
-            lang=norm_lang,
-            max_tokens=USER_PROFILE_PROACTIVE_P2_RENDER_MAX_TOKENS,
-        )
+            "proactive_p1": self._format_proactive_p1_from_profile(profile, norm_lang),
+            "proactive_p2": self._format_proactive_p2_from_profile(
+                profile, norm_lang, chars=chars,
+            ),
+        }
 
     async def arender_for_dialog(
         self,
@@ -2426,6 +2570,27 @@ class UserProfileStore:
             now=now,
         )
 
+    async def arender_all_slices(
+        self,
+        lang: str = "zh",
+        *,
+        character_name: str | None = None,
+        characters_data: Mapping[str, Any] | None = None,
+        master_card: Mapping[str, Any] | None = None,
+        now: float | None = None,
+        include_dialog: bool = True,
+    ) -> dict[str, Any]:
+        """Return ``{enabled, dialog, proactive_p1, proactive_p2}`` in a single scan."""
+        return await asyncio.to_thread(
+            self.render_all_slices,
+            lang,
+            character_name=character_name,
+            characters_data=characters_data,
+            master_card=master_card,
+            now=now,
+            include_dialog=include_dialog,
+        )
+
     async def arender_proactive_slices(
         self,
         lang: str = "zh",
@@ -2435,18 +2600,15 @@ class UserProfileStore:
         now: float | None = None,
     ) -> dict[str, Any]:
         """Return ``{enabled, proactive_p1, proactive_p2}`` for proactive chat in one read."""
-        def _build() -> dict[str, Any]:
-            chars = characters_data if characters_data is not None else self._load_characters_readonly()
-            if chars is None or not is_character_profile_shared(chars, character_name):
-                return {"enabled": False, "proactive_p1": "", "proactive_p2": ""}
-            return {
-                "enabled": True,
-                "proactive_p1": self.render_for_proactive_phase1(
-                    lang, character_name=character_name, characters_data=chars, now=now,
-                ),
-                "proactive_p2": self.render_for_proactive_phase2(
-                    lang, character_name=character_name, characters_data=chars, now=now,
-                ),
-            }
-
-        return await asyncio.to_thread(_build)
+        result = await self.arender_all_slices(
+            lang,
+            character_name=character_name,
+            characters_data=characters_data,
+            now=now,
+            include_dialog=False,
+        )
+        return {
+            "enabled": result["enabled"],
+            "proactive_p1": result["proactive_p1"],
+            "proactive_p2": result["proactive_p2"],
+        }

@@ -788,6 +788,23 @@ async def _periodic_idle_maintenance_loop():
 _last_user_profile_idle_check_mono: float | None = None
 
 
+async def _ais_user_profile_write_fenced() -> bool:
+    """Return True when cloudsave maintenance/bootstrap write fence blocks persistence."""
+    if runtime._memory_storage_blocked_after_init:
+        return True
+    from utils import cloudsave_runtime
+
+    try:
+        return bool(
+            await asyncio.to_thread(
+                cloudsave_runtime.is_write_fence_active, runtime._config_manager,
+            )
+        )
+    except Exception as exc:
+        logger.debug(f"[IdleMaint] 读取写入围栏失败，跳过用户画像维护: {exc}")
+        return True
+
+
 async def _maintain_shared_user_profile() -> None:
     """Run watermark-gated incremental and weekly calibration for the shared user profile."""
     global _last_user_profile_idle_check_mono
@@ -795,6 +812,8 @@ async def _maintain_shared_user_profile() -> None:
 
     store = getattr(runtime, "user_profile_store", None)
     if store is None:
+        return
+    if await _ais_user_profile_write_fenced():
         return
     if not await gates._ais_powerful_memory_enabled() or not gates._is_idle():
         return
@@ -808,6 +827,8 @@ async def _maintain_shared_user_profile() -> None:
     _last_user_profile_idle_check_mono = now_mono
 
     async def _can_start_model_call() -> bool:
+        if await _ais_user_profile_write_fenced():
+            return False
         return bool(await gates._ais_powerful_memory_enabled() and gates._is_idle())
 
     await store.amaintain_incremental(should_call_model=_can_start_model_call)

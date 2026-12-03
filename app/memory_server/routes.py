@@ -671,11 +671,16 @@ async def api_followup_topics(lanlan_name: str):
 
 
 @app.get("/user_profile/{lanlan_name}")
-async def api_user_profile(lanlan_name: str, lang: str | None = None):
+async def api_user_profile(
+    lanlan_name: str,
+    lang: str | None = None,
+    include_dialog: bool = True,
+):
     """Return read-only, token-budgeted shared user-profile slices for this character.
 
     Respects per-character ``share_user_profile`` opt-out and is never gated by
     screen/OS privacy mode (built solely from private-chat dialogue memory).
+    Shares a single validated profile load across all requested slices.
     """
     lanlan_name = validate_lanlan_name(lanlan_name)
     store = getattr(runtime, "user_profile_store", None)
@@ -688,15 +693,10 @@ async def api_user_profile(lanlan_name: str, lang: str | None = None):
         }
     resolved_lang = _normalize_memory_prompt_lang(_activate_request_language(lang))
     try:
-        slices = await store.arender_proactive_slices(
-            resolved_lang, character_name=lanlan_name,
-        )
-        dialog_slice = (
-            await store.arender_for_dialog(
-                resolved_lang, character_name=lanlan_name,
-            )
-            if slices.get("enabled")
-            else ""
+        slices = await store.arender_all_slices(
+            resolved_lang,
+            character_name=lanlan_name,
+            include_dialog=include_dialog,
         )
     except Exception as e:
         logger.debug(f"[UserProfileAPI] {lanlan_name}: 画像切片读取失败: {type(e).__name__}")
@@ -708,7 +708,7 @@ async def api_user_profile(lanlan_name: str, lang: str | None = None):
         }
     return {
         "enabled": bool(slices.get("enabled")),
-        "dialog": dialog_slice,
+        "dialog": str(slices.get("dialog") or ""),
         "proactive_p1": str(slices.get("proactive_p1") or ""),
         "proactive_p2": str(slices.get("proactive_p2") or ""),
     }

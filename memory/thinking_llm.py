@@ -258,14 +258,22 @@ async def ainvoke_thinking(
     call_timeout: float = effective_timeout
 
     while True:
-        if before_invoke is not None and not await before_invoke():
-            raise ThinkingCallCancelled()
+        if before_invoke is not None:
+            if not await before_invoke():
+                raise ThinkingCallCancelled()
+            call_timeout = deadline - time.monotonic()
+            if call_timeout <= 0:
+                raise TimeoutError(f"{call_label}: timeout budget exhausted during before_invoke")
         output_cap = caps[step]
         llm = await _acreate(api_config, timeout=call_timeout, output_cap=output_cap)
         try:
             try:
-                if before_invoke is not None and not await before_invoke():
-                    raise ThinkingCallCancelled()
+                if before_invoke is not None:
+                    if not await before_invoke():
+                        raise ThinkingCallCancelled()
+                    call_timeout = deadline - time.monotonic()
+                    if call_timeout <= 0:
+                        raise TimeoutError(f"{call_label}: timeout budget exhausted during before_invoke")
                 response = await asyncio.wait_for(
                     llm.ainvoke(prompt),  # noqa: LLM_INPUT_BUDGET  # caller passes an already budgeted prompt.
                     timeout=call_timeout,

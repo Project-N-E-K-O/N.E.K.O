@@ -309,8 +309,13 @@ USER_PROFILE_SYNTHESIS_CURRENT_MAX_TOKENS = 1200
 USER_PROFILE_SYNTHESIS_EVIDENCE_MAX_TOKENS = 2400
 """Token budget for private-chat user evidence fed into dialectic synthesis."""
 
-USER_PROFILE_INCREMENTAL_MAX_OUTPUT_TOKENS = 800
-"""Output token budget for the incremental dialectic synthesis call."""
+USER_PROFILE_INCREMENTAL_MAX_OUTPUT_TOKENS = 4096
+"""Output token budget for the incremental dialectic synthesis call.
+
+Matches ``LLM_OUTPUT_GUARD_MAX_TOKENS`` so heavy first-time corpora and
+reasoning models that bill thinking tokens against ``max_completion_tokens``
+do not truncate mid-JSON-array and loop daily failures.
+"""
 
 USER_PROFILE_IDLE_CHECK_INTERVAL_SECONDS = 600
 """Minimum interval (seconds) between idle-loop user-profile disk scans."""

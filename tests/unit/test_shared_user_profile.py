@@ -2391,6 +2391,361 @@ def test_weekly_thinking_gate_cancels_after_client_create_and_before_transient_r
     assert store.load_profile(now=_T0 + 9 * _DAY + 10)["meta"]["last_weekly_attempt_at"] is None
 
 
+def test_truncated_incremental_output_salvages_complete_ops_and_budget_matches_guard(
+    tmp_path, monkeypatch,
+):
+    from config import LLM_OUTPUT_GUARD_MAX_TOKENS, USER_PROFILE_INCREMENTAL_MAX_OUTPUT_TOKENS
+    from config.prompts.prompts_user_profile import (
+        USER_PROFILE_INCREMENTAL_PROMPT,
+        USER_PROFILE_LOCALES,
+    )
+    from memory.user_profile import _parse_ops_json
+
+    assert USER_PROFILE_INCREMENTAL_MAX_OUTPUT_TOKENS >= LLM_OUTPUT_GUARD_MAX_TOKENS
+    for loc in USER_PROFILE_LOCALES:
+        assert "12" in USER_PROFILE_INCREMENTAL_PROMPT[loc]
+
+    # Truncated JSON array mid-object salvages the complete preceding entries.
+    truncated_payload = (
+        '[{"section": "interests", "op": "add", "topic": "胶片摄影", '
+        '"polarity": "positive", "heat": 0.8, "why": "多次聊起胶卷冲洗", "evidence_ids": ["ev_1"]}, '
+        '{"section": "identity", "op": "add", "text": "后端工程师", "evidence_ids": ["ev_2"]}, '
+        '{"section": "communication_style", "op": "add", "text": "聊技术时偏'
+    )
+    salvaged = _parse_ops_json(SimpleNamespace(content=truncated_payload))
+    assert isinstance(salvaged, list) and len(salvaged) == 2
+    assert salvaged[0]["topic"] == "胶片摄影"
+    assert salvaged[1]["text"] == "后端工程师"
+
+    # Completely broken / non-array / zero-complete-object outputs still fail cleanly.
+    assert _parse_ops_json(SimpleNamespace(content='[{"section": "identity", "op": "ad')) is None
+    assert _parse_ops_json(SimpleNamespace(content='{"broken": [{"a": 1}')) is None
+    assert _parse_ops_json(SimpleNamespace(content="not json at all")) is None
+
+    # End-to-end incremental run applies salvaged ops and advances watermark.
+    chars = {"主人": {"档案名": "阿明"}, "猫娘": {"小天": {}}}
+    store = _make_store(tmp_path, characters=chars)
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "p1", "text": "热爱胶片摄影和暗房冲洗"},
+                {"id": "p2", "text": "从事后端工程开发"},
+                {"id": "p3", "text": "聊技术时偏好直接给结论"},
+                {"id": "p4", "text": "周末常去爬山"},
+            ],
+        },
+    })
+
+    async def fake_llm(prompt):
+        return _parse_ops_json(SimpleNamespace(content=truncated_payload))
+
+    monkeypatch.setattr(store, "_acall_incremental_model", fake_llm)
+    res = asyncio.run(store.amaintain_incremental(now=_T0))
+    assert res.get("saved") is True
+    assert res.get("added") == 2
+    prof = store.load_profile(now=_T0 + 60)
+    assert any(it["topic"] == "胶片摄影" for it in prof["interests"])
+    assert any(it["text"] == "后端工程师" for it in prof["identity"])
+
+
+def test_recovering_character_does_not_stall_healthy_characters_in_incremental_or_weekly(
+    tmp_path, monkeypatch,
+):
+    chars = {"主人": {"档案名": "阿明"}, "猫娘": {"小天": {}, "小雪": {}}}
+    store = _make_store(tmp_path, characters=chars)
+
+    # Seed healthy character 小天 (4 facts) + character 小雪 with corrupted facts.json (recovering).
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "a1", "text": "喜欢写 Rust 工具"},
+                {"id": "a2", "text": "周末去公园慢跑"},
+                {"id": "a3", "text": "习惯喝手冲浅烘咖啡"},
+                {"id": "a4", "text": "偏好直接讨论方案细节"},
+            ],
+        },
+    })
+    snow_dir = tmp_path / "小雪"
+    snow_dir.mkdir(parents=True, exist_ok=True)
+    (snow_dir / "facts.json").write_text("{corrupt json", encoding="utf-8")
+
+    # Existing profile already carries a trait backed by recovering character 小雪.
+    snow_skey = "小雪|fact:master|deadbeef1234"
+    prof = store.load_profile(now=_T0)
+    prof["identity"].append({
+        "id": "id_snow",
+        "text": "小雪记录的旧背景",
+        "confidence": 0.8,
+        "evidence_ids": ["ev_old"],
+        "source_keys": [snow_skey],
+        "updated_at": _T0 - _DAY,
+    })
+    with open(store.profile_path, "w", encoding="utf-8") as f:
+        json.dump(prof, f, ensure_ascii=False)
+
+    # 1. Incremental synthesis MUST NOT stall with sources_changed; 小雪's trait is omitted
+    # from CURRENT_PROFILE (never sent to LLM) yet preserved on disk while 小天 synthesizes!
+    inc_prompts: list[str] = []
+
+    async def fake_inc(prompt, **kwargs):
+        inc_prompts.append(prompt)
+        return [{
+            "section": "interests",
+            "op": "add",
+            "topic": "Rust 开发",
+            "polarity": "positive",
+            "heat": 0.85,
+            "why": "喜欢写 Rust 工具",
+            "evidence_ids": ["ev_1"],
+        }]
+
+    monkeypatch.setattr(store, "_acall_incremental_model", fake_inc)
+    res_inc = asyncio.run(store.amaintain_incremental(now=_T0 + 2 * _DAY))
+    assert res_inc.get("saved") is True
+    assert res_inc.get("added") == 1
+    assert len(inc_prompts) == 1
+    assert "小雪记录的旧背景" not in inc_prompts[0]
+    saved_after_inc = store.load_profile(now=_T0 + 2 * _DAY + 10)
+    assert any(it["id"] == "id_snow" for it in saved_after_inc["identity"])
+    assert any(it["topic"] == "Rust 开发" for it in saved_after_inc["interests"])
+
+    # 2. Weekly calibration ALSO proceeds for healthy 小天 traits without exposing 小雪's recovering trait.
+    week_prompts: list[str] = []
+
+    async def fake_week(prompt, **kwargs):
+        week_prompts.append(prompt)
+        return []
+
+    monkeypatch.setattr(store, "_acall_weekly_model", fake_week)
+    res_week = asyncio.run(store.amaintain_weekly(now=_T0 + 10 * _DAY))
+    assert res_week.get("saved") is True
+    assert len(week_prompts) == 1
+    assert "小雪记录的旧背景" not in week_prompts[0]
+    assert "Rust 开发" in week_prompts[0]
+
+    # 3. If ONLY recovering character's traits exist, weekly skips cleanly with empty_profile (0 LLM).
+    only_recovering = store.load_profile(now=_T0 + 18 * _DAY)
+    only_recovering["interests"] = []
+    only_recovering["meta"]["last_weekly_at"] = _T0
+    with open(store.profile_path, "w", encoding="utf-8") as f:
+        json.dump(only_recovering, f, ensure_ascii=False)
+    res_week_empty = asyncio.run(store.amaintain_weekly(now=_T0 + 20 * _DAY))
+    assert res_week_empty.get("skipped") == "empty_profile"
+    assert len(week_prompts) == 1
+
+
+def test_write_failure_sets_in_memory_cooldown_and_write_fence_skips_idle_maintenance(
+    tmp_path, monkeypatch,
+):
+    from app.memory_server import evidence_loops, gates, runtime
+    from utils import cloudsave_runtime
+
+    chars = {"主人": {"档案名": "阿明"}, "猫娘": {"小天": {}}}
+    store = _make_store(tmp_path, characters=chars)
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "p1", "text": "喜欢听爵士乐"},
+                {"id": "p2", "text": "周末去骑行"},
+                {"id": "p3", "text": "在深圳工作"},
+                {"id": "p4", "text": "爱喝手冲咖啡"},
+            ],
+        },
+    })
+
+    # 1. Incremental disk write fails (returns False) -> next idle tick 10 min later MUST hit cooldown!
+    inc_calls = [0]
+
+    async def fake_inc(prompt, **kwargs):
+        inc_calls[0] += 1
+        return [{
+            "section": "interests",
+            "op": "add",
+            "topic": "爵士乐",
+            "polarity": "positive",
+            "heat": 0.8,
+            "why": "经常听",
+            "evidence_ids": ["ev_1"],
+        }]
+
+    orig_write = store._write_unlocked
+    monkeypatch.setattr(store, "_acall_incremental_model", fake_inc)
+    monkeypatch.setattr(store, "_write_unlocked", lambda profile: False)
+
+    r1 = asyncio.run(store.amaintain_incremental(now=_T0))
+    assert r1.get("saved") is False
+    assert inc_calls[0] == 1
+
+    # 10 minutes later (next idle check) -> blocked by in-memory cooldown, 0 extra LLM calls!
+    r2 = asyncio.run(store.amaintain_incremental(now=_T0 + 600))
+    assert r2.get("skipped") == "cooldown"
+    assert inc_calls[0] == 1
+
+    # 25 hours later with disk writable again -> succeeds and clears in-memory cooldown.
+    monkeypatch.setattr(store, "_write_unlocked", orig_write)
+    r3 = asyncio.run(store.amaintain_incremental(now=_T0 + 25 * _HOUR))
+    assert r3.get("saved") is True
+    assert inc_calls[0] == 2
+
+    # 2. Weekly disk write fails -> next tick 10 min later hits in-memory cooldown (0 extra LLM calls).
+    week_calls = [0]
+
+    async def fake_week(prompt, **kwargs):
+        week_calls[0] += 1
+        return []
+
+    monkeypatch.setattr(store, "_acall_weekly_model", fake_week)
+    monkeypatch.setattr(store, "_write_unlocked", lambda profile: False)
+
+    t_week = _T0 + 10 * _DAY
+    w1 = asyncio.run(store.amaintain_weekly(now=t_week))
+    assert w1.get("saved") is False
+    assert week_calls[0] == 1
+    w2 = asyncio.run(store.amaintain_weekly(now=t_week + 600))
+    assert w2.get("skipped") == "cooldown"
+    assert week_calls[0] == 1
+
+    # 3. Cloudsave write fence active -> _maintain_shared_user_profile skips before calling store.
+    inc_spy = AsyncMock(return_value={"skipped": "cooldown"})
+    week_spy = AsyncMock(return_value={"skipped": "cooldown"})
+    monkeypatch.setattr(
+        runtime,
+        "user_profile_store",
+        SimpleNamespace(amaintain_incremental=inc_spy, amaintain_weekly=week_spy),
+    )
+    monkeypatch.setattr(gates, "_is_idle", lambda: True)
+    monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(evidence_loops, "_last_user_profile_idle_check_mono", None)
+    monkeypatch.setattr(cloudsave_runtime, "is_write_fence_active", lambda cm: True)
+
+    asyncio.run(evidence_loops._maintain_shared_user_profile())
+    assert inc_spy.await_count == 0
+    assert week_spy.await_count == 0
+
+
+def test_api_user_profile_single_scan_include_dialog_and_unknown_character_fail_closed(
+    tmp_path, monkeypatch,
+):
+    from app.memory_server import routes, runtime
+
+    chars = {"主人": {"档案名": "阿明"}, "猫娘": {"小天": {}}}
+    store = _make_store(tmp_path, characters=chars)
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {"facts": [{"id": "p1", "text": "喜欢猫和独立游戏"}]},
+    })
+    ev, _, _, _ = store._collect_private_evidence_with_state(characters_data=chars)
+    skey = ev[0]["source_key"]
+    prof = store.load_profile(now=_T0)
+    prof["identity"].append({
+        "id": "id_1",
+        "text": "独立开发者",
+        "confidence": 0.9,
+        "evidence_ids": ["ev_1"],
+        "source_keys": [skey],
+        "updated_at": _T0,
+    })
+    prof["interests"].append({
+        "id": "int_1",
+        "topic": "独立游戏",
+        "polarity": "positive",
+        "heat": 0.9,
+        "why": "经常聊起",
+        "evidence_ids": ["ev_1"],
+        "source_keys": [skey],
+        "updated_at": _T0,
+    })
+    with open(store.profile_path, "w", encoding="utf-8") as f:
+        json.dump(prof, f, ensure_ascii=False)
+
+    # 1. Unknown character not in roster fails closed (enabled=False, empty slices).
+    assert is_character_profile_shared(chars, "不存在的角色") is False
+    monkeypatch.setattr(runtime, "user_profile_store", store)
+    unknown_body = asyncio.run(routes.api_user_profile("不存在的角色", lang="zh"))
+    assert unknown_body == {
+        "enabled": False,
+        "dialog": "",
+        "proactive_p1": "",
+        "proactive_p2": "",
+    }
+
+    # 2. Known character renders all slices with AT MOST ONE evidence disk scan.
+    scan_count = [0]
+    orig_collect = store._collect_private_evidence_with_state
+
+    def _counting_collect(*args, **kwargs):
+        scan_count[0] += 1
+        return orig_collect(*args, **kwargs)
+
+    monkeypatch.setattr(store, "_collect_private_evidence_with_state", _counting_collect)
+    full_body = asyncio.run(routes.api_user_profile("小天", lang="zh", include_dialog=True))
+    assert full_body["enabled"] is True
+    assert "独立开发者" in full_body["dialog"]
+    assert "独立游戏" in full_body["proactive_p1"]
+    assert scan_count[0] == 1
+
+    # 3. include_dialog=False omits dialog rendering while still returning proactive_p1 in 1 scan.
+    scan_count[0] = 0
+    proactive_body = asyncio.run(routes.api_user_profile("小天", lang="zh", include_dialog=False))
+    assert proactive_body["enabled"] is True
+    assert proactive_body["dialog"] == ""
+    assert "独立游戏" in proactive_body["proactive_p1"]
+    assert scan_count[0] == 1
+
+
+def test_thinking_before_invoke_latency_deducted_from_call_timeout(monkeypatch):
+    import pytest
+    from memory import thinking_llm as thinking_mod
+    from tests.fake_clock import patch_module_clock
+
+    clock = [100.0]
+    seen_timeouts: list[float] = []
+
+    patch_module_clock(monkeypatch, thinking_mod, monotonic=lambda: clock[0])
+
+    async def slow_gate() -> bool:
+        clock[0] += 4.0  # Simulate 4s spent scanning disk in before_invoke.
+        return True
+
+    class _FastLLM:
+        async def ainvoke(self, prompt):
+            return SimpleNamespace(content="[]")
+
+        async def aclose(self):
+            return None
+
+    async def fake_acreate(api_config, *, timeout, output_cap):
+        seen_timeouts.append(timeout)
+        return _FastLLM()
+
+    monkeypatch.setattr(thinking_mod, "_acreate", fake_acreate)
+    asyncio.run(thinking_mod.ainvoke_thinking(
+        {"model": "m", "base_url": "http://localhost", "api_key": "k"},
+        "hello",
+        timeout=15.0,
+        call_label="test_timeout_deduct",
+        before_invoke=slow_gate,
+    ))
+    assert seen_timeouts == [pytest.approx(11.0)]
+
+    # If before_invoke exhausts the entire budget, TimeoutError is raised before creating client.
+    seen_timeouts.clear()
+
+    async def exhausting_gate() -> bool:
+        clock[0] += 20.0
+        return True
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(thinking_mod.ainvoke_thinking(
+            {"model": "m", "base_url": "http://localhost", "api_key": "k"},
+            "hello",
+            timeout=15.0,
+            call_label="test_timeout_exhausted",
+            before_invoke=exhausting_gate,
+        ))
+    assert seen_timeouts == []
+
+
+
 
 
 

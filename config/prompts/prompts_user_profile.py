@@ -65,7 +65,8 @@ USER_PROFILE_INCREMENTAL_PROMPT: dict[str, str] = {
    - interests：明确偏好或反感/厌倦的话题，附 polarity（positive / negative / neutral）、heat（0.1~1.0）与简短 why
    - communication_style：对话节奏、语气偏好或明确边界
    - active_concerns：近期持续关注的事或阶段目标，必须给 ttl_days（7~30 的整数）
-6. 若证据不足或没有值得更新的内容，直接返回空数组 []。
+6. 单次最多输出 12 条操作，优先提取最稳固、跨角色最有价值的特征。
+7. 若证据不足或没有值得更新的内容，直接返回空数组 []。
 
 仅输出 JSON 数组（不要 markdown 代码块）：
 [{"section": "interests", "op": "add", "topic": "独立游戏", "polarity": "positive", "heat": 0.8, "why": "多次聊起制作和体验", "evidence_ids": ["ev_1"]}, {"section": "active_concerns", "op": "add", "text": "准备下个月的答辩", "ttl_days": 21, "evidence_ids": ["ev_2"]}, {"section": "communication_style", "op": "refine", "target_id": "sty_1", "text": "聊技术问题时更偏好直接给结论", "evidence_ids": ["ev_3"]}]""",
@@ -92,7 +93,8 @@ USER_PROFILE_INCREMENTAL_PROMPT: dict[str, str] = {
    - interests：明確偏好或反感／厭倦的話題，附 polarity（positive / negative / neutral）、heat（0.1~1.0）與簡短 why
    - communication_style：對話節奏、語氣偏好或明確邊界
    - active_concerns：近期持續關注的事或階段目標，必須給 ttl_days（7~30 的整數）
-6. 若證據不足或沒有值得更新的內容，直接回傳空陣列 []。
+6. 單次最多輸出 12 條操作，優先提取最穩固、跨角色最有價值的特徵。
+7. 若證據不足或沒有值得更新的內容，直接回傳空陣列 []。
 
 僅輸出 JSON 陣列（不要 markdown 程式碼區塊）：
 [{"section": "interests", "op": "add", "topic": "獨立遊戲", "polarity": "positive", "heat": 0.8, "why": "多次聊起製作和體驗", "evidence_ids": ["ev_1"]}, {"section": "active_concerns", "op": "add", "text": "準備下個月的口試", "ttl_days": 21, "evidence_ids": ["ev_2"]}, {"section": "communication_style", "op": "refine", "target_id": "sty_1", "text": "聊技術問題時更偏好直接給結論", "evidence_ids": ["ev_3"]}]""",
@@ -119,7 +121,8 @@ Rules (follow strictly):
    - interests: clear likes, dislikes, or fatigue topics with polarity (positive / negative / neutral), heat (0.1..1.0), and a concise why
    - communication_style: pacing, tone preferences, or clear conversational boundaries
    - active_concerns: near-term ongoing matters or goals; must include ttl_days (integer 7..30)
-6. If evidence is insufficient or nothing needs updating, return an empty JSON array [].
+6. Output at most 12 operations per pass, prioritizing the most durable cross-character traits.
+7. If evidence is insufficient or nothing needs updating, return an empty JSON array [].
 
 Output only a JSON array (no markdown fences):
 [{"section": "interests", "op": "add", "topic": "indie games", "polarity": "positive", "heat": 0.8, "why": "repeatedly discussed playing and building them", "evidence_ids": ["ev_1"]}, {"section": "active_concerns", "op": "add", "text": "preparing for next month's thesis defense", "ttl_days": 21, "evidence_ids": ["ev_2"]}, {"section": "communication_style", "op": "refine", "target_id": "sty_1", "text": "prefers direct answers during technical discussions", "evidence_ids": ["ev_3"]}]""",
@@ -142,7 +145,8 @@ Output only a JSON array (no markdown fences):
 3. 臨床・心理診断ラベル（うつ、不安障害など）や根拠のない推測は厳禁。「いつも／決して／必ず」などの断定表現も避けること。
 4. 各操作には上の根拠ブロックにある有効な evidence_ids を 1 つ以上引用すること。
 5. 許可する section：identity、interests（polarity: positive/negative/neutral、heat: 0.1〜1.0、短い why）、communication_style、active_concerns（ttl_days: 7〜30 の整数必須）。
-6. 更新不要または根拠不足の場合は空配列 [] のみを返すこと。
+6. 1 回の出力は最大 12 件までとし、最も持続的でクロスキャラクター価値の高い特徴を優先すること。
+7. 更新不要または根拠不足の場合は空配列 [] のみを返すこと。
 
 JSON 配列のみを出力（マークダウンのコードブロック不要）：
 [{"section": "interests", "op": "add", "topic": "インディーゲーム", "polarity": "positive", "heat": 0.8, "why": "制作やプレイについて何度も話している", "evidence_ids": ["ev_1"]}]""",
@@ -165,7 +169,8 @@ JSON 配列のみを出力（マークダウンのコードブロック不要）
 3. 임상·심리 진단 라벨(우울증, 불안장애 등)이나 근거 없는 추측 금지. "항상/절대/반드시" 같은 단정적 표현도 피하세요.
 4. 모든 항목은 위 근거 목록의 유효한 evidence_ids를 최소 1개 인용해야 합니다.
 5. 허용 section: identity, interests(polarity: positive/negative/neutral, heat: 0.1~1.0, 간단한 why), communication_style, active_concerns(ttl_days: 7~30 정수 필수).
-6. 근거가 부족하거나 바꿀 내용이 없으면 빈 배열 []만 출력하세요.
+6. 한 번에 최대 12개 작업까지만 출력하며, 가장 안정적이고 캐릭터 간 가치가 큰 특성을 우선 반영하세요.
+7. 근거가 부족하거나 바꿀 내용이 없으면 빈 배열 []만 출력하세요.
 
 JSON 배열만 출력(마크다운 코드 블록 제외):
 [{"section": "interests", "op": "add", "topic": "인디 게임", "polarity": "positive", "heat": 0.8, "why": "제작과 플레이를 여러 번 이야기함", "evidence_ids": ["ev_1"]}]""",
@@ -188,7 +193,8 @@ JSON 배열만 출력(마크다운 코드 블록 제외):
 3. Запрещены клинические и диагностические ярлыки, домыслы и абсолютные формулировки вроде «всегда / никогда / обязательно».
 4. Каждая операция должна ссылаться хотя бы на один существующий evidence_ids из блока данных выше.
 5. Разрешённые section: identity, interests (polarity: positive/negative/neutral, heat: 0.1..1.0, краткое why), communication_style, active_concerns (обязательно целое ttl_days от 7 до 30).
-6. Если оснований недостаточно или обновлять нечего, верните пустой массив [].
+6. Выводите не более 12 операций за один проход, отдавая приоритет наиболее устойчивым и важным чертам.
+7. Если оснований недостаточно или обновлять нечего, верните пустой массив [].
 
 Выведите только JSON-массив (без markdown-блоков):
 [{"section": "interests", "op": "add", "topic": "инди-игры", "polarity": "positive", "heat": 0.8, "why": "часто обсуждает разработку и прохождение", "evidence_ids": ["ev_1"]}]""",
@@ -211,7 +217,8 @@ Reglas (estrictas):
 3. Prohibido usar etiquetas clínicas o diagnósticas, inventar rasgos sin pruebas o usar absolutos como "siempre / nunca / sin duda".
 4. Cada operación debe citar al menos un evidence_ids válido del bloque de evidencia superior.
 5. Secciones permitidas: identity, interests (polarity: positive/negative/neutral, heat: 0.1..1.0, breve why), communication_style, active_concerns (ttl_days entero entre 7 y 30 obligatorio).
-6. Si no hay suficiente evidencia o nada cambia, devuelve [].
+6. Emite como máximo 12 operaciones por pasada, priorizando los rasgos más estables y útiles entre personajes.
+7. Si no hay suficiente evidencia o nada cambia, devuelve [].
 
 Devuelve solo un array JSON (sin bloques markdown):
 [{"section": "interests", "op": "add", "topic": "juegos indie", "polarity": "positive", "heat": 0.8, "why": "habla a menudo de jugarlos y diseñarlos", "evidence_ids": ["ev_1"]}]""",
@@ -234,7 +241,8 @@ Regras (estritas):
 3. Proibido usar rótulos clínicos ou diagnósticos, inventar traços sem base ou usar absolutos como "sempre / nunca / com certeza".
 4. Cada operação deve citar ao menos um evidence_ids válido do bloco de evidências acima.
 5. Seções permitidas: identity, interests (polarity: positive/negative/neutral, heat: 0.1..1.0, breve why), communication_style, active_concerns (ttl_days inteiro de 7 a 30 obrigatório).
-6. Se não houver evidências suficientes ou nada precisar mudar, retorne [].
+6. Retorne no máximo 12 operações por execução, priorizando os traços mais estáveis e valiosos entre personagens.
+7. Se não houver evidências suficientes ou nada precisar mudar, retorne [].
 
 Retorne apenas um array JSON (sem blocos markdown):
 [{"section": "interests", "op": "add", "topic": "jogos indie", "polarity": "positive", "heat": 0.8, "why": "fala com frequência sobre jogar e criar", "evidence_ids": ["ev_1"]}]""",

@@ -339,9 +339,12 @@ async def _fetch_proactive_user_profile_slices(
         from utils.internal_http_client import get_internal_http_client
 
         client = get_internal_http_client()
+        query_params: dict[str, str] = {"include_dialog": "0"}
+        if lang:
+            query_params["lang"] = lang
         resp = await client.get(
             f"http://127.0.0.1:{memory_server_port}/user_profile/{lanlan_name}",
-            params={"lang": lang} if lang else None,
+            params=query_params,
             timeout=2.0,
         )
         if resp.status_code != 200:
@@ -1809,9 +1812,11 @@ async def handle_proactive_chat(
             except Exception as e:
                 logger.debug(f"[{lanlan_name}] 回调话题获取失败（不影响主流程）: {e}")
 
-        # Shared cross-character user profile slices (Phase 1: interests/fatigue;
-        # Phase 2 / Messenger Cat: communication style, active concerns, 0-LLM rhythm).
-        # Derived purely from private dialogue, so intentionally independent of privacy mode.
+        # Shared cross-character user profile slices (Phase 1: interests/fatigue,
+        # gated by _allow_reminiscence during restricted_screen_only; Phase 2 /
+        # Messenger Cat: 0-LLM activity rhythm only, since dialog traits already
+        # arrive via /new_dialog). Derived purely from private dialogue, so
+        # intentionally independent of privacy mode.
         user_profile_p1_section, user_profile_p2_section = (
             await _fetch_proactive_user_profile_slices(
                 lanlan_name,
@@ -2078,7 +2083,7 @@ async def handle_proactive_chat(
         has_web_task = bool(merged_web_content)
 
         enriched_memory_context = memory_context
-        if user_profile_p1_section:
+        if user_profile_p1_section and _allow_reminiscence:
             enriched_memory_context = (
                 enriched_memory_context + "\n" + user_profile_p1_section
                 if enriched_memory_context
