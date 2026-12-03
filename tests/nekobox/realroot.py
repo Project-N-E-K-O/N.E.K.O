@@ -37,6 +37,19 @@ class Snapshot(dict):
         super().__init__()
         self.unreadable: list[str] = []
 
+    def __eq__(self, other: object) -> bool:
+        # Two listings are the same only if they also failed to read the same
+        # places: "saw these files" and "saw these files, could not look into
+        # that directory" are different findings.
+        if isinstance(other, Snapshot):
+            return dict.__eq__(self, other) and sorted(self.unreadable) == sorted(other.unreadable)
+        return dict.__eq__(self, other)
+
+    def __ne__(self, other: object) -> bool:
+        return not self == other
+
+    __hash__ = None  # type: ignore[assignment] - mutable, like the dict it is
+
 
 def snapshot(roots: tuple[str, ...] | list[str]) -> Snapshot:
     """Map every file below ``roots`` to ``(size, mtime_ns)``. Missing roots are skipped."""

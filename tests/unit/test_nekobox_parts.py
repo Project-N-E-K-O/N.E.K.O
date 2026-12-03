@@ -491,6 +491,9 @@ def test_a_directory_that_could_not_be_listed_is_not_reported_as_unchanged(tmp_p
     assert before.unreadable == [str(root / "locked")] and len(before) == 1
     report = realroot.report(roots=[str(root)], before=before, after=after, refused=[],
                              real_app_ports_before=[], real_app_ports_after=[])
+    # The same files, but not the same finding: one of the two could not look everywhere.
+    assert dict(before) == dict(whole) and before != whole and not before == whole
+    assert before == after and whole == whole and before != {} and dict(before) == before
     # Nothing differs between the two listings, and still this is not "clean":
     # one subtree was never looked at.
     assert report["total_changes"] == 0
