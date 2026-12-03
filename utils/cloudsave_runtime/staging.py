@@ -263,8 +263,9 @@ def _materialize_facts_archive_bytes(character_dir: Path) -> tuple[bytes, list[P
 
     A source file that cannot be parsed (any ``ValueError`` from the JSON
     reader, e.g. truncated JSON or an integer literal over the int-string
-    limit), whose top level is not a list, or that holds values strict JSON
-    cannot write back (``NaN`` / ``Infinity``) is logged and skipped, matching
+    limit), whose top level is not a list, or that holds values strict UTF-8
+    JSON cannot write back (``NaN`` / ``Infinity``, lone surrogates such as an
+    escaped ``\\ud800``) is logged and skipped, matching
     the best-effort read on the recall side (``read_fact_archive_sync(strict=False)``).
     Raising here would take down the cloudsave summary, full export and
     single-character upload for every character. The returned source list only
@@ -308,14 +309,16 @@ def _materialize_facts_archive_bytes(character_dir: Path) -> tuple[bytes, list[P
     try:
         payload = _dump_fact_archive(_merge_fact_archive_rows(loaded_files))
     except ValueError:
-        # Only reached when some file carries NaN / Infinity; find the culprits
-        # file by file so the common path serializes the archive once.
+        # Only reached when some file carries NaN / Infinity or a lone surrogate
+        # (UnicodeEncodeError); find the culprits file by file so the common
+        # path serializes the archive once. The check runs the exact encoder
+        # used for the payload, on the rows the merge would keep.
         writable: list[tuple[Path, list[Any]]] = []
         for src, loaded in loaded_files:
             try:
-                json.dumps(loaded, allow_nan=False)
+                _dump_fact_archive([row for row in loaded if isinstance(row, dict)])
             except ValueError as exc:
-                _report_skipped_fact_archive_file(character_dir, src, f"not strict JSON: {exc}")
+                _report_skipped_fact_archive_file(character_dir, src, f"not writable as strict UTF-8 JSON: {exc}")
                 continue
             writable.append((src, loaded))
         loaded_files = writable

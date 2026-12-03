@@ -464,12 +464,24 @@ def test_cloudsave_materialization_skips_huge_int_and_non_finite_shards(tmp_path
     (shard_dir / "2026-10-03_bbbbbbbb.json").write_text(
         '[{"id": "nan", "score": NaN}]', encoding="utf-8",
     )
+    # An escaped lone surrogate loads fine and dumps fine with ensure_ascii=True,
+    # but the payload's ensure_ascii=False UTF-8 encode raises UnicodeEncodeError.
+    (shard_dir / "2026-10-04_cccccccc.json").write_text(
+        '[{"id": "surrogate", "text": "\\ud800"}]', encoding="utf-8",
+    )
+    # Ordinary non-ASCII text must still be kept on the fallback path.
+    kept_cjk = shard_dir / "2026-10-05_dddddddd.json"
+    kept_cjk.write_text(
+        json.dumps([{"id": "cjk", "text": "主人喜欢猫"}], ensure_ascii=False), encoding="utf-8",
+    )
 
     materialized = _materialize_facts_archive_bytes(char_dir)
     assert materialized is not None
     raw, sources = materialized
-    assert [row["id"] for row in json.loads(raw.decode("utf-8"))] == ["good"]
-    assert sources == [Path(written[0])]
+    rows = json.loads(raw.decode("utf-8"))
+    assert [row["id"] for row in rows] == ["good", "cjk"]
+    assert rows[1]["text"] == "主人喜欢猫"
+    assert sources == [Path(written[0]), kept_cjk]
 
 
 def test_cloudsave_materialization_warns_once_per_damaged_file_version(tmp_path, monkeypatch):
