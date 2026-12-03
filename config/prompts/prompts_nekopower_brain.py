@@ -1885,6 +1885,9 @@ QUESTION_TEXTS = {
 PLAN_APPROVAL_TEXTS = {
     'zh': {
         "header": "方案审批",
+        "title_with_steps": "{header}：{title}（共 {steps} 步）",
+        "title_only": "{header}：{title}",
+        "steps_only": "{header}（共 {steps} 步）",
         "fallback_question": "请审阅方案文件：{path}",
         "approve_keep_label": "批准并保留上下文（推荐）",
         "approve_keep_desc": "解除只读写入锁，保留当前探索上下文并按此方案开始实施。",
@@ -1895,6 +1898,9 @@ PLAN_APPROVAL_TEXTS = {
     },
     'zh-TW': {
         "header": "方案審批",
+        "title_with_steps": "{header}：{title}（共 {steps} 步）",
+        "title_only": "{header}：{title}",
+        "steps_only": "{header}（共 {steps} 步）",
         "fallback_question": "請審閱方案檔案：{path}",
         "approve_keep_label": "批准並保留上下文（建議）",
         "approve_keep_desc": "解除唯讀寫入鎖，保留目前探索上下文並依此方案開始實作。",
@@ -1905,6 +1911,9 @@ PLAN_APPROVAL_TEXTS = {
     },
     'en': {
         "header": "Plan Approval",
+        "title_with_steps": "{header}: {title} ({steps} steps)",
+        "title_only": "{header}: {title}",
+        "steps_only": "{header} ({steps} steps)",
         "fallback_question": "Review plan at {path}",
         "approve_keep_label": "Approve and keep context (Recommended)",
         "approve_keep_desc": "Lift the write lock and implement this plan keeping current exploration context.",
@@ -1915,6 +1924,9 @@ PLAN_APPROVAL_TEXTS = {
     },
     'ja': {
         "header": "計画の承認",
+        "title_with_steps": "{header}：{title}（全 {steps} ステップ）",
+        "title_only": "{header}：{title}",
+        "steps_only": "{header}（全 {steps} ステップ）",
         "fallback_question": "計画ファイルを確認してください：{path}",
         "approve_keep_label": "承認してコンテキストを維持（推奨）",
         "approve_keep_desc": "書き込みロックを解除し、現在の探索コンテキストを保ったままこの計画を実行します。",
@@ -1925,6 +1937,9 @@ PLAN_APPROVAL_TEXTS = {
     },
     'ko': {
         "header": "계획 승인",
+        "title_with_steps": "{header}: {title} (총 {steps}단계)",
+        "title_only": "{header}: {title}",
+        "steps_only": "{header} (총 {steps}단계)",
         "fallback_question": "계획 파일을 검토해 주세요: {path}",
         "approve_keep_label": "승인하고 컨텍스트 유지 (권장)",
         "approve_keep_desc": "쓰기 잠금을 해제하고 현재 탐색 컨텍스트를 유지한 채 이 계획을 실행합니다.",
@@ -1935,6 +1950,9 @@ PLAN_APPROVAL_TEXTS = {
     },
     'ru': {
         "header": "Согласование плана",
+        "title_with_steps": "{header}: {title} (шагов: {steps})",
+        "title_only": "{header}: {title}",
+        "steps_only": "{header} (шагов: {steps})",
         "fallback_question": "Проверьте план: {path}",
         "approve_keep_label": "Одобрить и сохранить контекст (рекомендуется)",
         "approve_keep_desc": "Снять блокировку записи и выполнить план, сохранив текущий контекст исследования.",
@@ -1945,6 +1963,9 @@ PLAN_APPROVAL_TEXTS = {
     },
     'es': {
         "header": "Aprobación del plan",
+        "title_with_steps": "{header}: {title} ({steps} pasos)",
+        "title_only": "{header}: {title}",
+        "steps_only": "{header} ({steps} pasos)",
         "fallback_question": "Revisa el plan en {path}",
         "approve_keep_label": "Aprobar y mantener el contexto (Recomendado)",
         "approve_keep_desc": "Levanta el bloqueo de escritura e implementa este plan conservando el contexto actual.",
@@ -1955,6 +1976,9 @@ PLAN_APPROVAL_TEXTS = {
     },
     'pt': {
         "header": "Aprovação do plano",
+        "title_with_steps": "{header}: {title} ({steps} etapas)",
+        "title_only": "{header}: {title}",
+        "steps_only": "{header} ({steps} etapas)",
         "fallback_question": "Revise o plano em {path}",
         "approve_keep_label": "Aprovar e manter o contexto (Recomendado)",
         "approve_keep_desc": "Libera o bloqueio de escrita e implementa este plano mantendo o contexto atual.",
@@ -2584,21 +2608,21 @@ UNDER_WAY_QUESTION_KINDS = {
 # request names the familiar on each item by these, as the user would.
 ROLE_NAMES = {
     'zh': {"boss": "猫老大", "worker": "猫小弟", "scout": "侦察猫", "inspector": "监工猫", "planner": "军师猫",
-           "general": "打工猫", "shadow": "副本"},
+           "general": "打工猫", "messenger": "信使猫", "shadow": "副本"},
     'zh-TW': {"boss": "貓老大", "worker": "貓小弟", "scout": "偵察貓", "inspector": "監工貓", "planner": "軍師貓",
-              "general": "打工貓", "shadow": "副本"},
+              "general": "打工貓", "messenger": "信使貓", "shadow": "副本"},
     'en': {"boss": "Boss cat", "worker": "Helper cat", "scout": "Scout cat", "inspector": "Inspector cat",
-           "planner": "Planner cat", "general": "Working cat", "shadow": "Copy"},
+           "planner": "Planner cat", "general": "Working cat", "messenger": "Messenger cat", "shadow": "Copy"},
     'ja': {"boss": "ボス猫", "worker": "子分猫", "scout": "偵察猫", "inspector": "監督猫", "planner": "軍師猫",
-           "general": "はたらき猫", "shadow": "分身"},
+           "general": "はたらき猫", "messenger": "メッセンジャー猫", "shadow": "分身"},
     'ko': {"boss": "대장 고양이", "worker": "막내 고양이", "scout": "정찰 고양이", "inspector": "감독 고양이",
-           "planner": "책사 고양이", "general": "일꾼 고양이", "shadow": "분신"},
+           "planner": "책사 고양이", "general": "일꾼 고양이", "messenger": "전령 고양이", "shadow": "분신"},
     'ru': {"boss": "Кот-вожак", "worker": "Кот-подручный", "scout": "Кот-разведчик", "inspector": "Кот-надсмотрщик",
-           "planner": "Кот-стратег", "general": "Кот-работяга", "shadow": "Двойник"},
+           "planner": "Кот-стратег", "general": "Кот-работяга", "messenger": "Кот-посыльный", "shadow": "Двойник"},
     'es': {"boss": "Gato jefe", "worker": "Gato ayudante", "scout": "Gato explorador", "inspector": "Gato capataz",
-           "planner": "Gato estratega", "general": "Gato currante", "shadow": "Doble"},
+           "planner": "Gato estratega", "general": "Gato currante", "messenger": "Gato mensajero", "shadow": "Doble"},
     'pt': {"boss": "Gato chefe", "worker": "Gato ajudante", "scout": "Gato batedor", "inspector": "Gato capataz",
-           "planner": "Gato estrategista", "general": "Gato trabalhador", "shadow": "Duplo"},
+           "planner": "Gato estrategista", "general": "Gato trabalhador", "messenger": "Gato mensageiro", "shadow": "Duplo"},
 }
 
 # Told to her at the end of the result of a commission that brought its task agent to a level

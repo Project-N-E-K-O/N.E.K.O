@@ -2,6 +2,8 @@ import HtmlCardBlock from './HtmlCardBlock';
 import MusicRecommendationBlock from './MusicRecommendationBlock';
 import NekoPowerAskBlock from './NekoPowerAskBlock';
 import ProactiveRecommendationBlock from './ProactiveRecommendationBlock';
+import TaskOutcomeBlock from './TaskOutcomeBlock';
+import type { OpenPowerDetailHandler } from './PowerDetailContext';
 import type { SyntheticEvent } from 'react';
 import SmartTextBlock from './SmartTextBlock';
 import MessageImageBlock from './MessageImageBlock';
@@ -20,6 +22,7 @@ type MessageBlockViewProps = {
   interactive?: boolean;
   presentation?: 'card' | 'bubble';
   onAction?: (message: ChatMessage, action: MessageAction) => void;
+  onOpenPowerDetail?: OpenPowerDetailHandler;
 };
 
 const MUSIC_COVER_PLACEHOLDER_URL = '/static/assets/music/music-cover-placeholder.png';
@@ -45,6 +48,7 @@ export default function MessageBlockView({
   message,
   isStreaming,
   onAction,
+  onOpenPowerDetail,
   interactive = true,
   presentation = 'card',
 }: MessageBlockViewProps) {
@@ -55,7 +59,27 @@ export default function MessageBlockView({
     return <MusicRecommendationBlock block={block} message={message} interactive={interactive} onAction={onAction} presentation={presentation} />;
   }
   if (block.type === 'nekopower_ask') {
-    return <NekoPowerAskBlock block={block} message={message} interactive={interactive} onAction={onAction} presentation={presentation} />;
+    return (
+      <NekoPowerAskBlock
+        block={block}
+        message={message}
+        interactive={interactive}
+        onAction={onAction}
+        onOpenPowerDetail={onOpenPowerDetail}
+        presentation={presentation}
+      />
+    );
+  }
+  if (block.type === 'task_outcome') {
+    return (
+      <TaskOutcomeBlock
+        block={block}
+        message={message}
+        interactive={interactive}
+        presentation={presentation}
+        onOpenPowerDetail={onOpenPowerDetail}
+      />
+    );
   }
   if (block.type === 'html_card') {
     return interactive ? <HtmlCardBlock block={block} /> : <div className="message-block message-block-text">{block.summary}</div>;

@@ -888,6 +888,17 @@
         "reactWindowRestore": "Восстановить окно чата",
         "reactWindowRestoreShort": "Восстановить",
         "nekoPowerAskWaitingBadge": "NekoPower ждёт вашего ответа",
+        "imagePreviewLabel": "[Изображение]",
+        "cardPreviewLabel": "[Карточка]",
+        "copyCode": "Копировать",
+        "codeCopied": "Скопировано",
+        "ballBadgeWaitingCount": "Ожидают ответа: {{count}}",
+        "ballBadgeFailedCount": "С ошибкой: {{count}}",
+        "ballBadgeRunningCount": "Фамильяров в работе: {{count}}",
+        "ballBadgeDoneCount": "Завершено: {{count}}",
+        "ballBadgeSeparator": ", ",
+        "minimizedTaskReply": "Ответить",
+        "minimizedTasksHeading": "Фамильяры",
         "reactWindowMountFailed": "Не удалось встроить окно чата",
         "reactWindowLoadFailed": "Не удалось загрузить ресурсы окна чата",
         "reactWindowAriaLabel": "Окно чата Neko",
@@ -4874,7 +4885,115 @@
             "wideBlocked": "Здесь нельзя показать всё: более широкие разрешения выдавайте в окне NekoPower",
             "cwd": "В папке",
             "enableNekoPowerTitle": "Включить NekoPower",
-            "enableNekoPowerQuestion": "{{name}} хочет включить NekoPower, чтобы делать за вас дела на компьютере. Согласны?"
+            "enableNekoPowerQuestion": "{{name}} хочет включить NekoPower, чтобы делать за вас дела на компьютере. Согласны?",
+            "openDetailContext": "Открыть полный контекст в подробностях фамильяра",
+            "openDetailAction": "Открыть подробности фамильяра",
+            "expandChatApproval": "Открыть чат для проверки",
+            "openDetailShort": "Детали",
+            "heavyPlanHint": "План длинный — проверьте в чате или подробностях фамильяра",
+            "heavyPermissionHint": "Просмотрите полные данные перед решением",
+            "heavyQuestionsHint": "Нужен множественный выбор — завершите в чате",
+            "heavyQuestionsSummary": "Вопросов к подтверждению: {{count}}",
+            "settings": {
+                "title": "Изменение настройки",
+                "categories": {
+                    "self_setting": "Собственные настройки",
+                    "self_persona": "Профиль и образ"
+                },
+                "risk": {
+                    "low": "Низкий риск",
+                    "medium": "Средний риск",
+                    "persona": "Профиль и образ"
+                },
+                "before": "Было",
+                "after": "Станет",
+                "diffToggleShow": "Показать изменения",
+                "diffToggleHide": "Скрыть изменения",
+                "diffMissing": "Отсутствуют сведения об изменениях; подтверждение отключено ради безопасности.",
+                "emptyValue": "(пусто)",
+                "valueOn": "Вкл.",
+                "valueOff": "Выкл.",
+                "restartsSession": "Это изменение завершит текущую голосовую или текстовую сессию.",
+                "clearsRecentHistory": "Это изменение очистит недавнюю историю диалога (отмена не восстановит очищенные сообщения).",
+                "conflicts": {
+                    "privacy_mode_blocks_vision": "Сейчас включён Приватный режим, поэтому визуальный проактивный чат работать не будет. Чтобы отключить его, измените настройку вручную в «{{location}}».",
+                    "proactive_main_switch_off": "Общий переключатель проактивного чата сейчас выключен; этот параметр заработает после его включения (автоматически он не включится).",
+                    "custom_prompt_conflicts_with_preset": "В этой карточке персонажа есть пользовательские настройки: пресет образа может конфликтовать с ними или частично перекрыть их. Исходные настройки можно изменить в «{{location}}».",
+                    "voice_incompatible_or_starting": "Этот голос несовместим с текущим голосовым маршрутом или голосовая сессия запускается. Проверьте «{{location}}» или повторите позже.",
+                    "independent_asr_disabled": "Независимое распознавание речи (ASR) сейчас выключено; выбранный провайдер начнёт действовать после его включения.",
+                    "concurrent_drift": "Пока ожидалось подтверждение, эта настройка была изменена в другом месте; обновление отменено, чтобы не перезаписать её."
+                },
+                "uiLocations": {
+                    "permissions": "Среда фамильяров → Разрешения",
+                    "usage_limit": "Среда фамильяров → Контекст и сжатие → Лимиты использования",
+                    "landing_settings": "Среда фамильяров → Разрешения → Возврат результатов",
+                    "api_settings": "API Key",
+                    "privacy": "Приватный режим",
+                    "visit": "Визиты → Разрешить визиты",
+                    "character_editor": "Настройки персонажа → Общие (Управление карточками персонажей)",
+                    "memory_manager": "Браузер памяти",
+                    "storage": "Выбор места хранения",
+                    "plugin_manager": "Плагины",
+                    "remote_access": "Настройки → Дополнительно → Удалённый доступ",
+                    "widget_mode": "Настройки → Включить выглядывание из-за края",
+                    "desktop_settings": "Системный трей → Настройки"
+                },
+                "settingKeys": {
+                    "proactive": {
+                        "mode": "Режим проактивного чата"
+                    },
+                    "proactiveChatEnabled": "Проактивный чат",
+                    "proactiveVisionChatEnabled": "Визуальный чат",
+                    "proactiveNewsChatEnabled": "Новостной чат",
+                    "proactiveCommunityChatEnabled": "Мяу-вселенная",
+                    "proactiveVideoChatEnabled": "Видео чат",
+                    "proactivePersonalChatEnabled": "Личные обновления",
+                    "proactiveMusicEnabled": "Музыкальные рекомендации",
+                    "proactiveMemeEnabled": "Мемы",
+                    "proactiveMiniGameInviteEnabled": "Приглашения в мини-игры",
+                    "proactiveTheaterInviteEnabled": "Мини-театр",
+                    "proactiveChatInterval": "Интервал проактивного чата",
+                    "proactiveVisionInterval": "Интервал визуального чата",
+                    "subtitleEnabled": "Субтитры в реальном времени",
+                    "mergeMessagesEnabled": "Объединение сообщений",
+                    "avatarReactionBubbleEnabled": "Пузырек эмоций",
+                    "slopFilterEnabled": "Естественная речь",
+                    "focusModeEnabled": "Режим фокуса",
+                    "focusCognitionEnabled": "Режим сосредоточения",
+                    "noiseReductionEnabled": "Шумоподавление",
+                    "voiceInputResourceOptimizationEnabled": "Оптимизация голосовых ресурсов",
+                    "screenshot": {
+                        "local_save_enabled": "Сохранять скриншоты локально"
+                    },
+                    "character": {
+                        "voice_id": "Голос персонажа",
+                        "language_preference": "Язык персонажа",
+                        "persona_preset": "Пресет образа"
+                    },
+                    "ui": {
+                        "language": "Язык интерфейса"
+                    },
+                    "autoMemoryRecallEnabled": "Вспоминать автоматически",
+                    "independentAsrEnabled": "Независимый ASR",
+                    "independentAsrProviderPreference": "Провайдер независимого ASR",
+                    "user": {
+                        "profile": "Мой профиль",
+                        "rename": "Моё имя"
+                    }
+                }
+            }
+        },
+        "taskOutcome": {
+            "statusCompleted": "Завершено",
+            "statusFailed": "Ошибка",
+            "statusBlocked": "Приостановлено",
+            "statusCancelled": "Отменено",
+            "leveledUp": "Ур. {{level}} ↑",
+            "showError": "Показать фрагмент ошибки",
+            "hideError": "Скрыть ошибку",
+            "openDetail": "Подробности фамильяра",
+            "openErrorLog": "Открыть полный журнал",
+            "familiarFallback": "Фамильяр"
         },
         "taskHud": {
             "tasksTab": "Задачи",
@@ -4904,13 +5023,16 @@
             "typeTaskAgent": "Фамильяр",
             "typeTask": "Поручение",
             "levelUp": "Новый уровень",
+            "openDetailShort": "Детали",
+            "dismissTask": "Скрыть карточку",
             "roles": {
                 "boss": "Кот-вожак",
                 "worker": "Кот-подручный",
                 "scout": "Кот-разведчик",
                 "inspector": "Кот-надсмотрщик",
                 "planner": "Кот-стратег",
-                "general": "Кот-работяга"
+                "general": "Кот-работяга",
+                "messenger": "Кот-посыльный"
             }
         },
         "hudNotice": {

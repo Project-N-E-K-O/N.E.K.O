@@ -1512,6 +1512,7 @@
                 };
             }).filter(Boolean) : undefined,
             reaction: message.reaction ? Object.assign({}, message.reaction) : undefined,
+            spokenStreamText: typeof message.spokenStreamText === 'string' ? message.spokenStreamText : undefined,
             status: message.status,
             sortKey: message.sortKey
         };
@@ -1547,6 +1548,7 @@
             blocks: Array.isArray(message.blocks) ? message.blocks : [],
             actions: Array.isArray(message.actions) ? message.actions : undefined,
             reaction: message.reaction ? Object.assign({}, message.reaction) : undefined,
+            spokenStreamText: typeof message.spokenStreamText === 'string' ? message.spokenStreamText : undefined,
             status: message.status,
             sortKey: typeof message.sortKey === 'number' ? message.sortKey : fallbackSortKey
         };
@@ -1601,6 +1603,16 @@
         });
     }
 
+    // React host callback (Zod validates void return value — never return a Window handle).
+    I.handleOpenPowerDetail = function handleOpenPowerDetail(ref) {
+        if (!ref || typeof ref !== 'object') return;
+        if (typeof window.openReactPowerDetail === 'function') {
+            window.openReactPowerDetail(ref);
+        } else if (window.AgentHUD && typeof window.AgentHUD.openPowerWindow === 'function') {
+            window.AgentHUD.openPowerWindow(ref);
+        }
+    };
+
     I.buildRenderProps = function buildRenderProps() {
         if (I.state.rollbackDraft) {
             console.log('[ROLLBACK] buildRenderProps: rollbackDraftPresent=true length=' + I.state.rollbackDraft.length + ' key=' + I.state._rollbackKey);
@@ -1625,6 +1637,7 @@
             _rollbackKey: I.state._rollbackKey || undefined,
             _avatarToolDeactivationKey: I.state._avatarToolDeactivationKey || undefined,
             composerHidden: I.getEffectiveComposerHidden(),
+            goodbyeComposerHidden: I.state.goodbyeComposerHidden,
             catLocalTextOnly: catLocalTextOnly,
             chatSurfaceMode: I.getCurrentChatSurfaceMode(),
             compactMinimizeCancelSeq: I.compactMinimizeCancelSeq,
@@ -1647,6 +1660,9 @@
             onAudioMessageActiveChange: I.handleAudioMessageActiveChange,
             // 喵能力有没有问话在等回话：小球态据此挂角标（minimize-and-idle-dock.js）
             onNekoPowerAskWaitingChange: I.handleNekoPowerAskWaitingChange,
+            onOpenPowerDetail: (I.state.viewProps && typeof I.state.viewProps.onOpenPowerDetail === 'function')
+                ? I.state.viewProps.onOpenPowerDetail
+                : I.handleOpenPowerDetail,
             onMinimizedChatMessageChange: I.handleMinimizedChatMessageChange,
             onTheaterSubmit: typeof I.state.onTheaterSubmit === 'function'
                 ? I.handleTheaterSubmit : undefined,

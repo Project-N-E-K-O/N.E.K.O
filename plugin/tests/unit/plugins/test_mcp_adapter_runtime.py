@@ -7,7 +7,13 @@ from pathlib import Path
 import pytest
 import aiohttp
 
-from plugin.plugins.mcp_adapter import MCPAdapterPlugin, MCPClient, MCPServerConfig, MCPTool
+from plugin.plugins.mcp_adapter import (
+    _CHAT_TOOL_UNREGISTER_TIMEOUT_S,
+    MCPAdapterPlugin,
+    MCPClient,
+    MCPServerConfig,
+    MCPTool,
+)
 from plugin.plugins.mcp_adapter.invoker import MCPPluginInvoker
 from plugin.plugins.mcp_adapter.normalizer import MCPRequestNormalizer
 from plugin.plugins.mcp_adapter.router import MCPRouteEngine
@@ -1485,3 +1491,228 @@ async def test_mcp_disconnect_server_closes_detached_client_when_cancelled() -> 
     assert disconnected.is_set()
     assert client.connected is False
     assert "srv" not in plugin._clients
+
+
+def _unregister_result(**overrides):
+    result = {
+        "ok": True, "removed": True, "affected_roles": ["chat"], "failed_roles": [],
+        "refused_roles": [], "error": None, "message": None,
+    }
+    result.update(overrides)
+    return result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "sdk_result,expected",
+    [
+        (_unregister_result(), "removed"),
+        (_unregister_result(removed=False, affected_roles=[]), "removed"),
+        (_unregister_result(ok=False, removed=False, error="not_registered"), "removed"),
+        (_unregister_result(removed=False, refused_roles=[{"role": "chat", "owned_by": "plugin:other"}]), "refused"),
+        (
+            _unregister_result(refused_roles=[
+                {"role": "chat", "owned_by": "plugin:mcp_adapter", "reason": "different registration"},
+            ]),
+            "removed",
+        ),
+        (_unregister_result(ok=False, error="partial_failure", failed_roles=[{"role": "chat"}]), "failed"),
+        (_unregister_result(ok=False, removed=False, error="timeout"), "failed"),
+        (_unregister_result(ok=False, removed=False, error="main_server_error"), "failed"),
+        (_unregister_result(ok=False, removed=False, error="host_unavailable"), "failed"),
+        (_unregister_result(ok=False, removed=False, error="busy"), "failed"),
+        (
+            _unregister_result(
+                ok=False, removed=False, error="not_registered",
+                refused_roles=[{"role": "chat", "owned_by": "plugin:other"}],
+            ),
+            "refused",
+        ),
+    ],
+    ids=[
+        "removed", "already-absent", "not-registered", "owned-by-other-source",
+        "own-stale-registration", "partial-failure", "timeout", "main-server-error", "host-unavailable",
+        "busy", "not-registered-owned-by-other-source",
+    ],
+)
+async def test_chat_tool_remote_unregister_goes_through_the_sdk(monkeypatch, sdk_result, expected):
+    plugin = MCPAdapterPlugin(_Ctx())
+    calls = []
+
+    async def unregister_async(name, *, request_timeout):
+        calls.append((name, request_timeout))
+        return sdk_result
+
+    monkeypatch.setattr(plugin, "unregister_llm_tool_async", unregister_async)
+
+    assert await plugin._remote_unregister_llm_tool("mcp_demo_tool") == expected
+    assert calls == [("mcp_demo_tool", _CHAT_TOOL_UNREGISTER_TIMEOUT_S)]
+
+
+@pytest.mark.asyncio
+async def test_chat_tool_removal_keeps_mapping_until_the_sdk_confirms(monkeypatch):
+    plugin = MCPAdapterPlugin(_Ctx())
+    plugin._chat_tools["srv:tool"] = {"server_name": "srv", "llm_name": "mcp_demo_tool", "tool_name": "tool"}
+    answers = [
+        _unregister_result(ok=False, removed=False, error="main_server_unavailable"),
+        _unregister_result(),
+    ]
+
+    async def unregister_async(name, *, request_timeout):
+        return answers.pop(0)
+
+    monkeypatch.setattr(plugin, "unregister_llm_tool_async", unregister_async)
+
+    assert await plugin._unregister_chat_tool_locked("srv:tool") == "failed"
+    assert "srv:tool" in plugin._chat_tools
+    assert await plugin._unregister_chat_tool_locked("srv:tool") == "removed"
+    assert "srv:tool" not in plugin._chat_tools
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pending", [True, False], ids=["pending", "confirmed"])
+async def test_chat_tool_removal_queues_sync_unregister_only_for_pending(monkeypatch, pending):
+    plugin = MCPAdapterPlugin(_Ctx())
+    mapping = {"server_name": "srv", "llm_name": "mcp_demo_tool", "tool_name": "tool"}
+    (plugin._pending_chat_tools if pending else plugin._chat_tools)["srv:tool"] = mapping
+    order = []
+
+    async def unregister_async(name, *, request_timeout):
+        order.append(("async", name))
+        return _unregister_result()
+
+    monkeypatch.setattr(plugin, "unregister_llm_tool", lambda name: order.append(("sync", name)))
+    monkeypatch.setattr(plugin, "unregister_llm_tool_async", unregister_async)
+
+    assert await plugin._unregister_chat_tool_locked("srv:tool") == "removed"
+    expected = [("async", "mcp_demo_tool"), ("sync", "mcp_demo_tool")]
+    if pending:
+        expected.insert(0, ("sync", "mcp_demo_tool"))
+    assert order == expected
+
+
+@pytest.mark.asyncio
+async def test_pending_tool_whose_removal_failed_is_registered_again_on_enable(monkeypatch):
+    plugin = MCPAdapterPlugin(_Ctx())
+    queued = []
+    monkeypatch.setattr(plugin, "_notify_llm_tool_registered", lambda *a, **k: queued.append("register"))
+    monkeypatch.setattr(plugin, "_notify_llm_tool_unregistered", lambda *a, **k: queued.append("unregister"))
+
+    async def no_foreign():
+        return frozenset()
+
+    async def failed(name, *, request_timeout):
+        return _unregister_result(ok=False, removed=False, error="partial_failure", failed_roles=[{"role": "chat"}])
+
+    monkeypatch.setattr(plugin, "_fetch_foreign_llm_tool_names", no_foreign)
+    monkeypatch.setattr(plugin, "unregister_llm_tool_async", failed)
+
+    async def register():
+        return await plugin._register_chat_tool_local_locked(
+            tool_id="mcp_srv_tool", server_name="srv", tool_name="tool", description="d", schema=None,
+        )
+
+    assert await register() == "registered"
+    llm_name = plugin._pending_chat_tools["mcp_srv_tool"]["llm_name"]
+    assert plugin._holds_llm_tool_locally(llm_name)
+
+    # Disabled while pending: the queued unregister releases the handler; the remote
+    # removal fails, so the mapping stays for a retry.
+    assert await plugin._unregister_chat_tool_locked("mcp_srv_tool") == "failed"
+    assert "mcp_srv_tool" in plugin._pending_chat_tools
+    assert not plugin._holds_llm_tool_locally(llm_name)
+    assert not plugin._chat_tool_injected("mcp_srv_tool")
+
+    # Enabled again: registered locally again under the same name.
+    assert await register() == "registered"
+    assert plugin._pending_chat_tools["mcp_srv_tool"]["llm_name"] == llm_name
+    assert plugin._holds_llm_tool_locally(llm_name)
+    assert plugin._chat_tool_injected("mcp_srv_tool")
+
+
+@pytest.mark.asyncio
+async def test_confirm_never_moves_a_mapping_without_a_local_handler(monkeypatch):
+    import httpx
+
+    plugin = MCPAdapterPlugin(_Ctx())
+    cfg = {"srv": {"transport": "stdio", "command": "demo", "inject_to_chat": True}}
+    plugin.ctx._effective_config["mcp_servers"] = cfg
+    plugin._servers_config = cfg
+    plugin._pending_chat_tools["mcp_srv_tool"] = {"server_name": "srv", "llm_name": "mcp_srv_tool", "tool_name": "tool"}
+    own = f"plugin:{plugin.plugin_id}"
+
+    def respond(request):
+        return httpx.Response(200, json={"tools_by_role": {"chat": [{"name": "mcp_srv_tool", "source": own}]}})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(
+        "plugin.plugins.mcp_adapter.httpx.AsyncClient",
+        lambda **kwargs: original(transport=httpx.MockTransport(respond)),
+    )
+
+    warnings = []
+    monkeypatch.setattr(plugin.ctx.logger, "warning", lambda message, *a, **k: warnings.append(message))
+
+    assert await plugin._confirm_pending_chat_tools_locked("srv") == 0
+    assert "mcp_srv_tool" not in plugin._chat_tools
+    assert "mcp_srv_tool" in plugin._pending_chat_tools
+    assert len(warnings) == 1
+    assert "rolled back 0" in warnings[0] and "kept 1 pending" in warnings[0]
+
+
+@pytest.mark.asyncio
+async def test_a_name_kept_by_a_failed_pending_removal_stays_reserved_for_its_tool(monkeypatch):
+    plugin = MCPAdapterPlugin(_Ctx())
+    monkeypatch.setattr(plugin, "_notify_llm_tool_registered", lambda *a, **k: None)
+    monkeypatch.setattr(plugin, "_notify_llm_tool_unregistered", lambda *a, **k: None)
+
+    async def no_foreign():
+        return frozenset()
+
+    async def failed(name, *, request_timeout):
+        return _unregister_result(ok=False, removed=False, error="timeout")
+
+    monkeypatch.setattr(plugin, "_fetch_foreign_llm_tool_names", no_foreign)
+    monkeypatch.setattr(plugin, "unregister_llm_tool_async", failed)
+
+    async def register(tool_id):
+        return await plugin._register_chat_tool_local_locked(
+            tool_id=tool_id, server_name="srv", tool_name=tool_id, description="d", schema=None,
+        )
+
+    # Both ids normalize to the same LLM tool name.
+    first, second = "mcp_srv_a.b", "mcp_srv_a b"
+    assert await register(first) == "registered"
+    kept = plugin._pending_chat_tools[first]["llm_name"]
+    assert await plugin._unregister_chat_tool_locked(first) == "failed"
+    assert not plugin._holds_llm_tool_locally(kept)
+
+    # Another tool does not take the name the failed removal still holds.
+    assert await register(second) == "registered"
+    other = plugin._pending_chat_tools[second]["llm_name"]
+    assert other != kept
+
+    # The original tool gets its own name back, with its own handler.
+    assert await register(first) == "registered"
+    assert plugin._pending_chat_tools[first]["llm_name"] == kept
+    assert plugin._holds_llm_tool_locally(kept) and plugin._holds_llm_tool_locally(other)
+
+
+@pytest.mark.asyncio
+async def test_a_tool_registered_again_reuses_its_kept_suffixed_name(monkeypatch):
+    plugin = MCPAdapterPlugin(_Ctx())
+    monkeypatch.setattr(plugin, "_notify_llm_tool_registered", lambda *a, **k: None)
+
+    async def no_foreign():
+        return frozenset()
+
+    monkeypatch.setattr(plugin, "_fetch_foreign_llm_tool_names", no_foreign)
+    # Kept after a failed removal; it got a suffix when it was first registered.
+    plugin._pending_chat_tools["mcp_srv_tool"] = {
+        "server_name": "srv", "llm_name": "mcp_srv_tool_2", "tool_name": "tool",
+    }
+    assert await plugin._register_chat_tool_local_locked(
+        tool_id="mcp_srv_tool", server_name="srv", tool_name="tool", description="d", schema=None,
+    ) == "registered"
+    assert plugin._pending_chat_tools["mcp_srv_tool"]["llm_name"] == "mcp_srv_tool_2"
+    assert plugin._holds_llm_tool_locally("mcp_srv_tool_2")

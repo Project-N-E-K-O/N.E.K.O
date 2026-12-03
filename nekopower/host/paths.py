@@ -298,6 +298,11 @@ class HostPaths:
         session_name = _segment(commission_id, "commission id")
         return self.root() / "task_agents" / "projects" / project_name / "sessions" / session_name
 
+    def dialogue_session_dir(self, session_id: str) -> Path:
+        """Return a dialogue task agent session directory; raises ValueError for an unsafe name."""
+        session_name = _segment(session_id, "session id")
+        return self.root() / "task_agents" / "dialogue" / session_name
+
     def work_dir(self, commission_id: str, project: str | None = None) -> Path:
         return self.session_dir(commission_id, project) / "work"
 

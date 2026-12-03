@@ -402,6 +402,10 @@ async def forget_theater_memory(
                 ),
                 "theater story forget",
             )
+            # The shared-experience cards of the story go with its capsules
+            # (those already evicted from recent memory included). A failure
+            # fails the forget, which is safe to retry.
+            await _routes.experience_routes.remove_theater_story_experiences(lanlan_name, story_id)
         return {
             "ok": True,
             "removed_recent": removed_recent,
@@ -420,6 +424,14 @@ async def forget_theater_memory(
             status_code=500,
             detail="theater_memory_forget_failed",
         ) from exc
+
+
+async def _sync_theater_experience(lanlan_name: str, story_id: str, session_id: str, remaining: list) -> None:
+    """Make a session's shared-experience card match what recent memory holds after a retraction."""
+    language = await _routes._resolve_foreground_memory_language(lanlan_name, None)
+    await _routes.experience_routes.sync_theater_experience_after_retract(
+        lanlan_name, story_id, session_id, remaining, language,
+    )
 
 
 @app.post("/internal/memory/{lanlan_name}/theater/retract")
@@ -467,6 +479,9 @@ async def retract_theater_episode(
                 lanlan_name,
             )
             if not any(is_target(message) for message in current):
+                # Nothing of this range in recent memory; its card, if one was
+                # written, still has to follow what recent memory holds now.
+                await _sync_theater_experience(lanlan_name, story_id, session_id, current)
                 return {"ok": True, "removed_recent": 0, "removed_time_index": 0}
             removed_recent, reconcile_result = await _drop_theater_memory_reindexed(
                 lanlan_name,
@@ -480,6 +495,10 @@ async def retract_theater_episode(
                 ),
                 "theater episode retract",
                 remaining=restored_theater_history(current, story_id, session_id, through),
+            )
+            await _sync_theater_experience(
+                lanlan_name, story_id, session_id,
+                await _routes.runtime.recent_history_manager.aget_recent_history(lanlan_name),
             )
         return {
             "ok": True,

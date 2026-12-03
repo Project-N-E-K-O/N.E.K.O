@@ -8,6 +8,7 @@
  */
 import request from '@/utils/request'
 import type { ErrorDisplayRequestConfig } from '@/utils/request'
+import { API_BASE_URL } from '@/utils/constants'
 
 const quiet: ErrorDisplayRequestConfig = { suppressErrorMessage: true }
 
@@ -425,12 +426,26 @@ export interface BoardProject {
   members: BoardCard[]
 }
 
+export interface BoardChannel {
+  id: number
+  lanlan_name: string
+  channel_kind: string
+  session_key: string
+  session_id: string
+  runtime_set: string
+  memory_policy: Record<string, unknown>
+  created_at: number
+  updated_at: number
+  card: BoardCard
+}
+
 export interface Board {
   revision: string
   /** True when nothing changed since the revision that was sent along: nothing else is in the answer then. */
   unchanged?: boolean
   projects?: BoardProject[]
   loose?: BoardCard[]
+  channels?: BoardChannel[]
 }
 
 export const getBoard = (knownRevision?: string) =>
@@ -898,6 +913,159 @@ export const listCommissions = (
   if (params.limit) query.limit = params.limit
   return get<{ commissions: CommissionRow[]; more: boolean }>('/console/commissions', query)
 }
+
+export interface CommissionDetailFamiliar {
+  session_id?: string | null
+  name?: string | null
+  kind?: string | null
+  preset?: string | null
+  title?: string | null
+  level?: number | null
+  leveled?: boolean
+  reached?: number | null
+}
+
+export interface CommissionLandedFile {
+  path: string
+  status?: string | null
+  added?: number | null
+  deleted?: number | null
+}
+
+export interface CommissionDetail {
+  id: string
+  status: string
+  title: string
+  dispatch_text?: string | null
+  user_text?: string | null
+  full_result?: string | null
+  full_result_truncated?: boolean
+  result?: string | null
+  status_reason?: string | null
+  reason?: string | null
+  route?: string | null
+  source?: string | null
+  plugin_id?: string | null
+  parent_id?: string | null
+  session_id?: string | null
+  project?: string | null
+  lanlan_name?: string | null
+  familiar?: CommissionDetailFamiliar | null
+  session?: { name: string; kind: string; preset: string; title: string } | null
+  usage?: {
+    requests?: number
+    tokens?: number
+    input?: number
+    output?: number
+    cache_read?: number
+    cache_write?: number
+    tokens_in?: number
+    tokens_out?: number
+    tokens_cache_read?: number
+    tokens_cache_write?: number
+    allowed?: number | null
+  } | null
+  has_plan?: boolean
+  has_diff?: boolean
+  landed_files?: Array<string | CommissionLandedFile>
+  artifact_count?: number
+  ask?: BoardAsk | null
+  created_at?: number | null
+  started_at?: number | null
+  ended_at?: number | null
+}
+
+export interface CommissionEventItem {
+  seq: number
+  kind: string
+  ts: number
+  payload: Record<string, unknown>
+}
+
+export interface CommissionEventsPage {
+  items: CommissionEventItem[]
+  next_after: number | null
+  has_more: boolean
+}
+
+export interface CommissionDiffFileSummary {
+  path: string
+  status: string
+  additions?: number
+  deletions?: number
+  binary?: boolean
+  size_bytes?: number
+}
+
+export interface CommissionDiffSummary {
+  available: boolean
+  reason?: string | null
+  files: CommissionDiffFileSummary[]
+  truncated?: boolean
+}
+
+export interface CommissionFileDiff {
+  path: string
+  patch: string
+  truncated?: boolean
+  binary?: boolean
+  size_bytes?: number
+}
+
+export interface CommissionPlanView {
+  available: boolean
+  content: string
+  truncated?: boolean
+  approved_at?: number | null
+}
+
+export interface CommissionArtifactItem {
+  artifact_id: string
+  name: string
+  mime: string
+  size_bytes?: number | null
+  caption?: string | null
+  exists: boolean
+  preview_url?: string | null
+}
+
+export interface CommissionArtifactsView {
+  items: CommissionArtifactItem[]
+}
+
+export const getCommissionDetail = (commissionId: string) =>
+  get<CommissionDetail>(`/console/commissions/${encodeURIComponent(commissionId)}`)
+
+export const getCommissionEvents = (
+  commissionId: string,
+  params: { after?: number; limit?: number } = {},
+) => {
+  const query: Record<string, string | number> = {}
+  if (typeof params.after === 'number' && Number.isFinite(params.after)) query.after = params.after
+  if (typeof params.limit === 'number' && Number.isFinite(params.limit)) query.limit = params.limit
+  return get<CommissionEventsPage>(
+    `/console/commissions/${encodeURIComponent(commissionId)}/events`,
+    query,
+  )
+}
+
+export const getCommissionDiff = (commissionId: string) =>
+  get<CommissionDiffSummary>(`/console/commissions/${encodeURIComponent(commissionId)}/diff`)
+
+export const getCommissionFileDiff = (commissionId: string, file: string) =>
+  get<CommissionFileDiff>(
+    `/console/commissions/${encodeURIComponent(commissionId)}/diff`,
+    { file },
+  )
+
+export const getCommissionPlan = (commissionId: string) =>
+  get<CommissionPlanView>(`/console/commissions/${encodeURIComponent(commissionId)}/plan`)
+
+export const getCommissionArtifacts = (commissionId: string) =>
+  get<CommissionArtifactsView>(`/console/commissions/${encodeURIComponent(commissionId)}/artifacts`)
+
+export const getCommissionArtifactContentUrl = (commissionId: string, artifactId: string) =>
+  `${API_BASE_URL}/console/commissions/${encodeURIComponent(commissionId)}/artifacts/${encodeURIComponent(artifactId)}/content`
 
 // -- the model each kind of familiar is sent to ----------------------------------------
 

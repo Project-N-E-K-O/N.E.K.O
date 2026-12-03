@@ -888,6 +888,17 @@
         "reactWindowRestore": "Restore chat window",
         "reactWindowRestoreShort": "Restore",
         "nekoPowerAskWaitingBadge": "NekoPower is waiting for your reply",
+        "imagePreviewLabel": "[Image]",
+        "cardPreviewLabel": "[Card]",
+        "copyCode": "Copy",
+        "codeCopied": "Copied",
+        "ballBadgeWaitingCount": "{{count}} waiting for reply",
+        "ballBadgeFailedCount": "{{count}} failed",
+        "ballBadgeRunningCount": "{{count}} familiar(s) running",
+        "ballBadgeDoneCount": "{{count}} completed",
+        "ballBadgeSeparator": ", ",
+        "minimizedTaskReply": "Reply",
+        "minimizedTasksHeading": "Familiars",
         "reactWindowMountFailed": "Failed to mount the chat window",
         "reactWindowLoadFailed": "Failed to load chat window resources",
         "reactWindowAriaLabel": "Neko chat window",
@@ -4874,7 +4885,115 @@
             "wideBlocked": "Not all of it can be shown here: give a wider approval in the NekoPower window",
             "cwd": "In folder",
             "enableNekoPowerTitle": "Switch NekoPower on",
-            "enableNekoPowerQuestion": "{{name}} wants to switch NekoPower on to do things on the computer for you. Do you agree?"
+            "enableNekoPowerQuestion": "{{name}} wants to switch NekoPower on to do things on the computer for you. Do you agree?",
+            "openDetailContext": "View full context in familiar details",
+            "openDetailAction": "Open familiar details",
+            "expandChatApproval": "Open chat to review",
+            "openDetailShort": "Details",
+            "heavyPlanHint": "Full plan ready — review in chat or familiar details",
+            "heavyPermissionHint": "Review full details before deciding",
+            "heavyQuestionsHint": "Multiple choices required — finish in chat",
+            "heavyQuestionsSummary": "{{count}} questions waiting",
+            "settings": {
+                "title": "Change setting",
+                "categories": {
+                    "self_setting": "Self settings",
+                    "self_persona": "Profile & persona"
+                },
+                "risk": {
+                    "low": "Low risk",
+                    "medium": "Medium risk",
+                    "persona": "Profile & persona"
+                },
+                "before": "Before",
+                "after": "After",
+                "diffToggleShow": "Show changes",
+                "diffToggleHide": "Hide changes",
+                "diffMissing": "Change details are missing; approval is disabled for safety.",
+                "emptyValue": "(empty)",
+                "valueOn": "On",
+                "valueOff": "Off",
+                "restartsSession": "This change will end the current voice or chat session.",
+                "clearsRecentHistory": "This change will clear recent conversation history (undoing will not restore cleared messages).",
+                "conflicts": {
+                    "privacy_mode_blocks_vision": "Privacy Mode is currently on, so visual proactive chat will not take effect. To turn off Privacy Mode, change it manually in {{location}}.",
+                    "proactive_main_switch_off": "Proactive Chat is currently turned off. This option will take effect once Proactive Chat is enabled (it will not be turned on automatically).",
+                    "custom_prompt_conflicts_with_preset": "This character card has custom settings; applying a persona preset may conflict with or partially override them. To edit the original settings, go to {{location}}.",
+                    "voice_incompatible_or_starting": "This voice is incompatible with the current voice route, or a voice session is starting. Check {{location}} or try again shortly.",
+                    "independent_asr_disabled": "Independent ASR is currently disabled; this recognition provider preference will take effect once Independent ASR is enabled.",
+                    "concurrent_drift": "This setting changed elsewhere while waiting for confirmation; the update was cancelled to avoid overwriting it."
+                },
+                "uiLocations": {
+                    "permissions": "Familiar runtime → Permissions",
+                    "usage_limit": "Familiar runtime → Context → Usage limits",
+                    "landing_settings": "Familiar runtime → Permissions → Landing",
+                    "api_settings": "API Keys",
+                    "privacy": "Privacy Mode",
+                    "visit": "Visits → Allow visits",
+                    "character_editor": "Character Settings → General (Character Card Manager)",
+                    "memory_manager": "Memory Browser",
+                    "storage": "Storage location selection",
+                    "plugin_manager": "Plugins",
+                    "remote_access": "Settings → Advanced → Remote access",
+                    "widget_mode": "Settings → Enable Edge Peek",
+                    "desktop_settings": "System tray → Settings"
+                },
+                "settingKeys": {
+                    "proactive": {
+                        "mode": "Proactive Chat mode"
+                    },
+                    "proactiveChatEnabled": "Proactive Chat",
+                    "proactiveVisionChatEnabled": "Screen Share",
+                    "proactiveNewsChatEnabled": "News Website",
+                    "proactiveCommunityChatEnabled": "nekoverse",
+                    "proactiveVideoChatEnabled": "Video Website",
+                    "proactivePersonalChatEnabled": "Personal Updates",
+                    "proactiveMusicEnabled": "Music Recommendation",
+                    "proactiveMemeEnabled": "Meme Sharing",
+                    "proactiveMiniGameInviteEnabled": "Mini-game Invites",
+                    "proactiveTheaterInviteEnabled": "Theater",
+                    "proactiveChatInterval": "Proactive Chat interval",
+                    "proactiveVisionInterval": "Visual proactive interval",
+                    "subtitleEnabled": "Real-time Subtitles",
+                    "mergeMessagesEnabled": "Merge Messages",
+                    "avatarReactionBubbleEnabled": "Expression Bubble",
+                    "slopFilterEnabled": "Natural Expression",
+                    "focusModeEnabled": "Focus mode",
+                    "focusCognitionEnabled": "Focus Mode",
+                    "noiseReductionEnabled": "Noise Reduction",
+                    "voiceInputResourceOptimizationEnabled": "Smart Resource Optimization",
+                    "screenshot": {
+                        "local_save_enabled": "Save Screenshots Locally"
+                    },
+                    "character": {
+                        "voice_id": "Character voice",
+                        "language_preference": "Character language preference",
+                        "persona_preset": "Persona preset"
+                    },
+                    "ui": {
+                        "language": "Interface language"
+                    },
+                    "autoMemoryRecallEnabled": "Auto-recall memories",
+                    "independentAsrEnabled": "Independent ASR",
+                    "independentAsrProviderPreference": "Independent ASR provider",
+                    "user": {
+                        "profile": "My Profile",
+                        "rename": "My Display Name"
+                    }
+                }
+            }
+        },
+        "taskOutcome": {
+            "statusCompleted": "Completed",
+            "statusFailed": "Failed",
+            "statusBlocked": "Blocked",
+            "statusCancelled": "Cancelled",
+            "leveledUp": "Lv.{{level}} ↑",
+            "showError": "Show error preview",
+            "hideError": "Hide error",
+            "openDetail": "View familiar details",
+            "openErrorLog": "View full log",
+            "familiarFallback": "Familiar"
         },
         "taskHud": {
             "tasksTab": "Tasks",
@@ -4904,13 +5023,16 @@
             "typeTaskAgent": "Familiar",
             "typeTask": "Task",
             "levelUp": "Level up",
+            "openDetailShort": "Details",
+            "dismissTask": "Dismiss card",
             "roles": {
                 "boss": "Boss cat",
                 "worker": "Helper cat",
                 "scout": "Scout cat",
                 "inspector": "Inspector cat",
                 "planner": "Planner cat",
-                "general": "Working cat"
+                "general": "Working cat",
+                "messenger": "Messenger cat"
             }
         },
         "hudNotice": {

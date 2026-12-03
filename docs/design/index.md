@@ -24,6 +24,7 @@ These documents preserve design intent and implementation context. They are grou
 - [Memory event journal](./memory-event-log-rfc)
 - [User-driven memory evidence](./memory-evidence-rfc)
 - [Learned-memory sync across devices, schema 3](./long-term-memory-sync-v3)
+- [Shared experiences, the sectioned recent memo and the people/works line in fact extraction](./shared-experience-memory)
 - [Plugin control requests and entry execution](./plugin-control-rpc)
 - [PNGTuber lightweight avatar](./pngtuber-lightweight-avatar-plan)
 - [Translation subtitle panel](./translation-subtitle-panel-design)

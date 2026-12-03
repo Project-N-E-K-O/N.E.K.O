@@ -500,6 +500,61 @@ class Library:
                        completed=CASE WHEN ? THEN 1 ELSE completed END, events=? WHERE id=?""",
                        (progress, watched, now, any(item.get('type') == 'ended' for item in events), json.dumps(events), identifier))
 
+    def watch_brief(self, identifier: str):
+        """What one viewing session amounts to, for the shared-experience card; None if unknown.
+
+        ``played`` is whether the media host ever reported actual playback in
+        this session. ``completed`` and the times cover every session of the
+        same video and character, so a later partial rewatch does not undo
+        "played through to the end".
+        """
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT job,version,character,progress,events FROM watches WHERE id=?", (identifier,),
+            ).fetchone()
+            if row is None:
+                return None
+            siblings = list(db.execute(
+                "SELECT completed,last_watched,events FROM watches WHERE job=? AND character=?",
+                (row["job"], row["character"]),
+            ))
+        played_types = {"play", "progress", "ended", "audio-started"}
+
+        def events_of(raw):
+            try:
+                events = json.loads(raw or "[]")
+            except ValueError:
+                return []
+            return [event for event in events if isinstance(event, dict)] if isinstance(events, list) else []
+
+        stamps = [
+            str(event.get("recorded_at")) for sibling in siblings for event in events_of(sibling["events"])
+            if event.get("type") in played_types and event.get("recorded_at")
+        ]
+        progress = row["progress"]
+        return {
+            "job": row["job"], "version": row["version"], "character": row["character"],
+            "progress": float(progress) if type(progress) in (int, float) and math.isfinite(progress) else None,
+            "played": any(event.get("type") in played_types for event in events_of(row["events"])),
+            "completed": any(sibling["completed"] for sibling in siblings),
+            "first_played": min(stamps) if stamps else None,
+            "last_played": max(stamps) if stamps else None,
+        }
+
+    def duration(self, job: str, version: str):
+        """Video length in seconds from the timeline JSON alone, without media probes; None if unknown."""
+        try:
+            path = self.resource(job, version, "timeline.json")
+            if path.stat().st_size > 8 * 1024 * 1024:
+                return None
+            data = json.loads(path.read_text(encoding="utf-8-sig"), parse_constant=lambda value: None)
+        except (KeyError, ValueError, OSError, RecursionError):
+            return None
+        value = data.get("duration") if isinstance(data, dict) else None
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            return None
+        return float(value)
+
     def watches(self, limit=50, offset=0) -> list[dict]:
         return self.watch_page(limit, offset)['watches']
 

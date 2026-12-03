@@ -96,7 +96,7 @@ async def _job(ledger: Ledger, session: Any, title: str = "fix the cart", status
 async def test_every_session_that_is_a_task_agents_own_is_made_with_one_and_no_other_is(ledger):
     made = {
         kind: await ledger.create_session(name=f"one {kind}", lanlan_name="Lan", kind=kind, project="Shop")
-        for kind in ("project", "line", "single", "child", "fork")
+        for kind in ("project", "line", "single", "child", "fork", "dialogue")
     }
     for kind, session in made.items():
         agent = await ledger.agent_of(session.id)

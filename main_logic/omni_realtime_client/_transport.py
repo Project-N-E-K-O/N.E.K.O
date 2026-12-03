@@ -63,6 +63,7 @@ from main_logic.provider_failure_signals import (
     CODES_REQUIRING_MSG_DETAIL,
     classify_provider_failure_text,
 )
+from utils.tts.providers.openai import normalize_openai_tts_voice
 from ._protocol_capabilities import (
     ID_BEARING_RESPONSE_CONTENT_EVENT_TYPES,
     _response_id_text,
@@ -88,6 +89,13 @@ _VOICE_TRANSCRIPT_DELTAS = frozenset({
 
 class _RealtimeEventOwnerRetired(ConnectionError):
     """The explicit send guard rejected this event before transport I/O."""
+
+# Input transcription model for OpenAI Realtime sessions. gpt-4o-mini-transcribe
+# shuts down 2027-02-26; gpt-transcribe is the replacement OpenAI documents for
+# transcribing committed turns inside a Realtime session. gpt-live-transcribe is
+# not used: it supports neither server_vad nor semantic_vad, and these sessions
+# rely on semantic_vad. Mirrors the OpenAI ASR worker's model choice.
+_OPENAI_INPUT_TRANSCRIPTION_MODEL = "gpt-transcribe"
 
 # Ceiling on each host step inside a fail-open release that may be cut short.
 # The arbiter bounds the WHOLE notification with one shared budget
@@ -395,7 +403,7 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                         # _uplink_sample_rate, always 24000 in this branch, as the single source
                         # to prevent declaration/actual-rate drift.
                         "format": {"type": "audio/pcm", "rate": self._uplink_sample_rate},
-                        "transcription": {"model": "gpt-4o-mini-transcribe"},
+                        "transcription": {"model": _OPENAI_INPUT_TRANSCRIPTION_MODEL},
                         "turn_detection": None if is_manual else {
                             "type": "semantic_vad",
                             "eagerness": "auto",
@@ -404,7 +412,7 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                         },
                     },
                     "output": {
-                        "voice": self.voice if self.voice else "marin",
+                        "voice": normalize_openai_tts_voice(self.voice)[0],
                         "speed": 1.0
                     }
                 }

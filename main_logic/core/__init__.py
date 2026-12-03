@@ -215,6 +215,8 @@ from ._shared import (  # noqa: F401
     FRONTEND_START_SESSION_TIMEOUT_SECONDS,
     CROSS_MODE_RESTART_WAIT_SECONDS,
     _proactive_expected_sid,
+    _proactive_expected_engagement,
+    _proactive_turn_end_kind,
     _proactive_published_text_chunks,
     NO_RETRY_TTS_CODES,
     IMMEDIATE_REPORT_TTS_CODES,

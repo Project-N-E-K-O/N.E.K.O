@@ -2146,6 +2146,7 @@ class LLMClientProvider:
                 list[dict[str, Any]] | None,
                 dict[str, Any],
                 float,
+                float,
                 list[str],
                 set[str],
                 bool,
@@ -2164,9 +2165,9 @@ class LLMClientProvider:
                     built_overrides["max_completion_tokens"] = target_max_tokens
                 if skip_cache_write:
                     built_overrides["skip_cache_write"] = True
-                built_first_timeout = (
-                    max(idle_timeout, float(target_config.request_timeout_seconds)) if idle_timeout > 0 else 0.0
-                )
+                req_timeout = float(target_config.request_timeout_seconds)
+                built_first_timeout = req_timeout if idle_timeout > 0 else 0.0
+                built_idle_timeout = min(idle_timeout, req_timeout) if idle_timeout > 0 else 0.0
                 eff_supports_images = (
                     (self._fallback_supports_images if target_used_fallback else self._supports_images)
                     and not strip_images
@@ -2207,6 +2208,7 @@ class LLMClientProvider:
                     built_wire_tools,
                     built_overrides,
                     built_first_timeout,
+                    built_idle_timeout,
                     ordered,
                     carried_set,
                     has_images,
@@ -2219,6 +2221,7 @@ class LLMClientProvider:
                     list[dict[str, Any]],
                     list[dict[str, Any]] | None,
                     dict[str, Any],
+                    float,
                     float,
                     list[str],
                     set[str],
@@ -2237,6 +2240,7 @@ class LLMClientProvider:
                         wire_tools,
                         overrides,
                         first_chunk_timeout,
+                        chunk_idle_timeout,
                         carried_ordered,
                         carried,
                         with_images,
@@ -2250,6 +2254,7 @@ class LLMClientProvider:
                         wire_tools,
                         overrides,
                         first_chunk_timeout,
+                        chunk_idle_timeout,
                         carried_ordered,
                         carried,
                         with_images,
@@ -2306,7 +2311,7 @@ class LLMClientProvider:
                     received_chunk = False
                     while True:
                         pending = asyncio.ensure_future(iterator.__anext__())
-                        active_timeout = idle_timeout if received_chunk else first_chunk_timeout
+                        active_timeout = chunk_idle_timeout if received_chunk else first_chunk_timeout
                         while True:
                             done, _waiting = await asyncio.wait({pending}, timeout=_CANCEL_POLL_SECONDS)
                             if done:

@@ -321,6 +321,21 @@ async def test_controller_display_frames_are_copied_by_type(monkeypatch) -> None
 
 
 @pytest.mark.asyncio
+async def test_task_outcome_cards_are_copied(monkeypatch) -> None:
+    # Agent task outcome cards (sent to the controller's socket in two steps)
+    # only render in chat, so read-only pages see them too.
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    await manager.websocket.send_json({"type": "task_outcome_stage", "delivery_id": "d1", "block": {}})
+    await manager.websocket.send_json({"type": "task_outcome_commit", "delivery_id": "d1", "mode": "standalone"})
+    await _until(lambda: len([f for f in b.frames() if f.get("type", "").startswith("task_outcome")]) == 2)
+
+    copied = [frame["type"] for frame in b.frames() if frame.get("type") != terminal_control.CONTROL_TYPE]
+    assert copied == ["task_outcome_stage", "task_outcome_commit"]
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
 async def test_typed_text_is_copied_as_user_transcript(monkeypatch) -> None:
     manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
 
@@ -857,6 +872,73 @@ async def test_config_reload_gives_control_back_to_the_same_tab(monkeypatch) -> 
 
 
 @pytest.mark.asyncio
+async def test_request_from_a_page_about_to_reload_is_ignored(monkeypatch) -> None:
+    # After reload_page every page reloads within seconds and the manager
+    # waits for the reloaded controller (_reload_pending). A request from a
+    # page that has not reloaded yet must not bind its dying socket.
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    await manager.websocket.send_json({"type": "reload_page"})
+    manager._reload_pending = True
+    await _until(lambda: [m for m in b.frames() if m.get("type") == "reload_page"])
+    _request(b, "take_now")
+    await _settle()
+    await asyncio.sleep(0.05)
+
+    assert manager.websocket is a
+    assert a.control("check") == []
+    assert b.control("queue") == [] and b.control("denied") == []
+    assert [r["role"] for r in b.control("role")] == ["readonly"]
+    assert manager._reload_pending is True
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_reloaded_page_can_take_control_while_the_reload_wait_lasts(monkeypatch) -> None:
+    # The tab that had control has not come back yet, so the manager still
+    # waits (_reload_pending). A page that already reloaded asks for control:
+    # it is a live socket, so it gets control and the reload wait ends, or
+    # its start_session would keep being dropped.
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    await manager.websocket.send_json({"type": "reload_page"})
+    manager._reload_pending = True
+    await _until(lambda: [m for m in b.frames() if m.get("type") == "reload_page"])
+    await _close((a, a_task), (b, b_task))
+    manager.websocket = None  # what the reload does to the manager
+
+    b2 = _LiveSocket("tid-b", "pid-b2")
+    b2_task = _connect(b2)
+    await _until(lambda: b2.control("role"))
+    assert b2.control("role")[-1]["role"] == "readonly"
+    _request(b2)
+    await _until(lambda: manager.websocket is b2 and b2.control("role")[-1]["role"] == "controller")
+
+    assert manager._reload_pending is False
+    await _close((b2, b2_task))
+
+
+@pytest.mark.asyncio
+async def test_lapsed_reservation_after_reload_ends_the_reload_wait(monkeypatch) -> None:
+    monkeypatch.setattr(terminal_control, "RESERVATION_S", 0.05)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    await manager.websocket.send_json({"type": "reload_page"})
+    manager._reload_pending = True
+    await _until(lambda: [m for m in b.frames() if m.get("type") == "reload_page"])
+    await _close((a, a_task), (b, b_task))
+    manager.websocket = None
+
+    # Only the read-only tab comes back; the controller's tab never does.
+    b2 = _LiveSocket("tid-b", "pid-b2")
+    b2_task = _connect(b2)
+    await _until(lambda: manager.websocket is b2)
+
+    assert manager._reload_pending is False
+    await _close((b2, b2_task))
+
+
+@pytest.mark.asyncio
 async def test_disconnected_readonly_terminal_reconnects_readonly(monkeypatch) -> None:
     # A read-only page that was cut off (here: it stopped draining its copy)
     # reconnects as the same page: it is read-only again and the controller
@@ -997,8 +1079,13 @@ async def test_switch_gives_way_to_a_page_that_took_control_meanwhile(monkeypatc
 
     refreshed = _LiveSocket("tid-a", "pid-a2")
     refreshed_task = _connect(refreshed)
-    await _until(lambda: manager.websocket is refreshed)
+    # The roster hands it control on accept; binding the manager websocket
+    # also takes websocket_lock (serialized against manager reloads), so that
+    # part waits for the lock behind the pending switch.
+    await _until(lambda: terminal_control._rosters["Lan"].holder is not None
+                 and terminal_control._rosters["Lan"].holder.websocket is refreshed)
     manager.websocket_lock.release()
+    await _until(lambda: manager.websocket is refreshed)
     await _until(lambda: not terminal_control._rosters["Lan"].switching)
 
     roster = terminal_control._rosters["Lan"]
@@ -1008,6 +1095,32 @@ async def test_switch_gives_way_to_a_page_that_took_control_meanwhile(monkeypatc
     assert refreshed.control() == []
     assert [r["role"] for r in b.control("role")] == ["readonly"]
     await _close((refreshed, refreshed_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_switch_binds_the_manager_rebuilt_while_it_waited(monkeypatch) -> None:
+    # Saving settings rebuilds the manager while holding websocket_lock (the
+    # same per-character lock) and moves the socket over. A switch waiting on
+    # that lock must bind the new controller to the rebuilt manager, not to
+    # the one it looked up before waiting.
+    manager, session_ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    await _close((a, a_task))
+    await manager.websocket_lock.acquire()
+    _request(b)
+    await _until(lambda: terminal_control._rosters["Lan"].switching)
+
+    rebuilt = _Manager()
+    rebuilt.websocket_lock = manager.websocket_lock
+    rebuilt.websocket = manager.websocket
+    websocket_router.get_session_manager()["Lan"] = rebuilt
+    manager.websocket_lock.release()
+    await _until(lambda: not terminal_control._rosters["Lan"].switching)
+
+    assert rebuilt.websocket is b
+    assert manager.websocket is not b
+    assert session_ids["Lan"] == terminal_control._rosters["Lan"].holder.session_uuid
+    await _until(lambda: b.control("role")[-1]["role"] == "controller")
+    await _close((b, b_task))
 
 
 @pytest.mark.asyncio

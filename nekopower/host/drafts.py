@@ -58,7 +58,7 @@ DEFAULT_PRESET = "general"
 # project gets a leader when it has grown (``families.LEADER_REASONS``), or
 # when the user chooses that preset themselves; a form filled in for them
 # never makes a session that only hands work out.
-NOT_OFFERED: frozenset[str] = frozenset({"worker", "boss"})
+NOT_OFFERED: frozenset[str] = frozenset({"worker", "boss", "messenger"})
 
 
 class DraftError(RuntimeError):

@@ -1005,6 +1005,53 @@ ensure_shared_instance_id() {
     export NEKO_INSTANCE_ID="$generated_id"
 }
 
+# One credential per container start for main_server <-> plugin server tool
+# registration. Each of the two processes gets its own copy in a file that it
+# reads and deletes at import; the value is never exported or printed.
+prepare_tool_registration_token_files() {
+    local py_bin="${1:-python3}"
+    local token=""
+    if command -v "$py_bin" >/dev/null 2>&1; then
+        token="$("$py_bin" -c 'import secrets; print(secrets.token_urlsafe(32))' 2>/dev/null || true)"
+    fi
+    if [ -z "$token" ] && command -v openssl >/dev/null 2>&1; then
+        token="$(openssl rand -hex 32 2>/dev/null || true)"
+    fi
+    if [ -z "$token" ]; then
+        echo "❌ Failed to generate the tool registration credential" >&2
+        return 1
+    fi
+    TOOL_REGISTRATION_TOKEN_DIR="$(mktemp -d)" || return 1
+    chmod 700 "$TOOL_REGISTRATION_TOKEN_DIR"
+    local name
+    for name in main agent; do
+        (umask 077 && printf '%s' "$token" > "$TOOL_REGISTRATION_TOKEN_DIR/$name") || return 1
+    done
+    token=""
+    if id neko >/dev/null 2>&1; then
+        chown -R neko "$TOOL_REGISTRATION_TOKEN_DIR" 2>/dev/null || true
+    fi
+}
+
+# Wait until the server started as PID $2 has read and deleted its credential
+# file $1 (it does so at import). Stops early if that process exits. On
+# failure the credential directory is removed: a server that has not loaded
+# its file would hold a different credential than the other one.
+wait_for_tool_registration_credential() {
+    local file="$TOOL_REGISTRATION_TOKEN_DIR/$1"
+    local pid="$2"
+    local waited=0
+    while [ -e "$file" ] && [ "$waited" -lt 600 ] && kill -0 "$pid" 2>/dev/null; do
+        sleep 0.5
+        waited=$((waited + 1))
+    done
+    if [ -e "$file" ]; then
+        rm -rf "$TOOL_REGISTRATION_TOKEN_DIR"
+        echo "❌ $1 server did not load the tool registration credential" >&2
+        return 1
+    fi
+}
+
 # 7. 服务启动优化
 start_services() {
     echo "🚀 Starting N.E.K.O. services..."
@@ -1024,6 +1071,7 @@ start_services() {
     # AUTOSTART_CSRF_TOKEN，导致 plugin server 的 console_proxy 与知识/剧场桥接
     # 转发给主服务的写请求全部因 CSRF 不匹配被 403/502 拒绝 (#4019 P4/R04)。
     ensure_shared_instance_id "$VENV_PYTHON" || return 1
+    prepare_tool_registration_token_files "$VENV_PYTHON" || return 1
     
     # PR #1265: 4 个 server 入口搬进 app/ 子包；这里跟着改成 app/<name>.py
     # PR #2265: agent_server 拆成包（app/agent_server/），存在性检查落在包的
@@ -1046,20 +1094,33 @@ start_services() {
         echo "   Starting $service as neko user..."
         # 启动服务并记录PID（以 neko 用户运行，使用 venv 的 Python）
         if [[ "$service" == "app/agent_server/__main__.py" ]]; then
-            runuser -u neko -- "$VENV_PYTHON" -m app.agent_server &
+            runuser -u neko -- env NEKO_TOOL_REGISTRATION_TOKEN_FILE="$TOOL_REGISTRATION_TOKEN_DIR/agent" \
+                "$VENV_PYTHON" -m app.agent_server &
         elif [[ "$service" == "app/memory_server/__main__.py" ]]; then
             runuser -u neko -- "$VENV_PYTHON" -m app.memory_server &
         elif [[ "$service" == "app/main_server/__main__.py" ]]; then
-            runuser -u neko -- "$VENV_PYTHON" -m app.main_server &
+            runuser -u neko -- env NEKO_TOOL_REGISTRATION_TOKEN_FILE="$TOOL_REGISTRATION_TOKEN_DIR/main" \
+                "$VENV_PYTHON" -m app.main_server &
         else
             runuser -u neko -- "$VENV_PYTHON" "$service" &
         fi
         local pid=$!
         PIDS+=("$pid")
         echo "     Started $service with PID: $pid (running as neko)"
+        # Each server deletes its credential file at import. agent_server starts
+        # only after main_server has loaded its copy.
+        if [[ "$service" == "app/main_server/__main__.py" ]]; then
+            wait_for_tool_registration_credential main "$pid" || return 1
+        elif [[ "$service" == "app/agent_server/__main__.py" ]]; then
+            wait_for_tool_registration_credential agent "$pid" || return 1
+        fi
         sleep 5  # 给服务启动留出更多时间
     done
     
+    # Both servers have read their copies by now; nothing of the credential
+    # stays on disk even if a server was skipped.
+    rm -rf "$TOOL_REGISTRATION_TOKEN_DIR"
+
     # 健康检查
     echo "🔍 Performing health checks..."
     sleep 15

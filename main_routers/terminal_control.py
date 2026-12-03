@@ -72,6 +72,8 @@ ROLE_CLOSING = "closing"
 # read-only page act on the controller's session.
 MIRRORED_TYPES = frozenset({
     "gemini_response",
+    "task_outcome_stage",
+    "task_outcome_commit",
     "system",
     "focus_state",
     "focus_charge",
@@ -218,6 +220,8 @@ class _Roster:
     # and whether its text is still to come after a start_session.
     opening_until: float = 0.0
     opening_waits_text: bool = False
+    # Connection sequence number taken when reload_page last went out.
+    reload_seq: int = 0
 
     def readers(self) -> list[Terminal]:
         return [t for t in self.terminals if t.role == ROLE_READONLY]
@@ -818,6 +822,8 @@ def _on_character_switch(roster: _Roster, payload: dict) -> None:
 
 def _on_config_reload(roster: _Roster) -> None:
     holder = roster.holder
+    # Every socket connected so far is about to reload (see _request).
+    roster.reload_seq = next(_connect_seq)
     _end_cycle(roster, notify_holder=True)
     roster.waiting.clear()
     if holder is not None and holder.tid:
@@ -973,6 +979,13 @@ async def handle_control(terminal: Terminal | None, message: dict) -> None:
 
 
 async def _request(roster: _Roster, terminal: Terminal, *, take_now: bool) -> None:
+    if terminal.seq <= roster.reload_seq and getattr(roster.manager(), "_reload_pending", False):
+        # reload_page went out and every page is about to reload (the
+        # frontend waits ~2.5s): this socket connected before it, so it is
+        # one of the dying ones, and binding it would undo the reload guard.
+        # Pages that reconnected since are asked as usual.
+        logger.info("[%s] control request ignored: the page is reloading", roster.lanlan_name)
+        return
     if roster.holder is None:
         await _switch(roster, terminal, old=None)
         return
@@ -1138,20 +1151,37 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
         if old is not None and old.role == ROLE_CONTROLLER:
             await _end_old_voice_session(roster, manager, wait_for_reply=roster.take_now)
             manager = roster.manager()  # saving settings may have rebuilt it meanwhile
-        lock = getattr(manager, "websocket_lock", None) if manager is not None else None
-        async with (lock if lock else contextlib.nullcontext()):
-            # ``new`` must still be a read-only terminal, and the holder must
-            # still be ``old``, or nobody: ``old`` may have closed its page
-            # during the wait, and then nobody else would hand over.
-            if new.role != ROLE_READONLY or not (roster.holder is None or roster.holder is old):
-                return False
-            if roster.session_id_map is not None:
-                roster.session_id_map[roster.lanlan_name] = new.session_uuid
-            if manager is not None:
-                manager.websocket = new.websocket
-            previous = roster.holder
-            roster.holder = new
-            new.role = ROLE_CONTROLLER
+        while True:
+            lock = getattr(manager, "websocket_lock", None) if manager is not None else None
+            async with (lock if lock else contextlib.nullcontext()):
+                # Saving settings rebuilds the manager while holding this lock
+                # and moves the socket over to the new one. Read it again now
+                # that the lock is ours, as accept does, or ``new`` would be
+                # written onto the replaced manager. A slot recreated with a
+                # fresh lock: wait on that one instead.
+                current = roster.manager()
+                current_lock = getattr(current, "websocket_lock", None) if current is not None else None
+                if current_lock is not lock:
+                    manager = current
+                    continue
+                manager = current
+                # ``new`` must still be a read-only terminal, and the holder must
+                # still be ``old``, or nobody: ``old`` may have closed its page
+                # during the wait, and then nobody else would hand over.
+                if new.role != ROLE_READONLY or not (roster.holder is None or roster.holder is old):
+                    return False
+                if roster.session_id_map is not None:
+                    roster.session_id_map[roster.lanlan_name] = new.session_uuid
+                if manager is not None:
+                    # Binding a live socket ends a reload wait, as on accept:
+                    # otherwise start_session stays dropped for the new controller.
+                    if getattr(manager, "_reload_pending", False):
+                        manager._reload_pending = False
+                    manager.websocket = new.websocket
+                previous = roster.holder
+                roster.holder = new
+                new.role = ROLE_CONTROLLER
+                break
         if new in roster.waiting:
             roster.waiting.remove(new)
         _cancel_reservation(roster)

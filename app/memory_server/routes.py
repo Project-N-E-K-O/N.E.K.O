@@ -93,7 +93,7 @@ from utils.natural_expression_candidates import (
 from . import gates, habitual_phrase_loop, locale_state, outbox_infra, post_turn, review, runtime
 from ._shared import logger, validate_lanlan_name
 from utils.character_name import PROFILE_NAME_MAX_UNITS, validate_character_name
-from .rows import _has_human_messages
+from .rows import _extract_ai_response, _has_human_messages
 from memory.recent import (
     TheaterEpisodeRetracted,
     _positive_metadata_int,
@@ -118,6 +118,10 @@ class HistoryRequest(BaseModel):
     # forgotten, only writes carrying its current marker (issued after the
     # forget completed) are stored; late writes issued before it are dropped.
     theater_forget_marker: str | None = Field(default=None, max_length=128)
+    # Subject keys of the visit pair a keyed diary write belongs to. The
+    # shared-experience card written beside the diary is tagged with them, so
+    # forgetting that person takes the card along. Ignored on any other write.
+    experience_forget_keys: list[str] | None = Field(default=None, max_length=8)
 
 
 class PromptLocalePreferenceRequest(BaseModel):
@@ -800,6 +804,8 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
                 # with no post-turn processing registration.
                 return await _cache_keyed(
                     lanlan_name, request.input_history, input_history, idempotency_key,
+                    language=memory_language,
+                    experience_forget_keys=request.experience_forget_keys,
                 )
             # Writes without a visit-diary key strip all caller-provided idempotency_key metadata,
             # otherwise an ordinary message could impersonate an already-written diary.
@@ -873,6 +879,12 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
                         except Exception:
                             logger.exception("[MemoryServer] 剧场时间索引失败后 recent 回滚失败")
                         raise
+                    # The capsule and its index are committed: the player kept
+                    # this episode, so it also becomes a shared experience.
+                    # Still under the settle lock a retraction or a forget takes.
+                    await experience_routes.record_theater_experience(
+                        lanlan_name, stored_episode, memory_language,
+                    )
                 else:
                     # store_conversation must run under lock, serialized with update_history, symmetric
                     # with /process / /renew paths, preserving per-character DB write order.
@@ -922,7 +934,10 @@ def _keyed_unconfirmed(message: str) -> JSONResponse:
     return JSONResponse({"status": "error", "message": message}, status_code=503)
 
 
-async def _cache_keyed(lanlan_name: str, raw_history: str, input_history: list, key: str):
+async def _cache_keyed(
+    lanlan_name: str, raw_history: str, input_history: list, key: str, *,
+    language: str | None = None, experience_forget_keys=None,
+):
     """Keyed ``/cache`` write, idempotent per character (design section 4.6 ``/cache``).
 
     The key record goes ``pending`` (with the canonical content hash) before
@@ -987,6 +1002,13 @@ async def _cache_keyed(lanlan_name: str, raw_history: str, input_history: list, 
                             session_id, input_history, lanlan_name,
                         )
                     outcome = await runtime.recent_history_manager.append_keyed(input_history, lanlan_name, key)
+                    if outcome == "written":
+                        # First real write of this diary only: a retry that finds
+                        # it present must not put back a card a forget removed.
+                        await experience_routes.record_visit_experience(
+                            lanlan_name, key, _extract_ai_response(input_history),
+                            experience_forget_keys, language,
+                        )
         except Exception as exc:  # noqa: BLE001 - Either store unconfirmed: keep key pending, return 503 for caller retry.
             logger.warning(f"[MemoryServer] keyed cache {lanlan_name}: not confirmed: {exc!r}")
             return _keyed_unconfirmed("keyed write not confirmed; retry later")
@@ -1041,6 +1063,8 @@ def _done_repairing(**fields: object):
 
     return _fn
 
+
+from . import experience_routes  # noqa: E402  (registers /internal/memory/{name}/experiences/*)
 
 # Register visit/theater routes in their original slot (after /cache, before /process).
 from .theater_visit_routes import (  # noqa: F401, E402
@@ -1668,6 +1692,8 @@ async def query_memory(lanlan_name: str, req: QueryMemoryRequest):
                         fact_store=runtime.fact_store,
                         reflection_engine=runtime.reflection_engine,
                         subjects=subjects,
+                        persona_manager=getattr(runtime, "persona_manager", None),
+                        experience_store=getattr(runtime, "experience_store", None),
                     )
         # query (+ optional time_window) → semantic retrieval; nonempty time_window combines semantic +
         # temporal search (query ranking within window).
@@ -1683,6 +1709,7 @@ async def query_memory(lanlan_name: str, req: QueryMemoryRequest):
                 subjects=subjects,
                 persona_manager=getattr(runtime, "persona_manager", None),
                 budget_ms=req.budget_ms,
+                experience_store=getattr(runtime, "experience_store", None),
             )
     except Exception as exc:
         # Never let recall failure kill a tool call: return empty results; main_server

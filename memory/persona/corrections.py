@@ -767,7 +767,9 @@ class CorrectionsMixin:
                 max_tokens=PERSONA_MERGE_POOL_MAX_TOKENS,
             )
             allowed_indices = {i for i, _ in pairs}
-            batch_text = "\n".join(kept_lines)
+            from utils.prompt_fence import fence_safe
+
+            batch_text = fence_safe("\n".join(kept_lines))
             prompt = get_persona_correction_prompt(prompt_language).format(
                 pairs=batch_text,
                 count=len(pairs),

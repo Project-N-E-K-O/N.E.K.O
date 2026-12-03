@@ -405,6 +405,13 @@ def export_document(views, completed_at, *, source_evidence=None):
             elif native.get('arbitration_restored_at'):
                 for field in ('status', 'archivedAt', 'supersededById', 'arbitrationAction'):
                     metadata.pop(field, None)
+            if archived and native.get('weak_archived_at'):
+                # Carry weak-clue archival using existing v2/v3 protocol fields so
+                # synced devices restore weak_archived_at and allow restatements.
+                metadata['archivedAt'] = timestamp(native['weak_archived_at'])
+                metadata['archiveReason'] = 'age'
+            elif not archived:
+                metadata.pop('archiveReason', None)
             if native.get('event_start_at') and ('eventAt' in metadata or not native.get('_sync_metadata')):
                 metadata['eventAt'] = timestamp(native['event_start_at'])
         if kind == 'reflection':
@@ -715,6 +722,13 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
                 native.update(proof)
             if meta.get('eventAt') is not None:
                 native['event_start_at'] = iso(meta['eventAt'])
+            if meta.get('archived') and meta.get('archiveReason') == 'age' and not meta.get('absorbed'):
+                native['weak_archived_at'] = (
+                    iso(meta['archivedAt'])
+                    if meta.get('archivedAt') is not None
+                    else iso(incoming['completedAt'])
+                )
+                native.pop('archived_at', None)
             result['archive' if meta.get('archived') else 'facts'].append(native)
         else:
             previous = local_reflections.get((subject, row['id']), {})
@@ -914,13 +928,47 @@ def retirement_evidence(directory):
             for row in state.get('evidence', {}).get('retirements', [])]
 
 
-def retirement_source_prompt(directory, messages, formatted, names):
+def retirement_source_prompt(
+    directory,
+    messages,
+    formatted,
+    names,
+    *,
+    lang=None,
+    per_message_max_tokens: int | None = None,
+    total_max_tokens: int | None = None,
+):
     if not messages:
         return formatted, ''
+    from config.prompts.prompts_memory import get_fact_source_context_tag
     from memory.facts import FactStore
-    # Exactly one source position per stored message, including multiline bodies.
-    numbered = '\n'.join(f'[SOURCE {index}] {message.type} ({names.get(message.type, message.type)}) | {FactStore._flatten_message_content(message.content)}'
-                         for index, message in enumerate(messages, 1))
+    from memory.message_sources import message_line_context
+
+    def mark(message):
+        # A line said while the screen was shared, or a reply relaying a system
+        # push, carries its mark after the speaker (see FACT_SOURCE_CONTEXT_TAG).
+        # Messages read back from the stored rows hold it in additional_kwargs.
+        # Per-turn extraction (strong memory off) hands over the turn's own
+        # messages, which still hold it where Main stamped it.
+        kwargs = getattr(message, 'additional_kwargs', None)
+        context = kwargs.get('memory_line_context') if isinstance(kwargs, dict) else None
+        if not context:
+            context = message_line_context(message, getattr(message, 'type', ''))
+        tag = get_fact_source_context_tag(context, lang)
+        return f' {tag}' if tag else ''
+
+    # Exactly one source position per stored message, including multiline bodies;
+    # long bodies or oversized windows use fair-share token capping (or stay uncapped
+    # when a caller such as aimport_external_daily passes 0/0 after its own lossless chunking).
+    # The mark sits in the line's prefix, so capping a body never cuts it.
+    numbered = FactStore._format_budgeted_conversation(
+        messages,
+        names,
+        numbered=True,
+        per_message_max_tokens=per_message_max_tokens,
+        total_max_tokens=total_max_tokens,
+        speaker_mark=mark,
+    )
     return numbered, ('\nFor each extracted fact include source_indices: a nonempty array of 1-based SOURCE message indices '
                       'that directly support this assertion. Return [] when there are no new facts. '
                       'Resolve first-person statements using the SOURCE speaker, not names mentioned in the text. '

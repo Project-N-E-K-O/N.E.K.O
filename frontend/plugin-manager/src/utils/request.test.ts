@@ -470,6 +470,34 @@ describe('mutation CSRF guard', () => {
     tokenBootstrap.mockRestore()
   })
 
+  it.each([
+    ['post', '/plugin/demo/reload'],
+    ['post', '/plugins/reload'],
+    ['put', '/plugin-permissions/plugins/demo/permissions/system.network:connect'],
+    ['delete', '/plugin-permissions/plugins/demo/permissions/system.network:connect'],
+    ['post', '/plugin-consent/plugins/demo'],
+    ['delete', '/plugin-consent/plugins/demo'],
+    ['post', '/plugin-projects/create'],
+    ['post', '/plugin-projects/register'],
+    ['put', '/plugin-projects/demo-project/in-development'],
+  ] as const)('sends the token with a token-only plugin server route (%s %s)', async (method, url) => {
+    vi.resetModules()
+    const fresh = (await import('./request')).default
+    const tokenBootstrap = vi.spyOn(axios, 'get').mockResolvedValue({ data: { csrf_token: 'route-token' } } as any)
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => (
+      { data: { ok: true }, status: 200, statusText: 'OK', headers: {}, config, request: {} }
+    ))
+    try {
+      await (method === 'delete'
+        ? fresh.delete(url, { adapter })
+        : fresh[method](url, {}, { adapter }))
+      expect(adapter).toHaveBeenCalledTimes(1)
+      expect(AxiosHeaders.from(adapter.mock.calls[0]![0].headers).get('X-CSRF-Token')).toBe('route-token')
+    } finally {
+      tokenBootstrap.mockRestore()
+    }
+  })
+
   it('does not retry a bootstrap 403 as the lifecycle mutation', async () => {
     const retryAdapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
       data: { csrf_token: 'fresh-token' },
@@ -558,14 +586,21 @@ describe('CSRF bootstrap error policy', () => {
   it.each([
     ['put', '/plugin-permissions/plugins/demo/permissions/system.network:connect'],
     ['delete', '/plugin-permissions/plugins/demo/permissions/system.network:connect'],
-  ] as const)('never sends a permission decision (%s) when token bootstrap fails', async (method, url) => {
+    ['post', '/plugin-consent/plugins/demo'],
+    ['delete', '/plugin-consent/plugins/demo'],
+    ['post', '/plugin-projects/create'],
+    ['post', '/plugin-projects/register'],
+    ['put', '/plugin-projects/demo-project/in-development'],
+  ] as const)('never sends a token-only request (%s %s) when token bootstrap fails', async (method, url) => {
     const fresh = (await import('./request')).default
     const bootstrap = vi.spyOn(axios, 'get').mockRejectedValue(new Error('bootstrap unavailable'))
     const adapter = vi.fn()
     try {
       const sent = method === 'put'
         ? fresh.put(url, { state: 'granted', condition: 'in_use' }, { adapter })
-        : fresh.delete(url, { adapter })
+        : method === 'post'
+          ? fresh.post(url, { approved: false }, { adapter })
+          : fresh.delete(url, { adapter })
       await expect(sent).rejects.toMatchObject({ config: { csrfBootstrapFailed: true } })
       expect(adapter).not.toHaveBeenCalled()
     } finally {

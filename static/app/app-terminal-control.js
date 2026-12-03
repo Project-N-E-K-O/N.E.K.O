@@ -68,7 +68,9 @@
     var pid = newId();
 
     function urlQuery() {
-        return '?tid=' + tid + '&pid=' + pid;
+        // Query parameters without the leading '?': the socket URL already
+        // carries its own (caps=...), these are appended with '&'.
+        return 'tid=' + tid + '&pid=' + pid;
     }
 
     // ---- State -------------------------------------------------------------

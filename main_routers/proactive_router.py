@@ -28,8 +28,8 @@ Four endpoints:
 * ``GET  /api/proactive/settings``  — read the current values of proactive-chat fields
 * ``POST /api/proactive/settings``  — partially update proactive-chat fields (whitelisted)
 
-All writes go through ``utils.preferences.save_global_conversation_settings``
-so the whitelist / type validation / atomic-write logic is maintained in one place.
+All writes go through ``utils.preferences.save_global_conversation_settings_versioned``
+so the whitelist / type validation / atomic-write / revision-tracking logic is maintained in one place.
 """
 
 from __future__ import annotations
@@ -39,12 +39,13 @@ from typing import Any, Mapping
 
 from fastapi import APIRouter, Request
 
+from utils import chat_avatar_connections
 from utils.cloudsave_runtime import MaintenanceModeError
 from main_routers.recommendation_router import router as recommendation_router
 from utils.logger_config import get_module_logger
 from utils.preferences import (
     aload_global_conversation_settings,
-    save_global_conversation_settings,
+    save_global_conversation_settings_versioned,
 )
 
 
@@ -188,20 +189,22 @@ def _value_matches(actual: Any, expected: Any) -> bool:
     return type(actual) is type(expected) and actual == expected
 
 
-async def _readback_persisted(payload: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    """Read back after saving; returns ``(applied, rejected)``.
+def _compare_persisted(
+    payload: Mapping[str, Any],
+    latest: Mapping[str, Any],
+) -> tuple[dict[str, Any], list[str]]:
+    """Compare requested fields against a persisted snapshot; returns ``(applied, rejected)``.
 
     The check is a **strict by-value + by-type comparison**:
-    - By value: when ``save_global_conversation_settings`` runs its second-pass
-      filter, dropped fields keep their old on-disk values; if we only checked
-      key existence, "old value already on disk + new value rejected" would be
-      mislabeled as applied.
+    - By value: when ``save_global_conversation_settings_versioned`` runs its
+      validation filter, dropped fields keep their old on-disk values; if we
+      only checked key existence, "old value already on disk + new value
+      rejected" would be mislabeled as applied.
     - By type: in Python ``True == 1`` / ``False == 0``; passing int ``1`` for a
       bool field gets rejected by the saver, yet the on-disk ``True`` still
       compares ``==`` to the incoming ``1``. ``_value_matches`` enforces an exact
       ``type()`` match to cut off this trap.
     """
-    latest = await aload_global_conversation_settings()
     applied: dict[str, Any] = {}
     rejected: list[str] = []
     for k, v in payload.items():
@@ -210,6 +213,14 @@ async def _readback_persisted(payload: Mapping[str, Any]) -> tuple[dict[str, Any
         else:
             rejected.append(k)
     return applied, rejected
+
+
+async def _broadcast_write_result(write_result: Any) -> None:
+    """Notify connected windows when a proactive settings write mutated persisted fields."""
+    try:
+        await chat_avatar_connections.notify_conversation_settings_write_result(write_result)
+    except Exception as exc:  # noqa: BLE001 - Settings are persisted; only log broadcast failure.
+        logger.warning("Failed to broadcast proactive settings change: %s", exc)
 
 
 def _infer_mode(settings: dict[str, Any]) -> str:
@@ -256,10 +267,15 @@ async def set_proactive_mode(request: Request):
             }
 
         preset = PROACTIVE_PRESETS[mode]
-        if not await asyncio.to_thread(save_global_conversation_settings, dict(preset)):
+        write_result = await asyncio.to_thread(
+            save_global_conversation_settings_versioned,
+            dict(preset),
+        )
+        if not write_result.success:
             return {"success": False, "error": "保存失败"}
 
-        applied, rejected = await _readback_persisted(preset)
+        await _broadcast_write_result(write_result)
+        applied, rejected = _compare_persisted(preset, write_result.snapshot.settings)
         result: dict[str, Any] = {"success": True, "mode": mode, "applied": applied}
         if rejected:
             # All preset fields should be valid; rejected fields usually indicate drift in
@@ -304,10 +320,15 @@ async def update_proactive_settings(request: Request):
                 err["rejected_user_owned"] = rejected_user_owned
             return err
 
-        if not await asyncio.to_thread(save_global_conversation_settings, payload):
+        write_result = await asyncio.to_thread(
+            save_global_conversation_settings_versioned,
+            payload,
+        )
+        if not write_result.success:
             return {"success": False, "error": "保存失败"}
 
-        applied, rejected = await _readback_persisted(payload)
+        await _broadcast_write_result(write_result)
+        applied, rejected = _compare_persisted(payload, write_result.snapshot.settings)
         result: dict[str, Any] = {"success": True, "applied": applied}
         if rejected:
             # Underlying validation dropped invalid field types/ranges, or old disk values differ from input.

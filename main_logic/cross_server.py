@@ -235,23 +235,51 @@ def merge_unsynced_tail_assistants(chat_history, last_synced_index):
         return 0
 
     first_idx = len(chat_history) - consecutive
-    parts = []
-    for msg in chat_history[first_idx:]:
-        try:
-            text = msg['content'][0]['text']
-            if text:
-                parts.append(text)
-        except (KeyError, IndexError, TypeError):
-            pass
+    tail_items = chat_history[first_idx:]
+    non_empty_items = []
+    for msg in tail_items:
+        text = _extract_chat_item_text(msg)
+        if text:
+            non_empty_items.append((msg, text))
 
-    if not parts:
+    if not non_empty_items:
         return 0
 
-    # Keep only the latest proactive message, discarding older redundancy to avoid persistent-memory growth.
-    merged = {**chat_history[-1], 'content': [{'type': 'text', 'text': parts[-1]}]}
-    removed = consecutive - 1
-    chat_history[first_idx:] = [merged]
-    logger.info(f"[cleanup] 精简了 {consecutive} 条未同步的连续主动搭话消息，仅保留最后一条")
+    def _is_agent_callback_msg(msg: dict) -> bool:
+        meta = msg.get('metadata')
+        return isinstance(meta, dict) and meta.get('proactive_kind') == 'agent_callback'
+
+    has_agent_callback = any(_is_agent_callback_msg(msg) for msg, _ in non_empty_items)
+    if not has_agent_callback:
+        # Keep only the latest idle proactive message, discarding older redundancy to avoid persistent-memory growth.
+        last_msg, last_text = non_empty_items[-1]
+        merged = {**last_msg, 'content': [{'type': 'text', 'text': last_text}]}
+        removed = consecutive - 1
+        chat_history[first_idx:] = [merged]
+        logger.info(f"[cleanup] 精简了 {consecutive} 条未同步的连续主动搭话消息，仅保留最后一条")
+        return removed
+
+    # Preserve distinct plugin/task-agent callback replies (capped to latest 2)
+    # alongside at most the latest 1 plain idle proactive message in chronological
+    # order so an idle proactive comment never wipes out an unsynced report.
+    callback_indices = [
+        idx for idx, (msg, _) in enumerate(non_empty_items) if _is_agent_callback_msg(msg)
+    ][-2:]
+    plain_indices = [
+        idx for idx, (msg, _) in enumerate(non_empty_items) if not _is_agent_callback_msg(msg)
+    ][-1:]
+    keep_indices = sorted(set(callback_indices) | set(plain_indices))
+    retained = [
+        {**non_empty_items[idx][0], 'content': [{'type': 'text', 'text': non_empty_items[idx][1]}]}
+        for idx in keep_indices
+    ]
+    removed = consecutive - len(retained)
+    if removed <= 0:
+        return 0
+    chat_history[first_idx:] = retained
+    logger.info(
+        f"[cleanup] 精简了 {consecutive} 条未同步连续助手消息，保留 {len(retained)} 条"
+    )
     return removed
 
 
@@ -369,7 +397,16 @@ def _new_memory_message_id() -> str:
     return uuid4().hex
 
 
-def _append_user_input_cache_to_history(chat_history: list, text: object, sources: set[str], proof=None) -> bool:
+# Where a line was said, for memory's fact extraction (memory/message_sources.py
+# reads these; the literals are repeated here so this module keeps its imports).
+_LINE_CONTEXT_KEY = "line_context"
+_LINE_CONTEXT_LIVE_VISION = "live_vision"
+_LINE_CONTEXT_SYSTEM_PUSH = "system_push"
+
+
+def _append_user_input_cache_to_history(
+    chat_history: list, text: object, sources: set[str], proof=None, *, live_vision: bool = False,
+) -> bool:
     user_text = str(text or "")
     if not user_text:
         sources.clear()
@@ -381,6 +418,8 @@ def _append_user_input_cache_to_history(chat_history: list, text: object, source
         item["metadata"] = {"sources": normalized_sources}
         if len(normalized_sources) == 1:
             item["source"] = normalized_sources[0]
+    if live_vision:
+        item.setdefault("metadata", {})[_LINE_CONTEXT_KEY] = _LINE_CONTEXT_LIVE_VISION
     if proof:
         item.setdefault("metadata", {})["chat_original_source"] = dict(proof)
     else:
@@ -390,12 +429,74 @@ def _append_user_input_cache_to_history(chat_history: list, text: object, source
     return True
 
 
-def _assistant_history_message(text, proof):
-    """Preserve producer identity in the original archive, outside model context."""
+# A screen or camera frame marks the user lines that arrive within this long
+# after it (the same span main_logic.core uses for a live share).
+_LIVE_FRAME_MARKS_LINES_FOR_SECONDS = 30.0
+
+
+def _live_frame_recent(frame_at: float, now: float) -> bool:
+    """Whether a frame seen at ``frame_at`` still marks a line that arrives at ``now``.
+
+    The frame says what was on screen when it came. A line typed minutes
+    later, after the share ended, has nothing to do with it.
+    """
+    return frame_at > 0.0 and 0.0 <= now - frame_at <= _LIVE_FRAME_MARKS_LINES_FOR_SECONDS
+
+
+def _live_vision_mark_after_turn_end(marked: bool, pending_user_text: str) -> bool:
+    """Whether the "said while sharing" mark outlives the end of a turn.
+
+    A frame seen during a turn does not carry over to the next user line, so
+    the mark normally ends with the turn. A line the user already said and
+    that is still waiting to be written (they spoke while the reply was
+    running) keeps it until it is written: the turn that ended was the
+    previous one, not theirs.
+    """
+    return bool(marked and pending_user_text)
+
+
+def _assistant_history_message(
+    text, proof, *, system_push: bool = False, proactive_kind: str | None = None,
+):
+    """Preserve producer identity in the original archive, outside model context.
+
+    ``system_push``: the reply closes an agent-callback turn, where the
+    character relays something the system handed it (a plugin push, a task
+    result) rather than answering the user.
+    ``proactive_kind``: optional classifier (e.g. ``'agent_callback'``) used
+    by ``merge_unsynced_tail_assistants`` to preserve unread task/plugin
+    callback reports beneath subsequent idle proactive comments.
+    """
     item = {'role': 'assistant', 'content': [{'type': 'text', 'text': text}]}
-    item['metadata'] = ({'chat_original_source': dict(proof)} if proof
-                        else {MEMORY_MESSAGE_ID_KEY: _new_memory_message_id()})
+    metadata = (
+        {'chat_original_source': dict(proof)}
+        if proof
+        else {MEMORY_MESSAGE_ID_KEY: _new_memory_message_id()}
+    )
+    if system_push:
+        metadata[_LINE_CONTEXT_KEY] = _LINE_CONTEXT_SYSTEM_PUSH
+    if proactive_kind:
+        metadata['proactive_kind'] = proactive_kind
+    item['metadata'] = metadata
     return item
+
+
+def _classify_proactive_kind_from_turn_end_msg(message: dict) -> str | None:
+    """Return ``'agent_callback'`` only for turn-end events explicitly tagged
+    by genuine task/plugin callback producers.
+
+    Other proactive paths (greetings, voice proactive nudges, interrupted-reply
+    closes, user-preempted ordinary proactive turns) also reuse
+    ``turn end agent_callback`` to skip bystander checks, so leaving them
+    untagged keeps them from occupying callback report slots during tail merges.
+    """
+    if (
+        isinstance(message, dict)
+        and message.get('data') == 'turn end agent_callback'
+        and message.get('proactive_kind') == 'agent_callback'
+    ):
+        return 'agent_callback'
+    return None
 
 
 def _normalize_pending_user_attachments(pending_user_images: list) -> list[dict]:
@@ -1015,6 +1116,11 @@ async def run_sync_connector(
     turn_checked_history_len = 0
     current_turn_start_index = 0
     last_screen = None
+    # A live screen / camera frame arrived, or the transcript said so, since
+    # the last user line was recorded: that line is marked as said while sharing.
+    user_input_live_vision = False
+    # When the last screen / camera frame came in (monotonic; 0.0 = none yet).
+    user_input_live_frame_at = 0.0
     pending_user_images: list = []
     last_synced_index = 0  # Sync only new messages to memory at turn end so memory_browser updates correctly.
     avatar_interaction_memory_cache: dict[str, dict[str, int | str]] = {}
@@ -1254,8 +1360,12 @@ async def run_sync_connector(
                             if current_turn == 'user':  # assistant new message starts
                                 had_user_input_this_turn = bool(user_input_cache)
                                 if user_input_cache:
-                                    _append_user_input_cache_to_history(chat_history, user_input_cache, user_input_sources, user_input_proof)
+                                    _append_user_input_cache_to_history(
+                                        chat_history, user_input_cache, user_input_sources, user_input_proof,
+                                        live_vision=user_input_live_vision,
+                                    )
                                     user_input_cache = ''
+                                user_input_live_vision = False
                                 current_turn = 'assistant'
                                 text_output_request_id = message["data"].get("request_id")
                                 current_turn_start_index = len(chat_history)
@@ -1306,6 +1416,10 @@ async def run_sync_connector(
                                     user_input_sources.add(source_value)
                                 for source_value in _iter_source_values(transcript_metadata.get("sources")):
                                     user_input_sources.add(source_value)
+                            if message["data"].get("live_vision") is True or _live_frame_recent(
+                                user_input_live_frame_at, time.monotonic(),
+                            ):
+                                user_input_live_vision = True
                             if user_input_cache == '':
                                 user_input_proof = message['data'].get('chat_original_source')
                                 await _try_send_json(sync_slot, {'type': 'user_activity'})  # Interrupt frontend audio playback.
@@ -1326,6 +1440,9 @@ async def run_sync_connector(
                         elif input_type in _USER_IMAGE_INPUT_TYPES:
                             if input_type in {"screen", "camera"}:
                                 last_screen = data
+                                # Marks the lines said soon after it, not every
+                                # later line until a reply happens to start.
+                                user_input_live_frame_at = time.monotonic()
                             appended_image = _append_pending_user_image(
                                 pending_user_images,
                                 data,
@@ -1371,8 +1488,12 @@ async def run_sync_connector(
                                 
                                 # First process unfinished user-input buffers, if any.
                                 if user_input_cache:
-                                    _append_user_input_cache_to_history(chat_history, user_input_cache, user_input_sources, user_input_proof)
+                                    _append_user_input_cache_to_history(
+                                        chat_history, user_input_cache, user_input_sources, user_input_proof,
+                                        live_vision=user_input_live_vision,
+                                    )
                                     user_input_cache = ''
+                                user_input_live_vision = False
                                 
                                 # Then process unfinished output buffers, if any.
                                 current_turn = 'user'
@@ -1459,10 +1580,21 @@ async def run_sync_connector(
                                 text_output_cache = _normalized_reply(text_output_cache)
                                 if len(text_output_cache) > 0:
                                     chat_history.append(
-                                        _assistant_history_message(text_output_cache, text_output_proof))
+                                        _assistant_history_message(
+                                            text_output_cache,
+                                            text_output_proof,
+                                            system_push=is_agent_callback_turn_end,
+                                            proactive_kind=_classify_proactive_kind_from_turn_end_msg(
+                                                message
+                                            ),
+                                        )
+                                    )
                                 text_output_cache = ''
                                 text_output_request_id = None
                                 text_output_proof = None
+                                user_input_live_vision = _live_vision_mark_after_turn_end(
+                                    user_input_live_vision, user_input_cache,
+                                )
                                 # Only kind == 'avatar_interaction' enters isolation; otherwise process as
                                 # proactive / normal.
                                 # Core labels turn-end meta atomically and clears it if user input takes over avatar
@@ -1612,8 +1744,12 @@ async def run_sync_connector(
                                 
                                 # First process any unfinished user-input buffers.
                                 if user_input_cache:
-                                    _append_user_input_cache_to_history(chat_history, user_input_cache, user_input_sources, user_input_proof)
+                                    _append_user_input_cache_to_history(
+                                        chat_history, user_input_cache, user_input_sources, user_input_proof,
+                                        live_vision=user_input_live_vision,
+                                    )
                                     user_input_cache = ''
+                                user_input_live_vision = False
                                 
                                 # Then process any unfinished output buffers.
                                 current_turn = 'user'

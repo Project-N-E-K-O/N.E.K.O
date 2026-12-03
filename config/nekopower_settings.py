@@ -1673,7 +1673,10 @@ SPACE_PREFETCH_MIN_SIMILARITY = 0.35
 """Conservative lexical similarity threshold for zero-LLM overflow prefetch."""
 
 SPACE_UPDATES_NOTICE_MAX_TOKENS = 200
-"""Cap on the cache-preserving change notice appended to reused session openings."""
+"""Cap on the cache-preserving change notice appended to reused session openings.
+
+Counts only the notice text; the data paths it quotes are added whole on top.
+"""
 
 COMPACTION_REREAD_MAX_FILES = 5
 """Most recently read files re-read from disk after in-turn compaction."""
@@ -2559,4 +2562,82 @@ media store."""
 IMAGE_GEN_MAX_REFERENCE_IMAGES = 5
 """Maximum number of reference images allowed by the standard image
 generation/editing plugin contract."""
+
+# ---------------------------------------------------------------------------
+# Quad-surface presentation: spoken briefs, commission archives & diffs
+# ---------------------------------------------------------------------------
+
+TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS = 250
+"""Cap on the single spoken brief handed to the main dialogue model for a
+task-agent report across all modes (voice and text). Full output is stored in
+``commission_archives.full_result`` for the commission detail view."""
+
+TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS = 48
+"""Maximum character length of the rule-extracted terminal first-sentence
+summary (``outcome_brief``) shown on HUD cards without an LLM call."""
+
+TASK_AGENT_HUD_DOING_THROTTLE_SECONDS = 1.0
+"""Minimum interval in seconds between event-driven HUD ``doing`` updates for
+one running commission (at most 1 Hz)."""
+
+COMMISSION_ARCHIVE_FULL_RESULT_MAX_BYTES = 256 * 1024
+"""Maximum UTF-8 byte size persisted in ``commission_archives.full_result``;
+larger reports are cut on a UTF-8 boundary with ``full_result_truncated=1``."""
+
+COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES = 256 * 1024
+"""Maximum UTF-8 byte size persisted in ``commission_archives.plan_copy``;
+larger plans are cut on a UTF-8 boundary with ``plan_truncated=1``."""
+
+COMMISSION_DIFF_FILE_MAX_BYTES = 256 * 1024
+"""Maximum UTF-8 byte size kept per file patch inside one landed diff
+snapshot."""
+
+COMMISSION_DIFF_TOTAL_MAX_BYTES = 2 * 1024 * 1024
+"""Maximum total byte size of a landed diff snapshot written under
+``<session_dir>/outputs/`` for one commission."""
+
+COMMISSION_DIFF_MAX_FILES = 200
+"""Maximum number of changed files recorded inside one landed diff snapshot."""
+
+COMMISSION_EVENTS_DEFAULT_LIMIT = 200
+"""Default page size for ``GET /console/commissions/{commission_id}/events``."""
+
+COMMISSION_EVENTS_MAX_LIMIT = 500
+"""Upper bound on ``limit`` for ``GET /console/commissions/{commission_id}/events``."""
+
+# ---------------------------------------------------------------------------
+# Dialogue / Messenger task-agent sessions (1-per-session silent dialogue)
+# ---------------------------------------------------------------------------
+
+DIALOGUE_TURN_MAX_REQUESTS = 3
+"""Hard ceiling on model requests per silent dialogue turn."""
+
+DIALOGUE_TURN_MIN_OUTPUT_TOKENS = 256
+DIALOGUE_TURN_DEFAULT_OUTPUT_TOKENS = 300
+DIALOGUE_TURN_MAX_OUTPUT_TOKENS = 600
+"""Bounds on ``max_output_tokens`` for a single silent dialogue turn."""
+
+DIALOGUE_TURN_MIN_TIMEOUT_SECONDS = 5.0
+DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS = 25.0
+DIALOGUE_TURN_MAX_TIMEOUT_SECONDS = 35.0
+"""Bounds on total request/turn timeout for a single silent dialogue turn."""
+
+DIALOGUE_MEMORY_RECALL_MAX_TOKENS = 800
+"""Hard token ceiling on formatted memory recall results returned to a messenger task agent."""
+
+DIALOGUE_MEMORY_BUDGET_MS = 800
+"""Latency budget in milliseconds passed to memory_server recall endpoints."""
+
+DIALOGUE_RECENT_TASKS_MAX_ITEMS = 8
+DIALOGUE_RECENT_TASKS_MAX_TOKENS = 400
+"""Caps on read-only recent task summaries returned to a messenger task agent."""
+
+DIALOGUE_SPACE_NOTES_MAX_ITEMS = 6
+DIALOGUE_SPACE_NOTES_MAX_TOKENS = 400
+"""Caps on read-only task-agent space notes returned to a messenger task agent."""
+
+DIALOGUE_SYSTEM_CONTEXT_MAX_TOKENS = 2_000
+DIALOGUE_PROMPT_TEXT_MAX_TOKENS = 4_000
+"""Hard input token caps on caller-supplied system context and prompt text for dialogue turns."""
+
 

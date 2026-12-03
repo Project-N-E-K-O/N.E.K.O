@@ -444,7 +444,12 @@ class PromotionMergeMixin:
         failure — caller (`_apromote_with_merge`) catches and treats as
         skip_retry_pending per §3.9.4.
         """
-        from config.prompts.prompts_memory import get_promotion_merge_prompt
+        from config.prompts.prompts_memory import (
+            get_promotion_merge_prompt,
+            get_promotion_merge_subject_label,
+        )
+        from memory.scopes import subject_from_entry
+        from utils.prompt_fence import fence_safe
 
         now = datetime.now()
         pool_rows: list[tuple[str, dict]] = []
@@ -470,16 +475,23 @@ class PromotionMergeMixin:
         )
         pool_text = "\n".join(pool_lines) if pool_lines else "(印象池为空)"
 
-        prompt = get_promotion_merge_prompt(
-            _detect_promotion_prompt_language(
-                self._promotion_locale_text(R)
-            )
-        ).format(
+        prompt_lang = _detect_promotion_prompt_language(
+            self._promotion_locale_text(R)
+        )
+        r_subject = subject_from_entry(R)
+        subject_label = get_promotion_merge_subject_label(
+            R.get('entity'),
+            prompt_lang,
+            ai_name=lanlan_name,
+            master_name="" if r_subject is not None else master_name,
+            subject_key=(r_subject.key if r_subject is not None else None),
+        )
+        prompt = get_promotion_merge_prompt(prompt_lang).format(
             AI_NAME=lanlan_name,
-            MASTER_NAME=master_name,
-            R_TEXT=R.get('text', ''),
+            SUBJECT_LABEL=fence_safe(subject_label),
+            R_TEXT=fence_safe(R.get('text', '')),
             R_SCORE=f"{evidence_score(R, now):.2f}",
-            IMPRESSION_POOL=pool_text,
+            IMPRESSION_POOL=fence_safe(pool_text),
         )
 
         set_call_type("memory_promote_merge")
@@ -698,10 +710,13 @@ class PromotionMergeMixin:
         ]
 
         try:
-            _, _, _, _, name_mapping, _, _, _, _ = (
-                await self._config_manager.aget_character_data()
-            )
-            master_name = name_mapping.get('human', '主人')
+            if memory_subject is not None:
+                master_name = ""
+            else:
+                _, _, _, _, name_mapping, _, _, _, _ = (
+                    await self._config_manager.aget_character_data()
+                )
+                master_name = str((name_mapping or {}).get('human') or '').strip()
             decision = await self._allm_call_promotion_merge(
                 R, same_entity_persona, same_entity_reflections,
                 lanlan_name, master_name,
@@ -831,6 +846,7 @@ class PromotionMergeMixin:
                         entity=target_entity or 'master',
                         source='reflection', source_id=current3['id'],
                         speaker_provenance=current3,
+                        initial_evidence=current3,
                         **promote_kwargs,
                         **counts_kwargs,
                     )
@@ -972,6 +988,8 @@ class PromotionMergeMixin:
                         'disputation': float(
                             current3.get('disputation', 0.0) or 0.0
                         ),
+                        'rein_last_signal_at': current3.get('rein_last_signal_at'),
+                        'disp_last_signal_at': current3.get('disp_last_signal_at'),
                     },
                     source_reflection_id=current3['id'],
                     merged_from_ids=[current3['id']],

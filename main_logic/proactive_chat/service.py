@@ -110,6 +110,10 @@ from main_logic.proactive_chat.generation import (
     _run_phase2_generation,
     _run_unified_phase1,
 )
+from main_logic.proactive_chat.messenger import (
+    query_messenger_image_support,
+    should_use_messenger_proactive,
+)
 from main_logic.proactive_chat.mini_game_invite import (
     _advance_mini_game_invite_entry,
     _build_mini_game_invite_options_payload,
@@ -1458,6 +1462,15 @@ async def handle_proactive_chat(
         )
         enabled_modes = source_mode_selection.enabled_modes
         _has_unfinished_thread = source_mode_selection.has_unfinished_thread
+        is_restricted_screen_only = bool(
+            (
+                activity_snapshot is not None
+                and getattr(activity_snapshot, "propensity", None)
+                == "restricted_screen_only"
+            )
+            or source_mode_selection.restricted_to_vision
+            or source_mode_selection.text_only_followup
+        )
 
         # restricted_screen_only: gaming/focused_work permits screen channel only.
         # Narrow enabled_modes to vision; if frontend did not enable vision this round,
@@ -2373,8 +2386,24 @@ async def handle_proactive_chat(
         ).replace("{MASTER_NAME}", master_name_current)
 
         # --- Request fresh frontend screenshot, replacing Phase1's old image ---
+        messenger_candidate = should_use_messenger_proactive(
+            mgr,
+            is_restricted_screen_only=is_restricted_screen_only,
+        )
+        messenger_can_see_images = False
+        if vision_content and messenger_candidate:
+            messenger_can_see_images = await query_messenger_image_support(
+                lanlan_name=lanlan_name,
+                log=logger,
+            )
+            if _round_preempted():
+                return await _end_proactive(
+                    ProactiveChatResult(
+                        body=_proactive_preempted_json("phase1_post_messenger_capabilities"),
+                    )
+                )
         screenshot_b64_for_phase2 = ""
-        if vision_content and model_config.has_vision_model:
+        if vision_content and (model_config.has_vision_model or messenger_can_see_images):
             fresh = await mgr.request_fresh_screenshot(
                 timeout=3.0,
                 allow_backend_fallback=command.screenshot_allow_desktop_fallback,
@@ -2586,6 +2615,23 @@ async def handle_proactive_chat(
             source_instruction=source_instruction,
             output_format_section=output_format_section,
         )
+        legacy_phase2_prompt_context = phase2_prompt_context
+        if screenshot_b64_for_phase2 and not model_config.has_vision_model:
+            legacy_source_instruction, legacy_output_format_section = (
+                get_proactive_format_sections(
+                    has_screen=False,
+                    has_web=bool(external_section),
+                    has_music=bool(music_section),
+                    has_meme=bool(meme_section),
+                    lang=proactive_lang,
+                )
+            )
+            legacy_phase2_prompt_context = _dc_replace(
+                phase2_prompt_context,
+                screen_section="",
+                source_instruction=legacy_source_instruction,
+                output_format_section=legacy_output_format_section,
+            )
         dynamic_context_for_phase2 = _build_music_dynamic_context(
             selected_music_link=selected_music_link,
             music_content=music_content,
@@ -2593,7 +2639,7 @@ async def handle_proactive_chat(
             master_name=master_name_current,
             lang=proactive_lang,
         )
-        phase2_system_prompt = phase2_prompt_context.render(
+        phase2_system_prompt = legacy_phase2_prompt_context.render(
             proactive_lang=proactive_lang,
             master_name=master_name_current,
         )
@@ -2674,22 +2720,32 @@ async def handle_proactive_chat(
         # Re-check after prepare/phase2 awaits before handing prompts to Phase 2 LLM creation.
         if state_section and await _privacy_mode_active_for_round():
             _clear_activity_for_privacy()
-            phase2_system_prompt = _dc_replace(
+            phase2_prompt_context = _dc_replace(
                 phase2_prompt_context,
                 state_section="",
-            ).render(
+            )
+            legacy_phase2_prompt_context = _dc_replace(
+                legacy_phase2_prompt_context,
+                state_section="",
+            )
+            phase2_system_prompt = legacy_phase2_prompt_context.render(
                 proactive_lang=proactive_lang,
                 master_name=master_name_current,
             )
 
         phase2_degraded_system_prompt = (
-            _dc_replace(phase2_prompt_context, state_section="").render(
+            _dc_replace(legacy_phase2_prompt_context, state_section="").render(
                 proactive_lang=proactive_lang,
                 master_name=master_name_current,
             )
             if state_section
             else None
         )
+
+        try:
+            messenger_locale = _resolve_proactive_locale(command, mgr, fmt="full")
+        except Exception:
+            messenger_locale = proactive_lang
 
         # Recorded as offered once the model answered, whatever the answer: a
         # [PASS] must not bring the same promise (and another Phase 2 call)
@@ -2725,6 +2781,14 @@ async def handle_proactive_chat(
             meme_content=meme_content,
             is_playing_music=is_playing_music,
             music_cooldown=music_cooldown,
+            prompt_context=phase2_prompt_context,
+            full_locale=messenger_locale,
+            is_restricted_screen_only=is_restricted_screen_only,
+            window_source_active="window" in sources,
+            messenger_privacy_mode_check=_privacy_mode_active_for_round,
+            messenger_supports_images=(
+                messenger_can_see_images if (vision_content and messenger_candidate) else None
+            ),
             log=logger,
         )
         await commitment_offer.record_if_offered()
@@ -2750,8 +2814,15 @@ async def handle_proactive_chat(
         selected_music_link = guarded_output.selected_music_link
         music_content = guarded_output.music_content
         is_music_used = guarded_output.is_music_used
+        used_vision_image = getattr(guarded_output, "used_vision_image", None)
         phase2_use_vision = bool(
-            screenshot_b64_for_phase2 and model_config.has_vision_model
+            screenshot_b64_for_phase2
+            and (
+                model_config.has_vision_model
+                if used_vision_image is None
+                else used_vision_image
+            )
+            and not await _privacy_mode_active_for_round()
         )
         delivery_commit = await _commit_proactive_delivery(
             mgr=mgr,

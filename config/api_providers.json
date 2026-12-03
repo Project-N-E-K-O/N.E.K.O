@@ -65,7 +65,7 @@
       "description": "阶跃星辰赞助，免费使用，无需API Key，有使用限额",
       "openrouter_url": "https://www.lanlan.tech/text/v1",
       "conversation_model": "free-model",
-      "memory_model": "free-model",
+      "memory_model": "free-memory-model",
       "recognition_model": "free-mini-model",
       "decision_model": "free-mini-model",
       "decision_protocol": "chat_fallback",
@@ -760,6 +760,38 @@
         "english male": "Milo",
         "英文男": "Milo"
       }
+    },
+    "openai": {
+      "catalog_prefix": "OpenAI",
+      "default_voice": "marin",
+      "default_male_voice": "cedar",
+      "voices": {
+        "marin": "Female",
+        "cedar": "Male",
+        "alloy": "Female",
+        "ash": "Male",
+        "ballad": "Male",
+        "coral": "Female",
+        "echo": "Male",
+        "sage": "Female",
+        "shimmer": "Female",
+        "verse": "Male"
+      },
+      "aliases": {
+        "default": "marin",
+        "默认": "marin",
+        "female": "marin",
+        "woman": "marin",
+        "女": "marin",
+        "女声": "marin",
+        "male": "cedar",
+        "man": "cedar",
+        "男": "cedar",
+        "男声": "cedar",
+        "fable": "ballad",
+        "nova": "coral",
+        "onyx": "ash"
+      }
     }
   },
   "_comment_subscription_plans": "Subscriptions & plans panel (utils/subscriptions). Each plan lists the text tiers it may take over (decided plan by plan from the models it includes), where requests go and how it signs in. verified=false: not yet tested with a real subscription.",
@@ -974,7 +1006,6 @@
       "models": [
         "qwen3.7-plus",
         "qwen3.6-plus",
-        "qwen3.5-plus",
         "kimi-k2.5",
         "glm-5"
       ],

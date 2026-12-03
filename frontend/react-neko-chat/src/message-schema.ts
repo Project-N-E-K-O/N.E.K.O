@@ -267,6 +267,47 @@ const nekopowerAskBlockSchema = z.object({
   noNote: z.boolean().optional(),
 });
 
+export const powerDetailRefSchema = z.object({
+  page: z.enum(['commission', 'familiar']),
+  commission: z.string().min(1).optional(),
+  familiar: z.string().min(1).optional(),
+  project: z.string().min(1).optional(),
+  tab: z.enum([
+    'overview', 'trace', 'diff', 'plan', 'artifacts',
+    'familiars', 'activity', 'rules', 'notes', 'reviews', 'preferences',
+  ]).optional(),
+});
+
+export const taskOutcomeBlockSchema = z.object({
+  type: z.literal('task_outcome'),
+  commissionId: z.string().min(1),
+  status: z.enum(['completed', 'failed', 'blocked', 'cancelled']),
+  title: z.string().min(1),
+  familiar: z.object({
+    title: z.string().min(1),
+    preset: z.string().optional(),
+    level: z.number().int().nonnegative().optional(),
+    leveled: z.boolean().optional(),
+    reached: z.number().int().positive().nullable().optional(),
+  }).optional(),
+  highlights: z.array(z.string().min(1)).max(3).optional(),
+  errorPreview: z.string().optional(),
+  artifacts: z.array(z.object({
+    url: z.string().min(1),
+    caption: z.string().optional(),
+    mime: z.string().optional(),
+  })).max(4).optional(),
+  detailRef: powerDetailRefSchema,
+}).superRefine((block, ctx) => {
+  if (block.detailRef.page === 'commission' && !block.detailRef.commission) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['detailRef', 'commission'],
+      message: 'detailRef.commission is required when detailRef.page is "commission"',
+    });
+  }
+});
+
 export const messageBlockSchema = z.discriminatedUnion('type', [
   textBlockSchema,
   // A sent voice message. The recording itself is not stored; audioUrl is an
@@ -286,6 +327,7 @@ export const messageBlockSchema = z.discriminatedUnion('type', [
   musicRecommendationBlockSchema,
   proactiveRecommendationBlockSchema,
   nekopowerAskBlockSchema,
+  taskOutcomeBlockSchema,
 ]);
 
 const turnIdSchema = z.preprocess((value) => {
@@ -328,6 +370,7 @@ export const chatMessageSchema = z.object({
   time: z.string(),
   createdAt: z.number().finite().optional(),
   turnId: turnIdSchema,
+  spokenStreamText: z.string().optional(),
   avatarLabel: z.string().optional(),
   avatarUrl: z.string().optional(),
   blocks: z.array(messageBlockSchema),
@@ -386,6 +429,7 @@ export const chatWindowPropsSchema = z.object({
   exportConversationButtonLabel: z.string().optional(),
   exportConversationButtonAriaLabel: z.string().optional(),
   composerHidden: z.boolean().optional(),
+  goodbyeComposerHidden: z.boolean().optional(),
   composerDisabled: z.boolean().optional(),
   compactInputLocked: z.boolean().optional(),
   catLocalTextOnly: z.boolean().optional(),
@@ -443,11 +487,16 @@ export const chatWindowPropsSchema = z.object({
     // 任意 z.string() 会让 zod 验证变松。
     [choiceOptionSchema, choicePromptSourceSchema],
   ).optional(),
+  // 打开使魔详文（桥接至 AgentHUD.openPowerWindow，严禁走 openExternalUrl）。
+  // 必须在 schema 显式声明，否则 z.object().parse() 会默认 strip 未知键。
+  onOpenPowerDetail: hostCallback([powerDetailRefSchema]).optional(),
 });
 
 export type ChatMessageRole = z.infer<typeof chatMessageSchema>['role'];
 export type MessageAction = z.infer<typeof messageActionSchema>;
 export type TextBlock = z.infer<typeof textBlockSchema>;
+export type PowerDetailRef = z.infer<typeof powerDetailRefSchema>;
+export type TaskOutcomeBlock = z.infer<typeof taskOutcomeBlockSchema>;
 export type ImageBlock = z.infer<typeof imageBlockSchema>;
 export type LinkBlock = z.infer<typeof linkBlockSchema>;
 export type StatusBlock = z.infer<typeof statusBlockSchema>;
@@ -576,7 +625,7 @@ function reportInvalidChatMessage(raw: unknown, index: number, error: z.ZodError
 // turnId is left out on purpose: screen visibility hides assistant messages by
 // turn, so dropping it could show a message that should stay hidden.
 const DROPPABLE_OPTIONAL_MESSAGE_FIELDS = new Set([
-  'createdAt', 'avatarLabel', 'avatarUrl', 'actions', 'reaction', 'status', 'sortKey',
+  'createdAt', 'spokenStreamText', 'avatarLabel', 'avatarUrl', 'actions', 'reaction', 'status', 'sortKey',
 ]);
 
 type RepairedChatMessage = {
