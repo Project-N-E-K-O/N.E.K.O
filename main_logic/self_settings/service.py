@@ -755,6 +755,50 @@ async def read_current_setting_value(
     return True, state.get("value")
 
 
+async def resolve_claimed_setting_value(
+    spec: SettingSpec,
+    raw_value: Any,
+    *,
+    lanlan_name: str,
+    lang: str,
+    config_manager: Any = None,
+) -> tuple[bool, Any]:
+    """Resolve a ``claimed_done`` target value using the same coercion/name lookup as writes.
+
+    Returns ``(True, canonical_value)`` only when ``raw_value`` cleanly resolves to a
+    comparable canonical value; returns ``(False, None)`` when ambiguous or unresolvable
+    so callers fail soft rather than flagging a valid ledger match as ``no_record``.
+    """
+    del lanlan_name
+    if spec is None or not spec.is_writable:
+        return False, None
+    ok, coerced, _err = validate_and_coerce_value(spec, raw_value)
+    if not ok:
+        return False, None
+    norm_lang = normalize_self_settings_lang(lang)
+    if spec.key == "character.voice_id":
+        cm = config_manager or _get_config_manager()
+        try:
+            resolved_voice, voice_valid = await _resolve_voice_candidate(cm, str(coerced))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug(
+                "[SelfSettings] resolve_claimed_setting_value voice lookup failed: %s",
+                type(exc).__name__,
+            )
+            return False, None
+        if not voice_valid or not resolved_voice:
+            return False, None
+        return True, resolved_voice
+    if spec.key == "character.persona_preset":
+        preset_ok, resolved_preset = _resolve_persona_preset_candidate(coerced, norm_lang)
+        if not preset_ok:
+            return False, None
+        return True, resolved_preset
+    return True, coerced
+
+
 _UNSET_EXPECTED = object()
 
 
@@ -3316,6 +3360,13 @@ async def handle_self_settings_action(
                 websocket=websocket,
                 session_manager=session_manager,
             )
+            if via != "turn_check":
+                # An authoritative no-op set still confirms the user's latest explicit intent,
+                # so bump generation to fence out any earlier in-flight turn-check promise.
+                bump_settings_write_generation(
+                    lanlan_name,
+                    scope=str(state.get("target_scope") or spec.scope),
+                )
         label = setting_human_label(spec.key, norm_lang)
         summary = _format_value_display(spec, state.get("value"), norm_lang)
         return {

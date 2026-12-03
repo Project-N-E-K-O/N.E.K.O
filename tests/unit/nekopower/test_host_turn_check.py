@@ -2022,3 +2022,117 @@ async def test_r3_11_complete_external_turn_check_skips_when_disabled_during_req
     assert res.action == ""
     assert llm.tiers() == []
     assert await outbox(host, "turn_notice") == []
+
+
+async def test_r4_2_slow_judge_turn_anchors_ttl_at_check_turn_entry_and_expires(
+    server, hosts, tmp_path, monkeypatch
+):
+    _weather(server)
+    now = [1000.0]
+    llm = FakeDecisionLLM(
+        turn=[
+            {"verdict": "promised", "scope": "settings", "task": "打开字幕"},
+            {"verdict": "promised", "scope": "settings", "task": "打开字幕"},
+        ],
+    )
+    host = _host(hosts, tmp_path, server, llm)
+    monkeypatch.setattr(host.ledger, "_clock", lambda: now[0])
+
+    # 1. Slow judge_turn (65s > 60s TTL) MUST expire and NOT emit self_settings_turn_check!
+    orig_judge = host.brain._decision.judge_turn
+
+    async def _slow_judge_expired(*args: Any, **kwargs: Any):
+        verdict = await orig_judge(*args, **kwargs)
+        now[0] += 65.0
+        return verdict
+
+    with monkeypatch.context() as patch:
+        patch.setattr(host.brain._decision, "judge_turn", _slow_judge_expired)
+        res_exp = await host.check_turn(
+            lanlan_name="Lan",
+            user_text="帮我打开悬浮字幕",
+            reply_text="好的这就开",
+            external_intent=0.9,
+            lang="zh",
+            event_id="ev-r4-2-slow-expired",
+        )
+    assert res_exp.skipped == "expired"
+    assert res_exp.action == ""
+    assert await outbox(host, "self_settings_turn_check") == []
+
+    # 2. Slower-but-valid judge_turn (25s <= 60s TTL) MUST carry check_turn entry timestamp (not post-judge clock).
+    t_entry = now[0]
+
+    async def _slow_judge_within_ttl(*args: Any, **kwargs: Any):
+        verdict = await orig_judge(*args, **kwargs)
+        now[0] += 25.0
+        return verdict
+
+    with monkeypatch.context() as patch:
+        patch.setattr(host.brain._decision, "judge_turn", _slow_judge_within_ttl)
+        res_ok = await host.check_turn(
+            lanlan_name="Lan",
+            user_text="帮我打开悬浮字幕",
+            reply_text="好的这就开",
+            external_intent=0.9,
+            lang="zh",
+            event_id="ev-r4-2-anchored-ts",
+        )
+    assert res_ok.action == "handoff_settings"
+    rows = await outbox(host, "self_settings_turn_check")
+    assert len(rows) == 1
+    assert rows[0].payload["created_at"] == t_entry
+
+
+async def test_r4_5_external_turn_check_action_skips_notice_if_disabled_during_probe_or_match(
+    server, hosts, tmp_path, monkeypatch
+):
+    _weather(server)
+    enabled = [True]
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    monkeypatch.setattr(host.brain, "_is_enabled", lambda: enabled[0])
+
+    # 1. Disabled while awaiting decision.probe() in unable branch -> skipped="disabled", 0 turn_notice!
+    orig_probe = host.brain._decision.probe
+
+    async def _disable_during_probe(*args: Any, **kwargs: Any):
+        res = await orig_probe(*args, **kwargs)
+        enabled[0] = False
+        return res
+
+    with monkeypatch.context() as patch:
+        patch.setattr(host.brain._decision, "probe", _disable_during_probe)
+        res_unable = await host.complete_external_turn_check(
+            lanlan_name="Lan",
+            verdict="unable",
+            task="查上海天气",
+            user_text="帮我查上海天气",
+            lang="zh",
+            dispatch_generation=host.brain._dispatch_generation,
+        )
+    assert res_unable.skipped == "disabled"
+    assert res_unable.action == ""
+    assert await outbox(host, "turn_notice") == []
+
+    # 2. Disabled while awaiting _match_record_status() in claimed_done branch -> skipped="disabled", 0 turn_notice!
+    enabled[0] = True
+    orig_match = host.brain._match_record_status
+
+    async def _disable_during_match(*args: Any, **kwargs: Any):
+        status = await orig_match(*args, **kwargs)
+        enabled[0] = False
+        return status
+
+    with monkeypatch.context() as patch:
+        patch.setattr(host.brain, "_match_record_status", _disable_during_match)
+        res_claimed = await host.complete_external_turn_check(
+            lanlan_name="Lan",
+            verdict="claimed_done",
+            task="查上海天气",
+            user_text="帮我查上海天气",
+            lang="zh",
+            dispatch_generation=host.brain._dispatch_generation,
+        )
+    assert res_claimed.skipped == "disabled"
+    assert res_claimed.action == ""
+    assert await outbox(host, "turn_notice") == []

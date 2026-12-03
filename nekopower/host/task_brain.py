@@ -2402,17 +2402,25 @@ class TaskBrain:
         result: TurnCheck,
     ) -> TurnCheck:
         """Execute the external-task branch for ``unable``, ``claimed_done``, or ``promised``."""
+        from config.nekopower_settings import TURN_CHECK_ENABLED
         from config.prompts.prompts_nekopower_brain import TURN_CHECK_TEXTS
 
         words = _texts(TURN_CHECK_TEXTS, lang)
         if verdict_kind == "unable":
             request.dispatch_text, request.user_text = task, user_text
             # Local matching only, as a query does: no second model call.
-            if (await self._decision.probe(request, ask_model=False)).kind == "new":
+            probe_res = await self._decision.probe(request, ask_model=False)
+            if not TURN_CHECK_ENABLED or not self._is_enabled():
+                result.skipped = "disabled"
+                return result
+            if probe_res.kind == "new":
                 await self._reporter.turn_notice(lanlan_name, reason="can_do", text=words["can_do"].format(task=task))
                 result.action = "corrected"
         elif verdict_kind == "claimed_done":
             record_state = await self._match_record_status(lanlan_name, f"{task} {user_text}")
+            if not TURN_CHECK_ENABLED or not self._is_enabled():
+                result.skipped = "disabled"
+                return result
             if record_state != "done":
                 reason = "looked_up" if looked_up_status else (record_state or "no_record")
                 await self._reporter.turn_notice(
@@ -2474,6 +2482,7 @@ class TaskBrain:
         sentence, or None when there is none. See the module docstring.
         """
         from config.nekopower_settings import (
+            SELF_SETTINGS_TURN_CHECK_TTL_SECONDS,
             TURN_CHECK_ENABLED,
             TURN_CHECK_REPLY_MAX_TOKENS,
             TURN_CHECK_STATUS_ANSWER_SECONDS,
@@ -2483,6 +2492,8 @@ class TaskBrain:
         from utils.turn_check import looks_like_settings_request, looks_like_strict_neko_setting
 
         lang = prompt_language(lang)
+        # Anchor TTL at check_turn() entry BEFORE awaiting _request() or judge_turn().
+        check_started_at = self._ledger._clock()
         # Only this turn's check may lean on an answer given in it.
         answered_at = self._status_answered_at.pop(lanlan_name, None)
         if not TURN_CHECK_ENABLED or not self._is_enabled():
@@ -2557,6 +2568,8 @@ class TaskBrain:
         elif effective_scope == "settings":
             if verdict.kind == "promised" and generation != self._dispatch_generation:
                 result.skipped = "stopped"
+            elif self._ledger._clock() - check_started_at > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS:
+                result.skipped = "expired"
             else:
                 await self._reporter.self_settings_turn_check(
                     lanlan_name,
@@ -2574,7 +2587,7 @@ class TaskBrain:
                     raw_scope=raw_scope,
                     effective_scope=effective_scope,
                     promoted_by_guard=promoted_by_guard,
-                    created_at=self._ledger._clock(),
+                    created_at=check_started_at,
                     settings_write_generation=settings_write_generation,
                 )
                 result.action = "handoff_settings"
@@ -2612,27 +2625,31 @@ class TaskBrain:
                     result.skipped != "stopped"
                     and not (verdict.kind == "promised" and generation != self._dispatch_generation)
                 ):
-                    await self._reporter.self_settings_turn_check(
-                        lanlan_name,
-                        event_id=resolved_event_id,
-                        verdict=verdict.kind,
-                        task=task,
-                        user_text=user_text,
-                        reply_text=reply_text,
-                        conversation_id=conversation_id,
-                        source_message_ref=source_message_ref,
-                        lang=lang,
-                        dispatch_generation=generation,
-                        looked_up_status=looked_up_status,
-                        allow_external_fallback=False,
-                        raw_scope=raw_scope,
-                        effective_scope=effective_scope,
-                        promoted_by_guard=promoted_by_guard,
-                        created_at=self._ledger._clock(),
-                        settings_write_generation=settings_write_generation,
-                    )
-                    if not result.action:
-                        result.action = "handoff_settings"
+                    if self._ledger._clock() - check_started_at > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS:
+                        if not result.action:
+                            result.skipped = "expired"
+                    else:
+                        await self._reporter.self_settings_turn_check(
+                            lanlan_name,
+                            event_id=resolved_event_id,
+                            verdict=verdict.kind,
+                            task=task,
+                            user_text=user_text,
+                            reply_text=reply_text,
+                            conversation_id=conversation_id,
+                            source_message_ref=source_message_ref,
+                            lang=lang,
+                            dispatch_generation=generation,
+                            looked_up_status=looked_up_status,
+                            allow_external_fallback=False,
+                            raw_scope=raw_scope,
+                            effective_scope=effective_scope,
+                            promoted_by_guard=promoted_by_guard,
+                            created_at=check_started_at,
+                            settings_write_generation=settings_write_generation,
+                        )
+                        if not result.action:
+                            result.action = "handoff_settings"
                 elif (
                     result.skipped != "stopped"
                     and verdict.kind == "promised"

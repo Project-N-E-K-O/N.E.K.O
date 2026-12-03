@@ -63,7 +63,6 @@ from main_logic.self_settings.ledger import SelfSettingsLedger, get_default_ledg
 from main_logic.self_settings.registry import (
     infer_proactive_mode,
     resolve_setting_spec,
-    validate_and_coerce_value,
     value_matches,
 )
 from utils.logger_config import get_module_logger
@@ -471,10 +470,13 @@ async def handle_self_settings_turn_check(
 
     resolve_mgr = session_manager_getter or _default_session_manager_getter
     mgr = resolve_mgr(lanlan_name)
+    effective_conversation_id = str(conversation_id or "").strip() or (
+        get_live_conversation_id(mgr) or ""
+    )
     if mgr is None or not _is_same_live_conversation(
         lanlan_name,
         mgr,
-        conversation_id,
+        effective_conversation_id,
         session_manager_getter=resolve_mgr,
     ):
         outcome = SelfSettingsTurnCheckOutcome(
@@ -523,7 +525,7 @@ async def handle_self_settings_turn_check(
         return not _is_same_live_conversation(
             lanlan_name,
             mgr,
-            conversation_id,
+            effective_conversation_id,
             session_manager_getter=resolve_mgr,
         )
 
@@ -562,7 +564,7 @@ async def handle_self_settings_turn_check(
             task=resolved_task,
             user_text=user_text,
             reply_text=reply_text,
-            conversation_id=conversation_id,
+            conversation_id=effective_conversation_id or conversation_id,
             source_message_ref=source_message_ref,
             lang=norm_lang,
             dispatch_generation=dispatch_generation,
@@ -662,10 +664,10 @@ async def handle_self_settings_turn_check(
             res_key = str(res.get("setting_key") or extraction.setting_key or "")
             res_text = str(res.get("text") or "").strip()
             if status in ("applied", "rolled_back"):
-                if _is_same_live_conversation(
+                if effective_conversation_id and _is_same_live_conversation(
                     lanlan_name,
                     mgr,
-                    conversation_id,
+                    effective_conversation_id,
                     session_manager_getter=resolve_mgr,
                 ):
                     _deliver_notice(
@@ -685,10 +687,10 @@ async def handle_self_settings_turn_check(
                     model_calls=calls,
                 )
             elif status == "card_sent":
-                if _is_same_live_conversation(
+                if effective_conversation_id and _is_same_live_conversation(
                     lanlan_name,
                     mgr,
-                    conversation_id,
+                    effective_conversation_id,
                     session_manager_getter=resolve_mgr,
                 ):
                     _deliver_notice(
@@ -724,7 +726,7 @@ async def handle_self_settings_turn_check(
                 if not _is_same_live_conversation(
                     lanlan_name,
                     mgr,
-                    conversation_id,
+                    effective_conversation_id,
                     session_manager_getter=resolve_mgr,
                 ):
                     outcome = SelfSettingsTurnCheckOutcome(
@@ -937,7 +939,13 @@ async def handle_self_settings_turn_check(
                         if not _setting_value_matches(spec, current_val, recent_record.get("new_value")):
                             recent_matched = False
                         elif extraction.claimed_value_provided and extraction.claimed_value is not None:
-                            val_ok, coerced, _err = validate_and_coerce_value(spec, extraction.claimed_value)
+                            val_ok, coerced = await service.resolve_claimed_setting_value(
+                                spec,
+                                extraction.claimed_value,
+                                lanlan_name=lanlan_name,
+                                lang=norm_lang,
+                                config_manager=config_manager,
+                            )
                             if val_ok and not _setting_value_matches(spec, current_val, coerced):
                                 recent_matched = False
                 if recent_matched:

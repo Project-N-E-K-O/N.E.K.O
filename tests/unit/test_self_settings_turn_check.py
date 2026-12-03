@@ -1781,45 +1781,9 @@ async def test_r3_4_write_generation_bumps_once_inside_shielded_commit_and_not_o
     async def _fail_record_change(**kwargs: Any) -> dict[str, Any]:
         raise OSError("disk full")
 
-    monkeypatch.setattr(env.ledger, "record_change", _fail_record_change)
-    res_fail = await service.handle_self_settings_action(
-        lanlan_name="Lan",
-        lang="zh",
-        action="set",
-        request="帮我打开字幕",
-        raw_user_text="帮我打开字幕",
-        via="tool",
-        session_manager=env.managers,
-        ledger=env.ledger,
-        pre_extracted=extractor.ExtractedIntent(
-            action="set",
-            key="subtitleEnabled",
-            value=True,
-            user_requested_this_change=True,
-            confidence=1.0,
-            raw_request="帮我打开字幕",
-            used_llm=False,
-            value_provided=True,
-        ),
-    )
-    assert res_fail["status"] == "failed"
-    assert service.get_settings_write_generation("Lan") == g2
-
-    # 4. Outer cancellation during shielded commit STILL advances generation once commit completes!
-    monkeypatch.undo()
-    commit_entered = asyncio.Event()
-    allow_commit = asyncio.Event()
-    orig_record = env.ledger.record_change
-
-    async def _slow_record_change(**kwargs: Any) -> dict[str, Any]:
-        commit_entered.set()
-        await allow_commit.wait()
-        return await orig_record(**kwargs)
-
-    monkeypatch.setattr(env.ledger, "record_change", _slow_record_change)
-    g_before_cancel = service.get_settings_write_generation("Lan")
-    task = asyncio.create_task(
-        service.handle_self_settings_action(
+    with monkeypatch.context() as patch:
+        patch.setattr(env.ledger, "record_change", _fail_record_change)
+        res_fail = await service.handle_self_settings_action(
             lanlan_name="Lan",
             lang="zh",
             action="set",
@@ -1839,12 +1803,55 @@ async def test_r3_4_write_generation_bumps_once_inside_shielded_commit_and_not_o
                 value_provided=True,
             ),
         )
-    )
-    await asyncio.wait_for(commit_entered.wait(), timeout=2.0)
-    task.cancel()
-    allow_commit.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    assert res_fail["status"] == "failed"
+    assert service.get_settings_write_generation("Lan") == g2
+
+    # 4. Outer cancellation during shielded commit STILL advances generation once commit completes!
+    commit_entered = asyncio.Event()
+    allow_commit = asyncio.Event()
+    orig_record = env.ledger.record_change
+
+    async def _slow_record_change(**kwargs: Any) -> dict[str, Any]:
+        commit_entered.set()
+        await allow_commit.wait()
+        return await orig_record(**kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.ledger, "record_change", _slow_record_change)
+        g_before_cancel = service.get_settings_write_generation("Lan")
+        task = asyncio.create_task(
+            service.handle_self_settings_action(
+                lanlan_name="Lan",
+                lang="zh",
+                action="set",
+                request="帮我打开字幕",
+                raw_user_text="帮我打开字幕",
+                via="tool",
+                session_manager=env.managers,
+                ledger=env.ledger,
+                pre_extracted=extractor.ExtractedIntent(
+                    action="set",
+                    key="subtitleEnabled",
+                    value=True,
+                    user_requested_this_change=True,
+                    confidence=1.0,
+                    raw_request="帮我打开字幕",
+                    used_llm=False,
+                    value_provided=True,
+                ),
+            )
+        )
+        try:
+            await asyncio.wait_for(commit_entered.wait(), timeout=2.0)
+            task.cancel()
+            allow_commit.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            allow_commit.set()
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
     assert service.get_settings_write_generation("Lan") == g_before_cancel + 1
 
 
@@ -1973,3 +1980,297 @@ async def test_r3_8_passive_notices_skipped_when_conversation_switches_during_ap
     )
     assert out_card.action == "card_sent"
     assert env.mgr.passive_callbacks == []
+
+
+@pytest.mark.asyncio
+async def test_r4_1_authoritative_noop_set_bumps_write_generation_and_fences_older_turn_check(
+    env, monkeypatch
+) -> None:
+    # subtitleEnabled starts False. Capture baseline generation for an earlier turn-check promise.
+    gen_before = service.get_settings_write_generation("Lan")
+
+    # Authoritative tool set confirming subtitleEnabled=False returns status="unchanged" AND bumps generation!
+    noop_res = await service.handle_self_settings_action(
+        lanlan_name="Lan",
+        lang="zh",
+        action="set",
+        request="保持关闭字幕",
+        raw_user_text="别开字幕，保持关闭",
+        via="tool",
+        session_manager=env.managers,
+        ledger=env.ledger,
+        pre_extracted=extractor.ExtractedIntent(
+            action="set",
+            key="subtitleEnabled",
+            value=False,
+            user_requested_this_change=True,
+            confidence=1.0,
+            raw_request="保持关闭字幕",
+            used_llm=False,
+            value_provided=True,
+        ),
+    )
+    assert noop_res["status"] == "unchanged"
+    assert service.get_settings_write_generation("Lan") == gen_before + 1
+
+    # Earlier in-flight turn-check carrying gen_before MUST abort as stale instead of flipping subtitles on!
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True},
+    )
+    out = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r4-1-fenced-by-noop",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "打开字幕",
+            "user_text": "帮我打开字幕",
+            "reply_text": "好，这就开",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "settings_write_generation": gen_before,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out is not None
+    assert out.aborted_stale is True
+    assert out.reason == "stale"
+    snap = await env.prefs.aload_global_conversation_settings_snapshot()
+    assert snap.settings["subtitleEnabled"] is False
+
+    # Sidecar via="turn_check" unchanged MUST NOT bump generation.
+    gen_after_noop = service.get_settings_write_generation("Lan")
+    sidecar_noop = await service.handle_self_settings_action(
+        lanlan_name="Lan",
+        lang="zh",
+        action="set",
+        request="关闭字幕",
+        raw_user_text="关闭字幕",
+        via="turn_check",
+        session_manager=env.managers,
+        ledger=env.ledger,
+        pre_extracted=extractor.ExtractedIntent(
+            action="set",
+            key="subtitleEnabled",
+            value=False,
+            user_requested_this_change=True,
+            confidence=1.0,
+            raw_request="关闭字幕",
+            used_llm=False,
+            value_provided=True,
+        ),
+    )
+    assert sidecar_noop["status"] == "unchanged"
+    assert service.get_settings_write_generation("Lan") == gen_after_noop
+
+
+@pytest.mark.asyncio
+async def test_r4_3_claimed_done_resolves_voice_and_persona_preset_display_names(env, monkeypatch) -> None:
+    now = time.time()
+
+    # 1. character.voice_id: stored value is canonical ID "voice_warm_01", display name is "温柔女声".
+    fake_catalog = {
+        "voice_warm_01": {"display_name": "温柔女声"},
+        "voice_bright_02": {"display_name": "元气少女"},
+    }
+
+    async def _fake_collect_voices(_cm: Any) -> dict[str, dict[str, Any]]:
+        return dict(fake_catalog)
+
+    monkeypatch.setattr(service, "_collect_available_voices", _fake_collect_voices)
+    monkeypatch.setattr(env.cm, "validate_voice_id", lambda vid: vid in fake_catalog)
+
+    async def _fake_read_voice(spec: Any, lanlan_name: str, *, session_manager: Any = None) -> tuple[bool, Any]:
+        if spec.key == "character.voice_id":
+            return True, "voice_warm_01"
+        return await orig_read_val(spec, lanlan_name, session_manager=session_manager)
+
+    orig_read_val = service.read_current_setting_value
+    await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="character.voice_id",
+        target_scope="character:Lan",
+        risk="medium",
+        via="tool",
+        old_value="voice_default",
+        new_value="voice_warm_01",
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "read_current_setting_value", _fake_read_voice)
+        # Claimed display name "温柔女声" resolves to "voice_warm_01" -> recent_ledger_match (NO false no_record!).
+        _mock_extractor_llm(monkeypatch, {"action": "get", "key": "character.voice_id", "value": "温柔女声"})
+        env.mgr.proactive_callbacks.clear()
+        out_voice_ok = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="claimed_done",
+            task="换成温柔女声音色",
+            user_text="帮我换成温柔女声",
+            reply_text="已经换成温柔女声啦",
+            lang="zh",
+            event_id="ev-r4-3-voice-match",
+            conversation_id="conv-live-1",
+            clock=lambda: now + 5.0,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+        assert out_voice_ok.action == ""
+        assert out_voice_ok.reason == "recent_ledger_match"
+        assert env.mgr.proactive_callbacks == []
+
+        # Claimed DIFFERENT valid display name "元气少女" -> resolves to "voice_bright_02" != "voice_warm_01" -> no_record!
+        _mock_extractor_llm(monkeypatch, {"action": "get", "key": "character.voice_id", "value": "元气少女"})
+        out_voice_mismatch = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="claimed_done",
+            task="换成元气少女音色",
+            user_text="帮我换成元气少女",
+            reply_text="已经换成元气少女啦",
+            lang="zh",
+            event_id="ev-r4-3-voice-mismatch",
+            conversation_id="conv-live-1",
+            clock=lambda: now + 6.0,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+        assert out_voice_mismatch.action == "corrected"
+        assert out_voice_mismatch.reason == "no_record"
+
+        # Unresolvable prose value fails soft -> preserves recent_ledger_match instead of false no_record!
+        _mock_extractor_llm(monkeypatch, {"action": "get", "key": "character.voice_id", "value": "更温柔一点"})
+        out_voice_ambig = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="claimed_done",
+            task="换温柔一点的音色",
+            user_text="帮我换个温柔点的声音",
+            reply_text="已经换好啦",
+            lang="zh",
+            event_id="ev-r4-3-voice-ambig",
+            conversation_id="conv-live-1",
+            clock=lambda: now + 7.0,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+        assert out_voice_ambig.action == ""
+        assert out_voice_ambig.reason == "recent_ledger_match"
+
+    # 2. character.persona_preset: stored value is canonical preset_id, reply claims localized display_name.
+    presets = service.list_persona_presets(lang="zh-CN")
+    assert len(presets) >= 2
+    preset_a_id = str(presets[0]["preset_id"])
+    preset_a_name = str(presets[0]["display_name"])
+    preset_b_name = str(presets[1]["display_name"])
+
+    async def _fake_read_preset(spec: Any, lanlan_name: str, *, session_manager: Any = None) -> tuple[bool, Any]:
+        if spec.key == "character.persona_preset":
+            return True, preset_a_id
+        return await orig_read_val(spec, lanlan_name, session_manager=session_manager)
+
+    await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="character.persona_preset",
+        target_scope="character:Lan",
+        risk="persona",
+        via="tool",
+        old_value=None,
+        new_value=preset_a_id,
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "read_current_setting_value", _fake_read_preset)
+        _mock_extractor_llm(monkeypatch, {"action": "get", "key": "character.persona_preset", "value": preset_a_name})
+        env.mgr.proactive_callbacks.clear()
+        out_preset_ok = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="claimed_done",
+            task=f"切换成{preset_a_name}人设",
+            user_text=f"帮我切到{preset_a_name}人设预设",
+            reply_text=f"已经切好{preset_a_name}人设啦",
+            lang="zh",
+            event_id="ev-r4-3-preset-match",
+            conversation_id="conv-live-1",
+            clock=lambda: now + 8.0,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+        assert out_preset_ok.action == ""
+        assert out_preset_ok.reason == "recent_ledger_match"
+        assert env.mgr.proactive_callbacks == []
+
+        # Claimed DIFFERENT preset display name -> no_record!
+        _mock_extractor_llm(monkeypatch, {"action": "get", "key": "character.persona_preset", "value": preset_b_name})
+        out_preset_mismatch = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="claimed_done",
+            task=f"切换成{preset_b_name}人设",
+            user_text=f"帮我切到{preset_b_name}人设预设",
+            reply_text=f"已经切好{preset_b_name}人设啦",
+            lang="zh",
+            event_id="ev-r4-3-preset-mismatch",
+            conversation_id="conv-live-1",
+            clock=lambda: now + 9.0,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+        assert out_preset_mismatch.action == "corrected"
+        assert out_preset_mismatch.reason == "no_record"
+
+
+@pytest.mark.asyncio
+async def test_r4_4_omitted_conversation_id_captures_live_id_and_skips_passive_notice_without_id(
+    env, monkeypatch
+) -> None:
+    # 1. Caller omits conversation_id (None), while mgr has live conversation_id="conv-live-1":
+    # switching mgr.conversation_id during apply MUST suppress passive notice.
+    orig_handle = service.handle_self_settings_action
+
+    async def _apply_and_switch(**kwargs: Any) -> dict[str, Any]:
+        res = await orig_handle(**kwargs)
+        env.mgr.conversation_id = "conv-switched-r4-4"
+        return res
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "handle_self_settings_action", _apply_and_switch)
+        _mock_extractor_llm(
+            patch,
+            {"action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True},
+        )
+        out_omitted = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="promised",
+            task="打开字幕",
+            user_text="帮我打开字幕",
+            reply_text="好的",
+            lang="zh",
+            event_id="ev-r4-4-omitted-switch",
+            conversation_id=None,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+    assert out_omitted.action == "applied"
+    assert env.mgr.passive_callbacks == []
+
+    # 2. Manager with NO conversation_id and NO session_start_time: mutation still applies, passive notice skipped.
+    anon_mgr = _FakeManager(lanlan_name="Lan", conversation_id="")
+    env.managers["Lan"] = anon_mgr
+    with monkeypatch.context() as patch:
+        _mock_extractor_llm(
+            patch,
+            {"action": "set", "key": "subtitleEnabled", "value": False, "user_requested_this_change": True},
+        )
+        out_anon = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="promised",
+            task="关闭字幕",
+            user_text="帮我关闭字幕",
+            reply_text="好的",
+            lang="zh",
+            event_id="ev-r4-4-no-conv-id",
+            conversation_id=None,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+    assert out_anon.action == "applied"
+    snap = await env.prefs.aload_global_conversation_settings_snapshot()
+    assert snap.settings["subtitleEnabled"] is False
+    assert anon_mgr.passive_callbacks == []
