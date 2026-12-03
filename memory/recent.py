@@ -397,13 +397,16 @@ def _parse_llm_json_response(response_content: str):
         open_fence: str,
         closers: list[tuple[int, str]],
         max_len: int,
+        *,
+        min_close_start: int | None = None,
     ):
         fence_char = open_fence[0]
         fence_len = len(open_fence)
         if fence_len > max_len:
             return _PARSE_MISS
+        lower_bound = open_end if min_close_start is None else max(open_end, min_close_start)
         for close_start, close_fence in reversed(closers):
-            if close_start < open_end:
+            if close_start < lower_bound:
                 break
             if close_fence[0] != fence_char or len(close_fence) < fence_len:
                 continue
@@ -434,8 +437,8 @@ def _parse_llm_json_response(response_content: str):
     # Track top-level Markdown fence open/close parity in one linear pass so
     # closing ``` lines of prior ordinary code blocks are never mistaken for
     # bare opening fences, and enclosing untagged blocks beat inline examples.
-    top_level_blocks: list[tuple[int, str, str, int]] = []
-    open_block: tuple[int, str, str] | None = None
+    top_level_blocks: list[tuple[int, int, str, str, int, int]] = []
+    open_block: tuple[int, int, str, str] | None = None
     for fm in _FENCE_LINE_ANY_RE.finditer(text):
         fm_fence = fm.group("fence")
         fm_info = fm.group("info").strip()
@@ -443,15 +446,26 @@ def _parse_llm_json_response(response_content: str):
             open_end = fm.end()
             if open_end < len(text) and text[open_end] == "\n":
                 open_end += 1
-            open_block = (open_end, fm_fence, fm_info)
+            open_block = (fm.start("fence"), open_end, fm_fence, fm_info)
         else:
-            b_end, b_fence, b_info = open_block
+            b_open_start, b_end, b_fence, b_info = open_block
             if not fm_info and fm_fence[0] == b_fence[0] and len(fm_fence) >= len(b_fence):
-                top_level_blocks.append((b_end, b_fence, b_info, fm.start()))
+                top_level_blocks.append(
+                    (b_open_start, b_end, b_fence, b_info, fm.start(), fm.end())
+                )
                 open_block = None
 
+    def _inside_top_level_body(pos: int) -> bool:
+        return any(
+            b_end <= pos < b_close
+            for _bs, b_end, _bf, _bi, b_close, _be in top_level_blocks
+        )
+
     def _inside_top_level_block(pos: int) -> bool:
-        return any(b_end <= pos < b_close for b_end, _bf, _bi, b_close in top_level_blocks)
+        return any(
+            b_open_start <= pos < b_close_end
+            for b_open_start, _b_end, _bf, _bi, _bc, b_close_end in top_level_blocks
+        )
 
     line_open_matches = list(_FENCE_LINE_OPEN_RE.finditer(text))
     inline_fences: list[tuple[int, str]] = [
@@ -463,7 +477,7 @@ def _parse_llm_json_response(response_content: str):
 
     # 1. Explicit top-level ```json blocks (outermost closer first so embedded
     #    code blocks inside JSON strings stay intact).
-    for b_end, b_fence, b_info, _b_close in top_level_blocks:
+    for _bs, b_end, b_fence, b_info, _b_close, _be in top_level_blocks:
         if b_info.lower() != "json":
             continue
         parsed = _try_closing_spans(b_end, b_fence, close_lines, max_close_line_len)
@@ -473,9 +487,12 @@ def _parse_llm_json_response(response_content: str):
     # 2. Remaining explicit ```json line openings (handles unclosed earlier fences
     #    that shifted top-level parity) and independent explicit inline ```json
     #    spans outside any top-level block (so unrelated untagged blocks cannot
-    #    return first or exhaust the shared attempt budget).
+    #    return first or exhaust the shared attempt budget). Before accepting an
+    #    inline ```json span, try any earlier enclosing inline JSON object/array
+    #    fence that spans past it so embedded examples inside inline outer fences
+    #    cannot preempt the enclosing JSON.
     for m_line in line_open_matches:
-        if not m_line.group("lang") or _inside_top_level_block(m_line.start()):
+        if not m_line.group("lang") or _inside_top_level_body(m_line.start("fence")):
             continue
         parsed = _try_closing_spans(
             m_line.end(), m_line.group("fence"), close_lines, max_close_line_len,
@@ -484,8 +501,26 @@ def _parse_llm_json_response(response_content: str):
             return parsed
 
     for m_inline in inline_open_matches:
-        if not m_inline.group("lang") or _inside_top_level_block(m_inline.start()):
+        inline_pos = m_inline.start("fence")
+        if not m_inline.group("lang") or _inside_top_level_block(inline_pos):
             continue
+        for m_enc in inline_open_matches:
+            enc_pos = m_enc.start("fence")
+            if enc_pos >= inline_pos:
+                break
+            if _inside_top_level_block(enc_pos):
+                continue
+            if not text[m_enc.end():].lstrip().startswith(("{", "[")):
+                continue
+            parsed = _try_closing_spans(
+                m_enc.end(),
+                m_enc.group("fence"),
+                inline_fences,
+                max_inline_fence_len,
+                min_close_start=m_inline.end(),
+            )
+            if parsed is not _PARSE_MISS:
+                return parsed
         parsed = _try_closing_spans(
             m_inline.end(), m_inline.group("fence"), inline_fences, max_inline_fence_len,
         )
@@ -495,7 +530,7 @@ def _parse_llm_json_response(response_content: str):
     # 3. Enclosing top-level untagged ``` blocks (one candidate per block) so
     #    prose-preceded untagged JSON containing embedded inline ```json examples
     #    still parses the outer JSON before those embedded spans.
-    for b_end, _b_fence, b_info, b_close in top_level_blocks:
+    for _bs, b_end, _b_fence, b_info, b_close, _be in top_level_blocks:
         if b_info:
             continue
         parsed = _try_candidate(text[b_end:b_close])

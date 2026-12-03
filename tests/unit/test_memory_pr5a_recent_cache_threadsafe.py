@@ -802,6 +802,19 @@ def test_parse_llm_json_response_prioritizes_json_tagged_fences_after_many_code_
         f"Notes:\n{many_untagged}Final: ```json {target} ```"
     ) == {"summary": "found after many blocks"}
 
+    # Enclosing untagged inline outer fence must beat an embedded ```json example.
+    assert _parse_llm_json_response(
+        f"Here is the summary: ```{embedded_json}``` trailing commentary."
+    ) == embedded_obj
+
+    # Nested ```json inside a top-level non-JSON block must stay skipped so the
+    # subsequent real JSON block is returned instead of scalar 123.
+    nested_in_py = (
+        "Notes:\n```python\n```json\n123\n```\n```\n"
+        '{"summary": "ok"}\n```'
+    )
+    assert _parse_llm_json_response(nested_in_py) == {"summary": "ok"}
+
 
 @pytest.mark.asyncio
 async def test_review_history_preserves_additional_kwargs_on_ordinary_messages_and_drops_length_on_edit(
