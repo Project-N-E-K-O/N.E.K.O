@@ -549,6 +549,44 @@ def _detect_correction_prompt_language(
     )
 
 
+_REFLECTION_SOURCE_ALIASES = frozenset({'reflection', 'reflection_time_driven'})
+
+
+def _canonical_source_name(source: str | None) -> str:
+    src = str(source or '').strip() or 'unknown'
+    if src in _REFLECTION_SOURCE_ALIASES:
+        return 'reflection'
+    return src
+
+
+def _source_key_lookup_candidates(source_key: str) -> tuple[str, ...]:
+    """Return canonical source key plus legacy reflection source-label aliases for the same ID."""
+    if ':' not in source_key:
+        return (source_key,)
+    src, sid = source_key.split(':', 1)
+    if src in _REFLECTION_SOURCE_ALIASES and sid:
+        return tuple(
+            dict.fromkeys(
+                [f"reflection:{sid}", source_key, *(f"{alias}:{sid}" for alias in sorted(_REFLECTION_SOURCE_ALIASES))]
+            )
+        )
+    return (source_key,)
+
+
+def _merge_watermark_dict(base: dict | None, incoming: dict | None) -> dict:
+    prev = base if isinstance(base, dict) else {}
+    inc = incoming if isinstance(incoming, dict) else {}
+    return {
+        'ufr': max(safe_int_field(prev, 'ufr'), safe_int_field(inc, 'ufr')),
+        'uc': max(safe_int_field(prev, 'uc'), safe_int_field(inc, 'uc')),
+        'ufc': max(safe_int_field(prev, 'ufc'), safe_int_field(inc, 'ufc')),
+        'confirmed_at': (
+            str(inc.get('confirmed_at') or '').strip()
+            or str(prev.get('confirmed_at') or '').strip()
+        ),
+    }
+
+
 def _positive_evidence_state(
     source: str | None,
     source_id: str | None,
@@ -563,11 +601,13 @@ def _positive_evidence_state(
     ``rein_last_signal_at`` (mutated by ``ignored`` feedback) and raw
     ``source_fact_ids`` / ``counted_fact_ids`` (which also record
     ``ai_disclosure`` restatements authored by the character itself).
+    Reflection source aliases (``reflection`` / ``reflection_time_driven``)
+    normalize to ``reflection`` so alternating labels share one watermark.
     """
     sid = str(source_id or '').strip()
     if not sid:
         return None
-    src = str(source or '').strip() or 'unknown'
+    src = _canonical_source_name(source)
     source_key = f"{src}:{sid}"
     if not isinstance(initial_evidence, dict):
         return source_key, {
@@ -625,23 +665,6 @@ def _row_seen_evidence_tokens(row: dict) -> list[str]:
     return seen_tokens
 
 
-_REFLECTION_SOURCE_ALIASES = frozenset({'reflection', 'reflection_time_driven'})
-
-
-def _source_key_lookup_candidates(source_key: str) -> tuple[str, ...]:
-    """Return exact source key plus reflection source-label aliases for the same ID."""
-    if ':' not in source_key:
-        return (source_key,)
-    src, sid = source_key.split(':', 1)
-    if src in _REFLECTION_SOURCE_ALIASES and sid:
-        return tuple(
-            dict.fromkeys(
-                [source_key, *(f"{alias}:{sid}" for alias in sorted(_REFLECTION_SOURCE_ALIASES))]
-            )
-        )
-    return (source_key,)
-
-
 def _source_has_new_positive_evidence(
     existing: dict,
     source: str | None,
@@ -659,17 +682,16 @@ def _source_has_new_positive_evidence(
         return False
     watermarks = existing.get('seen_source_watermarks')
     if isinstance(watermarks, dict):
-        prev = None
+        merged_prev: dict | None = None
         for cand_key in _source_key_lookup_candidates(source_key):
             wm = watermarks.get(cand_key)
             if isinstance(wm, dict):
-                prev = wm
-                break
-        if isinstance(prev, dict):
-            prev_ufr = safe_int_field(prev, 'ufr')
-            prev_uc = safe_int_field(prev, 'uc')
-            prev_ufc = safe_int_field(prev, 'ufc')
-            prev_confirmed = str(prev.get('confirmed_at') or '').strip()
+                merged_prev = _merge_watermark_dict(merged_prev, wm)
+        if merged_prev is not None:
+            prev_ufr = safe_int_field(merged_prev, 'ufr')
+            prev_uc = safe_int_field(merged_prev, 'uc')
+            prev_ufc = safe_int_field(merged_prev, 'ufc')
+            prev_confirmed = str(merged_prev.get('confirmed_at') or '').strip()
             return bool(
                 state['ufr'] > prev_ufr
                 or state['uc'] > prev_uc
@@ -712,14 +734,14 @@ def _record_seen_positive_evidence(
     watermarks = target.get('seen_source_watermarks')
     if not isinstance(watermarks, dict):
         watermarks = {}
-    prev = watermarks.get(source_key) if isinstance(watermarks.get(source_key), dict) else {}
-    merged = {
-        'ufr': max(safe_int_field(prev, 'ufr'), state['ufr']),
-        'uc': max(safe_int_field(prev, 'uc'), state['uc']),
-        'ufc': max(safe_int_field(prev, 'ufc'), state['ufc']),
-        'confirmed_at': state['confirmed_at'] or str(prev.get('confirmed_at') or '').strip(),
-    }
-    if prev != merged or 'seen_source_watermarks' not in target:
+    prev: dict = {}
+    for cand_key in _source_key_lookup_candidates(source_key):
+        wm = watermarks.get(cand_key)
+        if isinstance(wm, dict):
+            prev = _merge_watermark_dict(prev, wm)
+    merged = _merge_watermark_dict(prev, state)
+    existing_canon = watermarks.get(source_key) if isinstance(watermarks.get(source_key), dict) else None
+    if existing_canon != merged or 'seen_source_watermarks' not in target:
         watermarks[source_key] = merged
         target['seen_source_watermarks'] = watermarks
         changed = True
@@ -944,12 +966,21 @@ class CorrectionsMixin:
         if updated is None:
             return
         if settled_state == 'reopened':
+            new_event_fields = _queued_new_event_fields(new_speaker_provenance)
             for row in updated:
                 if (
                     row.get('old_text') == old_text
                     and row.get('new_text') == new_text
                     and row.get('entity') == entity
                     and row.get('scope') == scope_key
+                    and all(
+                        row.get(key) == new_event_fields.get(key)
+                        for key in (
+                            'new_event_when_raw',
+                            'new_event_start_at',
+                            'new_event_end_at',
+                        )
+                    )
                     and not is_clarification_pending(row)
                 ):
                     row['clarification_reopened'] = True
@@ -1042,12 +1073,21 @@ class CorrectionsMixin:
         if updated is None:
             return
         if settled_state == 'reopened':
+            new_event_fields = _queued_new_event_fields(new_speaker_provenance)
             for row in updated:
                 if (
                     row.get('old_text') == old_text
                     and row.get('new_text') == new_text
                     and row.get('entity') == entity
                     and row.get('scope') == scope_key
+                    and all(
+                        row.get(key) == new_event_fields.get(key)
+                        for key in (
+                            'new_event_when_raw',
+                            'new_event_start_at',
+                            'new_event_end_at',
+                        )
+                    )
                     and not is_clarification_pending(row)
                 ):
                     row['clarification_reopened'] = True
@@ -1835,11 +1875,21 @@ class CorrectionsMixin:
                         and isinstance(live_old[1], dict)
                         and bool(live_old[1].get('protected'))
                     )
-                    if (
-                        item.get('clarification_reopened')
-                        and not old_is_protected
+                    is_eligible_domain = (
+                        item_subject is None
                         and not is_truncated
-                    ):
+                        and _is_legacy_private_clarification_row(item)
+                    )
+                    if not is_eligible_domain:
+                        # Scoped / non-master / truncated rows are outside the
+                        # clarification domain: always fail closed to keep_old
+                        # rather than writing new_text via keep_both/keep_new.
+                        action = 'keep_old'
+                        logger.info(
+                            "[Persona] %s: ineligible-domain needs_confirm degraded to keep_old (index=%d entity=%s)",
+                            name, idx, entity,
+                        )
+                    elif item.get('clarification_reopened') and not old_is_protected:
                         # Reopened rows already received fresh confirming
                         # evidence for new_text; converge cleanly instead of
                         # keeping contradictory claims live side-by-side.
@@ -1849,17 +1899,17 @@ class CorrectionsMixin:
                             name, idx, entity,
                         )
                     elif live_old is None:
-                        # No live contradicting old claim exists; safe to add new.
+                        # Eligible private row with no live contradicting old
+                        # claim remaining: safe to add new.
                         action = 'keep_both'
                         logger.info(
                             "[Persona] %s: needs_confirm with missing old degraded to keep_both (index=%d entity=%s)",
                             name, idx, entity,
                         )
                     else:
-                        # Disallowed domain (neko / scoped / unrenderable /
-                        # truncated / protected / retired-duplicate old) with a
-                        # live old claim: match the prompt's promise to leave
-                        # existing memory untouched.
+                        # Disallowed state (unrenderable / protected /
+                        # retired-duplicate old) with a live old claim: match
+                        # the prompt's promise to leave existing memory untouched.
                         action = 'keep_old'
                         logger.info(
                             "[Persona] %s: needs_confirm degraded to keep_old (index=%d entity=%s)",
@@ -2283,18 +2333,33 @@ class CorrectionsMixin:
             current = await self.aload_pending_corrections(name)
             remaining = list(current)
             consumed_surfaced: list[float] = []
+            consumed_reopened: list[dict] = []
             for identity in consumed_identities:
                 if identity is None:
                     continue
                 for position, correction in enumerate(remaining):
                     if _correction_queue_identity(correction) == identity:
                         popped = remaining.pop(position)
+                        if popped.get('clarification_reopened'):
+                            consumed_reopened.append(popped)
                         popped_ts = _parse_clarification_ts(
                             popped.get('clarification_last_surfaced_at')
                         )
                         if popped_ts is not None:
                             consumed_surfaced.append(popped_ts)
                         break
+            if consumed_reopened:
+                synced_reopened = await asyncio.to_thread(
+                    self._sync_reopened_settled_markers_sync,
+                    name,
+                    consumed_reopened,
+                )
+                if not synced_reopened:
+                    # Do not delete consumed reopened rows before their advanced
+                    # settled watermark is durably persisted to the sidecar,
+                    # otherwise retrying the same confirmation could reopen and
+                    # overturn a keep_old decision after a transient OSError.
+                    remaining.extend(consumed_reopened)
             if consumed_surfaced:
                 await self._awrite_clarification_last_surfaced_at(
                     name, max(consumed_surfaced),
@@ -2922,6 +2987,82 @@ class CorrectionsMixin:
                 name, type(exc).__name__,
             )
 
+    def _sync_reopened_settled_markers_sync(
+        self,
+        name: str,
+        reopened_rows: list[dict],
+    ) -> bool:
+        """Ensure settled sidecar markers reflect all watermarks from consumed reopened rows.
+
+        Returns True when no settled marker required an update or the sidecar
+        write succeeded; False on write failure so callers retain the reopened
+        row for a clean retry instead of dropping unpersisted watermarks.
+        """
+        path = self._clarification_state_path_readonly(name)
+        if not path or not os.path.exists(path):
+            return True
+        state = self._read_clarification_state_dict(name)
+        settled = state.get('settled_sources')
+        if not isinstance(settled, dict) or not settled:
+            return True
+        changed = False
+        for row in reopened_rows:
+            if not isinstance(row, dict):
+                continue
+            entity = str(row.get('entity') or '').strip()
+            scope = row.get('scope')
+            old_text = str(row.get('old_text') or '').strip()
+            new_text = str(row.get('new_text') or '').strip()
+            marker_key = f"{entity}|{scope or ''}|{old_text.casefold()}|{new_text.casefold()}"
+            marker = settled.get(marker_key)
+            if not isinstance(marker, dict):
+                continue
+            row_tokens = _row_seen_evidence_tokens(row)
+            prev_tokens = _row_seen_evidence_tokens(marker)
+            merged_tokens = list(dict.fromkeys(prev_tokens + row_tokens))
+            if merged_tokens != prev_tokens:
+                marker['seen_evidence_tokens'] = merged_tokens
+                changed = True
+            row_wms = row.get('seen_source_watermarks')
+            if isinstance(row_wms, dict) and row_wms:
+                marker_wms = marker.get('seen_source_watermarks')
+                if not isinstance(marker_wms, dict):
+                    marker_wms = {}
+                    marker['seen_source_watermarks'] = marker_wms
+                for raw_sk, raw_wm in row_wms.items():
+                    if not isinstance(raw_sk, str) or not isinstance(raw_wm, dict):
+                        continue
+                    canon_sk = (
+                        f"{_canonical_source_name(raw_sk.split(':', 1)[0])}:{raw_sk.split(':', 1)[1]}"
+                        if ':' in raw_sk
+                        else raw_sk
+                    )
+                    prev_merged: dict = {}
+                    for cand_key in _source_key_lookup_candidates(canon_sk):
+                        cand_wm = marker_wms.get(cand_key)
+                        if isinstance(cand_wm, dict):
+                            prev_merged = _merge_watermark_dict(prev_merged, cand_wm)
+                    merged = _merge_watermark_dict(prev_merged, raw_wm)
+                    if marker_wms.get(canon_sk) != merged:
+                        marker_wms[canon_sk] = merged
+                        changed = True
+        if not changed:
+            return True
+        try:
+            assert_cloudsave_writable(
+                self._config_manager,
+                operation="save",
+                target=f"memory/{name}/clarification_state.json",
+            )
+            atomic_write_json(path, state, indent=2, ensure_ascii=False)
+            return True
+        except (MaintenanceModeError, OSError) as exc:
+            logger.debug(
+                "[Persona] %s: sync reopened settled_sources failed: %s",
+                name, type(exc).__name__,
+            )
+            return False
+
     def _record_settled_clarification_rows_sync(
         self,
         name: str,
@@ -2993,16 +3134,17 @@ class CorrectionsMixin:
                 for sk, wm in incoming['seen_source_watermarks'].items():
                     if not isinstance(wm, dict):
                         continue
-                    old_wm = merged_wm.get(sk) if isinstance(merged_wm.get(sk), dict) else {}
-                    merged_wm[sk] = {
-                        'ufr': max(safe_int_field(old_wm, 'ufr'), safe_int_field(wm, 'ufr')),
-                        'uc': max(safe_int_field(old_wm, 'uc'), safe_int_field(wm, 'uc')),
-                        'ufc': max(safe_int_field(old_wm, 'ufc'), safe_int_field(wm, 'ufc')),
-                        'confirmed_at': (
-                            str(wm.get('confirmed_at') or '').strip()
-                            or str(old_wm.get('confirmed_at') or '').strip()
-                        ),
-                    }
+                    canon_sk = (
+                        f"{_canonical_source_name(sk.split(':', 1)[0])}:{sk.split(':', 1)[1]}"
+                        if ':' in sk
+                        else sk
+                    )
+                    old_wm: dict = {}
+                    for cand_key in _source_key_lookup_candidates(canon_sk):
+                        cand_wm = merged_wm.get(cand_key)
+                        if isinstance(cand_wm, dict):
+                            old_wm = _merge_watermark_dict(old_wm, cand_wm)
+                    merged_wm[canon_sk] = _merge_watermark_dict(old_wm, wm)
                 incoming['seen_evidence_tokens'] = merged_tokens
                 incoming['seen_source_watermarks'] = merged_wm
             settled_map[marker_key] = incoming

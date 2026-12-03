@@ -301,6 +301,10 @@ def test_needs_confirm_fails_closed_for_disallowed_cases(tmp_path, case):
     elif case == "old_missing":
         # No live contradicting old claim -> safe to keep_both (add new_text).
         assert row["new_text"] in texts
+    elif case == "new_already_live":
+        # Both live claims already existed before arbitration -> both must survive.
+        assert row["old_text"] in texts
+        assert row["new_text"] in texts
 
 
 def test_speaker_trust_override_beats_needs_confirm(tmp_path):
@@ -1802,6 +1806,261 @@ def test_unconfirmed_legacy_or_aliased_reflection_does_not_spuriously_reopen(tmp
     after_alias = _read_corrections(tmp_path, _NAME)
     assert after_alias[0]["status"] == "needs_confirm"
     assert not after_alias[0].get("clarification_reopened")
+
+
+def test_alternating_reflection_aliases_share_watermark_and_event_window_scoping(tmp_path):
+    import time as _time
+
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "住在北京"}]},
+    })
+    ref_v1 = {
+        "id": "ref_alt",
+        "entity": "master",
+        "text": "住在上海",
+        "user_fact_reinforce_count": 1,
+        "user_confirm_count": 1,
+        "confirmed_at": "2026-11-01T10:00:00",
+    }
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_alt",
+        new_initial_evidence=ref_v1,
+    ))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+    expired_now = _time.time() + (PERSONA_CLARIFICATION_TTL_DAYS + 2) * _DAY
+    assert asyncio.run(pm.aprune_settled_clarifications(_NAME, now=expired_now)) == 1
+
+    # Reopen once with count=2 under reflection_time_driven, consume as keep_old.
+    ref_v2 = {**ref_v1, "user_confirm_count": 2}
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection_time_driven",
+        new_source_id="ref_alt",
+        new_initial_evidence=ref_v2,
+    ))
+    reopened = _read_corrections(tmp_path, _NAME)
+    assert len(reopened) == 1 and reopened[0].get("clarification_reopened") is True
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, reopened, {0}, [{"index": 0, "action": "keep_old"}],
+    )) == 1
+    assert _read_corrections(tmp_path, _NAME) == []
+
+    # Retrying count=2 under the other alias 'reflection' MUST be skipped (not reopened again!).
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_alt",
+        new_initial_evidence=ref_v2,
+    ))
+    assert _read_corrections(tmp_path, _NAME) == []
+
+    # Newer count=3 under 'reflection' DOES reopen, and ONLY marks the matching event window.
+    _write_corrections(tmp_path, _NAME, [{
+        "correction_id": "other_window",
+        "entity": "master",
+        "old_text": "住在北京",
+        "new_text": "住在上海",
+        "new_event_when_raw": "去年冬天",
+        "new_event_start_at": "2025-12-01",
+        "new_event_end_at": "2026-02-28",
+    }])
+    ref_v3 = {**ref_v1, "user_confirm_count": 3}
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_alt",
+        new_initial_evidence=ref_v3,
+    ))
+    rows_v3 = _read_corrections(tmp_path, _NAME)
+    assert len(rows_v3) == 2
+    other = next(r for r in rows_v3 if r.get("correction_id") == "other_window")
+    matched = next(r for r in rows_v3 if r.get("correction_id") != "other_window")
+    assert not other.get("clarification_reopened")
+    assert matched.get("clarification_reopened") is True
+
+
+def test_reopened_row_retained_when_settled_sidecar_write_fails_until_recovery(
+    tmp_path, monkeypatch,
+):
+    import time as _time
+    import memory.persona.corrections as corr_mod
+
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "住在北京"}]},
+    })
+    ref_v1 = {
+        "id": "ref_retry_wm",
+        "entity": "master",
+        "text": "住在上海",
+        "user_fact_reinforce_count": 1,
+        "user_confirm_count": 1,
+        "confirmed_at": "2026-11-01T10:00:00",
+    }
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_retry_wm",
+        new_initial_evidence=ref_v1,
+    ))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+    expired_now = _time.time() + (PERSONA_CLARIFICATION_TTL_DAYS + 2) * _DAY
+    assert asyncio.run(pm.aprune_settled_clarifications(_NAME, now=expired_now)) == 1
+
+    # Simulate transient OSError on clarification_state.json during reopen and first consume.
+    orig_atomic = corr_mod.atomic_write_json
+    fail_sidecar = [True]
+
+    def flaky_atomic(path, data, **kwargs):
+        if fail_sidecar[0] and str(path).endswith("clarification_state.json"):
+            raise OSError("disk temporarily unavailable")
+        return orig_atomic(path, data, **kwargs)
+
+    monkeypatch.setattr(corr_mod, "atomic_write_json", flaky_atomic)
+
+    ref_v2 = {**ref_v1, "user_confirm_count": 2}
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_retry_wm",
+        new_initial_evidence=ref_v2,
+    ))
+    reopened = _read_corrections(tmp_path, _NAME)
+    assert len(reopened) == 1
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, reopened, {0}, [{"index": 0, "action": "keep_old"}],
+    )) == 1
+    # Row must NOT be dropped while sidecar watermark sync failed!
+    assert len(_read_corrections(tmp_path, _NAME)) == 1
+
+    # Once sidecar writes recover, retrying keep_old persists the watermark and deletes the row.
+    fail_sidecar[0] = False
+    reopened2 = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, reopened2, {0}, [{"index": 0, "action": "keep_old"}],
+    )) == 1
+    assert _read_corrections(tmp_path, _NAME) == []
+
+    # Now same count=2 is skipped, while newer count=3 reopens cleanly.
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_retry_wm",
+        new_initial_evidence=ref_v2,
+    ))
+    assert _read_corrections(tmp_path, _NAME) == []
+    ref_v3 = {**ref_v1, "user_confirm_count": 3}
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_retry_wm",
+        new_initial_evidence=ref_v3,
+    ))
+    assert len(_read_corrections(tmp_path, _NAME)) == 1
+
+
+def test_promotion_merge_rechecks_clarification_under_write_lock_and_scoped_missing_old_fails_closed(
+    tmp_path, monkeypatch,
+):
+    from datetime import datetime, timedelta
+    from memory.event_log import EventLog
+    from memory.facts import FactStore
+    from memory.reflection import ReflectionEngine
+    from memory.scopes import MemorySubject
+
+    pm = _make_pm(tmp_path)
+    cm = pm._config_manager
+
+    # 1. Scoped group conflict with missing live_old + needs_confirm MUST fail closed to keep_old
+    # (never write new_text into group persona!).
+    subj = MemorySubject.group_chat("qq", "99")
+    scoped_entity = subj.persona_section_key
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "住在北京"}]},
+        scoped_entity: {
+            **subj.as_entry_fields(),
+            "entity": subj.kind,
+            "facts": [],
+        },
+    })
+    scoped_row = {
+        "correction_id": "corr_scoped_missing",
+        "entity": scoped_entity,
+        **subj.as_entry_fields(),
+        "old_text": "群里周五开黑",
+        "new_text": "群里周六开黑",
+    }
+    _write_corrections(tmp_path, _NAME, [scoped_row])
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, [scoped_row], {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+    assert _read_persona(tmp_path, _NAME)[scoped_entity]["facts"] == []
+
+    # 2. Race: conflict transitions to needs_confirm WHILE promotion LLM call is awaiting ->
+    # write-lock recheck aborts both merge_into and promote_fresh without modifying persona!
+    old_attempt = (datetime.now() - timedelta(hours=2)).isoformat()
+    reflection = {
+        "id": "ref_race",
+        "entity": "master",
+        "text": "住在上海",
+        "status": "confirmed",
+        "reinforcement": 4.0,
+        "disputation": 0.0,
+        "user_fact_reinforce_count": 1,
+        "user_confirm_count": 1,
+        "rein_last_signal_at": datetime.now().isoformat(),
+        "confirmed_at": old_attempt,
+        "promote_attempt_count": 0,
+        "last_promote_attempt_at": old_attempt,
+    }
+    ref_path = os.path.join(str(tmp_path), _NAME, "reflections.json")
+    with open(ref_path, "w", encoding="utf-8") as f:
+        json.dump([reflection], f, ensure_ascii=False)
+
+    # Seed ordinary (non-needs_confirm) pending row before promotion LLM runs.
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_race",
+        new_initial_evidence=reflection,
+    ))
+
+    monkeypatch.setattr("memory.event_log.get_config_manager", lambda: cm)
+    monkeypatch.setattr("memory.facts.get_config_manager", lambda: cm)
+    monkeypatch.setattr("memory.reflection.manager.get_config_manager", lambda: cm)
+    ev_log = EventLog()
+    ev_log._config_manager = cm
+    fs = FactStore()
+    fs._config_manager = cm
+    engine = ReflectionEngine(fs, pm, event_log=ev_log)
+    engine._config_manager = cm
+
+    async def llm_while_arbitration_parks(*args, **kwargs):
+        # Concurrently park the pending correction as needs_confirm mid-LLM-await!
+        pending = _read_corrections(tmp_path, _NAME)
+        await pm._apply_correction_results(
+            _NAME, pending, {0}, [{"index": 0, "action": "needs_confirm"}],
+        )
+        return {
+            "action": "merge_into",
+            "target_id": "persona.master.m1",
+            "merged_text": "曾经住在北京，现在住在上海",
+        }
+
+    monkeypatch.setattr(engine, "_allm_call_promotion_merge", llm_while_arbitration_parks)
+    outcome = asyncio.run(engine._apromote_with_merge(_NAME, dict(reflection)))
+    assert outcome == "skip_retry_pending"
+    assert [e["text"] for e in _read_persona(tmp_path, _NAME)["master"]["facts"]] == ["住在北京"]
+
 
 
 

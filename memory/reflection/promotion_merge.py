@@ -852,6 +852,26 @@ class PromotionMergeMixin:
                 ):
                     return 'no_longer_eligible'
                 rid = current3.get('id')
+                clarification_check = getattr(
+                    self._persona_manager,
+                    'ahas_pending_clarification_for_source',
+                    None,
+                )
+                if rid and inspect.iscoroutinefunction(clarification_check):
+                    if (
+                        await clarification_check(
+                            lanlan_name,
+                            source='reflection',
+                            source_id=rid,
+                            initial_evidence=current3,
+                            subject=promote_subject,
+                        )
+                    ) is True:
+                        logger.debug(
+                            f"[Promote] {lanlan_name}/{R['id']}: clarification became "
+                            f"pending during LLM await; skipping promote_fresh write"
+                        )
+                        return 'skip_retry_pending'
                 already_applied = bool(
                     rid
                     and await self._ascoped_promotion_already_applied(
@@ -1001,6 +1021,26 @@ class PromotionMergeMixin:
                     )
                 ):
                     return 'no_longer_eligible'
+                clarification_check = getattr(
+                    self._persona_manager,
+                    'ahas_pending_clarification_for_source',
+                    None,
+                )
+                if current3.get('id') and inspect.iscoroutinefunction(clarification_check):
+                    if (
+                        await clarification_check(
+                            lanlan_name,
+                            source='reflection',
+                            source_id=current3['id'],
+                            initial_evidence=current3,
+                            subject=memory_subject,
+                        )
+                    ) is True:
+                        logger.debug(
+                            f"[Promote] {lanlan_name}/{R['id']}: clarification became "
+                            f"pending during LLM await; skipping merge_into write"
+                        )
+                        return 'skip_retry_pending'
                 expected_marker = prompt_persona_markers.get(
                     str(target_entry.get('id') or target_entry_id)
                 )
