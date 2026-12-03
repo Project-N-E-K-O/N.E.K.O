@@ -569,6 +569,11 @@ class NekoPowerHost:
         self._first_use()
         return await self.brain.check_turn(**kwargs)
 
+    async def complete_external_turn_check(self, **kwargs: Any) -> TurnCheck:
+        """Finish an external turn check bounced back from main_server; see ``TaskBrain.complete_external_turn_check``."""
+        self._first_use()
+        return await self.brain.complete_external_turn_check(**kwargs)
+
     async def run_dialogue_turn(self, **kwargs: Any) -> DialogueTurnResult:
         """Run a bounded silent turn on the 1:1 Messenger task agent bound to a channel."""
         if self._shut_down:
