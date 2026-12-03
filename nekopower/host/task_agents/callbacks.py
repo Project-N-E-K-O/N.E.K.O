@@ -1128,6 +1128,7 @@ class CallbacksMixin:
         from config.prompts.prompts_nekopower import GOAL_EVALUATOR_SYSTEM_PROMPT
         from utils.config_manager import get_config_manager
         from utils.llm_client import HumanMessage, SystemMessage, create_chat_llm_async
+        from utils.token_tracker import llm_call_context
         from utils.tokenize import count_tokens, truncate_head_tail_tokens
 
         del session_id
@@ -1174,12 +1175,13 @@ class CallbacksMixin:
                     provider_type=api_cfg.get("provider_type"),
                     streaming=False,
                 )
-                response = await llm.ainvoke(
-                    [
-                        SystemMessage(content=GOAL_EVALUATOR_SYSTEM_PROMPT),
-                        HumanMessage(content=bounded_user),
-                    ]
-                )
+                with llm_call_context("task_agent_goal_evaluate"):
+                    response = await llm.ainvoke(
+                        [
+                            SystemMessage(content=GOAL_EVALUATOR_SYSTEM_PROMPT),
+                            HumanMessage(content=bounded_user),
+                        ]
+                    )
             text = str(getattr(response, "content", "") or "").strip()
             if text.startswith("```"):
                 lines = [ln for ln in text.splitlines() if not ln.strip().startswith("```")]

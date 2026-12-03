@@ -2897,6 +2897,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     logger.warning("an entry moved to another project could not be removed where it was", exc_info=True)
                     # Still there, so its line is put back.
                     put_back()
+                else:
+                    self._migrate_usage(source, entry.id, target, name, moved_text=text)
             # What it filed that is not in effect yet goes with it as well:
             # seen again by a commission of its project, it is found there.
             # What takes effect there at once is an entry of the project
@@ -4470,7 +4472,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             SPACE_PREFETCH_TOTAL_MAX_TOKENS,
         )
         from config.prompts import prompts_nekopower_space as texts
-        from nekopower.host.selection import similarity
+        from nekopower.host.selection import score_overflow_entries
         from utils.tokenize import count_tokens, truncate_to_tokens
 
         text_query = str(query or "").strip()
@@ -4479,7 +4481,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         name = project or DEFAULT_PROJECT
         excluded = set(exclude_ids)
 
-        def collect() -> tuple[str, list[str]]:
+        def collect() -> tuple[str, list[str], list[str], dict[str, tuple[int, str, str, str]]]:
             paths = self._paths()
             if overflowed_by_scope is not None:
                 overflow_map: dict[str | None, set[str]] = {
@@ -4489,7 +4491,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 _brief_text, _shown_by_scope, overflow_map, _fp = self._compose_brief_blocking(
                     project, rules_only=False
                 )
-            candidates: list[tuple[float, str, Path, str | None, Entry]] = []
+            raw_candidates: list[tuple[str, Path, str | None, Entry, str, int]] = []
             for scope_project in (None, name):
                 overflow_ids = overflow_map.get(scope_project)
                 if not overflow_ids:
@@ -4506,44 +4508,99 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     except ValueError:
                         continue
                     path = mem_dir / f"{safe_id}.md"
-                    entry = self._entry_from(path, scope_project, with_content=False)
-                    if entry is None or entry.status != ENTRY_ACTIVE:
+                    gen_before = self._usage_gen.get((scope_project, path.stem), 0)
+                    raw_text = self._read_text(path)
+                    if raw_text is None:
                         continue
-                    haystack = f"{entry.title} {entry.description}".strip()
-                    score = max(similarity(text_query, entry.title), similarity(text_query, haystack))
-                    if score >= SPACE_PREFETCH_MIN_SIMILARITY:
-                        candidates.append((score, dedup_key, path, scope_project, entry))
+                    document = _parse_document(raw_text)
+                    try:
+                        modified = path.stat().st_mtime
+                    except OSError:
+                        modified = self._clock()
+                    entry = self._entry_of(document, path.stem, scope_project, modified, with_content=True)
+                    if entry.status != ENTRY_ACTIVE:
+                        continue
+                    raw_candidates.append((dedup_key, path, scope_project, entry, raw_text, gen_before))
+            if not raw_candidates:
+                return "", [], [], {}
+            scores = score_overflow_entries(
+                text_query,
+                [(item[3].title, item[3].description) for item in raw_candidates],
+                min_coverage=SPACE_PREFETCH_MIN_SIMILARITY,
+            )
+            candidates: list[tuple[float, str, Path, str | None, Entry, str, int]] = [
+                (score, dedup_key, path, scope_project, entry, raw_text, gen_before)
+                for score, (dedup_key, path, scope_project, entry, raw_text, gen_before) in zip(
+                    scores, raw_candidates, strict=True
+                )
+                if score > 0.0
+            ]
             if not candidates:
-                return "", []
+                return "", [], [], {}
             candidates.sort(key=lambda item: (item[0], item[4].updated), reverse=True)
             blocks: list[str] = []
             picked_keys: list[str] = []
-            used = count_tokens(texts.SPACE_PREFETCH_HEADER) + 2
-            for _score, dedup_key, path, scope_project, _meta_entry in candidates:
+            picked_paths: list[str] = []
+            picked_tokens: dict[str, tuple[int, str, str, str]] = {}
+            wrapper_overhead = (
+                count_tokens(texts.SPACE_PREFETCH_OPEN)
+                + count_tokens(texts.SPACE_PREFETCH_HEADER)
+                + count_tokens(texts.SPACE_PREFETCH_CLOSE)
+                + 4
+            )
+            used = wrapper_overhead
+
+            def sanitize_prefetch_tags(text: str) -> str:
+                return re.sub(r"<(/?)space_prefetch>", r"&lt;\1space_prefetch&gt;", text, flags=re.IGNORECASE)
+
+            def sanitize_prefetch_body(text: str) -> str:
+                escaped = sanitize_prefetch_tags(text)
+                return re.sub(r"(?m)^(?=-\s*\[)", "  ", escaped)
+
+            for _score, dedup_key, path, scope_project, full_entry, raw_text, gen_before in candidates:
                 if len(picked_keys) >= SPACE_PREFETCH_MAX_ENTRIES:
                     break
-                full_entry = self._entry_from(path, scope_project, with_content=True)
-                if full_entry is None or full_entry.status != ENTRY_ACTIVE:
-                    continue
                 body = full_entry.content.strip()
                 preview = truncate_to_tokens(body, SPACE_PREFETCH_ENTRY_MAX_TOKENS)
                 if len(preview) < len(body):
                     preview = f"{preview.rstrip()}\n{texts.SPACE_PREFETCH_TRUNCATED_NOTE.format(path=path)}"
-                block = f"- [{full_entry.title}] ({path}, updated {full_entry.updated}):\n{preview}"
+                safe_title = (
+                    sanitize_prefetch_tags(full_entry.title)
+                    .replace("\r", " ")
+                    .replace("\n", " ")
+                    .replace("[", "(")
+                    .replace("]", ")")
+                )
+                safe_preview = sanitize_prefetch_body(preview)
+                block = f"- [{safe_title}] ({path}, updated {full_entry.updated}):\n{safe_preview}"
                 cost = count_tokens(block) + 2
                 if used + cost > SPACE_PREFETCH_TOTAL_MAX_TOKENS:
                     continue
                 used += cost
                 blocks.append(block)
                 picked_keys.append(dedup_key)
+                path_str = str(path)
+                picked_paths.append(path_str)
+                picked_tokens[path_str] = self._entry_read_identity_from_text(
+                    scope_project, path.stem, raw_text, gen=gen_before
+                )
             if not blocks:
-                return "", []
-            return "\n\n".join([texts.SPACE_PREFETCH_HEADER, *blocks]), picked_keys
+                return "", [], [], {}
+            body_text = "\n\n".join([texts.SPACE_PREFETCH_HEADER, *blocks])
+            return (
+                f"{texts.SPACE_PREFETCH_OPEN}\n{body_text}\n{texts.SPACE_PREFETCH_CLOSE}",
+                picked_keys,
+                picked_paths,
+                picked_tokens,
+            )
 
         try:
-            return await self._read(collect)
+            rendered, picked_keys, picked_paths, picked_tokens = await self._read(collect)
         except (OSError, ValueError):
             return "", []
+        if picked_paths:
+            await self.record_prefetches(picked_paths, expected_tokens=picked_tokens)
+        return rendered, picked_keys
 
     async def contains(self, path: str) -> bool:
         """Whether a path lies inside the space, links resolved."""

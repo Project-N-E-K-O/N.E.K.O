@@ -64,9 +64,16 @@ class PrecompactSidecar:
     model: str
     source: PrecompactSource = "idle"
     complete: bool = True
+    # Sorted normalized paths of space notes already withdrawn when this sidecar
+    # was generated; None for legacy sidecars written before this field existed.
+    withdrawn_notes: tuple[str, ...] | None = None
+    # Exact transcript entry IDs handed to the summarizer when generating this
+    # sidecar (used to re-check space-note withdrawal on the exact same scope);
+    # None for legacy sidecars written before this field existed.
+    summary_entry_ids: tuple[str, ...] | None = None
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "version": _SIDECAR_VERSION,
             "created_at": self.created_at,
             "expires_at": self.expires_at,
@@ -79,6 +86,11 @@ class PrecompactSidecar:
             "source": self.source,
             "complete": self.complete,
         }
+        if self.withdrawn_notes is not None:
+            payload["withdrawn_notes"] = list(self.withdrawn_notes)
+        if self.summary_entry_ids is not None:
+            payload["summary_entry_ids"] = list(self.summary_entry_ids)
+        return payload
 
     @classmethod
     def from_json(cls, raw: Any) -> PrecompactSidecar | None:
@@ -117,6 +129,26 @@ class PrecompactSidecar:
             if source not in ("idle", "active"):
                 return None
             complete = bool(raw.get("complete", True))
+            raw_withdrawn = raw.get("withdrawn_notes")
+            withdrawn_notes: tuple[str, ...] | None
+            if raw_withdrawn is None:
+                withdrawn_notes = None
+            elif isinstance(raw_withdrawn, list) and all(isinstance(item, str) for item in raw_withdrawn):
+                withdrawn_notes = tuple(sorted(raw_withdrawn))
+            else:
+                return None
+            raw_summary_ids = raw.get("summary_entry_ids")
+            summary_entry_ids: tuple[str, ...] | None
+            if raw_summary_ids is None:
+                summary_entry_ids = None
+            elif (
+                isinstance(raw_summary_ids, list)
+                and raw_summary_ids
+                and all(isinstance(item, str) and item for item in raw_summary_ids)
+            ):
+                summary_entry_ids = tuple(raw_summary_ids)
+            else:
+                return None
         except (KeyError, TypeError, ValueError, OverflowError):
             return None
         if not anchor or not tail or not replaced or not summary.strip():
@@ -132,6 +164,8 @@ class PrecompactSidecar:
             model=model,
             source=source,
             complete=complete,
+            withdrawn_notes=withdrawn_notes,
+            summary_entry_ids=summary_entry_ids,
         )
 
 

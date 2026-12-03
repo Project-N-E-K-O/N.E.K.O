@@ -470,6 +470,8 @@ class _Session:
     free: bool = False
     # Same for ``model.fallback_model`` when single-hop availability fallback is configured.
     fallback_free: bool = False
+    # Optional fallback model name used for token-usage attribution when ``fallback=True``.
+    fallback_model: str | None = None
     # Set once the task agent was told to hand over what it has, the user
     # having allowed no more to be used: how many model requests it has left
     # for that. None while it works as usual.

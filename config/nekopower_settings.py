@@ -1715,6 +1715,16 @@ SPACE_HELD_KEPT_SECONDS = 90 * 24 * 3600.0
 """How long a pending entry waits to be filed again before a round of tidying
 removes it, counted by the day it was last filed."""
 
+SPACE_UNUSED_ENTRY_EXPIRE_SECONDS = 60 * 24 * 3600.0
+"""How long an active non-verified host entry with zero reads stays active in
+an actively read layer before background upkeep expires it (zero LLM calls).
+Strictly longer than ``SPACE_PROJECT_IDLE_SECONDS`` so idle projects archive
+with intact indexes first."""
+
+SPACE_UNUSED_MIN_LAYER_READS = 5
+"""Minimum total validated entry reads across a layer before zero-read cold
+entries in that layer are eligible for automatic expiry."""
+
 SPACE_REMOVED_MAX_RECORDS = 1000
 """Most entries the user removed that are remembered for one project, or for
 the space as a whole, so that the same note is not kept again."""

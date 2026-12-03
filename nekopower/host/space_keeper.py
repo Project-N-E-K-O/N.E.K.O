@@ -1837,6 +1837,7 @@ class SpaceKeeper:
                 ("evidence", self._check_evidence),
                 ("late reviews", lambda: self._late_reviews(now, float(since))),
                 ("archiving", lambda: self._archive_idle(now)),
+                ("unused entries", self._expire_unused),
                 ("cold transcripts", lambda: self._archive_cold_transcripts(now)),
                 ("old sessions", lambda: self._clean_sessions(now, state)),
             ]
@@ -1867,6 +1868,16 @@ class SpaceKeeper:
                 outcome.get("restored", 0),
                 outcome.get("dropped", 0),
             )
+
+    async def _expire_unused(self) -> None:
+        """Expire long-unused zero-read non-verified host entries in actively read layers (zero LLM calls)."""
+        expire_fn = getattr(self._space, "expire_unused_entries", None)
+        if not callable(expire_fn):
+            return
+        outcome = await expire_fn()
+        expired = int((outcome or {}).get("expired") or 0)
+        if expired > 0:
+            logger.info("task agent space: %d unused zero-read entries expired", expired)
 
     async def _archive_messages(self, project: Project) -> list[dict[str, str]]:
         from config.nekopower_settings import (
