@@ -14,7 +14,7 @@ import datetime as dt
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, get_args, get_origin, get_type_hints
 
 from tests.nekobox import paths
 from tests.nekobox.llm import FORBIDDEN_EXTRA_BODY_KEYS
@@ -224,38 +224,49 @@ def _whole_number(value: Any, key: str) -> int:
         raise RunConfigError(f"{key!r} must be a whole number, not {value!r}") from exc
 
 
-def _expected_kind(default: Any) -> tuple[str, Callable[[Any], bool]]:
-    """What a section value must be, going by the kind of its default."""
-    if isinstance(default, bool):
-        return "true or false", lambda value: isinstance(value, bool)
-    if isinstance(default, (int, float)):
-        return "a number", lambda value: isinstance(value, (int, float)) and not isinstance(value, bool)
-    if isinstance(default, str):
-        return "a string", lambda value: isinstance(value, str)
-    if isinstance(default, dict):
-        return "an object", lambda value: isinstance(value, dict)
-    if isinstance(default, tuple):
-        return "a list", lambda value: isinstance(value, (list, tuple))
-    return "anything", lambda value: True
+def _checked(hint: Any, value: Any, where: str) -> Any:
+    """``value`` as the field declared ``hint`` wants it, or a configuration error naming ``where``.
+
+    Goes by the declaration, down to the items of a list: ``tuple[int, int]``
+    takes exactly two whole numbers, ``tuple[str, ...]`` any number of strings.
+    A value of the wrong kind is refused here instead of surfacing later as a
+    TypeError, ValueError or IndexError somewhere in the run.
+    """
+    origin = get_origin(hint)
+    if origin is tuple:
+        if not isinstance(value, (list, tuple)):
+            raise RunConfigError(f"'{where}' must be a list, not {value!r}")
+        item_hints = get_args(hint)
+        if len(item_hints) == 2 and item_hints[1] is Ellipsis:
+            item_hints = (item_hints[0],) * len(value)
+        elif len(value) != len(item_hints):
+            raise RunConfigError(f"'{where}' must have exactly {len(item_hints)} items, not {len(value)}: {list(value)!r}")
+        return tuple(_checked(item_hint, item, f"{where}[{index}]") for index, (item_hint, item) in enumerate(zip(item_hints, value)))
+    if origin is dict:
+        kind, fits = "an object", isinstance(value, dict)
+    elif hint is bool:
+        kind, fits = "true or false", isinstance(value, bool)
+    elif hint is int:
+        kind, fits = "a whole number", isinstance(value, int) and not isinstance(value, bool)
+    elif hint is float:
+        kind, fits = "a number", isinstance(value, (int, float)) and not isinstance(value, bool)
+    elif hint is str:
+        kind, fits = "a string", isinstance(value, str)
+    else:
+        return value
+    if not fits:
+        raise RunConfigError(f"'{where}' must be {kind}, not {value!r}")
+    return value
 
 
 def _tupled(section_cls: type, values: dict[str, Any], name: str) -> dict[str, Any]:
-    """Check each value's JSON type against its default; turn lists into tuples where one is wanted.
-
-    A value of the wrong kind is refused here, by name, instead of surfacing
-    later as a TypeError somewhere in the run.
-    """
-    defaults = section_cls()
+    """Check each value of a section against its field's declaration; lists become tuples where one is wanted."""
+    hints = get_type_hints(section_cls)
     out: dict[str, Any] = {}
     for key, value in values.items():
-        if not hasattr(defaults, key):
+        if key not in hints:
             raise RunConfigError(f"unknown key {key!r} in section {section_cls.__name__}")
-        kind, fits = _expected_kind(getattr(defaults, key))
-        if not fits(value):
-            raise RunConfigError(f"'{name}.{key}' must be {kind}, not {value!r}")
-        if isinstance(getattr(defaults, key), tuple) and isinstance(value, list):
-            value = tuple(value)
-        out[key] = value
+        out[key] = _checked(hints[key], value, f"{name}.{key}")
     return out
 
 

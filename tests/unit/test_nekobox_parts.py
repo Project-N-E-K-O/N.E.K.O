@@ -194,17 +194,36 @@ def test_values_of_the_wrong_kind_are_refused_by_name_when_the_file_is_read():
         ("simuser", "timeout", True, "a number"),
         ("simuser", "key_source", None, "an object"),
         ("simuser", "key_source", "file_section", "an object"),
-        ("ports", "base", "47900", "a number"),
+        ("ports", "base", "47900", "whole number"),
         ("ports", "base", 47900.5, "whole number"),
         ("ports", "base", 0, "whole number"),
         ("ports", "base", 65500, "whole number"),
         ("routine", "wake_time", 740, "a string"),
         ("routine", "morning_turns", "3-6", "a list"),
+        ("proactive", "max_requests_per_linger", 2.5, "whole number"),
         ("proactive", "enabled", "yes", "true or false"),
         ("neko", "core_config_overrides", [], "an object"),
     ):
         with pytest.raises(RunConfigError, match=f"'{section}.{key}' must be .*{said}"):
             parse_run_config({**base, section: {key: value}})
+    # Lists are checked down to their items: a range is exactly two of the
+    # declared kind, an open-ended list any number of them.
+    for section, key, value, said in (
+        ("routine", "morning_turns", [3], "'routine.morning_turns' must have exactly 2 items"),
+        ("routine", "morning_turns", [3, 6, 9], "'routine.morning_turns' must have exactly 2 items"),
+        ("routine", "morning_turns", ["abc", 6], "'routine.morning_turns.0.' must be a whole number"),
+        ("routine", "morning_turns", [3, 6.5], "'routine.morning_turns.1.' must be a whole number"),
+        ("routine", "morning_chat_window", ["07:50", 840], "'routine.morning_chat_window.1.' must be a string"),
+        ("routine", "never_skip_days", [1, "two"], "'routine.never_skip_days.1.' must be a whole number"),
+        ("speed", "read_seconds_bounds", [2.0], "'speed.read_seconds_bounds' must have exactly 2 items"),
+        ("proactive", "enabled_modes", ["video", 3], "'proactive.enabled_modes.1.' must be a string"),
+    ):
+        with pytest.raises(RunConfigError, match=said):
+            parse_run_config({**base, section: {key: value}})
+    open_ended = parse_run_config({**base, "routine": {"never_skip_days": [], "morning_turns": [3, 6]},
+                                   "proactive": {"enabled_modes": ["video"]}, "speed": {"read_seconds_bounds": [2, 25.5]}})
+    assert open_ended.routine.never_skip_days == () and open_ended.routine.morning_turns == (3, 6)
+    assert open_ended.proactive.enabled_modes == ("video",) and open_ended.speed.read_seconds_bounds == (2, 25.5)
     fine = parse_run_config({**base, "simuser": {"timeout": 90, "key_source": {"env_prefix": "NEKOBOX_SIMUSER"}},
                              "ports": {"base": 65535 - 63}, "proactive": {"enabled": False}})
     assert fine.simuser.timeout == 90 and fine.ports.plan()["zmq_analyze_push"] == 65535
