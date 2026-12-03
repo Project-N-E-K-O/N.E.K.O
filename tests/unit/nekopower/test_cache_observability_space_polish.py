@@ -96,7 +96,7 @@ def _build_prunable_transcript() -> Transcript:
 
 @pytest.mark.asyncio
 async def test_fit_preserve_cache_skips_in_place_pruning_and_compacts_unmutated_prefix(tmp_path: Path) -> None:
-    """When preserve_cache=True and summarize=True, fit() skips Layer-2 pruning so summary hits warm cache."""
+    """preserve_cache=True avoids extra calls when pruning suffices, and preserves unmutated prefix when compacting."""
     from nekopower.runtime.tools.base import SpillStore
 
     seen_summary_inputs: list[list[Any]] = []
@@ -119,34 +119,76 @@ async def test_fit_preserve_cache_skips_in_place_pruning_and_compacts_unmutated_
         counter[0] += 1
         return f"c{counter[0]}"
 
-    # Default (preserve_cache=False): Layer-2 pruning shrinks big.log in place and skips compaction.
-    tx_non_cache = _build_prunable_transcript()
-    orig_old_text = tx_non_cache.messages[2].text
-    mgr_non_cache = ContextManager(
+    # Case 1 (pruning alone brings transcript <= threshold): BOTH preserve_cache=False and
+    # preserve_cache=True apply pruning and return [] with 0 extra LLM calls.
+    tx_prune_only = _build_prunable_transcript()
+    orig_old_text = tx_prune_only.messages[2].text
+    mgr_prune_only = ContextManager(
         policy=policy,
         spill=SpillStore(tmp_path / "spill1"),
         summarize=fake_summarize,
         new_entry_id=next_id,
     )
-    compactions_default = await mgr_non_cache.fit(tx_non_cache, preserve_cache=False)
-    assert compactions_default == []
+    assert await mgr_prune_only.fit(tx_prune_only, preserve_cache=True) == []
     assert seen_summary_inputs == []
-    pruned_msg = tx_non_cache.messages[2]
-    assert isinstance(pruned_msg, ToolResultMessage)
-    assert len(pruned_msg.text) < len(orig_old_text)
+    assert len(tx_prune_only.messages[2].text) < len(orig_old_text)
 
-    # Cache-preserving path (preserve_cache=True): skips Layer-2 prune and sends unmutated prefix to summary.
-    tx_cache = _build_prunable_transcript()
-    mgr_cache = ContextManager(
+    # Case 2 (pruning alone is NOT enough because prose turns also exceed threshold, so compaction MUST run):
+    # - preserve_cache=False mutates old tool result BEFORE summarizing (cache bust).
+    # - preserve_cache=True discards dry-run prune and sends unmutated prefix to summary (warm cache hit).
+    def build_must_compact_transcript() -> Transcript:
+        base = _build_prunable_transcript()
+        extra_prose = "detailed analysis of production incident root cause " * 140
+        msgs = [
+            *base.messages[:4],
+            UserMessage(content=extra_prose),
+            AssistantMessage(content=[TextContent(text=extra_prose)]),
+            *base.messages[4:],
+        ]
+        c = [0]
+
+        def nid() -> str:
+            c[0] += 1
+            return f"m{c[0]}"
+
+        return Transcript(msgs, nid)
+
+    tx_non_cache = build_must_compact_transcript()
+    seen_non_cache: list[list[Any]] = []
+
+    async def summarize_non_cache(messages: list[Any], max_tokens: int, **_kw: Any) -> tuple[str, Usage]:
+        seen_non_cache.append(list(messages))
+        return "Summary of big.log investigation.", Usage(input=50, output=10, cache_read=40)
+
+    mgr_non_cache = ContextManager(
         policy=policy,
         spill=SpillStore(tmp_path / "spill2"),
-        summarize=fake_summarize,
+        summarize=summarize_non_cache,
+        new_entry_id=next_id,
+    )
+    compactions_default = await mgr_non_cache.fit(tx_non_cache, preserve_cache=False)
+    assert len(compactions_default) >= 1
+    assert len(seen_non_cache) >= 1
+    non_cache_tool = next(m for m in seen_non_cache[0] if isinstance(m, ToolResultMessage))
+    assert len(non_cache_tool.text) < len(orig_old_text)
+
+    tx_cache = build_must_compact_transcript()
+    seen_cache: list[list[Any]] = []
+
+    async def summarize_cache(messages: list[Any], max_tokens: int, **_kw: Any) -> tuple[str, Usage]:
+        seen_cache.append(list(messages))
+        return "Summary of big.log investigation.", Usage(input=50, output=10, cache_read=40)
+
+    mgr_cache = ContextManager(
+        policy=policy,
+        spill=SpillStore(tmp_path / "spill3"),
+        summarize=summarize_cache,
         new_entry_id=next_id,
     )
     compactions_cached = await mgr_cache.fit(tx_cache, preserve_cache=True)
-    assert len(compactions_cached) == 1
-    assert len(seen_summary_inputs) == 1
-    summarized_tool = next(m for m in seen_summary_inputs[0] if isinstance(m, ToolResultMessage))
+    assert len(compactions_cached) >= 1
+    assert len(seen_cache) >= 1
+    summarized_tool = next(m for m in seen_cache[0] if isinstance(m, ToolResultMessage))
     assert summarized_tool.text == orig_old_text
 
 
@@ -811,9 +853,12 @@ async def test_fit_preserve_cache_falls_back_to_pruning_after_partial_compaction
     from nekopower.runtime.tools.base import SpillStore
 
     base_tx = _build_prunable_transcript()
+    extra_prose = "persistent context narrative that cannot be pruned " * 140
     big_tail_output = "\n".join(f"tail line {i}: " + ("chunk " * 30) for i in range(90))
     messages = [
         *base_tx.messages,
+        UserMessage(content=extra_prose),
+        AssistantMessage(content=[TextContent(text=extra_prose)]),
         AssistantMessage(content=[ToolCall(id="call-tail", name="read", arguments={"path": "tail.log"})]),
         ToolResultMessage(tool_call_id="call-tail", tool_name="read", content=[TextContent(text=big_tail_output)]),
         UserMessage(content="Final follow-up turn."),
@@ -1095,18 +1140,18 @@ async def test_expire_unused_entries_defers_idle_archivable_projects_and_recheck
         cold_proj, _ = await space.file_entry("idle-proj", title="Idle project cold note", content="Keep until archived.")
         hot_proj, _ = await space.file_entry("idle-proj", title="Idle project hot note", content="Frequently read.")
         hot_proj_path = paths.space().memory_dir("idle-proj") / f"{hot_proj.id}.md"
-        for idx in range(SPACE_UNUSED_MIN_LAYER_READS):
-            assert await space.record_read(str(hot_proj_path), f"p{idx}") is True
 
         # Create a global cold note + hot note for TOCTOU testing.
         cold_global, _ = await space.file_entry(None, title="Global TOCTOU cold note", content="Read right before apply.")
         hot_global, _ = await space.file_entry(None, title="Global hot note", content="Read often.")
         hot_global_path = paths.space().memory_dir(None) / f"{hot_global.id}.md"
-        for idx in range(SPACE_UNUSED_MIN_LAYER_READS):
-            assert await space.record_read(str(hot_global_path), f"g{idx}") is True
 
-        # Advance past both SPACE_UNUSED_ENTRY_EXPIRE_SECONDS and SPACE_PROJECT_IDLE_SECONDS.
+        # Advance past both SPACE_UNUSED_ENTRY_EXPIRE_SECONDS and SPACE_PROJECT_IDLE_SECONDS,
+        # then record recent reads in both layers so both satisfy the active-layer window guard.
         clock_now[0] += max(SPACE_UNUSED_ENTRY_EXPIRE_SECONDS, SPACE_PROJECT_IDLE_SECONDS) + 2 * 86400.0
+        for idx in range(SPACE_UNUSED_MIN_LAYER_READS):
+            assert await space.record_read(str(hot_proj_path), f"p{idx}") is True
+            assert await space.record_read(str(hot_global_path), f"g{idx}") is True
 
         # Intercept _write to simulate a concurrent record_read() landing after scan() and before apply_all().
         cold_global_path = paths.space().memory_dir(None) / f"{cold_global.id}.md"
@@ -1123,9 +1168,164 @@ async def test_expire_unused_entries_defers_idle_archivable_projects_and_recheck
         with patch.object(space, "_write", side_effect=racing_write):
             res = await space.expire_unused_entries()
 
-        # Global cold note was saved by the TOCTOU live-read check; idle-proj note was deferred for archival!
+        # Global cold note reached apply_all() and was saved by the TOCTOU live-read check;
+        # idle-proj note was deferred in scan() before archival!
+        assert injected["done"] is True
         assert res == {"expired": 0}
         assert (await space.read_entry(cold_global.id, None)).status == ENTRY_ACTIVE
         assert (await space.read_entry(cold_proj.id, "idle-proj")).status == ENTRY_ACTIVE
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_service_event_pump_forwards_primary_and_fallback_models_to_token_tracker(tmp_path: Path) -> None:
+    """TaskAgentManager._handle() forwards real primary and fallback service model names (never 'task_agent')."""
+    from nekopower.host.task_agents.manager import TaskAgentManager
+
+    paths = HostPaths(tmp_path / "nekopower")
+    ledger = Ledger(paths.ledger_db)
+    mgr = TaskAgentManager(
+        ledger=ledger,
+        paths=paths,
+        preferences=MagicMock(),
+        permissions=MagicMock(),
+        runner=MagicMock(),
+        registry=MagicMock(),
+        reporter=MagicMock(),
+        model_config=AsyncMock(return_value=None),
+    )
+    recorded: list[dict[str, Any]] = []
+    try:
+        sid = "svc-idle-1"
+        mgr._service[sid] = asyncio.Queue()
+        mgr._service_free[sid] = (False, False, "comm-svc-1")
+        mgr._service_tracker_meta[sid] = ("claude-sonnet-4", "gpt-5-mini", "task_agent_precompact")
+        mgr._note_usage = AsyncMock()  # type: ignore[method-assign]
+
+        with patch.object(
+            tt.TokenTracker,
+            "get_instance",
+            return_value=SimpleNamespace(record=lambda **kw: recorded.append(kw)),
+        ):
+            await mgr._handle(
+                {
+                    "type": "usage",
+                    "session_id": sid,
+                    "input": 400,
+                    "output": 80,
+                    "cache_read": 300,
+                    "cache_write": 0,
+                    "summary": True,
+                }
+            )
+            await mgr._handle(
+                {
+                    "type": "usage",
+                    "session_id": sid,
+                    "input": 250,
+                    "output": 60,
+                    "cache_read": 0,
+                    "cache_write": 0,
+                    "summary": True,
+                    "fallback": True,
+                }
+            )
+            await mgr.record_dialogue_usage(
+                "dlg-1",
+                free=False,
+                input_tokens=120,
+                output_tokens=30,
+                model="claude-sonnet-4",
+                fallback=True,
+                fallback_model="gpt-5-mini",
+            )
+
+        assert len(recorded) == 3
+        assert recorded[0]["model"] == "claude-sonnet-4"
+        assert recorded[0]["call_type"] == "task_agent_precompact"
+        assert recorded[1]["model"] == "gpt-5-mini"
+        assert recorded[1]["call_type"] == "task_agent_precompact"
+        assert recorded[2]["model"] == "gpt-5-mini"
+        assert recorded[2]["call_type"] == "task_agent_messenger"
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_expire_unused_entries_protects_prefetched_corroborated_and_stale_window_layers(tmp_path: Path) -> None:
+    """Prefetched overflow entries, corroborated notes (seen > 1), and vacation-idle layers are protected."""
+    clock_now = [1_800_000_000.0]
+    paths = HostPaths(tmp_path / "nekopower")
+    ledger = Ledger(paths.ledger_db, clock=lambda: clock_now[0])
+    space = TaskAgentSpace(paths.space, ledger=ledger, clock=lambda: clock_now[0])
+    try:
+        # 1. Layer activity must be within the expiry window (vacationing user protection).
+        hot, _ = await space.file_entry(None, title="Hot historical note", content="Read long ago.")
+        cold_vacation, _ = await space.file_entry(None, title="Vacation cold note", content="Never read.")
+        hot_path = paths.space().memory_dir(None) / f"{hot.id}.md"
+        for idx in range(SPACE_UNUSED_MIN_LAYER_READS):
+            assert await space.record_read(str(hot_path), f"old-{idx}") is True
+
+        # Advance 62 days with ZERO reads inside the window -> layer is inactive, nothing may expire.
+        clock_now[0] += SPACE_UNUSED_ENTRY_EXPIRE_SECONDS + 2 * 86400.0
+        assert await space.expire_unused_entries() == {"expired": 0}
+        assert (await space.read_entry(cold_vacation.id, None)).status == ENTRY_ACTIVE
+
+        # 2. Populate overflow tail + a prefetched note + a corroborated note (seen > 1), then age 62 days.
+        for idx in range(55):
+            await space.file_entry(
+                None,
+                title=f"Overflow filler {idx}",
+                content=f"Filler body {idx}.",
+                description="Filler description " + ("word " * 12),
+            )
+        prefetched_note, _ = await space.file_entry(
+            None,
+            title="Postgres deadlock prefetch survival",
+            content="Always retry 40001 with exponential backoff.",
+            description="Postgres deadlock retry strategy",
+        )
+        corroborated_note, _ = await space.file_entry(
+            None,
+            title="Corroborated multi-commission note",
+            content="Seen twice across commissions.",
+            description="Corroborated lesson",
+        )
+        # Re-sight corroborated_note from a second commission so seen > 1.
+        await space.submit(
+            _dummy_commission("c-second"),
+            {
+                "title": "Corroborated multi-commission note",
+                "content": "Seen twice across commissions.",
+                "category": "lesson",
+                "scope": "global",
+                "confidence": "observed",
+            },
+        )
+        # Move prefetched_note to overflow tail of MEMORY.md and prefetch it (0 tool reads).
+        index_path = paths.space().index(None)
+        lines = [ln for ln in index_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        target_lines = [ln for ln in lines if f"({SpacePaths.MEMORY_DIR}/{prefetched_note.id}.md)" in ln]
+        other_lines = [ln for ln in lines if f"({SpacePaths.MEMORY_DIR}/{prefetched_note.id}.md)" not in ln]
+        index_path.write_text("\n".join([*other_lines, *target_lines]) + "\n", encoding="utf-8")
+
+        rendered, keys = await space.prefetch_overflow(None, "diagnose Postgres deadlock retry 40001 failure")
+        assert len(keys) == 1 and "40001" in rendered
+        usage_now = await space.read_usage(None)
+        assert usage_now[prefetched_note.id]["reads"] == 0
+        assert usage_now[prefetched_note.id]["prefetches"] == 1
+
+        # Advance another 62 days AND record fresh reads inside the window so the layer IS active now.
+        clock_now[0] += SPACE_UNUSED_ENTRY_EXPIRE_SECONDS + 2 * 86400.0
+        for idx in range(SPACE_UNUSED_MIN_LAYER_READS):
+            assert await space.record_read(str(hot_path), f"recent-{idx}") is True
+
+        res = await space.expire_unused_entries()
+        assert res["expired"] >= 1
+        # Truly unused one-off cold_vacation expires; prefetched & corroborated entries stay active!
+        assert (await space.read_entry(cold_vacation.id, None)).status == ENTRY_EXPIRED
+        assert (await space.read_entry(prefetched_note.id, None)).status == ENTRY_ACTIVE
+        assert (await space.read_entry(corroborated_note.id, None)).status == ENTRY_ACTIVE
     finally:
         await ledger.close()

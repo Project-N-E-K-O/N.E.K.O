@@ -1130,12 +1130,15 @@ class ContextManager:
         it ends early. False, for a conversation with nothing wrong with
         its length: it is left as it is, and no summary is returned.
 
-        ``preserve_cache`` skips in-place Layer-2 tool-result pruning before
-        compaction when summarization is enabled and this is not an overflow
-        recovery (``force and or_drop``), avoiding mid-prefix mutations that
-        would invalidate a warm provider KV cache right before summarizing. If
-        compaction makes no progress and ``or_drop`` is True, pruning still
-        runs as a last-resort fallback.
+        ``preserve_cache`` avoids mutating the live prefix with Layer-2 tool-result
+        pruning right before a compaction summary call (when summarization is
+        enabled and this is not an overflow recovery ``force and or_drop``). For
+        non-forced fits, it dry-runs pruning without mutating the transcript first:
+        if pruning alone already brings size under the threshold, it applies the
+        pruned result and returns with 0 LLM calls; only when compaction must run
+        anyway does it leave the prefix unmutated so the summary request hits warm
+        provider KV cache. If compaction makes insufficient progress and ``or_drop``
+        is True, pruning still runs as a last-resort fallback.
 
         ``on_compaction`` is how the caller persists them. It is called for each
         summary as soon as that summary has replaced the older messages, with
@@ -1189,6 +1192,23 @@ class ContextManager:
                 if not force and await self.measure(transcript.messages) <= threshold:
                     if as_it_was is not None:
                         transcript.rewrite(as_it_was)
+                        self.invalidate()
+                    return []
+        elif not force:
+            # Dry-run pruning without mutating transcript or usage anchor: if
+            # pruning alone fits under threshold, apply it and return with 0 LLM
+            # calls instead of forcing an unnecessary compaction call. Only when
+            # compaction will run anyway do we preserve the unmutated prefix.
+            candidate_pruned = await asyncio.to_thread(
+                prune_rows, transcript.rows(), self.policy, include_latest=False
+            )
+            if candidate_pruned is not None:
+                pruned_tokens = self.fixed_tokens + await estimate_many(
+                    [row.message for row in candidate_pruned], self.policy.image_tokens
+                )
+                if pruned_tokens <= threshold:
+                    if as_it_was is None:
+                        transcript.rewrite(candidate_pruned)
                         self.invalidate()
                     return []
         if not summarize:

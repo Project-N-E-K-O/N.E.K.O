@@ -25,7 +25,7 @@ import json
 import math
 import time
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 from nekopower.host.paths import DEFAULT_PROJECT, SpacePaths
@@ -587,10 +587,14 @@ class StorageMixin:
             for entry_id, item in bucket.items():
                 if not isinstance(entry_id, str) or not isinstance(item, dict):
                     continue
+                prefetches = safe_int(item.get("prefetches"))
+                last_prefetched_at = safe_float(item.get("last_prefetched_at"))
                 cleaned[entry_id] = {
                     "reads": safe_int(item.get("reads")),
                     "last_read_at": safe_float(item.get("last_read_at")),
                     "last_commission_id": str(item.get("last_commission_id") or ""),
+                    **({"prefetches": prefetches} if prefetches > 0 else {}),
+                    **({"last_prefetched_at": last_prefetched_at} if last_prefetched_at > 0.0 else {}),
                     **({"identity": str(item["identity"])} if isinstance(item.get("identity"), str) and item["identity"] else {}),
                 }
             if cleaned:
@@ -743,12 +747,17 @@ class StorageMixin:
                 prev = {}
             reads = int(prev.get("reads") or 0) + 1
             now = float(self._clock())
-            bucket[entry_id] = {
+            entry_payload: dict[str, Any] = {
                 "reads": reads,
                 "last_read_at": now,
                 "last_commission_id": str(commission_id or ""),
                 "identity": current_tag,
             }
+            if int(prev.get("prefetches") or 0) > 0:
+                entry_payload["prefetches"] = int(prev["prefetches"])
+            if float(prev.get("last_prefetched_at") or 0.0) > 0.0:
+                entry_payload["last_prefetched_at"] = float(prev["last_prefetched_at"])
+            bucket[entry_id] = entry_payload
             path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_json(path, {"version": 1, "entries": data}, ensure_ascii=False, indent=2)
             self._usage_tombstone.clear()
@@ -759,6 +768,63 @@ class StorageMixin:
         except (OSError, ValueError):
             logger.debug("recording space entry read failed", exc_info=True)
             return False
+
+    async def record_prefetches(self, raw_paths: Iterable[str]) -> int:
+        """Record that overflow entries were delivered via ``prefetch_overflow``, updating ``usage.json`` only.
+
+        Never touches entry ``.md`` files and never inflates ``reads`` (so UI read
+        counters and active-layer read thresholds stay strictly grounded in tool
+        reads), while giving ``expire_unused_entries`` a reliable signal that a
+        prefetched overflow note is actively being used. Best-effort.
+        """
+        from utils.file_utils import atomic_write_json
+
+        targets = [str(p) for p in raw_paths if p]
+        if not targets:
+            return 0
+
+        def work() -> int:
+            usage_path = self._paths().usage_file()
+            data = self._usage_in(usage_path, strict_io=True)
+            now = float(self._clock())
+            recorded = 0
+            for raw_path in targets:
+                located = self._resolve_memory_entry_path(raw_path)
+                if located is None:
+                    continue
+                project, entry_id = located
+                raw_text = self._read_text(Path(raw_path))
+                if raw_text is None:
+                    continue
+                current_tag = self._entry_usage_tag(raw_text)
+                scope_key = self._usage_key(project)
+                was_tombstoned = (project, entry_id) in self._usage_tombstone
+                self._purge_usage_tombstones(data)
+                bucket = data.setdefault(scope_key, {})
+                prev = {} if was_tombstoned else (bucket.get(entry_id) or {})
+                prev_identity = prev.get("identity")
+                if prev_identity and prev_identity != current_tag:
+                    prev = {}
+                bucket[entry_id] = {
+                    "reads": int(prev.get("reads") or 0),
+                    "last_read_at": float(prev.get("last_read_at") or 0.0),
+                    "last_commission_id": str(prev.get("last_commission_id") or ""),
+                    "prefetches": int(prev.get("prefetches") or 0) + 1,
+                    "last_prefetched_at": now,
+                    "identity": current_tag,
+                }
+                recorded += 1
+            if recorded > 0:
+                usage_path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_json(usage_path, {"version": 1, "entries": data}, ensure_ascii=False, indent=2)
+                self._usage_tombstone.clear()
+            return recorded
+
+        try:
+            return await self._write(work)
+        except (OSError, ValueError):
+            logger.debug("recording space entry prefetches failed", exc_info=True)
+            return 0
 
     def _forget_usage(self, project: str | None, entry_id: str) -> None:
         """Remove persisted read-activity stats for a deleted entry id. Blocking, best-effort."""

@@ -1067,6 +1067,8 @@ class ChannelService:
                             count_request=not is_summary,
                             model=str(getattr(model_cfg, "model", "") or ""),
                             summary=is_summary,
+                            fallback=bool(ev.get("fallback")),
+                            fallback_model=str(getattr(getattr(model_cfg, "fallback_model", None), "model", "") or ""),
                         )
                         if not still_ok:
                             quota_exhausted = True

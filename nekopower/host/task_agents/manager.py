@@ -395,6 +395,9 @@ class TaskAgentManager(
         # Free-key classification for active service sessions:
         # session_id -> (free_primary, free_fallback, usage_key).
         self._service_free: dict[str, tuple[bool, bool, str]] = {}
+        # TokenTracker metadata for active service sessions:
+        # session_id -> (primary_model, fallback_model, call_type).
+        self._service_tracker_meta: dict[str, tuple[str, str, str]] = {}
         # Prepaid summary request allowance paid by _charge() for active free service sessions.
         self._service_prepaid: dict[str, int] = {}
         # Idle sessions that are to be summed up, each with the timer that
@@ -1307,11 +1310,14 @@ class TaskAgentManager(
         count_request: bool = True,
         model: str = "",
         summary: bool = False,
+        fallback: bool = False,
+        fallback_model: str = "",
     ) -> bool:
         """Record dialogue turn usage on the session row and account against free quota when metered.
 
         Returns False if the free quota has been exhausted so the turn can halt cleanly.
         """
+        resolved_model = (fallback_model if fallback and fallback_model else model) or "task_agent_messenger"
         self._record_token_tracker_usage(
             {
                 "input": input_tokens,
@@ -1319,7 +1325,7 @@ class TaskAgentManager(
                 "cache_read": cache_read,
                 "cache_write": cache_write,
             },
-            model=model or "task_agent_messenger",
+            model=resolved_model,
             call_type="task_agent_messenger_compact" if summary else "task_agent_messenger",
         )
         try:
@@ -4068,8 +4074,21 @@ class TaskAgentManager(
                     svc_free, svc_fb_free, svc_usage_key = svc_meta
                     is_fb = bool(event.get("fallback"))
                     uses_free = svc_fb_free if is_fb else svc_free
+                    tracker_meta = getattr(self, "_service_tracker_meta", {}).get(spoken_of)
+                    if tracker_meta is not None:
+                        svc_primary_model, svc_fallback_model, svc_call_type = tracker_meta
+                        svc_model_name = (
+                            svc_fallback_model if is_fb and svc_fallback_model else svc_primary_model
+                        )
+                    else:
+                        svc_model_name, svc_call_type = "", "task_agent_precompact"
                     await self._record_service_usage(
-                        spoken_of, event, free=uses_free, usage_key=svc_usage_key
+                        spoken_of,
+                        event,
+                        free=uses_free,
+                        usage_key=svc_usage_key,
+                        model_name=svc_model_name,
+                        call_type=svc_call_type,
                     )
                     return
             service.put_nowait(event)

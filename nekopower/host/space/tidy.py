@@ -57,6 +57,7 @@ from .markdown import (
     _digest,
     _days_of,
     _status_of,
+    _seen_in,
     _listed,
     _points_at,
     _with_line_first,
@@ -1035,7 +1036,12 @@ class TidyMixin:
                     loaded.append((path, text))
                     raw_by_id[path.stem] = text
                 usage = self._usage_for_layer(scope, raw_by_id=raw_by_id)
-                layer_reads = sum(max(0, int(stats.get("reads") or 0)) for stats in usage.values())
+                window_start = now - SPACE_UNUSED_ENTRY_EXPIRE_SECONDS
+                layer_reads = sum(
+                    max(0, int(stats.get("reads") or 0))
+                    for stats in usage.values()
+                    if float(stats.get("last_read_at") or 0.0) >= window_start
+                )
                 if layer_reads < SPACE_UNUSED_MIN_LAYER_READS:
                     continue
                 for path, text in loaded:
@@ -1046,8 +1052,13 @@ class TidyMixin:
                         continue
                     if document.get("confidence").strip().lower() == VERIFIED:
                         continue
+                    if _seen_in(document) > 1:
+                        continue
                     entry_stats = usage.get(path.stem)
-                    if entry_stats and int(entry_stats.get("reads") or 0) > 0:
+                    if entry_stats and (
+                        int(entry_stats.get("reads") or 0) > 0
+                        or int(entry_stats.get("prefetches") or 0) > 0
+                    ):
                         continue
                     updated = (document.get("updated") or document.get("created") or "").strip()
                     if not updated:
@@ -1077,7 +1088,10 @@ class TidyMixin:
                 if current_text is None:
                     continue
                 live_stats = self._usage_for_entry(scope, entry_id, current_text).get(entry_id)
-                if live_stats and int(live_stats.get("reads") or 0) > 0:
+                if live_stats and (
+                    int(live_stats.get("reads") or 0) > 0
+                    or int(live_stats.get("prefetches") or 0) > 0
+                ):
                     continue
 
                 def mark_expired(document: _Document) -> None:
@@ -1085,6 +1099,8 @@ class TidyMixin:
                         raise _NotMade("entry no longer active")
                     if document.get("confidence").strip().lower() == VERIFIED:
                         raise _NotMade("entry became verified")
+                    if _seen_in(document) > 1:
+                        raise _NotMade("entry corroborated again")
                     document.set("status", ENTRY_EXPIRED)
                     document.set("expired", today)
                     document.drop("notice")

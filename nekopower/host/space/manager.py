@@ -4422,7 +4422,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         name = project or DEFAULT_PROJECT
         excluded = set(exclude_ids)
 
-        def collect() -> tuple[str, list[str]]:
+        def collect() -> tuple[str, list[str], list[str]]:
             paths = self._paths()
             if overflowed_by_scope is not None:
                 overflow_map: dict[str | None, set[str]] = {
@@ -4454,7 +4454,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                         continue
                     raw_candidates.append((dedup_key, path, scope_project, entry))
             if not raw_candidates:
-                return "", []
+                return "", [], []
             scores = score_overflow_entries(
                 text_query,
                 [(item[3].title, item[3].description) for item in raw_candidates],
@@ -4466,10 +4466,11 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 if score > 0.0
             ]
             if not candidates:
-                return "", []
+                return "", [], []
             candidates.sort(key=lambda item: (item[0], item[4].updated), reverse=True)
             blocks: list[str] = []
             picked_keys: list[str] = []
+            picked_paths: list[str] = []
             wrapper_overhead = (
                 count_tokens(texts.SPACE_PREFETCH_OPEN)
                 + count_tokens(texts.SPACE_PREFETCH_HEADER)
@@ -4477,6 +4478,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 + 4
             )
             used = wrapper_overhead
+
             def sanitize_prefetch_tags(text: str) -> str:
                 return re.sub(r"<(/?)space_prefetch>", r"&lt;\1space_prefetch&gt;", text, flags=re.IGNORECASE)
 
@@ -4503,15 +4505,19 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 used += cost
                 blocks.append(block)
                 picked_keys.append(dedup_key)
+                picked_paths.append(str(path))
             if not blocks:
-                return "", []
+                return "", [], []
             body_text = "\n\n".join([texts.SPACE_PREFETCH_HEADER, *blocks])
-            return f"{texts.SPACE_PREFETCH_OPEN}\n{body_text}\n{texts.SPACE_PREFETCH_CLOSE}", picked_keys
+            return f"{texts.SPACE_PREFETCH_OPEN}\n{body_text}\n{texts.SPACE_PREFETCH_CLOSE}", picked_keys, picked_paths
 
         try:
-            return await self._read(collect)
+            rendered, picked_keys, picked_paths = await self._read(collect)
         except (OSError, ValueError):
             return "", []
+        if picked_paths:
+            await self.record_prefetches(picked_paths)
+        return rendered, picked_keys
 
     async def contains(self, path: str) -> bool:
         """Whether a path lies inside the space, links resolved."""

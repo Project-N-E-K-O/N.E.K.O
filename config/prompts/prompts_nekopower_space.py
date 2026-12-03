@@ -97,9 +97,13 @@ SPACE_PREFETCH_HEADER = (
 )
 SPACE_PREFETCH_TRUNCATED_NOTE = "(truncated; use read on {path} for full text)"
 SPACE_PREFETCH_CLOSE = "</space_prefetch>"
-# In-memory projection placeholder replacing a space note removed by the user
-# inside an active session without mutating the persisted JSONL transcript.
-SPACE_NOTE_WITHDRAWN_PLACEHOLDER = "[Space note removed by user — do not rely on earlier contents.]"
+# In-memory projection placeholder replacing a space note that is no longer
+# present at its original path inside an active session without mutating the
+# persisted JSONL transcript.
+SPACE_NOTE_WITHDRAWN_PLACEHOLDER = (
+    "[Space note no longer at this path — it was removed or moved; "
+    "re-check the space index before relying on earlier contents.]"
+)
 
 # Post-compaction re-read of recently read space/project files from disk.
 COMPACTION_REREAD_HEADER = (
