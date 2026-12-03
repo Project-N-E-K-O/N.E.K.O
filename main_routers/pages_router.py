@@ -250,6 +250,7 @@ def _static_assets_ctx() -> dict:
     loader_at, loader_base, loader_ctx = _theme_loader_ctx_cache
     if loader_base != cached_version or now - loader_at >= _STATIC_ASSET_CACHE_TTL:
         from theme_studio.assets import loader_versions
+
         loader_ctx = loader_versions(_THEME_STUDIO_LOADER_DIR, cached_version)
         _theme_loader_ctx_cache = (now, cached_version, loader_ctx)
     ctx.update(loader_ctx)
