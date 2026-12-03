@@ -1,16 +1,18 @@
-"""Per-session model configuration for the four testbench LLM roles.
+"""Model endpoint configuration for the roles nekobox itself drives.
 
-Requirements from PLAN §Key technical points + §Settings workspace:
+nekobox calls a model in two places only:
 
-- **chat**     Target AI (system under test) — sends ChatCompletion messages and consumes wire_messages
-- **simuser**  Simulated user AI — generates user messages for testers in SimUser mode
-- **judge**    Scoring AI — produces scoring JSON according to ScoringSchema
-- **memory**   Memory-synthesis AI — runs LLM calls for compression/reflection/persona updates
+- **simuser** -- the simulated user, which writes the human side of every turn.
+- **judge**   -- the scoring model of the evaluation phase.
 
-Each group is a ``ModelGroupConfig`` (provider presets + OpenAI-compatible endpoint details).
-``api_key`` remains plaintext for direct requests; persistence paths (saved_sessions/autosave/
-export) automatically redact it to ``\"<redacted>\"`` through the persistence layer (P21). This file handles
-only **in-session memory copies**, without persistence.
+The NEKO side is not configured here: the stack under test runs with its own
+production configuration (the free tier by default), written into the
+isolated data root by ``tests/nekobox/stack``.
+
+Each role is a :class:`ModelGroupConfig`: any OpenAI-compatible endpoint. The
+``api_key`` is held in memory in plain text because requests need it;
+:meth:`ModelGroupConfig.summary` is the only form that may be written to a
+record or a log.
 """
 from __future__ import annotations
 
@@ -18,58 +20,31 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-
-# Four supported roles. Order determines left-to-right UI rendering.
-GroupKey = Literal["chat", "simuser", "judge", "memory"]
-GROUP_KEYS: tuple[GroupKey, ...] = ("chat", "simuser", "judge", "memory")
+GroupKey = Literal["simuser", "judge"]
+GROUP_KEYS: tuple[GroupKey, ...] = ("simuser", "judge")
 
 
 class ModelGroupConfig(BaseModel):
-    """One OpenAI-compatible endpoint configuration.
-
-    Matches the kwargs accepted by :class:`utils.llm_client.ChatOpenAI`
-    (plus a ``provider`` breadcrumb pointing back to the preset that seeded
-    the form, purely cosmetic).
-    """
+    """One OpenAI-compatible endpoint configuration."""
 
     provider: str | None = Field(
         default=None,
-        description=(
-            "Preset key from config/api_providers.json assist_api_providers "
-            "(e.g. 'qwen'). None means the user filled fields manually."
-        ),
+        description="Free-form label for the endpoint (e.g. 'openai'). Not sent on the wire.",
     )
     base_url: str = Field(default="", description="OpenAI-compatible base URL.")
-    api_key: str = Field(
-        default="",
-        description=(
-            "Plaintext API key. Empty is OK when the picked ``provider`` is a"
-            " free-tier preset (``config/api_providers.json`` ships its own"
-            " key) or when ``tests/api_keys.json`` already holds one for"
-            " this provider. Persistence layer redacts on save."
-        ),
-    )
-    model: str = Field(default="", description="Model name to send in request body.")
-    # No temperature field: the testbench sets none, the provider
-    # default applies (scripts/check_no_temperature.py). A ``temperature`` key
-    # in an older saved config is ignored on load (pydantic's default
-    # ``extra="ignore"``).
+    api_key: str = Field(default="", description="Plaintext API key; never written to a record.")
+    model: str = Field(default="", description="Model name to send in the request body.")
+    # No temperature field: nekobox sets none and the provider default applies
+    # (scripts/check_no_temperature.py).
     max_tokens: int | None = Field(
         default=None,
         ge=1,
-        description=(
-            "Optional hard cap on response tokens. ``None`` = no cap sent,"
-            " model decides its own default."
-        ),
+        description="Optional cap on response tokens. None sends no cap.",
     )
     timeout: float | None = Field(
         default=60.0,
         ge=1.0,
-        description=(
-            "Client-side request timeout in seconds. Not a wire parameter;"
-            " only affects the httpx client. ``None`` delegates to the SDK"
-            " default."
-        ),
+        description="Client-side request timeout in seconds, in real time.",
     )
 
     @field_validator("base_url")
@@ -78,11 +53,11 @@ class ModelGroupConfig(BaseModel):
         return v.rstrip("/") if v else v
 
     def is_configured(self) -> bool:
-        """Enough fields filled that a request can actually be attempted."""
+        """Enough fields are filled that a request can be attempted."""
         return bool(self.base_url and self.model)
 
     def summary(self) -> dict[str, Any]:
-        """UI-safe dict (api_key masked, never plaintext)."""
+        """The form that is safe to record: no key, only whether one is set."""
         return {
             "provider": self.provider,
             "base_url": self.base_url,
@@ -95,16 +70,10 @@ class ModelGroupConfig(BaseModel):
 
 
 class ModelConfigBundle(BaseModel):
-    """The 4 groups held as a single bundle so we can (de)serialize in one hop.
+    """Both roles as one value, so a run configuration loads in one step."""
 
-    Using an explicit model (vs. a bare ``dict[GroupKey, ModelGroupConfig]``)
-    gives us field-level validation + a stable JSON shape across phases.
-    """
-
-    chat: ModelGroupConfig = Field(default_factory=ModelGroupConfig)
     simuser: ModelGroupConfig = Field(default_factory=ModelGroupConfig)
     judge: ModelGroupConfig = Field(default_factory=ModelGroupConfig)
-    memory: ModelGroupConfig = Field(default_factory=ModelGroupConfig)
 
     def get(self, group: GroupKey) -> ModelGroupConfig:
         return getattr(self, group)
@@ -114,29 +83,6 @@ class ModelConfigBundle(BaseModel):
 
     def summary(self) -> dict[str, Any]:
         return {key: self.get(key).summary() for key in GROUP_KEYS}
-
-    @classmethod
-    def from_session_value(cls, raw: Any) -> "ModelConfigBundle":
-        """Accept either a stored dict (legacy/loaded session) or None.
-
-        Returning a fresh default bundle on ``None`` / ``{}`` keeps Session's
-        ``model_config: dict`` default compatible without special-casing.
-        """
-        if not raw:
-            return cls()
-        if isinstance(raw, cls):
-            return raw
-        if isinstance(raw, dict):
-            # Allow partial payloads — missing keys fall back to defaults.
-            data: dict[str, Any] = {}
-            for key in GROUP_KEYS:
-                group_raw = raw.get(key)
-                if isinstance(group_raw, ModelGroupConfig):
-                    data[key] = group_raw
-                elif isinstance(group_raw, dict):
-                    data[key] = ModelGroupConfig.model_validate(group_raw)
-            return cls(**data)
-        raise TypeError(f"Unsupported model_config payload type: {type(raw)!r}")
 
 
 __all__ = [

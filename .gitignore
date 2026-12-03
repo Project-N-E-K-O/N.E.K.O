@@ -196,9 +196,9 @@ start.sh
 # 测试报告与结果
 tests/reports/
 
-# Testbench 运行时数据目录（沙盒/日志/存档/autosave/导出/用户自定义 schema 和 dialog template）
-# 代码目录 tests/testbench/ 仍入库, 数据目录 tests/testbench_data/ 全部忽略
-tests/testbench_data/
+# nekobox 运行数据目录（每次运行的隔离数据根、运行记录、本机 key 文件、自定义打分表）
+# 代码目录 tests/nekobox/ 入库, 数据目录 tests/nekobox_data/ 全部忽略
+tests/nekobox_data/
 latest_report.json
 sendText.js
 tmp/
@@ -262,7 +262,6 @@ static/jukebox/*.vrma
 static/jukebox/*.bvh
 static/jukebox/*.fbx
 tests/prompt_dump.json
-tests/testbench/docs/dev_note.txt
 
 # 内置 Live2D 模型源码打包在 assets/<name>.tar.gz；build_frontend 解压到此
 /static/yui-origin/

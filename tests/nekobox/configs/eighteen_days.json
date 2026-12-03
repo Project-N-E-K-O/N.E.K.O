@@ -1,0 +1,20 @@
+{
+  "_note": "完整的 18 个模拟日，作息用默认值。第 1 天必须是周一。",
+  "name": "eighteen_days",
+  "start": "2027-03-01T07:30:00",
+  "days": 18,
+  "seed": 20261203,
+  "persona": "xiaoman",
+  "greeting": true,
+  "simuser": {
+    "provider": "openai",
+    "key_source": {"file_section": "openai"},
+    "timeout": 90
+  },
+  "neko": {
+    "core_api": "free",
+    "assist_api": "free",
+    "character_name": "奈奈",
+    "language": "zh-CN"
+  }
+}

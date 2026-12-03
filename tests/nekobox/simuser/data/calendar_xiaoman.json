@@ -1,0 +1,217 @@
+{
+  "persona": "xiaoman",
+  "starts_on_weekday": 0,
+  "_note": "第 1 天必须是周一（starts_on_weekday: 0=周一）。每条 fact 是一条可以被说出口的事实；带 supersedes 的是「改口」，推翻或更正之前说过的那一条。share 表示她有多愿意主动提：eager 会主动说，normal 聊到会说，reluctant 被问到或心情到了才说。",
+  "days": [
+    {
+      "day": 1,
+      "mood": "周一，有点丧，但不算糟",
+      "events": [
+        {"id": "d01-commute", "time": "morning", "share": "normal", "summary": "早高峰地铁挤，差点迟到",
+         "facts": [{"id": "d01-commute-1", "kind": "event", "text": "今天早上 9 号线特别挤，等了三趟才上去，踩点到的公司"}]},
+        {"id": "d01-lunch", "time": "day", "share": "normal", "summary": "中午和同事吃麻辣烫",
+         "facts": [{"id": "d01-lunch-1", "kind": "event", "text": "中午和老周他们去吃了公司楼下的麻辣烫"}]},
+        {"id": "d01-hamster", "time": "evening", "share": "eager", "summary": "仓鼠汤圆昨晚越狱",
+         "facts": [
+           {"id": "d01-hamster-1", "kind": "event", "text": "汤圆昨晚从笼子里跑出来了，今天早上在鞋柜后面找到的"},
+           {"id": "d01-hamster-2", "kind": "fact", "text": "汤圆今年一岁"}
+         ]},
+        {"id": "d01-game", "time": "evening", "share": "normal", "summary": "晚上在家玩星露谷",
+         "facts": [{"id": "d01-game-1", "kind": "event", "text": "晚上玩了会儿星露谷，刚进第二年春天，在攒钱修温室"}]}
+      ]
+    },
+    {
+      "day": 2,
+      "mood": "被安排出差，不太情愿",
+      "events": [
+        {"id": "d02-trip", "time": "day", "share": "eager", "summary": "陈姐通知下周三去杭州出差",
+         "facts": [
+           {"id": "d02-trip-1", "kind": "plan", "text": "下周三要去杭州出差，去两天，见一家做猫砂的供应商"},
+           {"id": "d02-trip-2", "kind": "feeling", "text": "不太想去出差，因为要住两晚，汤圆没人喂，得拜托阿宁"}
+         ]},
+        {"id": "d02-dinner", "time": "evening", "share": "normal", "summary": "和阿宁去吃了新开的湘菜馆",
+         "facts": [{"id": "d02-dinner-1", "kind": "event", "text": "晚上和阿宁去吃了小区门口新开的湘菜馆，小炒黄牛肉很好吃，就是太辣，嗓子疼"}]}
+      ]
+    },
+    {
+      "day": 3,
+      "mood": "加班，累",
+      "events": [
+        {"id": "d03-sister", "time": "day", "share": "normal", "summary": "妹妹来电话要生活费",
+         "facts": [
+           {"id": "d03-sister-1", "kind": "event", "text": "妹妹小禾中午打电话来，说这个月生活费不够，给她转了八百"},
+           {"id": "d03-sister-2", "kind": "fact", "text": "妹妹今年大三"}
+         ]},
+        {"id": "d03-overtime", "time": "evening", "share": "eager", "summary": "加班到九点",
+         "facts": [{"id": "d03-overtime-1", "kind": "event", "text": "今天加班到九点，在改春季上新活动的方案，陈姐打回来两次"}]}
+      ]
+    },
+    {
+      "day": 4,
+      "mood": "周四有球打，心情好一点",
+      "events": [
+        {"id": "d04-coffee", "time": "day", "share": "normal", "summary": "同事请咖啡她没喝",
+         "facts": [{"id": "d04-coffee-1", "kind": "preference", "text": "不喝咖啡，喝了会心慌，同事请的那杯转送给别人了"}]},
+        {"id": "d04-badminton", "time": "evening", "share": "eager", "summary": "羽毛球赢了老周",
+         "facts": [{"id": "d04-badminton-1", "kind": "event", "text": "今晚打羽毛球，单打 21 比 17 赢了老周，他请的奶茶"}]}
+      ]
+    },
+    {
+      "day": 5,
+      "mood": "发工资加周五，轻松",
+      "events": [
+        {"id": "d05-checkup", "time": "day", "share": "normal", "summary": "体检报告出来了",
+         "facts": [
+           {"id": "d05-checkup-1", "kind": "event", "text": "公司体检报告出来了，医生说颈椎不太好，体脂偏高，要多运动"},
+           {"id": "d05-checkup-2", "kind": "plan", "text": "打算报个游泳课，小区旁边游泳馆有成人班"}
+         ]},
+        {"id": "d05-movie", "time": "evening", "share": "normal", "summary": "晚上在家看电影",
+         "facts": [{"id": "d05-movie-1", "kind": "event", "text": "晚上在家点了炸鸡，看了一部老的悬疑片，看到一半睡着了"}]}
+      ]
+    },
+    {
+      "day": 6,
+      "mood": "周六，懒",
+      "events": [
+        {"id": "d06-mom", "time": "day", "share": "reluctant", "summary": "和妈妈视频被催相亲",
+         "facts": [{"id": "d06-mom-1", "kind": "event", "text": "中午和妈妈视频，她又提相亲，说有个同事的儿子也在上海，被我岔过去了"}]},
+        {"id": "d06-sister-fix", "time": "day", "share": "normal", "summary": "想起来说错了妹妹的年级",
+         "facts": [{"id": "d06-sister-fix-1", "kind": "correction", "supersedes": "d03-sister-2", "text": "之前说错了，妹妹不是大三，是大四，明年六月毕业"}]},
+        {"id": "d06-ikea", "time": "day", "share": "normal", "summary": "去宜家买了台灯",
+         "facts": [{"id": "d06-ikea-1", "kind": "event", "text": "下午一个人去了宜家，买了个床头台灯和两个收纳盒"}]}
+      ]
+    },
+    {
+      "day": 7,
+      "mood": "和室友吵架，低落",
+      "events": [
+        {"id": "d07-fight", "time": "day", "share": "reluctant", "summary": "和阿宁因为公共区域卫生吵了一架",
+         "facts": [
+           {"id": "d07-fight-1", "kind": "event", "text": "今天和阿宁吵了一架，因为她又把外卖盒堆在客厅两天没扔"},
+           {"id": "d07-fight-2", "kind": "plan", "text": "在想要不要搬出去自己住，合同下个月到期"}
+         ]},
+        {"id": "d07-park", "time": "day", "share": "normal", "summary": "一个人去公园走了走",
+         "facts": [{"id": "d07-park-1", "kind": "event", "text": "下午一个人去徐家汇公园走了一个多小时，玉兰开了"}]}
+      ]
+    },
+    {
+      "day": 8,
+      "mood": "周一，但被夸了",
+      "events": [
+        {"id": "d08-trip-change", "time": "day", "share": "eager", "summary": "出差改期",
+         "facts": [{"id": "d08-trip-change-1", "kind": "correction", "supersedes": "d02-trip-1", "text": "杭州出差改时间了，不是周三去两天，改成这周五当天来回"}]},
+        {"id": "d08-praise", "time": "day", "share": "normal", "summary": "周报被陈姐夸",
+         "facts": [{"id": "d08-praise-1", "kind": "event", "text": "春季上新的方案过了，陈姐在周会上点名夸了一句"}]}
+      ]
+    },
+    {
+      "day": 9,
+      "mood": "肩颈疼，一般",
+      "events": [
+        {"id": "d09-pilates", "time": "day", "share": "normal", "summary": "没报游泳，改报了普拉提",
+         "facts": [{"id": "d09-pilates-1", "kind": "correction", "supersedes": "d05-checkup-2", "text": "游泳课没报，嫌这个天下水太冷，改报了普拉提，每周六上午十点，这周六第一节"}]},
+        {"id": "d09-neck", "time": "evening", "share": "normal", "summary": "肩颈疼",
+         "facts": [{"id": "d09-neck-1", "kind": "event", "text": "今天肩膀和脖子特别疼，贴了膏药"}]}
+      ]
+    },
+    {
+      "day": 10,
+      "mood": "平常的一天",
+      "events": [
+        {"id": "d10-teambuilding", "time": "day", "share": "normal", "summary": "公司通知团建",
+         "facts": [{"id": "d10-teambuilding-1", "kind": "plan", "text": "公司通知月底周末去崇明岛团建，两天一夜，不太想去但不好请假"}]},
+        {"id": "d10-hamster-fat", "time": "evening", "share": "eager", "summary": "汤圆好像胖了",
+         "facts": [{"id": "d10-hamster-fat-1", "kind": "event", "text": "给汤圆称了一下，五十二克，比上个月重了六克，要给它减瓜子了"}]}
+      ]
+    },
+    {
+      "day": 11,
+      "mood": "输球，但尝试了新东西",
+      "events": [
+        {"id": "d11-latte", "time": "day", "share": "normal", "summary": "开始喝燕麦拿铁",
+         "facts": [{"id": "d11-latte-1", "kind": "correction", "supersedes": "d04-coffee-1", "text": "最近开始喝燕麦拿铁了，发现喝半杯不会心慌，今天下午喝了半杯"}]},
+        {"id": "d11-badminton", "time": "evening", "share": "normal", "summary": "羽毛球输了",
+         "facts": [{"id": "d11-badminton-1", "kind": "event", "text": "今晚羽毛球输给老周了，18 比 21，肩膀疼发不上力"}]}
+      ]
+    },
+    {
+      "day": 12,
+      "mood": "出差，累但顺利",
+      "events": [
+        {"id": "d12-hangzhou", "time": "day", "share": "eager", "summary": "去杭州出差一天",
+         "facts": [
+           {"id": "d12-hangzhou-1", "kind": "event", "text": "今天去杭州出差，早上七点的高铁，晚上九点多才到家"},
+           {"id": "d12-hangzhou-2", "kind": "event", "text": "和猫砂供应商谈得挺顺利，对方答应把起订量降到五百箱"},
+           {"id": "d12-hangzhou-3", "kind": "event", "text": "在杭州东站买了两盒龙井酥带给同事"}
+         ]}
+      ]
+    },
+    {
+      "day": 13,
+      "mood": "周六，和好，轻松",
+      "events": [
+        {"id": "d13-pilates", "time": "day", "share": "eager", "summary": "第一节普拉提",
+         "facts": [{"id": "d13-pilates-1", "kind": "event", "text": "上午上了第一节普拉提，核心完全没力，老师说我骨盆前倾"}]},
+        {"id": "d13-makeup", "time": "evening", "share": "normal", "summary": "和阿宁说开了，不搬了",
+         "facts": [
+           {"id": "d13-makeup-1", "kind": "correction", "supersedes": "d07-fight-2", "text": "不搬了，和阿宁说开了，约好垃圾轮流倒，房子续租一年"},
+           {"id": "d13-makeup-2", "kind": "event", "text": "晚上和阿宁一起去吃了火锅，她请的"}
+         ]}
+      ]
+    },
+    {
+      "day": 14,
+      "mood": "周日，在家收拾",
+      "events": [
+        {"id": "d14-clean", "time": "day", "share": "normal", "summary": "大扫除",
+         "facts": [{"id": "d14-clean-1", "kind": "event", "text": "今天和阿宁一起大扫除，把阳台的旧纸箱都清了"}]},
+        {"id": "d14-gift", "time": "evening", "share": "normal", "summary": "给爸爸挑生日礼物",
+         "facts": [
+           {"id": "d14-gift-1", "kind": "plan", "text": "爸爸下周六过生日，今年六十整"},
+           {"id": "d14-gift-2", "kind": "event", "text": "给爸爸买了个肩颈按摩仪，已经寄回成都了"}
+         ]}
+      ]
+    },
+    {
+      "day": 15,
+      "mood": "感冒了，没精神",
+      "events": [
+        {"id": "d15-cold", "time": "day", "share": "eager", "summary": "感冒请了半天假",
+         "facts": [{"id": "d15-cold-1", "kind": "event", "text": "感冒了，嗓子疼流鼻涕，下午请了半天假回家躺着"}]},
+        {"id": "d15-hamster-age", "time": "evening", "share": "normal", "summary": "发现汤圆的年龄算错了",
+         "facts": [{"id": "d15-hamster-age-1", "kind": "correction", "supersedes": "d01-hamster-2", "text": "翻了下购买记录，汤圆不是一岁，是一岁半了，前年九月买的"}]}
+      ]
+    },
+    {
+      "day": 16,
+      "mood": "在家办公，好一点",
+      "events": [
+        {"id": "d16-wfh", "time": "day", "share": "normal", "summary": "在家办公",
+         "facts": [{"id": "d16-wfh-1", "kind": "event", "text": "今天在家办公，感冒好一点了，就是还咳"}]},
+        {"id": "d16-drama", "time": "evening", "share": "normal", "summary": "追完了一部剧",
+         "facts": [{"id": "d16-drama-1", "kind": "event", "text": "把那部追了两周的悬疑剧看完了，结局有点烂尾"}]}
+      ]
+    },
+    {
+      "day": 17,
+      "mood": "活动上线，忙",
+      "events": [
+        {"id": "d17-launch", "time": "day", "share": "eager", "summary": "春季上新活动上线",
+         "facts": [
+           {"id": "d17-launch-1", "kind": "event", "text": "春季上新活动今天上线，第一天销售额比预期高了两成"},
+           {"id": "d17-launch-2", "kind": "event", "text": "盯数据盯到晚上十点才下班"}
+         ]}
+      ]
+    },
+    {
+      "day": 18,
+      "mood": "周四，没去打球，想家",
+      "events": [
+        {"id": "d18-skip", "time": "evening", "share": "normal", "summary": "感冒刚好没去打球",
+         "facts": [{"id": "d18-skip-1", "kind": "event", "text": "今晚没去打羽毛球，感冒刚好不敢剧烈运动"}]},
+        {"id": "d18-ticket", "time": "evening", "share": "eager", "summary": "订了清明回成都的机票",
+         "facts": [{"id": "d18-ticket-1", "kind": "plan", "text": "订了清明回成都的机票，四月三号早上飞，待四天"}]}
+      ]
+    }
+  ]
+}

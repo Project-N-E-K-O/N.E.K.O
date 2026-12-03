@@ -1,17 +1,11 @@
 @echo off
-REM tests/run_testbench.cmd - Windows wrapper for run_testbench.ps1
+REM tests/run_nekobox.cmd - Windows wrapper for run_nekobox.ps1
 REM
-REM Purpose: Bypass the default PowerShell ExecutionPolicy (which blocks
-REM unsigned local .ps1 files) without requiring the user to change
-REM system-level policy. Each launch runs the PS1 in a sandboxed "Bypass"
-REM scope tied only to this invocation.
+REM Usage (every argument is passed on to `python -m tests.nekobox`):
+REM     .\tests\run_nekobox.cmd check
+REM     .\tests\run_nekobox.cmd plan --config one_day
+REM     .\tests\run_nekobox.cmd run --config one_day
 REM
-REM Usage (from project root):
-REM     .\tests\run_testbench.cmd            REM default port 48920
-REM     .\tests\run_testbench.cmd -Port 48921
-REM     .\tests\run_testbench.cmd -Force     REM kill any holder of the port
-REM
-REM Works with double-click from Explorer too (opens in a new console
-REM window and stays open until uvicorn exits).
+REM See tests/nekobox/README.md.
 
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0run_testbench.ps1" %*
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0run_nekobox.ps1" %*
