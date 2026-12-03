@@ -2422,7 +2422,8 @@ def test_truncated_incremental_output_salvages_complete_ops_and_budget_matches_g
     assert _parse_ops_json(SimpleNamespace(content='{"broken": [{"a": 1}')) is None
     assert _parse_ops_json(SimpleNamespace(content="not json at all")) is None
 
-    # End-to-end incremental run applies salvaged ops and advances watermark.
+    # End-to-end incremental run through _acall_incremental_model applies salvaged ops,
+    # marks ONLY their cited evidence processed, and keeps cut-off evidence pending for next pass.
     chars = {"主人": {"档案名": "阿明"}, "猫娘": {"小天": {}}}
     store = _make_store(tmp_path, characters=chars)
     _write_char_json(tmp_path, "小天", "persona.json", {
@@ -2435,17 +2436,141 @@ def test_truncated_incremental_output_salvages_complete_ops_and_budget_matches_g
             ],
         },
     })
+    ev_all, _, _, _ = store._collect_private_evidence_with_state(characters_data=chars)
+    ev_by_id = {item["id"]: item["source_key"] for item in ev_all}
+    responses = [
+        truncated_payload,
+        '[{"section": "communication_style", "op": "add", "text": "聊技术时偏好直接给结论", "evidence_ids": ["ev_3"]}]',
+    ]
+    seen_prompts: list[str] = []
 
-    async def fake_llm(prompt):
-        return _parse_ops_json(SimpleNamespace(content=truncated_payload))
+    class _SeqLLM:
+        async def ainvoke(self, prompt):
+            seen_prompts.append(prompt)
+            return SimpleNamespace(content=responses.pop(0))
 
-    monkeypatch.setattr(store, "_acall_incremental_model", fake_llm)
+        async def aclose(self):
+            return None
+
+    async def fake_create(*args, **kwargs):
+        return _SeqLLM()
+
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", fake_create)
     res = asyncio.run(store.amaintain_incremental(now=_T0))
     assert res.get("saved") is True
+    assert res.get("truncated") is True
     assert res.get("added") == 2
     prof = store.load_profile(now=_T0 + 60)
     assert any(it["topic"] == "胶片摄影" for it in prof["interests"])
     assert any(it["text"] == "后端工程师" for it in prof["identity"])
+    processed_after_trunc = set(prof["meta"]["processed_source_keys"])
+    assert ev_by_id["ev_1"] in processed_after_trunc
+    assert ev_by_id["ev_2"] in processed_after_trunc
+    assert ev_by_id["ev_3"] not in processed_after_trunc
+    assert ev_by_id["ev_4"] not in processed_after_trunc
+    assert prof["meta"]["last_evidence_fingerprint"] == ""
+
+    # Next day (with NO new user facts) MUST NOT skip as unchanged; it picks up pending ev_3!
+    res2 = asyncio.run(store.amaintain_incremental(now=_T0 + 25 * _HOUR))
+    assert res2.get("saved") is True
+    assert res2.get("truncated") is False
+    assert res2.get("added") == 1
+    assert len(seen_prompts) == 2
+    prof2 = store.load_profile(now=_T0 + 25 * _HOUR + 60)
+    assert any(it["text"] == "聊技术时偏好直接给结论" for it in prof2["communication_style"])
+    assert set(ev_by_id.values()).issubset(set(prof2["meta"]["processed_source_keys"]))
+
+
+def test_cold_storage_duplicates_excluded_from_evidence_and_render(tmp_path):
+    from memory import cold_store
+
+    chars = {"主人": {"档案名": "阿明"}, "猫娘": {"小天": {}}}
+    store = _make_store(tmp_path, characters=chars)
+    char_dir = str(tmp_path / "小天")
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "p_cold", "text": "曾经喜欢熬夜打牌"},
+                {"id": "p_live", "text": "喜欢早起跑步"},
+            ],
+        },
+    })
+    _write_char_json(tmp_path, "小天", "facts.json", [
+        {"id": "f_cold", "entity": "master", "text": "旧工作在广州"},
+        {"id": "f_live", "entity": "master", "text": "现在定居成都"},
+    ])
+
+    # Snapshot source keys before demotion into cold storage, and seed derived profile traits.
+    ev_before, _, _, _ = store._collect_private_evidence_with_state(characters_data=chars)
+    cold_persona_skey = next(e["source_key"] for e in ev_before if "熬夜打牌" in e["text"])
+    cold_fact_skey = next(e["source_key"] for e in ev_before if "旧工作在广州" in e["text"])
+    live_skey = next(e["source_key"] for e in ev_before if "早起跑步" in e["text"])
+
+    prof = store.load_profile(now=_T0)
+    prof["identity"].extend([
+        {
+            "id": "id_cold_p",
+            "text": "熬夜打牌爱好者",
+            "confidence": 0.8,
+            "evidence_ids": ["ev_1"],
+            "source_keys": [cold_persona_skey],
+            "updated_at": _T0,
+        },
+        {
+            "id": "id_cold_f",
+            "text": "在广州上班",
+            "confidence": 0.8,
+            "evidence_ids": ["ev_2"],
+            "source_keys": [cold_fact_skey],
+            "updated_at": _T0,
+        },
+        {
+            "id": "id_live",
+            "text": "晨跑爱好者",
+            "confidence": 0.8,
+            "evidence_ids": ["ev_3"],
+            "source_keys": [live_skey],
+            "updated_at": _T0,
+        },
+    ])
+    with open(store.profile_path, "w", encoding="utf-8") as f:
+        json.dump(prof, f, ensure_ascii=False)
+
+    # Demote p_cold (persona cold archive) and f_cold (fact cold shard) while keeping active copies
+    # on disk (simulating interrupted demotion or cloudsave restore of an older active file).
+    persona_cold_dir = cold_store.cold_dir(char_dir, "persona")
+    os.makedirs(persona_cold_dir, exist_ok=True)
+    with open(
+        os.path.join(persona_cold_dir, "2026-11-01_12345678.json"), "w", encoding="utf-8",
+    ) as f:
+        json.dump(
+            [{"id": "p_cold", "entity": "master", "subject": "master", "text": "曾经喜欢熬夜打牌"}],
+            f,
+            ensure_ascii=False,
+        )
+    cold_store.append(
+        char_dir,
+        [{
+            "id": "f_cold",
+            "entity": "master",
+            "text": "旧工作在广州",
+            "arbitration_archived_at": "2026-11-01T00:00:00",
+        }],
+    )
+
+    ev_after, _, active_skeys, _ = store._collect_private_evidence_with_state(characters_data=chars)
+    texts_after = [e["text"] for e in ev_after]
+    assert "曾经喜欢熬夜打牌" not in texts_after
+    assert "旧工作在广州" not in texts_after
+    assert "喜欢早起跑步" in texts_after
+    assert "现在定居成都" in texts_after
+    assert cold_persona_skey not in active_skeys
+    assert cold_fact_skey not in active_skeys
+
+    rendered = store.render_for_dialog("zh", character_name="小天", now=_T0 + 60)
+    assert "熬夜打牌爱好者" not in rendered
+    assert "在广州上班" not in rendered
+    assert "晨跑爱好者" in rendered
 
 
 def test_recovering_character_does_not_stall_healthy_characters_in_incremental_or_weekly(

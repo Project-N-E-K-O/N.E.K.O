@@ -676,16 +676,17 @@ def _salvage_truncated_json_array(text: str) -> list[dict[str, Any]] | None:
     return salvaged if salvaged else None
 
 
-def _parse_ops_json(resp: Any) -> list[dict[str, Any]] | None:
-    """Parse a model response into a list of operation dicts, or None on failure.
+def _parse_ops_json_with_meta(resp: Any) -> tuple[list[dict[str, Any]] | None, bool]:
+    """Parse a model response into ``(ops, truncated)``.
 
     When an oversized response is truncated mid-array, salvages any complete
-    JSON object entries preceding the truncation point instead of discarding the
-    whole batch and repeating the same failure daily.
+    JSON object entries preceding the truncation point and sets ``truncated=True``
+    so incremental maintenance only advances watermarks for applied operations
+    instead of marking cut-off evidence as processed.
     """
     raw = getattr(resp, "content", resp)
     if not isinstance(raw, str):
-        return None
+        return None, False
     text = raw.strip()
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text)
@@ -693,10 +694,17 @@ def _parse_ops_json(resp: Any) -> list[dict[str, Any]] | None:
     try:
         parsed = robust_json_loads(text)
     except Exception:
-        return _salvage_truncated_json_array(text)
+        salvaged = _salvage_truncated_json_array(text)
+        return salvaged, bool(salvaged)
     if not isinstance(parsed, list):
-        return None
-    return [item for item in parsed if isinstance(item, dict)]
+        return None, False
+    return [item for item in parsed if isinstance(item, dict)], False
+
+
+def _parse_ops_json(resp: Any) -> list[dict[str, Any]] | None:
+    """Parse a model response into a list of operation dicts, or None on failure."""
+    ops, _ = _parse_ops_json_with_meta(resp)
+    return ops
 
 
 class UserProfileStore:
@@ -902,6 +910,8 @@ class UserProfileStore:
         if not isinstance(catgirls, Mapping):
             return [], "", set(), set()
 
+        from memory import cold_store
+        from memory.facts._shared import _fact_scoped_identity, _is_cold_row
         from memory.long_term_sync import (
             LongTermMemoryRecoveryRequired,
             consistent_view_read,
@@ -965,6 +975,9 @@ class UserProfileStore:
                             else:
                                 facts = []
                             if not unreadable:
+                                facts = cold_store.without_cold_copies(
+                                    char_dir, "persona", facts, lambda _row: "master",
+                                )
                                 for entry in facts:
                                     if isinstance(entry, dict):
                                         if not is_legacy_private_entry(entry):
@@ -1002,12 +1015,23 @@ class UserProfileStore:
                                     unreadable = True
                                     facts_data = None
                             if not unreadable and isinstance(facts_data, list):
+                                facts_data = cold_store.without_cold_copies(
+                                    char_dir,
+                                    "fact",
+                                    facts_data,
+                                    lambda row: row.get("entity") or "master",
+                                    identity=_fact_scoped_identity,
+                                )
                                 for fact in facts_data:
                                     if not isinstance(fact, dict):
                                         continue
                                     if not is_legacy_private_entry(fact):
                                         continue
-                                    if fact.get("archived") or is_permanently_suppressed(fact):
+                                    if (
+                                        fact.get("archived")
+                                        or is_permanently_suppressed(fact)
+                                        or _is_cold_row(fact)
+                                    ):
                                         continue
                                     if str(fact.get("source") or "").strip().lower() == "ai_disclosure":
                                         continue
@@ -1179,6 +1203,7 @@ class UserProfileStore:
         evidence_id_to_source_keys: Mapping[str, list[str]] | None,
         require_evidence_for_ops: frozenset[str] | None = None,
         now: float,
+        applied_source_keys_out: set[str] | None = None,
     ) -> dict[str, int]:
         """Apply validated dialectic operations to ``profile`` in place."""
         counts = {"added": 0, "refined": 0, "weakened": 0, "expired": 0, "rejected": 0}
@@ -1208,6 +1233,10 @@ class UserProfileStore:
                 counts["rejected"] += 1
                 continue
 
+            def _record_applied_sources(_skeys: list[str] = resolved_skeys) -> None:
+                if applied_source_keys_out is not None and _skeys:
+                    applied_source_keys_out.update(_skeys)
+
             items: list[dict[str, Any]] = profile[section]
             target_id = str(raw.get("target_id") or "").strip()
 
@@ -1224,6 +1253,7 @@ class UserProfileStore:
                 if op == "expire":
                     items.pop(target_idx)
                     counts["expired"] += 1
+                    _record_applied_sources()
                     continue
 
                 if op == "weaken":
@@ -1254,6 +1284,7 @@ class UserProfileStore:
                                     list(target.get("evidence_ids") or []) + ev_ids, limit=6,
                                 )
                             counts["weakened"] += 1
+                    _record_applied_sources()
                     continue
 
                 # op == "refine"
@@ -1299,6 +1330,7 @@ class UserProfileStore:
                 if resolved_skeys:
                     target["source_keys"] = _normalize_str_list(resolved_skeys, limit=12)
                 counts["refined"] += 1
+                _record_applied_sources()
                 continue
 
             # op == "add"
@@ -1340,6 +1372,7 @@ class UserProfileStore:
                         )
                     existing["updated_at"] = now
                     counts["refined"] += 1
+                    _record_applied_sources()
                 else:
                     items.append({
                         "id": f"{prefix}_{secrets.token_hex(4)}",
@@ -1352,6 +1385,7 @@ class UserProfileStore:
                         "updated_at": now,
                     })
                     counts["added"] += 1
+                    _record_applied_sources()
             else:
                 text = _clean_item_text(raw.get("text"))
                 if not text or _has_clinical_label(text):
@@ -1380,6 +1414,7 @@ class UserProfileStore:
                         existing["ttl_days"] = ttl_days
                         existing["expires_at"] = now + ttl_days * _DAY_SECONDS
                     counts["refined"] += 1
+                    _record_applied_sources()
                 elif section == "active_concerns":
                     ttl_days = int(
                         _clamp(
@@ -1399,6 +1434,7 @@ class UserProfileStore:
                         "updated_at": now,
                     })
                     counts["added"] += 1
+                    _record_applied_sources()
                 else:
                     confidence = _clamp(_as_float(raw.get("confidence"), 0.7) or 0.7, 0.25, 1.0)
                     items.append({
@@ -1410,6 +1446,7 @@ class UserProfileStore:
                         "updated_at": now,
                     })
                     counts["added"] += 1
+                    _record_applied_sources()
 
         # Enforce per-section caps cleanly.
         for section, limit in _SECTION_LIMITS.items():
@@ -1823,13 +1860,17 @@ class UserProfileStore:
             if not await _dispatch_gate():
                 return {"skipped": cancel_reason[0], "purged": purged}
 
-            ops = await self._invoke_model_wrapper(
+            raw_ops = await self._invoke_model_wrapper(
                 self._acall_incremental_model,
                 prompt,
                 should_call_model=_dispatch_gate,
             )
-            if ops is _PRECONDITION_CANCELLED:
+            if raw_ops is _PRECONDITION_CANCELLED:
                 return {"skipped": cancel_reason[0], "purged": purged}
+            if isinstance(raw_ops, tuple) and len(raw_ops) == 2:
+                ops, ops_truncated = raw_ops[0], bool(raw_ops[1])
+            else:
+                ops, ops_truncated = raw_ops, False
             if ops is None:
                 def _record_inc_attempt() -> bool:
                     with _file_lock_for(self.profile_path):
@@ -1881,15 +1922,22 @@ class UserProfileStore:
 
                     fresh = cleaned
 
+                    applied_skeys: set[str] = set()
                     counts = self._apply_ops_to_profile(
                         fresh,
                         ops,
                         allowed_ops=_INCREMENTAL_OPS,
                         evidence_id_to_source_keys=shown_ev_map,
                         now=ts,
+                        applied_source_keys_out=applied_skeys,
                     )
+                    # When salvaging a truncated JSON array, only advance the
+                    # watermark for sources actually applied by surviving ops so
+                    # cut-off facts remain pending for the next pass instead of
+                    # being dropped as processed.
+                    newly_processed = applied_skeys if ops_truncated else shown_skeys
                     merged_processed = (
-                        set(fresh["meta"].get("processed_source_keys") or []) | shown_skeys
+                        set(fresh["meta"].get("processed_source_keys") or []) | newly_processed
                     )
                     # Drop keys whose source vanished (except recovering characters)
                     # without imposing an arbitrary truncation cap below the live
@@ -1908,7 +1956,7 @@ class UserProfileStore:
                     if fresh["meta"].get("last_weekly_at") is None:
                         fresh["meta"]["last_weekly_at"] = ts
                     fresh["meta"]["processed_source_keys"] = kept_processed
-                    if latest_active_skeys.issubset(kept_processed):
+                    if not ops_truncated and latest_active_skeys.issubset(kept_processed):
                         fresh["meta"]["last_evidence_fingerprint"] = fingerprint
                     else:
                         fresh["meta"]["last_evidence_fingerprint"] = ""
@@ -1916,6 +1964,7 @@ class UserProfileStore:
                     saved = self._write_unlocked(fresh)
                     return {
                         "saved": saved,
+                        "truncated": ops_truncated,
                         "evidence_count": len(evidence),
                         "shown_count": len(shown_ev_map),
                         "purged": purged + removed,
@@ -2208,7 +2257,7 @@ class UserProfileStore:
                         )
                 else:
                     await llm.aclose()
-            return _parse_ops_json(resp)
+            return _parse_ops_json_with_meta(resp)
         except Exception as exc:
             logger.warning(
                 "[UserProfile] incremental model call failed: %s", type(exc).__name__,
