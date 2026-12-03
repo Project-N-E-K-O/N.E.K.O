@@ -3524,3 +3524,427 @@ async def test_r9_1_claimed_done_ui_language_reset_checks_raw_override(env, monk
     assert out_bool_undo.action == "corrected"
     assert out_bool_undo.reason == "no_record"
     assert len(env.mgr.proactive_callbacks) == 1
+
+
+@pytest.mark.asyncio
+async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env, monkeypatch) -> None:
+    from main_logic.self_settings.registry import PROACTIVE_PRESETS
+
+    # Negative check: "default" modifying the OLD value must NOT trigger restore-default detection.
+    assert ss_turn_check._looks_like_restore_default_claim("把默认的日语改成英语", "改成英语", "已改成英语") is False
+    assert (
+        ss_turn_check._looks_like_restore_default_claim(
+            "change the default Japanese to English", "switch to English", "Switched to English"
+        )
+        is False
+    )
+    assert (
+        ss_turn_check._looks_like_restore_default_claim(
+            "switch the default voice to Puck", "switch voice to Puck", "Switched voice to Puck"
+        )
+        is False
+    )
+    # Positive check: common multi-char ZH suffixes and EN object-between-verb-and-to phrases MUST match.
+    for phrase in (
+        "已经把界面语言恢复成了默认",
+        "把界面语言设回系统默认",
+        "I reset the UI language to default.",
+        "I reset the UI language to the system default.",
+        "I set the interface language to default.",
+        "I switched the interface language to the system default.",
+    ):
+        assert ss_turn_check._looks_like_restore_default_claim(phrase, phrase, phrase) is True, phrase
+
+    # 1. ui.language via="tool" new_value=None + live None + "把界面语言恢复默认" -> recent_ledger_match;
+    #    and via="rollback" new_value=None + live None + "把界面语言恢复默认" -> recent_ledger_match.
+    await env.prefs.asave_ui_language_override(None)
+    ui_tool_rec = await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="ui.language",
+        target_scope="global",
+        risk="medium",
+        via="tool",
+        old_value="ja",
+        new_value=None,
+    )
+    ui_tool_ts = datetime.fromisoformat(ui_tool_rec["created_at"].replace("Z", "+00:00")).timestamp()
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "ui.language", "value": None})
+    env.mgr.proactive_callbacks.clear()
+    out_ui_tool = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="把界面语言恢复默认",
+        user_text="帮我把界面语言恢复默认",
+        reply_text="已经把界面语言恢复默认了",
+        lang="zh",
+        event_id="ev-r10-1-ui-tool-reset",
+        conversation_id="conv-live-1",
+        clock=lambda: ui_tool_ts + 5.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_ui_tool.action == ""
+    assert out_ui_tool.reason == "recent_ledger_match"
+    assert env.mgr.proactive_callbacks == []
+
+    ui_rb_rec = await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="ui.language",
+        target_scope="global",
+        risk="medium",
+        via="rollback",
+        old_value="ja",
+        new_value=None,
+    )
+    ui_rb_ts = datetime.fromisoformat(ui_rb_rec["created_at"].replace("Z", "+00:00")).timestamp()
+    out_ui_rb = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="把界面语言恢复默认",
+        user_text="帮我把界面语言恢复默认",
+        reply_text="已经把界面语言恢复默认了",
+        lang="zh",
+        event_id="ev-r10-1-ui-rb-reset",
+        conversation_id="conv-live-1",
+        clock=lambda: ui_rb_ts + 5.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_ui_rb.action == ""
+    assert out_ui_rb.reason == "recent_ledger_match"
+
+    # 2. character.persona_preset via="card" new_value=None + live None + "Restore the default personality preset"
+    #    -> recent_ledger_match.
+    orig_read_val = service.read_current_setting_value
+    presets = service.list_persona_presets(lang="zh-CN")
+    assert presets
+    preset_a_id = str(presets[0]["preset_id"])
+
+    async def _fake_read_preset_none(spec: Any, lanlan_name: str, *, session_manager: Any = None) -> tuple[bool, Any]:
+        if spec.key == "character.persona_preset":
+            return True, None
+        return await orig_read_val(spec, lanlan_name, session_manager=session_manager)
+
+    preset_reset_rec = await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="character.persona_preset",
+        target_scope="character:Lan",
+        risk="persona",
+        via="card",
+        old_value=preset_a_id,
+        new_value=None,
+    )
+    preset_reset_ts = datetime.fromisoformat(preset_reset_rec["created_at"].replace("Z", "+00:00")).timestamp()
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "read_current_setting_value", _fake_read_preset_none)
+        _mock_extractor_llm(patch, {"action": "get", "key": "character.persona_preset", "value": None})
+        env.mgr.proactive_callbacks.clear()
+        out_preset_reset = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="claimed_done",
+            task="Restore the default personality preset",
+            user_text="Restore the default personality preset",
+            reply_text="I have restored the default personality preset.",
+            lang="en",
+            event_id="ev-r10-1-preset-card-reset",
+            conversation_id="conv-live-1",
+            clock=lambda: preset_reset_ts + 5.0,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+    assert out_preset_reset.action == ""
+    assert out_preset_reset.reason == "recent_ledger_match"
+    assert env.mgr.proactive_callbacks == []
+
+    # 3. subtitleEnabled (bool default False) & proactive.mode (default "normal") via="tool" -> recent_ledger_match.
+    assert env.prefs.save_global_conversation_settings_versioned(
+        {"subtitleEnabled": False, **PROACTIVE_PRESETS["normal"]},
+        audit_origin="user",
+    ).success is True
+    sub_def_rec = await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="subtitleEnabled",
+        target_scope="global",
+        risk="low",
+        via="tool",
+        old_value=True,
+        new_value=False,
+    )
+    sub_def_ts = datetime.fromisoformat(sub_def_rec["created_at"].replace("Z", "+00:00")).timestamp()
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled", "value": None})
+    env.mgr.proactive_callbacks.clear()
+    out_sub_def = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="把字幕恢复默认",
+        user_text="帮我把字幕恢复默认",
+        reply_text="已经把字幕恢复默认了",
+        lang="zh",
+        event_id="ev-r10-1-sub-default",
+        conversation_id="conv-live-1",
+        clock=lambda: sub_def_ts + 5.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_sub_def.action == ""
+    assert out_sub_def.reason == "recent_ledger_match"
+
+    pm_def_rec = await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="proactive.mode",
+        target_scope="global",
+        risk="low",
+        via="tool",
+        old_value=dict(PROACTIVE_PRESETS["off"]),
+        new_value=dict(PROACTIVE_PRESETS["normal"]),
+    )
+    pm_def_ts = datetime.fromisoformat(pm_def_rec["created_at"].replace("Z", "+00:00")).timestamp()
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "proactive.mode", "value": None})
+    out_pm_def = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="把主动搭话模式恢复默认",
+        user_text="帮我把主动搭话模式恢复默认",
+        reply_text="已经把主动搭话模式恢复默认了",
+        lang="zh",
+        event_id="ev-r10-1-proactive-default",
+        conversation_id="conv-live-1",
+        clock=lambda: pm_def_ts + 5.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_pm_def.action == ""
+    assert out_pm_def.reason == "recent_ledger_match"
+
+    # 4. ui.language recently wrote "ja" + live "ja" + extractor value: None + follow-system / restore-default claim
+    #    -> ALL MUST return no_record!
+    await env.prefs.asave_ui_language_override("ja")
+    ui_ja_rec = await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="ui.language",
+        target_scope="global",
+        risk="medium",
+        via="tool",
+        old_value=None,
+        new_value="ja",
+    )
+    ui_ja_ts = datetime.fromisoformat(ui_ja_rec["created_at"].replace("Z", "+00:00")).timestamp()
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "ui.language", "value": None})
+    for idx, (u_text, r_text, lang_code) in enumerate(
+        (
+            ("Follow the system default language", "The interface now follows the system default.", "en"),
+            ("把界面语言设成跟随系统默认", "界面语言现在跟随系统默认了。", "zh"),
+            ("把界面语言恢复默认", "已经把界面语言恢复默认了。", "zh"),
+        )
+    ):
+        env.mgr.proactive_callbacks.clear()
+        out_false_reset = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="claimed_done",
+            task=u_text,
+            user_text=u_text,
+            reply_text=r_text,
+            lang=lang_code,
+            event_id=f"ev-r10-1-ui-false-reset-{idx}",
+            conversation_id="conv-live-1",
+            clock=lambda: ui_ja_ts + 5.0 + idx,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+        assert out_false_reset.action == "corrected"
+        assert out_false_reset.reason == "no_record"
+        assert len(env.mgr.proactive_callbacks) == 1
+
+    # 5. character.persona_preset recently wrote non-default preset + live still that preset + value: None
+    #    + "Restore the default personality preset" -> MUST return no_record!
+    async def _fake_read_preset_a(spec: Any, lanlan_name: str, *, session_manager: Any = None) -> tuple[bool, Any]:
+        if spec.key == "character.persona_preset":
+            return True, preset_a_id
+        return await orig_read_val(spec, lanlan_name, session_manager=session_manager)
+
+    preset_a_rec = await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="character.persona_preset",
+        target_scope="character:Lan",
+        risk="persona",
+        via="card",
+        old_value=None,
+        new_value=preset_a_id,
+    )
+    preset_a_ts = datetime.fromisoformat(preset_a_rec["created_at"].replace("Z", "+00:00")).timestamp()
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "read_current_setting_value", _fake_read_preset_a)
+        _mock_extractor_llm(patch, {"action": "get", "key": "character.persona_preset", "value": None})
+        env.mgr.proactive_callbacks.clear()
+        out_preset_false = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="claimed_done",
+            task="Restore the default personality preset",
+            user_text="Restore the default personality preset",
+            reply_text="Done, restored the default personality preset.",
+            lang="en",
+            event_id="ev-r10-1-preset-false-reset",
+            conversation_id="conv-live-1",
+            clock=lambda: preset_a_ts + 5.0,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+        assert out_preset_false.action == "corrected"
+        assert out_preset_false.reason == "no_record"
+        assert len(env.mgr.proactive_callbacks) == 1
+
+        # 6. Anti-regression: ordinary non-default confirmation without target value (value: None)
+        #    MUST preserve recent_ledger_match for both ui.language="ja" and non-default persona_preset!
+        env.mgr.proactive_callbacks.clear()
+        out_preset_plain = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="claimed_done",
+            task="人设预设改好了吗",
+            user_text="人设预设改好了吗",
+            reply_text="已经改好啦",
+            lang="zh",
+            event_id="ev-r10-1-preset-plain-ok",
+            conversation_id="conv-live-1",
+            clock=lambda: preset_a_ts + 6.0,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+        assert out_preset_plain.action == ""
+        assert out_preset_plain.reason == "recent_ledger_match"
+        assert env.mgr.proactive_callbacks == []
+
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "ui.language", "value": None})
+    env.mgr.proactive_callbacks.clear()
+    out_ui_plain = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="界面语言改好了吗",
+        user_text="界面语言改好了吗",
+        reply_text="已经改好啦",
+        lang="zh",
+        event_id="ev-r10-1-ui-plain-ok",
+        conversation_id="conv-live-1",
+        clock=lambda: ui_ja_ts + 10.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_ui_plain.action == ""
+    assert out_ui_plain.reason == "recent_ledger_match"
+    assert env.mgr.proactive_callbacks == []
+
+    # 7. Nested strict undo ("撤销刚才恢复默认的操作" / "Undo restoring the default personality preset")
+    #    AND setting with no default (character.voice_id + "把音色恢复默认") still require via=="rollback"!
+    await env.prefs.asave_ui_language_override(None)
+    ui_tool_rec2 = await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="ui.language",
+        target_scope="global",
+        risk="medium",
+        via="tool",
+        old_value="ja",
+        new_value=None,
+    )
+    ui_tool_ts2 = datetime.fromisoformat(ui_tool_rec2["created_at"].replace("Z", "+00:00")).timestamp()
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "ui.language", "value": None})
+    env.mgr.proactive_callbacks.clear()
+    out_nested_zh = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="撤销刚才恢复默认的操作",
+        user_text="撤销刚才恢复默认的操作",
+        reply_text="已经撤销刚才恢复默认的操作了",
+        lang="zh",
+        event_id="ev-r10-1-nested-undo-zh",
+        conversation_id="conv-live-1",
+        clock=lambda: ui_tool_ts2 + 5.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_nested_zh.action == "corrected"
+    assert out_nested_zh.reason == "no_record"
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "read_current_setting_value", _fake_read_preset_none)
+        _mock_extractor_llm(patch, {"action": "get", "key": "character.persona_preset", "value": None})
+        out_nested_en = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="claimed_done",
+            task="Undo restoring the default personality preset",
+            user_text="Undo restoring the default personality preset",
+            reply_text="I undid restoring the default personality preset.",
+            lang="en",
+            event_id="ev-r10-1-nested-undo-en",
+            conversation_id="conv-live-1",
+            clock=lambda: preset_reset_ts + 8.0,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+    assert out_nested_en.action == "corrected"
+    assert out_nested_en.reason == "no_record"
+
+    # character.voice_id has NO canonical default -> "把音色恢复默认" still requires via=="rollback" (rejects via="tool")!
+    async def _fake_read_voice(spec: Any, lanlan_name: str, *, session_manager: Any = None) -> tuple[bool, Any]:
+        if spec.key == "character.voice_id":
+            return True, "Puck"
+        return await orig_read_val(spec, lanlan_name, session_manager=session_manager)
+
+    voice_tool_rec = await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="character.voice_id",
+        target_scope="character:Lan",
+        risk="medium",
+        via="tool",
+        old_value="Leda",
+        new_value="Puck",
+    )
+    voice_tool_ts = datetime.fromisoformat(voice_tool_rec["created_at"].replace("Z", "+00:00")).timestamp()
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "read_current_setting_value", _fake_read_voice)
+        _mock_extractor_llm(patch, {"action": "get", "key": "character.voice_id", "value": None})
+        out_voice_def = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="claimed_done",
+            task="把音色恢复默认",
+            user_text="帮我把音色恢复默认",
+            reply_text="已经把音色恢复默认了",
+            lang="zh",
+            event_id="ev-r10-1-voice-no-default",
+            conversation_id="conv-live-1",
+            clock=lambda: voice_tool_ts + 5.0,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+    assert out_voice_def.action == "corrected"
+    assert out_voice_def.reason == "no_record"
+
+    # 8. Extractor returns explicit default token ("default" / "系统默认") when live ui.language is "ja" -> no_record!
+    await env.prefs.asave_ui_language_override("ja")
+    ui_ja_rec2 = await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="ui.language",
+        target_scope="global",
+        risk="medium",
+        via="tool",
+        old_value=None,
+        new_value="ja",
+    )
+    ui_ja_ts2 = datetime.fromisoformat(ui_ja_rec2["created_at"].replace("Z", "+00:00")).timestamp()
+    for idx, token in enumerate(("default", "系统默认")):
+        _mock_extractor_llm(monkeypatch, {"action": "get", "key": "ui.language", "value": token})
+        env.mgr.proactive_callbacks.clear()
+        out_token = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="claimed_done",
+            task="界面语言设置",
+            user_text="界面语言改好了吗",
+            reply_text="已经改好啦",
+            lang="zh",
+            event_id=f"ev-r10-1-explicit-token-{idx}",
+            conversation_id="conv-live-1",
+            clock=lambda: ui_ja_ts2 + 5.0 + idx,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+        assert out_token.action == "corrected"
+        assert out_token.reason == "no_record"
+        assert len(env.mgr.proactive_callbacks) == 1

@@ -451,6 +451,12 @@ async def extract_turn_check_lookup_intent(
             used_llm=True,
         )
 
+    # Action hint="get" uses the fixed 5-key JSON schema, so ordinary claimed_done
+    # lookups without a stated target value also emit `"value": null` (locked by
+    # test_r2_3). Keep claimed_value_provided=False for null; explicit reset-to-default
+    # and follow-system-default claims are verified in turn_check.py via
+    # _looks_like_restore_default_claim + service.resolve_default_reset_value (covering
+    # value: null, default strings, and omitted value uniformly).
     raw_claimed = parsed.get("value") if "value" in parsed else None
     claimed_provided = "value" in parsed and raw_claimed is not None
     return TurnCheckExtractionResult(

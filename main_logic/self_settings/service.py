@@ -836,6 +836,75 @@ async def read_current_setting_value(
     return True, state.get("value")
 
 
+_DEFAULT_RESET_CLAIM_TOKENS: frozenset[str] = frozenset({
+    "none",
+    "null",
+    "default",
+    "clear",
+    "reset",
+    "system",
+    "system default",
+    "system_default",
+    "follow system",
+    "follow_system",
+    "follow system default",
+    "默认",
+    "預設",
+    "恢复默认",
+    "恢復預設",
+    "系统默认",
+    "系統預設",
+    "跟随系统",
+    "跟隨系統",
+    "跟随系统默认",
+    "跟隨系統預設",
+    "清除",
+    "デフォルト",
+    "初期値",
+    "システムデフォルト",
+    "기본값",
+    "시스템 기본값",
+    "по умолчанию",
+    "системный",
+    "predeterminado",
+    "por defecto",
+    "padrão",
+    "padrao",
+})
+_UI_LANGUAGE_AUTO_CLAIM_TOKENS: frozenset[str] = frozenset({
+    "auto",
+    "automatic",
+    "自动",
+    "自動",
+})
+
+
+def resolve_default_reset_value(spec: SettingSpec | None) -> tuple[bool, Any]:
+    """Return ``(has_default, canonical_default)`` for a writable setting's reset-to-default target."""
+    if spec is None or not spec.is_writable:
+        return False, None
+    if spec.key in ("ui.language", "character.persona_preset"):
+        return True, None
+    if spec.key == "proactive.mode":
+        return True, "normal"
+    if spec.default_value is not None:
+        return True, spec.default_value
+    if spec.key in CONVERSATION_SETTING_DEFAULTS:
+        return True, CONVERSATION_SETTING_DEFAULTS[spec.key]
+    return False, None
+
+
+def _is_default_reset_claim_token(spec: SettingSpec, raw_value: Any) -> bool:
+    if not isinstance(raw_value, str):
+        return False
+    cleaned = " ".join(raw_value.strip().lower().split())
+    if not cleaned:
+        return False
+    if cleaned in _DEFAULT_RESET_CLAIM_TOKENS:
+        return True
+    return spec.key == "ui.language" and cleaned in _UI_LANGUAGE_AUTO_CLAIM_TOKENS
+
+
 async def resolve_claimed_setting_value(
     spec: SettingSpec,
     raw_value: Any,
@@ -853,8 +922,12 @@ async def resolve_claimed_setting_value(
     del lanlan_name
     if spec is None or not spec.is_writable:
         return False, None
+    if raw_value is None:
+        return resolve_default_reset_value(spec)
     ok, coerced, _err = validate_and_coerce_value(spec, raw_value)
     if not ok:
+        if _is_default_reset_claim_token(spec, raw_value):
+            return resolve_default_reset_value(spec)
         return False, None
     norm_lang = normalize_self_settings_lang(lang)
     if spec.key == "character.voice_id":
@@ -875,6 +948,8 @@ async def resolve_claimed_setting_value(
     if spec.key == "character.persona_preset":
         preset_ok, resolved_preset = _resolve_persona_preset_candidate(coerced, norm_lang)
         if not preset_ok:
+            if _is_default_reset_claim_token(spec, raw_value):
+                return resolve_default_reset_value(spec)
             return False, None
         return True, resolved_preset
     return True, coerced
