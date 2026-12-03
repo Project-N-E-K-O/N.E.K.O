@@ -2,6 +2,8 @@
 
 The Task HUD is the browser/Electron view of Agent task state. It is a client-side projection of the commissions in the NekoPower host's ledger, not an independent task scheduler. See [Agent System](/architecture/agent-system) for how a commission is filed and carried out.
 
+> **Status: current contract** — describes the code on `main` as of 2026-12-03. The dated section at the end lists what changed in the preceding three weeks.
+
 ## Current data path
 
 ```text
@@ -52,6 +54,8 @@ Common fields are:
 | `params` | Display metadata: `description` (title), `instruction` (the dispatched sentence), and for `user_plugin` tasks `plugin_id`, `plugin_name`, and `entry_id` |
 | `step`, `step_total`, `progress`, `stage`, `message` | Optional progress of a directly called plugin entry |
 | `error` | Reason on `failed`, `blocked`, and `cancelled` tasks |
+| `question` | What the task asks while it is `waiting_user`, with the answers on offer; sent as `null` otherwise so a merged card does not keep an answered question |
+| `sub_questions` | Questions from task agents that this task's familiar started itself (see below); always sent, as an empty list when none |
 
 The HUD shortens `params.description` or `params.instruction` for the card while keeping the raw value as tooltip text.
 
@@ -70,6 +74,16 @@ The floating HUD is 320 px wide with a 60 vh maximum height. A standalone Agent 
 - automatic suppression during goodbye/resource-suspended mode.
 
 Strings are read through the shared frontend i18n keys. Theme colors use the N.E.K.O. popup CSS variables rather than a separate fixed palette.
+
+## Questions from nested task agents
+
+The HUD lists only top-level commissions; a commission whose `parent_id` is set (a task agent started by another task agent) gets no card of its own. When such a nested commission, at any depth, is `waiting_user`, `HudTasks` in `app/agent_server/nekopower_mount.py` records its parent, walks up to the top-level task, and adds an entry to that task's `sub_questions` (`id` of the nested commission, `name`, `title`, `question`, `commission_ref`), in the order they started asking. When the nested commission stops waiting, its entry is removed. The top-level task's `task_update` is sent again only when its `sub_questions` actually changed. If the top-level task has already left the HUD view, nothing is recorded.
+
+`static/common-ui-hud.js` (`_syncSubAsks`) draws these below the top-level card, outside it, joined by a connector line, and only while the top-level task is under way. Each row names who is asking. The first asker's row is expanded with the same answer form used on task cards (`NekoPowerAsk.render`); the others are collapsed to one line and expand on click; collapsing keeps typed text. Answers go to the nested commission's own id via `POST /api/agent/commissions/{id}/answer`. Introduced in #4139.
+
+## Visibility setting
+
+Whether the main page shows the floating HUD is kept by the Agent process in `agent_task_hud.json` under the config directory (`app/agent_task_hud.py`; `null` until the user sets it). It is exposed as `task_hud_visible` in the Agent state snapshot and `/console/switches`, and changed with the `set_task_hud_visible` command; the plugin service's `/console/switch` accepts `task_hud_visible` and forwards that command. The switch is on the NekoPower page (runtime → built-in capabilities) and is not governed by the NekoPower master switch. The main page mirrors the value into `localStorage` key `neko-agent-taskhud-visible` through `AgentHUD.syncTaskHudPreference`; if the backend has no value and the local value was off, the page hands that in once with `if_unset`. Introduced in #3946, which also made the hammer button open the NekoPower page directly (the small panel remains only for the tutorial).
 
 ## Cancellation
 
@@ -129,10 +143,20 @@ The browser-facing cancellation endpoint is proxied under `/api/agent`. The defe
 | Concern | Current file |
 |---|---|
 | Live WebSocket merge and reconnect restore | `static/app/app-websocket.js` |
-| HUD rendering, drag, collapse, timers | `static/common-ui-hud.js` |
+| HUD rendering, drag, collapse, timers, nested-question rows | `static/common-ui-hud.js` |
+| HUD visibility setting | `app/agent_task_hud.py` |
 | Browser-facing Agent proxy | `main_routers/agent_router.py` |
 | Authoritative state snapshot | `app/agent_server/capabilities.py` |
 | Task cancellation and deferred completion | `app/agent_server/api_runtime.py` |
-| HUD task view and `task_update` emission | `app/agent_server/nekopower_mount.py` |
+| HUD task view, `sub_questions`, and `task_update` emission | `app/agent_server/nekopower_mount.py` |
 | Plugin-name lookup | `app/agent_server/plugin_host.py` |
 | Commission ledger and status changes | `nekopower/host/ledger.py` |
+
+## 2026-12-03 status
+
+Landed in the last 21 days:
+
+- #3946 — the HUD visibility switch moved from the hammer button's small panel to the NekoPower page and is now stored by the Agent process (`task_hud_visible`).
+- #4139 — questions from nested task agents are shown below the top-level task card (`sub_questions`) and can be answered there.
+
+Unchanged: nested commissions still get no card of their own; only their questions appear on the HUD.

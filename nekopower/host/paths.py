@@ -53,6 +53,8 @@ DEFAULT_PROJECT = "_daily"
 # names it (``nekopower.runtime.session.TRANSCRIPT_FILE``); the host only
 # looks whether it is there, and a test keeps the two names the same.
 TRANSCRIPT_NAME = "transcript.jsonl"
+TRANSCRIPT_ARCHIVE_NAME = "transcript.jsonl.gz"
+TRANSCRIPT_NAMES: tuple[str, str] = (TRANSCRIPT_NAME, TRANSCRIPT_ARCHIVE_NAME)
 
 # The system prompt and tool definitions a session was opened with, in its
 # directory. The runtime writes it and names it

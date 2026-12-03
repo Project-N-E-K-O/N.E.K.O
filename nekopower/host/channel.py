@@ -686,13 +686,17 @@ class ChannelService:
         channel_lock_key = f"{clean_name}\0{clean_channel}\0{clean_key}"
         lock = self._lock_for(channel_lock_key)
         if lock.locked():
-            busy_deadline = min(deadline, time.monotonic() + _STATUS_CLEANUP_TIMEOUT_SECONDS)
+            cap_deadline = time.monotonic() + _STATUS_CLEANUP_TIMEOUT_SECONDS
+            bounded_by_caller = deadline <= cap_deadline
+            busy_deadline = deadline if bounded_by_caller else cap_deadline
             try:
                 existing_busy = await _await_with_deadline(
                     self._ledger.get_channel_binding(clean_name, clean_channel, clean_key), busy_deadline
                 )
             except asyncio.TimeoutError:
-                if busy_deadline == deadline or time.monotonic() >= deadline:
+                # On Windows, asyncio timers can fire up to one clock tick (~15.6ms) before
+                # time.monotonic() reaches deadline, so trust the binding bound directly.
+                if bounded_by_caller or time.monotonic() >= deadline:
                     return DialogueTurnResult(ok=False, fallback=True, reason="timeout")
                 existing_busy = None
             return DialogueTurnResult(
@@ -1047,6 +1051,19 @@ class ChannelService:
                             tools_called.append(tname)
                     elif ev_type == "model_capability":
                         await _record_model_cap(ev)
+                    elif ev_type == "model_fallback":
+                        record_err = getattr(self._task_agents, "record_dialogue_error", None)
+                        if callable(record_err):
+                            fb_from = str(ev.get("from_model") or getattr(model_cfg, "model", "") or "")
+                            if ev.get("summary"):
+                                record_err(model=fb_from, summary=True)
+                            else:
+                                record_err(model=fb_from)
+                    elif ev_type == "model_error":
+                        record_err = getattr(self._task_agents, "record_dialogue_error", None)
+                        if callable(record_err):
+                            err_model = str(ev.get("model") or getattr(model_cfg, "model", "") or "")
+                            record_err(model=err_model, summary=bool(ev.get("summary")))
                     elif ev_type == "usage":
                         in_tok = int(ev.get("input") or 0)
                         out_tok = int(ev.get("output") or 0)
@@ -1065,6 +1082,10 @@ class ChannelService:
                             cache_write=cache_w,
                             context_tokens=int(ctx_tok) if isinstance(ctx_tok, int) and ctx_tok > 0 else None,
                             count_request=not is_summary,
+                            model=str(getattr(model_cfg, "model", "") or ""),
+                            summary=is_summary,
+                            fallback=bool(ev.get("fallback")),
+                            fallback_model=str(getattr(getattr(model_cfg, "fallback_model", None), "model", "") or ""),
                         )
                         if not still_ok:
                             quota_exhausted = True
@@ -1081,7 +1102,18 @@ class ChannelService:
                         error_reason = str(ev.get("reason") or ev.get("message") or "rejected")
                         return
                     elif ev_type == "ended":
+                        from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
+
                         ended_reason = str(ev.get("reason") or "completed")
+                        if (
+                            ended_reason == "error"
+                            and ev.get("error") != PROCESS_EXITED_ERROR
+                            and (ev.get("model_error") is True or ev.get("stop_reason") == "error")
+                        ):
+                            record_err = getattr(self._task_agents, "record_dialogue_error", None)
+                            if callable(record_err):
+                                err_model = str(ev.get("error_model") or getattr(model_cfg, "model", "") or "")
+                                record_err(model=err_model)
                         raw_stop_reason = ev.get("stop_reason")
                         ended_stop_reason = str(raw_stop_reason) if isinstance(raw_stop_reason, str) else None
                         raw_ended_text = ev.get("text")

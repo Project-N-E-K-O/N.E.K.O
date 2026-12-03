@@ -650,7 +650,8 @@ def test_card_maker_japanese_sticker_variant_translation_is_consistent():
 
 def test_card_companion_empty_reply_uses_frontend_i18n_without_polluting_chat_history():
     import shutil
-    import subprocess
+
+    from tests.node_harness import run_node_script
 
     node_path = shutil.which("node")
     if node_path is None:
@@ -707,7 +708,7 @@ sandbox._companionTryAutoSave = async () => {{}};
   }}));
 }})().catch((err) => {{ console.error(err); process.exit(1); }});
 """
-    proc = subprocess.run([node_path, "-e", script], capture_output=True, text=True, check=True, timeout=30)
+    proc = run_node_script(node_path, script, rerun_safe=True, capture_output=True, check=True, timeout=30)
     data = json.loads(proc.stdout)
     assert data["appended"] == ["Translated empty reply"]
     assert data["applied"] == ["applied:1"]

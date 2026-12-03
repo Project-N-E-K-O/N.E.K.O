@@ -34,7 +34,7 @@ from nekopower.host.ledger import (
     SessionRow,
     WakeRequest,
 )
-from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME
+from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS, PermissionDecision
 from nekopower.host.runtimes import RUNTIME_DSH
 from .types import (
@@ -1897,7 +1897,7 @@ class MessagingMixin:
             places.extend(await self._tree_places(but=own))
         if not places:
             return None
-        kept_files = (TRANSCRIPT_NAME, SYSTEM_FILE, DSH_SESSION_NAME)
+        kept_files = (*TRANSCRIPT_NAMES, SYSTEM_FILE, DSH_SESSION_NAME)
 
         def look() -> tuple[bool, bool, bool, bool, bool]:
             # Whether the path is in another session's own directory,

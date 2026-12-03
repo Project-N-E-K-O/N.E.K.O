@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 from nekopower.host import call_audit
 from nekopower.host.ledger import ACTIVE_STATUSES, Commission, Ledger
-from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME
+from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS
 from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH
 
@@ -470,6 +470,8 @@ class _Session:
     free: bool = False
     # Same for ``model.fallback_model`` when single-hop availability fallback is configured.
     fallback_free: bool = False
+    # Optional fallback model name used for token-usage attribution when ``fallback=True``.
+    fallback_model: str | None = None
     # Set once the task agent was told to hand over what it has, the user
     # having allowed no more to be used: how many model requests it has left
     # for that. None while it works as usual.
@@ -856,7 +858,7 @@ def _may_be_a_record(path: str) -> bool:
 
     from nekopower.runtime.snapshot import SYSTEM_FILE
 
-    kept = (TRANSCRIPT_NAME, SYSTEM_FILE, DSH_SESSION_NAME)
+    kept = (*TRANSCRIPT_NAMES, SYSTEM_FILE, DSH_SESSION_NAME)
     if Path(path).name in kept or _has_second_name(path):
         return True
     try:
@@ -970,11 +972,14 @@ def _shows_run_at_work(event: dict[str, Any]) -> bool:
 
 
 def _in_builtin(session_dir: Any) -> bool:
-    """Whether the built-in runtime keeps a transcript in a session directory. Blocking."""
-    try:
-        return (session_dir / TRANSCRIPT_NAME).stat().st_size > 0
-    except OSError:
-        return False
+    """Whether the built-in runtime keeps a plain or archived transcript in a session directory. Blocking."""
+    for name in TRANSCRIPT_NAMES:
+        try:
+            if (session_dir / name).stat().st_size > 0:
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _in_dsh(session_dir: Any) -> bool:
@@ -1013,7 +1018,7 @@ def _begun_in(session: Any, session_dir: Any) -> str | None:
 def _has_files(session_dir: Any) -> bool:
     """Whether a session directory holds anything but a transcript: a working directory, say. Blocking."""
     try:
-        return any(item.name != TRANSCRIPT_NAME for item in session_dir.iterdir())
+        return any(item.name not in TRANSCRIPT_NAMES for item in session_dir.iterdir())
     except OSError:
         return False
 
