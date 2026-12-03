@@ -1580,12 +1580,25 @@ async def test_extract_facts_fail_closed_raises_on_terminal_failure(tmp_path):
             await fs.extract_facts([msg], "Neko", fail_closed=True)
         assert await fs.extract_facts([msg], "Neko") == []
 
-        async def _malformed(prompt, lanlan_name, **kwargs):
+        # Exact empty wrapper {"facts": []} is an explicit no-facts reply and
+        # succeeds as [] even under fail_closed=True, whereas malformed wrapper
+        # shapes (blank-only entries or extra top-level keys) still fail closed.
+        async def _empty_wrapper(prompt, lanlan_name, **kwargs):
             return {"facts": []}
 
-        fs._allm_call_with_retries = _malformed
-        with pytest.raises(FactExtractionFailed):
-            await fs.extract_facts([msg], "Neko", fail_closed=True)
+        fs._allm_call_with_retries = _empty_wrapper
+        assert await fs.extract_facts([msg], "Neko", fail_closed=True) == []
+
+        for bad_wrapper in (
+            {"facts": [{"text": ""}]},
+            {"facts": [], "error": "partial"},
+        ):
+            async def _malformed(prompt, lanlan_name, _payload=bad_wrapper, **kwargs):
+                return _payload
+
+            fs._allm_call_with_retries = _malformed
+            with pytest.raises(FactExtractionFailed):
+                await fs.extract_facts([msg], "Neko", fail_closed=True)
 
         # A NON-EMPTY array of malformed elements (e.g. bare strings) would
         # be silently skipped by persist and read as a genuine empty
