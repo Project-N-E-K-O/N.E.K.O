@@ -944,4 +944,105 @@ def test_idle_loop_throttles_repeated_user_profile_disk_scans(monkeypatch):
     assert week_mock.await_count == 2
 
 
+def test_refine_replaces_stale_provenance_so_opt_out_of_refining_character_invalidates_claim(
+    tmp_path, monkeypatch,
+):
+    chars = {
+        "主人": {"档案名": "阿明"},
+        "猫娘": {"小天": {}, "小雪": {}, "小春": {}},
+    }
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "a1", "text": "目前住在东京"},
+                {"id": "a2", "text": "平时喜欢写图形工具"},
+                {"id": "a3", "text": "周末去旧书店"},
+                {"id": "a4", "text": "习惯早起散步"},
+            ],
+        },
+    })
+    store = _make_store(tmp_path, characters=chars)
+    ev1, _ = store.collect_private_user_evidence()
+    ev1_tokyo = next(it["id"] for it in ev1 if it["text"] == "目前住在东京")
+
+    class _Pass1LLM:
+        async def ainvoke(self, prompt):
+            return SimpleNamespace(content=json.dumps([
+                {"section": "identity", "op": "add", "text": "住在东京", "evidence_ids": [ev1_tokyo]},
+            ], ensure_ascii=False))
+
+        async def aclose(self):
+            return None
+
+    async def fake_pass1(*args, **kwargs):
+        return _Pass1LLM()
+
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", fake_pass1)
+    assert asyncio.run(store.amaintain_incremental(now=_T0))["saved"] is True
+    id_entry_id = store.load_profile(now=_T0 + 10)["identity"][0]["id"]
+
+    # Character B (小雪) brings newer evidence refining location to Osaka.
+    _write_char_json(tmp_path, "小雪", "persona.json", {
+        "master": {"facts": [{"id": "b1", "text": "最近刚搬到大阪生活"}]},
+    })
+    ev2, _ = store.collect_private_user_evidence()
+    ev2_osaka = next(it["id"] for it in ev2 if it["text"] == "最近刚搬到大阪生活")
+
+    class _Pass2LLM:
+        async def ainvoke(self, prompt):
+            return SimpleNamespace(content=json.dumps([
+                {
+                    "section": "identity",
+                    "op": "refine",
+                    "target_id": id_entry_id,
+                    "text": "已搬到大阪",
+                    "evidence_ids": [ev2_osaka],
+                },
+            ], ensure_ascii=False))
+
+        async def aclose(self):
+            return None
+
+    async def fake_pass2(*args, **kwargs):
+        return _Pass2LLM()
+
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", fake_pass2)
+    t2 = _T0 + USER_PROFILE_INCREMENTAL_INTERVAL_HOURS * _HOUR + 60
+    assert asyncio.run(store.amaintain_incremental(now=t2))["saved"] is True
+    assert "已搬到大阪" in store.render_for_dialog("zh", character_name="小春", now=t2 + 10)
+
+    # Now opt out 小雪 -> A's stale Tokyo source MUST NOT keep "已搬到大阪" alive for 小春!
+    chars["猫娘"]["小雪"]["_reserved"] = {"share_user_profile": False}
+    assert "已搬到大阪" not in store.render_for_dialog("zh", character_name="小春", now=t2 + 20)
+
+
+def test_serialize_profile_for_prompt_round_robins_all_four_sections_within_budget(monkeypatch):
+    from memory import user_profile as up_mod
+
+    monkeypatch.setattr(up_mod, "USER_PROFILE_SYNTHESIS_CURRENT_MAX_TOKENS", 180)
+    full_profile = {
+        "identity": [
+            {"id": f"id_{i}", "text": f"较长背景特征描述条目{i}用于占满线性预算空间测试截断行为", "confidence": 0.8}
+            for i in range(10)
+        ],
+        "interests": [
+            {"id": f"int_{i}", "topic": f"热门兴趣方向编号{i}", "polarity": "positive", "heat": 0.9, "why": "经常讨论设计和体验细节"}
+            for i in range(12)
+        ],
+        "communication_style": [
+            {"id": "sty_keep", "text": "技术话题先给结论", "confidence": 0.9},
+        ],
+        "active_concerns": [
+            {"id": "con_keep", "text": "下周发布新版本", "ttl_days": 14},
+        ],
+    }
+    serialized = UserProfileStore._serialize_profile_for_prompt(full_profile)
+    assert count_tokens(serialized) <= 180
+    assert "[identity|id_0]" in serialized
+    assert "[interests|int_0]" in serialized
+    assert "[communication_style|sty_keep]" in serialized
+    assert "[active_concerns|con_keep]" in serialized
+
+
+
 

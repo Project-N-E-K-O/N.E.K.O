@@ -998,10 +998,6 @@ class UserProfileStore:
                                 target["evidence_ids"] = _normalize_str_list(
                                     list(target.get("evidence_ids") or []) + ev_ids, limit=6,
                                 )
-                            if resolved_skeys:
-                                target["source_keys"] = _normalize_str_list(
-                                    list(target.get("source_keys") or []) + resolved_skeys, limit=12,
-                                )
                             counts["weakened"] += 1
                     else:
                         new_val = round(float(target.get(score_key, 0.7)) - 0.25, 3)
@@ -1014,10 +1010,6 @@ class UserProfileStore:
                             if ev_ids:
                                 target["evidence_ids"] = _normalize_str_list(
                                     list(target.get("evidence_ids") or []) + ev_ids, limit=6,
-                                )
-                            if resolved_skeys:
-                                target["source_keys"] = _normalize_str_list(
-                                    list(target.get("source_keys") or []) + resolved_skeys, limit=12,
                                 )
                             counts["weakened"] += 1
                     continue
@@ -1054,14 +1046,14 @@ class UserProfileStore:
                         )
                         target["ttl_days"] = ttl_days
                         target["expires_at"] = now + ttl_days * _DAY_SECONDS
+                # Semantic refinement replaces the claim with one backed by the
+                # cited evidence; replace provenance instead of unioning stale
+                # source_keys so opting out or suppressing the refining source
+                # deterministically invalidates the refined claim.
                 if ev_ids:
-                    target["evidence_ids"] = _normalize_str_list(
-                        list(target.get("evidence_ids") or []) + ev_ids, limit=6,
-                    )
+                    target["evidence_ids"] = _normalize_str_list(ev_ids, limit=6)
                 if resolved_skeys:
-                    target["source_keys"] = _normalize_str_list(
-                        list(target.get("source_keys") or []) + resolved_skeys, limit=12,
-                    )
+                    target["source_keys"] = _normalize_str_list(resolved_skeys, limit=12)
                 counts["refined"] += 1
                 continue
 
@@ -1081,16 +1073,24 @@ class UserProfileStore:
                     None,
                 )
                 if existing is not None:
+                    semantic_changed = (
+                        existing.get("polarity") != polarity
+                        or (bool(why) and why != existing.get("why"))
+                    )
                     existing["polarity"] = polarity
                     existing["heat"] = round(max(float(existing.get("heat", 0.0)), heat), 3)
                     if why:
                         existing["why"] = why
-                    existing["evidence_ids"] = _normalize_str_list(
-                        list(existing.get("evidence_ids") or []) + ev_ids, limit=6,
-                    )
-                    existing["source_keys"] = _normalize_str_list(
-                        list(existing.get("source_keys") or []) + resolved_skeys, limit=12,
-                    )
+                    if semantic_changed:
+                        existing["evidence_ids"] = _normalize_str_list(ev_ids, limit=6)
+                        existing["source_keys"] = _normalize_str_list(resolved_skeys, limit=12)
+                    else:
+                        existing["evidence_ids"] = _normalize_str_list(
+                            list(existing.get("evidence_ids") or []) + ev_ids, limit=6,
+                        )
+                        existing["source_keys"] = _normalize_str_list(
+                            list(existing.get("source_keys") or []) + resolved_skeys, limit=12,
+                        )
                     existing["updated_at"] = now
                     counts["refined"] += 1
                 else:
@@ -1182,31 +1182,59 @@ class UserProfileStore:
 
     @staticmethod
     def _serialize_profile_for_prompt(profile: Mapping[str, Any]) -> str:
-        lines: list[str] = []
-        for entry in profile.get("identity") or []:
-            lines.append(f"[identity|{entry['id']}] {entry['text']} (conf={entry.get('confidence', 0.7)})")
-        for entry in profile.get("interests") or []:
-            why = f" - {entry['why']}" if entry.get("why") else ""
-            lines.append(
+        """Serialize current profile sections round-robin within the synthesis budget.
+
+        Round-robin allocation across the four sections guarantees that full
+        ``identity`` / ``interests`` lists never crowd out
+        ``communication_style`` or ``active_concerns`` (and their ``target_id``s)
+        in incremental synthesis or weekly calibration prompts.
+        """
+        section_lines: list[list[str]] = [
+            [
+                f"[identity|{entry['id']}] {entry['text']} (conf={entry.get('confidence', 0.7)})"
+                for entry in (profile.get("identity") or [])
+            ],
+            [
                 f"[interests|{entry['id']}] {entry['topic']} "
-                f"({entry.get('polarity', 'positive')}, heat={entry.get('heat', 0.6)}){why}"
-            )
-        for entry in profile.get("communication_style") or []:
-            lines.append(
+                f"({entry.get('polarity', 'positive')}, heat={entry.get('heat', 0.6)})"
+                + (f" - {entry['why']}" if entry.get("why") else "")
+                for entry in (profile.get("interests") or [])
+            ],
+            [
                 f"[communication_style|{entry['id']}] {entry['text']} "
                 f"(conf={entry.get('confidence', 0.7)})"
-            )
-        for entry in profile.get("active_concerns") or []:
-            lines.append(
+                for entry in (profile.get("communication_style") or [])
+            ],
+            [
                 f"[active_concerns|{entry['id']}] {entry['text']} "
                 f"(ttl_days={entry.get('ttl_days', USER_PROFILE_CONCERN_DEFAULT_TTL_DAYS)})"
-            )
-        if not lines:
+                for entry in (profile.get("active_concerns") or [])
+            ],
+        ]
+        non_empty = [lines for lines in section_lines if lines]
+        if not non_empty:
             return "(empty)"
-        kept, _ = take_lines_within_token_budget(
-            lines, USER_PROFILE_SYNTHESIS_CURRENT_MAX_TOKENS,
-        )
-        return "\n".join(kept) if kept else "(empty)"
+
+        selected: list[list[str]] = [[] for _ in non_empty]
+
+        def _join(buckets: list[list[str]]) -> str:
+            return "\n".join(line for bucket in buckets for line in bucket)
+
+        max_depth = max(len(lines) for lines in non_empty)
+        for depth in range(max_depth):
+            any_added = False
+            for idx, lines in enumerate(non_empty):
+                if depth >= len(lines):
+                    continue
+                trial = [list(b) for b in selected]
+                trial[idx].append(lines[depth])
+                if count_tokens(_join(trial)) <= USER_PROFILE_SYNTHESIS_CURRENT_MAX_TOKENS:
+                    selected = trial
+                    any_added = True
+            if not any_added:
+                break
+        rendered = _join(selected)
+        return rendered if rendered else "(empty)"
 
     @staticmethod
     def _serialize_evidence_for_prompt(
