@@ -23,7 +23,12 @@ CHARACTER = "Nana"
 class StandInMainServer:
     """A websocket server that answers the page-config request on the same port."""
 
-    def __init__(self, *, fail_session: bool = False, silent_session: bool = False) -> None:
+    def __init__(
+        self, *, fail_session: bool = False, silent_session: bool = False, page_config: str | None = None,
+        refuse_socket: bool = False,
+    ) -> None:
+        self.page_config = page_config
+        self.refuse_socket = refuse_socket
         self.received: list[dict] = []
         self.connections = 0
         self.closed = asyncio.Event()
@@ -48,7 +53,9 @@ class StandInMainServer:
     def _http(self, connection, request):
         if request.path.startswith("/api/config/page_config"):
             body = json.dumps({"lanlan_name": CHARACTER, "autostart_csrf_token": "token-1"})
-            return connection.respond(http.HTTPStatus.OK, body)
+            return connection.respond(http.HTTPStatus.OK, body if self.page_config is None else self.page_config)
+        if self.refuse_socket:
+            return connection.respond(http.HTTPStatus.FORBIDDEN, "no")
         return None
 
     async def _handle(self, connection) -> None:
@@ -84,6 +91,13 @@ class StandInMainServer:
                     await send({"type": "gemini_response", "text": "echo: ", "isNewMessage": True, "request_id": request_id, "turn_id": "t"})
                     await send({"type": "gemini_response", "text": message["data"], "isNewMessage": False, "request_id": request_id})
                     await send({"type": "system", "data": "turn end", "request_id": request_id})
+                elif action == "push":
+                    # A whole message nobody asked for, then the start of another.
+                    await send({"type": "gemini_response", "text": "are you there?", "isNewMessage": True, "turn_id": "p1"})
+                    await send({"type": "system", "data": "turn end"})
+                    await send({"type": "gemini_response", "text": "half a sen", "isNewMessage": True, "turn_id": "p2"})
+                elif action == "drop":
+                    await connection.close()
                 elif action == "end_session":
                     await send({"type": "status", "message": json.dumps({"code": "CHARACTER_LEFT"})})
         finally:
@@ -172,5 +186,82 @@ async def test_sending_without_an_open_page_is_refused():
     try:
         with pytest.raises(FrontendError, match="not open"):
             await page.send_text("hello")
+    finally:
+        await page.aclose()
+
+
+async def _until(condition, *, seconds: float = 5.0) -> None:
+    deadline = asyncio.get_running_loop().time() + seconds
+    while not condition():
+        assert asyncio.get_running_loop().time() < deadline, "condition not met in time"
+        await asyncio.sleep(0.01)
+
+
+async def test_closing_the_page_hands_over_what_nobody_took_and_keeps_nothing():
+    async with StandInMainServer() as server:
+        page = HeadlessFrontend(server.url, CHARACTER)
+        try:
+            await page.open()
+            await page._send({"action": "push"})
+            await _until(lambda: page.turn_in_progress)
+            leftover = await page.close()
+            assert [(turn.text, turn.error) for turn in leftover] == [
+                ("are you there?", ""),
+                ("half a sen", "connection closed mid-turn"),
+            ]
+            assert page.take_unsolicited() == []
+            # A new page starts clean: nothing of the old one turns up in it.
+            await page.open()
+            await page.send_text("hello", timeout=10)
+            assert page.take_unsolicited() == []
+            assert await page.close() == []
+        finally:
+            await page.aclose()
+
+
+async def test_a_socket_the_server_dropped_is_a_failed_exchange_not_a_crash():
+    async with StandInMainServer() as server:
+        page = HeadlessFrontend(server.url, CHARACTER)
+        try:
+            await page.open()
+            await page._send({"action": "drop"})
+            await _until(lambda: not page.connected)
+            # The socket object is still there; the first send since finds it closed.
+            assert page._ws is not None
+            with pytest.raises(FrontendError, match="sending on the websocket failed: ConnectionClosed"):
+                await page.greeting_check()
+            with pytest.raises(FrontendError, match="not open"):
+                await page.send_text("hello", timeout=5)
+        finally:
+            await page.aclose()
+
+
+async def test_a_page_that_does_not_load_is_a_frontend_error_whatever_the_cause():
+    async with StandInMainServer(page_config="<html>not json</html>") as server:
+        page = HeadlessFrontend(server.url, CHARACTER)
+        try:
+            with pytest.raises(FrontendError, match="page configuration"):
+                await page.open()
+        finally:
+            await page.aclose()
+    async with StandInMainServer(page_config="[1, 2]") as server:
+        page = HeadlessFrontend(server.url, CHARACTER)
+        try:
+            with pytest.raises(FrontendError, match="not an object"):
+                await page.open()
+        finally:
+            await page.aclose()
+    async with StandInMainServer(refuse_socket=True) as server:
+        page = HeadlessFrontend(server.url, CHARACTER)
+        try:
+            with pytest.raises(FrontendError, match="connecting the websocket failed"):
+                await page.open()
+            assert page.connected is False
+        finally:
+            await page.aclose()
+    page = HeadlessFrontend("http://127.0.0.1:1", CHARACTER)
+    try:
+        with pytest.raises(FrontendError, match="loading the page configuration failed"):
+            await page.open()
     finally:
         await page.aclose()

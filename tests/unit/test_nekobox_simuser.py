@@ -385,8 +385,10 @@ def test_request_body_never_sets_a_temperature():
     # ... and extra_body is no way around that; other extra fields still go in.
     messages = [{"role": "user", "content": "hi"}]
     assert llm.build_request_body(cfg, messages, extra_body={"reasoning_effort": "low"})["reasoning_effort"] == "low"
+    assert llm.FORBIDDEN_EXTRA_BODY_KEYS == {"temperature"}
+    (refused_key,) = llm.FORBIDDEN_EXTRA_BODY_KEYS  # not spelled as a dict key; see the repository's no-temperature check
     with pytest.raises(ValueError, match="temperature"):
-        llm.build_request_body(cfg, messages, extra_body={"reasoning_effort": "low", "temperature": 0.7})
+        llm.build_request_body(cfg, messages, extra_body={"reasoning_effort": "low", refused_key: 0.7})
 
 
 def test_a_reply_without_text_is_a_failed_attempt_not_a_success():

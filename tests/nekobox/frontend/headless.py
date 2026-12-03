@@ -125,22 +125,40 @@ class HeadlessFrontend:
         """Load the page: fetch the page config, then connect the websocket."""
         if self.connected:
             return
-        response = await self._http.get("/api/config/page_config", params={"lanlan_name": self.character_name})
-        response.raise_for_status()
-        page_config = response.json()
+        # Whatever goes wrong while loading the page is one failure of this
+        # page, to be reported as such: a caller that handles FrontendError must
+        # not be passed by a library's own exception type and lose the whole run.
+        try:
+            response = await self._http.get("/api/config/page_config", params={"lanlan_name": self.character_name})
+            response.raise_for_status()
+            page_config = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise FrontendError(f"loading the page configuration failed: {type(exc).__name__}: {exc}") from exc
+        if not isinstance(page_config, dict):
+            raise FrontendError(f"the page configuration is not an object: {str(page_config)[:120]!r}")
         self._csrf_token = str(page_config.get("autostart_csrf_token") or "")
         served_name = page_config.get("lanlan_name")
         if served_name and served_name != self.character_name:
             raise FrontendError(f"main server serves character {served_name!r}, expected {self.character_name!r}")
         ws_url = self.main_url.replace("http://", "ws://", 1) + "/ws/" + quote(self.character_name, safe="")
-        self._ws = await websockets.connect(ws_url, max_size=None, open_timeout=20, ping_interval=None)
+        try:
+            self._ws = await websockets.connect(ws_url, max_size=None, open_timeout=20, ping_interval=None)
+        except (websockets.exceptions.WebSocketException, OSError) as exc:
+            # A refused handshake, a rejected status, a timeout (TimeoutError is an OSError).
+            raise FrontendError(f"connecting the websocket failed: {type(exc).__name__}: {exc}") from exc
         self.closed_by_server = ""
         self.text_session_active = False
         self._reader = asyncio.create_task(self._read_loop(), name="nekobox-frontend-reader")
         self._pinger = asyncio.create_task(self._ping_loop(), name="nekobox-frontend-ping")
 
-    async def close(self) -> None:
-        """Close the window: the socket goes away, nothing is sent first."""
+    async def close(self) -> list[Turn]:
+        """Close the window: the socket goes away, nothing is sent first.
+
+        Returns the turns nobody had taken yet and forgets them: finished ones
+        that arrived late, and -- with ``error`` set -- one that was still
+        streaming when the window closed. Nothing of this page is left behind
+        for the next one to find and mistake for its greeting.
+        """
         for task in (self._pinger, self._reader):
             if task is not None:
                 task.cancel()
@@ -158,6 +176,11 @@ class HeadlessFrontend:
         self._pinger = None
         self.text_session_active = False
         self._assembling = None
+        leftover = self.take_unsolicited()
+        self._pending_statuses = []
+        while not self._session_events.empty():
+            self._session_events.get_nowait()
+        return leftover
 
     async def aclose(self) -> None:
         await self.close()
@@ -168,14 +191,19 @@ class HeadlessFrontend:
     async def _send(self, payload: dict[str, Any]) -> None:
         if self._ws is None:
             raise FrontendError("the page is not open")
-        await self._ws.send(json.dumps(payload, ensure_ascii=False))
+        try:
+            await self._ws.send(json.dumps(payload, ensure_ascii=False))
+        except (websockets.exceptions.WebSocketException, OSError) as exc:
+            # Most often ConnectionClosed: the server dropped the socket and
+            # this is the first send since. One failed exchange, not a crash.
+            raise FrontendError(f"sending on the websocket failed: {type(exc).__name__}: {exc}") from exc
 
     async def _ping_loop(self) -> None:
         try:
             while True:
                 await asyncio.sleep(PING_INTERVAL_SECONDS)
                 await self._send({"action": "ping"})
-        except (asyncio.CancelledError, websockets.ConnectionClosed, FrontendError):
+        except (asyncio.CancelledError, FrontendError):
             return
 
     async def _read_loop(self) -> None:

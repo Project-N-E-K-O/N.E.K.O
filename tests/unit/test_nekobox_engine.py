@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import time
 
+import httpx
 import pytest
 
 from tests.nekobox.config import load_run_config
@@ -71,9 +72,11 @@ class FakePage:
         self.connected = True
         self.log.append("open")
 
-    async def close(self) -> None:
+    async def close(self) -> list[Turn]:
         self.connected = False
         self.log.append("close")
+        leftover, self._pushed = self._pushed, []
+        return leftover
 
     async def greeting_check(self) -> None:
         self.log.append("greeting_check")
@@ -274,3 +277,81 @@ async def test_a_late_answer_to_an_earlier_message_is_not_recorded_as_proactive(
     assert engine._counts["assistant:late_reply"] == 1 and engine._counts["assistant:proactive"] == 0
     # She did see it, so it is part of what the next message is written against.
     assert "sorry, here is the answer to m1" in [item["text"] for item in engine.dialogue]
+
+
+async def test_what_arrives_as_the_window_closes_is_not_the_next_sessions_greeting(tmp_path):
+    # A proactive message lands between the last look and the close, and one
+    # more is still streaming. Both belong to the session that is ending. Left
+    # in the page object they came out hours later as the next one's greeting.
+    class LateArrivalPage(FakePage):
+        async def close(self) -> list[Turn]:
+            if self.log.count("close") == 0:
+                self._pushed.append(Turn(kind="unsolicited", text="one more thing", end_marker="turn end"))
+                self._pushed.append(Turn(kind="unsolicited", text="and anoth", error="connection closed mid-turn"))
+            return await super().close()
+
+    page = LateArrivalPage(greeting="morning!")
+    engine = _engine(tmp_path, page=page, max_requests=0)
+    first = _session("close", turns=1)
+    second = PlannedSession(
+        session_id="d01-noon", day=1, kind="noon", start=START + dt.timedelta(hours=5),
+        planned_turns=1, ending="close", linger_seconds=600.0,
+    )
+    assert await engine._run_session(first) is True
+    assert await engine._run_session(second) is True
+    rows = engine.recorder.read_stream("conversation")
+    late = [row for row in rows if row["text"] == "one more thing"]
+    assert [(row["session_id"], row["kind"], row["taken_at"]) for row in late] == [("d01-morning", "proactive", "close")]
+    greetings = [(row["session_id"], row["text"]) for row in rows if row["kind"] == "greeting"]
+    assert greetings == [("d01-morning", "morning!"), ("d01-noon", "morning!")]
+    # The half message is on record as cut off, and is in nobody's conversation.
+    cut = [event for event in engine.recorder.read_stream("events") if event["event"] == "turn_cut_by_close"]
+    assert [(event["session_id"], event["turn"]["text"]) for event in cut] == [("d01-morning", "and anoth")]
+    assert "and anoth" not in [row["text"] for row in rows]
+    assert engine._counts["turns_cut_by_close"] == 1
+
+
+async def test_a_page_that_failed_while_opening_is_closed_again(tmp_path):
+    # The socket is up and the greeting requested; then the control channel
+    # times out. The session fails -- and the window must not stay open for the
+    # next session to walk into as if it had been there all along.
+    page = FakePage(greeting="morning!")
+    engine = _engine(tmp_path, page=page, max_requests=0)
+    real_wait_quiet = engine.stack.wait_quiet
+    failures = []
+
+    async def wait_quiet(max_real_seconds=30.0) -> dict:
+        if not failures:
+            failures.append(1)
+            raise httpx.ReadTimeout("control channel timed out")
+        return await real_wait_quiet(max_real_seconds)
+
+    engine.stack.wait_quiet = wait_quiet
+    assert await engine._run_session(_session("close", turns=1)) is False
+    assert page.connected is False and page.log == ["open", "greeting_check", "close"]
+    events = [event["event"] for event in engine.recorder.read_stream("events")]
+    assert events[-2:] == ["open_failed", "page_closed"]
+    # The greeting that was requested for the failed page is filed under it, not carried over.
+    second = PlannedSession(
+        session_id="d01-noon", day=1, kind="noon", start=START + dt.timedelta(hours=5),
+        planned_turns=1, ending="close", linger_seconds=600.0,
+    )
+    assert await engine._run_session(second) is True
+    assert page.log[3:5] == ["open", "greeting_check"]
+    assert engine.simuser.contexts[0][0] == "open"  # the first message of a freshly opened window
+    greetings = [
+        (row["session_id"], row.get("taken_at")) for row in engine.recorder.read_stream("conversation") if row["kind"] == "greeting"
+    ]
+    assert greetings == [("d01-morning", "close"), ("d01-noon", None)]
+
+
+async def test_bookkeeping_that_cannot_be_fetched_does_not_fail_the_session(tmp_path):
+    page = FakePage()
+    engine = _engine(tmp_path, page=page, max_requests=0)
+
+    async def calls(since=0) -> dict:
+        raise httpx.ConnectError("control channel is gone")
+
+    engine.stack.calls = calls
+    assert await engine._run_session(_session("close", turns=1)) is True
+    assert [event["event"] for event in engine.recorder.read_stream("events")][-2:] == ["page_closed", "collect_failed"]

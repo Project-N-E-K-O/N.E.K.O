@@ -78,12 +78,18 @@ def _print_summary(summary: dict) -> None:
 
 def cmd_run(args: argparse.Namespace) -> int:
     from tests.nekobox.engine import Engine, EngineError
+    from tests.nekobox.stack.process import StackError
+    from tests.nekobox.stack.provision import ProvisionError
 
     config = _load(args)
     try:
         engine = Engine(config)
         summary = asyncio.run(engine.run())
-    except (EngineError, keys.KeyError_, PersonaError, RunConfigError) as exc:
+    except (EngineError, keys.KeyError_, PersonaError, RunConfigError, ProvisionError, StackError) as exc:
+        # All of these stop a run before the stack starts: a key that is
+        # missing, a character or language there is no template for, no free
+        # block of ports. Once the stack is up, a failure is caught inside
+        # run() and ends in a summary and exit code 1 instead.
         print(f"nekobox: {exc}", file=sys.stderr)
         return 2
     _print_summary(summary)

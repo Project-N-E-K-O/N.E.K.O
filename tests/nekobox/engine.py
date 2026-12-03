@@ -300,7 +300,7 @@ class Engine:
         for turn in self.front.take_unsolicited():
             self._record_unsolicited(turn, session, kind="greeting")
 
-    def _record_unsolicited(self, turn: Turn, session: PlannedSession, *, kind: str) -> bool:
+    def _record_unsolicited(self, turn: Turn, session: PlannedSession, *, kind: str, **extra: Any) -> bool:
         """Record a turn nobody was waiting for. True when it was a message NEKO sent on its own."""
         if not turn.text:
             self._event("empty_unsolicited_turn", session_id=session.session_id, kind=kind, turn=turn.to_dict())
@@ -311,12 +311,12 @@ class Engine:
             # conversation -- but as what it is, not as proactive chat.
             self._say(
                 role="assistant", kind="late_reply", text=turn.text, session=session, moment=self.sim_now(),
-                request_id=turn.request_id, statuses=turn.statuses, end_marker=turn.end_marker,
+                request_id=turn.request_id, statuses=turn.statuses, end_marker=turn.end_marker, **extra,
             )
             return False
         self._say(
             role="assistant", kind=kind, text=turn.text, session=session, moment=self.sim_now(),
-            real_seconds=round(turn.real_seconds, 2), statuses=turn.statuses, end_marker=turn.end_marker,
+            real_seconds=round(turn.real_seconds, 2), statuses=turn.statuses, end_marker=turn.end_marker, **extra,
         )
         return True
 
@@ -477,6 +477,11 @@ class Engine:
             await self._open_page(session)
         except (FrontendError, httpx.HTTPError, OSError) as exc:
             self._event("open_failed", session_id=session.session_id, error=f"{type(exc).__name__}: {exc}"[:300])
+            # Opening can fail after the socket is up (the wait for the greeting
+            # goes through the control channel). Left open, the next session
+            # would take this page for its own: no greeting, no "just opened".
+            # What it had pushed by then is the greeting that was asked for.
+            await self._close_page(session, ok=False, ending="open_failed", unsolicited_kind="greeting")
             return False
         ok = await self._converse(
             session,
@@ -486,10 +491,35 @@ class Engine:
         )
         if ok:
             await self._linger(session)
-        await self.front.close()
-        self._event("page_closed", session_id=session.session_id, ending=session.ending, ok=ok)
-        await self._collect_from_child()
+        await self._close_page(session, ok=ok, ending=session.ending)
         return ok
+
+    async def _close_page(
+        self, session: PlannedSession, *, ok: bool, ending: str, unsolicited_kind: str = "proactive"
+    ) -> None:
+        """Close the window and file what was still on its way under this session.
+
+        A proactive message can finish arriving between the last look and the
+        close. It belongs to this session and this simulated time; kept in the
+        page object it would come out hours later as the next session's greeting.
+        """
+        assert self.front is not None
+        was_open = self.front.connected
+        for turn in await self.front.close() or []:
+            if turn.error:
+                # Still streaming when the window closed: nobody read it to the end.
+                self._counts["turns_cut_by_close"] += 1
+                self._event("turn_cut_by_close", session_id=session.session_id, turn=turn.to_dict())
+            else:
+                self._record_unsolicited(turn, session, kind=unsolicited_kind, taken_at="close")
+        if was_open:
+            self._event("page_closed", session_id=session.session_id, ending=ending, ok=ok)
+        try:
+            await self._collect_from_child()
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            # Bookkeeping only, and the cursors have not moved: the next close,
+            # or the end of the run, picks up what this one could not fetch.
+            self._event("collect_failed", session_id=session.session_id, error=f"{type(exc).__name__}: {exc}"[:300])
 
     # ----------------------------------------------------------------------- run
 

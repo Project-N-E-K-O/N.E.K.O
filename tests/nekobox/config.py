@@ -33,7 +33,9 @@ class SimUserModel:
     #: There is deliberately no base-URL field here: a run configuration
     #: cannot send somebody's key to a host of its own choosing.
     key_source: dict[str, Any] = field(default_factory=lambda: {"file_section": "openai"})
-    max_tokens: int | None = None
+    #: Upper bound on one reply. A message is a few dozen tokens; the bound is
+    #: there so that a model gone wrong cannot write (and bill) without end.
+    max_tokens: int = 2048
     timeout: float = 90.0
     extra_body: dict[str, Any] = field(default_factory=dict)
 
@@ -184,6 +186,9 @@ class RunConfig:
             raise RunConfigError("'days' must be at least 1")
         if self.start.tzinfo is not None:
             raise RunConfigError("'start' is local time and takes no UTC offset")
+        max_tokens = self.simuser.max_tokens
+        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
+            raise RunConfigError("'simuser.max_tokens' must be a positive whole number: every model call has an output limit")
         extra_body = self.simuser.extra_body
         if not isinstance(extra_body, dict):
             raise RunConfigError("'simuser.extra_body' must be an object")

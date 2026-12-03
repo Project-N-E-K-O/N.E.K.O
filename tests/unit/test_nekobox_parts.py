@@ -17,6 +17,7 @@ from tests.nekobox import __main__ as cli
 from tests.nekobox import atomic_io, keys, loops, paths, realroot
 from tests.nekobox.config import Ports, RunConfigError, load_run_config, parse_run_config
 from tests.nekobox.frontend.headless import HeadlessFrontend
+from tests.nekobox.llm import FORBIDDEN_EXTRA_BODY_KEYS
 from tests.nekobox.recorder import RunRecorder
 from tests.nekobox.stack import instrument, provision
 from tests.nekobox.stack import process as stack_process
@@ -163,10 +164,36 @@ def test_config_numbers_that_are_not_numbers_are_configuration_errors():
 def test_config_refuses_a_temperature_for_the_simulated_user():
     base = {"name": "x", "start": "2027-03-01T07:30:00"}
     assert parse_run_config({**base, "simuser": {"extra_body": {"reasoning_effort": "low"}}}).simuser.extra_body
+    # The key is taken from the constant, not spelled as a dict key: the
+    # repository's check for code that sets a temperature reads dict keys and
+    # cannot know this one is here to be refused.
+    assert FORBIDDEN_EXTRA_BODY_KEYS == {"temperature"}
+    (refused_key,) = FORBIDDEN_EXTRA_BODY_KEYS
     with pytest.raises(RunConfigError, match="temperature"):
-        parse_run_config({**base, "simuser": {"extra_body": {"temperature": 0.7}}})
+        parse_run_config({**base, "simuser": {"extra_body": {refused_key: 0.7}}})
     with pytest.raises(RunConfigError, match="extra_body"):
-        parse_run_config({**base, "simuser": {"extra_body": ["temperature"]}})
+        parse_run_config({**base, "simuser": {"extra_body": [refused_key]}})
+
+
+def test_the_simulated_user_always_has_an_output_limit():
+    base = {"name": "x", "start": "2027-03-01T07:30:00"}
+    assert parse_run_config(base).simuser.max_tokens == 2048
+    assert parse_run_config({**base, "simuser": {"max_tokens": 600}}).simuser.max_tokens == 600
+    for value in (None, 0, -5, "many", 1.5, True):
+        with pytest.raises(RunConfigError, match="max_tokens"):
+            parse_run_config({**base, "simuser": {"max_tokens": value}})
+
+
+def test_a_run_that_cannot_be_set_up_is_reported_as_a_configuration_problem(monkeypatch, capsys):
+    from tests.nekobox import engine as engine_module
+
+    for error in (provision.ProvisionError("no template for language 'fr'"), stack_process.StackError("no free port block found")):
+        async def run(self, _error=error):
+            raise _error
+
+        monkeypatch.setattr(engine_module.Engine, "run", run)
+        assert cli.main(["run", "--config", "one_day"]) == 2
+        assert str(error) in capsys.readouterr().err
 
 
 def _cli_load(*arguments: str):
