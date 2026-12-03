@@ -538,7 +538,12 @@ def _game_time_window(rows: list[dict]) -> tuple[str | None, str | None]:
     return (best_start[1] if best_start else None), (best_end[1] if best_end else None)
 
 
-async def _warmup_experience_embeddings(name: str, *, min_budget: int = 32) -> int:
+async def _warmup_experience_embeddings(
+    name: str,
+    *,
+    priority_keys: tuple[str, ...] | list[str] = (),
+    min_budget: int = 32,
+) -> int:
     """Synchronously embed newly written/updated cards so semantic recall works right away."""
     store = runtime.experience_store
     if store is None:
@@ -555,7 +560,12 @@ async def _warmup_experience_embeddings(name: str, *, min_budget: int = 32) -> i
         model_id = service.model_id()
         if model_id is None:
             return 0
-        texts = await store.aembedding_backlog(name, model_id, max(int(min_budget), 32))
+        texts = await store.aembedding_backlog(
+            name,
+            model_id,
+            max(int(min_budget), 32),
+            priority_keys=priority_keys,
+        )
         if not texts:
             return 0
         vectors: dict[str, Any] = {}
@@ -565,7 +575,13 @@ async def _warmup_experience_embeddings(name: str, *, min_budget: int = 32) -> i
             vectors.update(zip(chunk, await service.embed_batch(chunk)))
         if service.model_id() != model_id:
             return 0
-        return await store.aapply_embeddings(name, vectors, model_id, len(texts))
+        return await store.aapply_embeddings(
+            name,
+            vectors,
+            model_id,
+            len(texts),
+            priority_keys=priority_keys,
+        )
     except Exception as e:  # noqa: BLE001 - best-effort vector warmup; worker catches up later
         logger.warning(f"[LegacyIngameCleanup] {name}: 卡片向量预热失败: {type(e).__name__}")
         return 0
@@ -1020,6 +1036,54 @@ async def _run_deciding_stage(
             _CLEAN_SIGNATURES.pop(name, None)
 
 
+def _index_archivable_private_facts(
+    active: list[dict],
+    archive: list[dict],
+    cold_stubs: list[dict],
+) -> dict[str, dict]:
+    """Map currently eligible un-demoted private legacy facts by id."""
+    from memory.scopes import is_legacy_private_entry
+
+    current_by_id: dict[str, dict] = {}
+    for row in [*archive, *cold_stubs, *active]:
+        if not isinstance(row, dict) or not is_legacy_private_entry(row):
+            continue
+        fid = row.get("id")
+        if not isinstance(fid, str) or not fid:
+            continue
+        if row.get("arbitration_archived_at") or row.get("subject_archived_at"):
+            current_by_id.pop(fid, None)
+            continue
+        if isinstance(row.get("text"), str) and row["text"].strip():
+            current_by_id[fid] = row
+    return current_by_id
+
+
+async def _revalidate_group_rows_locked(
+    name: str,
+    directory: Path,
+    group_rows: list[dict],
+    expected_fps: dict[str, str],
+) -> list[dict]:
+    """Reload current store state under lock and keep only unchanged, un-retired group rows."""
+    active = await runtime.fact_store.aload_facts(name)
+    archive = await asyncio.to_thread(_read_archive, name)
+    cold_stubs = await asyncio.to_thread(cold_store.status, str(directory))
+    current_by_id = _index_archivable_private_facts(active, archive, cold_stubs)
+    valid_rows: list[dict] = []
+    for row in group_rows:
+        fid = row.get("id")
+        if not isinstance(fid, str) or not fid:
+            continue
+        live_row = current_by_id.get(fid)
+        if live_row is None:
+            continue
+        if legacy_ingame_cleanup.fingerprint(live_row) != expected_fps.get(fid):
+            continue
+        valid_rows.append(live_row)
+    return valid_rows
+
+
 async def _prepare_applying_state_locked(
     name: str,
     directory: Path,
@@ -1031,7 +1095,6 @@ async def _prepare_applying_state_locked(
     active = await runtime.fact_store.aload_facts(name)
     archive = await asyncio.to_thread(_read_archive, name)
     cold_stubs = await asyncio.to_thread(cold_store.status, str(directory))
-    archive_and_cold = [*archive, *cold_stubs]
 
     mutated = False
     archived_list: list = marker.setdefault("archived", [])
@@ -1075,18 +1138,7 @@ async def _prepare_applying_state_locked(
         await asyncio.to_thread(_save_marker, directory, marker)
 
     # Include searchable archive rows and live rows, excluding rows already retired/demoted.
-    current_by_id: dict[str, dict] = {}
-    for row in [*archive_and_cold, *active]:
-        if not isinstance(row, dict) or not is_legacy_private_entry(row):
-            continue
-        fid = row.get("id")
-        if not isinstance(fid, str) or not fid:
-            continue
-        if row.get("arbitration_archived_at") or row.get("subject_archived_at"):
-            current_by_id.pop(fid, None)
-            continue
-        if isinstance(row.get("text"), str) and row["text"].strip():
-            current_by_id[fid] = row
+    current_by_id = _index_archivable_private_facts(active, archive, cold_stubs)
 
     to_archive: list[tuple[str, dict, dict]] = []
     for fid, dec in list(decisions.items()):
@@ -1188,98 +1240,121 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
         any_failed = False
 
         for canon_title, group_rows in sorted(grouped_rows.items()):
-            async with _get_cleanup_alock(name):
-                if _current_restore_epoch(name) != run_epoch:
-                    return None
-                marker = await asyncio.to_thread(legacy_ingame_cleanup.read_marker, directory)
-                if not marker or marker.get("stage") != "applying":
-                    return None
-                if not still_idle():
-                    await asyncio.to_thread(_save_marker, directory, marker)
-                    if mutated_this_run:
-                        from .long_term_sync import queue_capture_after_extraction
+            current_rows = list(group_rows)
+            while current_rows:
+                async with _get_cleanup_alock(name):
+                    if _current_restore_epoch(name) != run_epoch:
+                        return None
+                    marker = await asyncio.to_thread(legacy_ingame_cleanup.read_marker, directory)
+                    if not marker or marker.get("stage") != "applying":
+                        return None
+                    if not still_idle():
+                        await asyncio.to_thread(_save_marker, directory, marker)
+                        if mutated_this_run:
+                            from .long_term_sync import queue_capture_after_extraction
 
-                        queue_capture_after_extraction(name)
-                    return None
-                key = existing_key_by_title.get(canon_title) or legacy_ingame_cleanup.legacy_experience_key(
-                    canon_title,
+                            queue_capture_after_extraction(name)
+                        return None
+                    key = existing_key_by_title.get(canon_title) or legacy_ingame_cleanup.legacy_experience_key(
+                        canon_title,
+                    )
+                    existing_card = existing_by_key.get(key)
+
+                synth = await _synthesize_game_card(
+                    name, canon_title, current_rows, existing_card=existing_card,
                 )
-                existing_card = existing_by_key.get(key)
 
-            synth = await _synthesize_game_card(
-                name, canon_title, group_rows, existing_card=existing_card,
-            )
+                card_mutated = False
+                resynth = False
+                async with _get_cleanup_alock(name):
+                    if _current_restore_epoch(name) != run_epoch:
+                        return None
+                    marker = await asyncio.to_thread(legacy_ingame_cleanup.read_marker, directory)
+                    if not marker or marker.get("stage") != "applying":
+                        return None
+                    archived_list: list = marker.setdefault("archived", [])
+                    cards_written: list = marker.setdefault("cardsWritten", [])
+                    retired_list: list = marker.setdefault("retiredReflections", [])
+                    stamps_list: list = marker.setdefault("archiveStamps", [])
+                    decisions = marker.setdefault("decisions", {})
 
-            card_mutated = False
-            async with _get_cleanup_alock(name):
-                if _current_restore_epoch(name) != run_epoch:
-                    return None
-                marker = await asyncio.to_thread(legacy_ingame_cleanup.read_marker, directory)
-                if not marker or marker.get("stage") != "applying":
-                    return None
-                archived_list: list = marker.setdefault("archived", [])
-                cards_written: list = marker.setdefault("cardsWritten", [])
-                retired_list: list = marker.setdefault("retiredReflections", [])
-                stamps_list: list = marker.setdefault("archiveStamps", [])
-                decisions = marker.setdefault("decisions", {})
+                    if synth is None:
+                        any_failed = True
+                        marker["failures"] = int(marker.get("failures", 0)) + 1
+                        await asyncio.to_thread(_save_marker, directory, marker)
+                        logger.warning(f"[LegacyIngameCleanup] {name}: 游戏记忆卡片汇总失败，暂保留 {len(current_rows)} 条原始事实")
+                        break
 
-                if synth is None:
-                    any_failed = True
-                    marker["failures"] = int(marker.get("failures", 0)) + 1
+                    # Revalidate inputs inside the cleanup lock before committing any card
+                    # so manual edits or forgets landing mid-synthesis never leak stale text.
+                    valid_rows = await _revalidate_group_rows_locked(
+                        name, directory, current_rows, expected_fps,
+                    )
+                    if len(valid_rows) != len(current_rows):
+                        kept_ids = {r["id"] for r in valid_rows}
+                        for row in current_rows:
+                            if row["id"] not in kept_ids:
+                                decisions.pop(row["id"], None)
+                        _CLEAN_SIGNATURES.pop(name, None)
+                        await asyncio.to_thread(_save_marker, directory, marker)
+                        current_rows = valid_rows
+                        resynth = bool(current_rows)
+                        if resynth:
+                            continue
+                        break
+
+                    marker["failures"] = 0
+                    start_at, end_at = _game_time_window(valid_rows)
+                    card_status, card_id = await runtime.experience_store.aupsert_keyed(
+                        name,
+                        key,
+                        kind="game",
+                        source=legacy_ingame_cleanup.EXPERIENCE_SOURCE,
+                        title=canon_title,
+                        status="completed",
+                        progress=synth["progress"],
+                        summary=synth["summary"],
+                        outcome=synth["outcome"],
+                        user_reaction=synth["user_reaction"],
+                        event_start_at=start_at,
+                        event_end_at=end_at,
+                        event_time_approximate=True,
+                    )
+                    if card_status in ("created", "updated"):
+                        card_mutated = True
+                        mutated_this_run = True
+                        _append_unique(cards_written, [key])
+                        # Persist card write immediately before archiving raw facts.
+                        await asyncio.to_thread(_save_marker, directory, marker)
+                        existing_by_key[key] = {
+                            "id": card_id,
+                            "upsert_key": key,
+                            "title": canon_title,
+                            **synth,
+                        }
+                        existing_key_by_title.setdefault(canon_title, key)
+
+                    stamp = datetime.now().isoformat()
+                    done_fids, retired = await _archive_and_retire_group(
+                        name, directory, valid_rows, expected_fps, stamp,
+                    )
+                    if done_fids:
+                        mutated_this_run = True
+                        _append_unique(archived_list, done_fids)
+                        _append_unique(stamps_list, [stamp])
+                    if retired:
+                        mutated_this_run = True
+                        _append_unique(retired_list, retired)
+
+                    for row in valid_rows:
+                        decisions.pop(row["id"], None)
+                    _CLEAN_SIGNATURES.pop(name, None)
                     await asyncio.to_thread(_save_marker, directory, marker)
-                    logger.warning(f"[LegacyIngameCleanup] {name}: 游戏记忆卡片汇总失败，暂保留 {len(group_rows)} 条原始事实")
-                    continue
 
-                marker["failures"] = 0
-                start_at, end_at = _game_time_window(group_rows)
-                card_status, card_id = await runtime.experience_store.aupsert_keyed(
-                    name,
-                    key,
-                    kind="game",
-                    source=legacy_ingame_cleanup.EXPERIENCE_SOURCE,
-                    title=canon_title,
-                    status="completed",
-                    progress=synth["progress"],
-                    summary=synth["summary"],
-                    outcome=synth["outcome"],
-                    user_reaction=synth["user_reaction"],
-                    event_start_at=start_at,
-                    event_end_at=end_at,
-                    event_time_approximate=True,
-                )
-                if card_status in ("created", "updated"):
-                    card_mutated = True
-                    mutated_this_run = True
-                    _append_unique(cards_written, [key])
-                    # Persist card write immediately before archiving raw facts.
-                    await asyncio.to_thread(_save_marker, directory, marker)
-                    existing_by_key[key] = {
-                        "id": card_id,
-                        "upsert_key": key,
-                        "title": canon_title,
-                        **synth,
-                    }
-                    existing_key_by_title.setdefault(canon_title, key)
-
-                stamp = datetime.now().isoformat()
-                done_fids, retired = await _archive_and_retire_group(
-                    name, directory, group_rows, expected_fps, stamp,
-                )
-                if done_fids:
-                    mutated_this_run = True
-                    _append_unique(archived_list, done_fids)
-                    _append_unique(stamps_list, [stamp])
-                if retired:
-                    mutated_this_run = True
-                    _append_unique(retired_list, retired)
-
-                for row in group_rows:
-                    decisions.pop(row["id"], None)
-                _CLEAN_SIGNATURES.pop(name, None)
-                await asyncio.to_thread(_save_marker, directory, marker)
-
-            if card_mutated and _current_restore_epoch(name) == run_epoch:
-                await _warmup_experience_embeddings(name)
+                if card_mutated and _current_restore_epoch(name) == run_epoch:
+                    await _warmup_experience_embeddings(name, priority_keys=(key,))
+                if not resynth:
+                    break
 
         async with _get_cleanup_alock(name):
             if _current_restore_epoch(name) != run_epoch:

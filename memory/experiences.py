@@ -1194,12 +1194,28 @@ class ExperienceStore:
 
     # ── embeddings (driven by EmbeddingWarmupWorker) ──────────────
 
-    def embedding_backlog(self, name: str, model_id: str, budget: int) -> list[str]:
+    @staticmethod
+    def _order_by_priority_keys(cards: list[dict], priority_keys: Iterable[str]) -> list[dict]:
+        wanted = {str(item) for item in priority_keys if isinstance(item, str) and item}
+        if not wanted:
+            return cards
+        first = [card for card in cards if card.get("upsert_key") in wanted]
+        rest = [card for card in cards if card.get("upsert_key") not in wanted]
+        return [*first, *rest]
+
+    def embedding_backlog(
+        self,
+        name: str,
+        model_id: str,
+        budget: int,
+        *,
+        priority_keys: Iterable[str] = (),
+    ) -> list[str]:
         """Texts of up to ``budget`` cards whose stored vector does not match their text."""
         from memory.embeddings import is_cached_embedding_valid
 
         try:
-            cards = self.load_cards(name)
+            cards = self._order_by_priority_keys(self.load_cards(name), priority_keys)
         except ExperienceStoreUnreadable:
             return []
         texts: list[str] = []
@@ -1211,17 +1227,38 @@ class ExperienceStore:
                 texts.append(text)
         return texts
 
-    async def aembedding_backlog(self, name: str, model_id: str, budget: int) -> list[str]:
-        return await asyncio.to_thread(self.embedding_backlog, name, model_id, budget)
+    async def aembedding_backlog(
+        self,
+        name: str,
+        model_id: str,
+        budget: int,
+        *,
+        priority_keys: Iterable[str] = (),
+    ) -> list[str]:
+        return await asyncio.to_thread(
+            self.embedding_backlog,
+            name,
+            model_id,
+            budget,
+            priority_keys=priority_keys,
+        )
 
-    def apply_embeddings(self, name: str, vectors: dict, model_id: str, limit: int) -> int:
+    def apply_embeddings(
+        self,
+        name: str,
+        vectors: dict,
+        model_id: str,
+        limit: int,
+        *,
+        priority_keys: Iterable[str] = (),
+    ) -> int:
         """Stamp the vectors of the cards whose current text was embedded; returns how many."""
         from memory.embeddings import is_cached_embedding_valid, stamp_embedding_fields
 
         with self._lock(name):
             state = self._load_for_write(name)
             touched = 0
-            for card in state["experiences"]:
+            for card in self._order_by_priority_keys(state["experiences"], priority_keys):
                 if touched >= limit:
                     break
                 text = card.get("text")
@@ -1235,8 +1272,23 @@ class ExperienceStore:
                 self._write(name, state)
             return touched
 
-    async def aapply_embeddings(self, name: str, vectors: dict, model_id: str, limit: int) -> int:
-        return await asyncio.to_thread(self.apply_embeddings, name, vectors, model_id, limit)
+    async def aapply_embeddings(
+        self,
+        name: str,
+        vectors: dict,
+        model_id: str,
+        limit: int,
+        *,
+        priority_keys: Iterable[str] = (),
+    ) -> int:
+        return await asyncio.to_thread(
+            self.apply_embeddings,
+            name,
+            vectors,
+            model_id,
+            limit,
+            priority_keys=priority_keys,
+        )
 
 
 # ── card helpers ───────────────────────────────────────────────────────

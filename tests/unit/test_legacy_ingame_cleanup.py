@@ -1210,3 +1210,126 @@ async def test_incremental_alias_merges_into_existing_legacy_card_key(env):
     assert cards[0]["upsert_key"] == "legacy:minecraft"
     assert cards[0]["title"] == "Minecraft"
     assert "钻石" in cards[0]["summary"]
+
+
+@pytest.mark.asyncio
+async def test_manual_edit_or_forget_during_card_synthesis_revalidates_before_card_commit(env, monkeypatch):
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+
+    # Part A: manual forget (archive) mid-synthesis prevents committing stale card text.
+    env.facts._facts[NAME] = [_fact("f_forget", "旅人在《星海工坊》秘密地下室", created=old_ts)]
+    await env.facts.asave_facts(NAME)
+
+    env.facts._allm_call_with_retries = _FakeModel(
+        lambda _p, _ct, _kw: [
+            {"index": 0, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False},
+        ]
+    )
+
+    async def _synth_forgetting(_name, _title, _rows, *, existing_card=None):
+        assert await env.facts.aarchive_fact_manual(NAME, "f_forget") is True
+        return {"summary": "STALE_FORGOTTEN_TEXT", "progress": "", "outcome": "", "user_reaction": ""}
+
+    monkeypatch.setattr(env.runner, "_synthesize_game_card", _synth_forgetting)
+    done_a = await env.runner.run(NAME)
+    assert done_a is not None
+    assert env.experiences.load_cards(NAME) == []
+    assert "f_forget" not in done_a["archived"]
+
+    # Part B: manual edit of one row in a 2-row group forces re-synthesis from only valid rows.
+    (env.directory / legacy_ingame_cleanup.MARKER).unlink()
+    (env.directory / "long_term_portable.json").write_text(
+        json.dumps({"evidence": {"retirements": [], "confirmations": []}}),
+        encoding="utf-8",
+    )
+    env.runner.clear_steady_state_cache()
+    earlier_ts = (datetime.now() - timedelta(days=11)).isoformat()
+    env.facts._facts[NAME] = [
+        _fact("f_keep_game", "旅人在《星海工坊》搭建自动化矿轨", created=earlier_ts),
+        _fact("f_edited", "旅人在《星海工坊》旧误记内容", created=old_ts),
+    ]
+    await env.facts.asave_facts(NAME)
+
+    env.facts._allm_call_with_retries = _FakeModel(
+        lambda _p, _ct, _kw: [
+            {"index": 0, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False},
+            {"index": 1, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False},
+        ]
+    )
+
+    synth_calls: list[list[str]] = []
+
+    async def _synth_editing(_name, _title, rows, *, existing_card=None):
+        ids = [r["id"] for r in rows]
+        synth_calls.append(ids)
+        if len(synth_calls) == 1:
+            edited = await env.facts.aedit_fact_manual(NAME, "f_edited", "旅人其实喜欢喝抹茶")
+            assert edited is not None
+            return {"summary": "OLD_STALE_TEXT", "progress": "", "outcome": "", "user_reaction": ""}
+        return {"summary": "ONLY_VALID_SUMMARY", "progress": "", "outcome": "", "user_reaction": ""}
+
+    monkeypatch.setattr(env.runner, "_synthesize_game_card", _synth_editing)
+    done_b = await env.runner.run(NAME)
+    assert done_b is not None
+    assert synth_calls == [["f_keep_game", "f_edited"], ["f_keep_game"]]
+    assert done_b["archived"] == ["f_keep_game"]
+
+    cards = env.experiences.load_cards(NAME)
+    assert len(cards) == 1
+    assert cards[0]["summary"] == "ONLY_VALID_SUMMARY"
+    assert "OLD_STALE_TEXT" not in cards[0]["summary"]
+
+    live = {r["id"]: r for r in await env.facts.aload_facts(NAME)}
+    assert "f_keep_game" not in live
+    assert live["f_edited"]["text"] == "旅人其实喜欢喝抹茶"
+
+
+@pytest.mark.asyncio
+async def test_embedding_warmup_prioritizes_newly_written_legacy_card_past_backlog_budget(env, monkeypatch):
+    base = datetime(2026, 1, 1, 10, 0, 0)
+    for idx in range(35):
+        env.experiences.upsert_keyed(
+            NAME,
+            f"watch:old-{idx}",
+            kind="video",
+            source="watch_together",
+            title=f"Old Video {idx}",
+            status="completed",
+            summary=f"Watched old clip {idx}.",
+            now=base + timedelta(minutes=idx),
+        )
+
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    env.facts._facts[NAME] = [_fact("f_tail", "旅人在《星海工坊》搭建轨道车", created=old_ts)]
+    await env.facts.asave_facts(NAME)
+
+    class _TailVecService:
+        def is_available(self):
+            return True
+
+        def model_id(self):
+            return "fake-emb-v1:2"
+
+        async def embed_batch(self, texts: list[str]):
+            return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr("memory.embeddings.get_embedding_service", lambda: _TailVecService())
+    env.facts._allm_call_with_retries = _FakeModel(
+        lambda _p, ct, _kw: (
+            [{"index": 0, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False}]
+            if ct == "memory_legacy_ingame_judge"
+            else {"summary": "在《星海工坊》搭建轨道车。", "progress": "", "outcome": "", "user_reaction": ""}
+        )
+    )
+
+    done = await env.runner.run(NAME)
+    assert done is not None and "legacy:星海工坊" in done["cardsWritten"]
+
+    from memory.embeddings import is_cached_embedding_valid
+
+    cards = {card.get("upsert_key"): card for card in env.experiences.load_cards(NAME)}
+    tail_card = cards["legacy:星海工坊"]
+    assert tail_card["embedding_model_id"] == "fake-emb-v1:2"
+    assert is_cached_embedding_valid(tail_card, tail_card["text"], "fake-emb-v1:2") is True
+    assert sum(1 for i in range(35) if cards[f"watch:old-{i}"]["embedding_model_id"] == "fake-emb-v1:2") == 31
+    assert cards["watch:old-34"]["embedding"] is None
