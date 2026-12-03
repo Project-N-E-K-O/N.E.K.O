@@ -3363,6 +3363,7 @@
         "aiCompanionDesignMore": "…(e mais {{n}})",
         "aiCompanionGenerating": "Escrevendo o rascunho pra você…",
         "aiCompanionEmptyDraft": "O rascunho voltou vazio, nya — vamos conversar mais um pouco.",
+        "aiCompanionEmptyReply": "(Hmm… não sei bem como responder — pode falar de novo, miau?)",
         "aiCompanionDraftReady": "Rascunho pronto e já preenchido no formulário, miau~ Mude o que quiser, ou me diga o que ajustar:",
         "aiCompanionAppliedPrefix": "Aplicado: ",
         "aiCompanionSkipped": "sem correspondência / reservado",
@@ -4911,6 +4912,7 @@
                 "diffToggleHide": "Ocultar alterações",
                 "diffMissing": "Faltam os detalhes da alteração; a aprovação foi desativada por segurança.",
                 "emptyValue": "(vazio)",
+                "defaultValue": "Padrão",
                 "valueOn": "Ativado",
                 "valueOff": "Desativado",
                 "restartsSession": "Esta alteração encerrará a sessão atual de voz ou chat.",
@@ -4981,6 +4983,57 @@
                         "rename": "Meu nome"
                     }
                 }
+            },
+            "planApproval": {
+                "header": "Aprovação do plano",
+                "titleWithSteps": "Aprovação do plano: {{title}} ({{steps}} etapas)",
+                "titleOnly": "Aprovação do plano: {{title}}",
+                "stepsOnly": "Aprovação do plano ({{steps}} etapas)",
+                "fallbackQuestion": "Revise o plano em {{path}}",
+                "approveKeepLabel": "Aprovar e manter o contexto (Recomendado)",
+                "approveKeepDesc": "Libera o bloqueio de escrita e implementa este plano mantendo o contexto atual.",
+                "approveClearLabel": "Aprovar e limpar o contexto de exploração",
+                "approveClearDesc": "Libera o bloqueio de escrita, limpa o histórico de exploração e começa a implementação de forma limpa pelo plano aprovado.",
+                "reviseLabel": "Pedir revisões",
+                "reviseDesc": "Mantém o modo de plano ativo para que o familiar revise o plano antes de editar."
+            },
+            "permissions": {
+                "cutMark": " …[parte central omitida, não aparece por inteiro]… ",
+                "wordings": {
+                    "run_command": "executar o comando {{detail}}",
+                    "outside_write": "gravar o arquivo {{detail}} fora do diretório de trabalho",
+                    "outside_read": "ler o arquivo {{detail}} fora do diretório de trabalho",
+                    "workdir_files": "ler ou gravar {{detail}} no diretório de trabalho",
+                    "keyboard_mouse": "operar o teclado e o mouse",
+                    "browser": "operar o navegador",
+                    "headless_browser": "usar o navegador sem interface",
+                    "browser_reopen": "abrir o navegador de novo (o que estava aberto foi fechado)",
+                    "space_command": "executar o comando {{detail}}, que mexe nos arquivos de memória de longo prazo dos familiares",
+                    "dsh_plugin_add": "executar o comando {{detail}}, que faz o dsh carregar um plugin: roda dentro do dsh com todas as permissões, sem sandbox",
+                    "managed_delivery_arguments": "enviar os dados de entrada da tarefa {{detail}}",
+                    "managed_delivery_result": "entregar o resultado da tarefa {{detail}}",
+                    "managed_delivery_value": "entregar o resultado ao programa {{detail}}",
+                    "managed_delivery_content": "entregar conteúdo ao modelo {{detail}}",
+                    "usage_limit": "continuar gastando cerca de mais {{more}} tokens, e depois perguntará de novo (já gastou {{used}} tokens, o limite definido para uma tarefa)",
+                    "mcp_server": "usar o servidor MCP {{detail}}",
+                    "staffing_leader": "dar ao projeto «{{detail}}» um gato chefe, que passa a distribuir as tarefas dele",
+                    "open_session": "deixar «{{by}}» invocar outro familiar ({{role}}) para esta tarefa: {{detail}}",
+                    "open_beside": "invocar outro familiar ({{role}}) para esta tarefa junto ao que está ocupado: {{detail}}",
+                    "plugin_run": "executar o código do plugin {{detail}} que um familiar está escrevendo (verificar, iniciar ou recarregar)",
+                    "plugin_dependencies": "instalar estes pacotes Python para um plugin que um familiar está escrevendo: {{detail}}",
+                    "open_session_team": "deixar «{{by}}» formar uma equipe de {{count}} familiares para esta tarefa ({{detail}})",
+                    "staffing_merge": "por proposta de «{{by}}», fundir «{{member}}» em «{{into}}», que fica com tudo o que ele fez: {{detail}}",
+                    "staffing_retire": "por proposta de «{{by}}», aposentar «{{member}}» na biblioteca de familiares: {{detail}}",
+                    "staffing_duty": "por proposta de «{{by}}», mudar o papel de «{{member}}» para {{role}}: {{detail}}",
+                    "staffing_project": "por proposta de «{{by}}», transformar o trabalho dele no projeto «{{member}}»: {{detail}}",
+                    "cron_schedule": "alterar uma tarefa agendada: {{detail}}",
+                    "plugin_entry": "chamar {{detail}}",
+                    "other": "usar {{detail}}",
+                    "enable_browser": "ativar o controle do navegador",
+                    "enable_headless_browser": "ativar o navegador sem interface",
+                    "enable_keyboard_mouse": "ativar o controle de teclado e mouse",
+                    "enable_plugins": "ativar os plugins de usuário"
+                }
             }
         },
         "taskOutcome": {
@@ -5032,14 +5085,17 @@
                 "inspector": "Gato capataz",
                 "planner": "Gato estrategista",
                 "general": "Gato trabalhador",
-                "messenger": "Gato mensageiro"
+                "messenger": "Gato mensageiro",
+                "shadow": "Duplo"
             }
         },
         "hudNotice": {
             "modelWindowReminder": "O modelo «{{model}}» aceita menos contexto do que os {{was}} tokens com que se contava, por isso o NekoPower passou por si mesmo a contar com {{window}} tokens para ele. Mais tarde você terá de definir por conta própria o comprimento de contexto deste modelo; ainda não há tela para alterar esse número.",
+            "usageLimitStopped": "Esta tarefa chegou ao limite de gasto definido para uma tarefa ({{used}} tokens gastos) e o usuário não permitiu continuar, por isso foi parada. O familiar não entregou um resultado nos poucos passos que lhe restaram para isso; até onde chegou pode ser visto nos relatórios anteriores e nos arquivos que deixou.",
             "taskFailed": {
                 "start": "O familiar não conseguiu começar.",
                 "run": "O familiar parou no meio por um erro.",
+                "hostRestart": "O NekoPower reiniciou no meio disto, então não foi concluído.",
                 "model_key": "O provedor recusou a chave de API do modelo que o familiar usou: pode estar errada, expirada ou sem acesso a este modelo. Verifique a chave desse modelo nas configurações de API.",
                 "model_quota": "O provedor do modelo que o familiar usou informa que a cota ou o saldo acabou. Recarregue ou mude para outra API e tente de novo.",
                 "error": " Erro: {{detail}}",

@@ -832,6 +832,19 @@ const messages: PowerMessages = {
     copy: 'Copiar',
     copied: 'Copiado',
     planPreview: 'Vista completa del plan',
+    planApproval: {
+      header: 'Aprobación del plan',
+      titleWithSteps: 'Aprobación del plan: {title} ({steps} pasos)',
+      titleOnly: 'Aprobación del plan: {title}',
+      stepsOnly: 'Aprobación del plan ({steps} pasos)',
+      fallbackQuestion: 'Revisa el plan en {path}',
+      approveKeepLabel: 'Aprobar y mantener el contexto (Recomendado)',
+      approveKeepDesc: 'Levanta el bloqueo de escritura e implementa este plan conservando el contexto actual.',
+      approveClearLabel: 'Aprobar y limpiar el contexto de exploración',
+      approveClearDesc: 'Levanta el bloqueo de escritura, limpia el historial de exploración y empieza la implementación desde el plan aprobado.',
+      reviseLabel: 'Pedir cambios',
+      reviseDesc: 'Mantén activo el modo de plan para que el familiar revise el plan antes de editar.',
+    },
     treeNote: 'En una copia propia, integrada en la carpeta del proyecto al terminar',
     staffing: {
       leader_host: '¿Dar al proyecto «{project}» un gato jefe? A partir de entonces repartirá las tareas del proyecto.',
@@ -1253,6 +1266,7 @@ const messages: PowerMessages = {
       on: 'Activado',
       off: 'Desactivado',
       empty: '(vacío)',
+      default: 'Predeterminado',
     },
     badges: {
       restartsSession: 'Reinicia la sesión',
@@ -1327,6 +1341,15 @@ const messages: PowerMessages = {
       persona_preset: 'Preajuste de personalidad',
       display_name: 'Nombre',
       mode: 'Modo',
+    },
+    presets: {
+      frail_younger_sister: 'Hermana menor delicada',
+      empathetic_older_sister: 'Hermana mayor comprensiva',
+      sharp_tongued_junior: 'Compañera menor mordaz',
+      chaotic_online_friend: 'Amiga caótica de internet',
+      classic_genki: 'Neko clásica y enérgica',
+      tsundere_helper: 'Ayudante tsundere',
+      elegant_butler: 'Mayordomo elegante',
     },
     pending: {
       title: 'Confirmaciones pendientes ({count})',

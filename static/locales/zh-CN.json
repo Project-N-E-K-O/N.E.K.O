@@ -3363,6 +3363,7 @@
         "aiCompanionDesignMore": "…（还有 {{n}} 项）",
         "aiCompanionGenerating": "正在帮你写草稿…",
         "aiCompanionEmptyDraft": "草稿空空的喵，我们再聊几句吧～",
+        "aiCompanionEmptyReply": "（嗯…我没想好怎么回，能再说一遍喵？）",
         "aiCompanionDraftReady": "草稿写好啦，已经填进表单了喵～你随时改、随时跟我说要调啥都行：",
         "aiCompanionAppliedPrefix": "已应用：",
         "aiCompanionSkipped": "未匹配/已保留",
@@ -4911,6 +4912,7 @@
                 "diffToggleHide": "收起变更内容",
                 "diffMissing": "缺少变更前后对比，为安全起见已禁止批准。",
                 "emptyValue": "（空）",
+                "defaultValue": "默认",
                 "valueOn": "开启",
                 "valueOff": "关闭",
                 "restartsSession": "此更改会结束当前的语音或对话会话。",
@@ -4981,6 +4983,57 @@
                         "rename": "我的称呼"
                     }
                 }
+            },
+            "planApproval": {
+                "header": "方案审批",
+                "titleWithSteps": "方案审批：{{title}}（共 {{steps}} 步）",
+                "titleOnly": "方案审批：{{title}}",
+                "stepsOnly": "方案审批（共 {{steps}} 步）",
+                "fallbackQuestion": "请审阅方案文件：{{path}}",
+                "approveKeepLabel": "批准并保留上下文（推荐）",
+                "approveKeepDesc": "解除只读写入锁，保留当前探索上下文并按此方案开始实施。",
+                "approveClearLabel": "批准并清空探索上下文",
+                "approveClearDesc": "解除只读写入锁，清空探索阶段的冗长记录，基于批准方案干净地开始实施。",
+                "reviseLabel": "要求修改方案",
+                "reviseDesc": "保持方案模式不解锁，请使魔先按你的反馈修订方案。"
+            },
+            "permissions": {
+                "cutMark": " …[中间省略，未完整显示]… ",
+                "wordings": {
+                    "run_command": "运行命令 {{detail}}",
+                    "outside_write": "在工作目录以外写文件 {{detail}}",
+                    "outside_read": "读取工作目录以外的文件 {{detail}}",
+                    "workdir_files": "读写工作目录里的文件 {{detail}}",
+                    "keyboard_mouse": "操作键盘和鼠标",
+                    "browser": "操作浏览器",
+                    "headless_browser": "使用无头浏览器",
+                    "browser_reopen": "重新打开浏览器（之前开的那个被关掉了）",
+                    "space_command": "运行命令 {{detail}}（这条命令会碰到使魔的长期记忆文件）",
+                    "dsh_plugin_add": "运行命令 {{detail}}（会让 dsh 加载插件：插件在 dsh 里拥有全部权限，没有沙箱）",
+                    "managed_delivery_arguments": "传递任务输入 {{detail}}",
+                    "managed_delivery_result": "交付任务结果 {{detail}}",
+                    "managed_delivery_value": "交付给程序的结果 {{detail}}",
+                    "managed_delivery_content": "交付给模型看的内容 {{detail}}",
+                    "usage_limit": "再用约 {{more}} token 接着办，用到了会再问一次（这件事已经用了 {{used}} token，到了一件事的用量上限）",
+                    "mcp_server": "使用 MCP 服务 {{detail}}",
+                    "staffing_leader": "给项目「{{detail}}」配一只猫老大，之后这个项目的事由它分派",
+                    "open_session": "「{{by}}」想召唤一只{{role}}来办这件事：{{detail}}",
+                    "open_beside": "接手的那只正忙，再召唤一只{{role}}同时办这件事：{{detail}}",
+                    "plugin_run": "运行使魔写的插件 {{detail}} 的代码（检查、启动或重载）",
+                    "plugin_dependencies": "为使魔写的插件安装这些 Python 依赖：{{detail}}",
+                    "open_session_team": "「{{by}}」想组一支 {{count}} 只使魔的队伍来办这件事（{{detail}}）",
+                    "staffing_merge": "「{{by}}」提议把「{{member}}」并进「{{into}}」，由后者接手它的全部：{{detail}}",
+                    "staffing_retire": "「{{by}}」提议让「{{member}}」退下，进使魔库：{{detail}}",
+                    "staffing_duty": "「{{by}}」提议把「{{member}}」的职能改成{{role}}：{{detail}}",
+                    "staffing_project": "「{{by}}」提议把它在办的事立成项目「{{member}}」：{{detail}}",
+                    "cron_schedule": "变更定时任务：{{detail}}",
+                    "plugin_entry": "调用 {{detail}}",
+                    "other": "使用 {{detail}}",
+                    "enable_browser": "开启浏览器控制",
+                    "enable_headless_browser": "开启无头浏览器",
+                    "enable_keyboard_mouse": "开启键鼠控制",
+                    "enable_plugins": "开启用户插件"
+                }
             }
         },
         "taskOutcome": {
@@ -5032,14 +5085,17 @@
                 "inspector": "监工猫",
                 "planner": "军师猫",
                 "general": "打工猫",
-                "messenger": "信使猫"
+                "messenger": "信使猫",
+                "shadow": "副本"
             }
         },
         "hudNotice": {
             "modelWindowReminder": "「{{model}}」这个模型能接收的上下文比原先按的 {{was}} token 小，喵能力已经自动改成按 {{window}} token 来算了。之后需要你自己把这个模型的上下文长度设好；目前还没有可以改这个数的界面。",
+            "usageLimitStopped": "这件事用到了一件事的用量上限（已用 {{used}} token），用户没有同意继续，已经停下。使魔没有在留给它的几步里把结果交回来；它做到哪一步可以看它之前的汇报和留下的文件。",
             "taskFailed": {
                 "start": "使魔没能开工。",
                 "run": "使魔办到一半出错停下了。",
+                "hostRestart": "喵能力中途重启了，这件事没有办完。",
                 "model_key": "使魔所用模型的 API Key 被服务商拒绝了（可能填错、过期，或没有这个模型的权限），请到 API 设置里检查这个模型的 Key。",
                 "model_quota": "使魔所用模型的服务商额度或余额已经用完，充值或换一个 API 后再试。",
                 "error": "报错：{{detail}}",

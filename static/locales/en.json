@@ -3363,6 +3363,7 @@
         "aiCompanionDesignMore": "…(and {{n}} more)",
         "aiCompanionGenerating": "Writing the draft for you…",
         "aiCompanionEmptyDraft": "The draft came back empty, nya — let's chat a bit more.",
+        "aiCompanionEmptyReply": "(Hmm... I'm not sure how to reply — could you say that again?)",
         "aiCompanionDraftReady": "Draft is ready and already filled into the form, meow~ Change anything you want, or just tell me what to tweak:",
         "aiCompanionAppliedPrefix": "Applied: ",
         "aiCompanionSkipped": "unmatched / reserved",
@@ -4911,6 +4912,7 @@
                 "diffToggleHide": "Hide changes",
                 "diffMissing": "Change details are missing; approval is disabled for safety.",
                 "emptyValue": "(empty)",
+                "defaultValue": "Default",
                 "valueOn": "On",
                 "valueOff": "Off",
                 "restartsSession": "This change will end the current voice or chat session.",
@@ -4981,6 +4983,57 @@
                         "rename": "My Display Name"
                     }
                 }
+            },
+            "planApproval": {
+                "header": "Plan Approval",
+                "titleWithSteps": "Plan Approval: {{title}} ({{steps}} steps)",
+                "titleOnly": "Plan Approval: {{title}}",
+                "stepsOnly": "Plan Approval ({{steps}} steps)",
+                "fallbackQuestion": "Review plan at {{path}}",
+                "approveKeepLabel": "Approve and keep context (Recommended)",
+                "approveKeepDesc": "Lift the write lock and implement this plan keeping current exploration context.",
+                "approveClearLabel": "Approve and clear exploration context",
+                "approveClearDesc": "Lift the write lock, clear noisy exploration history, and start implementation cleanly from the approved plan.",
+                "reviseLabel": "Request revisions",
+                "reviseDesc": "Keep plan mode active so the familiar revises the plan before editing."
+            },
+            "permissions": {
+                "cutMark": " …[middle left out, not shown in full]… ",
+                "wordings": {
+                    "run_command": "run the command {{detail}}",
+                    "outside_write": "write the file {{detail}} outside the working directory",
+                    "outside_read": "read the file {{detail}} outside the working directory",
+                    "workdir_files": "read or write {{detail}} in the working directory",
+                    "keyboard_mouse": "operate the keyboard and the mouse",
+                    "browser": "operate the browser",
+                    "headless_browser": "use the headless browser",
+                    "browser_reopen": "open the browser again (the one that was open has been closed)",
+                    "space_command": "run the command {{detail}}, which touches the familiars' long-term memory files",
+                    "dsh_plugin_add": "run the command {{detail}}, which lets dsh load a plugin: it runs inside dsh with all its rights, no sandbox",
+                    "managed_delivery_arguments": "send task input {{detail}}",
+                    "managed_delivery_result": "deliver a task result {{detail}}",
+                    "managed_delivery_value": "deliver a result to the program {{detail}}",
+                    "managed_delivery_content": "deliver content to the model {{detail}}",
+                    "usage_limit": "go on with about {{more}} more tokens, after which it asks again (it has used {{used}} tokens, the limit set for one task)",
+                    "mcp_server": "use the MCP server {{detail}}",
+                    "staffing_leader": "give the project {{detail}} a boss cat, which hands out its tasks from then on",
+                    "open_session": "let {{by}} summon a {{role}} for this task: {{detail}}",
+                    "open_beside": "summon another {{role}} for this task beside the one that is busy: {{detail}}",
+                    "plugin_run": "run the code of the plugin {{detail}} a familiar is writing (check, start or reload it)",
+                    "plugin_dependencies": "install these Python packages for a plugin a familiar is writing: {{detail}}",
+                    "open_session_team": "let {{by}} form a team of {{count}} familiars for this task ({{detail}})",
+                    "staffing_merge": "merge {{member}} into {{into}}, which takes over all it did and had, as {{by}} proposes: {{detail}}",
+                    "staffing_retire": "retire {{member}} to the library, as {{by}} proposes: {{detail}}",
+                    "staffing_duty": "make {{member}} a {{role}}, as {{by}} proposes: {{detail}}",
+                    "staffing_project": "make a project named {{member}} of what {{by}} is working on: {{detail}}",
+                    "cron_schedule": "change scheduled task: {{detail}}",
+                    "plugin_entry": "call {{detail}}",
+                    "other": "use {{detail}}",
+                    "enable_browser": "turn on browser control",
+                    "enable_headless_browser": "turn on the headless browser",
+                    "enable_keyboard_mouse": "turn on keyboard and mouse control",
+                    "enable_plugins": "turn on user plugins"
+                }
             }
         },
         "taskOutcome": {
@@ -5032,14 +5085,17 @@
                 "inspector": "Inspector cat",
                 "planner": "Planner cat",
                 "general": "Working cat",
-                "messenger": "Messenger cat"
+                "messenger": "Messenger cat",
+                "shadow": "Copy"
             }
         },
         "hudNotice": {
             "modelWindowReminder": "The model \"{{model}}\" takes less context than the {{was}} tokens it was counted with, so NekoPower now counts with {{window}} tokens for it by itself. You will need to set this model's context length yourself later; there is no screen for changing that number yet.",
+            "usageLimitStopped": "This task reached the usage limit set for one task ({{used}} tokens used) and the user did not allow more, so it was stopped. The familiar did not hand a result over in the few steps it was left for that; how far it got is in its earlier reports and in the files it left.",
             "taskFailed": {
                 "start": "The familiar could not start on it.",
                 "run": "The familiar stopped on an error partway through.",
+                "hostRestart": "NekoPower restarted in the middle of this, so it was not finished.",
                 "model_key": "The provider refused the API key of the model the familiar used: it may be wrong, expired, or not allowed to use this model. Check that model's key in the API settings.",
                 "model_quota": "The provider of the model the familiar used says the quota or balance is used up. Top it up or switch to another API, then try again.",
                 "error": " Error: {{detail}}",

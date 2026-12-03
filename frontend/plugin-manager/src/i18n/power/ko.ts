@@ -832,6 +832,19 @@ const messages: PowerMessages = {
     copy: '복사',
     copied: '복사했어요',
     planPreview: '계획 전문 미리보기',
+    planApproval: {
+      header: '계획 승인',
+      titleWithSteps: '계획 승인: {title} (총 {steps}단계)',
+      titleOnly: '계획 승인: {title}',
+      stepsOnly: '계획 승인 (총 {steps}단계)',
+      fallbackQuestion: '계획 파일을 검토해 주세요: {path}',
+      approveKeepLabel: '승인하고 컨텍스트 유지 (권장)',
+      approveKeepDesc: '쓰기 잠금을 해제하고 현재 탐색 컨텍스트를 유지한 채 이 계획을 실행합니다.',
+      approveClearLabel: '승인하고 탐색 컨텍스트 비우기',
+      approveClearDesc: '쓰기 잠금을 해제하고 탐색 기록을 정리한 뒤 승인된 계획부터 깔끔하게 실행합니다.',
+      reviseLabel: '수정 요청',
+      reviseDesc: '계획 모드를 유지하여 편집 전에 사역마가 계획을 먼저 수정하도록 합니다.',
+    },
     treeNote: '자기만의 사본에서 바꾸고, 끝나면 프로젝트 폴더에 병합',
     staffing: {
       leader_host: '프로젝트 "{project}"에 대장 고양이를 둘까요? 이후 이 프로젝트의 일은 대장 고양이가 나눠 줘요.',
@@ -1253,6 +1266,7 @@ const messages: PowerMessages = {
       on: '켜짐',
       off: '꺼짐',
       empty: '(비어 있음)',
+      default: '기본값',
     },
     badges: {
       restartsSession: '세션 재시작',
@@ -1327,6 +1341,15 @@ const messages: PowerMessages = {
       persona_preset: '성격 프리셋',
       display_name: '호칭',
       mode: '모드',
+    },
+    presets: {
+      frail_younger_sister: '병약한 여동생',
+      empathetic_older_sister: '마음을 읽는 언니',
+      sharp_tongued_junior: '독설 후배',
+      chaotic_online_friend: '혼돈의 온라인 친구',
+      classic_genki: '정석 발랄 네코',
+      tsundere_helper: '츤데레 도우미',
+      elegant_butler: '우아한 만능 집사',
     },
     pending: {
       title: '확인 대기 중인 설정 변경 ({count})',

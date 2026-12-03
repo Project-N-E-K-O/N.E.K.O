@@ -3363,6 +3363,7 @@
         "aiCompanionDesignMore": "…(y {{n}} más)",
         "aiCompanionGenerating": "Escribiendo el borrador para ti…",
         "aiCompanionEmptyDraft": "El borrador volvió vacío, nya — charlemos un poco más.",
+        "aiCompanionEmptyReply": "(Mmm… no sé muy bien cómo responder, ¿me lo dices otra vez, miau?)",
         "aiCompanionDraftReady": "¡El borrador está listo y ya rellenado en el formulario, miau~ Cambia lo que quieras, o dime qué ajustar:",
         "aiCompanionAppliedPrefix": "Aplicado: ",
         "aiCompanionSkipped": "no coincide / reservado",
@@ -4911,6 +4912,7 @@
                 "diffToggleHide": "Ocultar cambios",
                 "diffMissing": "Faltan los detalles del cambio; la aprobación está desactivada por seguridad.",
                 "emptyValue": "(vacío)",
+                "defaultValue": "Predeterminado",
                 "valueOn": "Activado",
                 "valueOff": "Desactivado",
                 "restartsSession": "Este cambio finalizará la sesión de voz o chat actual.",
@@ -4981,6 +4983,57 @@
                         "rename": "Mi nombre"
                     }
                 }
+            },
+            "planApproval": {
+                "header": "Aprobación del plan",
+                "titleWithSteps": "Aprobación del plan: {{title}} ({{steps}} pasos)",
+                "titleOnly": "Aprobación del plan: {{title}}",
+                "stepsOnly": "Aprobación del plan ({{steps}} pasos)",
+                "fallbackQuestion": "Revisa el plan en {{path}}",
+                "approveKeepLabel": "Aprobar y mantener el contexto (Recomendado)",
+                "approveKeepDesc": "Levanta el bloqueo de escritura e implementa este plan conservando el contexto actual.",
+                "approveClearLabel": "Aprobar y limpiar el contexto de exploración",
+                "approveClearDesc": "Levanta el bloqueo de escritura, limpia el historial de exploración y empieza la implementación desde el plan aprobado.",
+                "reviseLabel": "Pedir cambios",
+                "reviseDesc": "Mantén activo el modo de plan para que el familiar revise el plan antes de editar."
+            },
+            "permissions": {
+                "cutMark": " …[parte central omitida, no se muestra completo]… ",
+                "wordings": {
+                    "run_command": "ejecutar el comando {{detail}}",
+                    "outside_write": "escribir el archivo {{detail}} fuera del directorio de trabajo",
+                    "outside_read": "leer el archivo {{detail}} fuera del directorio de trabajo",
+                    "workdir_files": "leer o escribir {{detail}} en el directorio de trabajo",
+                    "keyboard_mouse": "manejar el teclado y el ratón",
+                    "browser": "manejar el navegador",
+                    "headless_browser": "usar el navegador sin cabeza",
+                    "browser_reopen": "volver a abrir el navegador (el que estaba abierto se cerró)",
+                    "space_command": "ejecutar el comando {{detail}}, que toca los archivos de memoria a largo plazo de los familiares",
+                    "dsh_plugin_add": "ejecutar el comando {{detail}}, que hace que dsh cargue un plugin: corre dentro de dsh con todos sus permisos, sin sandbox",
+                    "managed_delivery_arguments": "enviar los datos de entrada de la tarea {{detail}}",
+                    "managed_delivery_result": "entregar el resultado de la tarea {{detail}}",
+                    "managed_delivery_value": "entregar el resultado al programa {{detail}}",
+                    "managed_delivery_content": "entregar contenido al modelo {{detail}}",
+                    "usage_limit": "seguir gastando unos {{more}} tokens más, tras lo cual volverá a preguntar (ya ha gastado {{used}} tokens, el límite fijado para una tarea)",
+                    "mcp_server": "usar el servidor MCP {{detail}}",
+                    "staffing_leader": "dar al proyecto «{{detail}}» un gato jefe, que repartirá sus tareas a partir de ahora",
+                    "open_session": "dejar que «{{by}}» invoque otro familiar ({{role}}) para esta tarea: {{detail}}",
+                    "open_beside": "invocar otro familiar ({{role}}) para esta tarea junto al que está ocupado: {{detail}}",
+                    "plugin_run": "ejecutar el código del plugin {{detail}} que escribe un familiar (comprobarlo, iniciarlo o recargarlo)",
+                    "plugin_dependencies": "instalar estos paquetes de Python para un plugin que escribe un familiar: {{detail}}",
+                    "open_session_team": "dejar que «{{by}}» forme un equipo de {{count}} familiares para esta tarea ({{detail}})",
+                    "staffing_merge": "a propuesta de «{{by}}», fusionar «{{member}}» en «{{into}}», que se queda con todo lo que hizo: {{detail}}",
+                    "staffing_retire": "a propuesta de «{{by}}», retirar «{{member}}» a la biblioteca de familiares: {{detail}}",
+                    "staffing_duty": "a propuesta de «{{by}}», cambiar el rol de «{{member}}» a {{role}}: {{detail}}",
+                    "staffing_project": "a propuesta de «{{by}}», convertir su trabajo en el proyecto «{{member}}»: {{detail}}",
+                    "cron_schedule": "cambiar una tarea programada: {{detail}}",
+                    "plugin_entry": "llamar a {{detail}}",
+                    "other": "usar {{detail}}",
+                    "enable_browser": "activar el control del navegador",
+                    "enable_headless_browser": "activar el navegador sin cabeza",
+                    "enable_keyboard_mouse": "activar el control de teclado y ratón",
+                    "enable_plugins": "activar los plugins de usuario"
+                }
             }
         },
         "taskOutcome": {
@@ -5032,14 +5085,17 @@
                 "inspector": "Gato capataz",
                 "planner": "Gato estratega",
                 "general": "Gato currante",
-                "messenger": "Gato mensajero"
+                "messenger": "Gato mensajero",
+                "shadow": "Doble"
             }
         },
         "hudNotice": {
             "modelWindowReminder": "El modelo «{{model}}» admite menos contexto que los {{was}} tokens con los que se contaba, así que NekoPower ha pasado por sí mismo a contar con {{window}} tokens para él. Más adelante tendrás que fijar por tu cuenta la longitud de contexto de este modelo; todavía no hay pantalla para cambiar ese número.",
+            "usageLimitStopped": "Esta tarea llegó al límite de gasto fijado para una tarea ({{used}} tokens gastados) y el usuario no permitió seguir, así que se detuvo. El familiar no entregó un resultado en los pocos pasos que se le dejaron para ello; hasta dónde llegó puede verse en sus informes anteriores y en los archivos que dejó.",
             "taskFailed": {
                 "start": "El familiar no pudo empezar.",
                 "run": "El familiar se detuvo a mitad por un error.",
+                "hostRestart": "NekoPower se reinició a mitad de esto, así que no se terminó.",
                 "model_key": "El proveedor rechazó la clave API del modelo que usó el familiar: puede ser incorrecta, haber caducado o no tener acceso a este modelo. Revisa la clave de ese modelo en los ajustes de API.",
                 "model_quota": "El proveedor del modelo que usó el familiar indica que se agotó la cuota o el saldo. Recárgalo o cambia a otra API y vuelve a intentarlo.",
                 "error": " Error: {{detail}}",

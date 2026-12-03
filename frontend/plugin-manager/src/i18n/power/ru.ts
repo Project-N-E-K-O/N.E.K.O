@@ -832,6 +832,19 @@ const messages: PowerMessages = {
     copy: 'Копировать',
     copied: 'Скопировано',
     planPreview: 'Полный текст плана',
+    planApproval: {
+      header: 'Согласование плана',
+      titleWithSteps: 'Согласование плана: {title} (шагов: {steps})',
+      titleOnly: 'Согласование плана: {title}',
+      stepsOnly: 'Согласование плана (шагов: {steps})',
+      fallbackQuestion: 'Проверьте план: {path}',
+      approveKeepLabel: 'Одобрить и сохранить контекст (рекомендуется)',
+      approveKeepDesc: 'Снять блокировку записи и выполнить план, сохранив текущий контекст исследования.',
+      approveClearLabel: 'Одобрить и очистить контекст исследования',
+      approveClearDesc: 'Снять блокировку записи, очистить лишнюю историю исследования и начать реализацию начисто по плану.',
+      reviseLabel: 'Запросить правки',
+      reviseDesc: 'Оставить режим планирования активным, чтобы фамильяр доработал план перед правками.',
+    },
     treeNote: 'В собственной копии, по окончании сливается в папку проекта',
     staffing: {
       leader_host: 'Назначить проекту «{project}» кота-вожака? Дальше он будет распределять задачи проекта.',
@@ -1253,6 +1266,7 @@ const messages: PowerMessages = {
       on: 'Вкл.',
       off: 'Выкл.',
       empty: '(пусто)',
+      default: 'По умолчанию',
     },
     badges: {
       restartsSession: 'Перезапуск сессии',
@@ -1327,6 +1341,15 @@ const messages: PowerMessages = {
       persona_preset: 'Пресет характера',
       display_name: 'Имя',
       mode: 'Режим',
+    },
+    presets: {
+      frail_younger_sister: 'Болезненная младшая сестра',
+      empathetic_older_sister: 'Понимающая старшая сестра',
+      sharp_tongued_junior: 'Острая на язык младшекурсница',
+      chaotic_online_friend: 'Хаотичная подруга из сети',
+      classic_genki: 'Классическая энергичная неко',
+      tsundere_helper: 'Цундере-помощница',
+      elegant_butler: 'Элегантный дворецкий',
     },
     pending: {
       title: 'Ожидают подтверждения ({count})',
