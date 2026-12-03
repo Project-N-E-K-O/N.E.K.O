@@ -65,7 +65,7 @@ This repository stores machine-readable engineering rules and domain guides unde
 
 - Follow existing patterns in the file you're editing
 - All user-facing UI strings must use i18n and update all **8 locales** in lockstep (`zh-CN`, `zh-TW`, `en`, `ja`, `ko`, `ru`, `es`, `pt`)
-- **Frontend vs. backend i18n boundary**: put all frontend UI copy (button labels, form field/option labels, card titles/hints, Toast/HUD notices, user-facing API error/validation messages) in frontend locale bundles (`static/locales/*.json` or `frontend/plugin-manager/src/i18n/`). Do **not** place frontend UI copy in backend Python modules or `config/prompts/prompts_*.py` — backend endpoints should return stable structured keys (`error_code` / `key` / `choice` / `reason`) + interpolation params (and an optional single-language English fallback). `config/prompts/prompts_*.py` is reserved for LLM prompts, character lines, persisted backend text, and standalone non-SPA callback pages (enforced by `scripts/check_prompt_hygiene.py`).
+- **Frontend vs. backend i18n boundary**: put all frontend UI copy (button labels, form field/option labels, card titles/hints, Toast/HUD notices, user-facing API error/validation messages) in frontend locale bundles (`static/locales/*.json` or `frontend/plugin-manager/src/i18n/`). Do **not** place frontend UI copy in backend Python modules or `config/prompts/prompts_*.py` — backend endpoints should return stable structured keys (`error_code` / `key` / `choice` / `reason`) + interpolation params (and an optional single-language English fallback). `config/prompts/prompts_*.py` is reserved for LLM prompts, character lines, persisted backend text, and standalone non-SPA callback pages. (`scripts/check_prompt_hygiene.py` provides a heuristic CI guardrail covering multi-language dicts outside `config/`, UI naming/HTML in `config/prompts/`, and `HTTPException`/UI payload references to `config.prompts`; plain single-language strings still rely on code review.)
 - Add comments only where the logic isn't self-evident
 
 ## Required Reports in the PR Description
@@ -160,7 +160,7 @@ main_server 和 agent_server 分开启动时，两个进程要拿到同一个工
 
 - 遵循所修改文件的现有风格
 - 所有面向用户的界面文案需接入 i18n，并同步更新全部 **8 种语言**（`zh-CN`、`zh-TW`、`en`、`ja`、`ko`、`ru`、`es`、`pt`）
-- **前后端多语言归属边界**：前端界面展示文案（按钮标签、表单字段/选项名、卡片标题与提示、Toast / HUD 通知、API 面向用户的错误与校验文案）一律放在前端 locale 包（`static/locales/*.json` 或 `frontend/plugin-manager/src/i18n/`），**不要**塞进后端 Python 模块或 `config/prompts/prompts_*.py`；后端只返回稳定结构化标识（`error_code` / `key` / `choice` / `reason`）+ 插值参数（及必要时的单语英文 fallback）。`config/prompts/prompts_*.py` 仅用于 LLM prompt、角色口吻台词、后端持久化文本和无前端 SPA 承载的独立回调页（由 `scripts/check_prompt_hygiene.py` 把关）。
+- **前后端多语言归属边界**：前端界面展示文案（按钮标签、表单字段/选项名、卡片标题与提示、Toast / HUD 通知、API 面向用户的错误与校验文案）一律放在前端 locale 包（`static/locales/*.json` 或 `frontend/plugin-manager/src/i18n/`），**不要**塞进后端 Python 模块或 `config/prompts/prompts_*.py`；后端只返回稳定结构化标识（`error_code` / `key` / `choice` / `reason`）+ 插值参数（及必要时的单语英文 fallback）。`config/prompts/prompts_*.py` 仅用于 LLM prompt、角色口吻台词、后端持久化文本和无前端 SPA 承载的独立回调页（`scripts/check_prompt_hygiene.py` 提供启发式 CI 防线，覆盖非 `config/` 下的多语言字典、`config/prompts/` 中的 UI 命名/HTML 片段及路由将 `config.prompts` 直接塞进 `HTTPException`/UI 载荷的写法；纯单语字符串仍需人工评审把关）。
 - 仅在逻辑不自明时添加注释
 
 ## PR 描述里的必填报告

@@ -252,6 +252,12 @@ def test_prompt_ui_copy_function_body_noqa_does_not_suppress_function_name(tmp_p
             "    from config.prompts.prompts_self_settings import RESULT_CARD_FAILED\n"
             '    return {"ui_error": RESULT_CARD_FAILED[lang]}\n'
         ),
+        (
+            "from fastapi import HTTPException\n"
+            "from config.prompts import prompts_sys as ps\n"
+            "def route(lang: str):\n"
+            "    raise HTTPException(status_code=400, detail=ps.AGENT_TASKS_HEADER[lang])\n"
+        ),
     ],
 )
 def test_prompt_ui_copy_catches_router_http_exception_and_ui_payload_refs(
@@ -291,6 +297,39 @@ def test_prompt_ui_copy_catches_router_http_exception_and_ui_payload_refs(
         ),
         (
             "from fastapi import HTTPException\n"
+            "from config.prompts import prompts_sys as ps\n"
+            "def route(lang: str):\n"
+            '    raise HTTPException(status_code=400, detail=f"unsupported {ps.normalize_sys_prompt_locale(lang)}")\n'
+        ),
+        (
+            "from fastapi import HTTPException\n"
+            "import config.prompts.prompts_sys as ps\n"
+            "def route(lang: str):\n"
+            '    raise HTTPException(status_code=400, detail=f"unsupported {ps.normalize_sys_prompt_locale(lang)}")\n'
+        ),
+        (
+            "from fastapi import HTTPException\n"
+            "def helper(lang: str):\n"
+            "    from config.prompts.prompts_self_settings import RESULT_CARD_FAILED\n"
+            "    return RESULT_CARD_FAILED[lang]\n"
+            "def unrelated(RESULT_CARD_FAILED: str):\n"
+            "    raise HTTPException(status_code=400, detail=RESULT_CARD_FAILED)\n"
+        ),
+        (
+            "from fastapi import HTTPException\n"
+            "from config.prompts import prompts_sys as ps\n"
+            "def unrelated(ps):\n"
+            "    raise HTTPException(status_code=400, detail=ps.message)\n"
+        ),
+        (
+            "from fastapi import HTTPException\n"
+            "from config.prompts.prompts_self_settings import RESULT_CARD_FAILED\n"
+            "def route():\n"
+            '    RESULT_CARD_FAILED = "Invalid input"\n'
+            "    raise HTTPException(status_code=400, detail=RESULT_CARD_FAILED)\n"
+        ),
+        (
+            "from fastapi import HTTPException\n"
             "from config.prompts.prompts_sys import _loc\n"
             "def route(lang: str):\n"
             "    raise HTTPException(400, detail=_loc({}, lang))  # noqa: PROMPT_UI_COPY\n"
@@ -307,6 +346,22 @@ def test_prompt_ui_copy_allows_structured_keys_and_llm_usage_in_routers(
 
     violations, _stats = mod.scan_paths([router_file])
     assert violations == []
+
+
+def test_external_nested_config_prompts_targets_preserve_prompt_config_mode(tmp_path: Path) -> None:
+    mod = _load_hygiene_module()
+    nested_dir = tmp_path / "project" / "config" / "prompts" / "nested"
+    nested_dir.mkdir(parents=True)
+    cards = nested_dir / "cards.py"
+    cards.write_text('CONFIRM_BUTTON_LABEL = "Save"\n', encoding="utf-8")
+
+    # Scanning the explicit file, its nested subdirectory, or the project root
+    # must all classify the file under prompt_config mode and flag PROMPT_UI_COPY.
+    for target in (cards, nested_dir, tmp_path / "project"):
+        violations, stats = mod.scan_paths([target])
+        assert stats["prompt_config_files"] == 1
+        assert len(violations) == 1
+        assert violations[0][3] == mod.CODE_UI_COPY
 
 
 def test_inline_prompt_non_en_still_triggers_and_main_cli_reports_cleanly(

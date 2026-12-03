@@ -366,50 +366,88 @@ def _dotted_name(node: ast.AST) -> str | None:
     return None
 
 
-def _collect_prompt_imports(tree: ast.Module) -> tuple[set[str], set[str]]:
-    """Collect local symbol names and module prefixes imported from ``config.prompts``.
+class _PromptScope:
+    """Lexical scope bindings for ``config.prompts`` import resolution."""
 
-    Excludes pure locale-normalization helpers (``normalize_*``) so referencing
-    a normalized language code does not false-positive as localized UI prose.
+    def __init__(self) -> None:
+        self.prompt_syms: set[str] = set()
+        self.prompt_mod_prefixes: set[str] = set()
+        self.prompt_mod_aliases: set[str] = set()
+        self.shadowed: set[str] = set()
+
+
+def _bind_target_names(target: ast.AST) -> Iterator[str]:
+    """Yield every plain ``Name`` identifier bound by an assignment/target AST."""
+    if isinstance(target, ast.Name):
+        yield target.id
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for elt in target.elts:
+            yield from _bind_target_names(elt)
+    elif isinstance(target, ast.Starred):
+        yield from _bind_target_names(target.value)
+
+
+def _function_arg_names(args: ast.arguments) -> set[str]:
+    names = {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
+    if args.vararg is not None:
+        names.add(args.vararg.arg)
+    if args.kwarg is not None:
+        names.add(args.kwarg.arg)
+    return names
+
+
+def _resolve_dotted_prompt_ref(dotted: str, scopes: list[_PromptScope]) -> tuple[bool, str | None]:
+    """Resolve a dotted attribute chain against active lexical scopes.
+
+    Returns ``(handled, ref)``:
+    - ``(True, ref)`` when ``dotted`` refers to a non-exempt ``config.prompts`` symbol;
+    - ``(True, None)`` when ``dotted`` is explicitly exempt (e.g. ``normalize_*``)
+      or its root identifier is shadowed by a non-prompt local binding;
+    - ``(False, None)`` when ``dotted`` is unrelated to ``config.prompts``.
     """
-    prompt_syms: set[str] = set()
-    prompt_mod_prefixes: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            mod = node.module or ""
-            if mod == "config.prompts" or mod.startswith("config.prompts."):
-                for alias in node.names:
-                    if alias.name == "*" or alias.name.startswith("normalize_"):
-                        continue
-                    prompt_syms.add(alias.asname or alias.name)
-            elif mod == "config":
-                for alias in node.names:
-                    if alias.name == "prompts":
-                        prompt_mod_prefixes.add(alias.asname or "prompts")
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name == "config.prompts" or alias.name.startswith("config.prompts."):
-                    prompt_mod_prefixes.add(alias.asname or alias.name)
-    return prompt_syms, prompt_mod_prefixes
+    root = dotted.split(".", 1)[0]
+    tail = dotted.rsplit(".", 1)[-1]
+    for scope in reversed(scopes):
+        for prefix in scope.prompt_mod_prefixes:
+            if dotted == prefix or dotted.startswith(prefix + "."):
+                if dotted != prefix and tail.startswith("normalize_"):
+                    return True, None
+                return True, dotted
+        if root in scope.prompt_syms:
+            return True, dotted
+        if root in scope.shadowed:
+            return True, None
+    return False, None
 
 
-def _find_prompt_ref(
-    expr: ast.AST,
-    prompt_syms: set[str],
-    prompt_mod_prefixes: set[str],
-) -> str | None:
-    """Return the first symbol/attribute referencing ``config.prompts`` inside ``expr``."""
-    for sub in ast.walk(expr):
-        if isinstance(sub, ast.Attribute):
-            dotted = _dotted_name(sub)
-            if dotted:
-                for prefix in prompt_mod_prefixes:
-                    if dotted.startswith(prefix + "."):
-                        tail = dotted.rsplit(".", 1)[-1]
-                        if not tail.startswith("normalize_"):
-                            return dotted
-        elif isinstance(sub, ast.Name) and sub.id in prompt_syms:
-            return sub.id
+def _resolve_name_prompt_ref(name: str, scopes: list[_PromptScope]) -> str | None:
+    """Resolve a bare ``Name`` against active lexical scopes."""
+    for scope in reversed(scopes):
+        if name in scope.prompt_syms or name in scope.prompt_mod_aliases:
+            return name
+        if name in scope.shadowed:
+            return None
+    return None
+
+
+def _find_prompt_ref(expr: ast.AST, scopes: list[_PromptScope]) -> str | None:
+    """Return the first non-exempt ``config.prompts`` reference inside ``expr``."""
+    if isinstance(expr, ast.Attribute):
+        dotted = _dotted_name(expr)
+        if dotted is not None:
+            handled, ref = _resolve_dotted_prompt_ref(dotted, scopes)
+            if handled:
+                return ref
+        # Fallback for attribute chains rooted in calls/subscripts, e.g. f(X).attr.
+        return _find_prompt_ref(expr.value, scopes)
+
+    if isinstance(expr, ast.Name):
+        return _resolve_name_prompt_ref(expr.id, scopes)
+
+    for child in ast.iter_child_nodes(expr):
+        ref = _find_prompt_ref(child, scopes)
+        if ref is not None:
+            return ref
     return None
 
 
@@ -421,15 +459,199 @@ class PromptHygieneChecker(ast.NodeVisitor):
         self.source_lines = source_lines
         self.violations: list[tuple[int, int, str, str]] = []
         self.nested_i18n_hits: list[tuple[int, int, list[str]]] = []
-        self._prompt_syms: set[str] = set()
-        self._prompt_mod_prefixes: set[str] = set()
+        self._scopes: list[_PromptScope] = []
         self._in_i18n_dict_depth = 0
 
+    def _has_active_prompt_imports(self) -> bool:
+        return any(
+            s.prompt_syms or s.prompt_mod_prefixes or s.prompt_mod_aliases
+            for s in self._scopes
+        )
+
+    def _current_scope(self) -> _PromptScope:
+        return self._scopes[-1]
+
+    def _record_shadowed(self, names: Iterable[str]) -> None:
+        scope = self._current_scope()
+        for name in names:
+            scope.prompt_syms.discard(name)
+            scope.prompt_mod_aliases.discard(name)
+            scope.prompt_mod_prefixes = {
+                p for p in scope.prompt_mod_prefixes if p.split(".", 1)[0] != name
+            }
+            scope.shadowed.add(name)
+
     def visit_Module(self, node: ast.Module) -> None:
-        self._prompt_syms, self._prompt_mod_prefixes = _collect_prompt_imports(node)
+        self._scopes.append(_PromptScope())
+        try:
+            for stmt in node.body:
+                self._check_module_assign(stmt)
+                self.visit(stmt)
+        finally:
+            self._scopes.pop()
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        scope = self._current_scope()
+        mod = node.module or ""
+        if mod == "config.prompts":
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                local = alias.asname or alias.name
+                scope.shadowed.discard(local)
+                scope.prompt_mod_prefixes.add(local)
+                scope.prompt_mod_aliases.add(local)
+        elif mod.startswith("config.prompts."):
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                local = alias.asname or alias.name
+                if alias.name.startswith("normalize_"):
+                    self._record_shadowed((local,))
+                else:
+                    scope.shadowed.discard(local)
+                    scope.prompt_syms.add(local)
+        elif mod == "config":
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                local = alias.asname or alias.name
+                if alias.name == "prompts":
+                    scope.shadowed.discard(local)
+                    scope.prompt_mod_prefixes.add(local)
+                    scope.prompt_mod_aliases.add(local)
+                else:
+                    self._record_shadowed((local,))
+        else:
+            self._record_shadowed(
+                alias.asname or alias.name.split(".", 1)[0]
+                for alias in node.names
+                if alias.name != "*"
+            )
+
+    def visit_Import(self, node: ast.Import) -> None:
+        scope = self._current_scope()
+        for alias in node.names:
+            if alias.name == "config.prompts" or alias.name.startswith("config.prompts."):
+                if alias.asname:
+                    scope.shadowed.discard(alias.asname)
+                    scope.prompt_mod_prefixes.add(alias.asname)
+                    scope.prompt_mod_aliases.add(alias.asname)
+                else:
+                    scope.shadowed.discard("config")
+                    scope.prompt_mod_prefixes.add(alias.name)
+            else:
+                local = alias.asname or alias.name.split(".", 1)[0]
+                self._record_shadowed((local,))
+
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for default in (*node.args.defaults, *node.args.kw_defaults):
+            if default is not None:
+                self.visit(default)
+        if node.returns is not None:
+            self.visit(node.returns)
+        scope = _PromptScope()
+        scope.shadowed.update(_function_arg_names(node.args))
+        self._scopes.append(scope)
+        try:
+            for stmt in node.body:
+                self.visit(stmt)
+        finally:
+            self._scopes.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_function(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_function(node)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        for default in (*node.args.defaults, *node.args.kw_defaults):
+            if default is not None:
+                self.visit(default)
+        scope = _PromptScope()
+        scope.shadowed.update(_function_arg_names(node.args))
+        self._scopes.append(scope)
+        try:
+            self.visit(node.body)
+        finally:
+            self._scopes.pop()
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for base in node.bases:
+            self.visit(base)
+        for kw in node.keywords:
+            self.visit(kw)
+        self._scopes.append(_PromptScope())
+        try:
+            for stmt in node.body:
+                self.visit(stmt)
+        finally:
+            self._scopes.pop()
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self.visit(node.value)
+        rhs_has_prompt = (
+            self._has_active_prompt_imports()
+            and _find_prompt_ref(node.value, self._scopes) is not None
+        )
+        if not rhs_has_prompt:
+            for target in node.targets:
+                self._record_shadowed(_bind_target_names(target))
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if node.value is not None:
+            self.visit(node.value)
+            rhs_has_prompt = (
+                self._has_active_prompt_imports()
+                and _find_prompt_ref(node.value, self._scopes) is not None
+            )
+            if not rhs_has_prompt:
+                self._record_shadowed(_bind_target_names(node.target))
+
+    def visit_For(self, node: ast.For) -> None:
+        self.visit(node.iter)
+        self._record_shadowed(_bind_target_names(node.target))
         for stmt in node.body:
-            self._check_module_assign(stmt)
-        self.generic_visit(node)
+            self.visit(stmt)
+        for stmt in node.orelse:
+            self.visit(stmt)
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self.visit(node.iter)
+        self._record_shadowed(_bind_target_names(node.target))
+        for stmt in node.body:
+            self.visit(stmt)
+        for stmt in node.orelse:
+            self.visit(stmt)
+
+    def visit_With(self, node: ast.With) -> None:
+        for item in node.items:
+            self.visit(item.context_expr)
+            if item.optional_vars is not None:
+                self._record_shadowed(_bind_target_names(item.optional_vars))
+        for stmt in node.body:
+            self.visit(stmt)
+
+    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
+        for item in node.items:
+            self.visit(item.context_expr)
+            if item.optional_vars is not None:
+                self._record_shadowed(_bind_target_names(item.optional_vars))
+        for stmt in node.body:
+            self.visit(stmt)
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        if node.type is not None:
+            self.visit(node.type)
+        if node.name:
+            self._record_shadowed((node.name,))
+        for stmt in node.body:
+            self.visit(stmt)
 
     def _check_module_assign(self, stmt: ast.AST) -> None:
         if isinstance(stmt, ast.Assign):
@@ -463,7 +685,7 @@ class PromptHygieneChecker(ast.NodeVisitor):
                 elif kw.arg == "messages":
                     self._scan_prompt_args(kw.value)
 
-        if method == "HTTPException" and (self._prompt_syms or self._prompt_mod_prefixes):
+        if method == "HTTPException" and self._has_active_prompt_imports():
             detail_expr: ast.AST | None = None
             if len(node.args) >= 2:
                 detail_expr = node.args[1]
@@ -472,7 +694,7 @@ class PromptHygieneChecker(ast.NodeVisitor):
                     detail_expr = kw.value
                     break
             if detail_expr is not None:
-                ref = _find_prompt_ref(detail_expr, self._prompt_syms, self._prompt_mod_prefixes)
+                ref = _find_prompt_ref(detail_expr, self._scopes)
                 if ref is not None:
                     self._flag_ui_copy_usage(
                         node,
@@ -523,11 +745,11 @@ class PromptHygieneChecker(ast.NodeVisitor):
     # Rule i18n: dict literal that looks like a flat or nested language map,
     # plus UI payload dict keys populated from config.prompts.
     def visit_Dict(self, node: ast.Dict) -> None:
-        if self._prompt_syms or self._prompt_mod_prefixes:
+        if self._has_active_prompt_imports():
             for k, v in zip(node.keys, node.values):
                 kname = _const_str(k)
                 if kname in UI_PAYLOAD_KEYS and v is not None:
-                    ref = _find_prompt_ref(v, self._prompt_syms, self._prompt_mod_prefixes)
+                    ref = _find_prompt_ref(v, self._scopes)
                     if ref is not None:
                         self._flag_ui_copy_usage(
                             v,
@@ -706,20 +928,22 @@ def _rel_to_repo_posix(path: Path) -> str | None:
 
 
 def _is_under_config_prompts(path: Path, base_root: Path) -> bool:
-    """Return True if ``path`` sits under a ``config/prompts`` tree."""
+    """Return True if ``path`` sits under a ``config/prompts`` tree.
+
+    For files inside the repository, checks the repo-relative path. For explicit
+    external targets (e.g. ``/tmp/project/config/prompts/nested/cards.py`` or
+    scanning ``nested/`` directly), inspects the resolved directory ancestors so
+    deep subtrees remain classified as prompt-config modules while directory
+    exclusion still operates strictly on relative path segments.
+    """
+    del base_root  # kept for call-site symmetry with _is_excluded_*
     rel_repo = _rel_to_repo_posix(path)
     if rel_repo is not None:
         return rel_repo.startswith("config/prompts/")
 
-    # External path (e.g. pytest tmp_path): inspect parts from base_root's
-    # parent/self down so temp directory ancestors never affect classification.
-    try:
-        rel_parts = path.resolve().relative_to(base_root.resolve()).parts
-    except ValueError:
-        rel_parts = path.parts
-    combined = tuple(base_root.parts[-2:]) + rel_parts
-    for idx in range(len(combined) - 1):
-        if combined[idx] == "config" and combined[idx + 1] == "prompts":
+    parent_parts = path.resolve().parent.parts
+    for idx in range(len(parent_parts) - 1):
+        if parent_parts[idx] == "config" and parent_parts[idx + 1] == "prompts":
             return True
     return False
 

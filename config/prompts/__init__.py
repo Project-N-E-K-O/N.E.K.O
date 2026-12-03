@@ -24,5 +24,7 @@ Scope boundary:
   structured keys (``error_code`` / ``key`` / ``choice`` / ``reason``) plus
   interpolation params (and an optional single-language English fallback).
 
-Enforced statically by ``scripts/check_prompt_hygiene.py``.
+Heuristic static guardrail: ``scripts/check_prompt_hygiene.py`` checks UI naming
+and HTML snippets in ``config/prompts/`` as well as ``HTTPException``/UI payload
+references to ``config.prompts`` (plain single-language strings still rely on review).
 """

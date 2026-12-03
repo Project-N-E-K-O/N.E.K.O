@@ -40,7 +40,7 @@ prefix 付き `APIRouter` では、文字どおりのサイトルートを除き
 
 ## Prompt と i18n
 
-フロントエンドの UI 文言（ボタンラベル、フォーム／選択肢ラベル、カードタイトル／ヒント、Toast／HUD 通知、ユーザー向け API エラー）はフロントエンドの locale バンドル（`static/locales/*.json` または `frontend/plugin-manager/src/i18n/`）に置き、バックエンドからは安定した構造化キーと補間パラメーターのみを返します。`config/prompts/prompts_*.py` は LLM prompt、キャラクター台詞、バックエンド永続テキスト、SPA を伴わない独立コールバックページ専用とし（`scripts/check_prompt_hygiene.py` で静的検査）、prompt budget／temperature の検査に従います。system prompt の翻訳では `======以上为` をそのまま保持します。
+フロントエンドの UI 文言（ボタンラベル、フォーム／選択肢ラベル、カードタイトル／ヒント、Toast／HUD 通知、ユーザー向け API エラー）はフロントエンドの locale バンドル（`static/locales/*.json` または `frontend/plugin-manager/src/i18n/`）に置き、バックエンドからは安定した構造化キーと補間パラメーター（および必要に応じた単一言語の英語フォールバック）を返します。`config/prompts/prompts_*.py` は LLM prompt、キャラクター台詞、バックエンド永続テキスト、SPA を伴わない独立コールバックページ専用とし、prompt budget／temperature の検査に従います（`scripts/check_prompt_hygiene.py` は `config/` 外の多言語辞書、`config/prompts/` 内の UI 命名／HTML、および `config.prompts` を直接渡す `HTTPException`／UI ペイロードに対するヒューリスティックな CI ガードを提供しますが、単一言語の直接文字列はレビューで確認します）。system prompt の翻訳では `======以上为` をそのまま保持します。
 
 ## Commit と PR
 
