@@ -4984,9 +4984,19 @@ class TaskAgentManager(
                 # closing report: its last words are what it handed over,
                 # and the commission is stuck, not done. Whatever task
                 # agents it started are not waited for.
-                text = str(event.get("text") or "") or await self._usage_stopped_text(commission)
+                event_text = str(event.get("text") or "")
+                if event_text:
+                    text, shown, ui_notice = event_text, None, None
+                else:
+                    text, shown, ui_notice = await self._usage_stopped_notice(commission)
                 await self._end(
-                    commission_id, "blocked", reason=_USAGE_REASON, text=text, result_summary=self._summary(text)
+                    commission_id,
+                    "blocked",
+                    reason=_USAGE_REASON,
+                    text=text,
+                    shown=shown,
+                    ui_notice=ui_notice,
+                    result_summary=self._summary(text),
                 )
             elif commission.status == "working":
                 if self._run_over_in_tree(session, event):

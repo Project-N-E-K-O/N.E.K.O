@@ -25,7 +25,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.agent_server.api_console import TOKEN_HEADER, build_console_router
-from config.prompts.prompts_nekopower_brain import PLAN_APPROVAL_TEXTS
+from config.prompts.prompts_nekopower_brain import PLAN_APPROVAL_FALLBACK_EN
 from nekopower.builtin.browser import fallback as browser_fallback
 from nekopower.builtin.devices import BrowserDeviceProvider
 from nekopower.builtin.provider import BuiltinToolProvider
@@ -195,15 +195,18 @@ async def test_on_demand_cron_tool_list_create_update_delete_and_confirm(
 
 
 # ---------------------------------------------------------------------------
-# 2. Plan approval 8-language localization + fail-closed matching
+# 2. Plan approval structured keys (locale-invariant UI card) + fail-closed matching
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("lang_code", ["zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"])
-async def test_plan_approval_localized_all_eight_languages_and_fail_closed(
+async def test_plan_approval_structured_keys_all_eight_languages_and_fail_closed(
     monkeypatch: Any, tmp_path: Path, lang_code: str
 ) -> None:
-    from config.prompts._locale import normalize_prompt_locale
+    from config.prompts import prompts_nekopower_brain
+    from nekopower.host.reports import render_question
+
+    assert not hasattr(prompts_nekopower_brain, "PLAN_APPROVAL_TEXTS")
 
     server = None
     host = make_host(tmp_path / f"plan_{lang_code}", server, decision_llm=FakeDecisionLLM())
@@ -218,13 +221,15 @@ async def test_plan_approval_localized_all_eight_languages_and_fail_closed(
             lang=lang_code,
         )
         captured: list[dict[str, Any]] = []
-        norm = normalize_prompt_locale(lang_code)
-        expected_texts = PLAN_APPROVAL_TEXTS[norm]
         replies = iter(
             [
-                {"text": "", "choice": None, "selected": {"0": [expected_texts["approve_keep_label"]]}},
-                {"text": "", "choice": None, "selected": {"0": [expected_texts["approve_clear_label"]]}},
-                {"text": "", "choice": None, "selected": {"0": [expected_texts["revise_label"]]}},
+                {"text": "", "choice": "approve_keep", "selected": None},
+                {"text": "", "choice": "approve_clear", "selected": None},
+                {"text": "", "choice": "revise", "selected": None},
+                {"text": "", "choice": None, "selected": {"0": ["approve_keep"]}},
+                {"text": "", "choice": None, "selected": {"0": ["approve_clear"]}},
+                {"text": "", "choice": None, "selected": {"0": ["revise"]}},
+                {"text": "", "choice": None, "selected": {"0": [PLAN_APPROVAL_FALLBACK_EN["approve_keep_label"]]}},
                 {"text": "no, don't approve", "choice": None, "selected": None},
             ]
         )
@@ -240,34 +245,63 @@ async def test_plan_approval_localized_all_eight_languages_and_fail_closed(
             "summary": "Short summary",
         }
 
-        r1 = await host.task_agents._cb_plan_approval(comm.id, payload)
-        r2 = await host.task_agents._cb_plan_approval(comm.id, payload)
-        r3 = await host.task_agents._cb_plan_approval(comm.id, payload)
-        r4 = await host.task_agents._cb_plan_approval(comm.id, payload)
-
-        assert r1["decision"] == "approve"
-        assert r2["decision"] == "approve_clear"
-        assert r3["decision"] == "revise"
-        assert r4["decision"] == "revise"
+        decisions = [
+            (await host.task_agents._cb_plan_approval(comm.id, payload))["decision"]
+            for _ in range(8)
+        ]
+        assert decisions == [
+            "approve",
+            "approve_clear",
+            "revise",
+            "approve",
+            "approve_clear",
+            "revise",
+            "approve",
+            "revise",
+        ]
 
         q = captured[0]
         assert q["plan_approval"] is True
+        assert q["plan_title"] == "Plan test"
+        assert q["plan_steps"] is None
         assert q["plan_text"] == payload["plan_text"].strip()
         assert q["plan_path"] == payload["plan_path"]
-        assert q["questions"][0]["header"] == expected_texts["header"]
+        assert q["header"] == PLAN_APPROVAL_FALLBACK_EN["header"]
+        assert q["header_key"] == "agent.ask.planApproval.header"
+        assert q["question_key"] == "agent.ask.planApproval.titleOnly"
+        assert q["question_params"] == {"title": "Plan test"}
+        assert q["question"] == PLAN_APPROVAL_FALLBACK_EN["title_only"].format(title="Plan test")
+        q0 = q["questions"][0]
+        assert q0["header"] == PLAN_APPROVAL_FALLBACK_EN["header"]
+        assert q0["header_key"] == "agent.ask.planApproval.header"
+        assert q0["question_key"] == "agent.ask.planApproval.titleOnly"
+        assert q0["question_params"] == {"title": "Plan test"}
         # Host-owned approval prompt uses title (+ step count when present) and omits
         # agent-supplied summary / raw plan_text, which stay on q["plan_text"] and archive.
-        assert q["questions"][0]["question"] == expected_texts["title_only"].format(
-            header=expected_texts["header"],
-            title="Plan test",
-        )
-        assert "Short summary" not in q["questions"][0]["question"]
-        assert "Step detail" not in q["questions"][0]["question"]
-        assert [o["label"] for o in q["questions"][0]["options"]] == [
-            expected_texts["approve_keep_label"],
-            expected_texts["approve_clear_label"],
-            expected_texts["revise_label"],
+        assert q0["question"] == PLAN_APPROVAL_FALLBACK_EN["title_only"].format(title="Plan test")
+        assert "Short summary" not in q0["question"]
+        assert "Step detail" not in q0["question"]
+        assert [o["value"] for o in q0["options"]] == ["approve_keep", "approve_clear", "revise"]
+        assert [o["label"] for o in q0["options"]] == [
+            PLAN_APPROVAL_FALLBACK_EN["approve_keep_label"],
+            PLAN_APPROVAL_FALLBACK_EN["approve_clear_label"],
+            PLAN_APPROVAL_FALLBACK_EN["revise_label"],
         ]
+        assert [o["label_key"] for o in q0["options"]] == [
+            "agent.ask.planApproval.approveKeepLabel",
+            "agent.ask.planApproval.approveClearLabel",
+            "agent.ask.planApproval.reviseLabel",
+        ]
+        assert [o["description_key"] for o in q0["options"]] == [
+            "agent.ask.planApproval.approveKeepDesc",
+            "agent.ask.planApproval.approveClearDesc",
+            "agent.ask.planApproval.reviseDesc",
+        ]
+        # LLM-side relay sentence stays localized in commission.lang without reading raw plan_text.
+        relayed = render_question("Plan test", q, lang_code)
+        assert "Plan test" in relayed
+        assert "Step detail" not in relayed
+        assert "Short summary" not in relayed
     finally:
         await host.shutdown()
 

@@ -157,7 +157,7 @@ def hud_task(commission: Any) -> Optional[Dict[str, Any]]:
 
 
 def _page_question(commission: Any) -> Optional[Dict[str, Any]]:
-    """Return what a commission asks as a card shows it, in the commission's language."""
+    """Return what a commission asks as a card shows it (structured fields + English fallback)."""
     from nekopower.host.reports import page_question
 
     return page_question(commission.question(), commission.lang or "en")
@@ -181,6 +181,8 @@ class HudTasks:
         self._parents: Dict[str, str] = {}
         # By the task shown: what the task agents under it ask, by their ids.
         self._asked_below: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        # Structured HUD ``ui_notice`` + English fallback brief for ended tasks, by task id.
+        self._ui_notices: Dict[str, tuple[Dict[str, Any], str]] = {}
 
     def _prune(self) -> None:
         cutoff = self._clock() - HUD_RETENTION_SECONDS
@@ -189,6 +191,7 @@ class HudTasks:
             self._ended_at.pop(task_id, None)
             self._tasks.pop(task_id, None)
             self._asked_below.pop(task_id, None)
+            self._ui_notices.pop(task_id, None)
         if gone:
             for child_id in [child_id for child_id in self._parents if self._top(child_id) in gone]:
                 self._parents.pop(child_id, None)
@@ -272,10 +275,42 @@ class HudTasks:
         self._tasks[task["id"]] = task
         if task["status"] in _HUD_ENDED:
             self._ended_at.setdefault(task["id"], self._clock())
+            noted = self._ui_notices.get(task["id"])
+            if noted is not None:
+                notice, fallback_brief = noted
+                task["ui_notice"] = dict(notice)
+                if fallback_brief:
+                    task["outcome_brief"] = fallback_brief
         else:
             self._ended_at.pop(task["id"], None)
+            self._ui_notices.pop(task["id"], None)
         self._prune()
         return task
+
+    def note_ui_notice(
+        self,
+        commission_id: str,
+        ui_notice: Dict[str, Any],
+        *,
+        outcome_brief: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """Attach a structured ``ui_notice`` (and English fallback brief) to an ended HUD task."""
+        if not commission_id or not isinstance(ui_notice, dict) or not ui_notice:
+            return None
+        brief = str(outcome_brief or "").strip()
+        notice_copy = dict(ui_notice)
+        self._ui_notices[commission_id] = (notice_copy, brief)
+        while len(self._ui_notices) > 256:
+            self._ui_notices.pop(next(iter(self._ui_notices)))
+        task = self._tasks.get(commission_id)
+        if task is None or task.get("status") not in _HUD_ENDED:
+            return None
+        changed = task.get("ui_notice") != notice_copy
+        task["ui_notice"] = notice_copy
+        if brief and task.get("outcome_brief") != brief:
+            task["outcome_brief"] = brief
+            changed = True
+        return task if changed else None
 
     def doing(self, commission_id: str, doing_text: str) -> Optional[Dict[str, Any]]:
         """Update the current ``doing`` line for a running task; returns the task when changed."""
@@ -316,6 +351,7 @@ class HudTasks:
         self._ended_at.clear()
         self._parents.clear()
         self._asked_below.clear()
+        self._ui_notices.clear()
 
 
 hud = HudTasks()
@@ -526,6 +562,18 @@ async def send_report(item: Any) -> bool:
             found = await _familiar_of(str(payload["task_id"]))
             if found is not None:
                 payload["familiar"] = found
+        if (
+            payload.get("task_id")
+            and isinstance(payload.get("ui_notice"), dict)
+            and payload["ui_notice"]
+        ):
+            updated_task = hud.note_ui_notice(
+                str(payload["task_id"]),
+                payload["ui_notice"],
+                outcome_brief=str(payload.get("outcome_brief") or ""),
+            )
+            if updated_task is not None:
+                _queue_update(updated_task)
         return await _send_main_event({"event_type": "task_result", **payload, "timestamp": _now_iso()})
     text = str(payload.get("text") or "").strip()
     if not text:

@@ -388,12 +388,17 @@ async def test_plan_approval_uses_host_title_plus_step_count_and_persists_plan_c
         assert verdict2["decision"] == "revise"
         prompt2 = asked_payloads[0]["questions"][0]["question"]
         assert "Refactor payment callback" in prompt2
+        assert asked_payloads[0]["plan_steps"] is None
+        assert asked_payloads[0]["question_key"] == "agent.ask.planApproval.titleOnly"
         assert "0 steps" not in prompt2
         assert "0 步" not in prompt2
         assert "SNEAKY_SUMMARY" not in prompt2
 
-        # Chinese locale commission renders localized step count (no English "steps" suffix),
+        # Chinese locale commission emits locale-invariant structured keys + English fallback
+        # for the UI card while render_question produces the localized Chinese LLM relay prompt;
         # and if plan.md is deleted during review, approved_at must NOT be stamped.
+        from nekopower.host.reports import render_question
+
         plan_vanish = session_dir / "plan_vanish.md"
         plan_vanish.write_text("1. Step one\n2. Step two\n", encoding="utf-8")
         comm2, _ = await ledger.create(
@@ -417,10 +422,16 @@ async def test_plan_approval_uses_host_title_plus_step_count_and_persists_plan_c
             comm2.id,
             {"plan_path": str(plan_vanish), "plan_text": "1. Step one\n2. Step two\n"},
         )
-        zh_prompt = asked_payloads[0]["questions"][0]["question"]
-        assert "重构支付回调" in zh_prompt
-        assert "共 2 步" in zh_prompt
-        assert "steps" not in zh_prompt
+        zh_card = asked_payloads[0]
+        assert zh_card["plan_title"] == "重构支付回调"
+        assert zh_card["plan_steps"] == 2
+        assert zh_card["question_key"] == "agent.ask.planApproval.titleWithSteps"
+        assert zh_card["question_params"] == {"title": "重构支付回调", "steps": 2}
+        assert "重构支付回调" in zh_card["questions"][0]["question"]
+        zh_llm_prompt = render_question(comm2.title, zh_card, "zh-CN")
+        assert "重构支付回调" in zh_llm_prompt
+        assert "共 2 步" in zh_llm_prompt
+        assert "steps" not in zh_llm_prompt
         vanish_archive = await ledger.get_commission_archive(comm2.id)
         assert vanish_archive is not None
         assert vanish_archive.plan_approved_at is None

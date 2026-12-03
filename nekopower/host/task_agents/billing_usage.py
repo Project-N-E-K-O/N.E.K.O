@@ -1212,15 +1212,31 @@ class BillingUsageMixin:
             self._refused_more.discard(commission.id)
             self._usage_asks.pop(commission.id, None)
 
-    async def _usage_stopped_text(self, commission: Commission) -> str:
-        """Return what she is told of a commission that was put down for what it used, in its language."""
-        from config.prompts.prompts_nekopower_brain import USAGE_LIMIT_STOPPED_TEXT
+    async def _usage_stopped_notice(self, commission: Commission) -> tuple[str, str, dict[str, Any]]:
+        """Return ``(llm_text, shown_en, ui_notice)`` for a commission stopped at its usage limit."""
+        from config.prompts.prompts_nekopower_brain import USAGE_LIMIT_STOPPED_FALLBACK_EN, USAGE_LIMIT_STOPPED_TEXT
         from nekopower.host.reports import tokens_text
         from nekopower.host.task_brain import _texts
 
         standing = await self._ledger.usage_standing(commission.id)
-        used = standing.used if standing is not None else commission.tokens
-        return _texts(USAGE_LIMIT_STOPPED_TEXT, commission.lang or "en").format(used=tokens_text(used))
+        used = tokens_text(standing.used if standing is not None else commission.tokens)
+        llm_text = _texts(USAGE_LIMIT_STOPPED_TEXT, commission.lang or "en").format(used=used)
+        shown = USAGE_LIMIT_STOPPED_FALLBACK_EN.format(used=used)
+        ui_notice = {
+            "parts": [
+                {
+                    "key": "agent.hudNotice.usageLimitStopped",
+                    "params": {"used": used},
+                    "fallback": shown,
+                }
+            ]
+        }
+        return llm_text, shown, ui_notice
+
+    async def _usage_stopped_text(self, commission: Commission) -> str:
+        """Return what she is told of a commission that was put down for what it used, in its language."""
+        llm_text, _shown, _ui_notice = await self._usage_stopped_notice(commission)
+        return llm_text
 
     async def _cb_budget(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
         """Say, before a model request of a session, whether the work it belongs to may use more.
@@ -1610,11 +1626,19 @@ class BillingUsageMixin:
         commission_id = session.commission_id
         commission = await self._ledger.get(commission_id)
         if commission is not None and commission.status in ("working", "waiting_user"):
-            text = await self._usage_stopped_text(commission)
+            text, shown, ui_notice = await self._usage_stopped_notice(commission)
             # Before its run is stopped: what the run says as it stops
             # must not turn it into a stopped one.
             session.wound_up = True
-            await self._end(commission_id, "blocked", reason=_USAGE_REASON, text=text, result_summary=self._summary(text))
+            await self._end(
+                commission_id,
+                "blocked",
+                reason=_USAGE_REASON,
+                text=text,
+                shown=shown,
+                ui_notice=ui_notice,
+                result_summary=self._summary(text),
+            )
             await self._end_what_it_started(commission_id)
         await self._close_session(session)
         return {"stop": True}

@@ -90,68 +90,111 @@ def test_an_answer_is_put_on_record_as_what_was_picked_and_then_the_words(answer
     assert answer_words(answer) == words
 
 
+def test_an_option_can_also_be_picked_by_its_stable_value():
+    questions = [
+        {
+            "id": "plan_decision",
+            "question": "Plan Approval: Ship it",
+            "options": [
+                {"value": "approve_keep", "label": "Approve and keep context (Recommended)"},
+                {"value": "approve_clear", "label": "Approve and clear exploration context"},
+                {"value": "revise", "label": "Request revisions"},
+            ],
+        }
+    ]
+
+    assert _selected(build_answers(questions, "", {"0": ["approve_keep"]})) == [["Approve and keep context (Recommended)"]]
+    assert _selected(build_answers(questions, "", {"0": ["revise"]})) == [["Request revisions"]]
+    assert _selected(build_answers(questions, "", {"0": ["unknown_choice"]})) == [[]]
+
+
 # ---------------------------------------------------------------------------
 # What a card is drawn with
 # ---------------------------------------------------------------------------
 
 
-def test_a_request_for_approval_is_said_in_one_line_of_the_commissions_language():
+def test_a_request_for_approval_emits_structured_fields_and_english_fallback_without_eight_locale_lines():
     question = {"kind": "permission", "id": "q1", "category": "run_command", "detail": {"command": "npm run build"},
                 "options": ["always", "session", "once", "deny"]}
 
     card = page_question(question, "zh-CN")
 
     assert card is not None and card is not question
-    assert "npm run build" in card["line"] and "运行命令" in card["line"]
+    # Locale-invariant: no 8-locale ``lines`` pre-translation, single-language English fallback.
+    assert "lines" not in card
+    assert card["wording"] == "run_command"
+    assert card["subject"] == "npm run build"
+    assert card["subject_cut"] is False
+    assert "subject_parts" not in card
+    assert card["line"] == "run the command npm run build"
     # The answers on offer are the card's buttons, not part of the line.
-    assert "始终" not in card["line"]
+    assert "always" not in card["line"]
     assert card["line_cut"] is False
+    assert page_question(question, "ja") == card
+    assert page_question(question, "en") == card
     assert {key: card[key] for key in question} == question
     assert "line" not in question
 
 
-def test_a_command_too_long_for_the_line_is_said_to_be_cut():
+def test_a_command_too_long_for_the_line_emits_subject_parts_and_english_cut_mark():
+    from config.prompts.prompts_nekopower_brain import PERMISSION_DETAIL_CUT_MARK
+
     long = "echo " + " ".join(f"part-{number}" for number in range(4000))
 
-    card = page_question({"kind": "permission", "category": "run_command", "detail": {"command": long}, "options": ["once", "deny"]}, "en")
+    card = page_question({"kind": "permission", "category": "run_command", "detail": {"command": long}, "options": ["once", "deny"]}, "zh-CN")
 
+    assert card is not None
+    assert "lines" not in card
     assert card["line_cut"] is True
+    assert card["subject_cut"] is True
+    assert isinstance(card["subject_parts"], list) and len(card["subject_parts"]) == 2
+    head, tail = card["subject_parts"]
+    assert head and tail
+    assert card["subject"] == f"{head}{PERMISSION_DETAIL_CUT_MARK['en']}{tail}"
+    assert PERMISSION_DETAIL_CUT_MARK["en"].strip() in card["line"]
     assert len(card["line"]) < len(long)
     # All of it is still there for the card to show whole.
     assert card["detail"]["command"] == long
 
 
-def test_the_line_is_said_in_each_language_of_the_interface_too():
-    from config.prompts._locale import NEKO_CORE_LOCALES
-
-    question = {"kind": "permission", "id": "q1", "category": "run_command", "detail": {"command": "npm run build"},
-                "options": ["always", "session", "once", "deny"]}
-
-    card = page_question(question, "zh-CN")
-
-    # By the code a page names its language with: one whose language is not the commission's
-    # shows the line in the words of its buttons.
-    assert list(card["lines"]) == list(NEKO_CORE_LOCALES)
-    assert card["lines"]["en"] == {"line": "run the command npm run build", "line_cut": False}
-    assert card["lines"]["ja"] == {"line": "コマンド npm run build の実行", "line_cut": False}
-    assert card["lines"]["zh-TW"]["line"] == "執行命令 npm run build"
-    # And in the commission's language as before, for a page that has none of these.
-    assert card["line"] == card["lines"]["zh-CN"]["line"] == "运行命令 npm run build"
-    assert "lines" not in question
-
-
-def test_each_line_cut_short_says_so_with_the_mark_of_its_own_language():
-    from config.prompts._locale import normalize_prompt_locale
+def test_page_question_emits_authoritative_wording_and_content_to_parts():
     from config.prompts.prompts_nekopower_brain import PERMISSION_DETAIL_CUT_MARK
 
-    long = "echo " + " ".join(f"part-{number}" for number in range(4000))
+    dsh_card = page_question(
+        {"kind": "permission", "category": "run_command", "detail": {"command": "neko-dsh-plugin install demo"}, "options": ["once", "deny"]},
+        "ja",
+    )
+    assert dsh_card is not None
+    assert dsh_card["wording"] == "dsh_plugin_add"
+    assert "lines" not in dsh_card
 
-    card = page_question({"kind": "permission", "category": "run_command", "detail": {"command": long}, "options": ["once", "deny"]}, "en")
+    staffing_card = page_question(
+        {"kind": "permission", "category": "staffing", "detail": {"action": "leader", "title": "Shop"}, "options": ["once", "deny"]},
+        "zh-CN",
+    )
+    assert staffing_card is not None
+    assert staffing_card["wording"] == "staffing_leader"
+    assert staffing_card["subject"] == "Shop"
 
-    for code, said in card["lines"].items():
-        mark = PERMISSION_DETAIL_CUT_MARK[normalize_prompt_locale(code)].strip()
-        assert said["line_cut"] is True and mark in said["line"], code
-        assert len(said["line"]) < len(long)
+    long_recipient = " ".join(f"recipient-{idx}" for idx in range(2000))
+    delivery_card = page_question(
+        {
+            "kind": "permission",
+            "category": "managed_delivery",
+            "detail": {"direction": "result", "title": "report", "content_to": long_recipient},
+            "options": ["once", "deny"],
+        },
+        "zh-TW",
+    )
+    assert delivery_card is not None
+    assert delivery_card["wording"] == "managed_delivery_result"
+    assert delivery_card["subject"] == "report"
+    assert delivery_card["subject_cut"] is False
+    assert delivery_card["content_to_cut"] is True
+    assert delivery_card["line_cut"] is True
+    assert isinstance(delivery_card["content_to_parts"], list) and len(delivery_card["content_to_parts"]) == 2
+    c_head, c_tail = delivery_card["content_to_parts"]
+    assert delivery_card["content_to"] == f"{c_head}{PERMISSION_DETAIL_CUT_MARK['en']}{c_tail}"
 
 
 @pytest.mark.parametrize(
@@ -558,4 +601,54 @@ async def test_what_is_asked_right_now_is_listed_as_cards_show_it():
     ]
     first, second = (row["question"] for row in listed["questions"])
     assert first["id"] == "q1" and "npm test" in first["line"] and first["line_cut"] is False
+    assert first["wording"] == "run_command" and "lines" not in first
     assert second == {"kind": "report", "id": "q2", "question": "Which one?"}
+
+
+async def test_console_answer_accepts_plan_approval_stable_choice_id_via_selected_and_choice():
+    plan_question = {
+        "id": "q-plan",
+        "kind": "questions",
+        "plan_approval": True,
+        "questions": [
+            {
+                "id": "plan_decision",
+                "question": "Plan Approval: Ship it",
+                "options": [
+                    {"value": "approve_keep", "label": "Approve and keep context (Recommended)", "role": "approve"},
+                    {"value": "approve_clear", "label": "Approve and clear exploration context", "role": "approve"},
+                    {"value": "revise", "label": "Request revisions", "role": "revise"},
+                ],
+            }
+        ],
+    }
+
+    class _PlanHost(_Host):
+        async def _get(self, commission_id: str) -> Any:
+            return SimpleNamespace(id=commission_id, question=lambda: plan_question)
+
+    host = _PlanHost()
+    async with _client(host) as client:
+        by_selected = await client.post(
+            "/console/commissions/c1/answer",
+            headers=HEADERS,
+            json={"selected": {"0": ["approve_keep"]}, "question_id": "q-plan"},
+        )
+        by_choice = await client.post(
+            "/console/commissions/c1/answer",
+            headers=HEADERS,
+            json={"choice": "approve_clear", "question_id": "q-plan"},
+        )
+        bogus = await client.post(
+            "/console/commissions/c1/answer",
+            headers=HEADERS,
+            json={"selected": {"0": ["nonexistent_option"]}, "question_id": "q-plan"},
+        )
+
+    assert by_selected.status_code == 200 and by_selected.json() == {"success": True}
+    assert by_choice.status_code == 200 and by_choice.json() == {"success": True}
+    assert bogus.status_code == 400 and bogus.json()["detail"] == {"code": "bad_text", "field": "selected"}
+    assert host.answers == [
+        ("c1", "", {"choice": None, "question_id": "q-plan", "selected": {"0": ["approve_keep"]}}),
+        ("c1", "", {"choice": "approve_clear", "question_id": "q-plan", "selected": None}),
+    ]

@@ -897,15 +897,12 @@ class CallbacksMixin:
 
     async def _cb_plan_approval(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Surface an interactive plan for user approval via the existing waiting_user channel (MULTI-08)."""
-        from config.prompts._locale import normalize_prompt_locale
-        from config.prompts.prompts_nekopower_brain import PLAN_APPROVAL_TEXTS
-        from config.prompts.prompts_sys import _loc
+        from config.prompts.prompts_nekopower_brain import PLAN_APPROVAL_FALLBACK_EN
         from nekopower.host.commission_archive import extract_plan_step_count
 
         commission_id = self._at_work_in(session_id)
         commission = await self._ledger.get(commission_id)
-        lang = normalize_prompt_locale(commission.lang if commission is not None and commission.lang else "en")
-        texts = _loc(PLAN_APPROVAL_TEXTS, lang)
+        texts = PLAN_APPROVAL_FALLBACK_EN
 
         plan_path = str(payload.get("plan_path") or "")
         plan_text = str(payload.get("plan_text") or "")
@@ -916,7 +913,9 @@ class CallbacksMixin:
         )
         submitted_plan_copy = disk_plan_on_submit if disk_plan_on_submit is not None else plan_body
         step_count = extract_plan_step_count(submitted_plan_copy)
+        plan_steps: int | None = step_count if step_count > 0 else None
         host_title = str(commission.title or "").strip() if commission is not None else ""
+        header_key = "agent.ask.planApproval.header"
         # Security & spoken-delivery policy (owner 4.1):
         # Never use the agent-supplied ``summary`` in approval prompts (keeps
         # agent-authored text from steering approval decisions), and never dump
@@ -924,18 +923,25 @@ class CallbacksMixin:
         # from the host-owned commission title plus a deterministic rule-based
         # step count (or title alone when steps cannot be counted); full
         # ``plan_text`` stays on the structured card and in commission_archives.
-        if host_title and step_count > 0:
-            tpl = texts.get("title_with_steps") or "{header}: {title} ({steps} steps)"
-            prompt_text = tpl.format(header=texts["header"], title=host_title, steps=step_count)
+        if host_title and plan_steps is not None:
+            question_key = "agent.ask.planApproval.titleWithSteps"
+            question_params: dict[str, Any] = {"title": host_title, "steps": plan_steps}
+            prompt_text = texts["title_with_steps"].format(title=host_title, steps=plan_steps)
         elif host_title:
-            tpl = texts.get("title_only") or "{header}: {title}"
-            prompt_text = tpl.format(header=texts["header"], title=host_title)
-        elif step_count > 0:
-            tpl = texts.get("steps_only") or "{header} ({steps} steps)"
-            prompt_text = tpl.format(header=texts["header"], steps=step_count)
+            question_key = "agent.ask.planApproval.titleOnly"
+            question_params = {"title": host_title}
+            prompt_text = texts["title_only"].format(title=host_title)
+        elif plan_steps is not None:
+            question_key = "agent.ask.planApproval.stepsOnly"
+            question_params = {"steps": plan_steps}
+            prompt_text = texts["steps_only"].format(steps=plan_steps)
         elif plan_path:
+            question_key = "agent.ask.planApproval.fallbackQuestion"
+            question_params = {"path": plan_path}
             prompt_text = texts["fallback_question"].format(path=plan_path)
         else:
+            question_key = header_key
+            question_params = {}
             prompt_text = texts["header"]
         plan_output_hint = (
             "The full plan.md is displayed in the chat approval card and commission detail view; "
@@ -954,21 +960,33 @@ class CallbacksMixin:
             {
                 "id": "plan_decision",
                 "header": texts["header"],
+                "header_key": header_key,
                 "question": prompt_text,
+                "question_key": question_key,
+                "question_params": question_params,
                 "options": [
                     {
+                        "value": "approve_keep",
                         "label": texts["approve_keep_label"],
+                        "label_key": "agent.ask.planApproval.approveKeepLabel",
                         "description": texts["approve_keep_desc"],
+                        "description_key": "agent.ask.planApproval.approveKeepDesc",
                         "role": "approve",
                     },
                     {
+                        "value": "approve_clear",
                         "label": texts["approve_clear_label"],
+                        "label_key": "agent.ask.planApproval.approveClearLabel",
                         "description": texts["approve_clear_desc"],
+                        "description_key": "agent.ask.planApproval.approveClearDesc",
                         "role": "approve",
                     },
                     {
+                        "value": "revise",
                         "label": texts["revise_label"],
+                        "label_key": "agent.ask.planApproval.reviseLabel",
                         "description": texts["revise_desc"],
+                        "description_key": "agent.ask.planApproval.reviseDesc",
                         "role": "revise",
                     },
                 ],
@@ -979,35 +997,42 @@ class CallbacksMixin:
             {
                 "kind": "questions",
                 "plan_approval": True,
-                "questions": questions,
+                "plan_title": host_title,
                 "plan_path": plan_path,
                 "plan_text": submitted_plan_copy,
-                "plan_steps": step_count,
+                "plan_steps": plan_steps,
+                "header": texts["header"],
+                "header_key": header_key,
+                "question": prompt_text,
+                "question_key": question_key,
+                "question_params": question_params,
+                "questions": questions,
                 "output_hint": plan_output_hint,
             },
         )
         text = str(answer.get("text") or "").strip()
         choice = str(answer.get("choice") or "").strip().lower()
         selected_map = answer.get("selected") if isinstance(answer.get("selected"), dict) else {}
-        q0_labels = selected_map.get("0")
-        selected_labels = {
-            str(label).strip().lower()
-            for label in (q0_labels if isinstance(q0_labels, list) else ())
-            if str(label).strip()
+        q0_values = selected_map.get("0")
+        selected_tokens = {
+            str(item).strip().lower()
+            for item in (q0_values if isinstance(q0_values, list) else ())
+            if str(item).strip()
         }
-        # Fail-closed: only lift the plan write lock on an explicit structured
-        # approval option (in any supported UI language) or an exact,
-        # unambiguous affirmative reply. Negated or conditional free-text
-        # replies (e.g. "don't approve") stay in revise.
-        localized_keep = {entry["approve_keep_label"].strip().lower() for entry in PLAN_APPROVAL_TEXTS.values()}
-        localized_clear = {entry["approve_clear_label"].strip().lower() for entry in PLAN_APPROVAL_TEXTS.values()}
-        localized_revise = {entry["revise_label"].strip().lower() for entry in PLAN_APPROVAL_TEXTS.values()}
+        # Fail-closed: only lift the plan write lock on an explicit stable
+        # choice ID (``approve_keep`` / ``approve_clear``), its single-language
+        # English fallback label, or an exact, unambiguous affirmative oral reply.
+        # Negated or conditional free-text replies (e.g. "don't approve") stay in revise.
+        keep_en = texts["approve_keep_label"].strip().lower()
+        clear_en = texts["approve_clear_label"].strip().lower()
+        revise_en = texts["revise_label"].strip().lower()
         exact_approve_keep = frozenset(
             {
+                "approve_keep",
                 "approve",
                 "approved",
                 "approve and keep context",
-                "approve and keep context (recommended)",
+                keep_en,
                 "lgtm",
                 "yes",
                 "ok",
@@ -1015,41 +1040,40 @@ class CallbacksMixin:
                 "批准",
                 "通过",
                 "通過",
-                *localized_keep,
             }
         )
         exact_approve_clear = frozenset(
             {
-                "approve and clear exploration context",
+                "approve_clear",
+                clear_en,
                 "approve and clear",
                 "approve clear",
                 "同意并清空上下文",
                 "批准并清空上下文",
                 "同意並清空上下文",
                 "批准並清空上下文",
-                *localized_clear,
             }
         )
         choice_decision: str | None = None
         if choice == "approve_clear":
             choice_decision = "approve_clear"
-        elif choice == "approve":
+        elif choice in ("approve", "approve_keep"):
             choice_decision = "approve"
         elif choice in ("revise", "reject", "deny"):
             choice_decision = "revise"
 
         selected_decision: str | None = None
-        if selected_labels:
-            keep_labels = {"approve and keep context", "approve and keep context (recommended)", *localized_keep}
-            clear_labels = {"approve and clear exploration context", *localized_clear}
-            revise_labels = {"request revisions", *localized_revise}
-            if selected_labels & revise_labels:
+        if selected_tokens:
+            keep_tokens = {"approve_keep", "approve", "approve and keep context", keep_en}
+            clear_tokens = {"approve_clear", clear_en}
+            revise_tokens = {"revise", "reject", "deny", revise_en}
+            if selected_tokens & revise_tokens:
                 selected_decision = "revise"
-            elif (selected_labels & clear_labels) and (selected_labels & keep_labels):
+            elif (selected_tokens & clear_tokens) and (selected_tokens & keep_tokens):
                 selected_decision = "revise"
-            elif selected_labels & clear_labels:
+            elif selected_tokens & clear_tokens:
                 selected_decision = "approve_clear"
-            elif selected_labels & keep_labels:
+            elif selected_tokens & keep_tokens:
                 selected_decision = "approve"
             else:
                 selected_decision = "revise"
