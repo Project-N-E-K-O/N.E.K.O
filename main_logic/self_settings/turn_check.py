@@ -30,7 +30,7 @@ wall-clock TTL) and never write raw user/reply text to ``logger``.
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 import hashlib
 import inspect
@@ -61,8 +61,10 @@ from main_logic.self_settings.extractor import (
 )
 from main_logic.self_settings.ledger import SelfSettingsLedger, get_default_ledger
 from main_logic.self_settings.registry import (
+    effective_conversation_value,
     infer_proactive_mode,
     resolve_setting_spec,
+    validate_and_coerce_value,
     value_matches,
 )
 from utils.logger_config import get_module_logger
@@ -426,13 +428,42 @@ def _looks_like_restore_default_claim(user_text: str, resolved_task: str, reply_
     return bool(_RESTORE_DEFAULT_CLAIM_RE.search(combined))
 
 
-def _setting_value_matches(spec: Any, current_val: Any, expected_val: Any) -> bool:
+def _resolve_watermark_target_value(
+    spec: Any,
+    extraction: Any,
+    *,
+    is_supported_restore_default: bool = False,
+) -> Any:
+    """Resolve the narrow ``proactive.mode`` preset target for watermark checks without IO or LLM calls."""
+    if getattr(spec, "key", "") != "proactive.mode":
+        return None
+    if is_supported_restore_default:
+        return "normal"
+    if getattr(extraction, "claimed_value_provided", False) and getattr(extraction, "claimed_value", None) is not None:
+        ok, coerced, _err = validate_and_coerce_value(spec, extraction.claimed_value)
+        if ok:
+            return coerced
+    return None
+
+
+def _setting_value_matches(
+    spec: Any,
+    current_val: Any,
+    expected_val: Any,
+    *,
+    live_conversation_settings: Mapping[str, Any] | None = None,
+) -> bool:
     """Compare a current setting value against a ledger ``new_value`` or coerced claimed target value."""
     if spec.key == "user.profile" and isinstance(expected_val, dict) and isinstance(current_val, dict):
         comparable = {k: current_val.get(k, "") for k in expected_val}
         return value_matches(comparable, expected_val)
-    if spec.key == "proactive.mode" and isinstance(expected_val, dict) and isinstance(current_val, str):
-        if "proactiveChatEnabled" in expected_val:
+    if spec.key == "proactive.mode" and isinstance(expected_val, dict):
+        if isinstance(live_conversation_settings, Mapping):
+            return bool(expected_val) and all(
+                value_matches(effective_conversation_value(live_conversation_settings, k), v)
+                for k, v in expected_val.items()
+            )
+        if isinstance(current_val, str) and "proactiveChatEnabled" in expected_val:
             return value_matches(current_val, infer_proactive_mode(expected_val))
     return value_matches(current_val, expected_val)
 
@@ -890,31 +921,13 @@ async def handle_self_settings_turn_check(
             if spec is None:
                 outcome = await _maybe_fallback()
                 outcome.model_calls = calls
-            elif service.is_turn_check_superseded_by_order(
-                lanlan_name,
-                setting_key=spec.key,
-                order=turn_order,
-            ):
-                outcome = SelfSettingsTurnCheckOutcome(
-                    verdict=verdict,
-                    reason="stale",
-                    setting_key=spec.key,
-                    aborted_stale=True,
-                    model_calls=calls,
-                )
             else:
-                is_blocked, _summary = await service.inspect_setting_for_unable(
-                    spec,
-                    lanlan_name=lanlan_name,
-                    lang=norm_lang,
-                    session_manager={lanlan_name: mgr},
-                    config_manager=config_manager,
-                    requested_value=extraction.claimed_value,
-                )
-                if _abort_if_stale() or service.is_turn_check_superseded_by_order(
+                superseded_target = _resolve_watermark_target_value(spec, extraction)
+                if service.is_turn_check_superseded_by_order(
                     lanlan_name,
                     setting_key=spec.key,
                     order=turn_order,
+                    target_value=superseded_target,
                 ):
                     outcome = SelfSettingsTurnCheckOutcome(
                         verdict=verdict,
@@ -923,32 +936,54 @@ async def handle_self_settings_turn_check(
                         aborted_stale=True,
                         model_calls=calls,
                     )
-                elif is_blocked:
-                    # Accept valid refusals (DENIED / GUIDED / remote / C4 / no voices) silently.
-                    outcome = SelfSettingsTurnCheckOutcome(
-                        verdict=verdict,
-                        action="",
-                        reason="blocked_refusal_accepted",
-                        setting_key=spec.key,
-                        model_calls=calls,
-                    )
                 else:
-                    _deliver_notice(
-                        mgr,
+                    is_blocked, _summary = await service.inspect_setting_for_unable(
+                        spec,
                         lanlan_name=lanlan_name,
                         lang=norm_lang,
-                        text=texts["can_do"].format(task=resolved_task),
-                        delivery_mode="proactive",
-                        reason="can_do",
-                        event_id=resolved_event_id,
+                        session_manager={lanlan_name: mgr},
+                        config_manager=config_manager,
+                        requested_value=extraction.claimed_value,
                     )
-                    outcome = SelfSettingsTurnCheckOutcome(
-                        verdict=verdict,
-                        action="corrected",
-                        reason="can_do",
+                    if _abort_if_stale() or service.is_turn_check_superseded_by_order(
+                        lanlan_name,
                         setting_key=spec.key,
-                        model_calls=calls,
-                    )
+                        order=turn_order,
+                        target_value=superseded_target,
+                    ):
+                        outcome = SelfSettingsTurnCheckOutcome(
+                            verdict=verdict,
+                            reason="stale",
+                            setting_key=spec.key,
+                            aborted_stale=True,
+                            model_calls=calls,
+                        )
+                    elif is_blocked:
+                        # Accept valid refusals (DENIED / GUIDED / remote / C4 / no voices) silently.
+                        outcome = SelfSettingsTurnCheckOutcome(
+                            verdict=verdict,
+                            action="",
+                            reason="blocked_refusal_accepted",
+                            setting_key=spec.key,
+                            model_calls=calls,
+                        )
+                    else:
+                        _deliver_notice(
+                            mgr,
+                            lanlan_name=lanlan_name,
+                            lang=norm_lang,
+                            text=texts["can_do"].format(task=resolved_task),
+                            delivery_mode="proactive",
+                            reason="can_do",
+                            event_id=resolved_event_id,
+                        )
+                        outcome = SelfSettingsTurnCheckOutcome(
+                            verdict=verdict,
+                            action="corrected",
+                            reason="can_do",
+                            setting_key=spec.key,
+                            model_calls=calls,
+                        )
 
     # --- CLAIMED_DONE ---
     else:
@@ -980,53 +1015,6 @@ async def handle_self_settings_turn_check(
             if spec is None:
                 outcome = await _maybe_fallback()
                 outcome.model_calls = calls
-            elif service.is_turn_check_superseded_by_order(
-                lanlan_name,
-                setting_key=spec.key,
-                order=turn_order,
-            ):
-                outcome = SelfSettingsTurnCheckOutcome(
-                    verdict=verdict,
-                    reason="stale",
-                    setting_key=spec.key,
-                    aborted_stale=True,
-                    model_calls=calls,
-                )
-            elif not spec.is_writable:
-                block_text = service.inspect_non_writable_block(spec, lang=norm_lang)
-                _deliver_notice(
-                    mgr,
-                    lanlan_name=lanlan_name,
-                    lang=norm_lang,
-                    text=texts["claimed_not_writable"].format(task=resolved_task, reason=block_text),
-                    delivery_mode="proactive",
-                    reason="claimed_not_writable",
-                    event_id=resolved_event_id,
-                )
-                outcome = SelfSettingsTurnCheckOutcome(
-                    verdict=verdict,
-                    action="corrected",
-                    reason="claimed_not_writable",
-                    setting_key=spec.key,
-                    model_calls=calls,
-                )
-            elif _has_waiting_card_for_setting(lanlan_name, spec.key):
-                _deliver_notice(
-                    mgr,
-                    lanlan_name=lanlan_name,
-                    lang=norm_lang,
-                    text=texts["still_waiting"].format(task=resolved_task),
-                    delivery_mode="proactive",
-                    reason="still_waiting",
-                    event_id=resolved_event_id,
-                )
-                outcome = SelfSettingsTurnCheckOutcome(
-                    verdict=verdict,
-                    action="corrected",
-                    reason="still_waiting",
-                    setting_key=spec.key,
-                    model_calls=calls,
-                )
             else:
                 is_strict_undo = _looks_like_strict_undo_claim(user_text, resolved_task, reply_text)
                 is_restore_default = (not is_strict_undo) and _looks_like_restore_default_claim(
@@ -1036,85 +1024,16 @@ async def handle_self_settings_turn_check(
                     service.resolve_default_reset_value(spec) if is_restore_default else (False, None)
                 )
                 is_supported_restore_default = is_restore_default and has_default_target
-                is_undo_claim = is_strict_undo or (
-                    not is_supported_restore_default
-                    and _looks_like_undo_claim(user_text, resolved_task, reply_text)
+                superseded_target = _resolve_watermark_target_value(
+                    spec,
+                    extraction,
+                    is_supported_restore_default=is_supported_restore_default,
                 )
-                latest_fn = getattr(active_ledger, "latest_recent_applied_change", None)
-                recent_record: dict[str, Any] | None = None
-                recent_matched = False
-                if callable(latest_fn):
-                    recent_record = await latest_fn(
-                        lanlan_name,
-                        spec.key,
-                        within_seconds=SELF_SETTINGS_CLAIMED_DONE_RECENT_SECONDS,
-                        include_rollbacks=(is_undo_claim or is_supported_restore_default),
-                        now_ts=float(clock()),
-                    )
-                    recent_matched = isinstance(recent_record, dict)
-                    if recent_matched and is_undo_claim:
-                        if str(recent_record.get("via") or "").strip().lower() != "rollback":
-                            recent_matched = False
-                elif not is_undo_claim:
-                    recent_matched = bool(
-                        await active_ledger.has_recent_applied_change(
-                            lanlan_name,
-                            spec.key,
-                            within_seconds=SELF_SETTINGS_CLAIMED_DONE_RECENT_SECONDS,
-                        )
-                    )
-                if recent_matched and (isinstance(recent_record, dict) or is_supported_restore_default):
-                    ok, current_val = await service.read_current_setting_value(
-                        spec,
-                        lanlan_name,
-                        session_manager={lanlan_name: mgr},
-                    )
-                    if ok:
-                        if isinstance(recent_record, dict) and not _setting_value_matches(
-                            spec, current_val, recent_record.get("new_value")
-                        ):
-                            recent_matched = False
-                        else:
-                            compared_claimed = False
-                            if extraction.claimed_value_provided and extraction.claimed_value is not None:
-                                val_ok, coerced = await service.resolve_claimed_setting_value(
-                                    spec,
-                                    extraction.claimed_value,
-                                    lanlan_name=lanlan_name,
-                                    lang=norm_lang,
-                                    config_manager=config_manager,
-                                )
-                                if val_ok:
-                                    compared_claimed = True
-                                    if not _setting_value_matches(spec, current_val, coerced):
-                                        recent_matched = False
-                            if recent_matched and not compared_claimed and is_supported_restore_default:
-                                val_ok, coerced = await service.resolve_claimed_setting_value(
-                                    spec,
-                                    None,
-                                    lanlan_name=lanlan_name,
-                                    lang=norm_lang,
-                                    config_manager=config_manager,
-                                )
-                                if val_ok and not _setting_value_matches(spec, current_val, coerced):
-                                    recent_matched = False
-                    elif is_supported_restore_default:
-                        if isinstance(recent_record, dict):
-                            rec_val = recent_record.get("new_value")
-                            if (
-                                spec.key == "proactive.mode"
-                                and isinstance(rec_val, dict)
-                                and "proactiveChatEnabled" in rec_val
-                            ):
-                                rec_val = infer_proactive_mode(rec_val)
-                            if not value_matches(rec_val, default_target):
-                                recent_matched = False
-                        else:
-                            recent_matched = False
-                if _abort_if_stale() or service.is_turn_check_superseded_by_order(
+                if service.is_turn_check_superseded_by_order(
                     lanlan_name,
                     setting_key=spec.key,
                     order=turn_order,
+                    target_value=superseded_target,
                 ):
                     outcome = SelfSettingsTurnCheckOutcome(
                         verdict=verdict,
@@ -1123,31 +1042,176 @@ async def handle_self_settings_turn_check(
                         aborted_stale=True,
                         model_calls=calls,
                     )
-                elif recent_matched:
-                    outcome = SelfSettingsTurnCheckOutcome(
-                        verdict=verdict,
-                        action="",
-                        reason="recent_ledger_match",
-                        setting_key=spec.key,
-                        model_calls=calls,
-                    )
-                else:
+                elif not spec.is_writable:
+                    block_text = service.inspect_non_writable_block(spec, lang=norm_lang)
                     _deliver_notice(
                         mgr,
                         lanlan_name=lanlan_name,
                         lang=norm_lang,
-                        text=texts["no_record"].format(task=resolved_task),
+                        text=texts["claimed_not_writable"].format(task=resolved_task, reason=block_text),
                         delivery_mode="proactive",
-                        reason="no_record",
+                        reason="claimed_not_writable",
                         event_id=resolved_event_id,
                     )
                     outcome = SelfSettingsTurnCheckOutcome(
                         verdict=verdict,
                         action="corrected",
-                        reason="no_record",
+                        reason="claimed_not_writable",
                         setting_key=spec.key,
                         model_calls=calls,
                     )
+                elif _has_waiting_card_for_setting(lanlan_name, spec.key):
+                    _deliver_notice(
+                        mgr,
+                        lanlan_name=lanlan_name,
+                        lang=norm_lang,
+                        text=texts["still_waiting"].format(task=resolved_task),
+                        delivery_mode="proactive",
+                        reason="still_waiting",
+                        event_id=resolved_event_id,
+                    )
+                    outcome = SelfSettingsTurnCheckOutcome(
+                        verdict=verdict,
+                        action="corrected",
+                        reason="still_waiting",
+                        setting_key=spec.key,
+                        model_calls=calls,
+                    )
+                else:
+                    is_undo_claim = is_strict_undo or (
+                        not is_supported_restore_default
+                        and _looks_like_undo_claim(user_text, resolved_task, reply_text)
+                    )
+                    latest_fn = getattr(active_ledger, "latest_recent_applied_change", None)
+                    recent_record: dict[str, Any] | None = None
+                    recent_matched = False
+                    if callable(latest_fn):
+                        recent_record = await latest_fn(
+                            lanlan_name,
+                            spec.key,
+                            within_seconds=SELF_SETTINGS_CLAIMED_DONE_RECENT_SECONDS,
+                            include_rollbacks=(is_undo_claim or is_supported_restore_default),
+                            now_ts=float(clock()),
+                        )
+                        recent_matched = isinstance(recent_record, dict)
+                        if recent_matched and is_undo_claim:
+                            if str(recent_record.get("via") or "").strip().lower() != "rollback":
+                                recent_matched = False
+                    elif not is_undo_claim:
+                        recent_matched = bool(
+                            await active_ledger.has_recent_applied_change(
+                                lanlan_name,
+                                spec.key,
+                                within_seconds=SELF_SETTINGS_CLAIMED_DONE_RECENT_SECONDS,
+                            )
+                        )
+                    if recent_matched and (isinstance(recent_record, dict) or is_supported_restore_default):
+                        live_conv_settings: dict[str, Any] | None = None
+                        if (
+                            spec.key == "proactive.mode"
+                            and isinstance(recent_record, dict)
+                            and isinstance(recent_record.get("new_value"), dict)
+                        ):
+                            ok, current_val, live_conv_settings = await service.read_current_proactive_mode_snapshot(
+                                lanlan_name,
+                                session_manager={lanlan_name: mgr},
+                            )
+                        else:
+                            ok, current_val = await service.read_current_setting_value(
+                                spec,
+                                lanlan_name,
+                                session_manager={lanlan_name: mgr},
+                            )
+                        if ok:
+                            if isinstance(recent_record, dict) and not _setting_value_matches(
+                                spec,
+                                current_val,
+                                recent_record.get("new_value"),
+                                live_conversation_settings=live_conv_settings,
+                            ):
+                                recent_matched = False
+                            else:
+                                if extraction.claimed_value_provided and extraction.claimed_value is not None:
+                                    val_ok, coerced = await service.resolve_claimed_setting_value(
+                                        spec,
+                                        extraction.claimed_value,
+                                        lanlan_name=lanlan_name,
+                                        lang=norm_lang,
+                                        config_manager=config_manager,
+                                    )
+                                    if val_ok and not _setting_value_matches(
+                                        spec,
+                                        current_val,
+                                        coerced,
+                                        live_conversation_settings=live_conv_settings,
+                                    ):
+                                        recent_matched = False
+                                if recent_matched and is_supported_restore_default:
+                                    val_ok, coerced = await service.resolve_claimed_setting_value(
+                                        spec,
+                                        None,
+                                        lanlan_name=lanlan_name,
+                                        lang=norm_lang,
+                                        config_manager=config_manager,
+                                    )
+                                    if val_ok and not _setting_value_matches(
+                                        spec,
+                                        current_val,
+                                        coerced,
+                                        live_conversation_settings=live_conv_settings,
+                                    ):
+                                        recent_matched = False
+                        elif is_supported_restore_default:
+                            if isinstance(recent_record, dict):
+                                rec_val = recent_record.get("new_value")
+                                if (
+                                    spec.key == "proactive.mode"
+                                    and isinstance(rec_val, dict)
+                                    and "proactiveChatEnabled" in rec_val
+                                ):
+                                    rec_val = infer_proactive_mode(rec_val)
+                                if not value_matches(rec_val, default_target):
+                                    recent_matched = False
+                            else:
+                                recent_matched = False
+                    if _abort_if_stale() or service.is_turn_check_superseded_by_order(
+                        lanlan_name,
+                        setting_key=spec.key,
+                        order=turn_order,
+                        target_value=superseded_target,
+                    ):
+                        outcome = SelfSettingsTurnCheckOutcome(
+                            verdict=verdict,
+                            reason="stale",
+                            setting_key=spec.key,
+                            aborted_stale=True,
+                            model_calls=calls,
+                        )
+                    elif recent_matched:
+                        outcome = SelfSettingsTurnCheckOutcome(
+                            verdict=verdict,
+                            action="",
+                            reason="recent_ledger_match",
+                            setting_key=spec.key,
+                            model_calls=calls,
+                        )
+                    else:
+                        _deliver_notice(
+                            mgr,
+                            lanlan_name=lanlan_name,
+                            lang=norm_lang,
+                            text=texts["no_record"].format(task=resolved_task),
+                            delivery_mode="proactive",
+                            reason="no_record",
+                            event_id=resolved_event_id,
+                        )
+                        outcome = SelfSettingsTurnCheckOutcome(
+                            verdict=verdict,
+                            action="corrected",
+                            reason="no_record",
+                            setting_key=spec.key,
+                            model_calls=calls,
+                        )
 
     _log_route(
         path=path,

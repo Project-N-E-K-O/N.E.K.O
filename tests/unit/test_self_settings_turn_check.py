@@ -3932,9 +3932,37 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     assert out_nested_zh.action == "corrected"
     assert out_nested_zh.reason == "no_record"
 
+    preset_reset_rec2 = await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="character.persona_preset",
+        target_scope="character:Lan",
+        risk="persona",
+        via="card",
+        old_value=preset_a_id,
+        new_value=None,
+    )
+    preset_reset_ts2 = datetime.fromisoformat(preset_reset_rec2["created_at"].replace("Z", "+00:00")).timestamp()
     with monkeypatch.context() as patch:
         patch.setattr(service, "read_current_setting_value", _fake_read_preset_none)
         _mock_extractor_llm(patch, {"action": "get", "key": "character.persona_preset", "value": None})
+        env.mgr.proactive_callbacks.clear()
+        out_restore_en_ok = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="claimed_done",
+            task="Restore the default personality preset",
+            user_text="Restore the default personality preset",
+            reply_text="I restored the default personality preset.",
+            lang="en",
+            event_id="ev-r10-1-nested-restore-en-ok",
+            conversation_id="conv-live-1",
+            clock=lambda: preset_reset_ts2 + 5.0,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+        assert out_restore_en_ok.action == ""
+        assert out_restore_en_ok.reason == "recent_ledger_match"
+        assert env.mgr.proactive_callbacks == []
+
         out_nested_en = await ss_turn_check.handle_self_settings_turn_check(
             lanlan_name="Lan",
             verdict="claimed_done",
@@ -3944,7 +3972,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
             lang="en",
             event_id="ev-r10-1-nested-undo-en",
             conversation_id="conv-live-1",
-            clock=lambda: preset_reset_ts + 8.0,
+            clock=lambda: preset_reset_ts2 + 8.0,
             ledger=env.ledger,
             config_manager=env.cm,
         )
@@ -5054,3 +5082,436 @@ async def test_r12_1_concurrent_sidecar_promises_preserve_originating_turn_order
     assert out_8_t1.aborted_stale is True
     assert out_8_t1.reason == "stale"
     assert (await env.prefs.aload_global_conversation_settings_snapshot()).settings["proactiveChatInterval"] == 30
+
+
+@pytest.mark.asyncio
+async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
+    from main_logic.self_settings.registry import PROACTIVE_PRESETS, infer_proactive_mode
+    from utils import config_manager as cm_mod, screenshot_store
+
+    monkeypatch.setattr(cm_mod, "get_config_manager", lambda: env.cm)
+
+    # 1. Ledger write failure + compensation failure/exception advances global
+    #    settings_write_generation inside the commit lock (while successful
+    #    compensation keeps generation unchanged).
+    env.prefs.save_global_conversation_settings_versioned(
+        {"subtitleEnabled": False},
+        audit_origin="baseline",
+    )
+
+    async def _fail_ledger_record(**_kwargs: Any):
+        raise RuntimeError("boom_ledger")
+
+    # 1a. Conversation compensation succeeds -> generation MUST NOT advance.
+    gen_1a = service.get_settings_write_generation("Lan")
+    with monkeypatch.context() as patch:
+        patch.setattr(env.ledger, "record_change", _fail_ledger_record)
+        res_1a = await service.handle_self_settings_action(
+            lanlan_name="Lan",
+            lang="zh",
+            action="set",
+            request="打开字幕",
+            raw_user_text="帮我打开字幕",
+            via="tool",
+            session_manager=env.managers,
+            ledger=env.ledger,
+            pre_extracted=extractor.ExtractedIntent(
+                action="set",
+                key="subtitleEnabled",
+                value=True,
+                user_requested_this_change=True,
+                confidence=1.0,
+            ),
+        )
+    assert res_1a["status"] == "failed"
+    assert service.get_settings_write_generation("Lan") == gen_1a
+    assert (await env.prefs.aload_global_conversation_settings_snapshot()).settings["subtitleEnabled"] is False
+
+    # 1b. Conversation compensation conflicts -> global generation MUST advance.
+    orig_save_conv = service.save_global_conversation_settings_versioned
+    save_calls = [0]
+
+    def _conflict_on_compensation(*args: Any, **kwargs: Any):
+        save_calls[0] += 1
+        if save_calls[0] == 1:
+            return orig_save_conv(*args, **kwargs)
+        snap = env.prefs.load_global_conversation_settings_snapshot()
+        return SimpleNamespace(success=False, conflict=True, snapshot=snap, previous=snap)
+
+    gen_1b = service.get_settings_write_generation("Lan")
+    with monkeypatch.context() as patch:
+        patch.setattr(env.ledger, "record_change", _fail_ledger_record)
+        patch.setattr(service, "save_global_conversation_settings_versioned", _conflict_on_compensation)
+        res_1b = await service.handle_self_settings_action(
+            lanlan_name="Lan",
+            lang="zh",
+            action="set",
+            request="打开字幕",
+            raw_user_text="帮我打开字幕",
+            via="tool",
+            session_manager=env.managers,
+            ledger=env.ledger,
+            pre_extracted=extractor.ExtractedIntent(
+                action="set",
+                key="subtitleEnabled",
+                value=True,
+                user_requested_this_change=True,
+                confidence=1.0,
+            ),
+        )
+    assert res_1b["status"] == "failed"
+    assert service.get_settings_write_generation("Lan") > gen_1b
+
+    # 1c. Screenshot compensation raises -> global generation MUST advance.
+    screenshot_store.set_local_save_enabled(False)
+    orig_set_shot = service.set_local_save_enabled
+    shot_calls = [0]
+
+    def _raise_on_shot_compensation(val: bool) -> None:
+        shot_calls[0] += 1
+        if shot_calls[0] == 1:
+            orig_set_shot(val)
+            return
+        raise OSError("disk_readonly")
+
+    gen_1c = service.get_settings_write_generation("Lan")
+    with monkeypatch.context() as patch:
+        patch.setattr(env.ledger, "record_change", _fail_ledger_record)
+        patch.setattr(service, "set_local_save_enabled", _raise_on_shot_compensation)
+        res_1c = await service.handle_self_settings_action(
+            lanlan_name="Lan",
+            lang="zh",
+            action="set",
+            request="开启本地保存截图",
+            raw_user_text="帮我开启本地保存截图",
+            via="tool",
+            session_manager=env.managers,
+            ledger=env.ledger,
+            pre_extracted=extractor.ExtractedIntent(
+                action="set",
+                key="screenshot.local_save_enabled",
+                value=True,
+                user_requested_this_change=True,
+                confidence=1.0,
+            ),
+        )
+    assert res_1c["status"] == "failed"
+    assert service.get_settings_write_generation("Lan") > gen_1c
+
+    # 1d. UI language compensation returns False -> global generation MUST advance.
+    await env.prefs.asave_ui_language_override(None)
+    orig_save_ui = service.asave_ui_language_override
+    ui_calls = [0]
+
+    async def _fail_on_ui_compensation(val: Any) -> bool:
+        ui_calls[0] += 1
+        if ui_calls[0] == 1:
+            return await orig_save_ui(val)
+        return False
+
+    gen_1d = service.get_settings_write_generation("Lan")
+    ui_spec = service.resolve_setting_spec("ui.language")
+    assert ui_spec is not None
+    with monkeypatch.context() as patch:
+        patch.setattr(env.ledger, "record_change", _fail_ledger_record)
+        patch.setattr(service, "asave_ui_language_override", _fail_on_ui_compensation)
+        res_1d = await service._apply_setting_mutation(
+            ui_spec,
+            "ja",
+            lanlan_name="Lan",
+            lang="zh",
+            via="card",
+            session_manager=env.managers,
+            ledger=env.ledger,
+        )
+    assert res_1d["success"] is False
+    assert service.get_settings_write_generation("Lan") > gen_1d
+
+    # 2. Watermark checks pass resolved proactive.mode target ("off"):
+    #    a newer sidecar writing proactiveChatInterval does NOT mark earlier
+    #    proactive.mode="off" unable/claimed_done as stale, while writing
+    #    proactiveChatEnabled DOES mark them as stale.
+    env.prefs.save_global_conversation_settings_versioned(
+        {**PROACTIVE_PRESETS["normal"], "proactiveChatInterval": 120},
+        audit_origin="user",
+    )
+    gen2 = service.get_settings_write_generation("Lan")
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "proactiveChatInterval", "value": 60, "user_requested_this_change": True},
+    )
+    out_2_interval = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r13-1-interval-newer",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "把主动搭话间隔改成 60 秒",
+            "user_text": "帮我把主动搭话间隔改成 60 秒",
+            "reply_text": "好的改成 60 秒",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 2002.0,
+            "settings_write_generation": gen2,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 2005.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_2_interval is not None
+    assert out_2_interval.action == "applied"
+    assert service.get_settings_write_generation("Lan") == gen2
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "get", "key": "proactive.mode", "value": "off"},
+    )
+    env.mgr.proactive_callbacks.clear()
+    out_2_unable_ok = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r13-1-off-unable-not-stale",
+            "lanlan_name": "Lan",
+            "verdict": "unable",
+            "task": "关闭主动搭话",
+            "user_text": "帮我关闭主动搭话",
+            "reply_text": "我关不了主动搭话",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 2000.0,
+            "settings_write_generation": gen2,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 2006.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_2_unable_ok is not None
+    assert out_2_unable_ok.aborted_stale is False
+    assert out_2_unable_ok.reason == "can_do"
+
+    out_2_claimed_ok = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r13-1-off-claimed-not-stale",
+            "lanlan_name": "Lan",
+            "verdict": "claimed_done",
+            "task": "关闭主动搭话",
+            "user_text": "帮我关闭主动搭话",
+            "reply_text": "已经关掉主动搭话了",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 2000.0,
+            "settings_write_generation": gen2,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 2007.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_2_claimed_ok is not None
+    assert out_2_claimed_ok.aborted_stale is False
+    assert out_2_claimed_ok.reason == "no_record"
+
+    # Now a newer sidecar modifies proactiveChatEnabled (which overlaps PROACTIVE_PRESETS["off"]).
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "proactiveChatEnabled", "value": False, "user_requested_this_change": True},
+    )
+    out_2_toggle = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r13-1-toggle-newer",
+            "lanlan_name": "Lan",
+            "verdict": "promised",
+            "task": "关闭主动文字搭话",
+            "user_text": "帮我关闭主动文字搭话",
+            "reply_text": "好的已关闭",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 2004.0,
+            "settings_write_generation": gen2,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 2008.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_2_toggle is not None
+    assert out_2_toggle.action == "applied"
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "get", "key": "proactive.mode", "value": "off"},
+    )
+    env.mgr.proactive_callbacks.clear()
+    out_2_unable_stale = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r13-1-off-unable-stale",
+            "lanlan_name": "Lan",
+            "verdict": "unable",
+            "task": "关闭主动搭话",
+            "user_text": "帮我关闭主动搭话",
+            "reply_text": "我关不了主动搭话",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 2000.0,
+            "settings_write_generation": gen2,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 2009.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_2_unable_stale is not None
+    assert out_2_unable_stale.aborted_stale is True
+    assert out_2_unable_stale.reason == "stale"
+
+    out_2_claimed_stale = await ss_turn_check.handle_self_settings_turn_check_event(
+        {
+            "event_id": "ev-r13-1-off-claimed-stale",
+            "lanlan_name": "Lan",
+            "verdict": "claimed_done",
+            "task": "关闭主动搭话",
+            "user_text": "帮我关闭主动搭话",
+            "reply_text": "已经关掉主动搭话了",
+            "lang": "zh",
+            "conversation_id": "conv-live-1",
+            "created_at": 2000.0,
+            "settings_write_generation": gen2,
+        },
+        session_manager_getter=lambda name: env.managers.get(name),
+        clock=lambda: 2010.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_2_claimed_stale is not None
+    assert out_2_claimed_stale.aborted_stale is True
+    assert out_2_claimed_stale.reason == "stale"
+    assert env.mgr.proactive_callbacks == []
+
+    # 3. Partial proactive.mode rollback verified field-by-field against a single live snapshot:
+    #    normal -> off (records 10-field old_value dict) -> proactiveChatInterval=60 -> rollback off
+    #    restores proactiveChatEnabled=True while keeping interval=60 (mode=="custom").
+    env.prefs.save_global_conversation_settings_versioned(
+        dict(PROACTIVE_PRESETS["normal"]),
+        audit_origin="user",
+    )
+    off_res = await service.handle_self_settings_action(
+        lanlan_name="Lan",
+        lang="zh",
+        action="set",
+        request="关闭主动搭话",
+        raw_user_text="帮我关闭主动搭话",
+        via="tool",
+        session_manager=env.managers,
+        ledger=env.ledger,
+        pre_extracted=extractor.ExtractedIntent(
+            action="set",
+            key="proactive.mode",
+            value="off",
+            user_requested_this_change=True,
+            confidence=1.0,
+        ),
+    )
+    assert off_res["status"] == "applied"
+    off_change_id = off_res["change"]["change_id"]
+    assert isinstance(off_res["change"]["old_value"], dict)
+    assert "proactiveChatInterval" not in off_res["change"]["old_value"]
+
+    env.prefs.save_global_conversation_settings_versioned(
+        {"proactiveChatInterval": 60},
+        audit_origin="user",
+    )
+    rb_off = await service.rollback_change(
+        off_change_id,
+        lang="zh",
+        session_manager=env.managers,
+        ledger=env.ledger,
+    )
+    assert rb_off["success"] is True
+    rb_change = rb_off["change"]
+    assert isinstance(rb_change["new_value"], dict)
+    assert rb_change["new_value"]["proactiveChatEnabled"] is True
+    snap_after_rb = await env.prefs.aload_global_conversation_settings_snapshot()
+    assert snap_after_rb.settings["proactiveChatEnabled"] is True
+    assert snap_after_rb.settings["proactiveChatInterval"] == 60
+    assert infer_proactive_mode(snap_after_rb.settings) == "custom"
+
+    rb_ts = datetime.fromisoformat(rb_change["created_at"].replace("Z", "+00:00")).timestamp()
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "get", "key": "proactive.mode", "value": None},
+    )
+    env.mgr.proactive_callbacks.clear()
+    out_3_match = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="撤销刚才关闭主动搭话",
+        user_text="撤销刚才关闭主动搭话",
+        reply_text="已经帮你撤销关闭主动搭话啦",
+        lang="zh",
+        event_id="ev-r13-1-partial-rb-match",
+        conversation_id="conv-live-1",
+        clock=lambda: rb_ts + 5.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_3_match.action == ""
+    assert out_3_match.reason == "recent_ledger_match"
+    assert env.mgr.proactive_callbacks == []
+
+    # If live proactiveChatEnabled drifts back to False, field-by-field check MUST reject -> no_record!
+    env.prefs.save_global_conversation_settings_versioned(
+        {"proactiveChatEnabled": False},
+        audit_origin="user",
+    )
+    out_3_drift = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="撤销刚才关闭主动搭话",
+        user_text="撤销刚才关闭主动搭话",
+        reply_text="已经帮你撤销关闭主动搭话啦",
+        lang="zh",
+        event_id="ev-r13-1-partial-rb-drift",
+        conversation_id="conv-live-1",
+        clock=lambda: rb_ts + 8.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_3_drift.action == "corrected"
+    assert out_3_drift.reason == "no_record"
+    assert len(env.mgr.proactive_callbacks) == 1
+
+    # 4. Restore-default claim ALWAYS validates canonical default even when the
+    #    extractor mistakenly outputs a non-default claimed_value matching disk/ledger.
+    await env.prefs.asave_ui_language_override("ja")
+    ui_ja_rec = await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="ui.language",
+        target_scope="global",
+        risk="medium",
+        via="tool",
+        old_value=None,
+        new_value="ja",
+    )
+    ui_ja_ts = datetime.fromisoformat(ui_ja_rec["created_at"].replace("Z", "+00:00")).timestamp()
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "get", "key": "ui.language", "value": "ja"},
+    )
+    env.mgr.proactive_callbacks.clear()
+    out_4_restore_mis = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="claimed_done",
+        task="把界面语言从日语恢复成系统默认",
+        user_text="把界面语言从日语恢复成系统默认",
+        reply_text="已经把界面语言从日语恢复成系统默认了",
+        lang="zh",
+        event_id="ev-r13-1-restore-default-misextracted-ja",
+        conversation_id="conv-live-1",
+        clock=lambda: ui_ja_ts + 5.0,
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_4_restore_mis.action == "corrected"
+    assert out_4_restore_mis.reason == "no_record"
+    assert len(env.mgr.proactive_callbacks) == 1

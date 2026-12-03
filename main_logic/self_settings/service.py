@@ -883,6 +883,36 @@ async def read_current_setting_value(
     return True, state.get("value")
 
 
+async def read_current_proactive_mode_snapshot(
+    lanlan_name: str,
+    *,
+    session_manager: dict | None = None,
+) -> tuple[bool, str | None, dict[str, Any] | None]:
+    """Read the current ``proactive.mode`` and backing conversation snapshot in one read."""
+    spec = SETTING_SPECS.get("proactive.mode")
+    if spec is None or not spec.is_writable:
+        return False, None, None
+    try:
+        state = await _read_current_setting_state(spec, lanlan_name, session_manager=session_manager)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.debug(
+            "[SelfSettings] read_current_proactive_mode_snapshot failed err=%s",
+            type(exc).__name__,
+        )
+        return False, None, None
+    if not isinstance(state, dict) or "value" not in state:
+        return False, None, None
+    mode = state.get("value")
+    conv = state.get("conversation_settings")
+    return (
+        True,
+        str(mode) if isinstance(mode, str) else None,
+        dict(conv) if isinstance(conv, Mapping) else None,
+    )
+
+
 _DEFAULT_RESET_CLAIM_TOKENS: frozenset[str] = frozenset({
     "none",
     "null",
@@ -1195,6 +1225,7 @@ async def _apply_setting_mutation(
                         k: effective_conversation_value(prev_settings, k)
                         for k in fields_payload
                     }
+                    restored_conv = False
                     try:
                         with suppress_preferences_write_generation_bump():
                             comp_res = await asyncio.to_thread(
@@ -1211,11 +1242,15 @@ async def _apply_setting_mutation(
                                 comp_res.success,
                                 write_result.snapshot.revision,
                             )
+                        else:
+                            restored_conv = True
                     except Exception as comp_exc:
                         logger.error(
                             "self_settings conversation ledger-failure compensation failed: %s",
                             comp_exc,
                         )
+                    if not restored_conv:
+                        bump_settings_write_generation(lanlan_name, scope="global")
                     return {"success": False, "error": ledger_err}
             finally:
                 conv_lock.release()
@@ -1320,15 +1355,19 @@ async def _apply_setting_mutation(
                     reverts_change_id=rollback_change_id,
                 )
                 if ledger_err:
+                    restored_shot = False
                     try:
                         if await asyncio.to_thread(is_local_save_enabled) == new_bool:
                             with suppress_screenshot_write_generation_bump():
                                 await asyncio.to_thread(set_local_save_enabled, current_enabled)
+                            restored_shot = True
                     except Exception as comp_exc:
                         logger.error(
                             "self_settings screenshot ledger-failure compensation failed: %s",
                             comp_exc,
                         )
+                    if not restored_shot:
+                        bump_settings_write_generation(lanlan_name, scope="global")
                     return {"success": False, "error": ledger_err}
                 return {
                     "success": True,
@@ -1685,21 +1724,26 @@ async def _apply_setting_mutation(
                     metadata=ledger_metadata,
                 )
                 if ledger_err:
+                    ui_restored = False
+                    char_sync_needed = bool(
+                        synced_char_name
+                        and synced_char_from
+                        and callable(apply_hook)
+                        and is_supported_language_code(synced_char_from)
+                    )
+                    char_restored = not char_sync_needed
                     try:
                         if await aload_ui_language_override() == target_value:
                             with suppress_preferences_write_generation_bump():
                                 restored_ui = await asave_ui_language_override(prev_override)
-                            if not restored_ui:
+                            if restored_ui:
+                                ui_restored = True
+                            else:
                                 logger.error(
                                     "self_settings ui_language ledger-failure compensation failed to restore override %r",
                                     prev_override,
                                 )
-                        if (
-                            synced_char_name
-                            and synced_char_from
-                            and callable(apply_hook)
-                            and is_supported_language_code(synced_char_from)
-                        ):
+                        if char_sync_needed:
                             comp_sync_kwargs: dict[str, Any] = {}
                             if synced_char_to and _hook_accepts_kwarg(apply_hook, "expected_language"):
                                 comp_sync_kwargs["expected_language"] = synced_char_to
@@ -1725,11 +1769,16 @@ async def _apply_setting_mutation(
                                     synced_char_name,
                                     comp_sync,
                                 )
+                            else:
+                                char_restored = True
                     except Exception as comp_exc:
+                        ui_restored = False
                         logger.error(
                             "self_settings ui_language ledger-failure compensation failed: %s",
                             comp_exc,
                         )
+                    if not (ui_restored and char_restored):
+                        bump_settings_write_generation(lanlan_name, scope="global")
                     return {"success": False, "error": ledger_err}
                 global _UI_LANGUAGE_BROADCAST_REVISION
                 _UI_LANGUAGE_BROADCAST_REVISION += 1
