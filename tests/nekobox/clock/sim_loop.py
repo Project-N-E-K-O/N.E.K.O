@@ -12,13 +12,14 @@ time at which each background task runs the same as if the hours had really
 passed.
 
 Wake points are timers that product code asked for with a delay of at least
-``wake_min_delay`` seconds (10 by default; every memory loop sleeps longer). Each timer is tagged when it is scheduled, from the
+``wake_min_delay`` seconds (30 by default; every memory loop sleeps at least that long). Each timer is tagged when it is scheduled, from the
 call stack: who asked (the first frame outside ``asyncio``) and how (a sleep,
 a timeout, a bare ``call_later``). Timers of libraries (uvicorn's tick, HTTP
-keep-alive) and short product polls (0.2 s to 2 s housekeeping loops) are not
-wake points: they still fire, in real time or swept along by the next jump,
-but stepping through each of them would turn one simulated day into millions
-of steps without changing what the memory loops see.
+keep-alive) and shorter product timers (0.2 s to 20 s polls and heartbeats) are
+not wake points: they still fire, in real time or swept along by the next
+jump, so they run at least as often as steps land, but stepping through each
+of them would turn one simulated day into millions of steps without changing
+what the memory loops see.
 
 "In flight" is: an outbound HTTP request the tracker counts, a job in the
 executor, a callback waiting in the ready queue, or the hold after a failed
@@ -47,7 +48,7 @@ _TIMEOUT_FRAME_NAMES = frozenset({"wait_for", "reschedule", "timeout", "timeout_
 #: Not part of the product even though they live in the checkout.
 _NON_PRODUCT_TOP_LEVEL = frozenset({"tests", ".venv", "venv", "node_modules", ".claude", ".git"})
 
-DEFAULT_WAKE_MIN_DELAY = 10.0
+DEFAULT_WAKE_MIN_DELAY = 30.0
 #: Wake points this close after the one being jumped to are taken in the same
 #: step. They still fire in order; their simulated times are off by at most this.
 DEFAULT_COALESCE_SECONDS = 1.0

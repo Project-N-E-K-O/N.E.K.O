@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import importlib.util
 import json
 import random
 import re
@@ -76,6 +77,10 @@ def preflight(config: RunConfig, persona: Persona) -> list[str]:
         )
     if config.days > persona.length_in_days:
         raise EngineError(f"persona {persona.id!r} has a {persona.length_in_days}-day calendar; asked for {config.days}")
+    if importlib.util.find_spec("time_machine") is None:
+        raise EngineError(
+            "time-machine is not installed in this environment; it is in the dev dependency group (run `uv sync`)"
+        )
     if not (paths.PROJECT_ROOT / EMBEDDING_MODEL_FILE).exists():
         warnings.append(
             f"local embedding model not found at {EMBEDDING_MODEL_FILE}: vector search and the loops that need "
@@ -88,6 +93,21 @@ def preflight(config: RunConfig, persona: Persona) -> list[str]:
             "and will change the real data directories on its own while this run goes"
         )
     return warnings
+
+
+def _quiet_closed_socket_noise(loop: asyncio.AbstractEventLoop) -> None:
+    """Keep the Windows proactor from printing a traceback when the server closes a socket first."""
+    default = loop.get_exception_handler()
+
+    def handler(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+        if isinstance(context.get("exception"), (ConnectionResetError, ConnectionAbortedError)):
+            return
+        if default is not None:
+            default(loop, context)
+        else:
+            loop.default_exception_handler(context)
+
+    loop.set_exception_handler(handler)
 
 
 class Engine:
@@ -108,6 +128,8 @@ class Engine:
         self._shift = 0.0
         self._conversation_seq = 0
         self._neko_call_cursor = 0
+        self._wake_cursor = 0
+        self._wake_log: dict[str, Any] = {"origins": [], "wakes": []}
         self._simuser_calls: list[LlmCallRecord] = []
         self._advance_totals: Counter[str] = Counter()
         self._counts: Counter[str] = Counter()
@@ -202,13 +224,18 @@ class Engine:
         self._simuser_calls.append(record)
         self.recorder.append("simuser_calls", {"sim_time": self.sim_now().isoformat(timespec="seconds"), **record.to_dict()})
 
-    async def _collect_neko_calls(self) -> None:
+    async def _collect_from_child(self) -> None:
+        """Pull what the child has observed since the last pull: outbound calls and wake-ups."""
         assert self.stack is not None and self.recorder is not None
         batch = await self.stack.calls(self._neko_call_cursor)
         for call in batch["calls"]:
             call["sim_time"] = dt.datetime.fromtimestamp(call["sim_time"]).isoformat(timespec="seconds")
             self.recorder.append("neko_calls", call)
         self._neko_call_cursor = batch["next"]
+        wakes = await self.stack.wakes(self._wake_cursor)
+        self._wake_log["origins"] = wakes["origins"]
+        self._wake_log["wakes"].extend(wakes["wakes"])
+        self._wake_cursor = wakes["next"]
 
     # ------------------------------------------------------------------- set-up
 
@@ -382,9 +409,12 @@ class Engine:
             if not self.front.connected:
                 self._event("page_lost_during_linger", session_id=session.session_id, closed=self.front.closed_by_server)
                 return
+            request_started = time.monotonic()
             result = await self.front.proactive_chat(
                 enabled_modes=list(proactive.enabled_modes), base_interval_seconds=proactive.base_interval_seconds
             )
+            request_seconds = time.monotonic() - request_started
+            self._counts["proactive_real_ms"] += int(request_seconds * 1000)
             requests += 1
             body = result.get("body") if isinstance(result.get("body"), dict) else {}
             action = str(body.get("action") or "")
@@ -394,6 +424,7 @@ class Engine:
             self._event(
                 "proactive_request", session_id=session.session_id, status=result.get("status"), action=action,
                 reason_code=reason, level=timer.level, source_mode=body.get("source_mode"), error=result.get("error"),
+                real_seconds=round(request_seconds, 2),
             )
             if action != "chat":
                 continue
@@ -445,7 +476,7 @@ class Engine:
             await self._linger(session)
         await self.front.close()
         self._event("page_closed", session_id=session.session_id, ending=session.ending, ok=ok)
-        await self._collect_neko_calls()
+        await self._collect_from_child()
         return ok
 
     # ----------------------------------------------------------------------- run
@@ -471,10 +502,10 @@ class Engine:
         self.front = HeadlessFrontend(
             self.stack.main_url, config.neko.character_name, language=config.neko.language, rng=self.rng
         )
+        _quiet_closed_socket_noise(asyncio.get_running_loop())
         self._started_real = time.monotonic()
         failure = ""
         token_usage: dict[str, Any] = {}
-        wake_log: dict[str, Any] = {}
         net: dict[str, Any] = {}
         child_totals: dict[str, Any] = {}
         try:
@@ -504,8 +535,7 @@ class Engine:
         finally:
             if self.stack.alive():
                 try:
-                    await self._collect_neko_calls()
-                    wake_log = await self.stack.wakes(0)
+                    await self._collect_from_child()
                     net = await self.stack.net()
                     child_totals = (await self.stack.state()).get("totals", {})
                     async with httpx.AsyncClient(timeout=20.0, trust_env=False) as client:
@@ -521,7 +551,7 @@ class Engine:
             failure=failure,
             exit_code=exit_code,
             token_usage=token_usage,
-            wake_log=wake_log,
+            wake_log=self._wake_log,
             net=net,
             child_totals=child_totals,
             real_data=realroot.report(
@@ -533,7 +563,7 @@ class Engine:
                 real_app_ports_after=realroot.real_app_ports_in_use(),
             ),
         )
-        self.recorder.write_json("wakes.json", wake_log)
+        self.recorder.write_json("wakes.json", self._wake_log)
         self.recorder.write_json("summary.json", summary)
         return summary
 

@@ -25,7 +25,7 @@ from typing import Any
 @dataclass(frozen=True)
 class LoopSpec:
     name: str
-    wake_origin: str  # suffix of "<file>:<qualname>" in the wake log; "" when the loop has no timer of its own
+    wake_origin: str  # "<file name>:<function name>" of its timer in the wake log; "" when it has none of its own
     work_patterns: tuple[str, ...]
     note: str = ""
 
@@ -63,9 +63,9 @@ BACKGROUND_LOOPS: tuple[LoopSpec, ...] = (
     LoopSpec("received_extraction", "received_extraction.py:_periodic_received_extraction_loop",
              (r"\[ReceivedExtraction\]",), "needs chat sync; idle in a sandbox"),
     LoopSpec("organizer", "long_term_sync.py:_periodic_organizer_loop", (), "needs a sync binding; idle in a sandbox"),
-    LoopSpec("embedding_worker", "embedding_worker.py:EmbeddingWarmupWorker._run", (r"EmbeddingService: ready",),
-             "local ONNX vectors"),
-    LoopSpec("idle_session_reset", "lifecycle.py:_LifecycleMixin._idle_session_reset_loop", (),
+    LoopSpec("embedding_worker", "embedding_worker.py:_run", (r"EmbeddingService: ready",),
+             "local ONNX vectors; polls every 5 or 20 s, shorter than a wake point, so its wake-ups are not logged"),
+    LoopSpec("idle_session_reset", "lifecycle.py:_idle_session_reset_loop", (),
              "main server; ends a session after 30 minutes of silence"),
 )
 
@@ -113,6 +113,13 @@ def summarize_wakes(wake_log: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return summary
 
 
+def _matches(origin: str, wake_origin: str) -> bool:
+    """Whether a wake-log origin ("<path>:<qualified name>") is the timer of a loop spec."""
+    path, _, qualname = origin.rpartition(":")
+    file_name, _, function = wake_origin.partition(":")
+    return path.endswith(file_name) and qualname.rsplit(".", 1)[-1] == function
+
+
 def loop_report(wake_log: dict[str, Any], log_dir: Path) -> list[dict[str, Any]]:
     """One row per known loop: wake-ups and work done, with simulated times."""
     wakes = summarize_wakes(wake_log)
@@ -122,7 +129,7 @@ def loop_report(wake_log: dict[str, Any], log_dir: Path) -> list[dict[str, Any]]
         woke = {"count": 0, "first": None, "last": None}
         if spec.wake_origin:
             for origin, row in wakes.items():
-                if origin.endswith(spec.wake_origin):
+                if _matches(origin, spec.wake_origin):
                     woke = row
                     break
         worked = work.get(spec.name, [])

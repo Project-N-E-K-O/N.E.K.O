@@ -80,7 +80,7 @@ class Speed:
     """How simulated time passes inside and between sessions."""
 
     #: A product timer counts as a wake point when it was asked for with at least this delay.
-    wake_min_delay: float = 10.0
+    wake_min_delay: float = 30.0
     #: Wake points this close together are taken in one step.
     coalesce_seconds: float = 1.0
     #: Seconds the user takes to read NEKO's reply, per character, and bounds.
@@ -108,8 +108,10 @@ class Proactive:
     #: After a session's last turn, how long the window stays open with the
     #: user idle (simulated seconds), giving proactive chat room to fire.
     linger_seconds: tuple[float, float] = (120.0, 900.0)
-    #: Cap on proactive requests per lingering period.
-    max_requests_per_linger: int = 12
+    #: Cap on proactive requests per lingering period. The page has no such
+    #: cap; an unanswered request is delivered every time, so this bounds how
+    #: many unanswered messages (and model calls) one idle window produces.
+    max_requests_per_linger: int = 3
 
 
 @dataclass

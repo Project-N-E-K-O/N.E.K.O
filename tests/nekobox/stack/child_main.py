@@ -264,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
     loop = SimEventLoop(
         clock,
         repo_root=str(repo_root),
-        wake_min_delay=float(config.get("wake_min_delay", 10.0)),
+        wake_min_delay=float(config.get("wake_min_delay", 30.0)),
         coalesce_seconds=float(config.get("coalesce_seconds", 1.0)),
         busy_probe=tracker.busy_reason,
     )

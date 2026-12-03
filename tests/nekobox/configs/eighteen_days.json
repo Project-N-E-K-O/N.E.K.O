@@ -3,7 +3,7 @@
   "name": "eighteen_days",
   "start": "2027-03-01T07:30:00",
   "days": 18,
-  "seed": 20261203,
+  "seed": 7,
   "persona": "xiaoman",
   "greeting": true,
   "simuser": {

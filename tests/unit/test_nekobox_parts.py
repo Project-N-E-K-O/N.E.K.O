@@ -237,11 +237,16 @@ def test_loop_report_joins_wake_ups_with_work_logged(tmp_path):
     )
     first = dt.datetime(2027, 3, 1, 7, 30, 20).timestamp()
     wake_log = {
-        "origins": ["app/memory_server/evidence_loops.py:_periodic_idle_maintenance_loop", "other.py:tick"],
-        "wakes": [[first, 0], [first + 40, 0], [first + 5, 1]],
+        "origins": [
+            "app/memory_server/evidence_loops.py:_periodic_idle_maintenance_loop",
+            "other.py:tick",
+            "main_logic/core/lifecycle.py:LifecycleMixin._idle_session_reset_loop",
+        ],
+        "wakes": [[first, 0], [first + 40, 0], [first + 5, 1], [first + 60, 2]],
     }
     report = {row["loop"]: row for row in loops.loop_report(wake_log, log_dir)}
     assert report["idle_maintenance"]["wake_ups"] == 2
+    assert report["idle_session_reset"]["wake_ups"] == 1  # matched by file and function, whatever the class
     assert report["idle_maintenance"]["first_wake"] == "2027-03-01T07:30:20"
     assert report["review"]["work_times"] == ["2027-03-01 08:05:14", "2027-03-01 08:05:20"]
     assert report["fact_extraction"]["work_log_lines"] == 1

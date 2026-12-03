@@ -100,6 +100,8 @@ class HeadlessFrontend:
         self.text_session_active = False
         self._session_events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._turns: asyncio.Queue[Turn] = asyncio.Queue()
+        #: Turns the server pushed on its own that were met while waiting for a reply.
+        self._unsolicited: list[Turn] = []
         self._assembling: Turn | None = None
         self._assembling_started = 0.0
         self._pending_statuses: list[str] = []
@@ -352,12 +354,6 @@ class HeadlessFrontend:
                 return turn
             # A proactive message or greeting that finished while waiting.
             self._unsolicited.append(turn)
-
-    @property
-    def _unsolicited(self) -> list[Turn]:
-        if not hasattr(self, "_unsolicited_list"):
-            self._unsolicited_list: list[Turn] = []
-        return self._unsolicited_list
 
     def take_unsolicited(self) -> list[Turn]:
         """Turns the server pushed on its own (greeting, proactive chat) since the last call."""

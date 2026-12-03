@@ -36,6 +36,9 @@ _real_monotonic = time.monotonic  # bound before the simulated clock replaces th
 #: limited or failed, so the caller's retry wait happens in real time.
 HOLD_AFTER_RATE_LIMIT = 15.0
 HOLD_AFTER_ERROR = 5.0
+#: A call in flight for longer than this (real seconds) is a response nobody
+#: closed, not work: the longest timeout in the product is the 180 s stream read.
+IN_FLIGHT_STALE_AFTER = 900.0
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
 _CHAT_PATH_SUFFIXES = ("/chat/completions", "/responses", "/messages", "/embeddings")
@@ -177,11 +180,12 @@ class CallTracker:
     # -------------------------------------------------------------------- busy
 
     def busy_reason(self) -> str:
+        now = _real_monotonic()
         with self._lock:
             for info in self._inflight.values():
-                if info["counts_as_busy"]:
+                if info["counts_as_busy"] and now - info["started_real"] < IN_FLIGHT_STALE_AFTER:
                     return "http"
-            if _real_monotonic() < self._hold_until:
+            if now < self._hold_until:
                 return "hold"
         return ""
 
