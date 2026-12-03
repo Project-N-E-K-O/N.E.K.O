@@ -1731,7 +1731,7 @@ async def _apply_setting_mutation(
                         and callable(apply_hook)
                         and is_supported_language_code(synced_char_from)
                     )
-                    char_restored = not char_sync_needed
+                    char_restored = not synced_char_name
                     try:
                         if await aload_ui_language_override() == target_value:
                             with suppress_preferences_write_generation_bump():
@@ -3306,10 +3306,12 @@ async def inspect_setting_for_unable(
     session_manager: dict | None = None,
     config_manager: Any = None,
     requested_value: Any = None,
+    requested_value_provided: bool | None = None,
 ) -> tuple[bool, str]:
     """Return ``(is_blocked, summary)`` for a turn-check ``unable`` verdict on ``spec``.
 
     Non-writable specs (``DENIED``/``GUIDED``), remote-backend screenshot saves,
+    invalid or out-of-range requested target values, unresolvable persona presets,
     active voice-session startup blocks (C4), empty voice catalogs, and invalid
     requested voices all block ``can_do`` so valid refusals are accepted silently.
     """
@@ -3321,6 +3323,29 @@ async def inspect_setting_for_unable(
     if spec.storage == "screenshot" and is_remote_backend_deployment():
         return True, loc_self_settings(RESULT_REMOTE_ONLY_LOCAL, norm_lang)
 
+    has_requested_value = (
+        bool(requested_value_provided)
+        if requested_value_provided is not None
+        else (requested_value is not None)
+    )
+    coerced_target: Any = None
+    if has_requested_value:
+        raw_target_value = requested_value
+        if (
+            raw_target_value is None
+            and spec.value_type == "bool"
+            and spec.default_value is not None
+        ):
+            raw_target_value = spec.default_value
+        ok, coerced_target, _err = validate_and_coerce_value(spec, raw_target_value)
+        if not ok:
+            return True, loc_self_settings(RESULT_INVALID_REQUEST, norm_lang)
+        if spec.key == "character.persona_preset":
+            preset_ok, resolved_preset = _resolve_persona_preset_candidate(coerced_target, norm_lang)
+            if not preset_ok:
+                return True, loc_self_settings(RESULT_INVALID_REQUEST, norm_lang)
+            coerced_target = resolved_preset
+
     state = await _read_current_setting_state(spec, lanlan_name, session_manager=session_manager)
     voice_valid: bool | None = None
     if spec.key == "character.voice_id":
@@ -3329,18 +3354,19 @@ async def inspect_setting_for_unable(
             catalog = await _collect_available_voices(cm)
             if not catalog:
                 voice_valid = False
-            elif isinstance(requested_value, str) and requested_value.strip():
-                _, voice_valid = await _resolve_voice_candidate(
+            elif has_requested_value and isinstance(coerced_target, str) and coerced_target.strip():
+                resolved_voice, voice_valid = await _resolve_voice_candidate(
                     cm,
-                    requested_value.strip(),
+                    coerced_target.strip(),
                     catalog=catalog,
                 )
+                coerced_target = resolved_voice
         except Exception:
             voice_valid = None
 
     report = _conflict_checker.check(
         spec,
-        None,
+        coerced_target,
         lang=norm_lang,
         conversation_settings=state.get("conversation_settings"),
         character_payload=state.get("character_payload"),

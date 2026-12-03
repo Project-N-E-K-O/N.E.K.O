@@ -5166,12 +5166,14 @@ async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
     screenshot_store.set_local_save_enabled(False)
     orig_set_shot = service.set_local_save_enabled
     shot_calls = [0]
+    shot_gen_at_comp: list[int] = []
 
     def _raise_on_shot_compensation(val: bool) -> None:
         shot_calls[0] += 1
         if shot_calls[0] == 1:
             orig_set_shot(val)
             return
+        shot_gen_at_comp.append(service.get_settings_write_generation("Lan"))
         raise OSError("disk_readonly")
 
     gen_1c = service.get_settings_write_generation("Lan")
@@ -5196,17 +5198,20 @@ async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
             ),
         )
     assert res_1c["status"] == "failed"
-    assert service.get_settings_write_generation("Lan") > gen_1c
+    assert shot_gen_at_comp == [gen_1c]
+    assert service.get_settings_write_generation("Lan") == gen_1c + 1
 
     # 1d. UI language compensation returns False -> global generation MUST advance.
     await env.prefs.asave_ui_language_override(None)
     orig_save_ui = service.asave_ui_language_override
     ui_calls = [0]
+    ui_gen_at_comp: list[int] = []
 
     async def _fail_on_ui_compensation(val: Any) -> bool:
         ui_calls[0] += 1
         if ui_calls[0] == 1:
             return await orig_save_ui(val)
+        ui_gen_at_comp.append(service.get_settings_write_generation("Lan"))
         return False
 
     gen_1d = service.get_settings_write_generation("Lan")
@@ -5225,7 +5230,8 @@ async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
             ledger=env.ledger,
         )
     assert res_1d["success"] is False
-    assert service.get_settings_write_generation("Lan") > gen_1d
+    assert ui_gen_at_comp == [gen_1d]
+    assert service.get_settings_write_generation("Lan") == gen_1d + 1
 
     # 2. Watermark checks pass resolved proactive.mode target ("off"):
     #    a newer sidecar writing proactiveChatInterval does NOT mark earlier
@@ -5515,3 +5521,233 @@ async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
     assert out_4_restore_mis.action == "corrected"
     assert out_4_restore_mis.reason == "no_record"
     assert len(env.mgr.proactive_callbacks) == 1
+
+
+@pytest.mark.asyncio
+async def test_r14_1_round13_review_fixes(env, monkeypatch) -> None:
+    from main_logic.self_settings.registry import PROACTIVE_PRESETS
+    from utils import config_manager as cm_mod
+    from utils.persona_presets import list_persona_presets
+
+    monkeypatch.setattr(cm_mod, "get_config_manager", lambda: env.cm)
+
+    # 1. Codex P2 (4784775297): unable branch validates non-voice requested target values.
+    invalid_unable_cases = (
+        ("proactiveChatInterval", 0, "把主动搭话间隔改成 0 秒", "0 秒太短了我改不了"),
+        ("proactiveChatInterval", 99999, "把主动搭话间隔改成 99999 秒", "超过范围了我改不了"),
+        ("character.persona_preset", "nonexistent_preset", "切换成不存在的人设", "没有这个人设预设"),
+        ("ui.language", "klingon", "把界面语言改成克林贡语", "不支持克林贡语"),
+    )
+    for idx, (key, bad_val, user_text, reply_text) in enumerate(invalid_unable_cases):
+        env.mgr.proactive_callbacks.clear()
+        _mock_extractor_llm(monkeypatch, {"action": "get", "key": key, "value": bad_val})
+        out_bad = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="unable",
+            task=user_text,
+            user_text=user_text,
+            reply_text=reply_text,
+            lang="zh",
+            event_id=f"ev-r14-1-unable-bad-{idx}",
+            conversation_id="conv-live-1",
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+        assert out_bad.aborted_stale is False
+        assert out_bad.action == ""
+        assert out_bad.reason == "blocked_refusal_accepted"
+        assert env.mgr.proactive_callbacks == []
+
+    real_presets = list_persona_presets(lang="zh-CN")
+    assert real_presets
+    real_preset_id = str(real_presets[0]["preset_id"])
+
+    valid_unable_cases = (
+        ("proactiveChatInterval", 120, "把主动搭话间隔改成 120 秒", "我改不了主动搭话间隔"),
+        ("proactiveChatInterval", None, "调整主动搭话间隔", "我改不了主动搭话间隔"),
+        ("character.persona_preset", real_preset_id, f"切换成 {real_preset_id}", "我换不了人设预设"),
+        ("ui.language", "ja", "把界面语言改成日语", "我改不了界面语言"),
+    )
+    for idx, (key, good_val, user_text, reply_text) in enumerate(valid_unable_cases):
+        env.mgr.proactive_callbacks.clear()
+        _mock_extractor_llm(monkeypatch, {"action": "get", "key": key, "value": good_val})
+        out_ok = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="unable",
+            task=user_text,
+            user_text=user_text,
+            reply_text=reply_text,
+            lang="zh",
+            event_id=f"ev-r14-1-unable-ok-{idx}",
+            conversation_id="conv-live-1",
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+        assert out_ok.aborted_stale is False
+        assert out_ok.action == "corrected"
+        assert out_ok.reason == "can_do"
+        assert len(env.mgr.proactive_callbacks) == 1
+
+    # 2. CodeRabbit Minor (4784814789): ui.language ledger failure when persist_hook synced
+    #    a character that previously had NO explicit language (previous_language=None) MUST
+    #    advance global generation by +1 even if UI override restoration succeeds.
+    chars = await env.cm.aload_characters()
+    chars[service._CHARACTER_CURRENT_KEY] = "Lan"
+    chars.setdefault(service._CHARACTER_CATGIRL_KEY, {}).setdefault("Lan", {})
+    await env.cm.asave_characters(chars)
+    await env.prefs.asave_ui_language_override(None)
+
+    gen_before_ui = service.get_settings_write_generation("Lan")
+    gen_after_forward: list[int] = []
+    gen_at_ui_comp: list[int] = []
+    orig_save_ui = service.asave_ui_language_override
+
+    async def _fake_persist_ui_and_sync(target_val: Any) -> dict[str, Any]:
+        ok = await orig_save_ui(target_val)
+        assert ok is True
+        gen_after_forward.append(service.get_settings_write_generation("Lan"))
+        return {
+            "success": True,
+            "character_name": "Lan",
+            "conversation_sync": {
+                "success": True,
+                "previous_language": None,
+                "language": target_val,
+            },
+        }
+
+    async def _spy_restore_ui(val: Any) -> bool:
+        gen_at_ui_comp.append(service.get_settings_write_generation("Lan"))
+        return await orig_save_ui(val)
+
+    async def _fail_ledger_record(**_kwargs: Any):
+        raise RuntimeError("boom_ledger")
+
+    ui_spec = service.resolve_setting_spec("ui.language")
+    assert ui_spec is not None
+    with monkeypatch.context() as patch:
+        patch.setitem(service._HOST_HOOKS, "persist_ui_language_and_sync", _fake_persist_ui_and_sync)
+        patch.setattr(service, "asave_ui_language_override", _spy_restore_ui)
+        patch.setattr(env.ledger, "record_change", _fail_ledger_record)
+        res_ui_fail = await service._apply_setting_mutation(
+            ui_spec,
+            "ja",
+            lanlan_name="Lan",
+            lang="zh",
+            via="card",
+            session_manager=env.managers,
+            ledger=env.ledger,
+        )
+    assert res_ui_fail["success"] is False
+    assert await env.prefs.aload_ui_language_override() is None
+    assert gen_after_forward == [gen_before_ui]
+    assert gen_at_ui_comp == [gen_before_ui]
+    assert service.get_settings_write_generation("Lan") == gen_before_ui + 1
+
+    # 3. CodeRabbit Minor (4784814830): proactive.mode restore-default fallback when live read fails
+    #    MUST reject a 10-key partial rollback dict (no_record) while accepting a full 12-key
+    #    PROACTIVE_PRESETS["normal"] dict and named preset string "normal" (recent_ledger_match).
+    async def _fail_proactive_snap(_lanlan_name: str, *, session_manager: Any = None):
+        return False, None, None
+
+    async def _fail_read_val(_spec: Any, _lanlan_name: str, *, session_manager: Any = None):
+        return False, None
+
+    # 3a. 10-key partial rollback dict (missing proactiveChatInterval & proactiveVisionInterval) -> no_record
+    partial_10_rec = await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="proactive.mode",
+        target_scope="global",
+        risk="low",
+        via="rollback",
+        old_value="off",
+        new_value={k: True for k in PROACTIVE_PRESETS["off"]},
+    )
+    partial_10_ts = datetime.fromisoformat(partial_10_rec["created_at"].replace("Z", "+00:00")).timestamp()
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "read_current_proactive_mode_snapshot", _fail_proactive_snap)
+        patch.setattr(service, "read_current_setting_value", _fail_read_val)
+        _mock_extractor_llm(patch, {"action": "get", "key": "proactive.mode", "value": None})
+        env.mgr.proactive_callbacks.clear()
+        out_partial = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="claimed_done",
+            task="把主动搭话恢复默认",
+            user_text="把主动搭话恢复默认",
+            reply_text="已经把主动搭话恢复默认了",
+            lang="zh",
+            event_id="ev-r14-1-live-fail-partial-10",
+            conversation_id="conv-live-1",
+            clock=lambda: partial_10_ts + 5.0,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+    assert out_partial.action == "corrected"
+    assert out_partial.reason == "no_record"
+    assert len(env.mgr.proactive_callbacks) == 1
+
+    # 3b. Full 12-key PROACTIVE_PRESETS["normal"] dict -> recent_ledger_match
+    full_12_rec = await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="proactive.mode",
+        target_scope="global",
+        risk="low",
+        via="rollback",
+        old_value="off",
+        new_value=dict(PROACTIVE_PRESETS["normal"]),
+    )
+    full_12_ts = datetime.fromisoformat(full_12_rec["created_at"].replace("Z", "+00:00")).timestamp()
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "read_current_proactive_mode_snapshot", _fail_proactive_snap)
+        patch.setattr(service, "read_current_setting_value", _fail_read_val)
+        _mock_extractor_llm(patch, {"action": "get", "key": "proactive.mode", "value": None})
+        env.mgr.proactive_callbacks.clear()
+        out_full = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="claimed_done",
+            task="把主动搭话恢复默认",
+            user_text="把主动搭话恢复默认",
+            reply_text="已经把主动搭话恢复默认了",
+            lang="zh",
+            event_id="ev-r14-1-live-fail-full-12",
+            conversation_id="conv-live-1",
+            clock=lambda: full_12_ts + 5.0,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+    assert out_full.action == ""
+    assert out_full.reason == "recent_ledger_match"
+    assert env.mgr.proactive_callbacks == []
+
+    # 3c. Named preset string "normal" -> recent_ledger_match
+    str_normal_rec = await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="proactive.mode",
+        target_scope="global",
+        risk="low",
+        via="tool",
+        old_value="off",
+        new_value="normal",
+    )
+    str_normal_ts = datetime.fromisoformat(str_normal_rec["created_at"].replace("Z", "+00:00")).timestamp()
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "read_current_proactive_mode_snapshot", _fail_proactive_snap)
+        patch.setattr(service, "read_current_setting_value", _fail_read_val)
+        _mock_extractor_llm(patch, {"action": "get", "key": "proactive.mode", "value": None})
+        env.mgr.proactive_callbacks.clear()
+        out_str = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="claimed_done",
+            task="把主动搭话恢复默认",
+            user_text="把主动搭话恢复默认",
+            reply_text="已经把主动搭话恢复默认了",
+            lang="zh",
+            event_id="ev-r14-1-live-fail-str-normal",
+            conversation_id="conv-live-1",
+            clock=lambda: str_normal_ts + 5.0,
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+    assert out_str.action == ""
+    assert out_str.reason == "recent_ledger_match"
+    assert env.mgr.proactive_callbacks == []

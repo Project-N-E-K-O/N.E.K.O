@@ -61,6 +61,7 @@ from main_logic.self_settings.extractor import (
 )
 from main_logic.self_settings.ledger import SelfSettingsLedger, get_default_ledger
 from main_logic.self_settings.registry import (
+    PROACTIVE_PRESETS,
     effective_conversation_value,
     infer_proactive_mode,
     resolve_setting_spec,
@@ -944,6 +945,7 @@ async def handle_self_settings_turn_check(
                         session_manager={lanlan_name: mgr},
                         config_manager=config_manager,
                         requested_value=extraction.claimed_value,
+                        requested_value_provided=extraction.claimed_value_provided,
                     )
                     if _abort_if_stale() or service.is_turn_check_superseded_by_order(
                         lanlan_name,
@@ -1164,13 +1166,17 @@ async def handle_self_settings_turn_check(
                         elif is_supported_restore_default:
                             if isinstance(recent_record, dict):
                                 rec_val = recent_record.get("new_value")
-                                if (
-                                    spec.key == "proactive.mode"
-                                    and isinstance(rec_val, dict)
-                                    and "proactiveChatEnabled" in rec_val
-                                ):
-                                    rec_val = infer_proactive_mode(rec_val)
-                                if not value_matches(rec_val, default_target):
+                                if spec.key == "proactive.mode" and isinstance(rec_val, dict):
+                                    preset = PROACTIVE_PRESETS.get(default_target)
+                                    if not (
+                                        isinstance(preset, dict)
+                                        and all(
+                                            k in rec_val and value_matches(rec_val[k], v)
+                                            for k, v in preset.items()
+                                        )
+                                    ):
+                                        recent_matched = False
+                                elif not value_matches(rec_val, default_target):
                                     recent_matched = False
                             else:
                                 recent_matched = False
