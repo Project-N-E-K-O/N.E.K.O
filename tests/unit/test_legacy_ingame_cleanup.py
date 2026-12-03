@@ -3135,3 +3135,160 @@ def test_validate_merge_payload_rejects_non_string_summary_and_coerces_non_strin
         "outcome": "",
         "user_reaction": "",
     }
+
+
+def test_placeholder_compound_titles_rejected_while_concrete_titles_preserved():
+    for bad in (
+        "unknown title",
+        "Unknown Game Title",
+        "unnamed indie game",
+        "test game 2",
+        "untitled project",
+        "未知作品",
+    ):
+        assert legacy_ingame_cleanup.is_meaningful_game_title(bad) is False, bad
+
+    for good in (
+        "Untitled Goose Game",
+        "Test Drive Unlimited",
+        "Unknown 9: Awakening",
+    ):
+        assert legacy_ingame_cleanup.is_meaningful_game_title(good) is True, good
+
+    batch = [_fact("p0", "昨天一起打了一会儿不知名的游戏", created="2025-05-01T10:00:00")]
+    raw = [{"index": 0, "action": "archive_cold", "title": "Unknown Game Title", "title_source": "explicit", "unknown_title": False}]
+    out = legacy_ingame_cleanup.validate_batch_decisions(batch, raw)
+    assert out is not None
+    assert out["p0"]["action"] == "keep" and out["p0"]["unknown_title"] is True
+
+
+def test_unquoted_keep_title_extraction_trims_trailing_noise_and_preserves_same_day_context():
+    cases = [
+        ("I played Minecraft on Monday", ["Minecraft"]),
+        ("User played Elden Ring and I watched", ["Elden Ring"]),
+        ("played Stardew Valley To relax", ["Stardew Valley"]),
+        ("played Devil May Cry", ["Devil May Cry"]),
+        ("在玩Steam上的游戏", []),
+        ("主人在玩新游戏", []),
+        ("在玩手机游戏", []),
+        ("在玩Elden Ring的时候", ["Elden Ring"]),
+    ]
+    for text, expected in cases:
+        got = legacy_ingame_cleanup._extract_keep_row_game_titles(
+            {"text": text},
+            {"action": "keep", "title": ""},
+        )
+        assert got == expected, (text, got)
+
+    day = "2025-05-02T10:00:00"
+    batch = [
+        _fact("u0", "Master played Minecraft on Monday", created=day),
+        _fact("u1", "在 Minecraft 里挖到了第一颗钻石", created=day),
+        _fact("u2", "今天在游戏里盖了一座石头城堡", created=day),
+    ]
+    raw = [
+        {"index": 0, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
+        {"index": 1, "action": "archive_cold", "title": "Minecraft", "title_source": "explicit", "unknown_title": False},
+        {"index": 2, "action": "archive_cold", "title": "Minecraft", "title_source": "same_day_context", "unknown_title": False},
+    ]
+    out = legacy_ingame_cleanup.validate_batch_decisions(batch, raw)
+    assert out is not None
+    assert out["u2"]["action"] == "archive_cold"
+    assert out["u2"]["title"] == "Minecraft"
+
+
+def test_clean_game_title_strips_mixed_and_unpaired_quotes():
+    assert legacy_ingame_cleanup.clean_game_title("《塞尔达") == "塞尔达"
+    assert legacy_ingame_cleanup.clean_game_title("塞尔达》") == "塞尔达"
+    assert legacy_ingame_cleanup.clean_game_title('“Zelda"') == "Zelda"
+    assert legacy_ingame_cleanup.clean_game_title("《“Zelda”") == "Zelda"
+    assert legacy_ingame_cleanup.clean_game_title("Persona 5 (Royal)") == "Persona 5 (Royal)"
+    assert legacy_ingame_cleanup.clean_game_title('"A" and "B"') == '"A" and "B"'
+    assert legacy_ingame_cleanup.clean_game_title("The Knights'") == "The Knights'"
+
+
+@pytest.mark.asyncio
+async def test_restore_revived_reflections_strips_sync_metadata(env):
+    from memory.introspection import PERMANENT_SUPPRESSION_KEY
+
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    fact = _fact("f_sync", "旅人在《Terraria》建成黑曜石房", created=old_ts)
+    env.facts._facts[NAME] = [fact]
+    await env.facts.asave_facts(NAME)
+
+    model = _FakeModel(lambda _p, ct, _kw: (
+        [{"index": 0, "action": "archive_cold", "title": "Terraria", "title_source": "explicit", "unknown_title": False}]
+        if ct == "memory_legacy_ingame_judge"
+        else {"summary": "2025年建成黑曜石房。", "progress": "", "outcome": "", "user_reaction": ""}
+    ))
+    env.facts._allm_call_with_retries = model
+
+    await env.reflections.asave_reflections(NAME, [{
+        "id": "r_sync_1",
+        "kind": "preference",
+        "status": "pending",
+        "text": "待确认游戏观察",
+        "source_fact_ids": ["f_sync"],
+        "counted_fact_ids": ["f_sync"],
+        "_sync_metadata": {"device": "dev-a"},
+        "source_sync_id": "sync-123",
+        "archived_at": "2025-02-01T00:00:00",
+    }])
+
+    done = await env.runner.run(NAME)
+    assert done is not None and done["stage"] == "done"
+
+    res = await env.runner.restore(NAME)
+    assert res["revived_reflections"] == 1
+    all_refl = await env.reflections._aload_reflections_full(NAME)
+    revived = next(r for r in all_refl if r.get("restored_from") == "r_sync_1")
+    assert PERMANENT_SUPPRESSION_KEY not in revived
+    for forbidden in ("_sync_metadata", "source_sync_id", "archived_at"):
+        assert forbidden not in revived
+
+
+@pytest.mark.asyncio
+async def test_group_failures_persist_across_alias_drift_and_abandon_at_max_failures(env, monkeypatch):
+    monkeypatch.setattr(env.runner, "MAX_FAILURES", 3)
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    env.facts._facts[NAME] = [
+        _fact("f_drift_1", "旅人在《Terraria》打败世界吞噬者", created=old_ts),
+        _fact("f_drift_2", "旅人在《泰拉瑞亚》挖掘魔矿", created=old_ts),
+    ]
+    await env.facts.asave_facts(NAME)
+
+    alias_cycle = iter([
+        {"groups": [{"canonical": "Terraria", "aliases": ["Terraria", "泰拉瑞亚"]}]},
+        {"groups": [{"canonical": "泰拉瑞亚", "aliases": ["Terraria", "泰拉瑞亚"]}]},
+        {"groups": [{"canonical": "Terraria", "aliases": ["Terraria", "泰拉瑞亚"]}]},
+    ])
+
+    def _model(_prompt: str, ct: str, _kw):
+        if ct == "memory_legacy_ingame_judge":
+            return [
+                {"index": 0, "action": "archive_cold", "title": "Terraria", "title_source": "explicit", "unknown_title": False},
+                {"index": 1, "action": "archive_cold", "title": "泰拉瑞亚", "title_source": "explicit", "unknown_title": False},
+            ]
+        if ct == "memory_legacy_ingame_alias":
+            return next(alias_cycle)
+        return "invalid_non_json"
+
+    env.facts._allm_call_with_retries = _FakeModel(_model)
+
+    first = await env.runner.run(NAME)
+    assert first is None
+    m1 = legacy_ingame_cleanup.read_marker(env.directory)
+    assert m1 is not None and len(m1["groupFailures"]) == 1
+    first_key, first_count = next(iter(m1["groupFailures"].items()))
+    assert first_key.startswith("grp:") and first_count == 1
+
+    second = await env.runner.run(NAME)
+    assert second is None
+    m2 = legacy_ingame_cleanup.read_marker(env.directory)
+    assert m2 is not None and m2["groupFailures"] == {first_key: 2}
+
+    third = await env.runner.run(NAME)
+    assert third is not None and third["stage"] == "done"
+    assert third["groupFailures"] == {}
+    assert len(await env.facts.aload_facts(NAME)) == 2
+    assert env.experiences.load_cards(NAME) == []

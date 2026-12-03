@@ -26,6 +26,7 @@ import asyncio
 import contextlib
 import copy
 from datetime import datetime, timedelta
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -1015,6 +1016,8 @@ async def _revive_retired_reflections(
             restored_row["id"] = f"refl_{uuid4().hex[:12]}"
             restored_row["restored_from"] = old_rid
             restored_row.pop(PERMANENT_SUPPRESSION_KEY, None)
+            for meta_key in ("_sync_metadata", "source_sync_id", "archived_at"):
+                restored_row.pop(meta_key, None)
             for field in ("source_fact_ids", "counted_fact_ids"):
                 raw_fids = restored_row.get(field)
                 if isinstance(raw_fids, list):
@@ -1664,6 +1667,12 @@ async def _prepare_applying_state_locked(
     return mutated, to_archive, raw_titles, existing_by_key, existing_legacy_titles, existing_key_by_title
 
 
+def _group_failure_key(rows: list[dict]) -> str:
+    ids = sorted(row["id"] for row in rows if isinstance(row.get("id"), str) and row.get("id"))
+    digest = hashlib.sha256("|".join(ids).encode("utf-8")).hexdigest()[:16]
+    return f"grp:{digest}"
+
+
 async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
     """Execute one resumable cleanup pass using per-character serialization and restore epochs."""
     directory = _directory(name)
@@ -1790,16 +1799,19 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
                     stamps_list: list = marker.setdefault("archiveStamps", [])
                     decisions = marker.setdefault("decisions", {})
                     group_failures: dict = marker.setdefault("groupFailures", {})
+                    fail_key = _group_failure_key(current_rows)
 
                     if synth is None:
-                        count = int(group_failures.get(key, 0)) + 1
+                        count = int(group_failures.get(fail_key, 0)) + 1
                         if count >= MAX_FAILURES:
                             for row in current_rows:
                                 decisions.pop(row["id"], None)
+                            group_failures.pop(fail_key, None)
                             group_failures.pop(key, None)
                             logger.warning(f"[LegacyIngameCleanup] {name}: 游戏记忆卡片汇总连续失败，保留 {len(current_rows)} 条原始事实 ({key})")
                         else:
-                            group_failures[key] = count
+                            group_failures[fail_key] = count
+                            group_failures.pop(key, None)
                             any_retryable_failed = True
                             logger.warning(f"[LegacyIngameCleanup] {name}: 游戏记忆卡片汇总失败 ({count}/{MAX_FAILURES})，暂保留 {len(current_rows)} 条原始事实 ({key})")
                         _CLEAN_SIGNATURES.pop(name, None)
@@ -1816,6 +1828,8 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
                         for row in current_rows:
                             if row["id"] not in kept_ids:
                                 decisions.pop(row["id"], None)
+                        group_failures.pop(fail_key, None)
+                        group_failures.pop(key, None)
                         _CLEAN_SIGNATURES.pop(name, None)
                         await asyncio.to_thread(_save_marker, directory, marker)
                         current_rows = valid_rows
@@ -1835,6 +1849,7 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
                             queue_capture_after_extraction(name)
                         return None
 
+                    group_failures.pop(fail_key, None)
                     group_failures.pop(key, None)
                     marker["failures"] = 0
                     start_at, end_at = _game_time_window(valid_rows)

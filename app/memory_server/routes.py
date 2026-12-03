@@ -733,7 +733,8 @@ async def api_restore_legacy_ingame_cleanup(request: Request, lanlan_name: str):
 
     Deletes generated ``legacy:*`` historical cards, brings cold-archived facts
     back under fresh ids, revives cleanup-retired ``pending`` reflections under
-    fresh ids, and pauses automatic cleanup via ``restoredOptOut``.
+    fresh ids, and opts the character out of automatic cleanup via
+    ``restoredOptOut`` (delete ``legacy_ingame_cleanup.json`` to re-enable).
     """
     from . import legacy_ingame_cleanup
     if any(header in request.headers for header in ("origin", "referer", "sec-fetch-site")):
