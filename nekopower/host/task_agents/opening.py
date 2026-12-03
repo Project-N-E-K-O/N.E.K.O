@@ -469,7 +469,12 @@ class OpeningMixin:
                     continue
                 seen.add(found.id)
                 last = await self._ledger.past_of(found.id, limit=1, skip=commission.id)
-                wd_clean = " ".join(str(found.workdir or "").split())
+                raw_wd = str(found.workdir or "")
+                wd_clean = (
+                    raw_wd.replace("\r", "\\r").replace("\n", "\\n")
+                    if raw_wd.strip()
+                    else ""
+                )
                 wd_suffix = f", workdir: {wd_clean}" if wd_clean else ""
                 if last:
                     lines.append(

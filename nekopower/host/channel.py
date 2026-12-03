@@ -876,13 +876,6 @@ class ChannelService:
                 await _await_with_deadline(
                     asyncio.to_thread(lambda: Path(work_dir).mkdir(parents=True, exist_ok=True)), deadline
                 )
-            stop_compacting = getattr(self._task_agents, "stop_dialogue_compacting", None)
-            if callable(stop_compacting):
-                free_now = await _await_with_deadline(stop_compacting(session.id), deadline)
-                if not free_now:
-                    return DialogueTurnResult(
-                        ok=False, fallback=True, session_id=session.id, reason="session_busy"
-                    )
         except asyncio.TimeoutError:
             return DialogueTurnResult(ok=False, fallback=True, session_id=session.id, reason="timeout")
 
@@ -931,6 +924,8 @@ class ChannelService:
         ledger_marked_running = False
         token_issued = False
         listener_registered = False
+        turn_claimed = False
+        turn_idle_stops: int | None = None
         event_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         runtime: Any = None
         start_requested = False
@@ -959,6 +954,20 @@ class ChannelService:
                     await _record_model_cap(queued)
 
         try:
+            # Synchronously claim the session before stopping compaction so an
+            # in-flight ``_idle_compact`` awaiting settings cannot register into
+            # ``_compacting`` after ``stop_dialogue_compacting`` returns.
+            claim_turn = getattr(self._task_agents, "claim_dialogue_turn", None)
+            if callable(claim_turn):
+                turn_idle_stops = claim_turn(session.id)
+                turn_claimed = True
+            stop_compacting = getattr(self._task_agents, "stop_dialogue_compacting", None)
+            if callable(stop_compacting):
+                free_now = await _await_with_deadline(stop_compacting(session.id), deadline)
+                if not free_now:
+                    return DialogueTurnResult(
+                        ok=False, fallback=True, session_id=session.id, reason="session_busy"
+                    )
             running_write = asyncio.ensure_future(
                 self._ledger.update_session(
                     session.id,
@@ -1068,6 +1077,13 @@ class ChannelService:
                         turn_tokens_used += max(0, in_tok) + max(0, out_tok) + max(0, cache_r) + max(0, cache_w)
                         budget_state["tokens_used"] = turn_tokens_used
                         cache_w_1h = ev.get("cache_write_1h")
+                        raw_req_started = ev.get("request_started_at")
+                        req_started_val = (
+                            float(raw_req_started)
+                            if isinstance(raw_req_started, (int, float))
+                            and not isinstance(raw_req_started, bool)
+                            else None
+                        )
                         still_ok = await self._task_agents.record_dialogue_usage(
                             session.id,
                             free=is_free,
@@ -1080,6 +1096,8 @@ class ChannelService:
                             count_request=not is_summary,
                             base_url=getattr(model_cfg, "base_url", None),
                             model=getattr(model_cfg, "model", None),
+                            request_started_at=req_started_val,
+                            prefix_changed=bool(ev.get("prefix_changed")),
                         )
                         if not still_ok:
                             quota_exhausted = True
@@ -1166,15 +1184,36 @@ class ChannelService:
                         self._track_cleanup_task(close_write)
                     except asyncio.CancelledError:
                         self._track_cleanup_task(close_write)
+                        if turn_claimed:
+                            release_turn = getattr(self._task_agents, "release_dialogue_turn", None)
+                            if callable(release_turn):
+                                release_turn(session.id)
+                            turn_claimed = False
                         raise
                     except Exception:  # noqa: BLE001 - best-effort status settle
                         pass
+                    if turn_claimed:
+                        release_turn = getattr(self._task_agents, "release_dialogue_turn", None)
+                        if callable(release_turn):
+                            release_turn(session.id)
+                        turn_claimed = False
                     schedule_idle = getattr(self._task_agents, "schedule_dialogue_idle_compact", None)
                     if callable(schedule_idle) and not self._closing and not self._closed:
                         try:
-                            await schedule_idle(session.id)
+                            if turn_idle_stops is not None:
+                                try:
+                                    await schedule_idle(session.id, stops=turn_idle_stops)
+                                except TypeError:
+                                    await schedule_idle(session.id)
+                            else:
+                                await schedule_idle(session.id)
                         except Exception:  # noqa: BLE001 - best-effort idle timer scheduling
                             pass
+                elif turn_claimed:
+                    release_turn = getattr(self._task_agents, "release_dialogue_turn", None)
+                    if callable(release_turn):
+                        release_turn(session.id)
+                    turn_claimed = False
 
         if quota_exhausted or bool(budget_state.get("quota_exhausted")):
             return DialogueTurnResult(

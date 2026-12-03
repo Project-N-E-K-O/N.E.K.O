@@ -735,9 +735,19 @@ def _keep_known(
         _set_evidence(document, evidence, outside)
         changed = True
     # Call-audit evidence metadata (Decision 2A): drop call_audit downgrade
-    # markers once stronger proof (file evidence or verified confidence) holds;
-    # otherwise refresh ``call_verified_at`` on clean corroboration.
-    if evidence or confidence == VERIFIED:
+    # markers once stronger proof (confirmed non-untold file evidence, verified
+    # confidence, or independent multi-witness activation) holds; otherwise
+    # write/refresh call-audit markers so the 60-day TTL stays enforced even
+    # when unchecked (untold) file paths are present on the entry.
+    existing_file_proof = (
+        bool(before)
+        and document.get(ENTRY_EVIDENCE_KIND_KEY).strip().lower() != EVIDENCE_KIND_CALL_AUDIT
+    )
+    incoming_file_proof = any(
+        path not in known.untold for path in known.evidence if path not in gone_now
+    )
+    has_file_proof = existing_file_proof or incoming_file_proof
+    if has_file_proof or confidence == VERIFIED or (known.clear_call_audit and not pending):
         if (
             document.get(ENTRY_EVIDENCE_KIND_KEY)
             or document.get(CALL_VERIFIED_AT_KEY)

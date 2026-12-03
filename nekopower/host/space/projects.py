@@ -240,6 +240,7 @@ class ProjectsMixin:
         try:
             newest = max(newest, topic_dir.stat().st_mtime)
         except OSError:
+            # Topic dir may not exist or be unreadable; fall back to entry mtimes or 0.0.
             pass
         mem_dir = paths.memory_dir(stray_scope(topic))
         try:
@@ -250,6 +251,7 @@ class ProjectsMixin:
                     except OSError:
                         continue
         except OSError:
+            # Memory directory is optional for a freshly initialized topic.
             pass
         text = self._read_text(index_path) or ""
         titles: list[str] = []

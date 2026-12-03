@@ -269,6 +269,7 @@ class TaskAgentManager(
         self._sessions: dict[str, _Session] = {}
         # Event callbacks and active pre-request budget states for 1:1 silent dialogue sessions driven by ``ChannelService``.
         self._dialogue_listeners: dict[str, Callable[[dict[str, Any]], None]] = {}
+        self._dialogue_active: set[str] = set()
         self._dialogue_budget: dict[str, dict[str, Any]] = {}
         self._closed_dialogue_sessions: dict[str, None] = {}
         # Session-level matched/chosen stray topic slugs (0 LLM carry-over across follow-ups).
@@ -1304,6 +1305,8 @@ class TaskAgentManager(
         count_request: bool = True,
         base_url: Any = None,
         model: Any = None,
+        request_started_at: float | None = None,
+        prefix_changed: bool = False,
     ) -> bool:
         """Record dialogue turn usage on the session row and account against free quota when metered.
 
@@ -1312,12 +1315,34 @@ class TaskAgentManager(
         Returns False if the free quota has been exhausted so the turn can halt cleanly.
         """
         if self._model_capabilities is not None and model:
-            now_obs = self._ledger._clock()
-            prev_req_at = self._last_cache_request_at.get(session_id)
-            gap_seconds = max(0.0, now_obs - prev_req_at) if prev_req_at is not None else None
-            self._last_cache_request_at[session_id] = now_obs
+            import math
+
+            from nekopower.host.model_capabilities import model_key
+
+            wall_now = self._ledger._clock()
+            req_start = (
+                min(wall_now, float(request_started_at))
+                if isinstance(request_started_at, (int, float))
+                and not isinstance(request_started_at, bool)
+                and math.isfinite(request_started_at)
+                and float(request_started_at) > 0
+                else wall_now
+            )
+            cur_key = model_key(base_url, model)
+            prev = None if prefix_changed else self._last_cache_request_at.get(session_id)
+            gap_seconds: float | None = None
+            if isinstance(prev, tuple) and len(prev) == 3 and prev[2] == cur_key:
+                prev_start, prev_end, _prev_key = prev
+                # Mirror billing_usage.py: hit proves cache survived prev_end -> req_start;
+                # miss proves cache expired within req_start - prev_start.
+                anchor = prev_end if max(0, int(cache_read)) > 0 else prev_start
+                gap_seconds = max(0.0, req_start - anchor)
+            self._last_cache_request_at[session_id] = (req_start, wall_now, cur_key)
             while len(self._last_cache_request_at) > _LAST_REQUESTS_KEPT:
-                self._last_cache_request_at.pop(next(iter(self._last_cache_request_at)), None)
+                oldest_sid = next(iter(self._last_cache_request_at))
+                if oldest_sid == session_id:
+                    break
+                self._last_cache_request_at.pop(oldest_sid, None)
             try:
                 await self._model_capabilities.observe_cache_usage(
                     base_url,

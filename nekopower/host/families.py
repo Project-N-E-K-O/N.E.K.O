@@ -855,12 +855,28 @@ class Families:
 
                 try:
                     topics = await self._space.list_stray_topics()
-                    for topic_slug, _summary, _newest in topics:
-                        await self._space.refile_entries(family_cids, stray_scope(topic_slug), project.name)
                 except asyncio.CancelledError:
                     raise
-                except Exception:  # noqa: BLE001 - refiling stray lessons must not block promotion
-                    logger.warning("refiling stray entries into %s failed", project.name, exc_info=True)
+                except Exception:  # noqa: BLE001 - listing stray topics must not block promotion
+                    logger.warning("listing stray topics for %s failed", project.name, exc_info=True)
+                    topics = []
+                failed_topics: list[str] = []
+                for topic_slug, _summary, _newest in topics:
+                    try:
+                        await self._space.refile_entries(family_cids, stray_scope(topic_slug), project.name)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # noqa: BLE001 - one failed topic must not block remaining topics
+                        failed_topics.append(topic_slug)
+                        logger.warning(
+                            "refiling stray topic %s into %s failed", topic_slug, project.name, exc_info=True
+                        )
+                if failed_topics:
+                    logger.warning(
+                        "stray topics %s could not be refiled into %s; entries remain in place",
+                        ", ".join(failed_topics),
+                        project.name,
+                    )
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - no family: the commission goes on as a loose one

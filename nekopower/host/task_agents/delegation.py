@@ -1554,6 +1554,7 @@ class DelegationMixin:
             or session_id in self._compacting
             or session_id in self._copying_from
             or session_id in self._dialogue_listeners
+            or session_id in self._dialogue_active
         ):
             return True
         in_hand = (*self._sessions, *self._queue, *self._taking_up, *self._requeueing)
@@ -1571,7 +1572,14 @@ class DelegationMixin:
 
     def _in_use_session_ids(self) -> set[str]:
         """Return every session id currently considered in use in memory."""
-        ids: set[str] = set(self._held_by) | set(self._clearing) | set(self._compacting) | set(self._copying_from)
+        ids: set[str] = (
+            set(self._held_by)
+            | set(self._clearing)
+            | set(self._compacting)
+            | set(self._copying_from)
+            | set(self._dialogue_listeners)
+            | set(self._dialogue_active)
+        )
         for commission_id in (*self._sessions, *self._queue, *self._taking_up, *self._requeueing):
             sid = self._session_of.get(commission_id)
             if sid:
@@ -1817,15 +1825,24 @@ class DelegationMixin:
         try:
             among = workdir.relative_to(recorded.parent)
         except ValueError:
-            # Also relocate ad-hoc stray workdirs under ``workspaces/_default/tasks/``
-            # when the whole host data directory was moved to a new root.
-            try:
-                old_root = recorded.parents[4]
-                rel_ad_hoc = workdir.relative_to(old_root)
-                if rel_ad_hoc.parts[:3] == ("workspaces", "_default", "tasks"):
-                    return self._paths.root() / rel_ad_hoc
-            except (IndexError, ValueError):
-                pass
+            # Relocate ad-hoc stray workdirs under ``workspaces/_default/tasks/``
+            # only when the resolved session_dir actually moved with a relocated
+            # data root (not when storage settings changed and the session stayed
+            # at its old path).
+            resolved_session = Path(session_dir)
+            if os.path.normcase(os.path.normpath(str(resolved_session))) != os.path.normcase(
+                os.path.normpath(str(recorded))
+            ):
+                try:
+                    if recorded.parents[3].name == "task_agents" and resolved_session.parents[3].name == "task_agents":
+                        old_root = recorded.parents[4]
+                        new_root = resolved_session.parents[4]
+                        rel_ad_hoc = workdir.relative_to(old_root)
+                        if rel_ad_hoc.parts[:3] == ("workspaces", "_default", "tasks"):
+                            return new_root / rel_ad_hoc
+                except (IndexError, ValueError):
+                    # Recorded path layout does not match host root; keep original workdir as-is.
+                    pass
             return workdir
         # (The directory it was, when the session is where the record has it.)
         return session_dir.parent / among

@@ -25,8 +25,13 @@ from typing import Any
 import pytest
 
 from config import nekopower_settings as settings
-from config.nekopower_settings import SPACE_TRANSCRIPT_KEPT_SECONDS, SPACE_UPKEEP_INTERVAL_SECONDS
-from nekopower.host.paths import HostPaths, SYSTEM_SNAPSHOT_NAME, TRANSCRIPT_NAME
+from config.nekopower_settings import (
+    SPACE_TRANSCRIPT_KEPT_SECONDS,
+    SPACE_UPKEEP_INTERVAL_SECONDS,
+    SPACE_WORK_DIR_KEPT_DAYS,
+)
+from nekopower.host.paths import DEFAULT_PROJECT, HostPaths, SYSTEM_SNAPSHOT_NAME, TRANSCRIPT_NAME
+from nekopower.host.storage import format_work_dir_id, parse_work_dir_id
 from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host
 
 pytestmark = pytest.mark.unit
@@ -277,3 +282,220 @@ async def test_dialogue_idle_compact_runs_without_commission_and_respects_active
         assert after is not None and after.status == "closed"
     finally:
         await host.shutdown()
+
+
+def test_parse_and_format_ad_hoc_task_work_dir_id() -> None:
+    item_id = format_work_dir_id("task", DEFAULT_PROJECT, "20261203-sort-receipts-a1b2")
+    assert item_id == "task:20261203-sort-receipts-a1b2"
+    assert parse_work_dir_id(item_id) == ("task", DEFAULT_PROJECT, "20261203-sort-receipts-a1b2")
+    for bad in ("task:", "task:../escape", "task:a/b", "task:a\\b", "task:CON"):
+        with pytest.raises(ValueError):
+            parse_work_dir_id(bad)
+
+
+async def test_storage_manager_lists_opens_cleans_and_reaps_ad_hoc_workdirs(tmp_path: Path) -> None:
+    clock = Clock(1_800_000_000.0)
+    host = make_host(tmp_path, None, decision_llm=FakeDecisionLLM())
+    host.storage._clock = clock
+    try:
+        old_ts = clock.now - (SPACE_WORK_DIR_KEPT_DAYS + 5) * 86400.0
+        recent_ts = clock.now - 3600.0
+
+        # 1. Idle expired ad-hoc workdir linked to a closed session.
+        idle_sess = await host.ledger.create_session(
+            lanlan_name="Xiao8",
+            kind="single",
+            project=DEFAULT_PROJECT,
+            runtime="builtin",
+            status="closed",
+            title="Old receipts",
+        )
+        idle_dir = host.paths.ad_hoc_work_dir("cid-idle", "Old receipts", created_at=old_ts)
+        idle_dir.mkdir(parents=True, exist_ok=True)
+        idle_file = idle_dir / "old.txt"
+        idle_file.write_text("a" * 512, encoding="utf-8")
+        os.utime(idle_file, (old_ts, old_ts))
+        os.utime(idle_dir, (old_ts, old_ts))
+        await host.ledger.update_session(
+            idle_sess.id,
+            workdir=str(idle_dir),
+            status="closed",
+            last_active_at=old_ts,
+        )
+
+        # 2. Running ad-hoc workdir (must be refused by manual clean and auto reap).
+        busy_sess = await host.ledger.create_session(
+            lanlan_name="Xiao8",
+            kind="single",
+            project=DEFAULT_PROJECT,
+            runtime="builtin",
+            status="running",
+            title="Active job",
+        )
+        busy_dir = host.paths.ad_hoc_work_dir("cid-busy", "Active job", created_at=old_ts)
+        busy_dir.mkdir(parents=True, exist_ok=True)
+        busy_file = busy_dir / "active.txt"
+        busy_file.write_text("b" * 256, encoding="utf-8")
+        os.utime(busy_file, (old_ts, old_ts))
+        os.utime(busy_dir, (old_ts, old_ts))
+        await host.ledger.update_session(
+            busy_sess.id,
+            workdir=str(busy_dir),
+            status="running",
+            last_active_at=old_ts,
+        )
+
+        # 3. Fresh ad-hoc workdir (manually cleanable, but spared by auto reap due to recent mtime).
+        fresh_dir = host.paths.ad_hoc_work_dir("cid-fresh", "Fresh notes", created_at=recent_ts)
+        fresh_dir.mkdir(parents=True, exist_ok=True)
+        fresh_file = fresh_dir / "new.txt"
+        fresh_file.write_text("c" * 128, encoding="utf-8")
+        os.utime(fresh_file, (recent_ts, recent_ts))
+        os.utime(fresh_dir, (recent_ts, recent_ts))
+
+        idle_id = format_work_dir_id("task", DEFAULT_PROJECT, idle_dir.name)
+        busy_id = format_work_dir_id("task", DEFAULT_PROJECT, busy_dir.name)
+        fresh_id = format_work_dir_id("task", DEFAULT_PROJECT, fresh_dir.name)
+
+        # Overview lists all three with accurate status, title, and reclaimable accounting.
+        summary = await host.storage.overview()
+        by_id = {item["id"]: item for item in summary["work_dirs"]}
+        assert idle_id in by_id
+        assert busy_id in by_id
+        assert fresh_id in by_id
+        assert by_id[idle_id]["scope"] == "task"
+        assert by_id[idle_id]["project"] == DEFAULT_PROJECT
+        assert by_id[idle_id]["title"] == "Old receipts"
+        assert by_id[idle_id]["can_clean"] is True
+        assert by_id[idle_id]["stale"] is True
+        assert by_id[busy_id]["in_use"] is True
+        assert by_id[busy_id]["can_clean"] is False
+        assert by_id[fresh_id]["can_clean"] is True
+
+        # resolve_open_path resolves task:<dir> safely.
+        assert await host.storage.resolve_open_path("work_dir", idle_id) == idle_dir
+
+        # Automatic reap (two-round cutoff confirmation) removes only expired idle dir, sparing busy & fresh.
+        await host.storage.reap_work_dirs(clock.now, await host.space.read_state())
+        clock.now += SPACE_UPKEEP_INTERVAL_SECONDS + 10.0
+        await host.storage.reap_work_dirs(clock.now, await host.space.read_state())
+        assert not idle_dir.exists()
+        assert busy_dir.is_dir()
+        assert fresh_dir.is_dir()
+        assert host.paths.ad_hoc_tasks_root().is_dir()
+
+        # Manual cleanup removes fresh dir and refuses busy dir with code="in_use".
+        res = await host.storage.clean_work_dirs([fresh_id, busy_id])
+        assert res["cleaned"] == [fresh_id]
+        assert res["freed_bytes"] == 128
+        assert res["failed"] == [{"id": busy_id, "code": "in_use"}]
+        assert not fresh_dir.exists()
+        assert busy_dir.is_dir()
+    finally:
+        await host.shutdown()
+
+
+async def test_coderabbit_round2_dialogue_and_storage_regressions(tmp_path: Path) -> None:
+    clock = Clock(1_800_000_000.0)
+    host = make_host(tmp_path, None, decision_llm=FakeDecisionLLM())
+    host.ledger._clock = clock
+    host.storage._clock = clock
+    try:
+        # 1. ad_hoc_work_dir produces distinct dirs for different commission IDs on same day/title.
+        d1 = host.paths.ad_hoc_work_dir("cid-001", "Daily sync", created_at=clock.now)
+        d2 = host.paths.ad_hoc_work_dir("cid-002", "Daily sync", created_at=clock.now)
+        assert d1 != d2
+
+        # 2. Legacy task_agents/dialogue/<session_id>/ layout is counted under transcripts (not other).
+        legacy_sess = await host.ledger.create_session(
+            lanlan_name="Xiao8", kind="dialogue", project=None, runtime="builtin", status="closed"
+        )
+        legacy_dir = host.paths.root() / "task_agents" / "dialogue" / legacy_sess.id
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        legacy_payload = "L" * 100_000
+        (legacy_dir / TRANSCRIPT_NAME).write_text(legacy_payload, encoding="utf-8")
+        await host.ledger.update_session(
+            legacy_sess.id,
+            session_dir=str(legacy_dir),
+            workdir=str(legacy_dir / "work"),
+            status="closed",
+            last_active_at=clock.now - SPACE_TRANSCRIPT_KEPT_SECONDS - 3600.0,
+        )
+        ov = await host.storage.overview()
+        cats = {item["key"]: item for item in ov["categories"]}
+        assert cats["transcripts"]["bytes"] >= len(legacy_payload)
+        assert ov["transcripts"]["expired_count"] == 1
+        assert ov["transcripts"]["expired_bytes"] == len(legacy_payload)
+        assert cats["other"]["bytes"] < len(legacy_payload)
+
+        # 3. _workdir_of keeps old ad-hoc workdir when storage settings changed and session stayed put,
+        #    and relocates ONLY when session_dir actually moved to the new root.
+        from types import SimpleNamespace
+
+        old_root = tmp_path / "old_root"
+        new_root = host.paths.root()
+        old_sess_dir = old_root / "task_agents" / "projects" / DEFAULT_PROJECT / "sessions" / "s-move"
+        old_ad_hoc = old_root / "workspaces" / "_default" / "tasks" / "20261203-job--cid1"
+        comm_stub = SimpleNamespace(
+            id="cid1",
+            project=DEFAULT_PROJECT,
+            workdir=str(old_ad_hoc),
+            session_dir=str(old_sess_dir),
+        )
+        # Session stayed at old_sess_dir -> keep old_ad_hoc unchanged!
+        assert host.task_agents._workdir_of(comm_stub, old_sess_dir) == old_ad_hoc
+        # Session migrated to new_root -> relocate ad-hoc dir under new_root!
+        new_sess_dir = new_root / "task_agents" / "projects" / DEFAULT_PROJECT / "sessions" / "s-move"
+        assert host.task_agents._workdir_of(comm_stub, new_sess_dir) == (
+            new_root / "workspaces" / "_default" / "tasks" / "20261203-job--cid1"
+        )
+
+        # 4. record_dialogue_usage uses request_started_at so generation duration does not inflate cache_ttl_low.
+        dlg_sess = await host.ledger.create_session(
+            lanlan_name="Xiao8", kind="dialogue", project=None, runtime="builtin", status="running"
+        )
+        t0 = clock.now
+        # Req 1 started at t0, finished at t0+1.
+        clock.now = t0 + 1.0
+        await host.task_agents.record_dialogue_usage(
+            dlg_sess.id,
+            free=False,
+            input_tokens=100,
+            output_tokens=20,
+            cache_read=0,
+            cache_write=5000,
+            base_url="https://api.example.com/v1",
+            model="claude-ttl-test",
+            request_started_at=t0,
+        )
+        # Req 2 started at t0+201 (200s after req 1 ended), finished at t0+401 (200s generation!).
+        clock.now = t0 + 401.0
+        await host.task_agents.record_dialogue_usage(
+            dlg_sess.id,
+            free=False,
+            input_tokens=80,
+            output_tokens=500,
+            cache_read=4800,
+            cache_write=0,
+            base_url="https://api.example.com/v1",
+            model="claude-ttl-test",
+            request_started_at=t0 + 201.0,
+        )
+        ttl_info = await host.model_capabilities.cache_ttl_info(
+            "https://api.example.com/v1", "claude-ttl-test"
+        )
+        low = ttl_info.get("ttl_low")
+        assert low is not None and 199.0 <= low <= 201.0, f"expected ~200s lower bound (not 400s), got {ttl_info}"
+
+        # 5. drop_idle_work() mid-turn prevents schedule_dialogue_idle_compact(sid, stops=turn_stops) from re-enabling.
+        turn_stops = host.task_agents.claim_dialogue_turn(dlg_sess.id)
+        assert host.task_agents._in_use_excluding_clearing(dlg_sess.id) is True
+        host.task_agents.drop_idle_work()
+        host.task_agents.release_dialogue_turn(dlg_sess.id)
+        await host.task_agents.schedule_dialogue_idle_compact(dlg_sess.id, stops=turn_stops)
+        assert dlg_sess.id not in host.task_agents._idle_timers
+        assert dlg_sess.id in host.task_agents._idle_stopped
+    finally:
+        await host.shutdown()
+
+

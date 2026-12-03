@@ -115,7 +115,7 @@ def safe_segment(value: str, what: str = "name") -> str:
     return _segment(value, what)
 
 
-_TOPIC_UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f\s()\[\]{}#%!?,;@$&^~=+`\']+')
+_TOPIC_UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f\s()\[\]{}#%!,;@$&^~=+`\']+')
 _TOPIC_MAX_CHARS = 48
 _AD_HOC_SLUG_MAX_CHARS = 36
 
@@ -400,12 +400,18 @@ class HostPaths:
     def ad_hoc_work_dir(
         self, commission_id: str, title: str = "", *, created_at: float | None = None
     ) -> Path:
-        """Return an isolated working directory ``workspaces/_default/tasks/<YYYYMMDD>-<slug>-<short4>/``."""
+        """Return an isolated working directory ``workspaces/_default/tasks/<YYYYMMDD>-<slug>-<id>/``."""
         ts = time.time() if created_at is None else float(created_at)
         day = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y%m%d")
         slug_part = _ad_hoc_title_slug(title)
-        short4 = hashlib.sha256(str(commission_id).encode("utf-8")).hexdigest()[:4]
-        segment = _segment(f"{day}-{slug_part}-{short4}", "task workdir")
+        raw_id = str(commission_id or "").strip()
+        try:
+            id_part = _segment(raw_id, "commission id") if raw_id and len(raw_id) <= 40 else ""
+        except ValueError:
+            id_part = ""
+        if not id_part:
+            id_part = f"h-{hashlib.sha256(str(commission_id).encode('utf-8')).hexdigest()[:24]}"
+        segment = _segment(f"{day}-{slug_part}--{id_part}", "task workdir")
         return self.ad_hoc_tasks_root() / segment
 
     def work_dir(self, commission_id: str, project: str | None = None) -> Path:

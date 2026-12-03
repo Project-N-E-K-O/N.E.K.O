@@ -1650,23 +1650,43 @@ class SpaceKeeper:
             # It belongs to a project after all. What it and its task agents
             # filed while it was one of ``_daily`` goes with it: the model
             # was told not to repeat that, so it would be in no index of the
-            # project.
-            try:
-                if current == DEFAULT_PROJECT:
-                    refiled = await self._space.refile_entries(commission.id, current, project, also=children)
-                    list_topics = getattr(self._space, "list_stray_topics", None)
-                    if callable(list_topics):
+            # project. Isolate failures per source scope so an unwritable topic
+            # never aborts refiling of remaining scopes.
+            refile_sources: list[str] = [current]
+            if current == DEFAULT_PROJECT:
+                list_topics = getattr(self._space, "list_stray_topics", None)
+                if callable(list_topics):
+                    try:
                         for topic_slug, _summary, _mtime in await list_topics():
                             if topic_slug != DEFAULT_STRAY_TOPIC:
-                                refiled.extend(
-                                    await self._space.refile_entries(
-                                        commission.id, stray_scope(topic_slug), project, also=children
-                                    )
-                                )
-                else:
-                    refiled = await self._space.refile_entries(commission.id, current, project, also=children)
-            except (SpaceError, OSError) as exc:
-                logger.warning("what a commission filed could not be moved to its project (%s)", type(exc).__name__)
+                                refile_sources.append(stray_scope(topic_slug))
+                    except (SpaceError, OSError) as exc:
+                        logger.warning(
+                            "listing stray topics while refiling commission %s failed (%s)",
+                            commission.id,
+                            type(exc).__name__,
+                        )
+            failed_refile_sources: list[str] = []
+            for src_scope in refile_sources:
+                try:
+                    refiled.extend(
+                        await self._space.refile_entries(commission.id, src_scope, project, also=children)
+                    )
+                except (SpaceError, OSError) as exc:
+                    failed_refile_sources.append(src_scope)
+                    logger.warning(
+                        "what commission %s filed in %s could not be moved to %s (%s)",
+                        commission.id,
+                        src_scope,
+                        project,
+                        type(exc).__name__,
+                    )
+            if failed_refile_sources:
+                logger.warning(
+                    "commission %s left unmoved entries in %s; retry or inspect manually",
+                    commission.id,
+                    ", ".join(failed_refile_sources),
+                )
         kept: list[str] = []
         # The pending entries what it made went into, by where they are.
         pending: list[tuple[str | None, str]] = []

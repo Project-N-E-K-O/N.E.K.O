@@ -129,18 +129,41 @@ class TidyMixin:
         return await self._read(work)
 
     def _layer_rules_text(self, project: str | None) -> str:
-        """Return authoritative user rules visible to ``project`` (global + project AGENTS.md). Blocking."""
+        """Return authoritative user rules visible to ``project`` (global + project/topic AGENTS.md). Blocking."""
         paths = self._paths()
         parts: list[str] = []
         global_rules = self._text_to_change(paths.rules(None)).strip()
         if global_rules:
             parts.append(f"Global rules (AGENTS.md):\n{global_rules}")
-        if project is not None:
-            rules_scope = DEFAULT_PROJECT if project == STRAY_LAYER_SENTINEL else project
-            project_rules = self._text_to_change(paths.rules(rules_scope)).strip()
+        if project == STRAY_LAYER_SENTINEL:
+            for topic in self._active_stray_topics():
+                topic_rules = self._text_to_change(paths.rules(stray_scope(topic))).strip()
+                if topic_rules:
+                    parts.append(f"Topic {topic} rules (AGENTS.md — applies ONLY to topic {topic}):\n{topic_rules}")
+        elif project is not None:
+            from nekopower.host.paths import parse_stray_topic
+
+            stray_topic = parse_stray_topic(project)
+            project_rules = self._text_to_change(paths.rules(project)).strip()
             if project_rules:
-                parts.append(f"Project {rules_scope} rules (AGENTS.md):\n{project_rules}")
+                if stray_topic is not None:
+                    parts.append(
+                        f"Topic {stray_topic} rules (AGENTS.md — applies ONLY to topic {stray_topic}):\n{project_rules}"
+                    )
+                else:
+                    parts.append(f"Project {project} rules (AGENTS.md):\n{project_rules}")
         return "\n\n".join(parts)
+
+    def _has_applicable_rules_for_scope(self, project: str | None, entry_scope: str | None) -> bool:
+        """Return whether authoritative user rules exist that apply to ``entry_scope``. Blocking."""
+        paths = self._paths()
+        if self._text_to_change(paths.rules(None)).strip():
+            return True
+        if project == STRAY_LAYER_SENTINEL:
+            return bool(self._text_to_change(paths.rules(entry_scope)).strip())
+        if project is not None:
+            return bool(self._text_to_change(paths.rules(project)).strip())
+        return False
 
     async def read_layer(self, project: str | None) -> Layer:
         """Return the entries of a layer as tidying reads them; see ``Layer``."""
@@ -404,6 +427,13 @@ class TidyMixin:
         # Both in effect, or both pending.
         pending = target.status == ENTRY_PENDING
         rested, untold = _space_facade._recorded(source.evidence, source.evidence_outside, allowed)
+        best_call_ev = source.call_evidence
+        best_call_at = source.call_verified_at
+        if target.call_evidence and (
+            not best_call_ev or (target.call_verified_at or "") > (best_call_at or "")
+        ):
+            best_call_ev = target.call_evidence
+            best_call_at = target.call_verified_at
         carried = _Known(
             confidence=source.confidence,
             evidence=tuple(rested),
@@ -414,8 +444,8 @@ class TidyMixin:
             seen_before=source.seen_by if pending else (source.seen_by or source.sources),
             sources_before=source.sources,
             noted=source.noted,
-            call_evidence=source.call_evidence,
-            call_verified_at=source.call_verified_at,
+            call_evidence=best_call_ev,
+            call_verified_at=best_call_at,
         )
         into: Entry = target
         # Each text is written only into the entry as it was shown, or as
@@ -772,12 +802,16 @@ class TidyMixin:
             current_rules = self._layer_rules_text(project)
             if not expected_rules or not current_rules or _text_mark(current_rules) != expected_rules:
                 raise _NotMade("user rules are missing or changed since the layer was looked over")
+            if not self._has_applicable_rules_for_scope(project, entry_scope):
+                raise _NotMade("no authoritative user rules apply to this topic")
             reason = _space_facade._cut(_one_line(redact(str(why or ""))), SPACE_CONSOLIDATE_REASON_MAX_TOKENS) or "contradicts user rules (AGENTS.md)"
 
             def change_by_rules(document: _Document) -> None:
                 latest_rules = self._layer_rules_text(project)
                 if not latest_rules or _text_mark(latest_rules) != expected_rules:
                     raise _NotMade("user rules changed since the layer was looked over")
+                if not self._has_applicable_rules_for_scope(project, entry_scope):
+                    raise _NotMade("no authoritative user rules apply to this topic")
                 document.set("status", ENTRY_EXPIRED)
                 document.set("expired", today)
                 document.drop("notice")
@@ -833,6 +867,8 @@ class TidyMixin:
         if not expected_rules or not current_rules or _text_mark(current_rules) != expected_rules:
             raise _NotMade("user rules are missing or changed since the layer was looked over")
         entry_scope, _entry_stem = self._layer_entry_loc(project, entry_id)
+        if not self._has_applicable_rules_for_scope(project, entry_scope):
+            raise _NotMade("no authoritative user rules apply to this topic")
         _before, _said, entry = self._tidy_read(project, entry_id, marks)
         if entry.status == ENTRY_EXPIRED:
             raise _NotMade(f"{entry.id} has expired")
@@ -845,6 +881,8 @@ class TidyMixin:
             latest_rules = self._layer_rules_text(project)
             if not latest_rules or _text_mark(latest_rules) != expected_rules:
                 raise _NotMade("user rules changed since the layer was looked over")
+            if not self._has_applicable_rules_for_scope(project, entry_scope):
+                raise _NotMade("no authoritative user rules apply to this topic")
             document.set(_RULE_CONFLICT, reason)
 
         written = self._edit_as_shown(self._paths().memory_dir(entry_scope) / f"{entry.id}.md", marks[entry_id], change)

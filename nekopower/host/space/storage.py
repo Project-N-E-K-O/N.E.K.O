@@ -633,13 +633,14 @@ class StorageMixin:
     ) -> dict[str, dict[str, Any]]:
         """Return read-activity stats for one layer (global when ``project`` is None). Blocking."""
         tombstones = frozenset(self._usage_tombstone)
-        raw = self._usage_in(self._paths().usage_file()).get(self._usage_key(project), {})
+        tomb_scope = self._usage_key(project)
+        raw = self._usage_in(self._paths().usage_file()).get(tomb_scope, {})
         if not raw:
             return {}
         mem_dir = self._paths().memory_dir(project)
         filtered: dict[str, dict[str, Any]] = {}
         for eid, stats in raw.items():
-            if (project, eid) in tombstones:
+            if (tomb_scope, eid) in tombstones or (project, eid) in tombstones:
                 continue
             expected_id = stats.get("identity")
             if expected_id:
@@ -654,9 +655,10 @@ class StorageMixin:
 
     def _usage_for_entry(self, project: str | None, entry_id: str, raw_text: str) -> dict[str, dict[str, Any]]:
         """Return validated read-activity stats for one already-read entry without scanning the layer. Blocking."""
-        if (project, entry_id) in self._usage_tombstone:
+        tomb_scope = self._usage_key(project)
+        if (tomb_scope, entry_id) in self._usage_tombstone or (project, entry_id) in self._usage_tombstone:
             return {}
-        raw = self._usage_in(self._paths().usage_file()).get(self._usage_key(project), {})
+        raw = self._usage_in(self._paths().usage_file()).get(tomb_scope, {})
         stats = raw.get(entry_id)
         if not stats:
             return {}

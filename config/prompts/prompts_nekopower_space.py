@@ -63,7 +63,8 @@ SPACE_BRIEF_NOTE = (
 
 # Appended to the brief note only when at least one pure call-audit entry appears in the brief.
 SPACE_BRIEF_CALL_AUDIT_HINT = (
-    " Lines marked [call-verified, ...] have no file check — if one fails, clear it with forget or supersedes."
+    " Lines marked [call-verified, ...] only note a completed call in that commission (note content unverified, "
+    "no file check) — if one fails, clear it with forget or supersedes."
 )
 
 # For a session whose preset keeps no memory: it is shown the rules and no index.

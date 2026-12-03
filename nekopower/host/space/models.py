@@ -353,6 +353,9 @@ class _Known:
     call_evidence: str = ""
     # YYYY-MM-DD of the verified call-audit corroboration.
     call_verified_at: str = ""
+    # True when activation/corroboration rests on independent sightings rather
+    # than call-audit, so any stale call-audit TTL markers on the target must be dropped.
+    clear_call_audit: bool = False
 
 
 @dataclass(frozen=True, slots=True)

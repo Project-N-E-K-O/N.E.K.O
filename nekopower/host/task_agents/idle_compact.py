@@ -315,15 +315,29 @@ class IdleCompactMixin:
         else:
             self._idle_stopped.add(session_id)
 
+    def claim_dialogue_turn(self, session_id: str) -> int:
+        """Synchronously mark a dialogue session busy before stopping idle compaction and return ``_idle_stops``."""
+        self._dialogue_active.add(session_id)
+        self._drop_idle_timer(session_id)
+        return self._idle_stops
+
+    def release_dialogue_turn(self, session_id: str) -> None:
+        """Release the synchronous dialogue-turn busy claim on ``session_id``."""
+        self._dialogue_active.discard(session_id)
+
     async def stop_dialogue_compacting(self, session_id: str) -> bool:
         """Cancel any pending idle-compaction timer or active compaction before a dialogue turn starts."""
         self._drop_idle_timer(session_id)
         return await self._stop_compacting(session_id)
 
-    async def schedule_dialogue_idle_compact(self, session_id: str) -> None:
+    async def schedule_dialogue_idle_compact(
+        self, session_id: str, *, stops: int | None = None
+    ) -> None:
         """Schedule idle compaction for a closed dialogue session after a turn finishes."""
-        self._new_work_in(session_id, self._idle_stops)
-        await self._schedule_idle_compact(session_id)
+        effective_stops = self._idle_stops if stops is None else stops
+        self._new_work_in(session_id, effective_stops)
+        if effective_stops == self._idle_stops:
+            await self._schedule_idle_compact(session_id)
 
     async def _stop_compacting(self, session_id: str) -> bool:
         """Cut short the summing up of an idle session, and wait until the runtime has let go of the session.

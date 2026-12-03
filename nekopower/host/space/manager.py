@@ -972,15 +972,17 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             logger.warning("what the user removed from the task agent space cannot be read", exc_info=True)
             return set(), set()
 
-    def _retired_tombstones_of(self, path: Path) -> tuple[set[str], set[str]]:
-        """Return titles and text digests of entries retired via ``forget`` or ``supersedes``."""
+    def _retired_tombstones_of(self, path: Path) -> tuple[set[str], set[str], bool]:
+        """Return ``(titles, marks, readable)`` of entries retired via ``forget`` or ``supersedes``."""
         try:
             raw = self._notes(path).get("retired_tombstones", [])
         except OSError:
-            return set(), set()
+            logger.warning("retired tombstones in notes.json could not be read; failing closed for call-audit", exc_info=True)
+            return set(), set(), False
         if not isinstance(raw, list):
-            return set(), set()
-        return _removed_from([item for item in raw if isinstance(item, dict)])
+            return set(), set(), True
+        titles, marks = _removed_from([item for item in raw if isinstance(item, dict)])
+        return titles, marks, True
 
     def _record_retired_tombstone(
         self, path: Path, *, title: str, marks: Iterable[str], reason: str, day: str
@@ -1705,9 +1707,10 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         )
         # Decision 2A: call-audit evidence vouches for non-tainted project/topic
         # observations when no file evidence exists, unless blocked by a retired
-        # tombstone (Supplement 3: requires file evidence, verified, or 2 sightings).
-        tombstones = self._retired_tombstones_of(paths.notes_file(project))
-        hit_retired_tombstone = _removed_note(tombstones, _digest(content), title)
+        # tombstone (Supplement 3: requires file evidence, verified, or 2 sightings)
+        # or notes.json cannot be read (fail-closed for pure call-audit).
+        tomb_titles, tomb_marks, tombstones_readable = self._retired_tombstones_of(paths.notes_file(project))
+        hit_retired_tombstone = _removed_note((tomb_titles, tomb_marks), _digest(content), title)
         call_vouched = bool(
             note.files_vouch
             and project is not None
@@ -1716,12 +1719,11 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             and known.confidence == OBSERVED
             and not has_file_vouch
             and known.call_evidence
+            and tombstones_readable
             and not hit_retired_tombstone
         )
         # In effect by what it says of itself, whoever files it.
         vouched = known.confidence == VERIFIED or has_file_vouch or call_vouched
-        if hit_retired_tombstone and (known.confidence == VERIFIED or has_file_vouch):
-            self._clear_retired_tombstone(paths.notes_file(project), title=title, marks=(_digest(content),))
 
         # Whether it is in effect by its files and nothing else. Asked
         # about once more as it is written, they are all it stands on
@@ -1764,6 +1766,15 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         by_files = (
             not settled and known.confidence != VERIFIED and seen < SPACE_SEEN_TO_TAKE_EFFECT and not call_vouched
         ) or (note.external_tainted and not force_pending)
+        # Clear retired tombstone only after replacement proof is actually saved on disk.
+        should_clear_tombstone = bool(
+            hit_retired_tombstone and not force_pending and (known.confidence == VERIFIED or has_file_vouch)
+        )
+        # Independent multi-witness activation/revival supersedes prior single-call
+        # downgrade markers so an expired call-audit note revived by sightings does
+        # not keep its stale ``call_verified_at`` and expire again on next upkeep.
+        if not force_pending and not call_vouched and seen >= SPACE_SEEN_TO_TAKE_EFFECT:
+            known = replace(known, clear_call_audit=True, call_evidence="", call_verified_at="")
 
         def spoke(later: dict[str, bool | None]) -> tuple[str, ...]:
             # Of the files the note named, the ones that spoke for it in
@@ -1960,6 +1971,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             )
         except _LineNotAdded as exc:
             entry, how, unlisted = exc.entry, exc.how, exc
+        if should_clear_tombstone:
+            self._clear_retired_tombstone(paths.notes_file(project), title=title, marks=(_digest(content),))
         # As it turned out: a text that was in the entry when it was looked
         # at, and was taken out before this was written (the user, in an
         # editor), was added again. That is told as what it is and uses a
@@ -2017,7 +2030,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         external_tainted: bool = False,
         before_write: Callable[[], None] | None = None,
         check_tainted: Callable[[], bool] | None = None,
-        call_evidence: tuple[str, str] | None = None,
+        call_evidence: tuple[str, str] | tuple[str, str, float] | None = None,
         default_topic: str | None = None,
     ) -> str | None:
         """Keep what a task agent filed with ``note_lesson``; the ``LessonSink`` of the manager.
@@ -2401,8 +2414,19 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 and call_evidence is not None
                 and is_eligible_call_audit(call_evidence[0], call_evidence[1], "completed")
             ):
-                verified_call_day = _date(self._clock())
-                verified_call_tag = format_call_evidence(call_evidence[0], call_evidence[1], verified_call_day)
+                from config.nekopower_settings import SPACE_CALL_AUDIT_TTL_SECONDS
+
+                now_ts = self._clock()
+                call_ts = (
+                    float(call_evidence[2])
+                    if len(call_evidence) >= 3 and call_evidence[2] is not None
+                    else now_ts
+                )
+                oldest_allowed = _date(now_ts - SPACE_CALL_AUDIT_TTL_SECONDS)
+                call_day = _date(call_ts)
+                if call_day >= oldest_allowed:
+                    verified_call_day = call_day
+                    verified_call_tag = format_call_evidence(call_evidence[0], call_evidence[1], verified_call_day)
             note = _Note(
                 title=str(lesson.get("title") or ""),
                 content=str(lesson.get("content") or ""),
@@ -2862,6 +2886,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             # one made anew, and theirs removed once the index reads again.
             self._text_to_change(paths.index(source))
             moved: list[str] = []
+            refiled_ids: dict[str, list[str]] = {}
             if isinstance(commission_id, str):
                 primary_ids = [commission_id] if commission_id else []
             else:
@@ -2986,6 +3011,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                         logger.warning("the copy of an entry that stays where it was could not be removed", exc_info=True)
                     raise
                 moved.append(name)
+                refiled_ids.setdefault(entry.id, []).append(name)
                 if same and self._signature(old) != before:
                     # Saved once more while its line was moved: what is at
                     # the target is no longer what the file says, so the
@@ -3010,10 +3036,17 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 for name in self._refile_pending(target, origin / f"{entry.id}.md", entry, allowed):
                     if name not in moved:
                         moved.append(name)
-            # Move matching commission review files alongside entries.
+                    if name not in refiled_ids.setdefault(entry.id, []):
+                        refiled_ids[entry.id].append(name)
+            # Move matching commission review files alongside entries, rewriting
+            # migrated entry references to their new scope and (possibly renamed) ids.
             src_reviews = paths.reviews_dir(source)
             dst_reviews = paths.reviews_dir(target)
             if src_reviews.is_dir():
+                source_prefixes = {source}
+                if parse_stray_topic(source) == DEFAULT_STRAY_TOPIC:
+                    source_prefixes.add(DEFAULT_PROJECT)
+                    source_prefixes.add(stray_scope(DEFAULT_STRAY_TOPIC))
                 for cid in sorted(own):
                     try:
                         rev_src = src_reviews / f"{safe_segment(cid, 'commission id')}.md"
@@ -3024,6 +3057,27 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     rev_text = self._read_text(rev_src)
                     if rev_text is None:
                         continue
+                    if refiled_ids:
+                        rev_doc = _parse_document(rev_text)
+                        old_refs = _listed(rev_doc, "entries")
+                        if old_refs:
+                            new_refs: list[str] = []
+                            changed_refs = False
+                            for ref in old_refs:
+                                if "/" in ref:
+                                    ref_scope, ref_id = ref.split("/", 1)
+                                    if ref_scope in source_prefixes and ref_id in refiled_ids:
+                                        for dst_id in refiled_ids[ref_id]:
+                                            mapped = f"{target}/{dst_id}"
+                                            if mapped not in new_refs:
+                                                new_refs.append(mapped)
+                                        changed_refs = True
+                                        continue
+                                if ref not in new_refs:
+                                    new_refs.append(ref)
+                            if changed_refs:
+                                rev_doc.set("entries", ", ".join(new_refs))
+                                rev_text = _render_document(rev_doc)
                     rev_dst = dst_reviews / rev_src.name
                     if not rev_dst.exists():
                         try:
@@ -3039,9 +3093,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         return await self._write_judged(work)
 
     def _prune_empty_stray_dir(self, scope: str) -> None:
-        """Remove a non-default stray topic directory when no entries, reviews, rules, or custom index text remain."""
-        import shutil
-
+        """Non-recursively remove a non-default stray topic directory only when confirmed empty."""
         topic = parse_stray_topic(scope)
         if topic is None or topic == DEFAULT_STRAY_TOPIC:
             return
@@ -3049,25 +3101,50 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         topic_dir = paths.scope_dir(scope)
         if not topic_dir.is_dir():
             return
+        known_names = {SpacePaths.MEMORY_DIR, SpacePaths.REVIEWS_DIR, SpacePaths.INDEX_NAME, SpacePaths.NOTES_FILE}
         mem_dir = paths.memory_dir(scope)
+        rev_dir = paths.reviews_dir(scope)
+        idx_path = paths.index(scope)
+        notes_path = paths.notes_file(scope)
         try:
-            if mem_dir.is_dir() and any(p.suffix == ".md" and p.is_file() for p in mem_dir.iterdir()):
-                return
-            rev_dir = paths.reviews_dir(scope)
-            if rev_dir.is_dir() and any(p.suffix == ".md" and p.is_file() for p in rev_dir.iterdir()):
-                return
+            # Never touch directories containing user templates, rules, or any unrecognized file/folder.
             if paths.rules(scope).exists():
                 return
-            idx_path = paths.index(scope)
-            if idx_path.is_file() and (self._read_text(idx_path) or "").strip():
+            for child in topic_dir.iterdir():
+                if child.name not in known_names:
+                    return
+            if mem_dir.exists() and (not mem_dir.is_dir() or any(mem_dir.iterdir())):
                 return
-            notes_path = paths.notes_file(scope)
+            if rev_dir.exists() and (not rev_dir.is_dir() or any(rev_dir.iterdir())):
+                return
+            idx_empty = False
+            if idx_path.exists():
+                if not idx_path.is_file():
+                    return
+                idx_text = self._read_text(idx_path)
+                # Fail closed: unreadable MEMORY.md (None) or non-empty text must be preserved.
+                if idx_text is None or idx_text.strip():
+                    return
+                idx_empty = True
+            notes_empty = False
             if notes_path.exists():
+                if not notes_path.is_file():
+                    return
                 # Preserve user removal blacklists and retirement tombstones (fail-closed on unreadable notes.json).
                 notes_data = self._notes(notes_path)
                 if notes_data.get("removed") or notes_data.get("retired_tombstones"):
                     return
-            shutil.rmtree(topic_dir, ignore_errors=True)
+                notes_empty = True
+            # Remove only confirmed-empty known artifacts, then rmdir non-recursively so concurrent writes stay safe.
+            if idx_empty:
+                idx_path.unlink()
+            if notes_empty:
+                notes_path.unlink()
+            if mem_dir.is_dir():
+                mem_dir.rmdir()
+            if rev_dir.is_dir():
+                rev_dir.rmdir()
+            topic_dir.rmdir()
         except OSError:
             return
 
@@ -3802,7 +3879,6 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 evidence = _evidence_in(document)
                 if (
                     not expired
-                    and not evidence
                     and _listed(document, "texts")
                     and _confidence(document.get("confidence")) != VERIFIED
                     and document.get(ENTRY_EVIDENCE_KIND_KEY).strip().lower() == EVIDENCE_KIND_CALL_AUDIT
@@ -3810,7 +3886,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     verified_day = document.get(CALL_VERIFIED_AT_KEY).strip() or document.get("updated").strip()
                     if verified_day and verified_day < call_audit_oldest:
                         expired_calls.append((scope, path.stem))
-                    continue
+                        continue
                 if not evidence or not _listed(document, "texts"):
                     continue
                 apart = _outside_in(document)
@@ -4124,11 +4200,11 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
 
         def expire(raw: str) -> str:
             nonlocal changed
+            changed = False
             doc = _parse_document(raw)
             if (
                 _status_of(doc) != ENTRY_ACTIVE
                 or not _listed(doc, "texts")
-                or _evidence_in(doc)
                 or _confidence(doc.get("confidence")) == VERIFIED
                 or doc.get(ENTRY_EVIDENCE_KIND_KEY).strip().lower() != EVIDENCE_KIND_CALL_AUDIT
             ):
@@ -4452,14 +4528,33 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             return index_text
         return "\n".join(line for line in index_text.split("\n") if line not in blocked)
 
-    def _call_audit_dates_for_scope(self, scope: str | None) -> dict[str, str]:
-        """Return ``{entry_id: call_verified_at}`` for active pure call-audit entries in ``scope``. Blocking."""
+    def _call_audit_dates_for_scope(
+        self, scope: str | None, *, referenced_ids: set[str] | None = None
+    ) -> dict[str, str]:
+        """Return ``{entry_id: call_verified_at}`` for active call-audit entries in ``scope``. Blocking.
+
+        When ``referenced_ids`` is provided, only those index-referenced entry files are
+        opened so unindexed pending/expired notes add zero disk reads during brief rendering.
+        """
         mem_dir = self._paths().memory_dir(scope)
         dates: dict[str, str] = {}
-        try:
-            files = sorted(item for item in mem_dir.iterdir() if item.suffix == ".md" and item.is_file())
-        except OSError:
-            return dates
+        if referenced_ids is not None:
+            if not referenced_ids:
+                return dates
+            files: list[Path] = []
+            for eid in sorted(referenced_ids):
+                try:
+                    safe_eid = safe_segment(eid, "entry id")
+                except ValueError:
+                    continue
+                candidate = mem_dir / f"{safe_eid}.md"
+                if candidate.is_file():
+                    files.append(candidate)
+        else:
+            try:
+                files = sorted(item for item in mem_dir.iterdir() if item.suffix == ".md" and item.is_file())
+            except OSError:
+                return dates
         for path in files:
             raw = self._read_text(path)
             if raw is None:
@@ -4467,7 +4562,6 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             doc = _parse_document(raw)
             if (
                 _status_of(doc) == ENTRY_ACTIVE
-                and not _evidence_in(doc)
                 and _confidence(doc.get("confidence")) != VERIFIED
                 and doc.get(ENTRY_EVIDENCE_KIND_KEY).strip().lower() == EVIDENCE_KIND_CALL_AUDIT
             ):
@@ -4585,9 +4679,15 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
 
         global_usage = self._usage_for_layer(None)
         project_usage = self._usage_for_layer(name)
-        global_call_dates = {} if rules_only else self._call_audit_dates_for_scope(None)
-        project_call_dates = {} if rules_only else self._call_audit_dates_for_scope(name)
         link_re = re.compile(r"\(<?memory/([^)>/]+)\.md>?\)")
+        g_ref_ids = set(link_re.findall(g_index)) if (not rules_only and g_index) else set()
+        p_ref_ids = set(link_re.findall(p_index)) if (not rules_only and p_index) else set()
+        global_call_dates = (
+            self._call_audit_dates_for_scope(None, referenced_ids=g_ref_ids) if g_ref_ids else {}
+        )
+        project_call_dates = (
+            self._call_audit_dates_for_scope(name, referenced_ids=p_ref_ids) if p_ref_ids else {}
+        )
 
         def _annotate_call_audit(raw_text: str, call_dates: dict[str, str]) -> str:
             if not call_dates or not raw_text:

@@ -688,3 +688,174 @@ async def test_codex_review_regressions_topic_fingerprint_prefetch_notes_usage_g
         assert (root / "projects" / proj.name / "memory" / "helper-finding.md").is_file()
     finally:
         await host.shutdown()
+
+
+async def test_coderabbit_round2_space_and_call_audit_regressions(
+    space: TaskAgentSpace, root: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. Call completion timestamp controls call_verified_at and rejects >60d-old calls.
+    old_call_ts = clock.now - SPACE_CALL_AUDIT_TTL_SECONDS - 5 * 86400
+    old_reply = await space.submit(
+        _commission(id="c-old-call"),
+        _lesson("Stale call lesson", "Should stay pending.", confidence="observed", topic="ops"),
+        call_evidence=("plugin", "ops:check", old_call_ts),
+    )
+    assert "not in effect yet" in old_reply
+    stale_entry = await space.read_entry("stale-call-lesson", stray_scope("ops"))
+    assert stale_entry is not None and stale_entry.status == ENTRY_PENDING
+
+    recent_call_ts = clock.now - 10 * 86400
+    recent_reply = await space.submit(
+        _commission(id="c-recent-call"),
+        _lesson("Recent call lesson", "Should activate with call completion date.", confidence="observed", topic="ops"),
+        call_evidence=("plugin", "ops:check", recent_call_ts),
+    )
+    assert "kept" in recent_reply
+    recent_entry = await space.read_entry("recent-call-lesson", stray_scope("ops"))
+    assert recent_entry is not None and recent_entry.status == ENTRY_ACTIVE
+    assert recent_entry.evidence_kind == EVIDENCE_KIND_CALL_AUDIT
+    # Verify call_verified_at matches recent_call_ts (10 days before clock.now), not today.
+    from datetime import datetime, timezone
+
+    expected_call_day = datetime.fromtimestamp(recent_call_ts, tz=timezone.utc).strftime("%Y-%m-%d")
+    assert recent_entry.call_verified_at == expected_call_day
+
+    # 2. Untold (unchecked) file path + call-audit retains call_audit markers and expires after TTL.
+    import nekopower.host.space as space_pkg
+
+    monkeypatch.setattr(space_pkg, "_stood", lambda paths: {p: None for p in paths})
+    untold_path = str(root / "unchecked_hint.txt")
+    await space.submit(
+        _commission(id="c-untold"),
+        _lesson(
+            "Untold file note",
+            "Call-backed note with unchecked file.",
+            confidence="observed",
+            evidence=[untold_path],
+            topic="ops",
+        ),
+        call_evidence=("plugin", "ops:probe", clock.now),
+    )
+    untold_entry = await space.read_entry("untold-file-note", stray_scope("ops"))
+    assert untold_entry is not None and untold_entry.status == ENTRY_ACTIVE
+    assert untold_entry.evidence_kind == EVIDENCE_KIND_CALL_AUDIT
+    assert untold_entry.call_verified_at != ""
+    monkeypatch.undo()
+
+    # Expire via 60-day TTL, then revive via 2nd independent witness (no call): stale call_verified_at MUST be cleared!
+    clock.now += SPACE_CALL_AUDIT_TTL_SECONDS + 2 * 86400
+    outcome = await space.check_evidence()
+    assert outcome["expired"] >= 1
+    after_exp = await space.read_entry("untold-file-note", stray_scope("ops"))
+    assert after_exp is not None and after_exp.status == ENTRY_EXPIRED
+
+    await space.submit(
+        _commission(id="c-witness-2"),
+        _lesson("Untold file note", "Call-backed note with unchecked file.", confidence="observed", topic="ops"),
+    )
+    revived = await space.read_entry("untold-file-note", stray_scope("ops"))
+    assert revived is not None and revived.status == ENTRY_ACTIVE
+    assert revived.evidence_kind == "" and revived.call_verified_at == ""
+
+    # 3. _prune_empty_stray_dir preserves templates/ and refile rewrites colliding review entry refs.
+    await space.open_project("TargetP")
+    await space.submit(
+        _commission(id="c-existing", project="TargetP"),
+        _lesson("Shared Title", "Already in TargetP."),
+    )
+    await space.submit(
+        _commission(id="c-src-rev"),
+        _lesson("Shared Title", "From stray topic.", topic="keep-tmpl"),
+    )
+    tmpl_dir = root / "strays" / "keep-tmpl" / "templates"
+    tmpl_dir.mkdir(parents=True, exist_ok=True)
+    tmpl_file = tmpl_dir / "custom.md"
+    tmpl_file.write_text("# user template\n", encoding="utf-8")
+    await space.write_review(
+        stray_scope("keep-tmpl"),
+        _commission(id="c-src-rev"),
+        "Review text.",
+        entries=(f"{stray_scope('keep-tmpl')}/shared-title", "global-note"),
+    )
+    moved = await space.refile_entries("c-src-rev", stray_scope("keep-tmpl"), "TargetP")
+    assert len(moved) == 1 and moved[0] != "shared-title"
+    # User template survived non-recursive pruning.
+    assert tmpl_file.is_file()
+    # Moved review updated its entry reference to the renamed target id while keeping global refs.
+    moved_rev = await space.read_review("c-src-rev")
+    assert moved_rev is not None and moved_rev.project == "TargetP"
+    assert f"TargetP/{moved[0]}" in moved_rev.entries
+    assert "global-note" in moved_rev.entries
+    assert f"{stray_scope('keep-tmpl')}/shared-title" not in moved_rev.entries
+
+    # 4. _general AGENTS.md MUST NOT expire an entry in another stray topic (billing).
+    await space.write_rules("Always use port 8000.", DEFAULT_PROJECT)
+    await space.submit(
+        _commission(id="c-bill"),
+        _lesson("Billing port", "Billing uses port 9000.", topic="billing"),
+    )
+    layer = await space.read_layer(STRAY_LAYER_SENTINEL)
+    out_msg, out_written = await space.tidy_entries(
+        STRAY_LAYER_SENTINEL,
+        {"op": "outdated", "entry": "billing:billing-port", "by": "rules", "why": "conflicts with _general"},
+        layer.marks,
+        rules_mark=layer.rules_mark,
+    )
+    assert "no authoritative user rules apply to this topic" in out_msg and out_written == {}
+
+    # 5. Unreadable notes.json fails closed for pure call-audit vouching while allowing VERIFIED.
+    orig_notes = space._notes
+
+    def _boom_notes(path: Path) -> dict[str, Any]:
+        if path == root / "strays" / "locked-topic" / "notes.json":
+            raise OSError("EACCES")
+        return orig_notes(path)
+
+    monkeypatch.setattr(space, "_notes", _boom_notes)
+    fail_closed_reply = await space.submit(
+        _commission(id="c-locked-1"),
+        _lesson("Locked call note", "Must stay pending when notes.json unreadable.", confidence="observed", topic="locked-topic"),
+        call_evidence=("plugin", "ops:check", clock.now),
+    )
+    assert "not in effect yet" in fail_closed_reply
+    verified_reply = await space.submit(
+        _commission(id="c-locked-2"),
+        _lesson("Locked verified note", "Verified still succeeds.", confidence="verified", topic="locked-topic"),
+    )
+    assert "kept" in verified_reply
+    monkeypatch.undo()
+
+    # 6. _tidy_merge keeps the newer call_verified_at / call_evidence pair.
+    t_old = clock.now - 40 * 86400
+    t_new = clock.now - 2 * 86400
+    await space.submit(
+        _commission(id="c-m1"),
+        _lesson("Merge A", "First call-backed note.", confidence="observed", topic="merge-t"),
+        call_evidence=("plugin", "m:new", t_new),
+    )
+    await space.submit(
+        _commission(id="c-m2"),
+        _lesson("Merge B", "Second call-backed note.", confidence="observed", topic="merge-t"),
+        call_evidence=("plugin", "m:old", t_old),
+    )
+    m_layer = await space.read_layer(STRAY_LAYER_SENTINEL)
+    m_res, _m_written = await space.tidy_entries(
+        STRAY_LAYER_SENTINEL,
+        {"op": "merge", "from": "merge-t:merge-b", "into": "merge-t:merge-a"},
+        m_layer.marks,
+    )
+    assert m_res == "made"
+    merged_entry = await space.read_entry("merge-a", stray_scope("merge-t"))
+    assert merged_entry is not None
+    assert merged_entry.call_verified_at == datetime.fromtimestamp(t_new, tz=timezone.utc).strftime("%Y-%m-%d")
+    assert "m:new" in merged_entry.call_evidence
+
+    # 7. _usage_for_layer / _usage_for_entry honor canonicalized _usage_tombstone for None & stray:_general.
+    await space.submit(_commission(id="c-u1"), _lesson("Tombstone Note", "Usage test.", topic="_general"))
+    await space.record_read(stray_scope("_general"), "tombstone-note")
+    space._usage_tombstone.add((DEFAULT_PROJECT, "tombstone-note"))
+    assert space._usage_for_layer(stray_scope("_general")).get("tombstone-note") is None
+    raw_u = (root / "strays" / "_general" / "memory" / "tombstone-note.md").read_text(encoding="utf-8")
+    assert space._usage_for_entry(stray_scope("_general"), "tombstone-note", raw_u) == {}
+    space._usage_tombstone.discard((DEFAULT_PROJECT, "tombstone-note"))
+

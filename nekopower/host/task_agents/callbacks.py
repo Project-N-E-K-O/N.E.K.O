@@ -1427,20 +1427,23 @@ class CallbacksMixin:
         result["workspace_brief_unavailable"] = False
         return result
 
-    async def _find_eligible_call_evidence(self, commission_id: str) -> tuple[str, str] | None:
-        """Return the newest eligible completed ``(kind, target)`` from ``host_calls`` for ``commission_id``."""
+    async def _find_eligible_call_evidence(self, commission_id: str) -> tuple[str, str, float] | None:
+        """Return the newest eligible completed ``(kind, target, completed_at)`` from ``host_calls``."""
         from nekopower.host.space.evidence import is_eligible_call_audit
 
-        def query(db: Any) -> tuple[str, str] | None:
+        def query(db: Any) -> tuple[str, str, float] | None:
             rows = db.execute(
-                "SELECT kind, target, status FROM host_calls "
+                "SELECT kind, target, status, ended_at, started_at FROM host_calls "
                 "WHERE commission_id = ? AND status = 'completed' "
-                "ORDER BY seq DESC LIMIT 32",
+                "ORDER BY COALESCE(ended_at, started_at) DESC, seq DESC LIMIT 32",
                 (commission_id,),
             ).fetchall()
             for row in rows:
                 if is_eligible_call_audit(row["kind"], row["target"], row["status"]):
-                    return str(row["kind"]), str(row["target"])
+                    completed_at = row["ended_at"] if row["ended_at"] is not None else row["started_at"]
+                    if completed_at is None:
+                        continue
+                    return str(row["kind"]), str(row["target"]), float(completed_at)
             return None
 
         run_fn = getattr(self._ledger, "run", None)
@@ -1496,7 +1499,7 @@ class CallbacksMixin:
         tainted = tainted or self._is_externally_tainted(commission)
         if action is not None:
             action.require()
-        call_ev: tuple[str, str] | None = None
+        call_ev: tuple[str, str, float] | None = None
         if not tainted and not payload.get("evidence"):
             call_ev = await self._find_eligible_call_evidence(commission.id)
         session_topic = self._session_topics.get(commission.session_id or session_id)
