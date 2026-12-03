@@ -309,7 +309,9 @@ class Engine:
             assert self.front is not None
             name = "turn_cut_by_server" if self.front.closed_by_server else "turn_cut_by_close"
             self._counts[name.replace("turn_", "turns_", 1)] += 1
-            self._event(name, session_id=session.session_id, turn=turn.to_dict())
+            # ``kind`` and where it was picked up: a cut-off greeting and a
+            # cut-off proactive message are different things to look for later.
+            self._event(name, session_id=session.session_id, kind=kind, turn=turn.to_dict(), **extra)
             return False
         if not turn.text:
             self._event("empty_unsolicited_turn", session_id=session.session_id, kind=kind, turn=turn.to_dict())
@@ -514,9 +516,12 @@ class Engine:
         """
         assert self.front is not None
         was_open = self.front.window_open
-        # Non-empty when the server dropped the socket before this close.
+        leftover = await self.front.close() or []
+        # Non-empty when it was the server that closed the socket. Read after
+        # the close: a server close that arrived together with ours is only
+        # known once the socket has been wound down.
         server_close = self.front.closed_by_server
-        for turn in await self.front.close() or []:
+        for turn in leftover:
             self._record_unsolicited(turn, session, kind=unsolicited_kind, taken_at="close")
         if was_open:
             self._event(
@@ -553,13 +558,22 @@ class Engine:
                         response = await client.get(f"{self.stack.main_url}/api/token-usage", params={"days": 90})
                         if response.status_code == 200:
                             token_usage = response.json()
-                except (httpx.HTTPError, OSError, ValueError) as exc:
-                    # ValueError: an answer that is not JSON. Figures are lost, the run's record is not.
-                    self.log(f"[nekobox] collecting from the child failed: {type(exc).__name__}: {exc}")
-            await self.front.aclose()
+                except Exception as exc:  # noqa: BLE001 - figures are lost, the run's record and summary are not
+                    # A transport error, an answer that is not JSON, one with a key missing.
+                    self._wind_down_problem("collecting from the child", exc)
+            try:
+                await self.front.aclose()
+            except Exception as exc:  # noqa: BLE001 - a page that will not close must not cost the summary
+                self._wind_down_problem("closing the page", exc)
         finally:
             exit_code = await self.stack.stop()
         return exit_code, token_usage, net, child_totals
+
+    def _wind_down_problem(self, step: str, exc: BaseException) -> None:
+        problem = f"{type(exc).__name__}: {exc}"[:300]
+        self.log(f"[nekobox] {step} failed: {problem}")
+        if self.recorder is not None:
+            self.recorder.append("events", {"event": "wind_down_failed", "step": step, "error": problem})
 
     async def run(self) -> dict[str, Any]:
         guard = stack_process.arm_write_guard()

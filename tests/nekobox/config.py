@@ -303,7 +303,8 @@ def parse_run_config(raw: dict[str, Any], *, source_path: str = "") -> RunConfig
     except (KeyError, ValueError) as exc:
         raise RunConfigError("'start' must be an ISO local datetime such as 2027-03-01T07:30:00") from exc
     config = RunConfig(
-        name=_checked(str, raw.get("name") or "", "name").strip(),
+        # get(..., ""), not "or": false, 0 and [] are wrong types to report, not missing names.
+        name=_checked(str, raw.get("name", ""), "name").strip(),
         start=start,
         days=_whole_number(raw.get("days", 1), "days"),
         seed=_whole_number(raw.get("seed", 20261203), "seed"),

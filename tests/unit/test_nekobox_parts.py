@@ -228,7 +228,9 @@ def test_values_of_the_wrong_kind_are_refused_by_name_when_the_file_is_read():
     assert parse_run_config({**base, "routine": {"late_night_window": ["23:40", "01:30"], "morning_turns": [4, 4]}})
     # The top-level values are checked like the rest: the string "false" is not a boolean.
     for key, value, said in (("greeting", "false", "'greeting' must be true or false"), ("greeting", 0, "'greeting' must be"),
-                             ("persona", 7, "'persona' must be a string"), ("name", ["x"], "'name' must be a string")):
+                             ("persona", 7, "'persona' must be a string"), ("name", ["x"], "'name' must be a string"),
+                             ("name", False, "'name' must be a string"), ("name", 0, "'name' must be a string"),
+                             ("name", [], "'name' must be a string")):
         with pytest.raises(RunConfigError, match=said):
             parse_run_config({**base, key: value})
     assert parse_run_config({**base, "greeting": False}).greeting is False

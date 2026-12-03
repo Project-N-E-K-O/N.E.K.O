@@ -182,6 +182,12 @@ class HeadlessFrontend:
         for task in (self._pinger, self._reader):
             if task is not None:
                 await asyncio.gather(task, return_exceptions=True)
+        # The server's close frame can arrive in the same breath as this close:
+        # the reader is then cancelled before it gets to note it. The protocol
+        # still knows whose close frame came first.
+        protocol = getattr(self._ws, "protocol", None)
+        if not self.closed_by_server and getattr(protocol, "close_rcvd_then_sent", None):
+            self.closed_by_server = self._close_description() or "closed"
         self._ws = None
         self._reader = None
         self._pinger = None
@@ -229,13 +235,27 @@ class HeadlessFrontend:
                     continue
                 if isinstance(message, dict):
                     self._on_message(message)
-        except websockets.ConnectionClosed as exc:
-            self.closed_by_server = f"{exc.code} {exc.reason}".strip()
+        except websockets.ConnectionClosed:
+            # An abnormal end: no close frame (1006) or an error code.
+            self.closed_by_server = self._close_description() or "1006"
         except asyncio.CancelledError:
-            raise
+            raise  # this page is closing the window itself
+        except OSError as exc:
+            self.closed_by_server = f"error {type(exc).__name__}"
+        else:
+            # An ordinary close from the server (1000, 1001) raises nothing: the
+            # iteration just ends. It is the server's doing all the same.
+            self.closed_by_server = self._close_description() or "closed"
         finally:
             if self._assembling is not None:
                 self._finish_turn("connection closed", error="connection closed mid-turn")
+
+    def _close_description(self) -> str:
+        """The socket's close code and reason, as ``"1000 bye"``; empty while it is open."""
+        code = getattr(self._ws, "close_code", None)
+        if code is None:
+            return ""
+        return f"{code} {getattr(self._ws, 'close_reason', '') or ''}".strip()
 
     def _on_message(self, message: dict[str, Any]) -> None:
         kind = str(message.get("type"))

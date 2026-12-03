@@ -98,6 +98,14 @@ class StandInMainServer:
                     await send({"type": "gemini_response", "text": "half a sen", "isNewMessage": True, "turn_id": "p2"})
                 elif action == "drop":
                     await connection.close()
+                elif action == "say_half_then_close":
+                    # Half a message, then an ordinary close (code 1000), as the
+                    # product's ``websocket.close()`` sends it.
+                    await send({"type": "gemini_response", "text": "I was just say", "isNewMessage": True, "turn_id": "h1"})
+                    await connection.close()
+                elif action == "say_half_then_vanish":
+                    await send({"type": "gemini_response", "text": "I was just say", "isNewMessage": True, "turn_id": "h2"})
+                    connection.transport.abort()  # no close frame at all
                 elif action == "end_session":
                     await send({"type": "status", "message": json.dumps({"code": "CHARACTER_LEFT"})})
         finally:
@@ -280,5 +288,67 @@ async def test_the_page_reaches_the_local_stack_whatever_proxy_the_environment_n
             await page.open()
             reply = await page.send_text("hello", timeout=10)
             assert reply.text == "echo: hello"
+        finally:
+            await page.aclose()
+
+
+async def test_the_page_knows_when_it_was_the_server_that_closed_the_socket():
+    # An ordinary close from the server ends the read loop without an error,
+    # so "who closed it" must not hang on an exception being raised.
+    for action, expected in (("say_half_then_close", "1000"), ("say_half_then_vanish", "1006")):
+        async with StandInMainServer() as server:
+            page = HeadlessFrontend(server.url, CHARACTER)
+            try:
+                await page.open()
+                assert page.closed_by_server == ""
+                await page._send({"action": action})
+                await _until(lambda: not page.connected)
+                assert page.closed_by_server.startswith(expected), (action, page.closed_by_server)
+                assert page.window_open is True  # the window is still there; only the socket went
+                leftover = await page.close()
+                assert [(turn.text, turn.error) for turn in leftover] == [("I was just say", "connection closed mid-turn")]
+                assert page.closed_by_server.startswith(expected)  # still known after the window closes
+                # A page opened afresh starts with a clean slate.
+                await page.open()
+                assert page.closed_by_server == ""
+            finally:
+                await page.aclose()
+
+
+async def test_a_window_the_user_closes_is_not_blamed_on_the_server():
+    async with StandInMainServer() as server:
+        page = HeadlessFrontend(server.url, CHARACTER)
+        try:
+            await page.open()
+            await page._send({"action": "push"})
+            await _until(lambda: page.turn_in_progress)
+            leftover = await page.close()
+            assert [turn.error for turn in leftover] == ["", "connection closed mid-turn"]
+            assert page.closed_by_server == ""
+        finally:
+            await page.aclose()
+
+
+class _WoundDownSocket:
+    """A socket as it looks once closed: who closed it is in the protocol's record of the close frames."""
+
+    def __init__(self, *, server_first: bool | None) -> None:
+        self.close_code = 1000
+        self.close_reason = "going away"
+        self.protocol = type("Protocol", (), {"close_rcvd_then_sent": server_first})()
+
+    async def close(self) -> None:
+        return None
+
+
+async def test_a_server_close_that_crossed_ours_is_still_the_servers():
+    # Both sides close in the same breath: the reader is cancelled before it
+    # can note the server's close, and only the order of the close frames tells.
+    for server_first, expected in ((True, "1000 going away"), (False, ""), (None, "")):
+        page = HeadlessFrontend("http://127.0.0.1:1", CHARACTER)
+        try:
+            page._ws = _WoundDownSocket(server_first=server_first)
+            assert await page.close() == []
+            assert page.closed_by_server == expected, server_first
         finally:
             await page.aclose()

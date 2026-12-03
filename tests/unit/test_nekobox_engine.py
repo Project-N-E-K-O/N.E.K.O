@@ -327,6 +327,7 @@ async def test_what_arrives_as_the_window_closes_is_not_the_next_sessions_greeti
     # The half message is on record as cut off, and is in nobody's conversation.
     cut = [event for event in engine.recorder.read_stream("events") if event["event"] == "turn_cut_by_close"]
     assert [(event["session_id"], event["turn"]["text"]) for event in cut] == [("d01-morning", "and anoth")]
+    assert [(event["kind"], event["taken_at"]) for event in cut] == [("proactive", "close")]
     assert "and anoth" not in [row["text"] for row in rows]
     assert engine._counts["turns_cut_by_close"] == 1
 
@@ -392,15 +393,23 @@ async def test_the_stack_is_stopped_whatever_the_wind_down_trips_over(tmp_path):
     assert (exit_code, token_usage, net_seen, child_totals) == (0, {}, {}, {})
     assert engine.stack.stopped == 1 and page.connected is False
 
-    # Even a page that will not close does not leave the child running.
+    # An answer with a key missing, and a page that will not close: neither
+    # leaves the child running, and neither keeps the run from being summed up.
     class StuckPage(FakePage):
         async def aclose(self) -> None:
             raise RuntimeError("the page will not close")
 
     engine = _engine(tmp_path / "second", page=StuckPage())
-    with pytest.raises(RuntimeError, match="will not close"):
-        await engine._wind_down()
+
+    async def calls(since=0) -> dict:
+        return {"next": since}  # no "calls"
+
+    engine.stack.calls = calls
+    assert await engine._wind_down() == (0, {}, {}, {})
     assert engine.stack.stopped == 1
+    problems = [(event["step"], event["error"]) for event in engine.recorder.read_stream("events") if event["event"] == "wind_down_failed"]
+    assert [step for step, _error in problems] == ["collecting from the child", "closing the page"]
+    assert problems[0][1].startswith("KeyError") and "will not close" in problems[1][1]
 
 
 async def test_a_socket_the_server_dropped_is_recorded_as_the_servers_doing(tmp_path):
@@ -424,5 +433,8 @@ async def test_a_socket_the_server_dropped_is_recorded_as_the_servers_doing(tmp_
     events = engine.recorder.read_stream("events")
     closed = [event for event in events if event["event"] == "page_closed"]
     assert [(event["closed_by"], event["server_close"]) for event in closed] == [("server", "1006")]
-    assert [event["event"] for event in events if event["event"].startswith("turn_cut")] == ["turn_cut_by_server"]
+    cut = [event for event in events if event["event"].startswith("turn_cut")]
+    # What was cut and where it was picked up is on the event: here a
+    # proactive message, taken while the conversation was still going.
+    assert [(event["event"], event["kind"], event.get("taken_at")) for event in cut] == [("turn_cut_by_server", "proactive", None)]
     assert engine._counts["turns_cut_by_server"] == 1 and engine._counts["turns_cut_by_close"] == 0
