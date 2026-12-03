@@ -627,3 +627,45 @@ async def test_hybrid_recall_skips_corrupt_utf8_shard_while_loading_valid_shards
     hybrid_recall._ARCHIVE_SHARD_CACHE.clear()
     loaded = await hybrid_recall._aload_archive_facts(fs, name)
     assert [row["id"] for row in loaded] == ["ok1"]
+
+
+@pytest.mark.asyncio
+async def test_cold_migration_strips_older_unmarked_shard_copies_of_newly_cold_identities(tmp_path):
+    """``_migrate_cold_rows_locked`` strips BOTH the newer retirement-marked copy AND older unmarked shard copies."""
+    from memory import hybrid_recall
+    from memory.facts import cold_store
+
+    fs, _cm = _make_fact_store(tmp_path)
+    name = "ColdMigrationDedup"
+    char_dir = Path(fs._character_dir(name))
+    char_dir.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(str(char_dir / "facts.json"), [], indent=2, ensure_ascii=False)
+
+    # Older shard has an unmarked copy of f1 (from an interrupted archive-first commit) plus f2.
+    append_fact_archive_sync(
+        str(char_dir),
+        [_fact("f1", "forgotten fact copy"), _fact("f2", "surviving archived fact")],
+        today=datetime(2026, 11, 1, 9, 0, 0),
+        identity_fn=_fact_scoped_identity,
+    )
+    # Newer shard has f1 stamped with arbitration_archived_at (e.g. manual forget/merge on a later day).
+    append_fact_archive_sync(
+        str(char_dir),
+        [_fact("f1", "forgotten fact copy", arbitration_archived_at="2026-12-01T10:00:00")],
+        today=datetime(2026, 12, 1, 10, 0, 0),
+        identity_fn=_fact_scoped_identity,
+    )
+
+    with fs._get_lock(name):
+        moved = fs._migrate_cold_rows_locked(name)
+    assert moved is not None and moved >= 2
+
+    # f1 is moved to cold store; zero copies of f1 remain in searchable shards (only f2 survives).
+    assert [row["id"] for row in cold_store.read_full(str(char_dir))] == ["f1"]
+    remaining = read_fact_archive_sync(str(char_dir), strict=True)
+    assert [row["id"] for row in remaining] == ["f2"]
+
+    hybrid_recall._POOL_CACHE.clear()
+    hybrid_recall._ARCHIVE_SHARD_CACHE.clear()
+    recalled = await hybrid_recall._aload_archive_facts(fs, name)
+    assert [row["id"] for row in recalled] == ["f2"]

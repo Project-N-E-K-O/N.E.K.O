@@ -801,9 +801,15 @@ class ForgetArchiveMixin:
             _facts_facade.logger.warning(f"[FactStore] {name}: 读取冷存失败，跳过冷存迁移: {exc}")
             return None
         moving = [row for row in archived if _is_cold_row(row)]
+        moving_identities = {
+            ident
+            for row in moving
+            if (ident := _fact_scoped_identity(row)) is not None
+        }
+        cold_or_moving = cold | moving_identities
         removed_count = sum(
             1 for row in archived
-            if _is_cold_row(row) or _fact_scoped_identity(row) in cold
+            if _is_cold_row(row) or _fact_scoped_identity(row) in cold_or_moving
         )
         if removed_count == 0:
             return 0
@@ -819,7 +825,7 @@ class ForgetArchiveMixin:
                 row for row in rows
                 if not (
                     isinstance(row, dict)
-                    and (_is_cold_row(row) or _fact_scoped_identity(row) in cold)
+                    and (_is_cold_row(row) or _fact_scoped_identity(row) in cold_or_moving)
                 )
             ]
             return kept, len(kept) != len(rows)

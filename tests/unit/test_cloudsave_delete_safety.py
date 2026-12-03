@@ -499,3 +499,47 @@ def test_cloudsave_rename_does_not_exempt_missing_memory_file(tmp_path):
     assert cloudsave_runtime.build_cloudsave_character_detail(target_cm, "Bob") is not None
     cloudsave_runtime.import_cloudsave_character_unit(target_cm, "Bob", overwrite=True)
     assert json.loads((Path(target_cm.memory_dir) / "Bob" / "facts.json").read_text(encoding="utf-8"))[0]["id"] == "f1"
+
+
+@pytest.mark.unit
+def test_cloudsave_grace_window_then_other_character_upload_keeps_collection_import_consistent(tmp_path):
+    """Full export entering grace -> single-character upload of another character -> snapshot import stays consistent."""
+    import shutil
+    from utils.config_manager.reserved_schema import assign_new_character_uid
+
+    cm = _make_config_manager(tmp_path)
+    _write_runtime_state(cm, character_name="Alice")
+    chars = cm.load_characters()
+    for extra in ("Bob", "Cara"):
+        chars["猫娘"][extra] = {"昵称": extra, "档案": f"profile {extra}"}
+        assign_new_character_uid(chars["猫娘"][extra])
+        mem = Path(cm.memory_dir) / extra
+        mem.mkdir(parents=True, exist_ok=True)
+        (mem / "facts.json").write_text(json.dumps([{"id": f"f-{extra}", "text": extra}]), encoding="utf-8")
+    assign_new_character_uid(chars["猫娘"]["Alice"])
+    cm.save_characters(chars, bypass_write_fence=True)
+
+    now = [9500.0]
+    cloudsave_runtime.export_local_cloudsave_snapshot(cm, now_fn=lambda: now[0])
+
+    # Cara vanishes locally without tombstone -> full export puts Cara into grace (removes top-level bindings/Cara.json).
+    chars2 = cm.load_characters()
+    chars2["猫娘"].pop("Cara")
+    cm.save_characters(chars2, bypass_write_fence=True)
+    (Path(cm.memory_dir) / "Cara" / "facts.json").unlink()
+    now[0] = 9510.0
+    cloudsave_runtime.export_local_cloudsave_snapshot(cm, now_fn=lambda: now[0])
+    assert not (cm.cloudsave_bindings_dir / "Cara.json").exists()
+    assert (cm.cloudsave_dir / "characters" / "Cara" / "profile.json").is_file()
+
+    # Single-character upload of Alice builds character_collection.json including Cara; bindings/Cara.json must stay aligned.
+    cloudsave_runtime.export_cloudsave_character_unit(cm, "Alice", overwrite=True, now_fn=lambda: now[0])
+    assert (cm.cloudsave_bindings_dir / "Cara.json").is_file()
+
+    # Importing that character_collection snapshot into a fresh client must succeed cleanly with Cara intact.
+    target_cm = _make_config_manager(tmp_path / "collection_import_target")
+    shutil.rmtree(target_cm.cloudsave_dir, ignore_errors=True)
+    shutil.copytree(cm.cloudsave_dir, target_cm.cloudsave_dir)
+    cloudsave_runtime.import_local_cloudsave_snapshot(target_cm)
+    assert {"Alice", "Bob", "Cara"} <= set((target_cm.load_characters().get("猫娘") or {}).keys())
+    assert json.loads((Path(target_cm.memory_dir) / "Cara" / "facts.json").read_text(encoding="utf-8"))[0]["id"] == "f-Cara"

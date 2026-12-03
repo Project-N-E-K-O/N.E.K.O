@@ -871,6 +871,23 @@ def export_cloudsave_character_unit(
 
         merged_binding_payloads = _collect_cloudsave_binding_payloads(config_manager)
         merged_binding_payloads[character_name] = deepcopy(binding_payload)
+        # Ensure every character included in character_collection.json / catgirls_index.json
+        # also has a matching top-level bindings/<name>.json (e.g. a character retained via
+        # sharded descriptors during a full-export deletion grace window), so subsequent
+        # ``import_local_cloudsave_snapshot`` sees identical profile/catalog/binding sets.
+        extra_binding_targets: set[Path] = set()
+        for merged_name in sorted(merged_cloud_character_map):
+            binding_rel = f"bindings/{merged_name}.json"
+            binding_dest = config_manager.cloudsave_dir / binding_rel
+            if binding_rel in staged_entries or binding_dest.is_file():
+                continue
+            existing_binding = merged_binding_payloads.get(merged_name)
+            staged_entries[binding_rel] = _stage_json_file(
+                stage_root,
+                binding_rel,
+                existing_binding if isinstance(existing_binding, dict) else {"character_name": merged_name},
+            )
+            extra_binding_targets.add(binding_dest)
         updated_catalog_payload = _build_catalog_index_payload(
             character_names=sorted(merged_cloud_character_map),
             characters_payload=cloud_profiles_payload,
@@ -971,7 +988,7 @@ def export_cloudsave_character_unit(
             config_manager.cloudsave_memory_dir / character_name,
             config_manager.cloudsave_manifest_path,
             config_manager.cloudsave_local_state_path,
-        }
+        } | extra_binding_targets
         backup_records = _snapshot_existing_targets(
             config_manager,
             backup_root,
