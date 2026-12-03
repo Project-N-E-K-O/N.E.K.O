@@ -196,6 +196,15 @@ def _materialize_facts_archive_bytes(character_dir: Path) -> tuple[bytes, list[P
     Used by BOTH cloudsave staging (``_stage_facts_archive_file``) and local
     fingerprint hashing (``_memory_file_hashes_from_root``) so local and cloud
     hashes remain byte-for-byte identical after flat-to-shard migration.
+
+    A source file that is not valid JSON, or whose top level is not a list, is
+    logged and skipped, matching the best-effort read on the recall side
+    (``read_fact_archive_sync(strict=False)``). Its rows are unreadable for
+    every consumer anyway, and raising here would take down the cloudsave
+    summary, full export and single-character upload for every character.
+    The returned source list only names files whose rows were merged. Other
+    ``OSError`` values still propagate: a transient read failure must not
+    upload an archive that silently lacks a readable shard.
     """
     from utils.file_utils import read_json_tolerating_replace
 
@@ -206,17 +215,37 @@ def _materialize_facts_archive_bytes(character_dir: Path) -> tuple[bytes, list[P
             return None
         return flat_path.read_bytes(), [flat_path]
 
-    source_files: list[Path] = []
+    candidate_files: list[Path] = []
     if flat_path.is_file():
-        source_files.append(flat_path)
-    source_files.extend(shard_paths)
+        candidate_files.append(flat_path)
+    candidate_files.extend(shard_paths)
 
+    source_files: list[Path] = []
     merged: list[dict[str, Any]] = []
     positions: dict[tuple[str, str, str, str], int] = {}
-    for src in source_files:
-        loaded = read_json_tolerating_replace(str(src))
+    for src in candidate_files:
+        try:
+            loaded = read_json_tolerating_replace(str(src))
+        except FileNotFoundError:
+            # Removed between listing and reading (e.g. an emptied shard was unlinked).
+            continue
+        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
+            logger.warning(
+                "cloudsave: skipping unreadable facts archive file %s/%s: %s",
+                character_dir.name,
+                src.name,
+                exc,
+            )
+            continue
         if not isinstance(loaded, list):
-            raise ValueError(f"facts archive is not a list: {src.name}")
+            logger.warning(
+                "cloudsave: skipping facts archive file %s/%s whose top level is %s, not a list",
+                character_dir.name,
+                src.name,
+                type(loaded).__name__,
+            )
+            continue
+        source_files.append(src)
         for row in loaded:
             if not isinstance(row, dict):
                 continue
