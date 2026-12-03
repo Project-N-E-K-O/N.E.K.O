@@ -2247,7 +2247,7 @@ def test_active_task_cards_reconcile_with_backend_terminal_state() -> None:
     reconcile = source.split("function scheduleAgentTaskReconciliation()", 1)[1].split(
         "window.computerUseNeedsCaptureStream", 1
     )[0]
-    assert "fetch('/api/agent/tasks', { cache: 'no-store' })" in reconcile
+    assert "fetchJsonWithTimeout('/api/agent/tasks', { cache: 'no-store' }, 4000)" in reconcile
     # blocked has ended, like failed; a task waiting for the user's reply is
     # still under way and keeps the reconciliation running.
     assert "['completed', 'failed', 'cancelled', 'blocked']" in reconcile

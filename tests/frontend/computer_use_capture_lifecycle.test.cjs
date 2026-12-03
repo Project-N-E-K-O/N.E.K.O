@@ -99,7 +99,7 @@ test('ownership rejection stops the acquired screen stream', async () => {
   assert.equal(stopped, 1);
 });
 
-test('successful task polling retires a task missing from the server twice', async () => {
+function taskReconcileHarness(fetch, timers = globalThis) {
   const reconcileStart = source.indexOf('function scheduleAgentTaskReconciliation()');
   const reconcileEnd = source.indexOf('window.computerUseNeedsCaptureStream = function ()', reconcileStart);
   assert.ok(reconcileStart >= 0 && reconcileEnd > reconcileStart);
@@ -107,6 +107,7 @@ test('successful task polling retires a task missing from the server twice', asy
   let _agentTaskReconcileTimer = null;
   let _agentTaskReconcileInFlight = false;
   const _agentTaskMissingCounts = new Map();
+  const document = { hidden: false };
   const window = {
     _agentTaskMap: new Map([['task-1', { id: 'task-1', status: 'running' }]]),
     AgentHUD: { updateAgentTaskHUD() {} },
@@ -114,13 +115,57 @@ test('successful task polling retires a task missing from the server twice', asy
   let tick;
   const setInterval = (callback) => { tick = callback; return 1; };
   const clearInterval = () => {};
-  const fetch = async () => ({ ok: true, json: async () => ({ tasks: [] }) });
+  const { setTimeout, clearTimeout } = timers;
   eval(source.slice(reconcileStart, reconcileEnd));
-
   scheduleAgentTaskReconciliation();
+  return { window, tick };
+}
+
+test('successful task polling retires a task missing from the server twice', async () => {
+  const { window, tick } = taskReconcileHarness(async () => ({ ok: true, json: async () => ({ tasks: [] }) }));
   await tick();
   assert.equal(window._agentTaskMap.has('task-1'), true);
   await tick();
+  assert.equal(window._agentTaskMap.has('task-1'), false);
+});
+
+test('a stalled task response body is aborted and later polls can reconcile', async () => {
+  const pending = new Map();
+  let timerId = 0;
+  const timers = {
+    setTimeout(callback, delay) {
+      const id = ++timerId;
+      pending.set(id, { callback, delay });
+      return id;
+    },
+    clearTimeout(id) { pending.delete(id); },
+  };
+  let bodyStarted;
+  const reading = new Promise(resolve => { bodyStarted = resolve; });
+  let signal;
+  let requests = 0;
+  const { window, tick } = taskReconcileHarness(async (_url, options) => {
+    if (++requests !== 1) return { ok: true, json: async () => ({ tasks: [] }) };
+    signal = options.signal;
+    return { ok: true, json() {
+      bodyStarted();
+      return new Promise(() => {});
+    } };
+  }, timers);
+  const stalled = tick();
+  await reading;
+  assert.equal(pending.size, 1);
+  const deadline = pending.values().next().value;
+  assert.equal(deadline.delay, 4000);
+  deadline.callback();
+  await stalled;
+  assert.equal(pending.size, 0);
+  assert.equal(signal.aborted, true);
+  assert.equal(window._agentTaskMap.has('task-1'), true);
+
+  await tick();
+  await tick();
+  assert.equal(requests, 3);
   assert.equal(window._agentTaskMap.has('task-1'), false);
 });
 

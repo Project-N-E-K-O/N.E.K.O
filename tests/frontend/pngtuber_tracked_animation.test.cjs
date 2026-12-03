@@ -191,6 +191,37 @@ function fixture({ fakeTimers = false } = {}) {
     return { setFetch: fn => { fetchImplementation = fn; }, window, manager, metadata, context, callbacks, images, wallNow: () => 1_000_000 + clock, timers, advance };
 }
 
+for (const useAnalyser of [false, true]) {
+    test(`show resumes deferred speech once with ${useAnalyser ? 'the existing analyser' : 'pulse animation'}`, () => {
+        const { manager } = fixture();
+        let hidden = true;
+        manager.container = {
+            style: { display: 'none' },
+            classList: { contains: () => hidden, remove: () => { hidden = false; } },
+        };
+        manager.ensureContainer = () => {};
+        manager.setupViewportRecovery = () => {};
+        manager.isLayeredActive = () => false;
+        const analyser = useAnalyser ? { fftSize: 32 } : null;
+        manager._lipSyncAnalyser = analyser;
+        const starts = [];
+        manager.startLipSync = value => starts.push(value);
+        manager.startSpeakingMouthAnimation = () => starts.push('pulse');
+
+        manager.pauseRendering();
+        manager.setSpeaking(true);
+        manager.resumeRendering();
+        assert.equal(manager._resumeDeferredForVisibility, true);
+        assert.deepEqual(starts, []);
+
+        manager.show();
+        manager.resumeRendering();
+        manager.show();
+        assert.equal(manager._resumeDeferredForVisibility, false);
+        assert.deepEqual(starts, [useAnalyser ? analyser : 'pulse']);
+    });
+}
+
 test('rejects a discontinuous frame clock before starting playback', () => {
     const { manager, metadata } = fixture();
     metadata.tracked_animation.frames[1].time_ms = 101;

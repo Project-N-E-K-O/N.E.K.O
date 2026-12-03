@@ -538,7 +538,7 @@
                 // The DOM restart stays deferred: remember it so a later
                 // resumeRendering() (when something makes the container visible
                 // without going through show()) still restarts the blink, layered
-                // and mouth loops instead of no-op'ing because the flag is gone.
+                // and mouth loops instead of returning without restarting them.
                 this._resumeDeferredForVisibility = true;
                 return;
             }
@@ -554,15 +554,16 @@
                 this.drawLayeredState(this.state || 'idle');
                 this.startLayeredAnimationLoop({ preserveTimeline: true });
             }
-            if (this.isSpeaking) {
-                // 暂停前若是 analyser 驱动的口型会话，恢复时用同一 analyser 续上；
-                // 没有 analyser 时才回到原有的脉冲动画（P2-8）。保留
-                // startSpeakingMouthAnimation() 这条原路径，静态契约测试按字面量检索它。
-                if (this._lipSyncAnalyser) {
-                    this.startLipSync(this._lipSyncAnalyser);
-                } else {
-                    this.startSpeakingMouthAnimation();
-                }
+            this.resumeMouthAnimation();
+        }
+
+        resumeMouthAnimation() {
+            if (!this.isSpeaking) return;
+            // 暂停前若是 analyser 驱动的口型会话，恢复时用同一 analyser 续上。
+            if (this._lipSyncAnalyser) {
+                this.startLipSync(this._lipSyncAnalyser);
+            } else {
+                this.startSpeakingMouthAnimation();
             }
         }
 
@@ -6622,9 +6623,6 @@
         show() {
             this.settleReviewedHiddenTime();
             this._reviewedHidden = false;
-            // show() makes the container visible and restarts the loops itself,
-            // so nothing is left deferred from a resume blocked by visibility.
-            this._resumeDeferredForVisibility = false;
             this.thawReviewedBodyClock();
             this.ensureContainer();
             this.container.classList.remove('hidden');
@@ -6650,6 +6648,10 @@
                 this.attachLayeredHotkeys();
                 this.attachLayeredPlayEvent();
                 this.attachLayeredPointerTracking();
+            }
+            if (this._resumeDeferredForVisibility) {
+                this.resumeMouthAnimation();
+                this._resumeDeferredForVisibility = false;
             }
             this.setupViewportRecovery();
         }

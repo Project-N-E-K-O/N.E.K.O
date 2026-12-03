@@ -110,29 +110,33 @@ describe('MessageList tail following', () => {
     expect(listElement().scrollTop).toBe(400);
   });
 
-  it.each([6, 50])('keeps the reader in place when Neko answers with %i messages', async (count) => {
-    const messages = makeMessages(count);
-    const { rerender } = render(<App chatSurfaceMode="full" messages={messages} />);
-    await flushFrame();
+  it.each([[6, 1], [6, 2], [50, 1], [50, 2], [50, 51]])(
+    'keeps the reader in place when Neko appends to %i messages in a batch of %i',
+    async (count, batchSize) => {
+      const messages = makeMessages(count);
+      const { rerender } = render(<App chatSurfaceMode="full" messages={messages} />);
+      await flushFrame();
 
-    const list = listElement();
-    list.scrollTop = 400;
-    fireEvent.scroll(list);
-    await flushFrame();
+      const list = listElement();
+      list.scrollTop = 400;
+      fireEvent.scroll(list);
+      await flushFrame();
 
-    rerender(<App chatSurfaceMode="full" messages={appendMessage(messages, parseChatMessage({
-      id: 'scroll-reply',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 99,
-      blocks: [{ type: 'text', text: 'a fresh reply' }],
-      status: 'sent',
-    }))} />);
-    await flushFrame();
+      const replies = Array.from({ length: batchSize }, (_, index) => parseChatMessage({
+        id: `scroll-reply-${index}`,
+        role: 'assistant',
+        author: 'Neko',
+        time: '10:01',
+        createdAt: 99 + index,
+        blocks: [{ type: 'text', text: 'a fresh reply' }],
+        status: 'sent',
+      }));
+      rerender(<App chatSurfaceMode="full" messages={[...messages, ...replies]} />);
+      await flushFrame();
 
-    expect(listElement().scrollTop).toBe(400);
-  });
+      expect(listElement().scrollTop).toBe(400);
+    },
+  );
 
   it.each([6, 50])('returns to the tail when the reader sends a message with %i messages', async (count) => {
     const messages = makeMessages(count);
@@ -144,7 +148,7 @@ describe('MessageList tail following', () => {
     fireEvent.scroll(list);
     await flushFrame();
 
-    rerender(<App chatSurfaceMode="full" messages={appendMessage(messages, parseChatMessage({
+    const sent = parseChatMessage({
       id: 'scroll-sent',
       role: 'user',
       author: 'You',
@@ -152,7 +156,17 @@ describe('MessageList tail following', () => {
       createdAt: 99,
       blocks: [{ type: 'text', text: 'my own message' }],
       status: 'sent',
-    }))} />);
+    });
+    const reply = parseChatMessage({
+      id: 'scroll-immediate-reply',
+      role: 'assistant',
+      author: 'Neko',
+      time: '10:01',
+      createdAt: 100,
+      blocks: [{ type: 'text', text: 'a reply in the same batch' }],
+      status: 'sent',
+    });
+    rerender(<App chatSurfaceMode="full" messages={[...messages, sent, reply]} />);
     await flushFrame();
 
     expect(listElement().scrollTop).toBe(SCROLL_HEIGHT);

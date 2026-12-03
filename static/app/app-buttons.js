@@ -584,11 +584,11 @@
 
         if (isLikelyJpegBlob(blob) && blob.size <= PENDING_IMAGE_MAX_JPEG_BYTES) {
             var originalDataUrl = await readBlobAsDataUrl(blob, 'image/jpeg');
-            // 预算检查只看 data URL 长度，先判再解码：已在预算内就不必走一次 <img> 解码。
+            // 验证 JPEG 可以解码；在预算内时保留原始字节，避免重新编码。
+            var originalImage = await loadImageFromSource(originalDataUrl);
             if (isPendingImageWithinTransportBudget(originalDataUrl)) {
                 return originalDataUrl;
             }
-            var originalImage = await loadImageFromSource(originalDataUrl);
             return compressLoadedImageToPendingDataUrl(originalImage);
         }
 
@@ -2358,6 +2358,12 @@
         var host = window.reactChatWindowHost;
         if (!host || typeof host.setAudioMessageTarget !== 'function') return;
         var target = currentAudioMessageTarget();
+        if (audioMessageSupportedTarget && audioMessageSupportedTarget !== target) {
+            audioMessageSupportedTarget = '';
+        }
+        if (audioMessageAppliedTarget && audioMessageAppliedTarget !== target) {
+            applyAudioMessageTarget('');
+        }
         if (isAudioAvailabilityThrottled(target)) {
             _audioAvailabilityRefreshPending = true;
             return;
@@ -2383,7 +2389,7 @@
                 _audioAvailabilityLastAt = audioAvailabilityNow();
             }
         }
-        if (seq !== audioMessageAvailabilitySeq) return;
+        if (seq !== audioMessageAvailabilitySeq || target !== currentAudioMessageTarget()) return;
         audioMessageSupportedTarget = supported ? target : '';
         applySupportedAudioMessageTarget();
     }

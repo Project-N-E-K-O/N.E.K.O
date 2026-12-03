@@ -182,9 +182,7 @@
             // 发请求时每个任务是哪一份：请求在途时连接上又更新过的任务（换成了新的一份），服务端这次答的比它旧。
             var askedWith = new Map(taskMap);
             try {
-                var result = await fetchWithTimeout('/api/agent/tasks', { cache: 'no-store' }, 4000);
-                if (!result.ok) return;
-                var body = await result.json();
+                var body = await fetchJsonWithTimeout('/api/agent/tasks', { cache: 'no-store' }, 4000);
                 if (!body || !Array.isArray(body.tasks)) return;
                 // A WebSocket status snapshot may replace the map while the
                 // HTTP request is in flight. Reconcile the current map only.
@@ -289,40 +287,28 @@
         }, 5000);
     }
 
-    // 生命周期/对账用的 GET 不能无限挂起：任务对账一旦卡住，_agentTaskReconcileInFlight
-    // 就永远是 true，后续快照再也对不上（P2-8）。带超时的 fetch，超时由 abort 触发。
-    function fetchWithTimeout(url, options, timeoutMs) {
+    // 对账和重连的超时覆盖整个请求，包括调用方需要读取的响应正文。
+    async function fetchWithTimeout(url, options, timeoutMs, readResponse) {
         var controller = typeof AbortController === 'function' ? new AbortController() : null;
-        var timer = controller ? setTimeout(function () { controller.abort(); }, timeoutMs || 4000) : 0;
         var opts = Object.assign({}, options || {});
         if (controller) opts.signal = controller.signal;
-        return fetch(url, opts).then(function (response) {
-            if (timer) clearTimeout(timer);
-            return response;
-        }, function (error) {
-            if (timer) clearTimeout(timer);
-            throw error;
+        var timer;
+        var deadline = new Promise(function (_, reject) {
+            timer = setTimeout(function () {
+                reject(new Error('fetch timeout after ' + timeoutMs + 'ms'));
+                if (controller) controller.abort();
+            }, timeoutMs);
         });
+        try {
+            return await Promise.race([deadline, fetch(url, opts).then(readResponse)]);
+        } finally {
+            clearTimeout(timer);
+        }
     }
 
-    // 上面的 promise 形态：有些调用点位于被静态契约测试按字面量检索的代码段里
-    // （例如 onopen 头部的内置活动缓存清理，断言里写死了 `fetch('<url>')`），
-    // 那里不能给 fetch 加第二个参数，因此改成给返回的 promise 套一层超时。
-    // 代价：超时只是不再等结果，底层请求不会被 abort，仍会占用一个连接直到
-    // 服务端返回或连接超时；调用方都是低频生命周期 GET，四个调用点均有 .catch，
-    // 可接受。需要真 abort 的场景请用上面的 fetchWithTimeout。
-    function withTimeout(promise, timeoutMs) {
-        return new Promise(function (resolve, reject) {
-            var timer = setTimeout(function () {
-                reject(new Error('fetch timeout after ' + (timeoutMs || 4000) + 'ms'));
-            }, timeoutMs || 4000);
-            Promise.resolve(promise).then(function (value) {
-                clearTimeout(timer);
-                resolve(value);
-            }, function (error) {
-                clearTimeout(timer);
-                reject(error);
-            });
+    function fetchJsonWithTimeout(url, options, timeoutMs) {
+        return fetchWithTimeout(url, options, timeoutMs, function (response) {
+            return response && response.ok ? response.json() : null;
         });
     }
 
@@ -2418,9 +2404,7 @@
         // helper 也可能仍握着旧 token。直接同源读取一次，避免 display bind
         // 永久未授权，后续 pending 帧无法驱动 Pet 窗创建传输 iframe。
         try {
-            var response = await fetchWithTimeout('/api/config/page_config', { cache: 'no-store' }, 3000);
-            if (!response.ok) return '';
-            var data = await response.json();
+            var data = await fetchJsonWithTimeout('/api/config/page_config', { cache: 'no-store' }, 3000);
             return data && typeof data.autostart_csrf_token === 'string'
                 ? data.autostart_csrf_token : '';
         } catch (_) {
@@ -3255,8 +3239,7 @@
             window._agentBuiltinActivityEpoch = (window._agentBuiltinActivityEpoch || 0) + 1;
             var builtinActivityEpoch = window._agentBuiltinActivityEpoch;
             if (typeof fetch === 'function') {
-                withTimeout(fetch('/api/agent/builtin/activity'), 3000)
-                    .then(function (r) { return r && r.ok ? r.json() : null; })
+                fetchJsonWithTimeout('/api/agent/builtin/activity', undefined, 3000)
                     .then(function (payload) {
                         if (S.socket !== _thisSocket || window._agentBuiltinActivityEpoch !== builtinActivityEpoch) return;
                         if (!payload || !Array.isArray(payload.activity)) return;
@@ -3331,9 +3314,9 @@
 
             // Warm up Agent snapshot once websocket is ready.
             Promise.all([
-                withTimeout(fetch('/api/agent/health'), 3000).then(function (r) { return r.ok; }).catch(function () { return false; }),
-                withTimeout(fetch('/api/agent/flags'), 3000).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
-                withTimeout(fetch('/api/agent/state'), 3000).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
+                fetchWithTimeout('/api/agent/health', undefined, 3000).then(function (r) { return r.ok; }).catch(function () { return false; }),
+                fetchJsonWithTimeout('/api/agent/flags', undefined, 3000).catch(function () { return null; }),
+                fetchJsonWithTimeout('/api/agent/state', undefined, 3000).catch(function () { return null; })
             ]).then(function (results) {
                 var healthOk = results[0];
                 var flagsResp = results[1];

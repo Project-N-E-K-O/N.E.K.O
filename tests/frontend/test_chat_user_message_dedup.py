@@ -251,6 +251,33 @@ def _open_app_buttons_page(mock_page: Page, running_server: str) -> None:
     )
 
 
+@pytest.mark.frontend
+def test_chat_fills_visible_window_past_hidden_screen_observations(mock_page: Page, running_server: str):
+    _open_react_chat_page(mock_page, running_server)
+    mock_page.evaluate(
+        """() => {
+            const visible = Array.from({ length: 60 }, (_, index) => ({
+                id: 'visible-' + index, role: 'user', author: 'User', time: '10:00',
+                sortKey: index, blocks: [{ type: 'text', text: 'History row ' + index }],
+            }));
+            const observations = Array.from({ length: 10 }, (_, index) => ({
+                id: 'observation-' + index, role: 'assistant', author: 'Neko', time: '10:00',
+                sortKey: 60 + index, turnId: 'screen-turn-' + index,
+                blocks: [{
+                    type: 'proactive_recommendation', category: 'vision', directDelivery: true,
+                    recommendationId: '19f3bbca-a275-43d4-923d-' + String(index).padStart(12, '0'),
+                    state: 'pending', content: { title: 'Observation', source: '', url: '' },
+                }],
+            }));
+            window.reactChatWindowHost.setMessages([...visible, ...observations]);
+        }"""
+    )
+    messages = mock_page.locator(".message-list [data-message-id]")
+    expect(messages).to_have_count(50)
+    expect(messages.first).to_have_attribute("data-message-id", "visible-10")
+    expect(messages.last).to_have_attribute("data-message-id", "visible-59")
+
+
 def _install_chat_send_harness(
     mock_page: Page,
     *,
@@ -749,6 +776,23 @@ def test_import_jpeg_under_limit_keeps_original_data(
 
     assert result["originalBytes"] == 700 * 1024
     assert result["imported"] == result["original"]
+
+
+@pytest.mark.frontend
+def test_import_damaged_jpeg_does_not_add_attachment(mock_page: Page, running_server: str):
+    _open_app_buttons_page(mock_page, running_server)
+
+    result = mock_page.evaluate(
+        """async () => {
+            let attachments = 0;
+            window.appButtons.addScreenshotToList = () => { attachments++; };
+            const file = new File(['not a JPEG'], 'corrupt.jpg', { type: 'image/jpeg' });
+            const error = await window.appButtons.importImageFileToPendingList(file)
+                .then(() => null, error => error.message);
+            return { error, attachments };
+        }"""
+    )
+    assert result == {"error": "INVALID_IMAGE_TYPE", "attachments": 0}
 
 
 @pytest.mark.frontend

@@ -322,7 +322,7 @@ def test_websocket_lifecycle_clears_cached_builtin_activities_to_avoid_resurrect
     for snippet in (onopen_head, onclose_head):
         assert "window._agentBuiltinActivity = {};" in snippet
         assert "window._agentBuiltinActivities = Object.create(null);" in snippet
-    assert "fetch('/api/agent/builtin/activity')" in onopen_head
+    assert "fetchJsonWithTimeout('/api/agent/builtin/activity', undefined, 3000)" in onopen_head
 
     first = {**ACTIVITY, "commission_id": "c1"}
     second = {**ACTIVITY, "commission_id": "c2"}

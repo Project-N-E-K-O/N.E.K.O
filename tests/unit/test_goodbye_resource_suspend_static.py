@@ -187,10 +187,13 @@ def test_goodbye_resource_suspend_pauses_pngtuber_animation_loops():
     assert "this.stopTalkingHopAnimation();" in pause_rendering
     assert "this.stopSpeakingBounceAnimation();" in pause_rendering
 
-    assert "if (!this._renderingPaused) return;" in resume_rendering
+    assert "if (!this._renderingPaused && !this._resumeDeferredForVisibility) return;" in resume_rendering
     assert "this._renderingPaused = false;" in resume_rendering
     assert "this.startLayeredAnimationLoop({ preserveTimeline: true });" in resume_rendering
-    assert "this.startSpeakingMouthAnimation();" in resume_rendering
+    assert "this.resumeMouthAnimation();" in resume_rendering
+    resume_mouth = _js_method_block(source, "resumeMouthAnimation")
+    assert "this.startLipSync(this._lipSyncAnalyser);" in resume_mouth
+    assert "this.startSpeakingMouthAnimation();" in resume_mouth
 
     for method_name in (
         "playLayeredAnimation",

@@ -7,12 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // drawn inside its card (static/app/app-nekopower-ask.js): the two scripts as the page loads them.
 const hudSource = readFileSync(resolve(process.cwd(), '../../static/common-ui-hud.js'), 'utf8');
 const askSource = readFileSync(resolve(process.cwd(), '../../static/app/app-nekopower-ask.js'), 'utf8');
-// The page's own check of the tasks against the server (in `app-websocket.js`), cut out of its file:
-// from where its state is declared to the next function after it.
+// Run the page's task reconciliation and its HTTP helpers together.
 const socketSource = readFileSync(resolve(process.cwd(), '../../static/app/app-websocket.js'), 'utf8');
 const reconcileStart = socketSource.indexOf('    let _agentTaskReconcileTimer = null;');
-const reconcileEnd = socketSource.indexOf('}, 5000);', reconcileStart);
-const reconcileSource = socketSource.slice(reconcileStart, socketSource.indexOf('}', reconcileEnd + 9) + 1);
+const reconcileEnd = socketSource.indexOf('    window.computerUseNeedsCaptureStream = function ()', reconcileStart);
+const reconcileSource = socketSource.slice(reconcileStart, reconcileEnd);
 
 const permission = (id = 'q1', command = 'npm test') => ({
   kind: 'permission', id, category: 'run_command', options: ['always', 'session', 'once', 'deny'],
@@ -38,11 +37,6 @@ beforeEach(() => {
   document.body.innerHTML = '<div id="agent-task-hud"><div id="agent-task-list"><div id="agent-task-empty"></div></div></div>';
   delete window.AgentHUD;
   delete window.NekoPowerAsk;
-  // The reconciliation block is cut out of static/app/app-websocket.js by marker; since that
-  // block started calling fetchWithTimeout (declared further down the same file), the slice no
-  // longer carries the helper. Hand the harness a pass-through so the block under test still
-  // reaches the fetch the individual cases stub.
-  vi.stubGlobal('fetchWithTimeout', (url, options) => fetch(url, options));
   new Function(askSource)();
   new Function(hudSource)();
   hud = window.AgentHUD;

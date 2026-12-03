@@ -23,11 +23,12 @@ function findScreenObservations(messages: ChatMessage[], turnId?: string): Scree
     : []);
 }
 
-export function indexScreenObservations(messages: ChatMessage[]): ScreenObservationIndex {
+export function indexScreenObservations(messages: ChatMessage[], turnIds?: ReadonlySet<string>): ScreenObservationIndex {
   const observationsByTurn = new Map<string, ScreenObservation[]>();
+  if (turnIds?.size === 0) return { turns: new Set(), signatures: new Map(), observationsByTurn };
   for (const message of messages) {
     const turnId = message.turnId;
-    if (!turnId) continue;
+    if (!turnId || (turnIds && !turnIds.has(turnId))) continue;
     for (const block of message.blocks) {
       if (block.type !== 'proactive_recommendation' || !isDirectScreenObservation(block)) continue;
       const existing = observationsByTurn.get(turnId);
@@ -84,13 +85,13 @@ function ExposureMarker({ observation, interactive, onAction }: {
 }
 
 export default function ScreenObservationExposure({ messages, turnId, observations: providedObservations, interactive = true, onAction }: {
-  messages: ChatMessage[]; turnId?: string; observations?: ScreenObservation[]; interactive?: boolean;
+  messages?: ChatMessage[]; turnId?: string; observations?: ScreenObservation[]; interactive?: boolean;
   onAction?: (message: ChatMessage, action: MessageAction) => void;
 }) {
   // Callers that already indexed the list pass their slice in; the fallback
   // keeps the standalone usages (compact previews, export panel) unchanged.
-  const observations = providedObservations ?? findScreenObservations(messages, turnId);
-  if (!observations.length) return null;
+  const observations = providedObservations ?? (messages && findScreenObservations(messages, turnId));
+  if (!observations?.length) return null;
   return <>{observations.map(observation => <ExposureMarker key={observation.block.recommendationId}
     observation={observation} interactive={interactive} onAction={onAction} />)}</>;
 }

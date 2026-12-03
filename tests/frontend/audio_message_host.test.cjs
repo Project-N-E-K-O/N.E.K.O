@@ -109,6 +109,31 @@ for (const duringRequest of [false, true]) {
   });
 }
 
+test('switching characters hides the old microphone and ignores its late availability result', async () => {
+  let finishOldQuery;
+  const oldQuery = new Promise(resolve => { finishOldQuery = resolve; });
+  const h = harness({ responses: [
+    { status: 200, body: { supported: true } },
+    { status: 200, body: { supported: true }, ready: oldQuery },
+    { status: 200, body: { supported: true } },
+  ] });
+  await h.api.refreshAudioMessageAvailability();
+  assert.deepEqual(h.calls.targets, ['Neko']);
+
+  h.setNow(2000);
+  const inFlight = h.api.refreshAudioMessageAvailability();
+  h.window.lanlan_config.lanlan_name = 'YUI';
+  await h.api.refreshAudioMessageAvailability();
+  assert.deepEqual(h.calls.targets, ['Neko', '']);
+  finishOldQuery();
+  await inFlight;
+  assert.deepEqual(h.calls.targets, ['Neko', '']);
+
+  await h.api.refreshAudioMessageAvailability();
+  assert.deepEqual(h.calls.targets, ['Neko', '', 'YUI']);
+  assert.deepEqual(h.calls.fetch.map(request => request.url.split('=').at(-1)), ['Neko', 'Neko', 'YUI']);
+});
+
 async function rejection(promise) {
   try {
     await promise;
@@ -338,9 +363,10 @@ test('switching to a character without offline ASR does not keep the old draft',
   host.draftOpen = true;
   window.lanlan_config.lanlan_name = 'Other';
   calls.intervals[0]();
-  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls.keepDraft.at(-1), false);
   assert.deepEqual(calls.targets, ['Neko', '']);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.targets.at(-1), '');
 });
 
 test('the text send carries the recording character and reports a switch during it', async () => {

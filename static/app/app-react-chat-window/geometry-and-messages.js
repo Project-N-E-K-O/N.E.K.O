@@ -1613,10 +1613,6 @@
         });
     }
 
-    // 只截“送给 React 渲染”的那一份：导出的 getReactMessages/getStateSnapshot()
-    // 与历史面板 nekoChatHistory 读的是 I.state.messages 全量，不走这里。
-    var MAX_RENDER_MESSAGES = 50;
-
     // React host callback (Zod validates void return value — never return a Window handle).
     I.handleOpenPowerDetail = function handleOpenPowerDetail(ref) {
         if (!ref || typeof ref !== 'object') return;
@@ -1626,6 +1622,8 @@
             window.AgentHUD.openPowerWindow(ref);
         }
     };
+
+    var MAX_COMPACT_RENDER_MESSAGES = 50;
 
     I.buildRenderProps = function buildRenderProps() {
         if (I.state.rollbackDraft) {
@@ -1647,8 +1645,14 @@
         if (visitView && visitView.inputPlaceholder) visitOverrides.inputPlaceholder = visitView.inputPlaceholder;
         // 串门接管输入框时不出 GalGame 选项：那是给普通聊天生成的，点了会被当成串门台词发给客人
         var visitOwnsComposer = typeof I.isVisitChatActive === 'function' && I.isVisitChatActive();
+        var chatSurfaceMode = I.getCurrentChatSurfaceMode();
+        var messages = I.state.messages;
+        // 全尺寸消息列表在 React 内按可见性筛选，再截取最近的消息。
+        if (chatSurfaceMode !== 'full' && messages.length > MAX_COMPACT_RENDER_MESSAGES) {
+            messages = messages.slice(-MAX_COMPACT_RENDER_MESSAGES);
+        }
         return Object.assign({}, I.ensureViewProps(), visitOverrides, {
-            messages: I.state.messages.slice(-MAX_RENDER_MESSAGES).concat(catMessages),
+            messages: catMessages.length ? messages.concat(catMessages) : messages,
             userName: getConfiguredUserName() || undefined,
             assistantName: getConfiguredAssistantName() || undefined,
             composerAttachments: I.state.composerAttachments,
@@ -1658,7 +1662,7 @@
             composerHidden: I.getEffectiveComposerHidden(),
             goodbyeComposerHidden: I.state.goodbyeComposerHidden,
             catLocalTextOnly: catLocalTextOnly,
-            chatSurfaceMode: I.getCurrentChatSurfaceMode(),
+            chatSurfaceMode: chatSurfaceMode,
             compactMinimizeCancelSeq: I.compactMinimizeCancelSeq,
             compactChatState: I.getCurrentCompactChatState(),
             galgameModeEnabled: !!I.state.galgameModeEnabled,

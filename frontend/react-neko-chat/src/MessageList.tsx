@@ -66,15 +66,23 @@ function MessageList({
     scrollable: false,
   });
 
-  const displayMessages = useMemo(
-    () => messages.filter(message => !isMessageHidden(message) && hasVisibleMessageContent(message)).slice(-MAX_DISPLAY_MESSAGES),
-    [messages, isMessageHidden],
-  );
+  const displayMessages = useMemo(() => {
+    const visible: ChatMessage[] = [];
+    for (let index = messages.length - 1; index >= 0 && visible.length < MAX_DISPLAY_MESSAGES; index -= 1) {
+      const message = messages[index];
+      if (!isMessageHidden(message) && hasVisibleMessageContent(message)) visible.push(message);
+    }
+    return visible.reverse();
+  }, [messages, isMessageHidden]);
 
-  // One pass over the list instead of one pass per anchored bubble: a streamed
-  // token rebuilds `messages`, and the index is the only thing that has to be
-  // recomputed for every exposure lookup below.
-  const observationIndex = useMemo(() => indexScreenObservations(messages), [messages]);
+  // Index observations only for turns with a visible assistant bubble.
+  const observationIndex = useMemo(() => {
+    const visibleTurns = new Set<string>();
+    for (const message of displayMessages) {
+      if (message.role === 'assistant' && message.turnId) visibleTurns.add(message.turnId);
+    }
+    return indexScreenObservations(messages, visibleTurns);
+  }, [displayMessages, messages]);
 
   const exposureAnchorIds = useMemo(
     () => screenObservationAnchorIdsFromIndex(displayMessages, observationIndex),
@@ -84,8 +92,11 @@ function MessageList({
   // Reuse the same exposure element while its observations are unchanged, so
   // memoized bubbles keep a stable `exposure` prop across streamed tokens.
   const exposureByMessageId = useMemo(() => {
-    if (exposureAnchorIds.size === 0) return null;
     const cache = exposureCacheRef.current;
+    if (exposureAnchorIds.size === 0) {
+      cache.clear();
+      return null;
+    }
     const exposures = new Map<string, ReactNode>();
     const liveIds = new Set<string>();
     for (const message of displayMessages) {
@@ -99,14 +110,14 @@ function MessageList({
         exposures.set(message.id, cached.node);
         continue;
       }
-      const node = <ScreenObservationExposure messages={messages} turnId={turnId}
-        observations={observationIndex.observationsByTurn.get(turnId)} onAction={onAction} />;
+      const observations = observationIndex.observationsByTurn.get(turnId);
+      const node = <ScreenObservationExposure observations={observations} onAction={onAction} />;
       cache.set(message.id, { onAction, turnId, signature, node });
       exposures.set(message.id, node);
     }
     for (const id of cache.keys()) if (!liveIds.has(id)) cache.delete(id);
     return exposures;
-  }, [displayMessages, exposureAnchorIds, messages, observationIndex, onAction]);
+  }, [displayMessages, exposureAnchorIds, observationIndex, onAction]);
 
   // Decides whether the list follows the tail. A reader who scrolled up keeps
   // their place while Neko streams, but a rebuilt list (history snapshot,
@@ -120,19 +131,25 @@ function MessageList({
       shouldScrollRef.current = true;
       return;
     }
-    const appendedOne = (displayMessages.length === previous.count + 1
-      || displayMessages.length === previous.count)
-      && displayMessages.length >= 2
-      && displayMessages[displayMessages.length - 2].id === previous.lastId;
-    if (appendedOne) {
-      if (lastMessage?.role === 'user') shouldScrollRef.current = true;
-      return;
+    if (lastMessage.id !== previous.lastId && previous.lastId) {
+      // The old tail can be outside the rendered window after a large append.
+      let appendedUserMessage = false;
+      for (let index = messages.lastIndexOf(lastMessage); index >= 0; index -= 1) {
+        const message = messages[index];
+        if (message.id === previous.lastId) {
+          if (appendedUserMessage) shouldScrollRef.current = true;
+          return;
+        }
+        if (message.role === 'user' && !isMessageHidden(message) && hasVisibleMessageContent(message)) {
+          appendedUserMessage = true;
+        }
+      }
     }
     // A rewritten history can have the same length as the previous window.
-    if (displayMessages.length !== previous.count || lastMessage?.id !== previous.lastId) {
+    if (displayMessages.length !== previous.count || lastMessage.id !== previous.lastId) {
       shouldScrollRef.current = true;
     }
-  }, [displayMessages]);
+  }, [displayMessages, isMessageHidden, messages]);
 
   const scheduleScrollToBottom = useCallback(() => {
     if (scrollFrameRef.current !== null) return;
