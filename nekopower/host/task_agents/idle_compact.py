@@ -640,9 +640,12 @@ class IdleCompactMixin:
 
                         if (
                             kind == "ended"
-                            and event.get("reason") == "error"
+                            and event.get("reason") != "closed"
                             and event.get("error") != PROCESS_EXITED_ERROR
-                            and (event.get("model_error") is True or event.get("stop_reason") == "error")
+                            and (
+                                event.get("model_error") is True
+                                or (event.get("reason") == "error" and event.get("stop_reason") == "error")
+                            )
                         ):
                             self._record_token_tracker_error(
                                 model=compact_model_name or "task_agent",
@@ -883,9 +886,12 @@ class IdleCompactMixin:
                         return
                     elif (
                         kind == "ended"
-                        and event.get("reason") == "error"
+                        and event.get("reason") != "closed"
                         and event.get("error") != PROCESS_EXITED_ERROR
-                        and (event.get("model_error") is True or event.get("stop_reason") == "error")
+                        and (
+                            event.get("model_error") is True
+                            or (event.get("reason") == "error" and event.get("stop_reason") == "error")
+                        )
                     ):
                         self._record_token_tracker_error(
                             model=model_name or "task_agent",
@@ -1143,9 +1149,12 @@ class IdleCompactMixin:
 
                         if (
                             kind == "ended"
-                            and event.get("reason") == "error"
+                            and event.get("reason") != "closed"
                             and event.get("error") != PROCESS_EXITED_ERROR
-                            and (event.get("model_error") is True or event.get("stop_reason") == "error")
+                            and (
+                                event.get("model_error") is True
+                                or (event.get("reason") == "error" and event.get("stop_reason") == "error")
+                            )
                         ):
                             self._record_token_tracker_error(
                                 model=compact_model_name or "task_agent",

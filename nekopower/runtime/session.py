@@ -213,6 +213,9 @@ _INPUT_POLL_SECONDS = 0.1
 _SUMMARY_REQUIRED: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "_nekopower_summary_required", default=False
 )
+_SUMMARY_WITHDRAWN_OUT: contextvars.ContextVar[list[tuple[str, ...]] | None] = contextvars.ContextVar(
+    "_nekopower_summary_withdrawn_out", default=None
+)
 _REPLY_LANGUAGE_RE = re.compile(
     r"questions with their options, in ([^,.\n]+), whatever language",
 )
@@ -759,6 +762,7 @@ class TaskAgentSession(SessionInbox):
         self._closed_goal_info: tuple[str, str] | None = None
         self._goal_sentinel_due = False
         self._last_error_kind: ErrorKind | None = None
+        self._last_summary_model_error = False
         self._ephemeral_tasks: dict[str, tuple[asyncio.Task[None], SimpleCancellationToken]] = {}
         self._precompute_task: asyncio.Task[None] | None = None
         self._precompact_sidecar: PrecompactSidecar | None = None
@@ -2366,12 +2370,36 @@ class TaskAgentSession(SessionInbox):
         anchor_entry_id: str,
         replaced_entry_ids: Sequence[str],
     ) -> list[AgentMessage]:
-        """Return all transcript messages up through ``anchor_entry_id`` (matching the summarizer prefix)."""
+        """Return all transcript messages up through ``anchor_entry_id`` (fallback for legacy sidecars)."""
         for idx, row in enumerate(rows):
             if row.entry_id == anchor_entry_id:
                 return [item.message for item in rows[: idx + 1]]
         replaced_set = set(replaced_entry_ids)
         return [item.message for item in rows if item.entry_id in replaced_set]
+
+    @classmethod
+    def _sidecar_input_messages(
+        cls,
+        rows: Sequence[Any],
+        sidecar: PrecompactSidecar,
+    ) -> list[AgentMessage] | None:
+        """Return the exact transcript messages that formed ``sidecar``'s summarizer input.
+
+        Uses ``sidecar.summary_entry_ids`` when recorded (covering retained user
+        messages inside the summarized region while excluding the unsummarized
+        tail), returning ``None`` if any summarized row has vanished. Falls back
+        to ``_sidecar_prefix_messages`` for legacy sidecars without that field.
+        """
+        if sidecar.summary_entry_ids is not None:
+            by_id = {row.entry_id: row.message for row in rows}
+            messages: list[AgentMessage] = []
+            for entry_id in sidecar.summary_entry_ids:
+                msg = by_id.get(entry_id)
+                if msg is None:
+                    return None
+                messages.append(msg)
+            return messages
+        return cls._sidecar_prefix_messages(rows, sidecar.anchor_entry_id, sidecar.replaced_entry_ids)
 
     async def _project_withdrawn_space_notes(
         self,
@@ -3201,23 +3229,27 @@ class TaskAgentSession(SessionInbox):
             return
         tokens_before = await self._size()
         pinned = self._pinned()
-        _proj, gen_withdrawn_all = await self._project_withdrawn_space_notes([row.message for row in rows])
+        summary_entry_ids: list[str] = []
+        withdrawn_out: list[tuple[str, ...]] = []
         token = _SUMMARY_REQUIRED.set(False)
+        withdrawn_token = _SUMMARY_WITHDRAWN_OUT.set(withdrawn_out)
         try:
             computed = await self.context.precompute(
-                rows, tokens_before, pinned=pinned, preserve_cache=self._cache_observed
+                rows,
+                tokens_before,
+                pinned=pinned,
+                preserve_cache=self._cache_observed,
+                summary_entry_ids_out=summary_entry_ids,
             )
         except (_SummaryQuotaStopped, _SummaryQuotaSkipped):
             return
         finally:
+            _SUMMARY_WITHDRAWN_OUT.reset(withdrawn_token)
             _SUMMARY_REQUIRED.reset(token)
         if computed is None or self._closing or self._abort_requested or self._summarize_with_fallback:
             return
         stored_summary, replaced_ids, anchor_id, tail_id, _usage, complete = computed
-        prefix_msgs = self._sidecar_prefix_messages(rows, anchor_id, replaced_ids)
-        _active_reads, ref_paths = self._scan_space_note_references(prefix_msgs)
-        ref_keys = {os.path.normcase(str(path)) for path in ref_paths}
-        withdrawn_at_gen = tuple(sorted(set(gen_withdrawn_all) & ref_keys))
+        withdrawn_at_gen: tuple[str, ...] | None = withdrawn_out[-1] if withdrawn_out else None
         sidecar = PrecompactSidecar(
             source="active",
             model=self.spec.model.model,
@@ -3230,6 +3262,7 @@ class TaskAgentSession(SessionInbox):
             tokens_before=tokens_before,
             complete=complete,
             withdrawn_notes=withdrawn_at_gen,
+            summary_entry_ids=tuple(summary_entry_ids) if summary_entry_ids else None,
         )
         await asyncio.to_thread(write_precompact, self._session_dir, sidecar)
         self._precompact_sidecar = sidecar
@@ -3256,9 +3289,17 @@ class TaskAgentSession(SessionInbox):
             await self._clear_sidecar()
             return False
         if self._space_root is not None and sidecar.replaced_entry_ids:
-            prefix_msgs = self._sidecar_prefix_messages(rows, sidecar.anchor_entry_id, sidecar.replaced_entry_ids)
-            if prefix_msgs:
-                _projected, cur_withdrawn = await self._project_withdrawn_space_notes(prefix_msgs)
+            input_msgs = self._sidecar_input_messages(rows, sidecar)
+            if input_msgs is None:
+                logger.info(
+                    "session %s: discarding precompact sidecar because summarized input rows changed",
+                    self.session_id,
+                )
+                await self._clear_sidecar()
+                return False
+            if input_msgs:
+                repaired_input = list(repair_tool_history(tuple(input_msgs)).messages)
+                _projected, cur_withdrawn = await self._project_withdrawn_space_notes(repaired_input)
                 if sidecar.withdrawn_notes is None:
                     stale_withdrawal = bool(cur_withdrawn)
                 else:
@@ -3972,7 +4013,7 @@ class TaskAgentSession(SessionInbox):
         )
         request = [*messages, UserMessage(content=instruction)]
         repaired = list(repair_tool_history(tuple(request)).messages)
-        repaired, _withdrawn = await self._project_withdrawn_space_notes(repaired)
+        repaired, actual_withdrawn = await self._project_withdrawn_space_notes(repaired)
         signal = self.harness.current_signal
         if "budget" in self._host.capabilities and self._has_free_model_slot(
             fallback_only=self._summarize_with_fallback
@@ -4027,11 +4068,13 @@ class TaskAgentSession(SessionInbox):
                 # refused outright, or as too long, raises from the stream
                 # itself: looked at here like any other failure.)
                 raise asyncio.CancelledError from None
+            self._last_summary_model_error = True
             if isinstance(exc, ContextOverflowError) and exc.from_fallback:
                 # Never let a fallback summary overflow trigger on_summary_overflow
                 # and overwrite the primary model's learned context window.
                 raise ModelRequestError(str(exc)) from exc
             raise
+        self._last_summary_model_error = False
         summary_fallback = (
             bool(fallback_flag[-1])
             if fallback_flag
@@ -4048,6 +4091,9 @@ class TaskAgentSession(SessionInbox):
         if reply.stop_reason == "length":
             # Ended at its limit: the last sections are missing, or cut off.
             raise SummaryCutShort(reply.text)
+        withdrawn_out = _SUMMARY_WITHDRAWN_OUT.get()
+        if withdrawn_out is not None:
+            withdrawn_out[:] = [actual_withdrawn]
         return reply.text, reply.usage
 
     def _tell_summary_usage(self, usage: Usage | None, *, fallback: bool = False) -> None:
@@ -5495,6 +5541,8 @@ class TaskAgentSession(SessionInbox):
     async def _compact(self, *, sidecar: bool = False, expires_at: float | None = None) -> None:
         reason: protocol.EndReason = "completed"
         error: str | None = None
+        model_error = False
+        self._last_summary_model_error = False
         # The conversation as it stands before anything is done to it: what
         # it goes back to when the record does not take the summary.
         as_it_was: list[Any] | None = None
@@ -5506,16 +5554,22 @@ class TaskAgentSession(SessionInbox):
                 rows = self.transcript.rows()
                 if rows:
                     tokens_before = await self._size()
-                    _proj, gen_withdrawn_all = await self._project_withdrawn_space_notes([row.message for row in rows])
-                    computed = await self.context.precompute(
-                        rows, tokens_before, pinned=self._pinned(), preserve_cache=self._cache_observed
-                    )
+                    summary_entry_ids: list[str] = []
+                    withdrawn_out: list[tuple[str, ...]] = []
+                    withdrawn_token = _SUMMARY_WITHDRAWN_OUT.set(withdrawn_out)
+                    try:
+                        computed = await self.context.precompute(
+                            rows,
+                            tokens_before,
+                            pinned=self._pinned(),
+                            preserve_cache=self._cache_observed,
+                            summary_entry_ids_out=summary_entry_ids,
+                        )
+                    finally:
+                        _SUMMARY_WITHDRAWN_OUT.reset(withdrawn_token)
                     if computed is not None:
                         stored_summary, replaced_ids, anchor_id, tail_id, _usage, complete = computed
-                        prefix_msgs = self._sidecar_prefix_messages(rows, anchor_id, replaced_ids)
-                        _active_reads, ref_paths = self._scan_space_note_references(prefix_msgs)
-                        ref_keys = {os.path.normcase(str(path)) for path in ref_paths}
-                        withdrawn_at_gen = tuple(sorted(set(gen_withdrawn_all) & ref_keys))
+                        withdrawn_at_gen: tuple[str, ...] | None = withdrawn_out[-1] if withdrawn_out else None
                         stored = PrecompactSidecar(
                             source="idle",
                             model=self.spec.model.model,
@@ -5528,6 +5582,7 @@ class TaskAgentSession(SessionInbox):
                             tokens_before=tokens_before,
                             complete=complete,
                             withdrawn_notes=withdrawn_at_gen,
+                            summary_entry_ids=tuple(summary_entry_ids) if summary_entry_ids else None,
                         )
                         await asyncio.to_thread(write_precompact, self._session_dir, stored)
                         self._precompact_sidecar = stored
@@ -5589,10 +5644,25 @@ class TaskAgentSession(SessionInbox):
             logger.exception("session %s: summing the conversation up failed", self.session_id)
             reason = "error"
             error = f"{type(exc).__name__}: {exc}"
+            model_error = (
+                isinstance(exc, (ModelRequestError, RequestRefusedError, ContextOverflowError))
+                or self._last_summary_model_error
+            )
+        if reason != "aborted" and self._last_summary_model_error:
+            model_error = True
+        self._last_summary_model_error = False
         self._compacting = False
         self._abort_requested = False
         self._run_task = None
-        self._emit(protocol.EndedEvent(session_id=self.session_id, reason=reason, error=error, inputs=self._inputs))
+        self._emit(
+            protocol.EndedEvent(
+                session_id=self.session_id,
+                reason=reason,
+                error=error,
+                model_error=model_error,
+                inputs=self._inputs,
+            )
+        )
 
     async def _summary_on_record(self, before: int, due_before: bool, as_it_was: list[Any]) -> bool:
         """Wait for what was said to be written, and return whether a summary was made since ``before`` and is on the record.
@@ -5843,6 +5913,8 @@ class TaskAgentSession(SessionInbox):
             reason = "error"
             error = f"{type(exc).__name__}: {exc}"
             error_kind = classify_model_error(exc)
+            if isinstance(exc, (ModelRequestError, RequestRefusedError, ContextOverflowError)):
+                model_error = True
 
         if self._abort_timer is not None:
             self._abort_timer.cancel()

@@ -44,6 +44,7 @@ from nekopower.host.task_agents.types import _Session
 from nekopower.runtime.context import (
     ContextManager,
     ContextPolicy,
+    Row,
     Transcript,
 )
 from nekopower.runtime.host import HostCallbacks
@@ -1519,5 +1520,362 @@ async def test_expire_unused_entries_protects_prefetched_corroborated_and_stale_
         assert batch_usage[entry_a.id]["prefetches"] == 1
         assert batch_usage[entry_b.id]["prefetches"] == 1
         assert space._usage_tombstone == set()
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_preserve_cache_summary_excludes_ephemeral_usage_notices_and_keeps_pinned_opening(
+    tmp_path: Path,
+) -> None:
+    """preserve_cache=True keeps the pinned opening message intact while excluding notice:usage from summaries."""
+    from nekopower.runtime.tools.base import SpillStore
+
+    seq = [0]
+
+    def _next_id() -> str:
+        seq[0] += 1
+        return f"sum-{seq[0]}"
+
+    policy = ContextPolicy(
+        window=20_000,
+        max_output=1_000,
+        threshold_ratio=0.5,
+        retain_ratio=0.01,
+        prune_threshold_tokens=150,
+        prune_head_tokens=30,
+        prune_tail_tokens=30,
+    )
+    large_tool_text = "data-line\n" * 100
+    rows = [
+        Row("r0", "human", UserMessage(content="Opening commission prompt")),
+        Row(
+            "r1",
+            "assistant",
+            AssistantMessage(
+                content=[ToolCall(id="c1", name="read", arguments={"file_path": "a.py"})],
+                stop_reason="toolUse",
+            ),
+        ),
+        Row("r2", "tool", ToolResultMessage(tool_call_id="c1", tool_name="read", content=[TextContent(text=large_tool_text)])),
+        Row(
+            "r3",
+            "notice",
+            CustomMessage(custom_type="notice:usage", content="Budget exhausted: wrap up now.", display=False),
+        ),
+        Row("r4", "assistant", AssistantMessage(content=[TextContent(text="Middle progress")], stop_reason="stop")),
+        Row("r5", "human", UserMessage(content="Latest follow-up " + ("context " * 180))),
+        Row("r6", "assistant", AssistantMessage(content=[TextContent(text="Latest reply " + ("detail " * 180))], stop_reason="stop")),
+    ]
+
+    seen_compact: list[Any] = []
+
+    async def summarize_compact(messages: list[Any], max_tokens: int, **_kw: Any) -> tuple[str, Usage]:
+        seen_compact.extend(messages)
+        return "## Current Work\n- progress without usage notice", Usage(input=100, output=20)
+
+    mgr = ContextManager(
+        policy=policy,
+        spill=SpillStore(tmp_path / "spill"),
+        summarize=summarize_compact,
+        new_entry_id=_next_id,
+    )
+    tx = Transcript([], _next_id)
+    tx.rewrite(rows)
+    done = await mgr.fit(tx, force=True, tight=False, or_drop=False, pinned=("r0", "r3"), preserve_cache=True)
+    assert len(done) == 1
+    assert isinstance(seen_compact[0], UserMessage) and seen_compact[0].content == "Opening commission prompt"
+    assert any(isinstance(m, ToolResultMessage) and m.text == large_tool_text for m in seen_compact)
+    assert not any(isinstance(m, CustomMessage) and m.custom_type == "notice:usage" for m in seen_compact)
+
+    # Same invariant on precompute(..., preserve_cache=True) + summary_entry_ids_out excludes r3.
+    seen_pre: list[Any] = []
+
+    async def summarize_pre(messages: list[Any], max_tokens: int, **_kw: Any) -> tuple[str, Usage]:
+        seen_pre.extend(messages)
+        return "## Current Work\n- precomputed without usage notice", Usage(input=100, output=20)
+
+    mgr_pre = ContextManager(
+        policy=policy,
+        spill=SpillStore(tmp_path / "spill2"),
+        summarize=summarize_pre,
+        new_entry_id=_next_id,
+    )
+    summary_ids: list[str] = []
+    computed = await mgr_pre.precompute(
+        rows,
+        tokens_before=4_000,
+        pinned=("r0", "r3"),
+        preserve_cache=True,
+        summary_entry_ids_out=summary_ids,
+    )
+    assert computed is not None
+    assert "r0" in summary_ids
+    assert "r3" not in summary_ids
+    assert not any(isinstance(m, CustomMessage) and m.custom_type == "notice:usage" for m in seen_pre)
+
+
+@pytest.mark.asyncio
+async def test_sidecar_tracks_full_summary_input_scope_and_actual_summarize_projection(tmp_path: Path) -> None:
+    """Sidecar validates withdrawal across the exact summarizer input (including retained region user rows)
+    and captures the withdrawal snapshot from _summarize()'s actual projection on both active and idle paths."""
+    space_root = tmp_path / "space"
+    mem_dir = space_root / "memory"
+    mem_dir.mkdir(parents=True)
+    region_note = mem_dir / "region_kept.md"
+    tail_note = mem_dir / "tail_only.md"
+    region_note.write_text("REGION_SECRET_42", encoding="utf-8")
+    tail_note.write_text("TAIL_SECRET_99", encoding="utf-8")
+
+    spec = make_spec(tmp_path, session_id="sess-sidecar-scope", space_root=str(space_root))
+    session, _recorder = await open_session(spec, ScriptedLLM([]), host=HostCallbacks(decide_permission=allow_all()))
+    try:
+        session._cache_observed = True
+        session.context.policy = ContextPolicy(
+            window=20_000,
+            max_output=1_000,
+            threshold_ratio=0.5,
+            retain_ratio=0.01,
+            user_keep_tokens=2_000,
+        )
+        # Layout: r0 (opening), r1..r2 (assistant+tool -> replaced, anchor=r2),
+        # r3 (retained user msg INSIDE region AFTER anchor, referencing region_note),
+        # r4..r5 (retained tail AFTER cut, >500 tokens, referencing tail_note).
+        r0 = Row("r0", "human", UserMessage(content="Opening task"))
+        r1 = Row(
+            "r1",
+            "assistant",
+            AssistantMessage(
+                content=[ToolCall(id="c1", name="read", arguments={"file_path": "a.py"})],
+                stop_reason="toolUse",
+            ),
+        )
+        r2 = Row("r2", "tool", ToolResultMessage(tool_call_id="c1", tool_name="read", content=[TextContent(text="ok")]))
+        r3 = Row(
+            "r3",
+            "human",
+            UserMessage(
+                content=(
+                    f"{space_texts.SPACE_PREFETCH_OPEN}\n"
+                    f"{space_texts.SPACE_PREFETCH_HEADER}\n\n"
+                    f"- [Region Note] ({region_note}, updated 2026-01-01):\n"
+                    f"REGION_SECRET_42\n"
+                    f"{space_texts.SPACE_PREFETCH_CLOSE}\n\nContinue with region note"
+                )
+            ),
+        )
+        r4 = Row(
+            "r4",
+            "assistant",
+            AssistantMessage(content=[TextContent(text="Working on tail " + ("detail " * 180))], stop_reason="stop"),
+        )
+        r5 = Row(
+            "r5",
+            "human",
+            UserMessage(
+                content=(
+                    f"{space_texts.SPACE_PREFETCH_OPEN}\n"
+                    f"{space_texts.SPACE_PREFETCH_HEADER}\n\n"
+                    f"- [Tail Note] ({tail_note}, updated 2026-01-01):\n"
+                    f"TAIL_SECRET_99\n"
+                    f"{space_texts.SPACE_PREFETCH_CLOSE}\n\nTail follow-up " + ("detail " * 180)
+                )
+            ),
+        )
+        session.transcript.rewrite([r0, r1, r2, r3, r4, r5])
+        session._opening_entry_id = "r0"
+
+        seen_requests: list[list[Any]] = []
+
+        async def fake_complete(*, messages: list[Any], **_kw: Any) -> AssistantMessage:
+            seen_requests.append(list(messages))
+            return AssistantMessage(
+                content=[TextContent(text="## Current Work\n- summarized with region note")],
+                stop_reason="stop",
+                usage=Usage(input=300, output=30),
+            )
+
+        session._model.complete = fake_complete  # type: ignore[method-assign]
+
+        # 1. Active precompute records r3 inside summary_entry_ids (even though anchor is r2) and excludes r5.
+        await session._run_precompute_sidecar()
+        active_sidecar = session._precompact_sidecar
+        assert active_sidecar is not None
+        assert active_sidecar.anchor_entry_id == "r2"
+        assert active_sidecar.summary_entry_ids is not None
+        assert "r3" in active_sidecar.summary_entry_ids
+        assert "r5" not in active_sidecar.summary_entry_ids
+        assert active_sidecar.withdrawn_notes == ()
+        # Round-trip JSON persistence preserves summary_entry_ids.
+        reloaded = read_precompact(Path(spec.session_dir))
+        assert reloaded is not None and reloaded.summary_entry_ids == active_sidecar.summary_entry_ids
+
+        # 2. Deleting tail_note (ONLY in unsummarized tail r5) must NOT invalidate active_sidecar,
+        # while deleting region_note (in retained region message r3 AFTER anchor) MUST discard it.
+        tail_note.unlink()
+        region_note.unlink()
+        assert await session._try_apply_sidecar(active_sidecar) is False
+        assert session._precompact_sidecar is None
+
+        # Restore region_note (leave tail_note deleted), regenerate idle sidecar -> tail_note deletion
+        # stays outside summary_entry_ids so sidecar applies cleanly!
+        region_note.write_text("REGION_SECRET_42", encoding="utf-8")
+        await session._compact(sidecar=True, expires_at=0.0)
+        idle_sidecar = session._precompact_sidecar
+        assert idle_sidecar is not None
+        assert idle_sidecar.summary_entry_ids is not None
+        assert "r3" in idle_sidecar.summary_entry_ids
+        assert "r5" not in idle_sidecar.summary_entry_ids
+        assert idle_sidecar.withdrawn_notes == ()
+
+        # 3. Race test ("delete -> restore -> summarize -> delete") on idle & active paths:
+        # Simulate region_note deleted before _compact(sidecar=True) starts, restored right before
+        # _summarize() projects, and deleted again before _try_apply_sidecar().
+        orig_project = session._project_withdrawn_space_notes
+
+        async def restore_before_summarize_project(messages: list[Any]) -> tuple[list[Any], tuple[str, ...]]:
+            if not region_note.exists():
+                region_note.write_text("REGION_SECRET_42", encoding="utf-8")
+            return await orig_project(messages)
+
+        session._project_withdrawn_space_notes = restore_before_summarize_project  # type: ignore[method-assign]
+        try:
+            # Idle sidecar path
+            region_note.unlink()
+            await session._compact(sidecar=True, expires_at=0.0)
+            raced_idle = session._precompact_sidecar
+            assert raced_idle is not None
+            assert raced_idle.withdrawn_notes == ()
+            # Active sidecar path
+            region_note.unlink()
+            await session._run_precompute_sidecar()
+            raced_active = session._precompact_sidecar
+            assert raced_active is not None
+            assert raced_active.withdrawn_notes == ()
+        finally:
+            session._project_withdrawn_space_notes = orig_project  # type: ignore[method-assign]
+
+        # Delete region_note again before apply -> BOTH raced sidecars must be discarded!
+        region_note.unlink()
+        assert await session._try_apply_sidecar(raced_idle) is False
+        assert await session._try_apply_sidecar(raced_active) is False
+
+        # Restore region_note (tail_note remains deleted!) and verify sidecar applies cleanly when
+        # only the unsummarized tail note is missing.
+        region_note.write_text("REGION_SECRET_42", encoding="utf-8")
+        await session._run_precompute_sidecar()
+        clean_sidecar = session._precompact_sidecar
+        assert clean_sidecar is not None
+        assert clean_sidecar.withdrawn_notes == ()
+        assert await session._try_apply_sidecar(clean_sidecar) is True
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_precompact_session_emits_model_error_and_idle_compact_records_it(tmp_path: Path) -> None:
+    """_compact() marks model failures with EndedEvent.model_error=True (and local OSError False),
+    and idle_compact.py records TokenTracker errors symmetrically."""
+    from nekopower.host.task_agents.manager import TaskAgentManager
+    from nekopower.runtime.model import ModelRequestError
+
+    spec = make_spec(tmp_path, session_id="sess-compact-err")
+    session, recorder = await open_session(spec, ScriptedLLM([]), host=HostCallbacks(decide_permission=allow_all()))
+    try:
+        session.context.policy = ContextPolicy(window=20_000, max_output=1_000, threshold_ratio=0.5, retain_ratio=0.01)
+        session.transcript.rewrite(
+            [
+                Row("r0", "human", UserMessage(content="Open task")),
+                Row("r1", "assistant", AssistantMessage(content=[TextContent(text="Work " * 120)], stop_reason="stop")),
+                Row("r2", "human", UserMessage(content="Tail question " + ("detail " * 500))),
+                Row("r3", "assistant", AssistantMessage(content=[TextContent(text="Tail answer " + ("detail " * 500))], stop_reason="stop")),
+            ]
+        )
+
+        # Case 1: _summarize() raises ModelRequestError (swallowed by or_drop=False) -> model_error=True.
+        fail_called = [0]
+
+        async def fail_model(**_kw: Any) -> Any:
+            fail_called[0] += 1
+            raise ModelRequestError("HTTP 503 upstream overloaded")
+
+        session._model.complete = fail_model  # type: ignore[method-assign]
+        recorder.events.clear()
+        await session._compact(sidecar=True, expires_at=0.0)
+        assert fail_called[0] == 1
+        ended_events = [e for e in recorder.events if e.get("type") == "ended"]
+        assert len(ended_events) == 1
+        assert ended_events[0].get("model_error") is True
+
+        # Case 2: ModelRequestError escaping _compact() directly -> reason="error", model_error=True.
+        async def raise_model_err(self_ctx: Any, *_a: Any, **_kw: Any) -> Any:
+            raise ModelRequestError("HTTP 500 gateway error")
+
+        recorder.events.clear()
+        with patch.object(ContextManager, "precompute", raise_model_err):
+            await session._compact(sidecar=True, expires_at=0.0)
+        ended_events = [e for e in recorder.events if e.get("type") == "ended"]
+        assert len(ended_events) == 1
+        assert ended_events[0].get("reason") == "error"
+        assert ended_events[0].get("model_error") is True
+
+        # Case 3: Local non-model OSError -> reason="error", model_error=False.
+        async def raise_os_err(self_ctx: Any, *_a: Any, **_kw: Any) -> Any:
+            raise OSError("disk full")
+
+        recorder.events.clear()
+        with patch.object(ContextManager, "precompute", raise_os_err):
+            await session._compact(sidecar=True, expires_at=0.0)
+        ended_events = [e for e in recorder.events if e.get("type") == "ended"]
+        assert len(ended_events) == 1
+        assert ended_events[0].get("reason") == "error"
+        assert ended_events[0].get("model_error") is False
+    finally:
+        await session.close()
+
+    # Case 4: Verify idle_compact._end_service.gone() records model_error=True on both reason="error"
+    # and reason="completed" (swallowed or_drop=False model error), while ignoring local model_error=False.
+    paths = HostPaths(tmp_path / "nekopower")
+    ledger = Ledger(paths.ledger_db)
+    try:
+        mgr = TaskAgentManager(
+            ledger=ledger,
+            paths=paths,
+            preferences=MagicMock(),
+            permissions=MagicMock(),
+            runner=MagicMock(),
+            registry=MagicMock(),
+            reporter=MagicMock(),
+            model_config=AsyncMock(return_value=None),
+        )
+        sid = "s-precompact-err"
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        mgr._service[sid] = q
+        fake_runtime = MagicMock()
+        fake_runtime.close = AsyncMock()
+
+        recorded: list[dict[str, Any]] = []
+        q.put_nowait({"type": "ended", "reason": "error", "error": "OSError: disk full", "model_error": False})
+        q.put_nowait({"type": "ended", "reason": "completed", "model_error": True})
+        q.put_nowait({"type": "ended", "reason": "error", "error": "ModelRequestError: 503", "model_error": True})
+        q.put_nowait({"type": "ended", "reason": "closed"})
+        with patch.object(
+            tt.TokenTracker,
+            "get_instance",
+            return_value=SimpleNamespace(record=lambda **kw: recorded.append(kw)),
+        ):
+            await mgr._end_service(
+                sid,
+                fake_runtime,
+                q,
+                True,
+                model_name="claude-sonnet-4",
+                call_type="task_agent_precompact",
+            )
+        assert len(recorded) == 2
+        assert all(
+            r["success"] is False and r["call_type"] == "task_agent_precompact" and r["model"] == "claude-sonnet-4"
+            for r in recorded
+        )
     finally:
         await ledger.close()
