@@ -1872,6 +1872,216 @@ def test_real_config_manager_missing_or_corrupt_characters_json_does_not_fallbac
     assert res_corrupt == {"skipped": "characters_unreadable", "purged": 0}
     assert len(store.load_profile(now=_T0 + 120)["identity"]) == 1
 
+    # 3. Malformed non-mapping "猫娘" list MUST fail closed (never fail open as shared);
+    # valid empty mapping {"猫娘": {}} MUST still pass so deleted characters can purge.
+    chars_file.write_text(json.dumps({"猫娘": []}, ensure_ascii=False), encoding="utf-8")
+    assert store._load_characters_readonly() is None
+    assert is_character_profile_shared({"猫娘": []}, "自定义角色") is False
+    assert asyncio.run(store.amaintain_incremental(now=_T0 + 180)) == {
+        "skipped": "characters_unreadable",
+        "purged": 0,
+    }
+    assert len(store.load_profile(now=_T0 + 180)["identity"]) == 1
+
+    chars_file.write_text(json.dumps({"猫娘": {}}, ensure_ascii=False), encoding="utf-8")
+    assert store._load_characters_readonly() == {"猫娘": {}}
+    res_empty = asyncio.run(store.amaintain_incremental(now=_T0 + 240))
+    assert res_empty["purged"] == 1
+    assert store.load_profile(now=_T0 + 240)["identity"] == []
+
+
+def test_utf8_decode_error_and_malformed_master_facts_mark_character_recovering(
+    tmp_path, monkeypatch,
+):
+    store = _make_store(tmp_path)
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "a1", "text": "在杭州工作"},
+                {"id": "a2", "text": "喜欢骑行"},
+                {"id": "a3", "text": "平时喝乌龙茶"},
+            ],
+        },
+    })
+    _write_char_json(tmp_path, "小雪", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "b1", "text": "周末常去爬山"},
+            ],
+        },
+    })
+    ev, _ = store.collect_private_user_evidence()
+    ev_a1 = next(it["id"] for it in ev if it["text"] == "在杭州工作")
+    ev_b1 = next(it["id"] for it in ev if it["text"] == "周末常去爬山")
+
+    class _LLM:
+        async def ainvoke(self, prompt):
+            return SimpleNamespace(content=json.dumps([
+                {"section": "identity", "op": "add", "text": "杭州骑行者", "evidence_ids": [ev_a1]},
+                {"section": "interests", "op": "add", "topic": "周末爬山", "polarity": "positive", "evidence_ids": [ev_b1]},
+            ], ensure_ascii=False))
+
+        async def aclose(self):
+            return None
+
+    async def fake_create(*args, **kwargs):
+        return _LLM()
+
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", fake_create)
+    assert asyncio.run(store.amaintain_incremental(now=_T0))["saved"] is True
+
+    # 1. Invalid UTF-8 in 小雪's persona.json must mark 小雪 recovering without crashing 小天.
+    (tmp_path / "小雪" / "persona.json").write_bytes(b"\xff\xfeinvalid-utf8")
+    ev_u, _, _, rec_u = store._collect_private_evidence_with_state()
+    assert "小雪" in rec_u
+    assert any(it["text"] == "在杭州工作" for it in ev_u)
+    assert asyncio.run(store.amaintain_incremental(now=_T0 + 60))["purged"] == 0
+    assert len(store.load_profile(now=_T0 + 60)["interests"]) == 1
+
+    # 2. Invalid UTF-8 in 小雪's facts.json also marks 小雪 recovering.
+    _write_char_json(tmp_path, "小雪", "persona.json", {"master": {"facts": [{"id": "b1", "text": "周末常去爬山"}]}})
+    (tmp_path / "小雪" / "facts.json").write_bytes(b"\x80\x81bad-utf8")
+    _, _, _, rec_f = store._collect_private_evidence_with_state()
+    assert "小雪" in rec_f
+
+    # 3. Malformed master.facts (dict instead of list) marks 小雪 recovering without purging.
+    (tmp_path / "小雪" / "facts.json").unlink()
+    _write_char_json(tmp_path, "小雪", "persona.json", {"master": {"facts": {}}})
+    _, _, _, rec_m = store._collect_private_evidence_with_state()
+    assert "小雪" in rec_m
+    assert asyncio.run(store.amaintain_incremental(now=_T0 + 120))["purged"] == 0
+    assert len(store.load_profile(now=_T0 + 120)["interests"]) == 1
+
+
+def test_pre_llm_gate_cancels_after_disk_scan_without_recording_failure_cooldown(
+    tmp_path, monkeypatch,
+):
+    store = _make_store(tmp_path)
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "p1", "text": "喜欢写 Python"},
+                {"id": "p2", "text": "在准备架构评审"},
+                {"id": "p3", "text": "晚上十点后活跃"},
+                {"id": "p4", "text": "周末常去咖啡馆"},
+            ],
+        },
+    })
+    llm_calls = [0]
+
+    async def fake_inc_model(prompt):
+        llm_calls[0] += 1
+        return []
+
+    async def fake_wk_model(prompt):
+        llm_calls[0] += 1
+        return []
+
+    monkeypatch.setattr(store, "_acall_incremental_model", fake_inc_model)
+    monkeypatch.setattr(store, "_acall_weekly_model", fake_wk_model)
+
+    async def _deny():
+        return False
+
+    res_inc = asyncio.run(store.amaintain_incremental(now=_T0, should_call_model=_deny))
+    assert res_inc["skipped"] == "precondition_cancelled"
+    assert llm_calls[0] == 0
+    assert store.load_profile(now=_T0 + 10)["meta"]["last_incremental_attempt_at"] is None
+
+    # Seed one item so weekly reaches pre-LLM gate and verifies cancellation does not set cooldown.
+    ev, _ = store.collect_private_user_evidence()
+    prof = store.load_profile(now=_T0 + 20)
+    prof["identity"].append({
+        "id": "id_seed",
+        "text": "Python 开发者",
+        "confidence": 0.8,
+        "source_keys": [ev[0]["source_key"]],
+        "updated_at": _T0 + 20,
+    })
+    with open(store.profile_path, "w", encoding="utf-8") as f:
+        json.dump(prof, f, ensure_ascii=False)
+
+    res_wk = asyncio.run(store.amaintain_weekly(now=_T0 + 10 * _DAY, should_call_model=_deny))
+    assert res_wk["skipped"] == "precondition_cancelled"
+    assert llm_calls[0] == 0
+    assert store.load_profile(now=_T0 + 10 * _DAY + 10)["meta"]["last_weekly_attempt_at"] is None
+
+
+def test_commit_blocks_stale_ops_on_current_profile_revocation_or_recovering_source(
+    tmp_path, monkeypatch,
+):
+    chars = {"主人": {"档案名": "阿明"}, "猫娘": {"小天": {}, "小雪": {}}}
+    store = _make_store(tmp_path, characters=chars)
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "a1", "text": "在准备四月马拉松"},
+                {"id": "a2", "text": "平时用 Rust"},
+                {"id": "a3", "text": "喜欢早起"},
+            ],
+        },
+    })
+    _write_char_json(tmp_path, "小雪", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "b1", "text": "最近膝盖不太舒服暂停跑步"},
+            ],
+        },
+    })
+    ev, _ = store.collect_private_user_evidence()
+    ev_a1 = next(it["id"] for it in ev if it["text"] == "在准备四月马拉松")
+    ev_b1 = next(it["id"] for it in ev if it["text"] == "最近膝盖不太舒服暂停跑步")
+
+    # Initial incremental seeds A's concern and B's interest.
+    async def seed_inc(prompt):
+        return [
+            {"section": "active_concerns", "op": "add", "text": "备战四月马拉松", "evidence_ids": [ev_a1]},
+            {"section": "interests", "op": "add", "topic": "长跑", "polarity": "negative", "why": "膝盖暂停跑步", "evidence_ids": [ev_b1]},
+        ]
+
+    monkeypatch.setattr(store, "_acall_incremental_model", seed_inc)
+    assert asyncio.run(store.amaintain_incremental(now=_T0))["saved"] is True
+    concern_id = store.load_profile(now=_T0 + 10)["active_concerns"][0]["id"]
+
+    # Scenario 1: B's entry appears in CURRENT_PROFILE, and B's persona.json becomes
+    # unreadable (recovering) while weekly LLM is in flight. Model tries to expire A's
+    # concern; commit MUST abort (unverified prompt source) while preserving B's entry!
+    async def wk_recovering(prompt):
+        (tmp_path / "小雪" / "persona.json").write_text("{corrupt", encoding="utf-8")
+        return [{"section": "active_concerns", "op": "expire", "target_id": concern_id}]
+
+    monkeypatch.setattr(store, "_acall_weekly_model", wk_recovering)
+    res_rec = asyncio.run(store.amaintain_weekly(now=_T0 + 8 * _DAY))
+    assert res_rec["skipped"] == "sources_changed"
+    prof_rec = store.load_profile(now=_T0 + 8 * _DAY + 10)
+    assert len(prof_rec["active_concerns"]) == 1
+    assert len(prof_rec["interests"]) == 1
+
+    # Restore 小雪's persona.json, then test Scenario 2: B's evidence is NOT in NEW_EVIDENCE
+    # (only shown via CURRENT_PROFILE) and B opts out while weekly LLM is in flight ->
+    # commit MUST abort A's expire AND purge B's interest!
+    _write_char_json(tmp_path, "小雪", "persona.json", {
+        "master": {"facts": [{"id": "b1", "text": "最近膝盖不太舒服暂停跑步"}]},
+    })
+
+    def _only_a_evidence(*args, **kwargs):
+        return ("(none)", {}, set())
+
+    monkeypatch.setattr(store, "_serialize_evidence_for_prompt", _only_a_evidence)
+
+    async def wk_optout_profile_source(prompt):
+        chars["猫娘"]["小雪"] = {"_reserved": {"share_user_profile": False}}
+        return [{"section": "active_concerns", "op": "expire", "target_id": concern_id}]
+
+    monkeypatch.setattr(store, "_acall_weekly_model", wk_optout_profile_source)
+    res_opt = asyncio.run(store.amaintain_weekly(now=_T0 + 9 * _DAY))
+    assert res_opt["skipped"] == "sources_changed"
+    assert res_opt["purged"] >= 1
+    prof_after = store.load_profile(now=_T0 + 9 * _DAY + 10)
+    assert len(prof_after["active_concerns"]) == 1
+    assert prof_after["interests"] == []
+
+
 
 
 

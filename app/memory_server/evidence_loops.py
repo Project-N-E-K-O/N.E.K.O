@@ -806,9 +806,13 @@ async def _maintain_shared_user_profile() -> None:
     ):
         return
     _last_user_profile_idle_check_mono = now_mono
-    await store.amaintain_incremental()
-    if await gates._ais_powerful_memory_enabled() and gates._is_idle():
-        await store.amaintain_weekly()
+
+    async def _can_start_model_call() -> bool:
+        return bool(await gates._ais_powerful_memory_enabled() and gates._is_idle())
+
+    await store.amaintain_incremental(should_call_model=_can_start_model_call)
+    if await _can_start_model_call():
+        await store.amaintain_weekly(should_call_model=_can_start_model_call)
 
 
 # ── memory-evidence-rfc §5: one-shot migration ──────────────────────

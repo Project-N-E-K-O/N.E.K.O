@@ -45,6 +45,7 @@ Storage & cloudsave contract
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 import hashlib
 import inspect
@@ -537,10 +538,10 @@ def is_character_profile_shared(
     """
     if not isinstance(characters_data, Mapping):
         return False
-    if not character_name:
-        return True
     catgirls = characters_data.get("猫娘")
     if not isinstance(catgirls, Mapping):
+        return False
+    if not character_name:
         return True
     entry = catgirls.get(character_name)
     if not isinstance(entry, Mapping):
@@ -710,6 +711,15 @@ class UserProfileStore:
     async def aload_profile(self, *, now: float | None = None) -> dict[str, Any]:
         return await asyncio.to_thread(self.load_profile, now=now)
 
+    @staticmethod
+    def _validate_authoritative_characters(data: Any) -> dict[str, Any] | None:
+        """Accept only a dict whose catgirl roster field is a mapping (empty dict allowed)."""
+        if not isinstance(data, dict):
+            return None
+        if not isinstance(data.get("猫娘"), Mapping):
+            return None
+        return data
+
     def _load_characters_readonly(self) -> dict[str, Any] | None:
         """Load the authoritative runtime character config strictly read-only.
 
@@ -719,8 +729,8 @@ class UserProfileStore:
         never silently fall back to ``get_default_characters()`` or seed copies
         and read paths never trigger in-place migration writes. Returns ``None``
         whenever the authoritative configuration is missing, unreadable, or
-        malformed so callers fail closed and defer destructive provenance
-        reconciliation.
+        malformed (including a non-mapping roster field) so callers fail closed
+        and defer destructive provenance reconciliation.
         """
         cm = self._config_manager
         loader_overridden = "load_characters" in getattr(cm, "__dict__", {})
@@ -730,7 +740,7 @@ class UserProfileStore:
                 runtime_path = str(get_runtime_path("characters.json"))
                 with open(runtime_path, encoding="utf-8") as f:
                     data = json.load(f)
-                return data if isinstance(data, dict) else None
+                return self._validate_authoritative_characters(data)
             except Exception:
                 return None
 
@@ -745,7 +755,7 @@ class UserProfileStore:
             if "allow_missing_default" in params:
                 kwargs["allow_missing_default"] = False
             data = loader(**kwargs)
-            return data if isinstance(data, dict) else None
+            return self._validate_authoritative_characters(data)
         except Exception:
             return None
 
@@ -893,7 +903,7 @@ class UserProfileStore:
                                 persona = json.load(f)
                         except FileNotFoundError:
                             persona = None
-                        except (json.JSONDecodeError, OSError):
+                        except (json.JSONDecodeError, UnicodeDecodeError, OSError):
                             unreadable = True
                             persona = None
                         else:
@@ -901,9 +911,20 @@ class UserProfileStore:
                                 unreadable = True
                                 persona = None
                         if not unreadable and isinstance(persona, dict):
-                            section = persona.get("master")
-                            facts = section.get("facts", []) if isinstance(section, dict) else []
-                            if isinstance(facts, list):
+                            raw_section = persona.get("master")
+                            if raw_section is not None and not isinstance(raw_section, dict):
+                                unreadable = True
+                                facts = []
+                            elif isinstance(raw_section, dict):
+                                raw_facts = raw_section.get("facts")
+                                if raw_facts is not None and not isinstance(raw_facts, list):
+                                    unreadable = True
+                                    facts = []
+                                else:
+                                    facts = raw_facts or []
+                            else:
+                                facts = []
+                            if not unreadable:
                                 for entry in facts:
                                     if isinstance(entry, dict):
                                         if not is_legacy_private_entry(entry):
@@ -933,7 +954,7 @@ class UserProfileStore:
                                     facts_data = json.load(f)
                             except FileNotFoundError:
                                 facts_data = None
-                            except (json.JSONDecodeError, OSError):
+                            except (json.JSONDecodeError, UnicodeDecodeError, OSError):
                                 unreadable = True
                                 facts_data = None
                             else:
@@ -1367,60 +1388,89 @@ class UserProfileStore:
     # ── Prompt builders for synthesis ────────────────────────────────
 
     @staticmethod
-    def _serialize_profile_for_prompt(profile: Mapping[str, Any]) -> str:
-        """Serialize current profile sections round-robin within the synthesis budget.
+    def _serialize_profile_for_prompt_with_sources(
+        profile: Mapping[str, Any],
+    ) -> tuple[str, set[str]]:
+        """Serialize current profile sections round-robin and collect shown source keys.
 
         Round-robin allocation across the four sections guarantees that full
         ``identity`` / ``interests`` lists never crowd out
         ``communication_style`` or ``active_concerns`` (and their ``target_id``s)
-        in incremental synthesis or weekly calibration prompts.
+        in incremental synthesis or weekly calibration prompts. Also returns the
+        ``source_keys`` backing every profile entry actually rendered into the
+        prompt so commit-time provenance verification covers ``CURRENT_PROFILE``
+        as well as ``NEW_EVIDENCE``.
         """
-        section_lines: list[list[str]] = [
+        section_rows: list[list[tuple[str, list[str]]]] = [
             [
-                f"[identity|{entry['id']}] {entry['text']} (conf={entry.get('confidence', 0.7)})"
+                (
+                    f"[identity|{entry['id']}] {entry['text']} (conf={entry.get('confidence', 0.7)})",
+                    _normalize_str_list(entry.get("source_keys"), limit=12),
+                )
                 for entry in (profile.get("identity") or [])
             ],
             [
-                f"[interests|{entry['id']}] {entry['topic']} "
-                f"({entry.get('polarity', 'positive')}, heat={entry.get('heat', 0.6)})"
-                + (f" - {entry['why']}" if entry.get("why") else "")
+                (
+                    f"[interests|{entry['id']}] {entry['topic']} "
+                    f"({entry.get('polarity', 'positive')}, heat={entry.get('heat', 0.6)})"
+                    + (f" - {entry['why']}" if entry.get("why") else ""),
+                    _normalize_str_list(entry.get("source_keys"), limit=12),
+                )
                 for entry in (profile.get("interests") or [])
             ],
             [
-                f"[communication_style|{entry['id']}] {entry['text']} "
-                f"(conf={entry.get('confidence', 0.7)})"
+                (
+                    f"[communication_style|{entry['id']}] {entry['text']} "
+                    f"(conf={entry.get('confidence', 0.7)})",
+                    _normalize_str_list(entry.get("source_keys"), limit=12),
+                )
                 for entry in (profile.get("communication_style") or [])
             ],
             [
-                f"[active_concerns|{entry['id']}] {entry['text']} "
-                f"(ttl_days={entry.get('ttl_days', USER_PROFILE_CONCERN_DEFAULT_TTL_DAYS)})"
+                (
+                    f"[active_concerns|{entry['id']}] {entry['text']} "
+                    f"(ttl_days={entry.get('ttl_days', USER_PROFILE_CONCERN_DEFAULT_TTL_DAYS)})",
+                    _normalize_str_list(entry.get("source_keys"), limit=12),
+                )
                 for entry in (profile.get("active_concerns") or [])
             ],
         ]
-        non_empty = [lines for lines in section_lines if lines]
+        non_empty = [rows for rows in section_rows if rows]
         if not non_empty:
-            return "(empty)"
+            return "(empty)", set()
 
-        selected: list[list[str]] = [[] for _ in non_empty]
+        selected: list[list[tuple[str, list[str]]]] = [[] for _ in non_empty]
 
-        def _join(buckets: list[list[str]]) -> str:
-            return "\n".join(line for bucket in buckets for line in bucket)
+        def _join(buckets: list[list[tuple[str, list[str]]]]) -> str:
+            return "\n".join(line for bucket in buckets for line, _ in bucket)
 
-        max_depth = max(len(lines) for lines in non_empty)
+        max_depth = max(len(rows) for rows in non_empty)
         for depth in range(max_depth):
             any_added = False
-            for idx, lines in enumerate(non_empty):
-                if depth >= len(lines):
+            for idx, rows in enumerate(non_empty):
+                if depth >= len(rows):
                     continue
                 trial = [list(b) for b in selected]
-                trial[idx].append(lines[depth])
+                trial[idx].append(rows[depth])
                 if count_tokens(_join(trial)) <= USER_PROFILE_SYNTHESIS_CURRENT_MAX_TOKENS:
                     selected = trial
                     any_added = True
             if not any_added:
                 break
         rendered = _join(selected)
-        return rendered if rendered else "(empty)"
+        shown_skeys: set[str] = {
+            sk
+            for bucket in selected
+            for _, skeys in bucket
+            for sk in skeys
+        }
+        return (rendered if rendered else "(empty)"), shown_skeys
+
+    @classmethod
+    def _serialize_profile_for_prompt(cls, profile: Mapping[str, Any]) -> str:
+        """Serialize current profile sections round-robin within the synthesis budget."""
+        rendered, _ = cls._serialize_profile_for_prompt_with_sources(profile)
+        return rendered
 
     @staticmethod
     def _serialize_evidence_for_prompt(
@@ -1497,11 +1547,39 @@ class UserProfileStore:
 
     # ── Background dialectic maintenance (incremental + weekly) ──────
 
+    @staticmethod
+    def _has_unverified_prompt_source(
+        prompt_skeys: set[str],
+        latest_chars: Mapping[str, Any],
+        latest_active_skeys: set[str],
+    ) -> bool:
+        """Return True if any prompt-backing source is revoked, missing, or unreadable.
+
+        Unlike provenance pruning (which preserves existing entries for
+        ``recovering_chars``), authorizing a newly generated LLM batch requires
+        every source shown in ``CURRENT_PROFILE`` or ``NEW_EVIDENCE`` to still
+        be shared and actively verified on disk.
+        """
+        latest_catgirls = (
+            latest_chars.get("猫娘") if isinstance(latest_chars, Mapping) else None
+        )
+        for sk in prompt_skeys:
+            owner = _source_key_character(sk)
+            if owner:
+                if not isinstance(latest_catgirls, Mapping) or owner not in latest_catgirls:
+                    return True
+                if not is_character_profile_shared(latest_chars, owner):
+                    return True
+            if sk not in latest_active_skeys:
+                return True
+        return False
+
     async def amaintain_incremental(
         self,
         *,
         now: float | None = None,
         characters_data: Mapping[str, Any] | None = None,
+        should_call_model: Callable[[], Awaitable[bool]] | None = None,
     ) -> dict[str, Any]:
         """Run one watermark-gated incremental dialectic update (0 LLM when idle/unchanged)."""
         ts = float(now if now is not None else _now())
@@ -1576,8 +1654,8 @@ class UserProfileStore:
                 return {"skipped": "unchanged", "evidence_count": len(evidence), "purged": purged}
 
             lang = await asyncio.to_thread(self._detect_prompt_lang, evidence)
-            current_block = await asyncio.to_thread(
-                self._serialize_profile_for_prompt, profile,
+            current_block, shown_profile_skeys = await asyncio.to_thread(
+                self._serialize_profile_for_prompt_with_sources, profile,
             )
             evidence_block, shown_ev_map, shown_skeys = await asyncio.to_thread(
                 self._serialize_evidence_for_prompt,
@@ -1594,6 +1672,8 @@ class UserProfileStore:
                     "TODAY": datetime.fromtimestamp(ts).strftime("%Y-%m-%d"),
                 },
             )
+            if should_call_model is not None and not await should_call_model():
+                return {"skipped": "precondition_cancelled", "purged": purged}
 
             ops = await self._acall_incremental_model(prompt)
             if ops is None:
@@ -1606,66 +1686,44 @@ class UserProfileStore:
                 await asyncio.to_thread(_record_inc_attempt)
                 return {"failed": True, "purged": purged}
 
-            latest_chars = (
-                characters_data
-                if characters_data is not None
-                else await asyncio.to_thread(self._load_characters_readonly)
-            )
-            if latest_chars is None:
-                return {"skipped": "characters_unreadable", "purged": purged}
-            _, _, latest_active_skeys, latest_recovering_chars = await asyncio.to_thread(
-                self._collect_private_evidence_with_state, characters_data=latest_chars,
-            )
-            latest_catgirls = (
-                latest_chars.get("猫娘") if isinstance(latest_chars, Mapping) else None
-            )
-            prompt_revoked = any(
-                (
-                    (owner := _source_key_character(sk))
-                    and (
-                        (isinstance(latest_catgirls, Mapping) and owner not in latest_catgirls)
-                        or not is_character_profile_shared(latest_chars, owner)
-                    )
-                )
-                or (
-                    sk not in latest_active_skeys
-                    and _source_key_character(sk) not in latest_recovering_chars
-                )
-                for skeys in shown_ev_map.values()
-                for sk in skeys
-            )
-            if prompt_revoked:
-                def _persist_revoked_purge() -> int:
-                    with _file_lock_for(self.profile_path):
-                        fresh = self._read_unlocked(now=ts)
-                        cleaned, removed = self._filter_profile_by_provenance(
-                            fresh,
-                            characters_data=latest_chars,
-                            active_source_keys=latest_active_skeys,
-                            recovering_chars=latest_recovering_chars,
-                        )
-                        if removed > 0:
-                            cleaned["meta"]["processed_source_keys"] = [
-                                sk for sk in cleaned["meta"].get("processed_source_keys", [])
-                                if sk in latest_active_skeys
-                                or _source_key_character(sk) in latest_recovering_chars
-                            ]
-                            cleaned["meta"]["last_evidence_fingerprint"] = ""
-                            self._write_unlocked(cleaned)
-                        return removed
-
-                extra_purged = await asyncio.to_thread(_persist_revoked_purge)
-                return {"skipped": "sources_changed", "purged": purged + extra_purged}
+            prompt_skeys: set[str] = {
+                sk for skeys in shown_ev_map.values() for sk in skeys
+            } | shown_profile_skeys
 
             def _commit() -> dict[str, Any]:
                 with _file_lock_for(self.profile_path):
+                    latest_chars = (
+                        characters_data
+                        if characters_data is not None
+                        else self._load_characters_readonly()
+                    )
+                    if latest_chars is None:
+                        return {"skipped": "characters_unreadable", "purged": purged}
+                    _, _, latest_active_skeys, latest_recovering_chars = (
+                        self._collect_private_evidence_with_state(characters_data=latest_chars)
+                    )
                     fresh = self._read_unlocked(now=ts)
-                    fresh, _ = self._filter_profile_by_provenance(
+                    fresh, removed = self._filter_profile_by_provenance(
                         fresh,
                         characters_data=latest_chars,
                         active_source_keys=latest_active_skeys,
                         recovering_chars=latest_recovering_chars,
                     )
+                    if self._has_unverified_prompt_source(
+                        prompt_skeys, latest_chars, latest_active_skeys,
+                    ):
+                        prev_processed = list(fresh["meta"].get("processed_source_keys") or [])
+                        cleaned_processed = [
+                            sk for sk in prev_processed
+                            if sk in latest_active_skeys
+                            or _source_key_character(sk) in latest_recovering_chars
+                        ]
+                        if removed > 0 or len(cleaned_processed) != len(prev_processed):
+                            fresh["meta"]["processed_source_keys"] = cleaned_processed
+                            fresh["meta"]["last_evidence_fingerprint"] = ""
+                            self._write_unlocked(fresh)
+                        return {"skipped": "sources_changed", "purged": purged + removed}
+
                     counts = self._apply_ops_to_profile(
                         fresh,
                         ops,
@@ -1703,11 +1761,13 @@ class UserProfileStore:
                         "saved": saved,
                         "evidence_count": len(evidence),
                         "shown_count": len(shown_ev_map),
-                        "purged": purged,
+                        "purged": purged + removed,
                         **counts,
                     }
 
             outcome = await asyncio.to_thread(_commit)
+            if "skipped" in outcome:
+                return outcome
             logger.info(
                 "[UserProfile] incremental done fp=%s ev=%d shown=%d added=%d refined=%d weakened=%d expired=%d rejected=%d purged=%d saved=%s",
                 fingerprint[:8],
@@ -1718,7 +1778,7 @@ class UserProfileStore:
                 outcome.get("weakened", 0),
                 outcome.get("expired", 0),
                 outcome.get("rejected", 0),
-                purged,
+                outcome.get("purged", purged),
                 outcome.get("saved", False),
             )
             return outcome
@@ -1728,6 +1788,7 @@ class UserProfileStore:
         *,
         now: float | None = None,
         characters_data: Mapping[str, Any] | None = None,
+        should_call_model: Callable[[], Awaitable[bool]] | None = None,
     ) -> dict[str, Any]:
         """Run one weekly deep dialectic calibration with thinking enabled.
 
@@ -1791,8 +1852,8 @@ class UserProfileStore:
                 return {"skipped": "empty_profile", "purged": purged}
 
             lang = await asyncio.to_thread(self._detect_prompt_lang, evidence)
-            current_block = await asyncio.to_thread(
-                self._serialize_profile_for_prompt, profile,
+            current_block, shown_profile_skeys = await asyncio.to_thread(
+                self._serialize_profile_for_prompt_with_sources, profile,
             )
             evidence_block, shown_ev_map, _ = await asyncio.to_thread(
                 self._serialize_evidence_for_prompt,
@@ -1807,6 +1868,8 @@ class UserProfileStore:
                     "TODAY": datetime.fromtimestamp(ts).strftime("%Y-%m-%d"),
                 },
             )
+            if should_call_model is not None and not await should_call_model():
+                return {"skipped": "precondition_cancelled", "purged": purged}
 
             ops = await self._acall_weekly_model(prompt)
             if ops is None:
@@ -1819,59 +1882,22 @@ class UserProfileStore:
                 await asyncio.to_thread(_record_weekly_attempt)
                 return {"failed": True, "purged": purged}
 
-            latest_chars = (
-                characters_data
-                if characters_data is not None
-                else await asyncio.to_thread(self._load_characters_readonly)
-            )
-            if latest_chars is None:
-                return {"skipped": "characters_unreadable", "purged": purged}
-            _, _, latest_active_skeys, latest_recovering_chars = await asyncio.to_thread(
-                self._collect_private_evidence_with_state, characters_data=latest_chars,
-            )
-            latest_catgirls = (
-                latest_chars.get("猫娘") if isinstance(latest_chars, Mapping) else None
-            )
-            prompt_revoked = any(
-                (
-                    (owner := _source_key_character(sk))
-                    and (
-                        (isinstance(latest_catgirls, Mapping) and owner not in latest_catgirls)
-                        or not is_character_profile_shared(latest_chars, owner)
-                    )
-                )
-                or (
-                    sk not in latest_active_skeys
-                    and _source_key_character(sk) not in latest_recovering_chars
-                )
-                for skeys in shown_ev_map.values()
-                for sk in skeys
-            )
-            if prompt_revoked:
-                def _persist_weekly_revoked_purge() -> int:
-                    with _file_lock_for(self.profile_path):
-                        fresh = self._read_unlocked(now=ts)
-                        cleaned, removed = self._filter_profile_by_provenance(
-                            fresh,
-                            characters_data=latest_chars,
-                            active_source_keys=latest_active_skeys,
-                            recovering_chars=latest_recovering_chars,
-                        )
-                        if removed > 0:
-                            cleaned["meta"]["processed_source_keys"] = [
-                                sk for sk in cleaned["meta"].get("processed_source_keys", [])
-                                if sk in latest_active_skeys
-                                or _source_key_character(sk) in latest_recovering_chars
-                            ]
-                            cleaned["meta"]["last_evidence_fingerprint"] = ""
-                            self._write_unlocked(cleaned)
-                        return removed
-
-                extra_purged = await asyncio.to_thread(_persist_weekly_revoked_purge)
-                return {"skipped": "sources_changed", "purged": purged + extra_purged}
+            prompt_skeys: set[str] = {
+                sk for skeys in shown_ev_map.values() for sk in skeys
+            } | shown_profile_skeys
 
             def _commit() -> dict[str, Any]:
                 with _file_lock_for(self.profile_path):
+                    latest_chars = (
+                        characters_data
+                        if characters_data is not None
+                        else self._load_characters_readonly()
+                    )
+                    if latest_chars is None:
+                        return {"skipped": "characters_unreadable", "purged": purged}
+                    _, _, latest_active_skeys, latest_recovering_chars = (
+                        self._collect_private_evidence_with_state(characters_data=latest_chars)
+                    )
                     fresh = self._read_unlocked(now=ts)
                     fresh, removed = self._filter_profile_by_provenance(
                         fresh,
@@ -1885,6 +1911,15 @@ class UserProfileStore:
                         if sk in latest_active_skeys
                         or _source_key_character(sk) in latest_recovering_chars
                     ]
+                    if self._has_unverified_prompt_source(
+                        prompt_skeys, latest_chars, latest_active_skeys,
+                    ):
+                        if removed > 0 or len(cleaned_processed) != len(prev_processed):
+                            fresh["meta"]["processed_source_keys"] = cleaned_processed
+                            fresh["meta"]["last_evidence_fingerprint"] = ""
+                            self._write_unlocked(fresh)
+                        return {"skipped": "sources_changed", "purged": max(purged, removed)}
+
                     if removed > 0 or len(cleaned_processed) != len(prev_processed):
                         # Remove invalidated keys from incremental progress so
                         # re-opting-in later rebuilds purged traits cleanly,
@@ -1907,13 +1942,15 @@ class UserProfileStore:
                     return {"saved": saved, "purged": max(purged, removed), **counts}
 
             outcome = await asyncio.to_thread(_commit)
+            if "skipped" in outcome:
+                return outcome
             logger.info(
                 "[UserProfile] weekly calibration done refined=%d weakened=%d expired=%d rejected=%d purged=%d saved=%s",
                 outcome.get("refined", 0),
                 outcome.get("weakened", 0),
                 outcome.get("expired", 0),
                 outcome.get("rejected", 0),
-                purged,
+                outcome.get("purged", purged),
                 outcome.get("saved", False),
             )
             return outcome
