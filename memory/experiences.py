@@ -890,8 +890,11 @@ class ExperienceStore:
         Returns ``(outcome, card id)`` with outcome ``"created"``,
         ``"updated"``, ``"unchanged"`` (nothing differs; the file is written
         only to record a later ``order``, which the card has to hold either way),
-        ``"fenced"`` (one of ``forget_keys`` was forgotten moments ago) or
-        ``"stale"`` (the card already holds a later write of the same writer).
+        ``"fenced"`` (one of ``forget_keys`` was forgotten moments ago),
+        ``"stale"`` (the card already holds a later write of the same writer), or
+        ``"capacity_full"`` (a new ``legacy_cleanup`` card cannot fit into a
+        full active roster without displacing a newer user card or an existing
+        legacy card).
         What a conversation added to the card (its notes and the user's
         reaction) is kept unless ``user_reaction`` is explicitly provided; the
         channel owns the rest. A card the compression made for the same title is
@@ -945,16 +948,26 @@ class ExperienceStore:
                 if (isinstance(held, list) and len(held) == 2 and held[0] == order[0]
                         and isinstance(held[1], int) and held[1] > order[1]):
                     return "stale", str(card.get("id") or "")
+            start = event_start_at or event_end_at or stamp
+            end = event_end_at or event_start_at or stamp
             created = False
             if card is None:
                 # Only among the cards no channel owns: a card of another key
                 # with the same title (an earlier viewing) must neither be
                 # taken over nor hide the conversation's card behind it.
                 # Legacy historical cleanup stays isolated from ongoing chat
-                # compression cards.
-                card = None if source == SOURCE_LEGACY_CLEANUP else _find_title_match(
-                    [item for item in cards if not item.get("upsert_key")], fields["title"], kind, now,
-                )
+                # compression cards and enforces active-roster admission under
+                # the store lock before creating a new card.
+                if source == SOURCE_LEGACY_CLEANUP:
+                    if not self.can_admit_legacy_card(
+                        cards, event_start_at=start, event_end_at=end, now=now,
+                    ):
+                        return "capacity_full", ""
+                    card = None
+                else:
+                    card = _find_title_match(
+                        [item for item in cards if not item.get("upsert_key")], fields["title"], kind, now,
+                    )
                 if card is not None:
                     # The conversation got there first: its summary becomes
                     # the notes of the card this channel now owns.
@@ -970,8 +983,6 @@ class ExperienceStore:
             if user_reaction is not None:
                 card["user_reaction"] = _clean_field(user_reaction, "user_reaction")
             card.update(kind=kind, source=source, upsert_key=key, status=status)
-            start = event_start_at or event_end_at or stamp
-            end = event_end_at or event_start_at or stamp
             if replace_window or (not event_time_approximate and card.get("event_time_approximate")):
                 # The channel knows when it happened; a window that was only
                 # a compression moment is replaced, not widened.

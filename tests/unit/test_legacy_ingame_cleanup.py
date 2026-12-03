@@ -2366,3 +2366,230 @@ async def test_backfill_skips_group_when_200_active_cards_are_all_newer_real_car
     assert len(active_cards) == experiences.EXPERIENCE_MAX_ACTIVE
     assert all(c.get("source") == "watch_together" for c in active_cards)
     assert cold_store.read_full(str(env.directory)) == []
+
+
+# ── Regression tests for CodeRabbit (REV 6176021673) ──────────
+
+
+def test_split_clauses_handles_nul_bytes_and_extract_ignores_game_words_inside_quoted_titles():
+    assert legacy_ingame_cleanup._split_clauses_outside_quotes("prefix\x00Q0\x00suffix") == ["prefix Q0 suffix"]
+    assert legacy_ingame_cleanup._split_clauses_outside_quotes("hello \x00Q99\x00 《星海工坊》.") == [
+        "hello  Q99  《星海工坊》.",
+    ]
+
+    day_quoted = "2026-11-14T10:00:00"
+    batch_movie = [
+        _fact("m0", "在 Terraria 里建了传送塔", created=day_quoted),
+        _fact("m1", 'I watched "Before the Game Was Over".', created=day_quoted),
+        _fact("m2", "我看了电影《鱿鱼游戏》。", created=day_quoted),
+        _fact("m3", "在游戏里击败了地下城 Boss", created=day_quoted),
+    ]
+    raw_movie = [
+        {"index": 0, "action": "archive_cold", "title": "Terraria", "title_source": "explicit", "unknown_title": False},
+        {"index": 1, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
+        {"index": 2, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
+        {"index": 3, "action": "archive_cold", "title": "Terraria", "title_source": "same_day_context", "unknown_title": False},
+    ]
+    out_movie = legacy_ingame_cleanup.validate_batch_decisions(batch_movie, raw_movie)
+    assert out_movie is not None
+    assert out_movie["m3"]["action"] == "archive_cold"
+    assert out_movie["m3"]["title"] == "Terraria"
+
+    batch_game_quote = [
+        _fact("g0", "在 Terraria 里建了传送塔", created=day_quoted),
+        _fact("g1", 'playing "Before Your Eyes"', created=day_quoted),
+        _fact("g2", "在游戏里击败了地下城 Boss", created=day_quoted),
+    ]
+    raw_game_quote = [
+        {"index": 0, "action": "archive_cold", "title": "Terraria", "title_source": "explicit", "unknown_title": False},
+        {"index": 1, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
+        {"index": 2, "action": "archive_cold", "title": "Terraria", "title_source": "same_day_context", "unknown_title": False},
+    ]
+    out_game_quote = legacy_ingame_cleanup.validate_batch_decisions(batch_game_quote, raw_game_quote)
+    assert out_game_quote is not None
+    assert out_game_quote["g2"]["action"] == "keep" and out_game_quote["g2"]["unknown_title"] is True
+
+
+def test_upsert_keyed_enforces_legacy_capacity_atomically_under_store_lock(tmp_path, monkeypatch):
+    import threading
+
+    monkeypatch.setattr(experiences, "assert_cloudsave_writable", lambda *a, **kw: None)
+    store = experiences.ExperienceStore(SimpleNamespace(memory_dir=str(tmp_path)))
+    base = datetime(2026, 2, 1, 10, 0, 0)
+    for idx in range(experiences.EXPERIENCE_MAX_ACTIVE - 1):
+        store.upsert_keyed(
+            NAME,
+            f"watch:vid-{idx}",
+            kind="video",
+            source="watch_together",
+            title=f"Video {idx}",
+            status="completed",
+            summary=f"Watched video {idx}.",
+            now=base + timedelta(minutes=idx),
+        )
+
+    entered = threading.Event()
+    release = threading.Event()
+    orig_write = store._write
+
+    def _delayed_concurrent_write(char_name: str, state: dict, *, create_dir: bool = True):
+        if any(c.get("upsert_key") == "watch:vid-concurrent" for c in state.get("experiences") or ()):
+            entered.set()
+            release.wait(timeout=5.0)
+        return orig_write(char_name, state, create_dir=create_dir)
+
+    monkeypatch.setattr(store, "_write", _delayed_concurrent_write)
+
+    results: dict[str, tuple[str, str]] = {}
+    errors: list[BaseException] = []
+
+    def _writer_concurrent():
+        try:
+            results["user"] = store.upsert_keyed(
+                NAME,
+                "watch:vid-concurrent",
+                kind="video",
+                source="watch_together",
+                title="Concurrent Video",
+                status="completed",
+                summary="Watched concurrent video.",
+                now=base + timedelta(days=5),
+            )
+        except BaseException as exc:  # pragma: no cover - surfaced by assert below
+            errors.append(exc)
+
+    def _writer_legacy():
+        try:
+            results["legacy"] = store.upsert_keyed(
+                NAME,
+                "legacy:旧游戏",
+                kind="game",
+                source=experiences.SOURCE_LEGACY_CLEANUP,
+                title="旧游戏",
+                status="completed",
+                summary="2025年初玩过《旧游戏》。",
+                event_start_at="2025-01-01T10:00:00",
+                event_end_at="2025-01-01T12:00:00",
+                event_time_approximate=True,
+                now=base + timedelta(days=6),
+            )
+        except BaseException as exc:  # pragma: no cover - surfaced by assert below
+            errors.append(exc)
+
+    t_user = threading.Thread(target=_writer_concurrent)
+    t_user.start()
+    assert entered.wait(timeout=5.0)
+
+    t_legacy = threading.Thread(target=_writer_legacy)
+    t_legacy.start()
+    threading.Event().wait(timeout=0.05)
+    release.set()
+
+    t_user.join(timeout=5.0)
+    t_legacy.join(timeout=5.0)
+    assert not errors
+    assert results["user"][0] == "created"
+    assert results["legacy"] == ("capacity_full", "")
+
+    active_keys = {c["upsert_key"] for c in store.load_cards(NAME)}
+    assert len(active_keys) == experiences.EXPERIENCE_MAX_ACTIVE
+    assert "watch:vid-concurrent" in active_keys
+    assert "legacy:旧游戏" not in active_keys
+
+
+@pytest.mark.asyncio
+async def test_backfill_skips_when_existing_legacy_card_evicted_during_synthesis(env):
+    from memory import cold_store
+
+    base = datetime(2026, 2, 1, 10, 0, 0)
+    # Seed 200 active cards where 1 is an older legacy card (`legacy:星海工坊`) present
+    # in pre-synthesis `existing_by_key`, plus 199 newer user cards.
+    env.experiences.upsert_keyed(
+        NAME,
+        "legacy:星海工坊",
+        kind="game",
+        source=experiences.SOURCE_LEGACY_CLEANUP,
+        title="星海工坊",
+        status="completed",
+        summary="2024年初始记录。",
+        event_start_at="2024-01-01T10:00:00",
+        event_end_at="2024-01-01T12:00:00",
+        event_time_approximate=True,
+        now=base,
+    )
+    for idx in range(experiences.EXPERIENCE_MAX_ACTIVE - 1):
+        env.experiences.upsert_keyed(
+            NAME,
+            f"watch:vid-{idx}",
+            kind="video",
+            source="watch_together",
+            title=f"Video {idx}",
+            status="completed",
+            summary=f"Watched video {idx}.",
+            now=base + timedelta(days=1, minutes=idx),
+        )
+
+    old_ts = "2025-01-01T10:00:00"
+    env.facts._facts[NAME] = [_fact("f_more", "旅人在《星海工坊》搭建自动矿机", created=old_ts)]
+    await env.facts.asave_facts(NAME)
+
+    def _model_with_concurrent_eviction(_p, ct, _kw):
+        if ct == "memory_legacy_ingame_judge":
+            return [{"index": 0, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False}]
+        # While synthesis runs, a newer real user card arrives and evicts `legacy:星海工坊` to cold.
+        env.experiences.upsert_keyed(
+            NAME,
+            "watch:vid-concurrent",
+            kind="video",
+            source="watch_together",
+            title="Concurrent Video",
+            status="completed",
+            summary="Watched concurrent video.",
+            now=base + timedelta(days=20),
+        )
+        return {"summary": "在《星海工坊》搭建自动矿机。", "progress": "", "outcome": "", "user_reaction": ""}
+
+    env.facts._allm_call_with_retries = _FakeModel(_model_with_concurrent_eviction)
+    done = await env.runner.run(NAME)
+    assert done is not None and done["stage"] == "done"
+    assert done["archived"] == []
+    assert [r["id"] for r in await env.facts.aload_facts(NAME)] == ["f_more"]
+    active_cards = env.experiences.load_cards(NAME)
+    assert len(active_cards) == experiences.EXPERIENCE_MAX_ACTIVE
+    assert all(c.get("source") == "watch_together" for c in active_cards)
+    assert "watch:vid-concurrent" in {c["upsert_key"] for c in active_cards}
+    assert cold_store.read_full(str(env.directory)) == []
+
+
+@pytest.mark.asyncio
+async def test_restore_persists_owed_capture_before_final_ledger_save(env, monkeypatch):
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    env.facts._facts[NAME] = [_fact("f1", "旅人在《星海工坊》铸铁镐", created=old_ts)]
+    await env.facts.asave_facts(NAME)
+    env.facts._allm_call_with_retries = _FakeModel(
+        lambda _p, ct, _kw: (
+            [{"index": 0, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False}]
+            if ct == "memory_legacy_ingame_judge"
+            else {"summary": "在《星海工坊》铸铁镐。", "progress": "", "outcome": "", "user_reaction": ""}
+        )
+    )
+    await env.runner.run(NAME)
+
+    events: list[str] = []
+    orig_save = env.runner._save_marker
+
+    def _spy_save(directory, marker):
+        if marker.get("restored"):
+            events.append("final_save")
+            raise RuntimeError("simulated_crash_on_final_ledger")
+        return orig_save(directory, marker)
+
+    monkeypatch.setattr(env.runner, "_save_marker", _spy_save)
+    monkeypatch.setattr(
+        "app.memory_server.long_term_sync.queue_capture_after_extraction",
+        lambda n: events.append(f"queue:{n}"),
+    )
+
+    with pytest.raises(RuntimeError, match="simulated_crash_on_final_ledger"):
+        await env.runner.restore(NAME)
+    assert events == [f"queue:{NAME}", "final_save"]

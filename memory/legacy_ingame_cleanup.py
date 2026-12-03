@@ -482,10 +482,14 @@ def _split_clauses_outside_quotes(text: str) -> list[str]:
         saved.append(match.group(0))
         return f"\x00Q{idx}\x00"
 
-    masked = _QUOTED_TITLE_RE.sub(_mask, text)
+    masked = _QUOTED_TITLE_RE.sub(_mask, text.replace("\x00", " "))
     clauses: list[str] = []
     for part in _CLAUSE_SPLIT_RE.split(masked):
-        restored = re.sub(r"\x00Q(\d+)\x00", lambda m: saved[int(m.group(1))], part).strip()
+        restored = re.sub(
+            r"\x00Q(\d+)\x00",
+            lambda m: saved[int(m.group(1))] if int(m.group(1)) < len(saved) else m.group(0),
+            part,
+        ).strip()
         if restored:
             clauses.append(restored)
     return clauses
@@ -500,7 +504,7 @@ def _extract_keep_row_game_titles(row: dict, item: dict) -> list[str]:
     text = str(row.get("text") or "")
     if text:
         for clause in _split_clauses_outside_quotes(text):
-            if not _GAME_CONTEXT_CUE_RE.search(clause):
+            if not _GAME_CONTEXT_CUE_RE.search(_QUOTED_TITLE_RE.sub(" ", clause)):
                 continue
             clause_quotes: list[str] = []
             for groups in _QUOTED_TITLE_RE.findall(clause):

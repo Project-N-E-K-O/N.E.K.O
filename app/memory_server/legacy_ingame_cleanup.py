@@ -1782,24 +1782,6 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
                     group_failures.pop(key, None)
                     marker["failures"] = 0
                     start_at, end_at = _game_time_window(valid_rows)
-                    if key not in existing_by_key and runtime.experience_store is not None:
-                        active_cards = await runtime.experience_store.aload_cards(name)
-                        active_keys = {
-                            c.get("upsert_key") for c in active_cards if isinstance(c, dict)
-                        }
-                        if key not in active_keys and not runtime.experience_store.can_admit_legacy_card(
-                            active_cards,
-                            event_start_at=start_at,
-                            event_end_at=end_at,
-                        ):
-                            for row in valid_rows:
-                                decisions.pop(row["id"], None)
-                            _CLEAN_SIGNATURES.pop(name, None)
-                            await asyncio.to_thread(_save_marker, directory, marker)
-                            logger.info(
-                                f"[LegacyIngameCleanup] {name}: 活跃经历卡已满且无更早可腾出位置，跳过回补并保留 {len(valid_rows)} 条原始事实 ({key})"
-                            )
-                            break
                     card_status, card_id = await runtime.experience_store.aupsert_keyed(
                         name,
                         key,
@@ -1815,6 +1797,16 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
                         event_end_at=end_at,
                         event_time_approximate=True,
                     )
+                    if card_status == "capacity_full":
+                        existing_by_key.pop(key, None)
+                        for row in valid_rows:
+                            decisions.pop(row["id"], None)
+                        _CLEAN_SIGNATURES.pop(name, None)
+                        await asyncio.to_thread(_save_marker, directory, marker)
+                        logger.info(
+                            f"[LegacyIngameCleanup] {name}: 活跃经历卡已满且无更早可腾出位置，跳过回补并保留 {len(valid_rows)} 条原始事实 ({key})"
+                        )
+                        break
                     if card_status in ("created", "updated"):
                         card_mutated = True
                         mutated_this_run = True
@@ -2035,7 +2027,6 @@ async def restore(name: str) -> dict[str, int]:
             marker["groupFailures"] = {}
             if not marker.get("finishedAt"):
                 marker["finishedAt"] = datetime.now().isoformat()
-            await asyncio.to_thread(_save_marker, directory, marker)
 
             from memory.hybrid_recall import _invalidate_pool_cache
             from .long_term_sync import queue_capture_after_extraction
@@ -2043,6 +2034,7 @@ async def restore(name: str) -> dict[str, int]:
             _invalidate_pool_cache()
             if added or removed_cards or reconciled or revived_orig_ids:
                 queue_capture_after_extraction(name)
+            await asyncio.to_thread(_save_marker, directory, marker)
 
         return {
             "restored": len(added),
