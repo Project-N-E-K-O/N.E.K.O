@@ -162,3 +162,16 @@ async def test_failed_crop_recheck_reports_no_successful_crop(tmp_path, monkeypa
     assert result.diagnostics["player_authority_crop_attempts"] == 1
     assert any(BANNED not in row["performance"] for row in calls["contract"])
     assert KEY not in result.stored.session.story_state["facts"]
+
+
+def test_crop_that_empties_the_performance_falls_back_to_the_safe_pause():
+    """The only cited overreach is the whole performance: cropping it would ship an
+    empty draft. valid_mixed_performance_policy(allow_empty=False) therefore rejects it
+    and the crop returns None, so the turn falls back to the safe pause. This locks in
+    existing behaviour (it passes before and after the round-17 test-only change)."""
+    from services.theater import numeric_v2_workflow as wf
+
+    candidate = {"performance": "你推开了那扇门。", "scene_narration": "门边仍亮着灯。"}
+    findings = [{"rule": wf._PLAYER_AUTHORITY_RULE, "quote": "你推开了那扇门。"}]
+    assert wf._cited_player_authority_crop(
+        candidate, findings, rules={wf._PLAYER_AUTHORITY_RULE}, dialogue_policy="required") is None
