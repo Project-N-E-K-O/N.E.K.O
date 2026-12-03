@@ -1164,6 +1164,8 @@ function createCatSettingsSidePanel(manager, prefix, popup) {
         yarnMassSlider.max = '5';
         yarnMassSlider.step = '0.05';
         yarnMassSlider.id = `${prefix}-yarn-mass`;
+        yarnMassSlider.setAttribute('aria-label', '毛线球重量');
+        yarnMassSlider.setAttribute('data-i18n-aria-label', 'settings.toggles.yarnMass');
         Object.assign(yarnMassSlider.style, { width: '100%', margin: '0', cursor: 'pointer' });
 
         const syncYarnMassDisplay = () => {

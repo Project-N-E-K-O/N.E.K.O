@@ -2852,16 +2852,19 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
         const dragSpeed = Math.max(0, Number(state.lastDragSpeedPxPerSec) || 0);
         const impulseBase = Math.max(20, Math.min(400, dragSpeed * 0.45));
         const contactSeparator = String.fromCharCode(0);
-        // Recalibrate only bodies pulled into a NEW contact this pass: a body
-        // freely flying after an earlier bounce carries legitimate momentum
-        // (and the next impact's deformation trigger depends on it), so it
-        // must not be throttled here.
+        // Recalibrate only bodies pulled into a NEW contact this pass AND on
+        // the dragged body's side of that contact: an unrelated pair (say the
+        // flung yarn striking the question block) carries its own real
+        // momentum — throttling it to the cat's drag speed would slow
+        // unrelated moving objects down.
+        const draggedId = state.pointerBodyId || '';
         impulseBefore.forEach((snapshot, other) => {
             let involved = false;
             if (state.bodyCollisionContacts) {
                 state.bodyCollisionContacts.forEach((_, contactKey) => {
                     if (contactsBefore.has(contactKey) || involved) return;
-                    if (contactKey.split(contactSeparator).includes(other.id)) involved = true;
+                    const pairIds = contactKey.split(contactSeparator);
+                    if (pairIds.includes(other.id) && pairIds.includes(draggedId)) involved = true;
                 });
             }
             if (!involved) {
@@ -2870,7 +2873,7 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
                 const fdx = other.x - snapshot.px;
                 const fdy = other.y - snapshot.py;
                 const fdrift = Math.hypot(fdx, fdy);
-                if (fdrift > 24) {
+                if (fdrift > 24 && !other.desktop) {
                     const fs = 24 / fdrift;
                     other.x = snapshot.px + fdx * fs;
                     other.y = snapshot.py + fdy * fs;
@@ -2889,6 +2892,10 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
                 other.vx = snapshot.vx + dvx * scale;
                 other.vy = snapshot.vy + dvy * scale;
             }
+            // The desktop mirror body must keep mirroring the in-game body's
+            // window position: clamping it here makes the desktop ball drift
+            // away from the in-game ball until the next sync.
+            if (other.desktop) return;
             const dx = other.x - snapshot.px;
             const dy = other.y - snapshot.py;
             const drift = Math.hypot(dx, dy);
