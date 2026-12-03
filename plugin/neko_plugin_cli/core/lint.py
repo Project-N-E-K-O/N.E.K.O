@@ -2,9 +2,10 @@
 
 The CI workflows (``.github/workflows/plugin-market-verify.yml`` and
 ``plugin-market-release.yml``) run ruff with a pinned version and a fixed
-argument list. The CLI ``lint`` command uses :func:`ruff_command`, and
-``precheck`` runs that command as its lint stage. A unit test checks that
-the local invocation matches the commands in both workflows.
+argument list. A unit test checks that the default :func:`ruff_command`
+matches the commands in both workflows. The CLI ``lint`` command adds two
+overrides to it (``sort_imports_as_market_ci``) so imports sort as in CI
+wherever it runs, and ``precheck`` runs that command as its lint stage.
 
 Publishing shares the version and rules, while retaining its gitignore
 behavior and extra exclusions for dependency-sync work directories.

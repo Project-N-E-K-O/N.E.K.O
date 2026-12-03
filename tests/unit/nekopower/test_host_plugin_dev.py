@@ -1583,10 +1583,12 @@ def test_a_cut_precheck_report_keeps_its_stages_before_long_environment_issues(m
     monkeypatch.setattr(
         precheck_cmd, "_diagnose_repository", lambda *_a, **_k: [("warning", f"{n}: {hint}") for n in range(60)]
     )
-    outputs = iter(["All checks passed!", "synced 2 packages", "release check passed: tests 3/3"])
+    outputs = {"lint": "All checks passed!", "sync": "synced 2 packages", "check": "release check passed: tests 3/3"}
 
     def fake_run(argv, **kwargs):
-        return types.SimpleNamespace(returncode=0, stdout=next(outputs), stderr="")
+        # Each stage is a ``python -m plugin.neko_plugin_cli.cli <command> ...`` child.
+        command = argv[argv.index("plugin.neko_plugin_cli.cli") + 1]
+        return types.SimpleNamespace(returncode=0, stdout=outputs[command], stderr="")
 
     monkeypatch.setattr(precheck_cmd.subprocess, "run", fake_run)
     monkeypatch.delenv("NEKO_PLUGIN_UV", raising=False)

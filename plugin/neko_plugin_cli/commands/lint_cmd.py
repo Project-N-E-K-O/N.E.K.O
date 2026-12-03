@@ -1,8 +1,9 @@
 """neko-plugin lint — run the pinned repository ruff check on a plugin.
 
 The pinned version and flags live in ``core.lint``; the Market CI workflows
-run the same command text (a unit test keeps both token-identical), and
-``precheck`` invokes it as its first gate.
+run its default command text (a unit test keeps both token-identical), to
+which ``lint`` adds two import-sorting overrides, and ``precheck`` invokes it
+as its first gate.
 
 Imports are sorted as Market CI sorts them whichever directory the command
 runs from and wherever the plugin sits (``sort_imports_as_market_ci``):
