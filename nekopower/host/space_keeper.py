@@ -65,7 +65,16 @@ from typing import Any
 from nekopower.host import call_audit
 from nekopower.host.decision import TIER_ARCHIVE, TIER_CONSOLIDATE, TIER_REVIEW
 from nekopower.host.ledger import ACTIVE_STATUSES, CARD_FIELDS, ENDED_STATUSES, Commission, Ledger, LedgerEvent, Session
-from nekopower.host.paths import DEFAULT_PROJECT, SYSTEM_SNAPSHOT_NAME, TRANSCRIPT_NAME, safe_segment
+from nekopower.host.paths import (
+    DEFAULT_PROJECT,
+    DEFAULT_STRAY_TOPIC,
+    STRAY_LAYER_SENTINEL,
+    SYSTEM_SNAPSHOT_NAME,
+    TRANSCRIPT_NAME,
+    is_stray_scope,
+    safe_segment,
+    stray_scope,
+)
 from nekopower.host.space import (
     ENTRY_EXPIRED,
     ENTRY_PENDING,
@@ -395,8 +404,9 @@ def _consolidate_messages_with_meta(
             f"; files: {', '.join(_shown(path, 20) for path in ref_files)}" if ref_files else ""
         )
         reads_part = f"; reads {entry.reads}" if entry.reads > 0 else ""
+        topic_part = f" [topic:{entry.topic}]" if look.project == STRAY_LAYER_SENTINEL and entry.topic else ""
         line = _cut(
-            f"- {handle}: {entry.title}{about} ({entry.type}; {entry.confidence or 'not said how it is known'}; "
+            f"- {handle}:{topic_part} {entry.title}{about} ({entry.type}; {entry.confidence or 'not said how it is known'}; "
             f"seen {entry.seen}{reads_part}; {entry.created} to {entry.updated}{files_part})",
             _LIST_LINE_MAX_TOKENS,
         )
@@ -460,11 +470,12 @@ def _consolidate_messages_with_meta(
         else:
             truncated_bodies.add(entry.id)
     system = texts.SPACE_CONSOLIDATE_SYSTEM_PROMPT.format(max_operations=SPACE_CONSOLIDATE_MAX_OPERATIONS)
-    layer = (
-        texts.SPACE_CONSOLIDATE_LAYER_GLOBAL
-        if look.project is None
-        else texts.SPACE_CONSOLIDATE_LAYER_PROJECT.format(project=look.project)
-    )
+    if look.project is None:
+        layer = texts.SPACE_CONSOLIDATE_LAYER_GLOBAL
+    elif look.project == STRAY_LAYER_SENTINEL:
+        layer = texts.SPACE_CONSOLIDATE_LAYER_STRAYS
+    else:
+        layer = texts.SPACE_CONSOLIDATE_LAYER_PROJECT.format(project=look.project)
     raw_rules = look.rules.strip()
     rules_block = truncate_to_tokens(raw_rules, SPACE_CONSOLIDATE_RULES_MAX_TOKENS) if raw_rules else nothing
     rules_truncated = bool(raw_rules) and rules_block != raw_rules
@@ -740,7 +751,8 @@ class SpaceKeeper:
         except OSError:
             state = {}
         consolidated_raw = state.get("consolidated")
-        wanted_key = None if project is None else (_layer_key(project) or "_global")
+        norm_project = STRAY_LAYER_SENTINEL if (project is not None and is_stray_scope(project)) else project
+        wanted_key = None if norm_project is None else (_layer_key(norm_project) or "_global")
         layers: dict[str, dict[str, Any]] = {}
         if isinstance(consolidated_raw, dict):
             for key, rec in consolidated_raw.items():
@@ -967,7 +979,8 @@ class SpaceKeeper:
                 for k, v in (kept_raw.items() if isinstance(kept_raw, dict) else ())
                 if isinstance(k, str) and isinstance(v, dict)
             }
-            targets = [project] if project is not None else await self._space.tidy_layers()
+            norm_project = STRAY_LAYER_SENTINEL if (project is not None and is_stray_scope(project)) else project
+            targets = [norm_project] if norm_project is not None else await self._space.tidy_layers()
             for layer in targets:
                 if self._closed:
                     break
@@ -1639,7 +1652,19 @@ class SpaceKeeper:
             # was told not to repeat that, so it would be in no index of the
             # project.
             try:
-                refiled = await self._space.refile_entries(commission.id, current, project, also=children)
+                if current == DEFAULT_PROJECT:
+                    refiled = await self._space.refile_entries(commission.id, current, project, also=children)
+                    list_topics = getattr(self._space, "list_stray_topics", None)
+                    if callable(list_topics):
+                        for topic_slug, _summary, _mtime in await list_topics():
+                            if topic_slug != DEFAULT_STRAY_TOPIC:
+                                refiled.extend(
+                                    await self._space.refile_entries(
+                                        commission.id, stray_scope(topic_slug), project, also=children
+                                    )
+                                )
+                else:
+                    refiled = await self._space.refile_entries(commission.id, current, project, also=children)
             except (SpaceError, OSError) as exc:
                 logger.warning("what a commission filed could not be moved to its project (%s)", type(exc).__name__)
         kept: list[str] = []
@@ -2459,6 +2484,7 @@ class SpaceKeeper:
         """
         return conn.execute(
             "SELECT * FROM sessions WHERE status != 'cleared' "
+            "AND NOT (kind = 'dialogue' AND status = 'running') "
             "AND (last_active_at > ? OR (last_active_at = ? AND id > ?)) AND last_active_at <= ? "
             "AND NOT EXISTS (SELECT 1 FROM commissions WHERE commissions.session_id = sessions.id "
             "AND commissions.status IN ('queued', 'working', 'waiting_user', 'blocked')) "
@@ -2617,6 +2643,8 @@ class SpaceKeeper:
             current = await self._ledger.get_session(session_id)
             if current is None or current.status == "cleared" or current.last_active_at > until:
                 return _NOTHING, 0
+            if current.kind == "dialogue" and current.status == "running":
+                return _SKIPPED, 0
             if await self._ledger.select(session_id=session_id, statuses=ACTIVE_STATUSES, limit=1):
                 return _SKIPPED, 0
             # What was copied from it goes with it, and first: a session

@@ -27,8 +27,13 @@ from typing import Any
 from .models import (
     logger,
     T,
+    VERIFIED,
     ENTRY_PENDING,
     ENTRY_EXPIRED,
+    ENTRY_EVIDENCE_KIND_KEY,
+    EVIDENCE_KIND_CALL_AUDIT,
+    CALL_VERIFIED_AT_KEY,
+    CALL_EVIDENCE_KEY,
     _OUTDATED,
     _SUPERSEDED_BY,
     _Document,
@@ -68,6 +73,34 @@ from .markdown import (
 # from-import those names here: a from-import snapshots the value at
 # import time and the facade patch would silently miss this module.
 from nekopower.host import space as _space_facade
+
+# ``host_calls`` kinds that represent concrete host-executed actions rather than
+# self-referential space/task-control/session-forwarding metadata (Decision 2A).
+ELIGIBLE_CALL_AUDIT_KINDS: frozenset[str] = frozenset({"runtime", "device", "plugin", "gateway", "plugin_dev"})
+
+
+def is_eligible_call_audit(kind: Any, target: Any, status: Any) -> bool:
+    """Return True when a ``host_calls`` row qualifies as call-audit evidence (Decision 2A).
+
+    Excludes incomplete calls, internal/control/metadata kinds, ``builtin:keyboard_mouse:*``
+    desktop input calls, and ``host:enable:*`` capability activation meta-calls.
+    """
+    if str(status or "").strip().lower() != "completed":
+        return False
+    clean_kind = str(kind or "").strip()
+    clean_target = str(target or "").strip()
+    if clean_kind not in ELIGIBLE_CALL_AUDIT_KINDS or not clean_target:
+        return False
+    if clean_target.startswith("builtin:keyboard_mouse:"):
+        return False
+    if clean_target.startswith("host:enable:"):
+        return False
+    return True
+
+
+def format_call_evidence(kind: str, target: str, day: str) -> str:
+    """Format a metadata-only call-audit reference ``<kind>:<target>@<YYYY-MM-DD>``."""
+    return f"{kind.strip()}:{target.strip()}@{day.strip()}"
 
 
 def _lexically_inside(path: str, base: str) -> bool:
@@ -701,6 +734,29 @@ def _keep_known(
     if evidence != before or outside != apart:
         _set_evidence(document, evidence, outside)
         changed = True
+    # Call-audit evidence metadata (Decision 2A): drop call_audit downgrade
+    # markers once stronger proof (file evidence or verified confidence) holds;
+    # otherwise refresh ``call_verified_at`` on clean corroboration.
+    if evidence or confidence == VERIFIED:
+        if (
+            document.get(ENTRY_EVIDENCE_KIND_KEY)
+            or document.get(CALL_VERIFIED_AT_KEY)
+            or document.get(CALL_EVIDENCE_KEY)
+        ):
+            document.drop(ENTRY_EVIDENCE_KIND_KEY)
+            document.drop(CALL_VERIFIED_AT_KEY)
+            document.drop(CALL_EVIDENCE_KEY)
+            changed = True
+    elif known.call_evidence and not pending:
+        if document.get(ENTRY_EVIDENCE_KIND_KEY) != EVIDENCE_KIND_CALL_AUDIT:
+            document.set(ENTRY_EVIDENCE_KIND_KEY, EVIDENCE_KIND_CALL_AUDIT)
+            changed = True
+        if known.call_verified_at and document.get(CALL_VERIFIED_AT_KEY) != known.call_verified_at:
+            document.set(CALL_VERIFIED_AT_KEY, known.call_verified_at)
+            changed = True
+        if document.get(CALL_EVIDENCE_KEY) != known.call_evidence:
+            document.set(CALL_EVIDENCE_KEY, known.call_evidence)
+            changed = True
     # For reference only: none that it rests on by now (that one says more).
     # The ones it rests on are left out before the cap, so that a file it
     # rests on does not push out one it notes and is then dropped itself.

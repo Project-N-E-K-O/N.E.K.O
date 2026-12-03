@@ -58,6 +58,7 @@ from nekopower import TASK_CONTROL_TOOLS
 from .types import (
     logger,
     _FORK_REMOVE_RETRIES,
+    _LAST_REQUESTS_KEPT,
     _SESSION_NOT_GIVEN_BACK,
     _REACHED,
     _THEN,
@@ -270,6 +271,8 @@ class TaskAgentManager(
         self._dialogue_listeners: dict[str, Callable[[dict[str, Any]], None]] = {}
         self._dialogue_budget: dict[str, dict[str, Any]] = {}
         self._closed_dialogue_sessions: dict[str, None] = {}
+        # Session-level matched/chosen stray topic slugs (0 LLM carry-over across follow-ups).
+        self._session_topics: dict[str, str] = {}
         # Direct /runs may ask without starting a model runtime or taking a session slot.
         self._direct_questions: dict[str, _Session] = {}
         self._queue: deque[str] = deque()
@@ -1144,7 +1147,7 @@ class TaskAgentManager(
             if listener is not None:
                 listener(event)
                 return
-            if sid in self._closed_dialogue_sessions:
+            if sid in self._closed_dialogue_sessions and sid not in self._service:
                 if event.get("type") == "ended" and event.get("reason") == "closed":
                     self._closed_dialogue_sessions.pop(sid, None)
                 return
@@ -1296,13 +1299,38 @@ class TaskAgentManager(
         output_tokens: int = 0,
         cache_read: int = 0,
         cache_write: int = 0,
+        cache_write_1h: int | None = None,
         context_tokens: int | None = None,
         count_request: bool = True,
+        base_url: Any = None,
+        model: Any = None,
     ) -> bool:
         """Record dialogue turn usage on the session row and account against free quota when metered.
 
+        Also feeds prompt-cache hit/miss observations into ``ModelCapabilityStore``
+        so dialogue sessions benefit from learned prompt-cache TTL scheduling.
         Returns False if the free quota has been exhausted so the turn can halt cleanly.
         """
+        if self._model_capabilities is not None and model:
+            now_obs = self._ledger._clock()
+            prev_req_at = self._last_cache_request_at.get(session_id)
+            gap_seconds = max(0.0, now_obs - prev_req_at) if prev_req_at is not None else None
+            self._last_cache_request_at[session_id] = now_obs
+            while len(self._last_cache_request_at) > _LAST_REQUESTS_KEPT:
+                self._last_cache_request_at.pop(next(iter(self._last_cache_request_at)), None)
+            try:
+                await self._model_capabilities.observe_cache_usage(
+                    base_url,
+                    model,
+                    gap_seconds=gap_seconds,
+                    cache_read=max(0, int(cache_read)),
+                    cache_write=max(0, int(cache_write)),
+                    cache_write_1h=cache_write_1h,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - TTL observation is best effort
+                logger.debug("observing dialogue prompt-cache TTL usage failed", exc_info=True)
         try:
             await self._ledger.add_usage(
                 session_id=session_id,
@@ -2269,8 +2297,20 @@ class TaskAgentManager(
             # session's, on record from when it was first opened. Until then
             # they follow from what its first commission brings: the working
             # directory of its project, or the one it was started with.
+            initial_workdir = kept.workdir or commission.workdir
+            if (
+                not initial_workdir
+                and kept.kind == "single"
+                and commission.parent_id is None
+                and (not (kept.project or commission.project) or (kept.project or commission.project) == DEFAULT_PROJECT)
+            ):
+                initial_workdir = str(
+                    self._paths.ad_hoc_work_dir(
+                        commission.id, commission.title, created_at=commission.created_at
+                    )
+                )
             place = dataclasses.replace(
-                kept, workdir=kept.workdir or commission.workdir, project=kept.project or commission.project
+                kept, workdir=initial_workdir, project=kept.project or commission.project
             )
             from nekopower.runtime.protocol import GatewaySpec
 

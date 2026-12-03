@@ -24,7 +24,13 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from nekopower.host.paths import safe_segment
+from nekopower.host.paths import (
+    DEFAULT_PROJECT,
+    DEFAULT_STRAY_TOPIC,
+    STRAY_LAYER_SENTINEL,
+    safe_segment,
+    stray_scope,
+)
 
 from .models import (
     logger,
@@ -84,9 +90,43 @@ class TidyMixin:
 
     # -- tidying with a model --------------------------------------------
 
+    @staticmethod
+    def _layer_entry_loc(project: str | None, entry_id: str) -> tuple[str | None, str]:
+        """Resolve ``(project, entry_id)`` into ``(storage_scope, file_stem)``.
+
+        Inside the consolidated virtual stray layer (``STRAY_LAYER_SENTINEL``),
+        ``_general`` entries keep bare ``<stem>`` ids while named topic entries
+        carry ``<topic>:<stem>`` so all stray topics share one consolidation
+        LLM call without losing topic isolation.
+        """
+        if project == STRAY_LAYER_SENTINEL:
+            if ":" in entry_id:
+                topic, stem = entry_id.split(":", 1)
+            else:
+                topic, stem = DEFAULT_STRAY_TOPIC, entry_id
+            try:
+                safe_segment(topic, "topic")
+                safe_segment(stem, "entry id")
+            except ValueError as exc:
+                raise _NotMade(f"invalid stray entry id {entry_id}") from exc
+            return stray_scope(topic), stem
+        try:
+            safe_segment(entry_id, "entry id")
+        except ValueError as exc:
+            raise _NotMade(f"invalid entry id {entry_id}") from exc
+        return project, entry_id
+
     async def tidy_layers(self) -> list[str | None]:
-        """Return the layers tidying looks over: the space as a whole (None), then every project in use."""
-        return await self._read(lambda: [None, *(project.name for project in self._active_projects())])
+        """Return the layers tidying looks over: global (None), one consolidated stray layer, then active projects."""
+
+        def work() -> list[str | None]:
+            layers: list[str | None] = [None]
+            if self._active_stray_topics():
+                layers.append(STRAY_LAYER_SENTINEL)
+            layers.extend(project.name for project in self._active_projects() if project.name != DEFAULT_PROJECT)
+            return layers
+
+        return await self._read(work)
 
     def _layer_rules_text(self, project: str | None) -> str:
         """Return authoritative user rules visible to ``project`` (global + project AGENTS.md). Blocking."""
@@ -96,59 +136,74 @@ class TidyMixin:
         if global_rules:
             parts.append(f"Global rules (AGENTS.md):\n{global_rules}")
         if project is not None:
-            project_rules = self._text_to_change(paths.rules(project)).strip()
+            rules_scope = DEFAULT_PROJECT if project == STRAY_LAYER_SENTINEL else project
+            project_rules = self._text_to_change(paths.rules(rules_scope)).strip()
             if project_rules:
-                parts.append(f"Project {project} rules (AGENTS.md):\n{project_rules}")
+                parts.append(f"Project {rules_scope} rules (AGENTS.md):\n{project_rules}")
         return "\n\n".join(parts)
 
     async def read_layer(self, project: str | None) -> Layer:
         """Return the entries of a layer as tidying reads them; see ``Layer``."""
 
         def work() -> Layer:
-            directory = self._paths().memory_dir(project)
-            try:
-                files = sorted(item for item in directory.iterdir() if item.suffix == ".md" and item.is_file())
-            except OSError:
-                files = []
-            loaded: list[tuple[Path, str]] = []
-            raw_by_id: dict[str, str] = {}
-            for path in files:
-                text = self._read_text(path)
-                if text is None:
-                    continue
-                loaded.append((path, text))
-                raw_by_id[path.stem] = text
-            usage = self._usage_for_layer(project, raw_by_id=raw_by_id)
+            from dataclasses import replace as _replace
+
             entries: list[Entry] = []
             made: set[str] = set()
             marks: dict[str, str] = {}
             said: dict[str, str] = {}
-            for path, text in loaded:
-                document = _parse_document(text)
+            merged_usage: dict[str, dict[str, Any]] = {}
+            if project == STRAY_LAYER_SENTINEL:
+                scope_specs: list[tuple[str | None, str | None]] = [
+                    (stray_scope(topic), topic) for topic in self._active_stray_topics()
+                ]
+            else:
+                scope_specs = [(project, None)]
+            for scope, topic in scope_specs:
+                directory = self._paths().memory_dir(scope)
                 try:
-                    modified = path.stat().st_mtime
+                    files = sorted(item for item in directory.iterdir() if item.suffix == ".md" and item.is_file())
                 except OSError:
-                    modified = self._clock()
-                entry = self._entry_of(document, path.stem, project, modified, with_content=True)
-                stats = usage.get(path.stem)
-                if stats:
-                    stored_id = stats.get("identity")
-                    if not stored_id or stored_id == self._entry_usage_tag(text):
-                        from dataclasses import replace as _replace
-
-                        entry = _replace(
-                            entry,
-                            reads=int(stats.get("reads") or 0),
-                            last_read_at=float(stats.get("last_read_at") or 0.0),
-                        )
-                entries.append(entry)
-                marks[path.stem] = _text_mark(text)
-                said[path.stem] = _said_mark(document)
-                if _listed(document, "texts"):
-                    made.add(path.stem)
+                    files = []
+                loaded: list[tuple[Path, str]] = []
+                raw_by_id: dict[str, str] = {}
+                for path in files:
+                    text = self._read_text(path)
+                    if text is None:
+                        continue
+                    loaded.append((path, text))
+                    raw_by_id[path.stem] = text
+                usage = self._usage_for_layer(scope, raw_by_id=raw_by_id)
+                for path, text in loaded:
+                    document = _parse_document(text)
+                    try:
+                        modified = path.stat().st_mtime
+                    except OSError:
+                        modified = self._clock()
+                    entry = self._entry_of(document, path.stem, scope, modified, with_content=True)
+                    if topic is not None:
+                        layer_id = path.stem if topic == DEFAULT_STRAY_TOPIC else f"{topic}:{path.stem}"
+                        entry = _replace(entry, id=layer_id, topic=topic)
+                    else:
+                        layer_id = path.stem
+                    stats = usage.get(path.stem)
+                    if stats:
+                        stored_id = stats.get("identity")
+                        if not stored_id or stored_id == self._entry_usage_tag(text):
+                            entry = _replace(
+                                entry,
+                                reads=int(stats.get("reads") or 0),
+                                last_read_at=float(stats.get("last_read_at") or 0.0),
+                            )
+                            merged_usage[layer_id] = stats
+                    entries.append(entry)
+                    marks[layer_id] = _text_mark(text)
+                    said[layer_id] = _said_mark(document)
+                    if _listed(document, "texts"):
+                        made.add(layer_id)
             rules_text = self._layer_rules_text(project)
             rules_mark = _text_mark(rules_text) if rules_text else ""
-            return Layer(project, tuple(entries), frozenset(made), marks, said, rules_text, rules_mark, usage)
+            return Layer(project, tuple(entries), frozenset(made), marks, said, rules_text, rules_mark, merged_usage)
 
         return await self._read(work)
 
@@ -257,7 +312,8 @@ class TidyMixin:
         When it is not there, says something else than when the model
         was shown it, or is one the user wrote.
         """
-        path = self._paths().memory_dir(project) / f"{safe_segment(entry_id)}.md"
+        scope, stem = self._layer_entry_loc(project, entry_id)
+        path = self._paths().memory_dir(scope) / f"{stem}.md"
         before = self._signature(path)
         text = self._read_text(path)
         if text is None:
@@ -271,7 +327,7 @@ class TidyMixin:
             modified = path.stat().st_mtime
         except OSError:
             modified = self._clock()
-        return before, document, self._entry_of(document, path.stem, project, modified, with_content=True)
+        return before, document, self._entry_of(document, path.stem, scope, modified, with_content=True)
 
     def _edit_as_shown(self, path: Path, mark: str, change: Callable[[_Document], None]) -> str:
         """Change an entry by a function of it, only while all its file says is ``mark``. Returns the mark of what it says then.
@@ -308,25 +364,37 @@ class TidyMixin:
         if source_id == target_id:
             raise _NotMade("an entry is not merged into itself")
         paths = self._paths()
+        source_scope, _source_stem = self._layer_entry_loc(project, source_id)
+        target_scope, _target_stem = self._layer_entry_loc(project, target_id)
+        if project == STRAY_LAYER_SENTINEL and source_scope != target_scope:
+            raise _NotMade("entries in different stray topics are not merged")
+        layer_scope = source_scope
         source_read = self._tidy_read(project, source_id, marks)
         target_read = self._tidy_read(project, target_id, marks)
+        if project == STRAY_LAYER_SENTINEL and source_read[2].topic != target_read[2].topic:
+            raise _NotMade("entries in different stray topics are not merged")
         if ENTRY_EXPIRED in (source_read[2].status, target_read[2].status):
             raise _NotMade("an entry that expired is not merged")
         if source_read[2].tainted or target_read[2].tainted:
             raise _NotMade("a tainted pending entry is not merged")
+        source_key, target_key = source_id, target_id
         if source_read[2].status == ENTRY_ACTIVE and target_read[2].status == ENTRY_PENDING:
             # A guess goes into what is in effect, whichever way round they were named.
             source_read, target_read = target_read, source_read
+            source_key, target_key = target_key, source_key
         elif source_read[2].status == target_read[2].status and source_read[2].created < target_read[2].created:
             # Two of a state: the later goes into the older, which keeps the
             # day it was made on (the one its first text is read by), however
             # they were named. The other way round that day would move back,
             # and "yesterday" in its text would mean another day.
             source_read, target_read = target_read, source_read
+            source_key, target_key = target_key, source_key
         before, said, source = source_read
         _target_before, holds, target = target_read
         if source.status == ENTRY_PENDING and target.status == ENTRY_ACTIVE:
-            return "made", self._tidy_count_in(project, source, target, marks)
+            return "made", self._tidy_count_in(
+                layer_scope, source, target, marks, pending_key=source_key, into_key=target_key
+            )
         parts = self._whole_texts(said)
         if not parts:
             raise _NotMade(f"what {source.id} says cannot be moved whole")
@@ -346,15 +414,17 @@ class TidyMixin:
             seen_before=source.seen_by if pending else (source.seen_by or source.sources),
             sources_before=source.sources,
             noted=source.noted,
+            call_evidence=source.call_evidence,
+            call_verified_at=source.call_verified_at,
         )
         into: Entry = target
         # Each text is written only into the entry as it was shown, or as
         # the text before left it; see ``_file_entry``.
-        as_marked = [marks[target.id]]
+        as_marked = [marks[target_key]]
         for part in parts:
             try:
                 into, _how = self._file_entry(
-                    project,
+                    layer_scope,
                     title=target.title,
                     content=part,
                     kind=target.type,
@@ -372,14 +442,14 @@ class TidyMixin:
             except _LineNotAdded as exc:
                 into = exc.entry
                 logger.warning("an entry tidying merged into could not be given its line in the index")
-                self._line_to_put(project, target.id).missing = True
+                self._line_to_put(project, target_key).missing = True
         # Its texts are in the other entry: it goes, unless the user saved it
         # since it was read. Its line first: should the file stay (held by
         # another program), it is an entry whose texts are in the other one,
         # which a later round merges again; a line that points at nothing
         # would stay for good.
-        source_path = paths.memory_dir(project) / f"{source.id}.md"
-        target_path = paths.memory_dir(project) / f"{target.id}.md"
+        source_path = paths.memory_dir(layer_scope) / f"{source.id}.md"
+        target_path = paths.memory_dir(layer_scope) / f"{target.id}.md"
 
         def as_merged() -> str | None:
             # The entry it went into, while it says what the merge wrote.
@@ -393,7 +463,7 @@ class TidyMixin:
         if merged is None:
             raise _NotMade(f"{target.id} was saved as {source.id} was merged into it; {source.id} stays")
         if self._signature(source_path) == before:
-            index, line_of = paths.index(project), f"{paths.MEMORY_DIR}/{source.id}.md"
+            index, line_of = paths.index(layer_scope), f"{paths.MEMORY_DIR}/{source.id}.md"
             line = None
             if source.status == ENTRY_ACTIVE:
                 # As the user may have worded it, to be put back as it was.
@@ -413,15 +483,15 @@ class TidyMixin:
         if pending:
             # What it is by what the merge wrote, not by a reading back
             # that may have failed and left it as it was before.
-            into = self._entry_of(_parse_document(merged), target.id, project, self._clock(), with_content=False)
+            into = self._entry_of(_parse_document(merged), target.id, layer_scope, self._clock(), with_content=False)
             # Kept until it is settled: should it not be told now whether it
             # takes effect (an entry beside it cannot be read, or a file
             # cannot be written), a later round tries again, as long as it
             # says what the merge wrote (``settle_tidied``).
-            self._unsettled[(project, target.id)] = as_marked[0]
-            if self._tidy_confirm(project, into, allowed, as_marked):
-                del self._unsettled[(project, target.id)]
-        return "made", {source.id: None, target.id: as_marked[0]}
+            self._unsettled[(project, target_key)] = as_marked[0]
+            if self._tidy_confirm(layer_scope, into, allowed, as_marked, layer_key=(project, target_key)):
+                del self._unsettled[(project, target_key)]
+        return "made", {source_key: None, target_key: as_marked[0]}
 
     async def settle_tidied(self, project: str | None) -> int:
         """Finish in a layer what tidying could not: lines of its index, and merged guesses. Returns how many took effect.
@@ -437,13 +507,13 @@ class TidyMixin:
         """
 
         def work(allowed: bool) -> int:
-            directory = self._paths().memory_dir(project)
             for (layer, entry_id), put in list(self._relines.items()):
                 if layer != project:
                     continue
                 try:
-                    done = self._put_line_right(project, entry_id, put)
-                except OSError:
+                    scope, stem = self._layer_entry_loc(layer, entry_id)
+                    done = self._put_line_right(scope, stem, put)
+                except (OSError, _NotMade):
                     logger.warning("a line of the index tidying changed could not be written just now", exc_info=True)
                     continue
                 if done:
@@ -452,7 +522,12 @@ class TidyMixin:
             for (layer, entry_id), mark in list(self._unsettled.items()):
                 if layer != project:
                     continue
-                path = directory / f"{entry_id}.md"
+                try:
+                    scope, stem = self._layer_entry_loc(layer, entry_id)
+                except _NotMade:
+                    del self._unsettled[(layer, entry_id)]
+                    continue
+                path = self._paths().memory_dir(scope) / f"{stem}.md"
                 text = self._read_text(path)
                 if text is None:
                     if _gone_for_good(path):
@@ -462,10 +537,13 @@ class TidyMixin:
                 # What it is and what it says, from one reading. Saved by the
                 # user since the merge, it is not what was merged, and
                 # ``_confirm`` leaves it waiting (``as_marked``).
-                entry = self._entry_of(_parse_document(text), entry_id, project, self._clock(), with_content=False)
+                entry = self._entry_of(_parse_document(text), stem, scope, self._clock(), with_content=False)
                 as_marked = [mark]
                 try:
-                    settled = self._tidy_confirm(project, entry, allowed, as_marked)
+                    if layer == STRAY_LAYER_SENTINEL:
+                        settled = self._tidy_confirm(scope, entry, allowed, as_marked, layer_key=(layer, entry_id))
+                    else:
+                        settled = self._tidy_confirm(scope, entry, allowed, as_marked)
                 except OSError:
                     # This one's trouble is not the next one's: tried again later.
                     logger.warning("a merged guess could not be settled just now", exc_info=True)
@@ -542,7 +620,15 @@ class TidyMixin:
         # is put into the line by a later round.
         return self._read_text(path) == text
 
-    def _tidy_confirm(self, project: str | None, entry: Entry, allowed: bool, as_marked: list[str]) -> bool:
+    def _tidy_confirm(
+        self,
+        project: str | None,
+        entry: Entry,
+        allowed: bool,
+        as_marked: list[str],
+        *,
+        layer_key: tuple[str | None, str] | None = None,
+    ) -> bool:
         """Have a pending entry take effect where it is when enough commissions have seen it by now, or it was verified.
 
         Only while it says all the merge wrote into it (``as_marked``, as
@@ -582,11 +668,19 @@ class TidyMixin:
         _entry, unlisted = self._confirm(project, entry, _Known(confidence=INFERRED), allowed, as_marked=as_marked)
         if unlisted is not None:
             logger.warning("an entry that took effect by tidying could not be given its line in the index")
-            self._line_to_put(project, entry.id).missing = True
+            key_project, key_id = layer_key if layer_key is not None else (project, entry.id)
+            self._line_to_put(key_project, key_id).missing = True
         return True
 
     def _tidy_count_in(
-        self, project: str | None, pending: Entry, into: Entry, marks: dict[str, str]
+        self,
+        project: str | None,
+        pending: Entry,
+        into: Entry,
+        marks: dict[str, str],
+        *,
+        pending_key: str | None = None,
+        into_key: str | None = None,
     ) -> dict[str, str | None]:
         """Have an entry in effect count the commissions that saw a guess saying the same, and the guess expire for it.
 
@@ -605,6 +699,8 @@ class TidyMixin:
         directory = self._paths().memory_dir(project)
         today = _date(self._clock())
         seen = _Known(confidence="", seen_before=pending.seen_by)
+        p_key = pending_key or pending.id
+        i_key = into_key or into.id
 
         def count(document: _Document) -> None:
             # Nobody new to count is no failure: the guess was its own commission's.
@@ -622,9 +718,9 @@ class TidyMixin:
         # written then is done again by a later round; a guess that expired
         # first, and whose sighting could not be counted then, would be in
         # no round again.
-        entry_mark = self._edit_as_shown(directory / f"{into.id}.md", marks[into.id], count)
-        guess_mark = self._edit_as_shown(directory / f"{pending.id}.md", marks[pending.id], expire)
-        return {pending.id: guess_mark, into.id: entry_mark}
+        entry_mark = self._edit_as_shown(directory / f"{into.id}.md", marks[i_key], count)
+        guess_mark = self._edit_as_shown(directory / f"{pending.id}.md", marks[p_key], expire)
+        return {p_key: guess_mark, i_key: entry_mark}
 
     @staticmethod
     def _fits_into(holds: _Document, said: _Document, updated: str) -> bool:
@@ -665,6 +761,7 @@ class TidyMixin:
         if not is_rules and entry_id == by_id:
             raise _NotMade("an entry does not make itself out of date")
         paths = self._paths()
+        entry_scope, _entry_stem = self._layer_entry_loc(project, entry_id)
         _before, _said, entry = self._tidy_read(project, entry_id, marks)
         if entry.status == ENTRY_EXPIRED:
             raise _NotMade(f"{entry.id} has expired already")
@@ -688,11 +785,14 @@ class TidyMixin:
                 document.set(_OUTDATED, reason)
                 document.set(_SUPERSEDED_BY, _RULES_HANDLE)
 
-            written = self._edit_as_shown(paths.memory_dir(project) / f"{entry.id}.md", marks[entry_id], change_by_rules)
+            written = self._edit_as_shown(paths.memory_dir(entry_scope) / f"{entry.id}.md", marks[entry_id], change_by_rules)
             if entry.status == ENTRY_ACTIVE:
-                self._index_remove(paths.index(project), f"{paths.MEMORY_DIR}/{entry.id}.md")
-            return "made", {entry.id: written}
+                self._index_remove(paths.index(entry_scope), f"{paths.MEMORY_DIR}/{entry.id}.md")
+            return "made", {entry_id: written}
 
+        by_scope, _by_stem = self._layer_entry_loc(project, by_id)
+        if project == STRAY_LAYER_SENTINEL and entry_scope != by_scope:
+            raise _NotMade("entries in different stray topics do not supersede each other")
         _by_before, _by_said, by = self._tidy_read(project, by_id, marks)
         if by.status != ENTRY_ACTIVE:
             raise _NotMade(f"{by.id}, which says otherwise, is not in effect")
@@ -700,7 +800,7 @@ class TidyMixin:
             raise _NotMade(f"{by.id}, which says otherwise, is older than {entry.id}")
         reason = _space_facade._cut(_one_line(redact(str(why or ""))), SPACE_CONSOLIDATE_REASON_MAX_TOKENS) or by.title
 
-        by_path = paths.memory_dir(project) / f"{by.id}.md"
+        by_path = paths.memory_dir(by_scope) / f"{by.id}.md"
 
         def change(document: _Document) -> None:
             # What says otherwise, looked at again as this is written: saved
@@ -715,12 +815,12 @@ class TidyMixin:
             document.set(_OUTDATED, reason)
             document.set(_SUPERSEDED_BY, by.id)
 
-        written = self._edit_as_shown(paths.memory_dir(project) / f"{entry.id}.md", marks[entry_id], change)
+        written = self._edit_as_shown(paths.memory_dir(entry_scope) / f"{entry.id}.md", marks[entry_id], change)
         # The file first, as for one whose files are gone: one that says it
         # expired and still has its line loses it at the next look.
         if entry.status == ENTRY_ACTIVE:
-            self._index_remove(paths.index(project), f"{paths.MEMORY_DIR}/{entry.id}.md")
-        return "made", {entry.id: written}
+            self._index_remove(paths.index(entry_scope), f"{paths.MEMORY_DIR}/{entry.id}.md")
+        return "made", {entry_id: written}
 
     def _tidy_flag_rule_conflict(
         self, project: str | None, entry_id: str, why: Any, marks: dict[str, str], *, rules_mark: str = ""
@@ -732,6 +832,7 @@ class TidyMixin:
         current_rules = self._layer_rules_text(project)
         if not expected_rules or not current_rules or _text_mark(current_rules) != expected_rules:
             raise _NotMade("user rules are missing or changed since the layer was looked over")
+        entry_scope, _entry_stem = self._layer_entry_loc(project, entry_id)
         _before, _said, entry = self._tidy_read(project, entry_id, marks)
         if entry.status == ENTRY_EXPIRED:
             raise _NotMade(f"{entry.id} has expired")
@@ -746,8 +847,8 @@ class TidyMixin:
                 raise _NotMade("user rules changed since the layer was looked over")
             document.set(_RULE_CONFLICT, reason)
 
-        written = self._edit_as_shown(self._paths().memory_dir(project) / f"{entry.id}.md", marks[entry_id], change)
-        return "made", {entry.id: written}
+        written = self._edit_as_shown(self._paths().memory_dir(entry_scope) / f"{entry.id}.md", marks[entry_id], change)
+        return "made", {entry_id: written}
 
     def _tidy_drop_section(
         self, project: str | None, entry_id: str, section_date: Any, by_date: Any, marks: dict[str, str]
@@ -818,17 +919,18 @@ class TidyMixin:
             if redescribed != described:
                 replaced.set("description", redescribed)
 
+        entry_scope, _entry_stem = self._layer_entry_loc(project, entry_id)
         paths = self._paths()
-        written = self._edit_as_shown(paths.memory_dir(project) / f"{entry.id}.md", marks[entry_id], change)
+        written = self._edit_as_shown(paths.memory_dir(entry_scope) / f"{entry.id}.md", marks[entry_id], change)
         if redescribed != described and entry.status == ENTRY_ACTIVE:
             target = f"{paths.MEMORY_DIR}/{entry.id}.md"
             was, now_line = _index_line(entry.title, target, described), _index_line(entry.title, target, redescribed)
             try:
-                self._index_reline(paths.index(project), was, now_line)
+                self._index_reline(paths.index(entry_scope), was, now_line)
             except OSError:
                 logger.warning("the line of an entry whose section was dropped could not be changed", exc_info=True)
-                self._line_to_put(project, entry.id).described.add(described)
-        return "made", {entry.id: written}
+                self._line_to_put(project, entry_id).described.add(described)
+        return "made", {entry_id: written}
 
     def _tidy_retitle(
         self,
@@ -848,7 +950,8 @@ class TidyMixin:
         if entry_id == apart_id:
             raise _NotMade("an entry is not told apart from itself")
         paths = self._paths()
-        directory = paths.memory_dir(project)
+        entry_scope, _entry_stem = self._layer_entry_loc(project, entry_id)
+        directory = paths.memory_dir(entry_scope)
         _before, _said, entry = self._tidy_read(project, entry_id, marks)
         if entry.status == ENTRY_EXPIRED:
             raise _NotMade(f"{entry.id} has expired")
@@ -866,15 +969,15 @@ class TidyMixin:
             raise _NotMade(f"the new title is not the title of {entry.id} with words of its own added")
         # One title is one entry; and a note of a title the user removed is
         # not kept, which this one would be called by now.
-        if any(_normal(other.title) == _normal(name) for other in self._entries(directory, project) if other.id != entry.id):
+        if any(_normal(other.title) == _normal(name) for other in self._entries(directory, entry_scope) if other.id != entry.id):
             raise _NotMade("another entry is called that")
-        if _normal(name) in self._removed_of(paths.notes_file(project))[0]:
+        if _normal(name) in self._removed_of(paths.notes_file(entry_scope))[0]:
             raise _NotMade("the user removed an entry of that title")
 
         def change(document: _Document) -> None:
             document.set("name", name)
 
-        index, target = paths.index(project), f"{paths.MEMORY_DIR}/{entry.id}.md"
+        index, target = paths.index(entry_scope), f"{paths.MEMORY_DIR}/{entry.id}.md"
         # The line first: should it not be written, nothing is. Should the
         # entry then not be (saved meanwhile, held by another program), the
         # line is put back as it was, so the two never part. One the user
@@ -889,12 +992,12 @@ class TidyMixin:
                     self._index_reline(index, now, was)
                 except OSError:
                     logger.warning("the line of an entry that kept its title could not be put back", exc_info=True)
-                    self._line_to_put(project, entry.id).titled[_link_title(now) or name] = (
+                    self._line_to_put(project, entry_id).titled[_link_title(now) or name] = (
                         _link_title(was) or entry.title,
                         entry.title,
                     )
             raise
-        return "made", {entry.id: written}
+        return "made", {entry_id: written}
 
     def _tidy_date(
         self, project: str | None, entry_id: str, old: Any, new: Any, marks: dict[str, str]
@@ -964,14 +1067,15 @@ class TidyMixin:
             if redescribed != described:
                 replaced.set("description", redescribed)
 
+        entry_scope, _entry_stem = self._layer_entry_loc(project, entry_id)
         paths = self._paths()
-        written = self._edit_as_shown(paths.memory_dir(project) / f"{entry.id}.md", marks[entry_id], change)
+        written = self._edit_as_shown(paths.memory_dir(entry_scope) / f"{entry.id}.md", marks[entry_id], change)
         if redescribed != described and entry.status == ENTRY_ACTIVE:
             target = f"{paths.MEMORY_DIR}/{entry.id}.md"
             was, now = _index_line(entry.title, target, described), _index_line(entry.title, target, redescribed)
             try:
-                self._index_reline(paths.index(project), was, now)
+                self._index_reline(paths.index(entry_scope), was, now)
             except OSError:
                 logger.warning("the line of an entry whose date was put could not be changed", exc_info=True)
-                self._line_to_put(project, entry.id).described.add(described)
-        return "made", {entry.id: written}
+                self._line_to_put(project, entry_id).described.add(described)
+        return "made", {entry_id: written}

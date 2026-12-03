@@ -1427,6 +1427,32 @@ class CallbacksMixin:
         result["workspace_brief_unavailable"] = False
         return result
 
+    async def _find_eligible_call_evidence(self, commission_id: str) -> tuple[str, str] | None:
+        """Return the newest eligible completed ``(kind, target)`` from ``host_calls`` for ``commission_id``."""
+        from nekopower.host.space.evidence import is_eligible_call_audit
+
+        def query(db: Any) -> tuple[str, str] | None:
+            rows = db.execute(
+                "SELECT kind, target, status FROM host_calls "
+                "WHERE commission_id = ? AND status = 'completed' "
+                "ORDER BY seq DESC LIMIT 32",
+                (commission_id,),
+            ).fetchall()
+            for row in rows:
+                if is_eligible_call_audit(row["kind"], row["target"], row["status"]):
+                    return str(row["kind"]), str(row["target"])
+            return None
+
+        run_fn = getattr(self._ledger, "run", None)
+        if not callable(run_fn):
+            return None
+        try:
+            return await run_fn(query)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - best-effort call-audit lookup
+            return None
+
     async def _cb_note_lesson(
         self, session_id: str, payload: dict[str, Any], action: _SessionAction | None = None,
     ) -> dict[str, Any] | None:
@@ -1470,6 +1496,15 @@ class CallbacksMixin:
         tainted = tainted or self._is_externally_tainted(commission)
         if action is not None:
             action.require()
+        call_ev: tuple[str, str] | None = None
+        if not tainted and not payload.get("evidence"):
+            call_ev = await self._find_eligible_call_evidence(commission.id)
+        session_topic = self._session_topics.get(commission.session_id or session_id)
+        raw_topic = payload.get("topic")
+        if isinstance(raw_topic, str) and raw_topic.strip() and (commission.session_id or session_id):
+            from nekopower.host.paths import normalize_topic_slug
+
+            self._session_topics[commission.session_id or session_id] = normalize_topic_slug(raw_topic)
         if self._lessons is self._space and self._space is not None:
             message = await self._space.submit(
                 commission,
@@ -1477,6 +1512,8 @@ class CallbacksMixin:
                 external_tainted=tainted,
                 before_write=action.require if action is not None else None,
                 check_tainted=lambda: self._is_externally_tainted(commission),
+                call_evidence=call_ev,
+                default_topic=session_topic,
             )
         else:
             message = await self._lessons.submit(commission, payload)

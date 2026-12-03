@@ -567,8 +567,10 @@ class ChannelService:
             tools["space_notes"] = (_SPACE_NOTES_TOOL_DEF, _space_notes)
         return tools
 
-    async def _prepare_session_dirs(self, session_id: str) -> tuple[str, str]:
-        session_dir = self._paths.dialogue_session_dir(session_id)
+    async def _prepare_session_dirs(
+        self, session_id: str, *, channel_slug: str = "main"
+    ) -> tuple[str, str]:
+        session_dir = self._paths.dialogue_session_dir(session_id, channel_slug=channel_slug)
         work_dir = session_dir / "work"
 
         def _mkdirs() -> None:
@@ -753,6 +755,7 @@ class ChannelService:
                 return await self._execute_locked_turn(
                     session=session,
                     lanlan_name=clean_name,
+                    channel_slug=self._paths.dialogue_channel_slug(clean_name, clean_channel, clean_key),
                     prompt_text=clean_prompt,
                     system_context=str(system_context or "").strip(),
                     images=validated_images,
@@ -772,6 +775,7 @@ class ChannelService:
         *,
         session: Any,
         lanlan_name: str,
+        channel_slug: str = "main",
         prompt_text: str,
         system_context: str,
         images: list[dict[str, str]],
@@ -863,7 +867,7 @@ class ChannelService:
             work_dir = session.workdir
             if not session_dir or not work_dir:
                 session_dir, work_dir = await _await_with_deadline(
-                    self._prepare_session_dirs(session.id), deadline
+                    self._prepare_session_dirs(session.id, channel_slug=channel_slug), deadline
                 )
             else:
                 await _await_with_deadline(
@@ -872,6 +876,13 @@ class ChannelService:
                 await _await_with_deadline(
                     asyncio.to_thread(lambda: Path(work_dir).mkdir(parents=True, exist_ok=True)), deadline
                 )
+            stop_compacting = getattr(self._task_agents, "stop_dialogue_compacting", None)
+            if callable(stop_compacting):
+                free_now = await _await_with_deadline(stop_compacting(session.id), deadline)
+                if not free_now:
+                    return DialogueTurnResult(
+                        ok=False, fallback=True, session_id=session.id, reason="session_busy"
+                    )
         except asyncio.TimeoutError:
             return DialogueTurnResult(ok=False, fallback=True, session_id=session.id, reason="timeout")
 
@@ -1056,6 +1067,7 @@ class ChannelService:
                         is_summary = bool(ev.get("summary"))
                         turn_tokens_used += max(0, in_tok) + max(0, out_tok) + max(0, cache_r) + max(0, cache_w)
                         budget_state["tokens_used"] = turn_tokens_used
+                        cache_w_1h = ev.get("cache_write_1h")
                         still_ok = await self._task_agents.record_dialogue_usage(
                             session.id,
                             free=is_free,
@@ -1063,8 +1075,11 @@ class ChannelService:
                             output_tokens=out_tok,
                             cache_read=cache_r,
                             cache_write=cache_w,
+                            cache_write_1h=int(cache_w_1h) if isinstance(cache_w_1h, int) else None,
                             context_tokens=int(ctx_tok) if isinstance(ctx_tok, int) and ctx_tok > 0 else None,
                             count_request=not is_summary,
+                            base_url=getattr(model_cfg, "base_url", None),
+                            model=getattr(model_cfg, "model", None),
                         )
                         if not still_ok:
                             quota_exhausted = True
@@ -1154,6 +1169,12 @@ class ChannelService:
                         raise
                     except Exception:  # noqa: BLE001 - best-effort status settle
                         pass
+                    schedule_idle = getattr(self._task_agents, "schedule_dialogue_idle_compact", None)
+                    if callable(schedule_idle) and not self._closing and not self._closed:
+                        try:
+                            await schedule_idle(session.id)
+                        except Exception:  # noqa: BLE001 - best-effort idle timer scheduling
+                            pass
 
         if quota_exhausted or bool(budget_state.get("quota_exhausted")):
             return DialogueTurnResult(

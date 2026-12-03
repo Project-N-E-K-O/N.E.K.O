@@ -28,7 +28,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from nekopower.host.paths import DEFAULT_PROJECT, SpacePaths
+from nekopower.host.paths import DEFAULT_PROJECT, DEFAULT_STRAY_TOPIC, SpacePaths, parse_stray_topic, stray_scope
 
 from .models import logger, T, _STATE_FILE_VERSION, _WRITE_ATTEMPTS, SpaceError, _NotAsWritten, _WorkdirClearing
 from .markdown import (
@@ -536,7 +536,12 @@ class StorageMixin:
 
     @staticmethod
     def _usage_key(project: str | None) -> str:
-        return "" if project is None else project
+        if project is None:
+            return ""
+        topic = parse_stray_topic(project)
+        if topic is not None:
+            return DEFAULT_PROJECT if topic == DEFAULT_STRAY_TOPIC else stray_scope(topic)
+        return project
 
     @staticmethod
     def _usage_in(path: Path, *, strict_io: bool = False) -> dict[str, dict[str, dict[str, Any]]]:
@@ -674,6 +679,13 @@ class StorageMixin:
             and parts[3].endswith(".md")
         ):
             return parts[1], Path(parts[3]).stem
+        if (
+            len(parts) == 4
+            and parts[0] == "strays"
+            and parts[2] == SpacePaths.MEMORY_DIR
+            and parts[3].endswith(".md")
+        ):
+            return stray_scope(parts[1]), Path(parts[3]).stem
         return None
 
     def _entry_read_identity_from_text(
@@ -734,7 +746,7 @@ class StorageMixin:
             scope_key = self._usage_key(project)
             path = self._paths().usage_file()
             data = self._usage_in(path, strict_io=True)
-            was_tombstoned = (project, entry_id) in self._usage_tombstone
+            was_tombstoned = (scope_key, entry_id) in self._usage_tombstone or (project, entry_id) in self._usage_tombstone
             self._purge_usage_tombstones(data)
             bucket = data.setdefault(scope_key, {})
             prev = {} if was_tombstoned else (bucket.get(entry_id) or {})
@@ -764,15 +776,16 @@ class StorageMixin:
         """Remove persisted read-activity stats for a deleted entry id. Blocking, best-effort."""
         from utils.file_utils import atomic_write_json
 
-        self._usage_gen[(project, entry_id)] = self._usage_gen.get((project, entry_id), 0) + 1
+        tomb_key = self._usage_key(project)
+        self._usage_gen[(tomb_key, entry_id)] = self._usage_gen.get((tomb_key, entry_id), 0) + 1
         usage_path = self._paths().usage_file()
         try:
             data = self._usage_in(usage_path, strict_io=True)
         except OSError:
-            self._usage_tombstone.add((project, entry_id))
+            self._usage_tombstone.add((tomb_key, entry_id))
             logger.debug("clearing usage stats for deleted entry %s failed", entry_id, exc_info=True)
             return
-        self._usage_tombstone.add((project, entry_id))
+        self._usage_tombstone.add((tomb_key, entry_id))
         self._purge_usage_tombstones(data)
         try:
             if usage_path.exists():

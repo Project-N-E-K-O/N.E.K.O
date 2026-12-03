@@ -315,6 +315,16 @@ class IdleCompactMixin:
         else:
             self._idle_stopped.add(session_id)
 
+    async def stop_dialogue_compacting(self, session_id: str) -> bool:
+        """Cancel any pending idle-compaction timer or active compaction before a dialogue turn starts."""
+        self._drop_idle_timer(session_id)
+        return await self._stop_compacting(session_id)
+
+    async def schedule_dialogue_idle_compact(self, session_id: str) -> None:
+        """Schedule idle compaction for a closed dialogue session after a turn finishes."""
+        self._new_work_in(session_id, self._idle_stops)
+        await self._schedule_idle_compact(session_id)
+
     async def _stop_compacting(self, session_id: str) -> bool:
         """Cut short the summing up of an idle session, and wait until the runtime has let go of the session.
 
@@ -510,19 +520,31 @@ class IdleCompactMixin:
                     if up >= now and self._idle_compact_allowed(kept, up + _IDLE_TIMER_MARGIN_SECONDS, after):
                         too_early = up - now
                 return False
-            last = await self._ledger.select(session_id=session_id, limit=1)
-            if not last or not config or not config.get("model"):
+            is_dialogue = kept is not None and kept.kind == "dialogue"
+            last = [] if is_dialogue else await self._ledger.select(session_id=session_id, limit=1)
+            if (not is_dialogue and not last) or not config or not config.get("model"):
                 return False
-            commission = last[0]
-            place = dataclasses.replace(
-                kept, workdir=kept.workdir or commission.workdir, project=kept.project or commission.project
-            )
+            commission = None if is_dialogue else last[0]
+            if is_dialogue:
+                from pathlib import Path as _Path
 
-            def prepare() -> tuple[str, str, bool]:
-                session_dir = self._session_dir_of(place)
-                return str(session_dir), str(self._workdir_of(place, session_dir)), _in_builtin(session_dir)
+                def prepare_dialogue() -> tuple[str, str, bool]:
+                    session_dir = self._session_dir_of(kept)
+                    wd = _Path(kept.workdir) if kept.workdir else (session_dir / "work")
+                    return str(session_dir), str(wd), _in_builtin(session_dir)
 
-            session_path, workdir, has_record = await asyncio.to_thread(prepare)
+                session_path, workdir, has_record = await asyncio.to_thread(prepare_dialogue)
+            else:
+                assert commission is not None
+                place = dataclasses.replace(
+                    kept, workdir=kept.workdir or commission.workdir, project=kept.project or commission.project
+                )
+
+                def prepare() -> tuple[str, str, bool]:
+                    session_dir = self._session_dir_of(place)
+                    return str(session_dir), str(self._workdir_of(place, session_dir)), _in_builtin(session_dir)
+
+                session_path, workdir, has_record = await asyncio.to_thread(prepare)
             if not has_record:
                 return False
             # Before the ledger is asked: cancelled while it writes, the
@@ -545,13 +567,44 @@ class IdleCompactMixin:
                     url=url,
                     token=self._gateway.issue(
                         grant, candidate_plugin_ids=(), supports_images=model.supports_images,
-                        reads_only=kept.kind == "fork" or template.calls_nothing,
+                        reads_only=kept.kind in ("fork", "dialogue") or template.calls_nothing,
                     ),
                 )
-            spec = await self._spec(
-                commission, kept, model, workdir=workdir, session_dir=session_path, gateway=gateway_spec,
-                idle_compaction=True, template=template,
-            )
+            if is_dialogue:
+                from nekopower.host.templates import (
+                    MESSENGER_WITHHELD,
+                    PROMPT_PROFILES,
+                    READ_ONLY_WITHHELD,
+                    builtin_templates,
+                )
+                from nekopower.runtime.protocol import RuntimeLimits, TaskAgentSpec
+
+                builtin_messenger = builtin_templates().get("messenger")
+                baseline_withheld = (
+                    builtin_messenger.withheld()
+                    if builtin_messenger is not None
+                    else frozenset(READ_ONLY_WITHHELD) | frozenset(MESSENGER_WITHHELD)
+                )
+                spec_kwargs: dict[str, Any] = {
+                    "session_id": session_id,
+                    "workdir": workdir,
+                    "session_dir": session_path,
+                    "model": model,
+                    "instructions": template.body or None,
+                    "instructions_encoded": False,
+                    "top_level": False,
+                    "disabled_tools": sorted(template.withheld() | baseline_withheld | {"report"}),
+                    "gateway": gateway_spec,
+                    "limits": RuntimeLimits(max_turns=1),
+                }
+                if "prompt_profile" in getattr(TaskAgentSpec, "model_fields", {}) and "dialogue" in PROMPT_PROFILES:
+                    spec_kwargs["prompt_profile"] = "dialogue"
+                spec = TaskAgentSpec(**spec_kwargs)
+            else:
+                spec = await self._spec(
+                    commission, kept, model, workdir=workdir, session_dir=session_path, gateway=gateway_spec,
+                    idle_compaction=True, template=template,
+                )
             runtime = self._runtimes.builtin()
             if self._pump is None:
                 self._pump = asyncio.ensure_future(self._pump_events())
@@ -561,10 +614,11 @@ class IdleCompactMixin:
             fallback_free_compact = (
                 is_free_key(model.fallback_model.api_key) if model.fallback_model is not None else False
             )
-            usage_key = commission.id
+            usage_key = f"dialogue:{session_id}" if is_dialogue else commission.id
             service_free_map = getattr(self, "_service_free", None)
             if isinstance(service_free_map, dict):
                 service_free_map[session_id] = (free_compact, fallback_free_compact, usage_key)
+            self._closed_dialogue_sessions.pop(session_id, None)
             self._service[session_id] = events
             opened = True
             await runtime.start(spec)
@@ -584,7 +638,7 @@ class IdleCompactMixin:
                         # made, and not before the session was marked
                         # and opened: nothing is charged for a summing
                         # up that never got as far as asking.
-                        if not await self._charge(free_compact, commission.id):
+                        if not await self._charge(free_compact, usage_key):
                             # The daily quota is used up: the host makes no request of its own.
                             return
                         if free_compact and getattr(self, "_meter", None) is not None:
@@ -1021,6 +1075,7 @@ class IdleCompactMixin:
             service_free_map = getattr(self, "_service_free", None)
             if isinstance(service_free_map, dict):
                 service_free_map[session_id] = (free_compact, fallback_free_compact, usage_key)
+            self._closed_dialogue_sessions.pop(session_id, None)
             self._service[session_id] = events
             opened = True
             await runtime.start(spec)

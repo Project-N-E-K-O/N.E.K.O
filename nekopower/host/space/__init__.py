@@ -103,6 +103,11 @@ from .models import (
     ENTRY_PENDING,
     ENTRY_EXPIRED,
     ENTRY_RETIRED_KEY,
+    ENTRY_EVIDENCE_KIND_KEY,
+    EVIDENCE_KIND_CALL_AUDIT,
+    CALL_VERIFIED_AT_KEY,
+    CALL_EVIDENCE_KEY,
+    CALL_AUDIT_TTL_OUTDATED,
     _OUTDATED,
     _SUPERSEDED_BY,
     _RULE_CONFLICT,
@@ -254,6 +259,9 @@ from .evidence import (
     _may_be_a_file,
     _speaks_no_more,
     _keep_known,
+    ELIGIBLE_CALL_AUDIT_KINDS,
+    is_eligible_call_audit,
+    format_call_evidence,
 )  # noqa: F401
 from .fs import (
     _is_project,

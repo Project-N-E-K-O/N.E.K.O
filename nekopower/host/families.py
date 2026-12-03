@@ -807,12 +807,49 @@ class Families:
             if project is None:
                 return None
             adopted = await self._ledger.adopt([item.id for item in members], project.name)
+            # Refile lessons filed by this promoted family's commissions out of stray topics
+            # into the new project (without touching other commissions' lessons in the same
+            # topic), and record read-only prior ad-hoc workdirs on project.json.
+            adopted_ids = [item.id for item in adopted]
+            family_cids: list[str] = []
+            prior_wds: list[str] = []
+            for item in adopted:
+                if item.workdir and item.workdir != str(directory):
+                    prior_wds.append(item.workdir)
+                try:
+                    commissions = await self._ledger.select(session_id=item.id, limit=200)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - best-effort commission collection for refile
+                    commissions = []
+                for comm in commissions:
+                    family_cids.append(comm.id)
+                    if comm.workdir and comm.workdir != str(directory):
+                        prior_wds.append(comm.workdir)
+            if prior_wds and hasattr(self._space, "record_prior_workdirs"):
+                try:
+                    await self._space.record_prior_workdirs(project.name, list(dict.fromkeys(prior_wds)))
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - recording prior workdirs must not block promotion
+                    logger.warning("recording prior workdirs for %s failed", project.name, exc_info=True)
+            if family_cids and hasattr(self._space, "list_stray_topics"):
+                from nekopower.host.paths import stray_scope
+
+                try:
+                    topics = await self._space.list_stray_topics()
+                    for topic_slug, _summary, _newest in topics:
+                        await self._space.refile_entries(family_cids, stray_scope(topic_slug), project.name)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - refiling stray lessons must not block promotion
+                    logger.warning("refiling stray entries into %s failed", project.name, exc_info=True)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - no family: the commission goes on as a loose one
             logger.warning("making a project of loose task agents failed", exc_info=True)
             return None
-        return project, [item.id for item in adopted]
+        return project, adopted_ids
 
     async def _family_name(self, members: list[Session]) -> tuple[str, str]:
         """Return the name and the description a family's project gets; a name no project has."""

@@ -101,14 +101,14 @@ def _lesson(
 async def test_a_lesson_becomes_a_file_and_a_line_of_the_index(space, root):
     message = await space.submit(_commission(), _lesson("Photo dates", "Use the EXIF date, not the file date."))
 
-    entry = root / "projects" / DEFAULT_PROJECT / "memory" / "photo-dates.md"
+    entry = root / "strays" / "_general" / "memory" / "photo-dates.md"
     text = entry.read_text(encoding="utf-8")
     assert text.startswith("---\nname: Photo dates\n")
     assert "type: lesson" in text and "sources: c1" in text
     assert text.rstrip().endswith("Use the EXIF date, not the file date.")
-    index = (root / "projects" / DEFAULT_PROJECT / "MEMORY.md").read_text(encoding="utf-8")
+    index = (root / "strays" / "_general" / "MEMORY.md").read_text(encoding="utf-8")
     assert index == "- [Photo dates](memory/photo-dates.md) — Use the EXIF date, not the file date.\n"
-    assert message == "kept in project _daily as photo-dates.md"
+    assert message == "kept in topic _general as photo-dates.md"
     # Nothing for every project was written.
     assert not (root / "MEMORY.md").exists()
 
@@ -134,11 +134,11 @@ async def test_the_four_kinds_are_kept_as_they_are(space, category):
 
 async def test_the_same_topic_is_added_to_and_nothing_is_overwritten(space, root, clock):
     await space.submit(_commission(), _lesson("Photo dates", "Use the EXIF date."))
-    entry = root / "projects" / DEFAULT_PROJECT / "memory" / "photo-dates.md"
+    entry = root / "strays" / "_general" / "memory" / "photo-dates.md"
     # The user rewrites the entry and its line in the index by hand.
     edited = entry.read_text(encoding="utf-8").replace("Use the EXIF date.", "Use the EXIF date. (checked by me)")
     entry.write_text(edited, encoding="utf-8")
-    index = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
+    index = root / "strays" / "_general" / "MEMORY.md"
     index.write_text("# My notes\n\n- [Photo dates](memory/photo-dates.md) — my own wording\n", encoding="utf-8")
 
     clock.now += 86400 * 3
@@ -151,7 +151,7 @@ async def test_the_same_topic_is_added_to_and_nothing_is_overwritten(space, root
     assert "Videos have no EXIF date; use the creation time." in text
     assert text.index("(checked by me)") < text.index("## ") < text.index("Videos have no EXIF")
     assert "sources: c1, c2" in text
-    assert message == "added to photo-dates.md in project _daily"
+    assert message == "added to photo-dates.md in topic _general"
     # One file, and the index exactly as the user left it.
     assert [item.name for item in entry.parent.iterdir()] == ["photo-dates.md"]
     assert index.read_text(encoding="utf-8") == "# My notes\n\n- [Photo dates](memory/photo-dates.md) — my own wording\n"
@@ -178,7 +178,7 @@ async def test_the_same_text_twice_is_kept_once(space):
 
 
 async def test_new_lines_go_first_and_lines_of_the_user_stay(space, root):
-    index = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
+    index = root / "strays" / "_general" / "MEMORY.md"
     index.parent.mkdir(parents=True)
     index.write_text("# Notes\n\nA paragraph of mine.\n\n- my own line, no link\n", encoding="utf-8")
 
@@ -199,7 +199,7 @@ async def test_new_lines_go_first_and_lines_of_the_user_stay(space, root):
 
 async def test_an_entry_whose_head_the_user_broke_is_added_to_and_left_as_it_is(space, root):
     await space.submit(_commission(), _lesson("Photo dates", "Use the EXIF date."))
-    entry = root / "projects" / DEFAULT_PROJECT / "memory" / "photo-dates.md"
+    entry = root / "strays" / "_general" / "memory" / "photo-dates.md"
     entry.write_text("Just my own notes, no head at all.\n", encoding="utf-8")
 
     await space.submit(_commission(), _lesson("photo-dates", "Videos differ."))
@@ -220,16 +220,16 @@ async def test_many_lessons_at_once_all_end_up_in_the_index(space, root):
         )
     )
 
-    lines = (root / "projects" / DEFAULT_PROJECT / "MEMORY.md").read_text(encoding="utf-8").strip().split("\n")
+    lines = (root / "strays" / "_general" / "MEMORY.md").read_text(encoding="utf-8").strip().split("\n")
     assert len(lines) == 30
     assert len({line for line in lines}) == 30
-    assert len(list((root / "projects" / DEFAULT_PROJECT / "memory").iterdir())) == 30
+    assert len(list((root / "strays" / "_general" / "memory").iterdir())) == 30
 
 
 async def test_a_title_in_chinese_names_the_file_in_chinese(space, root):
     await space.submit(_commission(), _lesson("照片按日期整理", "用 EXIF 里的拍摄日期。"))
 
-    assert (root / "projects" / DEFAULT_PROJECT / "memory" / "照片按日期整理.md").is_file()
+    assert (root / "strays" / "_general" / "memory" / "照片按日期整理.md").is_file()
 
 
 @pytest.mark.parametrize(
@@ -254,7 +254,7 @@ def test_a_title_that_gives_no_file_name_is_refused(title):
 async def test_a_title_that_gives_no_file_name_is_still_kept(space, root):
     await space.submit(_commission(), _lesson("CON", "A reserved name on Windows."))
 
-    assert (root / "projects" / DEFAULT_PROJECT / "memory" / "entry.md").is_file()
+    assert (root / "strays" / "_general" / "memory" / "entry.md").is_file()
 
 
 async def test_a_lesson_without_text_is_not_kept(space, root):
@@ -283,7 +283,7 @@ async def test_long_text_is_cut_by_tokens(space):
 
 async def test_what_the_user_saves_while_the_host_writes_is_not_written_over(space, root):
     await space.submit(_commission(), _lesson("First", "One."))
-    index = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
+    index = root / "strays" / "_general" / "MEMORY.md"
     real = space._signature
     saved = {"done": False}
 
@@ -308,7 +308,7 @@ async def test_what_the_user_saves_while_the_host_writes_is_not_written_over(spa
 
 
 async def test_an_index_that_cannot_be_read_is_not_written_over(space, root):
-    index = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
+    index = root / "strays" / "_general" / "MEMORY.md"
     index.parent.mkdir(parents=True)
     # Saved by some editor in an encoding this does not read.
     unreadable = "- 我自己的笔记\n".encode("utf-16")
@@ -320,13 +320,13 @@ async def test_an_index_that_cannot_be_read_is_not_written_over(space, root):
     # The entry is a file by then, and is told as what it is: kept, with no line that lists it.
     assert (index.parent / "memory" / "photo-dates.md").is_file()
     assert message == (
-        "kept in project _daily as photo-dates.md; the index could not be read or written, so it may have no line there yet"
+        "kept in topic _general as photo-dates.md; the index could not be read or written, so it may have no line there yet"
     )
 
 
 async def test_an_entry_that_cannot_be_read_is_not_written_over(space, root):
     await space.submit(_commission(), _lesson("Photo dates", "Use the EXIF date."))
-    entry = root / "projects" / DEFAULT_PROJECT / "memory" / "photo-dates.md"
+    entry = root / "strays" / "_general" / "memory" / "photo-dates.md"
     unreadable = b"\xff\xfe\xff not text at all \x80\x81"
     entry.write_bytes(unreadable)
 
@@ -371,7 +371,7 @@ async def test_a_file_in_use_is_tried_again(space, root, monkeypatch):
     await space.submit(_commission(), _lesson("Photo dates", "Use the EXIF date."))
 
     assert failures["left"] == 0
-    assert (root / "projects" / DEFAULT_PROJECT / "memory" / "photo-dates.md").is_file()
+    assert (root / "strays" / "_general" / "memory" / "photo-dates.md").is_file()
 
 
 async def test_a_file_that_stays_in_use_fails_the_write(space, monkeypatch):
@@ -419,7 +419,7 @@ async def test_entries_can_be_listed_read_edited_and_removed(space, root):
     )
 
     assert (edited.title, edited.description, edited.content) == ("Dates of photos", "which date to use", "New text.")
-    index = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
+    index = root / "strays" / "_general" / "MEMORY.md"
     assert index.read_text(encoding="utf-8") == "- [Dates of photos](memory/photo-dates.md) — which date to use\n"
     assert await space.edit_entry("missing", DEFAULT_PROJECT, content="x") is None
 
@@ -1164,7 +1164,7 @@ async def test_the_newest_lines_of_an_index_survive_the_cap(space):
 async def test_contains_tells_what_is_inside_the_space(space, root, tmp_path):
     await space.submit(_commission(), _lesson("Photo dates", "Use the EXIF date."))
 
-    assert await space.contains(str(root / "projects" / DEFAULT_PROJECT / "memory" / "photo-dates.md"))
+    assert await space.contains(str(root / "strays" / "_general" / "memory" / "photo-dates.md"))
     assert await space.contains(str(root))
     assert await space.contains(str(root / "memory" / "not-there-yet.md"))
     assert not await space.contains(str(root.parent / "task_agents" / "projects" / "_daily" / "sessions" / "c1"))
@@ -1645,7 +1645,7 @@ async def test_changing_an_entry_that_is_not_there_makes_nothing(space, root):
 async def test_who_filed_an_entry_is_noted_even_when_its_text_is_there_already(space, root, clock):
     first, second = _commission(id="c-first"), _commission(id="c-second")
     await space.submit(first, _lesson("Dates of photos", "Use the EXIF date."))
-    before = (root / "projects" / DEFAULT_PROJECT / "memory" / "dates-of-photos.md").read_text(encoding="utf-8")
+    before = (root / "strays" / "_general" / "memory" / "dates-of-photos.md").read_text(encoding="utf-8")
     clock.now += 86400
 
     await space.submit(second, _lesson("Dates of photos", "Use the EXIF date."))
@@ -1656,9 +1656,9 @@ async def test_who_filed_an_entry_is_noted_even_when_its_text_is_there_already(s
     # Nothing else of it changed: no second copy of the text, no new date.
     assert full.content.count("Use the EXIF date.") == 1 and full.updated == entry.created
     # The same commission again changes nothing at all.
-    now = (root / "projects" / DEFAULT_PROJECT / "memory" / "dates-of-photos.md").read_text(encoding="utf-8")
+    now = (root / "strays" / "_general" / "memory" / "dates-of-photos.md").read_text(encoding="utf-8")
     await space.submit(second, _lesson("Dates of photos", "Use the EXIF date."))
-    assert (root / "projects" / DEFAULT_PROJECT / "memory" / "dates-of-photos.md").read_text(encoding="utf-8") == now
+    assert (root / "strays" / "_general" / "memory" / "dates-of-photos.md").read_text(encoding="utf-8") == now
     assert now != before
 
     # So it is not the first commission's own, and does not go with it to a project.
@@ -1671,7 +1671,7 @@ async def test_a_line_the_user_reworded_goes_with_its_entry_to_another_project(s
     commission = _commission(id="c-1")
     await space.submit(commission, _lesson("Stack", "It uses Flask and SQLite."))
     await space.submit(commission, _lesson("Export", "CSV with a BOM."))
-    daily = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
+    daily = root / "strays" / "_general" / "MEMORY.md"
     daily.write_text(
         daily.read_text(encoding="utf-8").replace(
             "- [Stack](memory/stack.md) — It uses Flask and SQLite.", "- [What it is built on](memory/stack.md) — my own words"
@@ -1700,7 +1700,7 @@ async def test_a_line_the_user_reworded_goes_with_its_entry_to_another_project(s
 async def test_an_entry_the_user_saves_while_it_moves_to_a_project_goes_there_as_saved(space, root):
     await space.submit(_commission(id="c-1"), _lesson("Stack", "It uses Flask."))
     await space.touch_project("Budget app")
-    old = root / "projects" / DEFAULT_PROJECT / "memory" / "stack.md"
+    old = root / "strays" / "_general" / "memory" / "stack.md"
     real = space._signature
     saved = {"done": False}
 
@@ -1726,7 +1726,7 @@ async def test_an_entry_the_user_saves_while_it_moves_to_a_project_goes_there_as
 async def test_an_entry_that_keeps_being_saved_while_it_moves_stays_where_it_was_too(space, root):
     await space.submit(_commission(id="c-1"), _lesson("Stack", "It uses Flask."))
     await space.touch_project("Budget app")
-    old = root / "projects" / DEFAULT_PROJECT / "memory" / "stack.md"
+    old = root / "strays" / "_general" / "memory" / "stack.md"
     real = space._signature
     saves: list[int] = []
 
@@ -1745,7 +1745,7 @@ async def test_an_entry_that_keeps_being_saved_while_it_moves_stays_where_it_was
     # Nothing the user saved is gone: the file is still where it was, with every line.
     assert old.read_text(encoding="utf-8").count("line ") == len(saves) > 0
     assert [entry.id for entry in await space.list_entries(DEFAULT_PROJECT)] == ["stack"]
-    assert "stack.md" in (root / "projects" / DEFAULT_PROJECT / "MEMORY.md").read_text(encoding="utf-8")
+    assert "stack.md" in (root / "strays" / "_general" / "MEMORY.md").read_text(encoding="utf-8")
     assert [entry.id for entry in await space.list_entries("Budget app")] == ["stack"]
 
 
@@ -1844,7 +1844,7 @@ async def test_a_project_brought_back_keeps_no_summary_from_when_it_was_archived
 
 async def test_entries_are_not_moved_while_the_index_that_lists_them_cannot_be_read(space, root, monkeypatch):
     await space.submit(_commission(id="c-1"), _lesson("Stack", "It uses Flask."))
-    daily = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
+    daily = root / "strays" / "_general" / "MEMORY.md"
     daily.write_text("- [What it is built on](memory/stack.md) — my own words\n", encoding="utf-8")
     await space.touch_project("Budget app")
     read = Path.read_text
@@ -1877,8 +1877,8 @@ async def test_entries_are_not_moved_while_the_index_that_lists_them_cannot_be_r
 async def test_a_line_the_user_rewords_while_its_entry_moves_goes_along_as_they_left_it(space, root):
     await space.submit(_commission(id="c-1"), _lesson("Stack", "It uses Flask."))
     await space.touch_project("Budget app")
-    daily = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
-    old = root / "projects" / DEFAULT_PROJECT / "memory" / "stack.md"
+    daily = root / "strays" / "_general" / "MEMORY.md"
+    old = root / "strays" / "_general" / "memory" / "stack.md"
     real = space._signature
     saved = {"done": False}
 
@@ -1906,8 +1906,8 @@ async def test_a_line_the_user_rewords_while_its_entry_moves_goes_along_as_they_
 async def test_an_entry_that_cannot_be_removed_where_it_was_keeps_its_line_there(space, root, monkeypatch):
     await space.submit(_commission(id="c-1"), _lesson("Stack", "It uses Flask."))
     await space.touch_project("Budget app")
-    daily = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
-    old = root / "projects" / DEFAULT_PROJECT / "memory" / "stack.md"
+    daily = root / "strays" / "_general" / "MEMORY.md"
+    old = root / "strays" / "_general" / "memory" / "stack.md"
     before = daily.read_text(encoding="utf-8")
     unlink = Path.unlink
 
@@ -1943,9 +1943,9 @@ async def test_a_text_that_only_occurs_inside_what_an_entry_says_is_still_added(
     third = await space.submit(_commission(id="c-3"), _lesson("Running the tests", "Use pytest"))
     fourth = await space.submit(_commission(id="c-4"), _lesson("Running the tests", "  Use pytest-xdist for parallel runs.\n"))
 
-    assert first == "kept in project _daily as running-the-tests.md"
-    assert second == "added to running-the-tests.md in project _daily"
-    assert third == fourth == "already in running-the-tests.md in project _daily; nothing was added"
+    assert first == "kept in topic _general as running-the-tests.md"
+    assert second == "added to running-the-tests.md in topic _general"
+    assert third == fourth == "already in running-the-tests.md in topic _general; nothing was added"
     entry = await space.read_entry("running-the-tests", DEFAULT_PROJECT)
     assert entry.content.count("Use pytest-xdist for parallel runs.") == 1
     assert entry.content.rstrip().endswith("Use pytest") and entry.content.count("## ") == 1
@@ -1991,8 +1991,8 @@ async def test_a_state_file_that_is_not_what_the_space_writes_is_begun_anew(spac
 async def test_an_entry_saved_once_more_while_its_line_moves_stays_where_it_was(space, root):
     await space.submit(_commission(id="c-1"), _lesson("Stack", "It uses Flask."))
     await space.touch_project("Budget app")
-    daily = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
-    old = root / "projects" / DEFAULT_PROJECT / "memory" / "stack.md"
+    daily = root / "strays" / "_general" / "MEMORY.md"
+    old = root / "strays" / "_general" / "memory" / "stack.md"
     listed = daily.read_text(encoding="utf-8")
     real = space._signature
     looks: list[int] = []
@@ -2058,7 +2058,7 @@ async def test_a_project_is_moved_though_the_index_of_the_space_cannot_be_change
 async def test_the_copy_of_an_entry_that_went_away_while_it_was_moved_is_not_left_behind(space, root):
     await space.submit(_commission(id="c-1"), _lesson("Stack", "It uses Flask."))
     await space.touch_project("Budget app")
-    old = root / "projects" / DEFAULT_PROJECT / "memory" / "stack.md"
+    old = root / "strays" / "_general" / "memory" / "stack.md"
     real = space._signature
     looks: list[int] = []
 
@@ -2115,8 +2115,8 @@ async def test_a_note_with_a_dated_heading_of_its_own_is_kept_once(space, root, 
     again = await space.submit(_commission(id="c-4"), _lesson("The change", "A later note.\n## 2026-11-16\nWith a heading too."))
     third = await space.submit(_commission(id="c-5"), _lesson("The change", note))
 
-    assert first == "kept in project _daily as the-change.md"
-    assert second == again == third == "already in the-change.md in project _daily; nothing was added"
+    assert first == "kept in topic _general as the-change.md"
+    assert second == again == third == "already in the-change.md in topic _general; nothing was added"
     entry = await space.read_entry("the-change", DEFAULT_PROJECT)
     assert entry.content.count("Before the change.") == 1 and entry.content.count("A later note.") == 1
     assert entry.sources == ("c-1", "c-2", "c-3", "c-4", "c-5")
@@ -2124,7 +2124,7 @@ async def test_a_note_with_a_dated_heading_of_its_own_is_kept_once(space, root, 
 
 async def test_an_entry_stays_listed_where_it_was_when_the_index_of_where_it_goes_cannot_be_written(space, root, monkeypatch):
     await space.submit(_commission(id="c-1"), _lesson("Stack", "It uses Flask."))
-    daily = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
+    daily = root / "strays" / "_general" / "MEMORY.md"
     daily.write_text("- [What it is built on](memory/stack.md) — my own words\n", encoding="utf-8")
     await space.touch_project("Budget app")
     there = root / "projects" / "Budget app" / "MEMORY.md"
@@ -2163,8 +2163,8 @@ async def test_a_text_that_is_the_end_of_a_note_with_a_dated_heading_is_another_
     third = await space.submit(_commission(id="c-3"), _lesson("Running the tests", "Use pytest"))
     fourth = await space.submit(_commission(id="c-4"), _lesson("Running the tests", note))
 
-    assert second == "added to running-the-tests.md in project _daily"
-    assert third == fourth == "already in running-the-tests.md in project _daily; nothing was added"
+    assert second == "added to running-the-tests.md in topic _general"
+    assert third == fourth == "already in running-the-tests.md in topic _general; nothing was added"
     entry = await space.read_entry("running-the-tests", DEFAULT_PROJECT)
     assert entry.content.count("Use pytest") == 2 and entry.content.count("Setup") == 1
 
@@ -2173,27 +2173,27 @@ async def test_a_text_the_user_took_out_of_an_entry_is_added_when_it_is_filed_ag
     await space.submit(_commission(id="c-1"), _lesson("Stack", "It uses Flask."))
     clock.now += 86400
     await space.submit(_commission(id="c-2"), _lesson("Stack", "It uses SQLite."))
-    path = root / "projects" / DEFAULT_PROJECT / "memory" / "stack.md"
+    path = root / "strays" / "_general" / "memory" / "stack.md"
     # The user removes what was added, in an editor.
     text = path.read_text(encoding="utf-8")
     path.write_text(text[: text.index("## ")], encoding="utf-8")
 
     again = await space.submit(_commission(id="c-3"), _lesson("Stack", "It uses SQLite."))
 
-    assert again == "added to stack.md in project _daily"
+    assert again == "added to stack.md in topic _general"
     assert (await space.read_entry("stack", DEFAULT_PROJECT)).content.count("It uses SQLite.") == 1
 
 
 async def test_an_entry_written_by_hand_has_a_text_already_only_when_that_is_all_it_says(space, root):
-    directory = root / "projects" / DEFAULT_PROJECT / "memory"
+    directory = root / "strays" / "_general" / "memory"
     directory.mkdir(parents=True)
     (directory / "stack.md").write_text("It uses Flask.\n", encoding="utf-8")
 
     same = await space.submit(_commission(id="c-1"), _lesson("stack", "It uses Flask."))
     other = await space.submit(_commission(id="c-2"), _lesson("stack", "It uses"))
 
-    assert same == "already in stack.md in project _daily; nothing was added"
-    assert other == "added to stack.md in project _daily"
+    assert same == "already in stack.md in topic _general; nothing was added"
+    assert other == "added to stack.md in topic _general"
     assert (directory / "stack.md").read_text(encoding="utf-8").count("It uses") == 2
 
 
@@ -2214,16 +2214,16 @@ async def test_a_text_an_entry_was_given_in_the_console_is_not_added_when_it_is_
     # What it said before it was changed is not what it says: filed again, it is added.
     before = await space.submit(_commission(id="c-5"), _lesson("Stack", "It uses Flask."))
 
-    already = "already in stack.md in project _daily; nothing was added"
-    assert (same, added, again) == (already, "added to stack.md in project _daily", already)
-    assert before == "added to stack.md in project _daily"
+    already = "already in stack.md in topic _general; nothing was added"
+    assert (same, added, again) == (already, "added to stack.md in topic _general", already)
+    assert before == "added to stack.md in topic _general"
     content = (await space.read_entry("stack", DEFAULT_PROJECT)).content
     assert content.count("It uses FastAPI now.") == 1 and content.count("And SQLite.") == 1
 
 
 async def test_a_text_that_replaced_an_entrys_in_an_editor_is_not_added_when_it_is_filed(space, root):
     await space.submit(_commission(id="c-1"), _lesson("Stack", "It uses Flask."))
-    path = root / "projects" / DEFAULT_PROJECT / "memory" / "stack.md"
+    path = root / "strays" / "_general" / "memory" / "stack.md"
     # Saved from an editor: the text is another, the marks in the front matter are the old ones.
     path.write_text(path.read_text(encoding="utf-8").replace("It uses Flask.", "It uses FastAPI now."), encoding="utf-8")
 
@@ -2233,8 +2233,8 @@ async def test_a_text_that_replaced_an_entrys_in_an_editor_is_not_added_when_it_
     added = await space.submit(_commission(id="c-3"), _lesson("Stack", "And SQLite."))
     again = await space.submit(_commission(id="c-2"), _lesson("Stack", "It uses FastAPI now."))
 
-    already = "already in stack.md in project _daily; nothing was added"
-    assert (same, added, again) == (already, "added to stack.md in project _daily", already)
+    already = "already in stack.md in topic _general; nothing was added"
+    assert (same, added, again) == (already, "added to stack.md in topic _general", already)
     content = (await space.read_entry("stack", DEFAULT_PROJECT)).content
     assert content.count("It uses FastAPI now.") == 1 and content.count("And SQLite.") == 1
 
@@ -2248,7 +2248,7 @@ async def test_a_text_found_inside_another_sentence_is_not_the_text_that_was_fil
     await space.submit(_commission(id="c-1"), _lesson("Running the tests", "Use pytest"))
     clock.now += 86400
     await space.submit(_commission(id="c-2"), _lesson("Running the tests", "The old instruction was Use pytest yesterday."))
-    path = root / "projects" / DEFAULT_PROJECT / "memory" / "running-the-tests.md"
+    path = root / "strays" / "_general" / "memory" / "running-the-tests.md"
     # The user takes out what it said first; the same words are still inside the sentence that was added.
     text = path.read_text(encoding="utf-8")
     heading = text.index("## ")
@@ -2261,8 +2261,8 @@ async def test_a_text_found_inside_another_sentence_is_not_the_text_that_was_fil
     again = await space.submit(_commission(id="c-3"), _lesson("Running the tests", "Use pytest"))
     once_more = await space.submit(_commission(id="c-4"), _lesson("Running the tests", "Use pytest"))
 
-    assert again == "added to running-the-tests.md in project _daily"
-    assert once_more == "already in running-the-tests.md in project _daily; nothing was added"
+    assert again == "added to running-the-tests.md in topic _general"
+    assert once_more == "already in running-the-tests.md in topic _general; nothing was added"
 
 
 @pytest.mark.parametrize("saved", ["an entry is changed", "a file is added", "a file is removed"])
@@ -2318,7 +2318,7 @@ def test_a_directory_changed_while_it_is_copied_to_another_volume_stays_where_it
 
 async def test_a_line_taken_out_of_an_index_that_could_not_be_read_back_is_not_lost(space, root, monkeypatch):
     await space.submit(_commission(id="c-1"), _lesson("Stack", "It uses Flask."))
-    daily = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
+    daily = root / "strays" / "_general" / "MEMORY.md"
     daily.write_text("- [What it is built on](memory/stack.md) — my own words\n", encoding="utf-8")
     await space.touch_project("Budget app")
     put = TaskAgentSpace._put_text
@@ -2351,7 +2351,7 @@ async def test_a_line_taken_out_of_an_index_that_could_not_be_read_back_is_not_l
 
 async def test_a_text_is_added_once_to_an_entry_the_user_wrote_without_front_matter(space, root, clock):
     await space.file_entry(DEFAULT_PROJECT, title="Use pytest", content="Use pytest.")
-    path = root / "projects" / DEFAULT_PROJECT / "memory" / "use-pytest.md"
+    path = root / "strays" / "_general" / "memory" / "use-pytest.md"
     # The user writes the file anew by hand: no front matter, so no marks can be kept in it.
     path.write_text("first note by hand\n", encoding="utf-8")
 
@@ -2360,8 +2360,8 @@ async def test_a_text_is_added_once_to_an_entry_the_user_wrote_without_front_mat
         clock.now += 86400
         replies.append(await space.submit(_commission(id=f"c-{number}"), _lesson("Use pytest", "run tests with -n 4")))
 
-    assert replies[0] == "added to use-pytest.md in project _daily"
-    assert replies[1] == replies[2] == "already in use-pytest.md in project _daily; nothing was added"
+    assert replies[0] == "added to use-pytest.md in topic _general"
+    assert replies[1] == replies[2] == "already in use-pytest.md in topic _general; nothing was added"
     text = path.read_text(encoding="utf-8")
     assert text.count("run tests with -n 4") == 1 and text.startswith("first note by hand")
     # What the user wrote is there already too; a part of a line of it is not.
@@ -2380,7 +2380,7 @@ async def test_what_was_filed_is_still_known_after_the_entry_was_changed_in_the_
     await space.edit_entry("notes", DEFAULT_PROJECT, content=whole.replace("A note", "A note fixed"))
     again = await space.submit(_commission(id="c-3"), _lesson("Notes", "B note"))
 
-    assert again == "already in notes.md in project _daily; nothing was added"
+    assert again == "already in notes.md in topic _general; nothing was added"
     assert (await space.read_entry("notes", DEFAULT_PROJECT)).content.count("B note") == 1
     # What was corrected away is added when it is filed again.
     assert "added to" in await space.submit(_commission(id="c-4"), _lesson("Notes", "A note"))
@@ -2419,8 +2419,8 @@ async def test_the_line_of_an_entry_that_stays_is_put_back_where_it_was(space, r
     await space.submit(_commission(id="c-1"), _lesson("Stack", "It uses Flask."))
     await space.submit(_commission(id="c-2"), _lesson("Newer", "A newer one."))
     await space.touch_project("Budget app")
-    daily = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
-    old = root / "projects" / DEFAULT_PROJECT / "memory" / "stack.md"
+    daily = root / "strays" / "_general" / "MEMORY.md"
+    old = root / "strays" / "_general" / "memory" / "stack.md"
     before = daily.read_text(encoding="utf-8")
     assert [line.split("]")[0] for line in before.splitlines()] == ["- [Newer", "- [Stack", "- [Older"]
     unlink = Path.unlink
@@ -2442,7 +2442,7 @@ async def test_the_line_of_an_entry_that_stays_is_put_back_where_it_was(space, r
 async def test_the_copy_is_taken_back_though_the_line_cannot_be_put_back(space, root, monkeypatch):
     await space.submit(_commission(id="c-1"), _lesson("Stack", "It uses Flask."))
     await space.touch_project("Budget app")
-    daily = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
+    daily = root / "strays" / "_general" / "MEMORY.md"
     there = root / "projects" / "Budget app" / "MEMORY.md"
     edit = TaskAgentSpace._edit_text
     edits: list[Path] = []
@@ -2866,7 +2866,7 @@ def _not_read_back(monkeypatch, path, before, looks=3):
 async def test_a_text_is_said_to_be_added_though_the_file_could_not_be_read_back_at_once(space, root, clock, monkeypatch):
     await space.submit(_commission(id="c-1"), _lesson("Stack", "It uses Flask."))
     clock.now += 86400
-    path = root / "projects" / DEFAULT_PROJECT / "memory" / "stack.md"
+    path = root / "strays" / "_general" / "memory" / "stack.md"
     # Read once to find the entry of the topic, once to make the change from.
     reads = _not_read_back(monkeypatch, path, before=2)
 
@@ -2875,13 +2875,13 @@ async def test_a_text_is_said_to_be_added_though_the_file_could_not_be_read_back
     monkeypatch.undo()
     assert len(reads) >= 6
     # Added, and said to be: the change was made again to a file that had it by then.
-    assert reply == "added to stack.md in project _daily"
+    assert reply == "added to stack.md in topic _general"
     assert (await space.read_entry("stack", DEFAULT_PROJECT)).content.count("And SQLite.") == 1
 
 
 async def test_a_line_goes_with_its_entry_though_the_index_could_not_be_read_back_at_once(space, root, monkeypatch):
     await space.submit(_commission(id="c-1"), _lesson("Stack", "It uses Flask."))
-    daily = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
+    daily = root / "strays" / "_general" / "MEMORY.md"
     daily.write_text("- [What it is built on](memory/stack.md) — my own words\n", encoding="utf-8")
     await space.touch_project("Budget app")
     # The first read of the index is the one that says it can be read at all.
@@ -2930,7 +2930,7 @@ def test_a_change_that_was_written_counts_as_made_though_the_file_could_not_be_r
 
 
 async def test_a_note_with_a_dated_heading_is_added_once_to_an_entry_written_by_hand(space, root, clock):
-    directory = root / "projects" / DEFAULT_PROJECT / "memory"
+    directory = root / "strays" / "_general" / "memory"
     directory.mkdir(parents=True)
     path = directory / "stack.md"
     path.write_text("first note by hand\n", encoding="utf-8")
@@ -2941,8 +2941,8 @@ async def test_a_note_with_a_dated_heading_is_added_once_to_an_entry_written_by_
         clock.now += 86400
         replies.append(await space.submit(_commission(id=f"c-{number}"), _lesson("stack", note)))
 
-    assert replies[0] == "added to stack.md in project _daily"
-    assert replies[1] == replies[2] == "already in stack.md in project _daily; nothing was added"
+    assert replies[0] == "added to stack.md in topic _general"
+    assert replies[1] == replies[2] == "already in stack.md in topic _general; nothing was added"
     assert path.read_text(encoding="utf-8").count("Before the change.") == 1
 
 
@@ -2950,7 +2950,7 @@ async def test_the_marks_of_an_entry_do_not_grow_with_every_change_in_the_consol
     await space.submit(_commission(id="c-1"), _lesson("Notes", "A note"))
     clock.now += 86400
     await space.submit(_commission(id="c-2"), _lesson("Notes", "B note"))
-    path = root / "projects" / DEFAULT_PROJECT / "memory" / "notes.md"
+    path = root / "strays" / "_general" / "memory" / "notes.md"
 
     def marks() -> list[str]:
         line = next(item for item in path.read_text(encoding="utf-8").splitlines() if item.startswith("texts:"))
@@ -3115,7 +3115,7 @@ def test_a_change_that_went_in_is_not_made_a_second_time_when_the_file_could_not
 async def test_a_note_with_a_dated_heading_is_added_once_to_an_entry_by_hand_that_could_not_be_read_back(
     space, root, monkeypatch
 ):
-    directory = root / "projects" / DEFAULT_PROJECT / "memory"
+    directory = root / "strays" / "_general" / "memory"
     directory.mkdir(parents=True)
     path = directory / "stack.md"
     path.write_text("first note by hand\n", encoding="utf-8")
@@ -3127,7 +3127,7 @@ async def test_a_note_with_a_dated_heading_is_added_once_to_an_entry_by_hand_tha
 
     monkeypatch.undo()
     assert len(reads) >= 6
-    assert reply == "added to stack.md in project _daily"
+    assert reply == "added to stack.md in topic _general"
     text = path.read_text(encoding="utf-8")
     assert text.count("Use pytest") == 1 and text.count("Setup") == 1
     assert text.startswith("first note by hand\n")
@@ -3135,7 +3135,7 @@ async def test_a_note_with_a_dated_heading_is_added_once_to_an_entry_by_hand_tha
 
 @pytest.mark.parametrize("looks", [3, 8])
 async def test_a_new_entry_that_could_not_be_read_back_is_kept_and_has_its_line(space, root, monkeypatch, looks):
-    path = root / "projects" / DEFAULT_PROJECT / "memory" / "stack.md"
+    path = root / "strays" / "_general" / "memory" / "stack.md"
     # Not there before it is written: every read of it is one after.
     reads = _not_read_back(monkeypatch, path, before=0, looks=looks)
 
@@ -3143,8 +3143,8 @@ async def test_a_new_entry_that_could_not_be_read_back_is_kept_and_has_its_line(
 
     monkeypatch.undo()
     assert len(reads) >= 4
-    assert reply == "kept in project _daily as stack.md"
-    index = (root / "projects" / DEFAULT_PROJECT / "MEMORY.md").read_text(encoding="utf-8")
+    assert reply == "kept in topic _general as stack.md"
+    index = (root / "strays" / "_general" / "MEMORY.md").read_text(encoding="utf-8")
     assert index.count("(memory/stack.md)") == 1
     entry = await space.read_entry("stack", DEFAULT_PROJECT)
     assert entry.content == "It uses Flask." and entry.sources == ("c-1",)
@@ -3154,7 +3154,7 @@ async def test_a_new_entry_that_could_not_be_written_is_not_kept_and_has_no_line
     from utils import file_utils
 
     write = file_utils.atomic_write_text
-    entry = root / "projects" / DEFAULT_PROJECT / "memory" / "stack.md"
+    entry = root / "strays" / "_general" / "memory" / "stack.md"
 
     def refuse(path, text, *args, **kwargs):
         # Only the entry: its index could be written.
@@ -3169,8 +3169,8 @@ async def test_a_new_entry_that_could_not_be_written_is_not_kept_and_has_no_line
 
     monkeypatch.undo()
     assert reply is not None and not reply.startswith("kept in")
-    assert not (root / "projects" / DEFAULT_PROJECT / "memory" / "stack.md").exists()
-    index = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
+    assert not (root / "strays" / "_general" / "memory" / "stack.md").exists()
+    index = root / "strays" / "_general" / "MEMORY.md"
     assert not index.exists() or "stack.md" not in index.read_text(encoding="utf-8")
 
 
@@ -3270,11 +3270,11 @@ async def test_a_note_that_still_stands_with_more_written_around_it_in_the_conso
 
     reply = await space.submit(_commission(id="c-2"), _lesson("Notes", "A note"))
 
-    assert reply == "already in notes.md in project _daily; nothing was added"
+    assert reply == "already in notes.md in topic _general; nothing was added"
     assert (await space.read_entry("notes", DEFAULT_PROJECT)).content.count("A note") == 1
     # Made part of a sentence, it is no longer what was filed: its mark goes, and it is added.
     await space.edit_entry("notes", DEFAULT_PROJECT, content="Introduction: A note, and more")
-    assert await space.submit(_commission(id="c-3"), _lesson("Notes", "A note")) == "added to notes.md in project _daily"
+    assert await space.submit(_commission(id="c-3"), _lesson("Notes", "A note")) == "added to notes.md in topic _general"
     assert (await space.read_entry("notes", DEFAULT_PROJECT)).content.count("A note") == 2
 
 
@@ -3288,25 +3288,25 @@ async def test_a_note_of_several_parts_still_stands_in_what_the_console_gives_wi
 
     reply = await space.submit(_commission(id="c-2"), _lesson("Notes", note))
 
-    assert reply == "already in notes.md in project _daily; nothing was added"
+    assert reply == "already in notes.md in topic _general; nothing was added"
     assert (await space.read_entry("notes", DEFAULT_PROJECT)).content == given
     # And the text as a whole is known as well, as it was given.
     reply = await space.submit(_commission(id="c-3"), _lesson("Notes", given.replace("\n", "\r\n")))
-    assert reply == "already in notes.md in project _daily; nothing was added"
+    assert reply == "already in notes.md in topic _general; nothing was added"
 
 
 async def test_a_text_is_told_again_whatever_its_line_ends_are(space, root, clock):
     note = "Run the tests.\r\n\r\nThen lint."
-    assert await space.submit(_commission(id="c-1"), _lesson("Checks", note)) == "kept in project _daily as checks.md"
+    assert await space.submit(_commission(id="c-1"), _lesson("Checks", note)) == "kept in topic _general as checks.md"
     clock.now += 86400
     # More than that one text in the entry, so that it is told by its mark and its place.
     assert await space.submit(_commission(id="c-2"), _lesson("Checks", "Other note.")) == (
-        "added to checks.md in project _daily"
+        "added to checks.md in topic _general"
     )
 
     for text in (note, note.replace("\r\n", "\n"), note.replace("\r\n", "\r")):
         reply = await space.submit(_commission(id="c-3"), _lesson("Checks", text))
-        assert reply == "already in checks.md in project _daily; nothing was added"
+        assert reply == "already in checks.md in topic _general; nothing was added"
 
     assert (await space.read_entry("checks", DEFAULT_PROJECT)).content.count("Then lint.") == 1
 
@@ -3343,7 +3343,7 @@ async def test_the_marks_of_an_entry_all_stay_when_the_text_the_console_gives_is
     from nekopower.host import space as module
 
     await space.submit(_commission(id="c-1"), _lesson("Notes", "A note"))
-    path = root / "projects" / DEFAULT_PROJECT / "memory" / "notes.md"
+    path = root / "strays" / "_general" / "memory" / "notes.md"
 
     def marks() -> list[str]:
         line = next(item for item in path.read_text(encoding="utf-8").splitlines() if item.startswith("texts:"))
@@ -3357,7 +3357,7 @@ async def test_the_marks_of_an_entry_all_stay_when_the_text_the_console_gives_is
     assert marks()[:1] == first and len(marks()) == 2
     # Which does no harm: the note is not there, so it is added.
     clock.now += 86400
-    assert await space.submit(_commission(id="c-2"), _lesson("Notes", "A note")) == "added to notes.md in project _daily"
+    assert await space.submit(_commission(id="c-2"), _lesson("Notes", "A note")) == "added to notes.md in topic _general"
     # Three parts in five lines: looked through again, and only what stands is kept.
     await space.edit_entry("notes", DEFAULT_PROJECT, content="one\n\nA note\n\nthree")
     assert len(marks()) == 2 and marks()[:1] == first
@@ -3372,7 +3372,7 @@ async def test_the_marks_of_an_entry_all_stay_when_the_text_the_console_gives_is
 async def test_an_entry_written_by_hand_is_never_given_marks_and_each_part_of_it_counts_as_said(
     space, root, clock, order
 ):
-    directory = root / "projects" / DEFAULT_PROJECT / "memory"
+    directory = root / "strays" / "_general" / "memory"
     directory.mkdir(parents=True)
     path = directory / "stack.md"
     # With front matter, and without the line of marks the host writes.
@@ -3383,8 +3383,8 @@ async def test_an_entry_written_by_hand_is_never_given_marks_and_each_part_of_it
         clock.now += 86400
         replies.append(await space.submit(_commission(id=f"c-{number}"), _lesson("Stack", text)))
 
-    there = "already in stack.md in project _daily; nothing was added"
-    expected = ["added to stack.md in project _daily" if text == "New." and number == 0 else there for number, text in enumerate(order)]
+    there = "already in stack.md in topic _general; nothing was added"
+    expected = ["added to stack.md in topic _general" if text == "New." and number == 0 else there for number, text in enumerate(order)]
     assert replies == expected
     text = path.read_text(encoding="utf-8")
     assert "texts:" not in text
@@ -3395,7 +3395,7 @@ async def test_an_entry_written_by_hand_is_never_given_marks_and_each_part_of_it
 
 
 async def test_an_entry_written_by_hand_is_not_given_marks_when_its_text_is_replaced_in_the_console(space, root, clock):
-    directory = root / "projects" / DEFAULT_PROJECT / "memory"
+    directory = root / "strays" / "_general" / "memory"
     directory.mkdir(parents=True)
     path = directory / "stack.md"
     path.write_text("first note by hand\n", encoding="utf-8")
@@ -3406,7 +3406,7 @@ async def test_an_entry_written_by_hand_is_not_given_marks_when_its_text_is_repl
     # Given the front matter an entry has, and no marks.
     assert text.startswith("---\n") and "texts:" not in text
     clock.now += 86400
-    there = "already in stack.md in project _daily; nothing was added"
+    there = "already in stack.md in topic _general; nothing was added"
     assert await space.submit(_commission(id="c-1"), _lesson("stack", "P2")) == there
     assert await space.submit(_commission(id="c-2"), _lesson("stack", "P1")) == there
     assert (await space.read_entry("stack", DEFAULT_PROJECT)).content == "P1\n\nP2"
@@ -3834,9 +3834,9 @@ async def test_a_commission_adds_so_many_notes_and_no_more(root, clock):
         await space.submit(child, _lesson("Fifth", "Five.")),
     ]
 
-    assert replies[0] == "kept in project _daily as first.md"
+    assert replies[0] == "kept in topic _general as first.md"
     assert replies[1].startswith("already in first.md")
-    assert replies[2] == "kept in project _daily as second.md"
+    assert replies[2] == "kept in topic _general as second.md"
     assert replies[3] == "kept in the space of every project as third.md"
     refused = (
         "not kept: this commission has added 3 notes already, or is adding them, which is the most one commission may add. "
@@ -3845,9 +3845,9 @@ async def test_a_commission_adds_so_many_notes_and_no_more(root, clock):
     )
     assert replies[4] == replies[5] == refused
     assert [entry.id for entry in await space.list_entries(DEFAULT_PROJECT)] == ["first", "second"]
-    assert not (root / "projects" / DEFAULT_PROJECT / "memory" / "fourth.md").exists()
+    assert not (root / "strays" / "_general" / "memory" / "fourth.md").exists()
     # Another commission has a count of its own.
-    assert await space.submit(_commission(id="c-2"), _lesson("Sixth", "Six.")) == "kept in project _daily as sixth.md"
+    assert await space.submit(_commission(id="c-2"), _lesson("Sixth", "Six.")) == "kept in topic _general as sixth.md"
     # What was not kept is on the record of the commission that wrote it, and marked.
     unkept = [(who, payload) for who, kind, payload in ledger.rows if kind == "lesson" and not payload["kept"]]
     assert [(who, payload["title"], payload["content"], payload["reason"]) for who, payload in unkept] == [
@@ -3880,7 +3880,7 @@ async def test_a_note_that_could_not_be_written_is_on_the_record_and_does_not_co
 
     # None of those was added, so none of them was counted: three are still kept.
     for title in ("One", "Two", "Three"):
-        assert (await space.submit(commission, _lesson(title, f"{title}."))).startswith("kept in project _daily")
+        assert (await space.submit(commission, _lesson(title, f"{title}."))).startswith("kept in topic _general")
     assert [(payload["kept"], payload.get("reason")) for _who, _kind, payload in ledger.rows] == [
         *[(False, "unwritable")] * 5,
         (False, "refused"),
@@ -3967,7 +3967,7 @@ async def test_what_its_task_agents_filed_goes_with_a_commission_to_its_project(
     await space.submit(_commission(id="c-9"), _lesson("Shared", "First of the shared."))
     await space.submit(_commission(id="c-1-a", parent_id="c-1"), _lesson("Shared", "Second of the shared."))
     # One the user wrote by hand: no commission filed it.
-    (root / "projects" / DEFAULT_PROJECT / "memory" / "by-hand.md").write_text("Written by hand.\n", encoding="utf-8")
+    (root / "strays" / "_general" / "memory" / "by-hand.md").write_text("Written by hand.\n", encoding="utf-8")
     await space.touch_project("Budget app")
     # Filed by the two of them, and by another commission and one of its task agents.
     filed = {entry.id: entry.sources for entry in await space.list_entries(DEFAULT_PROJECT)}
@@ -4307,11 +4307,11 @@ async def test_a_note_that_was_stopped_before_its_turn_to_be_written_uses_no_pla
     assert isinstance(outcome, asyncio.CancelledError)
     space._lock.release()
 
-    assert not (root / "projects" / DEFAULT_PROJECT / "memory" / "never-written.md").exists()
+    assert not (root / "strays" / "_general" / "memory" / "never-written.md").exists()
     # The commission and its task agents still have every place.
     for number in range(SPACE_LESSONS_PER_COMMISSION):
         reply = await space.submit(commission if number else child, _lesson(f"Note {number}", f"Text {number}."))
-        assert reply == f"kept in project _daily as note-{number}.md"
+        assert reply == f"kept in topic _general as note-{number}.md"
     assert (await space.submit(commission, _lesson("One too many", "Dropped."))).startswith("not kept: this commission has added 3")
 
 
@@ -4340,10 +4340,10 @@ async def test_a_note_that_was_written_while_its_session_was_stopped_has_used_it
     assert isinstance(outcome, asyncio.CancelledError)
     monkeypatch.setattr(space, "_file_entry", file_entry)
 
-    assert (root / "projects" / DEFAULT_PROJECT / "memory" / "written-all-the-same.md").is_file()
+    assert (root / "strays" / "_general" / "memory" / "written-all-the-same.md").is_file()
     # It was added: one place fewer is left.
     for number in range(SPACE_LESSONS_PER_COMMISSION - 1):
-        assert (await space.submit(commission, _lesson(f"Note {number}", f"Text {number}."))).startswith("kept in project _daily")
+        assert (await space.submit(commission, _lesson(f"Note {number}", f"Text {number}."))).startswith("kept in topic _general")
     assert (await space.submit(commission, _lesson("One too many", "Dropped."))).startswith("not kept: this commission has added 3")
 
     # One that was there already, word for word, uses none, stopped or not.
@@ -4375,7 +4375,7 @@ async def test_a_note_that_was_written_while_its_session_was_stopped_has_used_it
 async def test_a_note_whose_index_could_not_be_written_is_kept_and_counted(root, clock):
     ledger = _Events()
     space = TaskAgentSpace(lambda: SpacePaths(root), ledger=ledger, clock=clock)
-    index = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
+    index = root / "strays" / "_general" / "MEMORY.md"
     memory = index.parent / "memory"
     index.parent.mkdir(parents=True)
     unreadable = "- 我自己的笔记\n".encode("utf-16")
@@ -4394,11 +4394,11 @@ async def test_a_note_whose_index_could_not_be_written_is_kept_and_counted(root,
     ]
 
     assert replies[:4] == [
-        f"kept in project _daily as first.md{unlisted}",
-        f"added to first.md in project _daily{unlisted}",
+        f"kept in topic _general as first.md{unlisted}",
+        f"added to first.md in topic _general{unlisted}",
         # Told of the index as well: the record of the note says the same.
-        f"already in first.md in project _daily; nothing was added{unlisted}",
-        f"kept in project _daily as second.md{unlisted}",
+        f"already in first.md in topic _general; nothing was added{unlisted}",
+        f"kept in topic _general as second.md{unlisted}",
     ]
     # Each of the three that were added is a file, or in one, and used a place: the fourth has none.
     assert replies[4].startswith("not kept: this commission has added 3 notes already")
@@ -4419,7 +4419,7 @@ async def test_a_note_whose_index_could_not_be_written_is_kept_and_counted(root,
     # The index can be read again. The next time something is filed about the entry, its line is put there.
     index.write_text("- a line of the user\n", encoding="utf-8")
     again = await space.submit(_commission(id="c-2"), _lesson("Second", "Two."))
-    assert again == "already in second.md in project _daily; nothing was added"
+    assert again == "already in second.md in topic _general; nothing was added"
     assert index.read_text(encoding="utf-8").split("\n")[:2] == ["- [Second](memory/second.md) — Two.", "- a line of the user"]
     assert ledger.rows[-1][2].get("listed") is None
 
@@ -4428,7 +4428,7 @@ async def test_a_note_kept_without_its_line_has_used_its_place_though_its_sessio
     import threading
 
     space = TaskAgentSpace(lambda: SpacePaths(root), ledger=_Events(), clock=clock)
-    index = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
+    index = root / "strays" / "_general" / "MEMORY.md"
     index.parent.mkdir(parents=True)
     index.write_bytes("- 我自己的笔记\n".encode("utf-16"))
     commission = _commission(id="c-1")
@@ -4449,8 +4449,8 @@ async def test_a_note_kept_without_its_line_has_used_its_place_though_its_sessio
     monkeypatch.setattr(space, "_file_entry", file_entry)
 
     assert (index.parent / "memory" / "kept-all-the-same.md").is_file()
-    assert (await space.submit(commission, _lesson("Two", "Two."))).startswith("kept in project _daily as two.md")
-    assert (await space.submit(commission, _lesson("Three", "Three."))).startswith("kept in project _daily as three.md")
+    assert (await space.submit(commission, _lesson("Two", "Two."))).startswith("kept in topic _general as two.md")
+    assert (await space.submit(commission, _lesson("Three", "Three."))).startswith("kept in topic _general as three.md")
     assert (await space.submit(commission, _lesson("Four", "Four."))).startswith("not kept: this commission has added 3")
 
 
@@ -4606,7 +4606,7 @@ async def test_of_more_commissions_than_are_counted_the_one_that_filed_last_stay
     # One whose note was there already, word for word, added none: it is not counted, and takes no place.
     assert (await space.submit(_commission(id="c-same"), _lesson("Blog theme", "Plain, one column."))).startswith("already in")
     assert space._added_by == {"c-early": 2, "c-third": 1}
-    assert (await space.submit(early, _lesson("Camera drive", "It is E: on this computer."))).startswith("kept in project _daily")
+    assert (await space.submit(early, _lesson("Camera drive", "It is E: on this computer."))).startswith("kept in topic _general")
     await space.submit(_commission(id="c-third"), _lesson("Blog fonts", "One serif."))
     assert list(space._added_by) == ["c-early", "c-third"]
     assert (await space.submit(early, _lesson("Backups", "Nothing is deleted before it is copied."))).startswith("not kept: this commission")
@@ -4645,7 +4645,7 @@ async def test_a_note_that_waits_to_be_written_costs_no_other_commission_its_cou
     space._lock.release()
     replies = await asyncio.gather(new, same)
 
-    assert replies[0].startswith("kept in project _daily") and replies[1].startswith("already in folder-names.md")
+    assert replies[0].startswith("kept in topic _general") and replies[1].startswith("already in folder-names.md")
     # One note was added, so one commission is forgotten for it: the one that waited and added
     # nothing took the place of none.
     assert space._added_by == {"c-b": 1, "c-c": 1}
@@ -4673,7 +4673,7 @@ async def test_two_notes_of_one_commission_that_wait_together_count_together(spa
 
     # The one that came second is turned down while the first still waits to be written.
     assert second.startswith(f"not kept: this commission has added {SPACE_LESSONS_PER_COMMISSION} notes already, or is adding them")
-    assert (await first).startswith("kept in project _daily")
+    assert (await first).startswith("kept in topic _general")
     assert space._added_by == {"c-1": SPACE_LESSONS_PER_COMMISSION} and space._adding == {}
 
 
@@ -4700,7 +4700,7 @@ async def test_a_note_that_fails_in_a_way_nobody_expected_leaves_its_place_free(
     assert [(payload["kept"], payload["reason"], payload["content"]) for _who, _kind, payload in ledger.rows] == [
         (False, "error", "Use the EXIF date.")
     ] * (SPACE_LESSONS_PER_COMMISSION + 1)
-    assert (await space.submit(commission, _lesson("Photo dates", "Use the EXIF date."))).startswith("kept in project _daily")
+    assert (await space.submit(commission, _lesson("Photo dates", "Use the EXIF date."))).startswith("kept in topic _general")
 
 
 async def test_a_commission_whose_note_waits_is_not_forgotten_for_the_notes_of_others(space, monkeypatch):
@@ -4723,7 +4723,7 @@ async def test_a_commission_whose_note_waits_is_not_forgotten_for_the_notes_of_o
     space._lock.release()
     replies = await asyncio.gather(other, third)
 
-    assert all(reply.startswith("kept in project _daily") for reply in replies)
+    assert all(reply.startswith("kept in topic _general") for reply in replies)
     # The one that filed longest ago and has nothing on its way was forgotten: not the one whose note waited.
     assert space._added_by == {"c-z": 1, "c-x": SPACE_LESSONS_PER_COMMISSION}
     turned_down = f"not kept: this commission has added {SPACE_LESSONS_PER_COMMISSION} notes already"
@@ -4750,7 +4750,7 @@ async def test_a_commission_whose_note_waits_is_kept_though_it_is_the_only_one_t
 
     # One more than is counted, for as long as its note waits: it is not the one to be forgotten.
     assert space._added_by == {"c-x": 2, "c-z": 1}
-    assert (await third).startswith("kept in project _daily")
+    assert (await third).startswith("kept in topic _general")
     # Its note is written: now the other one, which has nothing on its way, is forgotten.
     assert space._added_by == {"c-x": SPACE_LESSONS_PER_COMMISSION} and space._adding == {}
 
@@ -4793,6 +4793,6 @@ async def test_a_place_is_free_again_before_the_record_of_a_note_that_failed_is_
         reply = await asyncio.wait_for(space.submit(commission, _lesson("Backups", "Copied first.")), 5)
     finally:
         ledger.go_on.set()
-    assert reply.startswith("kept in project _daily")
+    assert reply.startswith("kept in topic _general")
     assert (await failing) == "not kept: the files of the task agent space could not be written"
     assert space._added_by == {"c-1": SPACE_LESSONS_PER_COMMISSION} and space._adding == {}

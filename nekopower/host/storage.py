@@ -1441,7 +1441,7 @@ class StorageManager:
                 result: Path | None
                 if callable(session_dir_resolver):
                     try:
-                        stub = SimpleNamespace(id=sid, project=s_proj, workdir=s_wd, session_dir=s_dir)
+                        stub = SimpleNamespace(id=sid, kind=_kind, project=s_proj, workdir=s_wd, session_dir=s_dir)
                         result = Path(session_dir_resolver(stub))
                     except (OSError, ValueError):
                         result = None
@@ -1485,6 +1485,7 @@ class StorageManager:
                 except OSError:
                     ta_other_whole = False
 
+            dialogue_root = ta_root / "dialogue"
             try:
                 projects_root_is_dir = projects_root.is_dir() and not _is_reparse_link(projects_root)
             except OSError:
@@ -1492,11 +1493,20 @@ class StorageManager:
                 work_dirs_whole = False
                 transcript_whole = False
                 ta_other_whole = False
+            try:
+                dialogue_root_is_dir = dialogue_root.is_dir() and not _is_reparse_link(dialogue_root)
+            except OSError:
+                dialogue_root_is_dir = False
+                work_dirs_whole = False
+                transcript_whole = False
+                ta_other_whole = False
             if ta_exists:
-                _measure_unclassified(
-                    ta_root,
-                    frozenset({"projects"}) if projects_root_is_dir else frozenset(),
-                )
+                ta_skip: set[str] = set()
+                if projects_root_is_dir:
+                    ta_skip.add("projects")
+                if dialogue_root_is_dir:
+                    ta_skip.add("dialogue")
+                _measure_unclassified(ta_root, frozenset(ta_skip))
 
             if ta_exists and projects_root_is_dir:
                 try:
@@ -1797,6 +1807,160 @@ class StorageManager:
                             elif is_cleanable_outputs:
                                 transcript_reclaimable += sess_outputs_bytes
 
+            # 2a. Dialogue session directories: task_agents/dialogue/<channel>/sessions/<session_id>/
+            if ta_exists and dialogue_root_is_dir:
+                try:
+                    with os.scandir(_fs(dialogue_root)) as chan_entries:
+                        chan_dirs = list(chan_entries)
+                except OSError:
+                    chan_dirs = []
+                    work_dirs_whole = False
+                    transcript_whole = False
+                    ta_other_whole = False
+
+                for chan_entry in chan_dirs:
+                    chan_name = chan_entry.name
+                    chan_path = dialogue_root / chan_name
+                    if _is_reparse_link(chan_path):
+                        continue
+                    try:
+                        st_chan = chan_entry.stat(follow_symlinks=False)
+                    except OSError:
+                        ta_other_whole = False
+                        continue
+                    if not stat.S_ISDIR(st_chan.st_mode):
+                        if stat.S_ISREG(st_chan.st_mode):
+                            ta_other_bytes += int(st_chan.st_size)
+                        continue
+                    d_sessions_dir = chan_path / "sessions"
+                    try:
+                        d_sessions_is_dir = d_sessions_dir.is_dir() and not _is_reparse_link(d_sessions_dir)
+                    except OSError:
+                        d_sessions_is_dir = False
+                        transcript_whole = False
+                        ta_other_whole = False
+                    _measure_unclassified(chan_path, frozenset({"sessions"}) if d_sessions_is_dir else frozenset())
+                    if not d_sessions_is_dir:
+                        continue
+                    try:
+                        with os.scandir(_fs(d_sessions_dir)) as ds_entries:
+                            ds_list = list(ds_entries)
+                    except OSError:
+                        transcript_whole = False
+                        ta_other_whole = False
+                        continue
+                    for ds_entry in ds_list:
+                        over_budget = time.monotonic() > deadline
+                        sess_id = ds_entry.name
+                        sess_path = d_sessions_dir / sess_id
+                        if _is_reparse_link(sess_path):
+                            continue
+                        try:
+                            st_sess = ds_entry.stat(follow_symlinks=False)
+                        except OSError:
+                            ta_other_whole = False
+                            continue
+                        if not stat.S_ISDIR(st_sess.st_mode):
+                            if stat.S_ISREG(st_sess.st_mode):
+                                ta_other_bytes += int(st_sess.st_size)
+                            continue
+                        try:
+                            safe_segment(sess_id, "session id")
+                        except ValueError:
+                            if over_budget:
+                                ta_other_whole = False
+                            else:
+                                extra_stats = measure_dir(sess_path, item_deadline())
+                                ta_other_bytes += extra_stats.bytes
+                                ta_other_whole = ta_other_whole and extra_stats.whole
+                            continue
+                        sess_meta = all_sessions_meta.get(sess_id)
+                        in_ledger = sess_meta is not None
+                        sess_status = sess_meta[0] if sess_meta is not None else "unknown"
+                        sess_last_active = sess_meta[1] if sess_meta is not None else None
+                        session_active = sess_status == "running" or sess_id in active_sessions
+                        sess_skip: set[str] = set()
+                        work_path = sess_path / _WORK_NAME
+                        try:
+                            work_is_dir = work_path.is_dir() and not _is_reparse_link(work_path)
+                        except OSError:
+                            work_is_dir = False
+                            work_dirs_whole = False
+                        if work_is_dir:
+                            sess_skip.add(_WORK_NAME)
+                            if over_budget or time.monotonic() > deadline:
+                                work_dirs_whole = False
+                            else:
+                                wstats = measure_dir(work_path, item_deadline())
+                                work_dirs_whole = work_dirs_whole and wstats.whole
+                                work_dirs_bytes += wstats.bytes
+                        sess_record_bytes = 0
+                        sess_outputs_bytes = 0
+                        has_record = False
+                        has_outputs = False
+                        for fname in (TRANSCRIPT_NAME, SYSTEM_SNAPSHOT_NAME):
+                            fpath = sess_path / fname
+                            try:
+                                fst = os.lstat(_fs(fpath))
+                                if stat.S_ISREG(fst.st_mode):
+                                    sess_record_bytes += int(fst.st_size)
+                                    has_record = True
+                                    sess_skip.add(fname)
+                            except OSError:
+                                pass
+                        out_dir = sess_path / _OUTPUTS_NAME
+                        try:
+                            out_is_dir = out_dir.is_dir() and not _is_reparse_link(out_dir)
+                        except OSError:
+                            out_is_dir = False
+                            transcript_whole = False
+                        if out_is_dir:
+                            if over_budget or time.monotonic() > deadline:
+                                transcript_whole = False
+                                sess_outputs_bytes = 0
+                            else:
+                                ostats = measure_dir(out_dir, item_deadline())
+                                transcript_whole = transcript_whole and ostats.whole
+                                sess_outputs_bytes = ostats.bytes
+                            has_outputs = True
+                            sess_skip.add(_OUTPUTS_NAME)
+                        if over_budget or time.monotonic() > deadline:
+                            ta_other_whole = False
+                        else:
+                            _measure_unclassified(sess_path, frozenset(sess_skip))
+                        seen_session_paths.add(os.path.normcase(os.path.normpath(str(sess_path))))
+                        resolved_dir = _resolve_session_dir(sess_id, sess_meta) if in_ledger else None
+                        is_session_dir_match = in_ledger and resolved_dir is not None and _same_path(resolved_dir, sess_path)
+                        combined = sess_record_bytes + sess_outputs_bytes
+                        if has_record or has_outputs:
+                            transcript_sessions += 1
+                            transcript_bytes += combined
+                            ta_transcript_bytes += combined
+                            is_expired = (
+                                not session_active
+                                and is_session_dir_match
+                                and sess_status != "cleared"
+                                and sess_id not in busy_fork_sources
+                                and sess_last_active is not None
+                                and sess_last_active <= transcript_cutoff
+                            )
+                            is_cleanable_outputs = (
+                                has_outputs
+                                and is_session_dir_match
+                                and not session_active
+                                and sess_id not in uncleared_fork_sources
+                            )
+                            if is_expired:
+                                expired_transcript_count += 1
+                                expired_transcript_bytes += combined
+                            if is_cleanable_outputs:
+                                outputs_count += 1
+                                outputs_bytes += sess_outputs_bytes
+                            if is_expired:
+                                transcript_reclaimable += combined
+                            elif is_cleanable_outputs:
+                                transcript_reclaimable += sess_outputs_bytes
+
             # 2b. Account for migrated sessions whose resolved session directory lies outside the current root.
             for sid, s_meta in all_sessions_meta.items():
                 s_status, s_last_active, _s_kind, _s_forked, _s_proj, s_wd, s_session_dir = s_meta
@@ -1812,7 +1976,7 @@ class StorageManager:
                     continue
                 ext_projects = ext_dir.parent.parent.parent
                 ext_ta_root = ext_projects.parent
-                if ext_projects.name != "projects" or ext_ta_root.name != "task_agents":
+                if ext_projects.name not in ("projects", "dialogue") or ext_ta_root.name != "task_agents":
                     continue
                 if _classify_path_safety(ext_dir, ext_ta_root) != "ok":
                     continue
@@ -1865,9 +2029,26 @@ class StorageManager:
                     elif is_cleanable_outputs:
                         transcript_reclaimable += ext_outputs_bytes
 
+            # 2c. Ad-hoc stray commission working directories: workspaces/_default/tasks/<dir>/
+            ad_hoc_work_bytes = 0
+            ad_hoc_root = self._paths.ad_hoc_tasks_root()
+            try:
+                ad_hoc_exists = ad_hoc_root.is_dir() and not _is_reparse_link(ad_hoc_root)
+            except OSError:
+                ad_hoc_exists = False
+                work_dirs_whole = False
+            if ad_hoc_exists:
+                if time.monotonic() > deadline:
+                    work_dirs_whole = False
+                else:
+                    ad_hoc_stats = measure_dir(ad_hoc_root, item_deadline())
+                    work_dirs_whole = work_dirs_whole and ad_hoc_stats.whole
+                    ad_hoc_work_bytes = ad_hoc_stats.bytes
+
             # 3. Measure remaining places (space, dsh, browser_profile) + root files
             place_measurements: dict[str, tuple[bool, int | None, bool]] = {}
             ta_total = work_dirs_bytes + ta_transcript_bytes + ta_other_bytes
+            work_dirs_bytes += ad_hoc_work_bytes
             place_measurements["task_agents"] = (
                 ta_exists,
                 ta_total if ta_exists else None,

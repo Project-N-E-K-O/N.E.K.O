@@ -469,12 +469,15 @@ class OpeningMixin:
                     continue
                 seen.add(found.id)
                 last = await self._ledger.past_of(found.id, limit=1, skip=commission.id)
+                wd_clean = " ".join(str(found.workdir or "").split())
+                wd_suffix = f", workdir: {wd_clean}" if wd_clean else ""
                 if last:
                     lines.append(
                         words.RELATED_SESSION_LINE.format(name=one_line(found.name), id=found.id, title=one_line(last[0].title))
+                        + wd_suffix
                     )
                 else:
-                    lines.append(words.RELATED_SESSION_LINE_BARE.format(name=one_line(found.name), id=found.id))
+                    lines.append(words.RELATED_SESSION_LINE_BARE.format(name=one_line(found.name), id=found.id) + wd_suffix)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - it starts without it
@@ -746,6 +749,35 @@ class OpeningMixin:
         lines = [json.dumps(definition, ensure_ascii=False) for definition in definitions]
         return "\n".join([texts.TASK_AGENT_COMMISSION_CANDIDATES_HEADER, *lines])
 
+    async def _resolve_stray_topic_for_commission(self, commission: Commission) -> str | None:
+        """Return the stray topic slug for an unprojected commission via session carry-over or literal match (0 LLM)."""
+        from nekopower.host.paths import is_stray_scope
+
+        if commission.project and not is_stray_scope(commission.project):
+            return None
+        sid = commission.session_id
+        if sid and sid in self._session_topics:
+            return self._session_topics[sid]
+        if commission.continues:
+            earlier = await self._ledger.get(commission.continues)
+            if earlier is not None and earlier.session_id and earlier.session_id in self._session_topics:
+                carried = self._session_topics[earlier.session_id]
+                if sid:
+                    self._session_topics[sid] = carried
+                return carried
+        matcher = getattr(self._space, "match_stray_topic", None)
+        if callable(matcher):
+            try:
+                matched = await matcher((commission.dispatch_text, commission.user_text))
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - best-effort topic match
+                matched = None
+            if matched and sid:
+                self._session_topics[sid] = matched
+            return matched
+        return None
+
     async def _space_brief_with_fingerprint(
         self, commission: Commission, receiving: Callable[[], bool] = lambda: True, *, rules_only: bool = False
     ) -> tuple[str | None, dict[str, Any] | None]:
@@ -753,11 +785,22 @@ class OpeningMixin:
         if self._space is None:
             return "", None
         brief_with_fp = getattr(self._space, "brief_with_fingerprint", None)
+        matched_topic = await self._resolve_stray_topic_for_commission(commission)
 
         async def read(action: _SessionAction) -> tuple[str, dict[str, Any] | None]:
             action.record.scope_ref = commission.session_id
             if brief_with_fp is not None:
+                if matched_topic is not None:
+                    try:
+                        return await brief_with_fp(commission.project, topic=matched_topic, rules_only=rules_only)
+                    except TypeError:
+                        pass
                 return await brief_with_fp(commission.project, rules_only=rules_only)
+            if matched_topic is not None:
+                try:
+                    return await self._space.brief(commission.project, topic=matched_topic, rules_only=rules_only), None
+                except TypeError:
+                    pass
             return await self._space.brief(commission.project, rules_only=rules_only), None
 
         for attempt in range(2):

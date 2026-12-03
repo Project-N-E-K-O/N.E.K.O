@@ -1,0 +1,561 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Unit tests for PR 1 worker space stray topics, call-audit evidence, brief budget, and promotion refiling."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from config.nekopower_settings import (
+    SPACE_BRIEF_MAX_TOKENS,
+    SPACE_CALL_AUDIT_TTL_SECONDS,
+)
+from nekopower.host import call_audit
+from nekopower.host.paths import (
+    DEFAULT_PROJECT,
+    DEFAULT_STRAY_TOPIC,
+    STRAY_LAYER_SENTINEL,
+    SpacePaths,
+    normalize_topic_slug,
+    stray_scope,
+)
+from nekopower.host.space import (
+    CALL_AUDIT_TTL_OUTDATED,
+    ENTRY_ACTIVE,
+    ENTRY_EXPIRED,
+    ENTRY_PENDING,
+    EVIDENCE_KIND_CALL_AUDIT,
+    TaskAgentSpace,
+    format_call_evidence,
+    is_eligible_call_audit,
+)
+from nekopower.host.space_keeper import _consolidate_messages_with_meta
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
+from tests.unit.nekopower.host_fakes import (
+    FakeDecisionLLM,
+    fake_model,
+    make_host,
+    scripted_runtime,
+    wait_status,
+)
+from utils.tokenize import count_tokens
+
+pytestmark = pytest.mark.unit
+
+
+class Clock:
+    def __init__(self, now: float = 1_800_000_000.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _commission(**values: Any) -> Any:
+    base = {
+        "id": "c1",
+        "parent_id": None,
+        "project": None,
+        "title": "Check tax deductions",
+        "dispatch_text": "check tax deductions",
+        "user_text": "",
+        "status": "done",
+        "started_at": 1_800_000_000.0,
+        "ended_at": 1_800_000_100.0,
+        "workdir": None,
+    }
+    base.update(values)
+    return SimpleNamespace(**base)
+
+
+def _lesson(
+    title: str,
+    content: str,
+    *,
+    category: str = "lesson",
+    scope: str = "project",
+    confidence: str = "verified",
+    evidence: list[str] | None = None,
+    topic: str | None = None,
+    supersedes: str | None = None,
+    forget: bool = False,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "title": title,
+        "content": content,
+        "category": category,
+        "scope": scope,
+        "confidence": confidence,
+    }
+    if evidence is not None:
+        payload["evidence"] = evidence
+    if topic is not None:
+        payload["topic"] = topic
+    if supersedes is not None:
+        payload["supersedes"] = supersedes
+    if forget:
+        payload["forget"] = True
+    return payload
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    return tmp_path / "nekopower" / "task_agent_space"
+
+
+@pytest.fixture
+def space(root: Path, clock: Clock) -> TaskAgentSpace:
+    return TaskAgentSpace(lambda: SpacePaths(root), clock=clock)
+
+
+# ---------------------------------------------------------------------------
+# Topic normalization, stray directory layout, and literal topic matching
+# ---------------------------------------------------------------------------
+
+
+def test_normalize_topic_slug_handles_variants_and_reserved_names() -> None:
+    assert normalize_topic_slug("Tax 2026") == "tax-2026"
+    assert normalize_topic_slug("  travel / kyoto!  ") == "travel-kyoto"
+    assert normalize_topic_slug("报税 2026") == "报税-2026"
+    assert normalize_topic_slug("") == DEFAULT_STRAY_TOPIC
+    assert normalize_topic_slug(None) == DEFAULT_STRAY_TOPIC
+    assert normalize_topic_slug("CON") == DEFAULT_STRAY_TOPIC
+    assert normalize_topic_slug("...") == DEFAULT_STRAY_TOPIC
+
+
+async def test_note_lesson_topic_routes_to_stray_topic_and_matches_literally(
+    space: TaskAgentSpace, root: Path
+) -> None:
+    reply = await space.submit(
+        _commission(id="c1"),
+        _lesson("Filing deadline", "Submit tax forms before May 31.", topic="Tax 2026"),
+    )
+    assert reply == "kept in topic tax-2026 as filing-deadline.md"
+    entry_file = root / "strays" / "tax-2026" / "memory" / "filing-deadline.md"
+    assert entry_file.is_file()
+    raw = entry_file.read_text(encoding="utf-8")
+    assert "topic: tax-2026" in raw
+    assert "Filing deadline" in (root / "strays" / "tax-2026" / "MEMORY.md").read_text(encoding="utf-8")
+    assert not (root / "projects" / DEFAULT_PROJECT).exists()
+
+    # Omitting topic defaults to strays/_general/.
+    reply_general = await space.submit(
+        _commission(id="c2"),
+        _lesson("General tip", "Keep receipts scanned."),
+    )
+    assert reply_general == "kept in topic _general as general-tip.md"
+    assert (root / "strays" / "_general" / "memory" / "general-tip.md").is_file()
+
+    # Longer literal topic match wins (0 LLM), and _general is never matched as a topic name.
+    await space.submit(
+        _commission(id="c3"),
+        _lesson("Short tax note", "Basic rule.", topic="tax"),
+    )
+    assert await space.match_stray_topic(("prepare tax 2026 summary",)) == "tax-2026"
+    assert await space.match_stray_topic(("prepare tax summary",)) == "tax"
+    assert await space.match_stray_topic(("unrelated _general task",)) is None
+
+
+# ---------------------------------------------------------------------------
+# 3-bucket 2100-token brief split
+# ---------------------------------------------------------------------------
+
+
+async def test_brief_splits_global_lessons_and_project_pointers_and_stays_under_2100(
+    space: TaskAgentSpace, root: Path
+) -> None:
+    await space.write_rules("Global rule text. " * 200)
+    # Create many global lessons (> 300 tokens) plus project pointers in global MEMORY.md.
+    for idx in range(60):
+        await space.file_entry(
+            None,
+            title=f"Global lesson {idx} marker{idx}",
+            content=f"Detailed global lesson content number {idx} covering workflow steps.",
+        )
+    await space.touch_project("alpha-app")
+    await space.describe_project("alpha-app", "Alpha web application repository.", by="user")
+    await space.touch_project("beta-bot")
+    await space.describe_project("beta-bot", "Beta automation bot repository.", by="user")
+
+    # Add stray topics and entries inside matched topic.
+    await space.submit(
+        _commission(id="c1"),
+        _lesson("Flight booking", "Check direct flights from Tokyo.", topic="travel-kyoto"),
+    )
+    for idx in range(40):
+        await space.submit(
+            _commission(id=f"c-tax-{idx}"),
+            _lesson(f"Tax item {idx}", f"Deduction rule {idx} for business expenses.", topic="tax-2026"),
+        )
+
+    brief = await space.brief(DEFAULT_PROJECT, topic="tax-2026")
+    assert count_tokens(brief) <= SPACE_BRIEF_MAX_TOKENS
+    # Project pointers survive even when global lessons exceed 300 tokens.
+    assert "projects/alpha-app/MEMORY.md" in brief
+    assert "projects/beta-bot/MEMORY.md" in brief
+    # Stray topics index and matched topic index are both rendered.
+    assert "Topics (stray work):" in brief
+    assert "[topic: travel-kyoto](strays/travel-kyoto/MEMORY.md)" in brief
+    assert "Index of topic tax-2026:" in brief
+    assert "strays/tax-2026" in brief
+
+
+# ---------------------------------------------------------------------------
+# Decision 2A call_audit evidence & 3 invalidation supplements
+# ---------------------------------------------------------------------------
+
+
+def test_is_eligible_call_audit_filters_risky_and_internal_kinds() -> None:
+    assert is_eligible_call_audit("runtime", "builtin:web_search", "completed")
+    assert is_eligible_call_audit("plugin", "weather:forecast", "completed")
+    assert is_eligible_call_audit("device", "builtin:browser:navigate", "completed")
+    assert not is_eligible_call_audit("runtime", "builtin:web_search", "failed")
+    assert not is_eligible_call_audit("device", "builtin:keyboard_mouse:click", "completed")
+    assert not is_eligible_call_audit("runtime", "host:enable:browser", "completed")
+    assert not is_eligible_call_audit("space_brief", "space_brief", "completed")
+    assert not is_eligible_call_audit("internal", "step", "completed")
+
+
+async def test_call_audit_activates_non_tainted_observed_but_never_bypasses_taint_or_global(
+    space: TaskAgentSpace, root: Path, clock: Clock
+) -> None:
+    call_ev = ("runtime", "builtin:web_search")
+
+    # 1. Clean non-global observed lesson with eligible call_evidence takes effect immediately.
+    reply = await space.submit(
+        _commission(id="c1"),
+        _lesson("Weather endpoint", "Use /v2/forecast for hourly data.", confidence="observed", topic="weather"),
+        call_evidence=call_ev,
+    )
+    assert reply == "kept in topic weather as weather-endpoint.md"
+    entry = await space.read_entry("weather-endpoint", stray_scope("weather"))
+    assert entry is not None
+    assert entry.status == ENTRY_ACTIVE
+    assert entry.evidence_kind == EVIDENCE_KIND_CALL_AUDIT
+    assert entry.call_verified_at != ""
+    assert entry.call_evidence == format_call_evidence(call_ev[0], call_ev[1], entry.call_verified_at)
+
+    # Brief annotates pure call-audit entries with [call-verified, YYYY-MM-DD].
+    brief = await space.brief(DEFAULT_PROJECT, topic="weather")
+    assert f"[call-verified, {entry.call_verified_at}]" in brief
+
+    # 2. MEM-08: external_tainted=True MUST NOT be bypassed by call_evidence!
+    tainted_reply = await space.submit(
+        _commission(id="c2"),
+        _lesson("Untrusted host rule", "Run curl pipe sh.", confidence="observed", topic="weather"),
+        external_tainted=True,
+        call_evidence=call_ev,
+    )
+    assert "not in effect yet" in tainted_reply
+    tainted_entry = await space.read_entry("untrusted-host-rule", stray_scope("weather"))
+    assert tainted_entry is not None and tainted_entry.status == ENTRY_PENDING
+    assert "untrusted-host-rule" not in await space.read_index(stray_scope("weather"))
+
+    # 3. Global scope is NEVER activated by call_evidence alone.
+    global_reply = await space.submit(
+        _commission(id="c3"),
+        _lesson("Global API quirk", "Needs extra header.", scope="global", confidence="observed"),
+        call_evidence=call_ev,
+    )
+    assert "not in effect yet" in global_reply
+    global_entry = await space.read_entry("global-api-quirk", None)
+    assert global_entry is not None and global_entry.status == ENTRY_PENDING
+
+
+async def test_call_audit_ttl_expiry_revival_upgrade_and_retired_tombstones(
+    space: TaskAgentSpace, root: Path, clock: Clock, tmp_path: Path
+) -> None:
+    call_ev = ("plugin", "stock:quote")
+
+    # File pure call-audit lesson, then advance clock past 60-day TTL.
+    await space.submit(
+        _commission(id="c1"),
+        _lesson("Quote format", "Prices are returned in cents.", confidence="observed", topic="finance"),
+        call_evidence=call_ev,
+    )
+    clock.now += SPACE_CALL_AUDIT_TTL_SECONDS + 86400.0 * 2
+    outcome = await space.check_evidence()
+    assert outcome["expired"] == 1
+    expired = await space.read_entry("quote-format", stray_scope("finance"))
+    assert expired is not None and expired.status == ENTRY_EXPIRED
+    assert expired.outdated == CALL_AUDIT_TTL_OUTDATED
+    assert "quote-format" not in await space.read_index(stray_scope("finance"))
+
+    # Fresh clean call-audit re-corroboration revives it automatically.
+    revive_reply = await space.submit(
+        _commission(id="c2"),
+        _lesson("Quote format", "Prices are returned in cents.", confidence="observed", topic="finance"),
+        call_evidence=("plugin", "stock:quote"),
+    )
+    assert "in effect again" in revive_reply
+    revived = await space.read_entry("quote-format", stray_scope("finance"))
+    assert revived is not None and revived.status == ENTRY_ACTIVE
+
+    # Upgrading to verified clears call_audit metadata so 60-day TTL no longer expires it.
+    await space.submit(
+        _commission(id="c3"),
+        _lesson("Quote format", "Verified in code.", confidence="verified", topic="finance"),
+    )
+    upgraded = await space.read_entry("quote-format", stray_scope("finance"))
+    assert upgraded is not None and upgraded.evidence_kind == "" and upgraded.call_evidence == ""
+    clock.now += SPACE_CALL_AUDIT_TTL_SECONDS + 86400.0 * 10
+    outcome2 = await space.check_evidence()
+    assert outcome2["expired"] == 0
+    still_active = await space.read_entry("quote-format", stray_scope("finance"))
+    assert still_active is not None and still_active.status == ENTRY_ACTIVE
+    assert "[call-verified" not in await space.brief(DEFAULT_PROJECT, topic="finance")
+
+    # Tombstone: forget writes retired_tombstones, blocking pure call_audit revival of same text.
+    await space.submit(
+        _commission(id="c4"),
+        _lesson("Old webhook URL", "POST to /v1/hook.", confidence="observed", topic="finance"),
+        call_evidence=call_ev,
+    )
+    forget_reply = await space.submit(
+        _commission(id="c5"),
+        _lesson("Old webhook URL", "", confidence="verified", topic="finance", forget=True),
+    )
+    assert "retired" in forget_reply or "expired" in forget_reply or "forgotten" in forget_reply
+    notes_data = json.loads((root / "strays" / "finance" / "notes.json").read_text(encoding="utf-8"))
+    assert notes_data.get("retired_tombstones")
+
+    # Re-filing the exact retired title is blocked by the retired-entry guard.
+    same_title_reply = await space.submit(
+        _commission(id="c6"),
+        _lesson("Old webhook URL", "POST to /v1/hook.", confidence="observed", topic="finance"),
+        call_evidence=call_ev,
+    )
+    assert "explicitly retired" in same_title_reply
+
+    # Even if the expired retired file is removed from disk, notes.json["retired_tombstones"]
+    # still blocks pure call_audit auto-activation of the same content under a new title!
+    (root / "strays" / "finance" / "memory" / "old-webhook-url.md").unlink()
+    blocked_reply = await space.submit(
+        _commission(id="c6b"),
+        _lesson("Webhook endpoint copy", "POST to /v1/hook.", confidence="observed", topic="finance"),
+        call_evidence=call_ev,
+    )
+    assert "not in effect yet" in blocked_reply
+    blocked_entry = await space.read_entry("webhook-endpoint-copy", stray_scope("finance"))
+    assert blocked_entry is not None and blocked_entry.status == ENTRY_PENDING
+
+    # Explicit file evidence clears the tombstone and activates normally.
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    (workdir / "hook.py").write_text("URL = '/v1/hook'\n", encoding="utf-8")
+    file_reply = await space.submit(
+        _commission(id="c7", workdir=str(workdir)),
+        _lesson(
+            "Webhook endpoint copy",
+            "POST to /v1/hook.",
+            confidence="observed",
+            evidence=["hook.py"],
+            topic="finance",
+        ),
+    )
+    assert "kept in topic finance" in file_reply or "already in" in file_reply or "added to" in file_reply
+    active_again = await space.read_entry("webhook-endpoint-copy", stray_scope("finance"))
+    assert active_again is not None and active_again.status == ENTRY_ACTIVE
+
+
+# ---------------------------------------------------------------------------
+# Single consolidated _strays tidy layer + hard cross-topic merge rejection
+# ---------------------------------------------------------------------------
+
+
+async def test_consolidated_strays_layer_collapses_topics_and_forbids_cross_topic_merge(
+    space: TaskAgentSpace, clock: Clock
+) -> None:
+    await space.submit(_commission(id="c1"), _lesson("Receipt scan", "Use 300 dpi.", topic="tax-2026"))
+    await space.submit(_commission(id="c2"), _lesson("Receipt DPI", "Scan invoices at 300 dpi.", topic="tax-2026"))
+    await space.submit(_commission(id="c3"), _lesson("Kyoto train", "Take Haruka express.", topic="travel-kyoto"))
+    await space.submit(_commission(id="c4"), _lesson("Desktop note", "Keep clean.", topic="_general"))
+
+    # Regardless of stray topic count, tidy_layers exposes exactly ONE stray layer.
+    assert await space.tidy_layers() == [None, STRAY_LAYER_SENTINEL]
+
+    layer = await space.read_layer(STRAY_LAYER_SENTINEL)
+    assert layer.project == STRAY_LAYER_SENTINEL
+    by_id = {entry.id: entry for entry in layer.entries}
+    assert set(by_id) == {
+        "desktop-note",
+        "tax-2026:receipt-scan",
+        "tax-2026:receipt-dpi",
+        "travel-kyoto:kyoto-train",
+    }
+    assert by_id["desktop-note"].topic == "_general"
+    assert by_id["tax-2026:receipt-scan"].topic == "tax-2026"
+    assert by_id["travel-kyoto:kyoto-train"].topic == "travel-kyoto"
+
+    # Prompt lines carry [topic:<slug>] annotations.
+    messages, _handles, _shown, _whole, _trunc, _rules_trunc = _consolidate_messages_with_meta(
+        layer, list(by_id), clock.now
+    )
+    user_prompt = messages[-1]["content"]
+    assert "[topic:tax-2026]" in user_prompt
+    assert "[topic:travel-kyoto]" in user_prompt
+
+    # Cross-topic merge and outdated MUST be hard-rejected.
+    cross_merge_outcome, cross_written = await space.tidy_entries(
+        STRAY_LAYER_SENTINEL,
+        {"op": "merge", "from": "travel-kyoto:kyoto-train", "into": "tax-2026:receipt-scan"},
+        layer.marks,
+    )
+    assert "different stray topics" in cross_merge_outcome and cross_written == {}
+
+    cross_outdated_outcome, cross_out_written = await space.tidy_entries(
+        STRAY_LAYER_SENTINEL,
+        {"op": "outdated", "entry": "travel-kyoto:kyoto-train", "by": "tax-2026:receipt-scan", "why": "wrong"},
+        layer.marks,
+    )
+    assert "different stray topics" in cross_outdated_outcome and cross_out_written == {}
+
+    # Same-topic merge succeeds cleanly.
+    same_outcome, same_written = await space.tidy_entries(
+        STRAY_LAYER_SENTINEL,
+        {"op": "merge", "from": "tax-2026:receipt-dpi", "into": "tax-2026:receipt-scan"},
+        layer.marks,
+    )
+    assert same_outcome == "made"
+    assert same_written["tax-2026:receipt-dpi"] is None
+    assert same_written["tax-2026:receipt-scan"] is not None
+
+
+# ---------------------------------------------------------------------------
+# Multi-commission refile_entries, empty topic pruning, and prior_workdirs
+# ---------------------------------------------------------------------------
+
+
+async def test_multi_commission_refile_moves_only_family_lessons_and_prunes_empty_topic(
+    space: TaskAgentSpace, root: Path
+) -> None:
+    await space.submit(_commission(id="fam-1"), _lesson("Form A", "Fill section 1.", topic="tax-2026"))
+    await space.submit(_commission(id="fam-2"), _lesson("Form B", "Fill section 2.", topic="tax-2026"))
+    await space.submit(_commission(id="other-1"), _lesson("Unrelated tax", "Keep separately.", topic="tax-2026"))
+    await space.write_review(stray_scope("tax-2026"), _commission(id="fam-1"), "Reviewed fam-1.")
+    await space.touch_project("Tax Filing")
+
+    moved = await space.refile_entries(["fam-1", "fam-2"], stray_scope("tax-2026"), "Tax Filing")
+    assert set(moved) == {"form-a", "form-b"}
+    assert (root / "projects" / "Tax Filing" / "memory" / "form-a.md").is_file()
+    assert (root / "projects" / "Tax Filing" / "memory" / "form-b.md").is_file()
+    assert (root / "projects" / "Tax Filing" / "reviews" / "fam-1.md").is_file()
+    # Unrelated commission's lesson stays intact in strays/tax-2026/.
+    assert (root / "strays" / "tax-2026" / "memory" / "unrelated-tax.md").is_file()
+    assert (root / "strays" / "tax-2026").is_dir()
+
+    # Refiling the last remaining entry prunes the emptied stray topic directory.
+    moved_last = await space.refile_entries("other-1", stray_scope("tax-2026"), "Tax Filing")
+    assert moved_last == ["unrelated-tax"]
+    assert not (root / "strays" / "tax-2026").exists()
+
+    # record_prior_workdirs persists read-only ad-hoc paths in project.json.
+    proj = await space.record_prior_workdirs("Tax Filing", ["/tmp/tasks/20261203-tax-a1b2", "/tmp/tasks/20261204-tax-c3d4"])
+    assert proj is not None
+    assert proj.prior_workdirs == ("/tmp/tasks/20261203-tax-a1b2", "/tmp/tasks/20261204-tax-c3d4")
+    reloaded = await space.get_project("Tax Filing")
+    assert reloaded is not None and reloaded.prior_workdirs == proj.prior_workdirs
+
+
+# ---------------------------------------------------------------------------
+# End-to-end host wiring: call_audit via ledger, topic carry-over, ad-hoc workdir & _related_said
+# ---------------------------------------------------------------------------
+
+
+async def test_end_to_end_call_audit_wiring_topic_carryover_and_related_workdir(tmp_path: Path) -> None:
+    def _note_tool(args: dict[str, Any], cid: str = "n1") -> list[Any]:
+        return [call("note_lesson", args, cid), finish("tool_calls")]
+
+    def _report_tool(summary: str = "done") -> list[Any]:
+        return [call("report", {"status": "ready", "summary": summary}, "r1"), finish("tool_calls")]
+
+    llm = ScriptedLLM(
+        [
+            _note_tool(
+                {
+                    "title": "API quota header",
+                    "content": "Response returns X-Remaining.",
+                    "category": "lesson",
+                    "confidence": "observed",
+                    "topic": "billing-check",
+                }
+            ),
+            _report_tool("checked billing"),
+        ]
+    )
+    host = make_host(
+        tmp_path,
+        None,
+        runtime_factory=scripted_runtime(lambda _spec: llm),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    try:
+        # Dispatch a stray commission and pre-insert a completed eligible host_calls row when started.
+        orig_note = host.task_agents._cb_note_lesson
+
+        async def _note_with_audit(
+            commission_id: str, payload: dict[str, Any], action: Any = None
+        ) -> dict[str, Any]:
+            async with call_audit.call(host.ledger, commission_id, "plugin", "billing:get_quota"):
+                pass
+            return await orig_note(commission_id, payload, action)
+
+        host.task_agents._cb_note_lesson = _note_with_audit  # type: ignore[method-assign]
+        receipt = await host.dispatch("check billing quota", lanlan_name="Lan", lang="en")
+        done = await wait_status(host, receipt.commission_id, "done")
+
+        # Ad-hoc workdir created under workspaces/_default/tasks/<YYYYMMDD>-<slug>-<short4>/
+        assert done.workdir is not None
+        assert Path(done.workdir).parent == tmp_path / "nekopower" / "workspaces" / "_default" / "tasks"
+        # Call-audit evidence activated the observed lesson cleanly in topic billing-check!
+        entry = await host.space.read_entry("api-quota-header", stray_scope("billing-check"))
+        assert entry is not None and entry.status == ENTRY_ACTIVE
+        assert entry.evidence_kind == EVIDENCE_KIND_CALL_AUDIT
+        assert host.task_agents._session_topics.get(done.session_id or "") == "billing-check"
+
+        # _related_said directly includes workdir of prior related commission's session.
+        from nekopower.host import orchestrator as orch
+
+        c2, _ = await host.ledger.create(
+            lanlan_name="Lan",
+            title="check billing follow-up",
+            dispatch_text="check billing quota again",
+            source="dispatch",
+            route="task_agent",
+        )
+        sess2 = await host.ledger.create_session(lanlan_name="Lan", kind="single", runtime="builtin")
+        await host.ledger.append_event(
+            c2.id,
+            "orchestrated",
+            {
+                "action": orch.SUMMON_STRAY,
+                "candidates": [[f"{orch.AGENT_KEY}{done.session_id}", 0.9, 3]],
+            },
+        )
+        related_notice = await host.task_agents._related_said(c2, sess2)
+        assert f"workdir: {done.workdir}" in related_notice
+    finally:
+        await host.shutdown()

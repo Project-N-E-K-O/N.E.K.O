@@ -28,7 +28,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from nekopower.host.ledger import Commission
-from nekopower.host.paths import DEFAULT_PROJECT, SpacePaths, safe_segment
+from nekopower.host.paths import (
+    DEFAULT_PROJECT,
+    DEFAULT_STRAY_TOPIC,
+    SpacePaths,
+    is_stray_scope,
+    safe_segment,
+    stray_scope,
+)
 
 from .models import (
     logger,
@@ -93,6 +100,12 @@ class ProjectsMixin:
 
         archived_at = data.get("archived_at")
         pending = data.get("pending_archive")
+        raw_prior = data.get("prior_workdirs")
+        prior_workdirs = (
+            tuple(dict.fromkeys(str(item).strip() for item in raw_prior if isinstance(item, str) and item.strip()))
+            if isinstance(raw_prior, list)
+            else ()
+        )
         return Project(
             # A project in use is called what its directory is called, which
             # is how it is made and how it is found: a name changed by hand
@@ -112,6 +125,7 @@ class ProjectsMixin:
             archive_attempts=int(number("archive_attempts")),
             directory=directory.name,
             pending_archive=pending if isinstance(pending, dict) else None,
+            prior_workdirs=prior_workdirs,
         )
 
     @staticmethod
@@ -142,6 +156,8 @@ class ProjectsMixin:
         data.pop("directory", None)
         if data.get("pending_archive") is None:
             data.pop("pending_archive", None)
+        if not data.get("prior_workdirs"):
+            data.pop("prior_workdirs", None)
         directory.mkdir(parents=True, exist_ok=True)
         atomic_write_json(directory / SpacePaths.PROJECT_FILE, {"version": _PROJECT_FILE_VERSION, **data}, ensure_ascii=False, indent=2)
 
@@ -193,11 +209,138 @@ class ProjectsMixin:
         project was moved. Written to a new directory of the same name,
         that would split the project in two.
         """
-        if project is None or project == DEFAULT_PROJECT or self._paths().project_dir(project).is_dir():
+        if project is None or is_stray_scope(project) or self._paths().project_dir(project).is_dir():
             return
         archived = self._archived_of(project)
         if archived is not None:
             self._restore(archived)
+
+    def _active_stray_topics(self) -> list[str]:
+        """Return active stray topic directory slugs under ``strays/``, sorted alphabetically."""
+        strays = self._paths().strays_dir()
+        try:
+            items = sorted(item for item in strays.iterdir() if _is_project(item))
+        except OSError:
+            return []
+        topics: list[str] = []
+        for item in items:
+            try:
+                safe_segment(item.name, "topic")
+            except ValueError:
+                continue
+            topics.append(item.name)
+        return topics
+
+    def _stray_topic_summary(self, topic: str) -> tuple[str, float]:
+        """Return a short one-line summary and newest mtime for a stray topic. Blocking."""
+        paths = self._paths()
+        topic_dir = paths.stray_dir(topic)
+        index_path = paths.index(stray_scope(topic))
+        newest = 0.0
+        try:
+            newest = max(newest, topic_dir.stat().st_mtime)
+        except OSError:
+            pass
+        mem_dir = paths.memory_dir(stray_scope(topic))
+        try:
+            for item in mem_dir.iterdir():
+                if item.suffix == ".md" and item.is_file():
+                    try:
+                        newest = max(newest, item.stat().st_mtime)
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        text = self._read_text(index_path) or ""
+        titles: list[str] = []
+        for raw_line in text.split("\n"):
+            line = raw_line.strip()
+            if not line.startswith("- ["):
+                continue
+            end_bracket = line.find("](")
+            if end_bracket > 3:
+                title = line[3:end_bracket].strip()
+                if title:
+                    titles.append(title)
+            if len(titles) >= 3:
+                break
+        summary = "; ".join(titles)
+        return summary, newest
+
+    def _match_stray_topic_blocking(self, texts: tuple[str, ...]) -> str | None:
+        """Return the stray topic slug whose name occurs literally in ``texts``; longest wins (0 LLM)."""
+        from config.nekopower_settings import SPACE_PROJECT_MATCH_MIN_CHARS
+
+        haystacks = [text for text in texts if text]
+        if not haystacks:
+            return None
+        best: tuple[tuple[int, float], str] | None = None
+        for topic in self._active_stray_topics():
+            if topic == DEFAULT_STRAY_TOPIC:
+                continue
+            # Match either hyphenated slug or space-separated words.
+            variants = (topic, topic.replace("-", " "))
+            needle = normalize_name(topic)
+            if len(needle) < SPACE_PROJECT_MATCH_MIN_CHARS:
+                continue
+            if not any(name_occurs(variant, text) for variant in variants for text in haystacks):
+                continue
+            _summary, newest = self._stray_topic_summary(topic)
+            rank = (len(needle), newest)
+            if best is None or rank > best[0]:
+                best = (rank, topic)
+        return best[1] if best is not None else None
+
+    async def match_stray_topic(self, texts: tuple[str, ...]) -> str | None:
+        """Return the stray topic slug matching ``texts`` literally, or None (0 LLM)."""
+        return await self._read(self._match_stray_topic_blocking, texts)
+
+    async def list_stray_topics(self) -> list[tuple[str, str, float]]:
+        """Return ``(topic_slug, summary, newest_mtime)`` for active stray topics, most recent first."""
+
+        def work() -> list[tuple[str, str, float]]:
+            rows: list[tuple[str, str, float]] = []
+            for topic in self._active_stray_topics():
+                summary, newest = self._stray_topic_summary(topic)
+                if not summary:
+                    # Include topics that have active/pending markdown files even if index is empty.
+                    mem_dir = self._paths().memory_dir(stray_scope(topic))
+                    try:
+                        has_md = any(p.suffix == ".md" and p.is_file() for p in mem_dir.iterdir())
+                    except OSError:
+                        has_md = False
+                    if not has_md:
+                        continue
+                rows.append((topic, summary, newest))
+            rows.sort(key=lambda item: (item[2], item[0]), reverse=True)
+            return rows
+
+        return await self._read(work)
+
+    async def record_prior_workdirs(self, name: str, workdirs: list[str] | tuple[str, ...]) -> Project | None:
+        """Record read-only paths of earlier ad-hoc stray workdirs in a project's ``project.json``."""
+        if is_stray_scope(name):
+            return None
+        safe_segment(name, "project")
+        cleaned = [str(w).strip() for w in workdirs if isinstance(w, str) and w.strip()]
+        if not cleaned:
+            return None
+
+        def work() -> Project | None:
+            directory = self._paths().project_dir(name)
+            if not directory.is_dir():
+                return None
+            project, known = self._project_to_change(directory)
+            if not known:
+                return None
+            merged = tuple(dict.fromkeys((*project.prior_workdirs, *cleaned)))
+            if merged == project.prior_workdirs:
+                return project
+            updated = replace(project, prior_workdirs=merged)
+            self._put_project(directory, updated)
+            return updated
+
+        return await self._write(work)
 
     def _archived_of(self, name: str) -> Project | None:
         """Return the archived project of a name; of several, the one archived last.
@@ -538,7 +681,7 @@ class ProjectsMixin:
         all, never moved away under a commission that just started on it.
         A commission taken up again is counted for the project already.
         """
-        if name == DEFAULT_PROJECT:
+        if is_stray_scope(name):
             return
         safe_segment(name, "project")
 
@@ -618,7 +761,7 @@ class ProjectsMixin:
             raise ValueError(f"unknown author of a description {by!r}")
         safe_segment(name, "project")
         text = _space_facade._cut(_one_line(redact(description)), SPACE_PROJECT_DESCRIPTION_MAX_TOKENS)
-        if not text or name == DEFAULT_PROJECT:
+        if not text or is_stray_scope(name):
             return None
 
         def work() -> Project | None:
@@ -859,7 +1002,7 @@ class ProjectsMixin:
         commissions: int | None = None,
     ) -> Project | None:
         """Archive a project; see ``_archive``."""
-        if name == DEFAULT_PROJECT:
+        if is_stray_scope(name):
             return None
         return await self._write(
             lambda: self._archive(name, summary, description, unless_touched_since, commissions)
