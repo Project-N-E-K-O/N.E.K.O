@@ -20,6 +20,7 @@ from plugin.core.ui_manifest import (
     static_surface_url,
 )
 from plugin.sdk.shared.core.entry_runtime import resolve_entry_timeout
+from plugin.core.call_registry import CallLink, Origin, delivery_link
 from plugin.server.domain import IO_RUNTIME_ERRORS
 from plugin.server.domain.errors import ServerDomainError
 from plugin.sdk.shared.i18n import load_plugin_i18n_from_meta, resolve_i18n_refs
@@ -45,16 +46,9 @@ _HOSTED_TRANSLATIONS_DEFAULT_SOURCE_LOCALE = "en-US"
 _HOSTED_TSX_DEPENDENCIES_MAX_FILES = 32
 _HOSTED_TSX_DEPENDENCIES_MAX_BYTES = 512 * 1024
 _HOSTED_TSX_CODE_EXTENSIONS = (".tsx", ".ts", ".jsx", ".js")
-_PLUGIN_NOT_RUNNING_MESSAGES = {
-    "en": "The plugin is not running. Start the plugin before using this action.",
-    "zh-CN": "插件未运行。请先启动该插件，再执行这个操作。",
-    "zh-TW": "外掛未執行。請先啟動該外掛，再執行這個操作。",
-    "ja": "プラグインが実行されていません。先にプラグインを起動してから、この操作を実行してください。",
-    "ko": "플러그인이 실행 중이 아닙니다. 먼저 플러그인을 시작한 뒤 이 작업을 실행하세요.",
-    "es": "El plugin no está en ejecución. Inicia el plugin antes de usar esta acción.",
-    "pt": "O plugin não está em execução. Inicie o plugin antes de usar esta ação.",
-    "ru": "Плагин не запущен. Сначала запустите плагин, затем повторите действие.",
-}
+_PLUGIN_NOT_RUNNING_MESSAGE_EN = (
+    "The plugin is not running. Start the plugin before using this action."
+)
 
 
 def _resolve_hosted_entry_timeout(plugin_id: str, entry_id: str) -> float | None:
@@ -108,28 +102,6 @@ def _to_bool(value: object, *, default: bool) -> bool:
         if lowered in {"0", "false", "no", "off"}:
             return False
     return default
-
-
-def _hosted_plugin_not_running_message(locale: str | None) -> str:
-    normalized = str(locale or "").strip().replace("_", "-")
-    lowered = normalized.lower()
-    if lowered in {"zh-tw", "zh-hk", "zh-mo"} or (lowered.startswith("zh") and "hant" in lowered):
-        key = "zh-TW"
-    elif lowered.startswith("zh"):
-        key = "zh-CN"
-    elif lowered.startswith("ja"):
-        key = "ja"
-    elif lowered.startswith("ko"):
-        key = "ko"
-    elif lowered.startswith("es"):
-        key = "es"
-    elif lowered.startswith("pt"):
-        key = "pt"
-    elif lowered.startswith("ru"):
-        key = "ru"
-    else:
-        key = "en"
-    return _PLUGIN_NOT_RUNNING_MESSAGES[key]
 
 
 def _get_plugin_meta_sync(plugin_id: str) -> dict[str, object] | None:
@@ -502,6 +474,44 @@ def _plugin_root_from_meta(plugin_meta: Mapping[str, object]) -> Path | None:
         return Path(config_path_obj).parent.resolve()
     except Exception:
         return None
+
+
+def _hosted_surface_paths(plugin_id: str, plugin_meta: Mapping[str, object]) -> dict[str, str | None]:
+    """Read-only directories the hosted surface host may open for this plugin.
+
+    The plugin-manager host uses these to scope ``open-path`` requests; the
+    panel never supplies them. ``data_dir`` comes from the same SDK helper as
+    the plugin's own ``data_path()``. ``plugin_dir_unresolved`` is the same
+    directory before symlink resolution (e.g. a symlinked dev install, where
+    the plugin's ``__file__`` paths are unresolved); None when identical.
+    Does blocking file-system work: call it off the event loop.
+    """
+    plugin_root = _plugin_root_from_meta(plugin_meta)
+    plugin_root_unresolved: str | None = None
+    config_path_obj = plugin_meta.get("config_path")
+    if plugin_root is not None and isinstance(config_path_obj, str) and config_path_obj:
+        try:
+            unresolved = Path(config_path_obj).parent.absolute()
+            # ``absolute()`` keeps ``..``; the frontend folds it lexically,
+            # which differs from the OS once a symlink precedes it. Skip.
+            if ".." not in unresolved.parts and unresolved != plugin_root:
+                plugin_root_unresolved = str(unresolved)
+        except Exception:
+            plugin_root_unresolved = None
+    data_dir: str | None
+    try:
+        from types import SimpleNamespace
+
+        from plugin.sdk.shared.core.base_runtime import resolve_plugin_data_dir
+
+        data_dir = str(resolve_plugin_data_dir(SimpleNamespace(plugin_id=plugin_id)))
+    except Exception:
+        data_dir = None
+    return {
+        "plugin_dir": str(plugin_root) if plugin_root is not None else None,
+        "plugin_dir_unresolved": plugin_root_unresolved,
+        "data_dir": data_dir,
+    }
 
 
 def _resolve_hosted_tsx_relative_dependency(root: Path, from_path: Path, specifier: str) -> Path | None:
@@ -1595,6 +1605,7 @@ class PluginUiQueryService:
                     ).model_dump())
 
             plugin_i18n = load_plugin_i18n_from_meta(plugin_meta)
+            surface_paths = await asyncio.to_thread(_hosted_surface_paths, plugin_id, plugin_meta)
             resolved_locale = locale or "en"
             resolved_context = {
                 "plugin_id": plugin_id,
@@ -1607,6 +1618,7 @@ class PluginUiQueryService:
                 "actions": actions,
                 "entries": entries,
                 "config": config_snapshot,
+                "paths": surface_paths,
                 "warnings": warnings,
                 "i18n": {
                     "locale": resolved_locale,
@@ -1703,7 +1715,7 @@ class PluginUiQueryService:
                 )
                 raise ServerDomainError(
                     code="PLUGIN_NOT_RUNNING",
-                    message=_hosted_plugin_not_running_message(locale),
+                    message=_PLUGIN_NOT_RUNNING_MESSAGE_EN,
                     status_code=409,
                     details={"plugin_id": plugin_id, "message_key": "plugins.hostedUi.pluginNotRunning"},
                     log_level="debug",
@@ -1764,14 +1776,18 @@ class PluginUiQueryService:
                 hosted_run_id = uuid.uuid4().hex
                 if _card_context is not None:
                     trigger_context = dict(_card_context)
+                    trigger_context["channel"] = "chat_card"
+                else:
+                    trigger_context["channel"] = "ui"
                 trigger_context["run_id"] = hosted_run_id
                 trigger_args["_ctx"] = trigger_context
                 try:
-                    result = await host.trigger(
-                        resolved_action_id,
-                        trigger_args,
-                        timeout=entry_timeout,
-                    )
+                    with delivery_link(CallLink(Origin.of("ui_action", hosted_run_id))):
+                        result = await host.trigger(
+                            resolved_action_id,
+                            trigger_args,
+                            timeout=entry_timeout,
+                        )
                 except asyncio.CancelledError:
                     cancel_run = getattr(host, "cancel_run", None)
                     if callable(cancel_run):
@@ -1935,11 +1951,7 @@ class PluginUiQueryService:
                 "has_ui": has_ui,
                 "explicitly_registered": explicitly_registered,
                 "ui_path": f"/plugin/{plugin_id}/ui/" if has_ui else None,
-                "static_dir": (
-                    str(static_dir) if static_dir is not None
-                    and plugin_meta.get("source") != "development"
-                    and not plugin_meta.get("development_ref") else None
-                ),
+                "static_dir": str(static_dir) if static_dir is not None else None,
                 "static_files": static_files[:50],
                 "static_files_count": len(static_files),
             }

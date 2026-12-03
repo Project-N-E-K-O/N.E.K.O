@@ -61,8 +61,8 @@ What goes where (rule of thumb)
 -------------------------------
 * **Directory / file pickers** → Electron's `dialog` module (renderer
   → main IPC). For non-Electron contexts (raw `index.html` in browser,
-  CLI scripts) fall back to the platform-native bridges already in
-  `main_routers/storage_location_router.py`: PowerShell on Windows,
+  CLI scripts) fall back to the platform-native bridges in
+  `utils/native_directory.py`: PowerShell on Windows,
   osascript on macOS, zenity/kdialog/yad on Linux. None of those open
   Tk; they shell out to the OS dialog. If the native bridge fails,
   surface `_DirectoryPickerUnavailable` to the frontend and let the
@@ -197,14 +197,34 @@ class TkinterImportChecker(ast.NodeVisitor):
             )
 
 
-def _is_excluded(path: Path) -> bool:
-    parts = set(path.parts)
+def _relative_to_root(path: Path, scan_root: Path | None) -> Path | None:
+    for root in (REPO_ROOT, scan_root):
+        if root is None:
+            continue
+        try:
+            rel = path.relative_to(root)
+            if ".." not in rel.parts:
+                return Path(path.name) if root == scan_root and rel == Path(".") else rel
+        except ValueError:
+            pass
+        try:
+            rel = path.resolve().relative_to(root.resolve())
+            return Path(path.name) if root == scan_root and rel == Path(".") else rel
+        except (ValueError, OSError, RuntimeError):
+            pass
+    return None
+
+
+def _is_excluded(path: Path, scan_root: Path | None = None) -> bool:
+    rel_path = _relative_to_root(path, scan_root)
+    if rel_path is not None:
+        parts = set(rel_path.parts)
+        rel = rel_path.as_posix()
+    else:
+        parts = set(path.parts)
+        rel = path.as_posix()
     if parts & EXCLUDE_DIRS:
         return True
-    try:
-        rel = path.relative_to(REPO_ROOT).as_posix()
-    except ValueError:
-        rel = path.as_posix()
     if rel in EXCLUDE_FILES:
         return True
     for ex in EXCLUDE_DIRS:
@@ -216,11 +236,11 @@ def _is_excluded(path: Path) -> bool:
 def _iter_python_files(paths: Iterable[Path]) -> Iterator[Path]:
     for p in paths:
         if p.is_file():
-            if p.suffix == ".py" and not _is_excluded(p):
+            if p.suffix == ".py" and not _is_excluded(p, scan_root=p):
                 yield p
         elif p.is_dir():
             for f in sorted(p.rglob("*.py")):
-                if not _is_excluded(f):
+                if not _is_excluded(f, scan_root=p):
                     yield f
 
 
@@ -278,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
             "deployment, headless CI). Reach for Electron's `dialog` / "
             "`desktopCapturer` / a renderer-side React modal instead; if Electron "
             "isn't available in the context (raw browser, CLI script), use the "
-            "platform-native shell bridges in storage_location_router.py "
+            "platform-native shell bridges in utils/native_directory.py "
             "(PowerShell / osascript / zenity-kdialog-yad) and surface "
             "`_DirectoryPickerUnavailable` on failure rather than falling back to "
             "Tk. Past incident proving this matters: PR #1014's Windows tk "

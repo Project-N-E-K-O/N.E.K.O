@@ -26,6 +26,8 @@ call :unpack_live2d yui-origin
 if errorlevel 1 exit /b 1
 call :unpack_live2d yui-lolita
 if errorlevel 1 exit /b 1
+call :unpack_live2d yui-sister
+if errorlevel 1 exit /b 1
 
 rem --- 2. Plugin Manager (Vue) ---
 set "PM_DIR=%ROOT_DIR%\frontend\plugin-manager"
@@ -38,11 +40,13 @@ if not exist "%PM_DIR%" (
 
 echo [build_frontend] building plugin-manager...
 pushd "%PM_DIR%" >nul
-call npm ci
-if errorlevel 1 (
-  popd >nul
-  echo [build_frontend] npm ci failed for plugin-manager
-  exit /b 1
+if not exist "node_modules\.bin\vite.cmd" (
+  call npm ci
+  if errorlevel 1 (
+    popd >nul
+    echo [build_frontend] npm ci failed for plugin-manager
+    exit /b 1
+  )
 )
 call npm run build-only
 if errorlevel 1 (

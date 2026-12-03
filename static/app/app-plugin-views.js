@@ -171,7 +171,7 @@
         var tasksTab = document.getElementById('agent-content-tasks-tab');
         var taskData = window.AgentHUD._latestTasksData;
         var activeTasks = taskData && (taskData.tasks || []).filter(function (task) {
-            return task.status === 'running' || task.status === 'queued';
+            return task.status === 'running' || task.status === 'queued' || task.status === 'waiting_user';
         }).length || 0;
         tasksTab.textContent = t('tasksTab', 'Tasks') + (activeTasks ? ' · ' + activeTasks : '');
         tasksTab.setAttribute('aria-selected', String(!pluginSelected));

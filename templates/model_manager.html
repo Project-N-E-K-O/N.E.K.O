@@ -25,6 +25,7 @@
     <link rel="stylesheet" href="/static/css/tutorial-styles.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/model-profiler.css">
     <script src="/static/theme-manager.js"></script>
+    {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
 
 <body class="model-manager-page">
@@ -62,6 +63,16 @@
             <div id="upload-status" style="font-size:12px; color:#666; margin-top:4px;"></div>
         </div>
 
+        {% if model_workshop_enabled | default(false) %}
+        <!-- Reuse the existing import artwork; the original local import stays separate. -->
+        <section id="model-workshop-panel" class="control-group model-workshop-panel">
+            <button id="model-workshop-btn" class="btn btn-primary" data-workshop="start" type="button" data-i18n-title="modelWorkshop.title">
+                <img src="/static/icons/import_model_button_icon.png?v=1" class="import-icon" alt="" aria-hidden="true" draggable="false" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;">
+                <span class="round-stroke-text" data-i18n="modelWorkshop.title" data-text=""></span>
+            </button>
+        </section>
+        {% endif %}
+
         <div class="control-group">
             <div id="model-type-select-wrapper" style="position: relative;">
                 <button id="model-type-select-btn" class="btn btn-primary" type="button" data-i18n-title="live2d.modelType">
@@ -82,6 +93,7 @@
         </div>
 
         <div class="control-group" id="live2d-model-group">
+            <div id="pngtuber-model-picker" class="pngtuber-model-picker">
             <div id="live2d-model-select-wrapper" style="position: relative;">
                 <button id="live2d-model-select-btn" class="btn btn-primary" type="button" data-i18n-title="live2d.selectModel">
                     <img src="/static/icons/live2d_model_select_icon.png?v=1" data-i18n-alt="live2d.selectModel" class="live2d-model-select-icon" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;">
@@ -94,6 +106,12 @@
                     <!-- 下拉菜单项将动态生成 -->
                 </div>
             </div>
+                <button id="pngtuber-resource-action" class="btn" type="button" hidden aria-label="下载模型" data-i18n-aria="live2d.pngtuberDownload.download">
+                    <img src="/static/icons/pngtuber_download_button.svg?v=2" alt="" aria-hidden="true">
+                </button>
+            </div>
+            <p id="pngtuber-resource-status" role="status" hidden></p>
+            <div id="pngtuber-optional-models" hidden aria-hidden="true"></div>
         </div>
 
         <div class="control-group" id="vrm-model-group" style="display:none;">
@@ -633,6 +651,7 @@
     <script src="/static/live2d/live2d-emotion.js"></script>
     <script src="/static/live2d/live2d-model.js"></script>
     <script src="/static/avatar/avatar-touch-gestures.js"></script>
+    <script src="/static/avatar/avatar-click-shake.js"></script>
     <script src="/static/live2d/live2d-interaction.js"></script>
     <script src="/static/avatar/avatar-popup-common.js"></script>
     <script src="/static/avatar/avatar-ui-popup.js"></script>
@@ -689,6 +708,9 @@
     <script src="/static/js/model_manager/card-face.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/model_manager/path-request-fullscreen.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/model_manager/vrm-emotion-source.js?v={{ static_asset_version | default('0') }}"></script>
+    {% if model_workshop_enabled | default(false) %}
+    <script src="/static/js/model_manager/model-workshop.js?v={{ static_asset_version | default('0') }}"></script>
+    {% endif %}
     <script src="/static/js/model_manager/page-controller.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/model_manager/background-model-drag.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/model_manager/window-lifecycle.js?v={{ static_asset_version | default('0') }}"></script>
@@ -766,6 +788,7 @@
             }
         });
     </script>
+<script src="/static/js/model_manager/pngtuber-downloads.js?v={{ static_asset_version | default('0') }}"></script>
 </body>
 
 </html>

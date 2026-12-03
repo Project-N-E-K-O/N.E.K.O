@@ -1,9 +1,16 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
+{% set is_avatar_drag_hint = request.query_params.get('nekoToastHost') == 'avatar-drag-hint' %}
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>N.E.K.O. Toast</title>
+    {% if is_avatar_drag_hint %}
+    <style>
+        html, body { margin: 0; overflow: hidden; background: transparent; pointer-events: none; }
+    </style>
+    <script defer src="/static/avatar/avatar-multiscreen-drag-hint.js?v={{ static_asset_version }}"></script>
+    {% else %}
     <link rel="stylesheet" href="/static/css/index.css">
     <link rel="stylesheet" href="/static/css/dark-mode.css">
     <!-- i18next 加载器（复用 index.html 的 i18n 基础设施） -->
@@ -21,8 +28,11 @@
             pointer-events: auto;
         }
     </style>
+    {% endif %}
+    {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
 <body>
+    {% if not is_avatar_drag_hint %}
     <!-- Status toast（复用 index.css 中的 #status-toast 样式） -->
     <div id="status-toast"></div>
 
@@ -397,6 +407,23 @@
             }, 450);
             textEl._copyFeedbackTimer = feedbackTimer;
         }
+        // ===== 状态提示送达回执 =====
+        // 桌面壳把页面的 showStatusToast 单向转发到本窗口，发送方拿不到送达结果。
+        // 这里在真正显示后经同源 BroadcastChannel 回执一次，发送方（如首次贴边提示）
+        // 据此确认已显示，没收到就补发。只在 show 定时器真正触发时发：定时器到点前被
+        // 清空或被下一条替换的提示从未显示，不能回执。
+        var STATUS_TOAST_SHOWN_CHANNEL = 'neko-status-toast-shown';
+        var statusToastShownChannel = null;
+        function announceStatusToastShown(message) {
+            if (!message || !String(message).trim()) return;
+            try {
+                if (!statusToastShownChannel && typeof BroadcastChannel === 'function') {
+                    statusToastShownChannel = new BroadcastChannel(STATUS_TOAST_SHOWN_CHANNEL);
+                }
+                if (statusToastShownChannel) statusToastShownChannel.postMessage({ message: String(message) });
+            } catch (_) {}
+        }
+
         function showStatusToast(message, duration) {
             if (duration == null) duration = 3000;
             if (!message || !message.trim()) {
@@ -478,6 +505,7 @@
             showTimer = setTimeout(function() {
                 statusToast.classList.add('show');
                 showTimer=null;
+                announceStatusToastShown(message);
                 trackCompactStatusInputRegionThroughTransition();
                 startStatusPointerTracking();
             }, 10);
@@ -864,5 +892,6 @@
         console.log('[Toast] 页面初始化完成');
     })();
     </script>
+    {% endif %}
 </body>
 </html>

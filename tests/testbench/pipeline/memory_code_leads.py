@@ -42,7 +42,7 @@ MECHANICAL_LEAD_CODES: dict[str, dict[str, Any]] = {
            "suspect_modules": ["memory/reflection/promotion.py",
                                "memory/reflection/promotion_merge.py"]},
     "D4": {"strength": "high",
-           "suspect_modules": ["memory/facts.py (删除路径)",
+           "suspect_modules": ["memory/facts/forget_archive.py (删除路径)",
                                "memory/reflection/persistence.py"]},
     "E2": {"strength": "medium",
            "suspect_modules": ["memory/embeddings.py",
@@ -68,8 +68,10 @@ _MISSING_EVIDENCE: dict[str, list[str]] = {
     "EVT-DUP": ["事件 append/reconcile 路径是否重复写入同一 event_id"],
 }
 
-#: events.ndjson scan ceiling. Main program compacts around 10k lines; scanning
-#: beyond this ⇒ ``evt_status="truncated"`` (LESSONS §7.24 resource-limit UX).
+#: events.ndjson scan ceiling. The main program's background compaction normally
+#: keeps a journal around 512 KiB or less (applied history beyond a 7-day /
+#: 256 KiB window is pruned); scanning beyond this ⇒ ``evt_status="truncated"``
+#: (LESSONS §7.24 resource-limit UX).
 _EVT_SCAN_MAX_LINES = 20000
 
 
@@ -127,7 +129,7 @@ def _id_dup_leads(character: str, warnings: list[str]) -> list[dict[str, Any]]:
             else:
                 seen.add(rid)
 
-    _scan_flat("facts.json", "memory/facts.py")
+    _scan_flat("facts.json", "memory/facts/persistence.py")
     _scan_flat("reflections.json", "memory/reflection/persistence.py")
 
     # persona.json = {entity: {"facts": [{"id": ...}]}}; ids live nested.

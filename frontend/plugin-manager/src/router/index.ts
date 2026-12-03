@@ -3,7 +3,7 @@
  */
 import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
-import { i18n } from '@/i18n'
+import { ensurePluginConsentMessages, i18n, withinConsentGate } from '@/i18n'
 import { watch } from 'vue'
 
 const routes: RouteRecordRaw[] = [
@@ -13,18 +13,41 @@ const routes: RouteRecordRaw[] = [
     children: [
       {
         path: '',
+        name: 'Home',
+        component: () => import('@/views/PowerHome.vue'),
+        meta: {
+          titleKey: 'power.nav.home'
+        }
+      },
+      // What the plugins have of their own, below "Plugins" in the sidebar.
+      // The underscore keeps them apart from a plugin's id (`plugins/:id`).
+      {
+        path: 'plugins/_overview',
         name: 'Dashboard',
         component: () => import('@/views/Dashboard.vue'),
         meta: {
-          titleKey: 'nav.dashboard'
+          titleKey: 'power.nav.overview'
         }
+      },
+      {
+        path: 'plugins/_privacy',
+        name: 'PrivacyOverview',
+        component: () => import('@/views/PrivacyOverview.vue'),
+        meta: { titleKey: 'nav.privacy', pluginConsent: true },
+      },
+      {
+        path: 'plugins/_forge',
+        name: 'PluginAuthoring',
+        component: () => import('@/views/PluginAuthoring.vue'),
+        meta: { titleKey: 'authoring.title' },
       },
       {
         path: 'plugins',
         name: 'PluginList',
         component: () => import('@/views/PluginList.vue'),
         meta: {
-          titleKey: 'nav.plugins'
+          titleKey: 'nav.plugins',
+          pluginConsent: true
         }
       },
       {
@@ -32,7 +55,48 @@ const routes: RouteRecordRaw[] = [
         name: 'PluginDetail',
         component: () => import('@/views/PluginDetail.vue'),
         meta: {
-          titleKey: 'plugins.pluginDetail'
+          titleKey: 'plugins.pluginDetail',
+          pluginConsent: true
+        }
+      },
+      {
+        path: 'familiars/space',
+        name: 'FamiliarSpace',
+        component: () => import('@/views/FamiliarSpace.vue'),
+        meta: {
+          titleKey: 'power.space.title'
+        }
+      },
+      {
+        path: 'familiars/commissions',
+        name: 'Commissions',
+        component: () => import('@/views/CommissionList.vue'),
+        meta: {
+          titleKey: 'power.commissions.title'
+        }
+      },
+      {
+        path: 'familiars/commissions/:id',
+        name: 'CommissionDetail',
+        component: () => import('@/views/CommissionDetail.vue'),
+        meta: {
+          titleKey: 'power.commissions.detail.title'
+        }
+      },
+      {
+        path: 'familiars/mcp',
+        name: 'McpTools',
+        component: () => import('@/views/McpTools.vue'),
+        meta: {
+          titleKey: 'power.mcp.title'
+        }
+      },
+      {
+        path: 'familiars/runtime',
+        name: 'FamiliarRuntime',
+        component: () => import('@/views/FamiliarRuntime.vue'),
+        meta: {
+          titleKey: 'power.runtime.title'
         }
       },
       {
@@ -68,7 +132,8 @@ const routes: RouteRecordRaw[] = [
         name: 'PackageManager',
         component: () => import('@/views/PackageManager.vue'),
         meta: {
-          titleKey: 'nav.packageManager'
+          titleKey: 'nav.packageManager',
+          pluginConsent: true
         }
       },
       {
@@ -95,13 +160,17 @@ const routes: RouteRecordRaw[] = [
           titleKey: 'nav.adapterUI'
         }
       },
+      // Where the forge used to be: links and the page's own navigation
+      // still point here, with the project they name.
       {
-        path: 'development',
-        name: 'Development',
-        component: () => import('@/views/Development.vue'),
-        meta: {
-          titleKey: 'development.title'
-        }
+        path: 'workbench',
+        redirect: (to) => ({ path: '/plugins/_forge', query: to.query }),
+      },
+      {
+        path: 'workbench/feedback',
+        name: 'MarketFeedback',
+        component: () => import('@/views/MarketFeedback.vue'),
+        meta: { titleKey: 'marketFeedback.title' },
       },
       {
         path: ':pathMatch(.*)*',
@@ -126,6 +195,20 @@ router.beforeEach((to, from, next) => {
   }
 
   next()
+})
+
+// Pages that show the plugins' consent words (`meta.pluginConsent`) open once
+// those words have loaded; they are not part of the first screen.
+// The wait is bounded: a slow or failing load never holds a page for long; the
+// words still merge when they arrive, and the reactive text follows.
+router.beforeResolve(async (to) => {
+  if (!to.matched.some((record) => record.meta.pluginConsent)) return
+  try {
+    await withinConsentGate(ensurePluginConsentMessages(), undefined)
+  } catch (error) {
+    // The page still opens; the i18n missing handler retries the words.
+    console.warn('[router] plugin consent words failed to load', error)
+  }
 })
 
 watch(i18n.global.locale, () => {

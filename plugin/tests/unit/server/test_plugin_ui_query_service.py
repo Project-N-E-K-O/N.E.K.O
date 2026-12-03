@@ -15,8 +15,7 @@ from plugin.server.application.plugins import ui_query_service as ui_query_modul
 from plugin.server.application.plugins.ui_query_service import (
     _build_plugin_list_actions_from_meta,
     _get_static_ui_config_from_meta,
-    _hosted_plugin_not_running_message,
-    _PLUGIN_NOT_RUNNING_MESSAGES,
+    _PLUGIN_NOT_RUNNING_MESSAGE_EN,
     PluginUiQueryService,
 )
 
@@ -158,6 +157,62 @@ def test_surface_context_includes_config_snapshot_only_with_permission(monkeypat
     assert context["config"]["value"]["feature"] == {"enabled": True}
     assert context["config"]["readonly"] is True
     assert context["actions"] == []
+
+
+def test_surface_context_reports_host_open_path_roots(monkeypatch, tmp_path) -> None:
+    plugin_dir = tmp_path / "demo_plugin"
+    plugin_dir.mkdir()
+    config_path = plugin_dir / "plugin.toml"
+    config_path.write_text("[plugin]\nid='demo'\n", encoding="utf-8")
+    storage_root = tmp_path / "storage"
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(storage_root))
+    plugin_ui = normalize_plugin_ui_manifest(
+        {"plugin": {"ui": {"panel": [{"id": "main", "entry": "ui/panel.tsx"}]}}},
+        plugin_id="demo",
+    )
+    with state.acquire_plugins_write_lock():
+        previous = state.plugins.get("demo")
+        state.plugins["demo"] = {
+            "id": "demo",
+            "config_path": str(config_path),
+            "plugin_ui": plugin_ui,
+            "entries": [],
+        }
+    try:
+        context = asyncio.run(PluginUiQueryService().get_surface_context("demo", kind="panel", surface_id="main"))
+    finally:
+        with state.acquire_plugins_write_lock():
+            if previous is None:
+                state.plugins.pop("demo", None)
+            else:
+                state.plugins["demo"] = previous
+
+    assert context["paths"] == {
+        "plugin_dir": str(plugin_dir.resolve()),
+        "plugin_dir_unresolved": None,
+        "data_dir": str(storage_root.resolve() / "plugins" / "demo" / "data"),
+    }
+
+
+def test_surface_paths_also_report_a_symlinked_plugin_dir(tmp_path) -> None:
+    real_dir = tmp_path / "real_plugin"
+    real_dir.mkdir()
+    (real_dir / "plugin.toml").write_text("[plugin]\nid='demo'\n", encoding="utf-8")
+    link_dir = tmp_path / "linked_plugin"
+    try:
+        link_dir.symlink_to(real_dir, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+
+    paths = ui_query_module._hosted_surface_paths("demo", {"config_path": str(link_dir / "plugin.toml")})
+
+    assert paths["plugin_dir"] == str(real_dir.resolve())
+    assert paths["plugin_dir_unresolved"] == str(link_dir)
+
+    dotted = ui_query_module._hosted_surface_paths(
+        "demo", {"config_path": str(link_dir / ".." / "linked_plugin" / "plugin.toml")},
+    )
+    assert dotted["plugin_dir_unresolved"] is None
 
 
 def test_surface_source_includes_same_plugin_relative_dependencies(tmp_path) -> None:
@@ -1191,34 +1246,24 @@ def test_call_surface_action_localizes_plugin_not_running(tmp_path) -> None:
 
     assert exc_info.value.code == "PLUGIN_NOT_RUNNING"
     assert exc_info.value.status_code == 409
-    assert exc_info.value.message == "插件未运行。请先启动该插件，再执行这个操作。"
+    assert exc_info.value.message == _PLUGIN_NOT_RUNNING_MESSAGE_EN
+    assert exc_info.value.details.get("message_key") == "plugins.hostedUi.pluginNotRunning"
 
 
-@pytest.mark.parametrize(
-    ("locale", "expected_key"),
-    [
-        ("zh-CN", "zh-CN"),
-        ("zh-Hans", "zh-CN"),
-        ("zh", "zh-CN"),
-        ("zh-TW", "zh-TW"),
-        ("zh-HK", "zh-TW"),
-        ("zh-MO", "zh-TW"),
-        ("zh-Hant", "zh-TW"),
-        ("zh-Hant-TW", "zh-TW"),
-        ("zh_Hant", "zh-TW"),
-        ("ja-JP", "ja"),
-        ("ko", "ko"),
-        ("es-ES", "es"),
-        ("pt-BR", "pt"),
-        ("ru", "ru"),
-        ("en-US", "en"),
-        ("fr-FR", "en"),
-        (None, "en"),
-        ("", "en"),
-    ],
-)
-def test_hosted_plugin_not_running_message_locale_mapping(locale, expected_key) -> None:
-    assert _hosted_plugin_not_running_message(locale) == _PLUGIN_NOT_RUNNING_MESSAGES[expected_key]
+def test_plugin_not_running_message_exists_in_all_plugin_manager_locales() -> None:
+    from pathlib import Path
+
+    locales_dir = (
+        Path(__file__).resolve().parents[4]
+        / "frontend"
+        / "plugin-manager"
+        / "src"
+        / "i18n"
+        / "locales"
+    )
+    for lang in ("zh-CN", "zh-TW", "en-US", "ja", "ko", "ru", "es", "pt"):
+        text = (locales_dir / f"{lang}.ts").read_text(encoding="utf-8")
+        assert "pluginNotRunning:" in text, lang
 
 
 def test_surface_source_excludes_entry_from_dependency_byte_budget(tmp_path, monkeypatch) -> None:
@@ -1382,3 +1427,41 @@ def test_surface_context_reports_provider_failure_as_warning(tmp_path) -> None:
         if warning.get("code") == "ui_context_failed"
     ]
     assert any("not found" in str(message) for message in messages)
+
+
+def test_call_surface_action_authoritatively_tags_channel_in_ctx(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(ui_query_module, "_resolve_hosted_entry_timeout", lambda *_args: 10.0)
+    captured_contexts: list[dict[str, object]] = []
+
+    class _CapturingHost(_BrokenContextHost):
+        async def trigger(self, entry_id: str, args: dict[str, object], timeout: float | None = None) -> object:
+            captured_contexts.append(dict(args.get("_ctx") or {}))
+            return await super().trigger(entry_id, args, timeout=timeout)
+
+    restore = _install_demo_plugin(tmp_path, _CapturingHost(), permissions=["action:call"])
+    try:
+        asyncio.run(
+            PluginUiQueryService().call_surface_action(
+                "demo",
+                action_id="ping",
+                args={"_ctx": {"channel": "run", "lanlan_name": "Alice"}},
+                kind="panel",
+                surface_id="main",
+            )
+        )
+        asyncio.run(
+            PluginUiQueryService().call_surface_action(
+                "demo",
+                action_id="ping",
+                args={},
+                _card_context={"card_id": "c1", "channel": "ui"},
+            )
+        )
+    finally:
+        restore()
+
+    assert len(captured_contexts) == 2
+    assert captured_contexts[0]["channel"] == "ui"
+    assert captured_contexts[0]["lanlan_name"] == "Alice"
+    assert captured_contexts[1]["channel"] == "chat_card"
+    assert captured_contexts[1]["card_id"] == "c1"

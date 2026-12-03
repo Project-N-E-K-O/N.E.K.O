@@ -8,10 +8,9 @@ from fastapi import HTTPException
 
 from plugin.core.state import state
 from plugin.logging_config import get_logger
-from plugin.server.application.plugins.development import registration_for_plugin_sync
 from plugin.server.domain import RUNTIME_ERRORS
 from plugin.server.domain.errors import ServerDomainError
-from plugin.server.infrastructure.config_merge import deep_merge
+from plugin.server.infrastructure.config_merge import RESERVED_TOP_LEVEL_SECTIONS, deep_merge
 from plugin.server.infrastructure.config_paths import get_plugin_config_path
 from plugin.server.infrastructure.config_resolver import resolve_plugin_config
 from plugin.server.infrastructure.config_profiles import (
@@ -120,7 +119,15 @@ def _normalize_profile_name(profile_name: object) -> str:
             status_code=400,
             details={},
         )
-    return profile_name.strip()
+    normalized = profile_name.strip()
+    if "/" in normalized or "\\" in normalized or "\x00" in normalized or normalized in {".", ".."}:
+        raise ServerDomainError(
+            code="INVALID_ARGUMENT",
+            message="Invalid profile_name",
+            status_code=400,
+            details={},
+        )
+    return normalized
 
 
 def _application_state_sync(
@@ -182,16 +189,6 @@ def _application_state_sync(
 
 def _current_owner_config_path_sync(plugin_id: str) -> Path | None:
     """Resolve the current registry owner without consulting the host itself."""
-    try:
-        registration = registration_for_plugin_sync(plugin_id)
-    except Exception:
-        # A stale development registration must fence the old host out of
-        # application-state comparisons. Ordinary plugins return ``None`` from
-        # the registration helper and continue through registry metadata.
-        return None
-    if registration is not None:
-        return (registration.source_dir / "plugin.toml").resolve()
-
     with state.acquire_plugins_read_lock():
         metadata = state.plugins.get(plugin_id)
     candidate = metadata.get("config_path") if isinstance(metadata, Mapping) else None
@@ -496,7 +493,7 @@ class ConfigQueryService:
 
         merged_config: dict[str, object] = dict(base_config)
         for key, value in overlay_config.items():
-            if key == "plugin":
+            if key == "plugin" or key in RESERVED_TOP_LEVEL_SECTIONS:
                 continue
             current_value = merged_config.get(key)
             if isinstance(current_value, dict) and isinstance(value, dict):

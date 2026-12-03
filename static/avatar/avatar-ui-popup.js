@@ -15,6 +15,17 @@ const AVATAR_POPUP_HOVER_BRIDGE_PADDING_PX = 18;
 const AVATAR_CHARACTER_MANAGER_WINDOW_WIDTH = 1240;
 const AVATAR_CHARACTER_MANAGER_WINDOW_HEIGHT = 940;
 
+// Proactive chat / vision interval defaults are owned by app-state.js (window.appConst).
+// These literals are display-only fallbacks for pages that don't load app-state.js and
+// must match it (guarded by tests/unit/test_proactive_interval_defaults_static.py).
+const AVATAR_POPUP_FALLBACK_PROACTIVE_CHAT_INTERVAL = 15;
+const AVATAR_POPUP_FALLBACK_PROACTIVE_VISION_INTERVAL = 10;
+
+function getAvatarPopupDefaultInterval(constKey, fallback) {
+    const value = window.appConst ? window.appConst[constKey] : undefined;
+    return Number.isFinite(value) ? value : fallback;
+}
+
 function isAvatarFramedSettingsWindowUrl(finalUrl) {
     return typeof finalUrl === 'string'
         && (
@@ -23,6 +34,8 @@ function isAvatarFramedSettingsWindowUrl(finalUrl) {
             || finalUrl.startsWith('/api_key')
             || finalUrl.startsWith('/voice_identity')
             || finalUrl.startsWith('/memory_browser')
+            || finalUrl.startsWith('/emote_maker')
+            || finalUrl.startsWith('/settings/theme-packages')
         );
 }
 
@@ -76,6 +89,244 @@ function hideAvatarVoiceIdentityEntryWhenDisabled(menuItem) {
             }
         })
         .catch(() => { });
+}
+
+// 本地截图保存开关：仅在后端确认当前为本机直连（/api/screenshot/available）时显示，
+// 远程 / 代理部署保持隐藏，不展示不可用或未知状态的开关。
+const SCREENSHOT_LOCAL_SAVE_ENTRY_ATTR = 'data-neko-screenshot-local-save-entry';
+const SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY = 'nekoScreenshotLocalSaveSync';
+const SCREENSHOT_LOCAL_SAVE_TIMEOUT_MS = 15000;
+
+const screenshotLocalSaveState = {
+    available: false,
+    enabled: false,
+    hydrated: false,
+    saving: false,
+    pendingRefreshAfterSave: false,
+    mutationSeq: 0,
+    refreshSeq: 0,
+    refreshPromise: null
+};
+
+function getScreenshotLocalSaveEntries() {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') {
+        return [];
+    }
+    return Array.from(document.querySelectorAll(`[${SCREENSHOT_LOCAL_SAVE_ENTRY_ATTR}]`));
+}
+
+function syncScreenshotLocalSaveEntry(entry) {
+    if (!entry) return;
+    const isVisible = screenshotLocalSaveState.available === true;
+    const isChecked = isVisible && screenshotLocalSaveState.enabled === true;
+    const isSaving = screenshotLocalSaveState.saving === true;
+    entry.style.display = isVisible ? '' : 'none';
+    const checkbox = typeof entry.querySelector === 'function'
+        ? entry.querySelector('input[type="checkbox"]')
+        : null;
+    if (checkbox) {
+        checkbox.checked = isChecked;
+        checkbox.disabled = isSaving;
+    }
+    entry.setAttribute('aria-disabled', isSaving ? 'true' : 'false');
+    entry.setAttribute('tabIndex', isSaving ? '-1' : '0');
+    entry.style.opacity = isSaving ? '0.5' : '1';
+    const cursor = isSaving ? 'default' : 'pointer';
+    entry.style.cursor = cursor;
+    if (typeof entry.querySelector === 'function') {
+        const indicator = entry.querySelector('[role="presentation"]');
+        const label = entry.querySelector('label');
+        if (indicator) indicator.style.cursor = cursor;
+        if (label) label.style.cursor = cursor;
+    }
+    if (typeof entry._nekoUpdateSettingsToggleStyle === 'function') {
+        entry._nekoUpdateSettingsToggleStyle();
+    } else if (checkbox && typeof checkbox.updateStyle === 'function') {
+        checkbox.updateStyle();
+    }
+}
+
+function syncScreenshotLocalSaveEntries() {
+    getScreenshotLocalSaveEntries().forEach(syncScreenshotLocalSaveEntry);
+}
+
+function notifyScreenshotLocalSaveChanged(enabled) {
+    const normalized = enabled === true;
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        try {
+            window.dispatchEvent(new CustomEvent('neko-screenshot-local-save-changed', {
+                detail: { enabled: normalized }
+            }));
+        } catch (_) { /* ignore */ }
+    }
+    try {
+        if (typeof localStorage !== 'undefined' && localStorage && typeof localStorage.setItem === 'function') {
+            localStorage.setItem(
+                SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY,
+                JSON.stringify({ enabled: normalized, ts: Date.now() })
+            );
+        }
+    } catch (_) { /* ignore storage quota or privacy restrictions */ }
+}
+
+function refreshScreenshotLocalSaveToggles(options) {
+    if (typeof fetch !== 'function') {
+        return Promise.resolve(screenshotLocalSaveState);
+    }
+    if (screenshotLocalSaveState.saving) {
+        screenshotLocalSaveState.pendingRefreshAfterSave = true;
+        return Promise.resolve(screenshotLocalSaveState);
+    }
+    const force = !!(options && options.force === true);
+    if (!force && screenshotLocalSaveState.refreshPromise) {
+        return screenshotLocalSaveState.refreshPromise;
+    }
+
+    const seqAtStart = screenshotLocalSaveState.mutationSeq;
+    const reqSeq = ++screenshotLocalSaveState.refreshSeq;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller
+        ? setTimeout(() => { controller.abort(); }, SCREENSHOT_LOCAL_SAVE_TIMEOUT_MS)
+        : null;
+
+    const inFlight = fetch('/api/screenshot/available', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: controller ? controller.signal : undefined
+    })
+        .then((response) => {
+            if (!response || !response.ok) return null;
+            return response.json().catch(() => null);
+        })
+        .then((parsed) => {
+            if (!parsed || typeof parsed !== 'object') return screenshotLocalSaveState;
+            if (
+                screenshotLocalSaveState.saving
+                || screenshotLocalSaveState.mutationSeq !== seqAtStart
+                || screenshotLocalSaveState.refreshSeq !== reqSeq
+            ) {
+                return screenshotLocalSaveState;
+            }
+            screenshotLocalSaveState.available = parsed.available === true;
+            screenshotLocalSaveState.enabled = screenshotLocalSaveState.available && parsed.enabled === true;
+            screenshotLocalSaveState.hydrated = true;
+            syncScreenshotLocalSaveEntries();
+            return screenshotLocalSaveState;
+        })
+        .catch(() => screenshotLocalSaveState)
+        .finally(() => {
+            if (timer) clearTimeout(timer);
+            if (screenshotLocalSaveState.refreshPromise === inFlight) {
+                screenshotLocalSaveState.refreshPromise = null;
+            }
+        });
+
+    screenshotLocalSaveState.refreshPromise = inFlight;
+    return inFlight;
+}
+
+function showScreenshotLocalSaveUpdateFailedToast() {
+    if (typeof window === 'undefined' || typeof window.showStatusToast !== 'function') return;
+    const fallback = '保存截图到本地设置更新失败，请稍后重试';
+    const message = typeof window.t === 'function'
+        ? window.t('settings.toggles.screenshotLocalSaveFailed', fallback)
+        : fallback;
+    window.showStatusToast(message, 3000);
+}
+
+function updateScreenshotLocalSaveSetting(nextEnabled) {
+    if (typeof fetch !== 'function' || screenshotLocalSaveState.saving || !screenshotLocalSaveState.available) {
+        syncScreenshotLocalSaveEntries();
+        return Promise.resolve(false);
+    }
+
+    const targetEnabled = nextEnabled === true;
+    const previousEnabled = screenshotLocalSaveState.enabled;
+    screenshotLocalSaveState.mutationSeq += 1;
+    screenshotLocalSaveState.pendingRefreshAfterSave = false;
+    screenshotLocalSaveState.saving = true;
+    screenshotLocalSaveState.enabled = targetEnabled;
+    syncScreenshotLocalSaveEntries();
+
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller
+        ? setTimeout(() => { controller.abort(); }, SCREENSHOT_LOCAL_SAVE_TIMEOUT_MS)
+        : null;
+
+    return fetch('/api/screenshot/settings', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: targetEnabled }),
+        signal: controller ? controller.signal : undefined
+    })
+        .then((response) => {
+            return response.json()
+                .catch(() => null)
+                .then((parsed) => ({ response, parsed }));
+        })
+        .then(({ response, parsed }) => {
+            if (response && response.ok && parsed && parsed.success === true) {
+                screenshotLocalSaveState.available = true;
+                screenshotLocalSaveState.enabled = typeof parsed.enabled === 'boolean'
+                    ? parsed.enabled
+                    : targetEnabled;
+                screenshotLocalSaveState.hydrated = true;
+                notifyScreenshotLocalSaveChanged(screenshotLocalSaveState.enabled);
+                return true;
+            }
+            screenshotLocalSaveState.enabled = previousEnabled;
+            if (response && response.status === 403 && parsed && parsed.error === 'local_access_required') {
+                screenshotLocalSaveState.available = false;
+            }
+            showScreenshotLocalSaveUpdateFailedToast();
+            return false;
+        })
+        .catch(() => {
+            screenshotLocalSaveState.enabled = previousEnabled;
+            showScreenshotLocalSaveUpdateFailedToast();
+            return false;
+        })
+        .finally(() => {
+            if (timer) clearTimeout(timer);
+            const shouldRefresh = screenshotLocalSaveState.pendingRefreshAfterSave === true;
+            screenshotLocalSaveState.pendingRefreshAfterSave = false;
+            screenshotLocalSaveState.saving = false;
+            syncScreenshotLocalSaveEntries();
+            if (shouldRefresh && getScreenshotLocalSaveEntries().length > 0) {
+                void refreshScreenshotLocalSaveToggles({ force: true });
+            }
+        });
+}
+
+if (typeof window !== 'undefined') {
+    window.nekoScreenshotLocalSaveSettings = Object.freeze({
+        ENTRY_ATTR: SCREENSHOT_LOCAL_SAVE_ENTRY_ATTR,
+        STORAGE_SYNC_KEY: SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY,
+        refresh: refreshScreenshotLocalSaveToggles,
+        setEnabled: updateScreenshotLocalSaveSetting,
+        getState: () => ({
+            available: screenshotLocalSaveState.available,
+            enabled: screenshotLocalSaveState.enabled,
+            hydrated: screenshotLocalSaveState.hydrated,
+            saving: screenshotLocalSaveState.saving
+        })
+    });
+    if (typeof window.addEventListener === 'function') {
+        window.addEventListener('neko-avatar-popup-opening', (event) => {
+            const detail = event && event.detail;
+            if (detail && detail.buttonId === 'settings' && getScreenshotLocalSaveEntries().length > 0) {
+                syncScreenshotLocalSaveEntries();
+                void refreshScreenshotLocalSaveToggles({ force: true });
+            }
+        });
+        window.addEventListener('storage', (event) => {
+            if (event && event.key === SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY && getScreenshotLocalSaveEntries().length > 0) {
+                void refreshScreenshotLocalSaveToggles({ force: true });
+            }
+        });
+    }
 }
 
 function clearAvatarSidePanelHoverState(panel) {
@@ -387,16 +638,10 @@ function injectPopupStyles(prefix) {
  * 创建弹出框（按 buttonId 区分类型）
  */
 function createPopup(manager, prefix, buttonId) {
-    // 去重守卫：如果同 ID 弹窗已存在，先移除旧的及其侧面板
+    // 幂等守卫：同 ID 弹窗已存在时直接复用，避免销毁按钮闭包引用的原节点及其侧面板
     const existingPopup = document.getElementById(`${prefix}-popup-${buttonId}`);
     if (existingPopup) {
-        const existingId = existingPopup.id;
-        document.querySelectorAll(`[data-neko-sidepanel-owner="${existingId}"]`).forEach(panel => {
-            clearAvatarSidePanelHoverState(panel);
-            panel.remove();
-        });
-        if (existingPopup._hideTimeoutId) { clearTimeout(existingPopup._hideTimeoutId); }
-        existingPopup.remove();
+        return existingPopup;
     }
 
     const popup = document.createElement('div');
@@ -526,12 +771,19 @@ function createSettingsPopupContent(manager, prefix, popup) {
     }
 
     const settingsToggles = [
-        { id: 'proactive-chat', label: window.t ? window.t('settings.toggles.proactiveChat') : '主动搭话', labelKey: 'settings.toggles.proactiveChat', storageKey: 'proactiveChatEnabled', hasInterval: true, intervalKey: 'proactiveChatInterval', defaultInterval: 15, controlStyle: 'slider' },
-        { id: 'proactive-vision', label: window.t ? window.t('settings.toggles.proactiveVision') : '隐私模式', labelKey: 'settings.toggles.proactiveVision', tooltipKey: 'settings.toggles.proactiveVisionTooltip', storageKey: 'proactiveVisionEnabled', hasInterval: true, intervalKey: 'proactiveVisionInterval', defaultInterval: 15, inverted: true, controlStyle: 'slider' }
+        { id: 'proactive-chat', label: window.t ? window.t('settings.toggles.proactiveChat') : '主动搭话', labelKey: 'settings.toggles.proactiveChat', storageKey: 'proactiveChatEnabled', hasInterval: true, intervalKey: 'proactiveChatInterval', defaultInterval: getAvatarPopupDefaultInterval('DEFAULT_PROACTIVE_CHAT_INTERVAL', AVATAR_POPUP_FALLBACK_PROACTIVE_CHAT_INTERVAL), controlStyle: 'slider' },
+        { id: 'proactive-vision', label: window.t ? window.t('settings.toggles.proactiveVision') : '隐私模式', labelKey: 'settings.toggles.proactiveVision', tooltipKey: 'settings.toggles.proactiveVisionTooltip', storageKey: 'proactiveVisionEnabled', hasInterval: true, intervalKey: 'proactiveVisionInterval', defaultInterval: getAvatarPopupDefaultInterval('DEFAULT_PROACTIVE_VISION_INTERVAL', AVATAR_POPUP_FALLBACK_PROACTIVE_VISION_INTERVAL), inverted: true, controlStyle: 'slider' },
+        { id: 'capture-self-ui-mask', label: window.t ? window.t('settings.toggles.captureSelfUiMask') : '截图遮住聊天记录', labelKey: 'settings.toggles.captureSelfUiMask', tooltipKey: 'settings.toggles.captureSelfUiMaskTooltip', storageKey: 'captureSelfUiMaskEnabled', controlStyle: 'slider' },
+        { id: 'screenshot-local-save', label: window.t ? window.t('settings.toggles.screenshotLocalSave') : '保存截图到本地', labelKey: 'settings.toggles.screenshotLocalSave', tooltipKey: 'settings.toggles.screenshotLocalSaveTooltip', controlStyle: 'slider' }
     ];
 
     settingsToggles.forEach(toggle => {
         const toggleItem = manager._createSettingsToggleItem(toggle);
+        if (toggle.id === 'screenshot-local-save') {
+            toggleItem.setAttribute(SCREENSHOT_LOCAL_SAVE_ENTRY_ATTR, '');
+            syncScreenshotLocalSaveEntry(toggleItem);
+            void refreshScreenshotLocalSaveToggles();
+        }
         popup.appendChild(toggleItem);
 
         if (toggle.hasInterval) {
@@ -687,6 +939,8 @@ function dispatchAvatarPopupNavigateEvent(item, finalUrl, windowName, source) {
 function createSettingsMenuButton(manager, prefix, config) {
     const btn = document.createElement('div');
     btn.className = `${prefix}-settings-menu-item`;
+    btn.tabIndex = 0;
+    btn.setAttribute('role', 'button');
     markAvatarPopupActionElement(btn, 'settings-menu');
     setAvatarPopupActionDebugMetadata(btn, config, 'settings-button');
     var btnAnchorId = createMenuAnchorId(prefix, config && config.id);
@@ -1066,6 +1320,14 @@ function createCharacterSettingsSidePanel(manager, prefix) {
 function createSidePanelMenuItem(manager, prefix, item) {
     const menuItem = document.createElement('div');
     menuItem.id = `${prefix}-sidepanel-${item.id}`;
+    menuItem.setAttribute('role', 'button');
+    menuItem.tabIndex = 0;
+    menuItem.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        event.stopPropagation();
+        menuItem.click();
+    });
     markAvatarPopupActionElement(menuItem, 'sidepanel-menu');
     setAvatarPopupActionDebugMetadata(menuItem, item, 'sidepanel-menu');
     Object.assign(menuItem.style, {
@@ -1184,6 +1446,8 @@ function createSidePanelMenuItem(manager, prefix, item) {
                         windowName = 'neko_voice_identity';
                     } else if (typeof finalUrl === 'string' && finalUrl.startsWith('/memory_browser')) {
                         windowName = 'neko_memory_browser';
+                    } else if (typeof finalUrl === 'string' && finalUrl.startsWith('/emote_maker')) {
+                        windowName = 'neko_emote_maker';
                     }
                     features = getAvatarNavigationWindowFeatures(finalUrl);
                 }
@@ -1507,7 +1771,9 @@ function createAnimationSettingsSidePanel(manager, prefix) {
     };
     checkbox.updateStyle = updateRowStyle;
     updateRowStyle();
-    checkbox.addEventListener('change', updateRowStyle);
+    // Looked up at call time: updateStyle is replaced below once the switch
+    // and the mode row exist.
+    checkbox.addEventListener('change', () => checkbox.updateStyle());
 
     const label = document.createElement('span');
     label.textContent = window.t ? window.t('settings.toggles.mouseTracking') : '跟踪鼠标';
@@ -1526,9 +1792,7 @@ function createAnimationSettingsSidePanel(manager, prefix) {
     const handleTrackingChange = () => {
         const enabled = !checkbox.checked;
         checkbox.checked = enabled;
-        updateRowStyle();
-        updateTrackingModeToggleState();
-        trackingClickArea.setAttribute('aria-checked', String(enabled));
+        checkbox.updateStyle();
         // 必须先跑回调写 window.mouseTrackingEnabled，再 save——saveSettings 是从该
         // 全局变量读值落盘的，顺序反了会把切换前的旧值持久化（刷新后看着像被重置）
         if (typeof manager._onMouseTrackingToggle === 'function') {
@@ -1607,6 +1871,15 @@ function createAnimationSettingsSidePanel(manager, prefix) {
 
     // 初始化跟踪模式按钮状态
     updateTrackingModeToggleState();
+
+    // Popup re-sync (createSettingsPopupShowSync) sets checkbox.checked and
+    // calls updateStyle: keep the switch's aria-checked and the mode row's
+    // enabled state in step with it, as handleTrackingChange does.
+    checkbox.updateStyle = () => {
+        updateRowStyle();
+        trackingClickArea.setAttribute('aria-checked', String(checkbox.checked));
+        updateTrackingModeToggleState();
+    };
 
     const handleModeChange = () => {
         if (checkbox.checked !== true) return;
@@ -1712,6 +1985,68 @@ function createAnimationSettingsSidePanel(manager, prefix) {
     });
 
     trackingRow.appendChild(hoverFadeRow);
+
+    // ── 点击模型原地颤动反馈开关 ──
+    const clickShakeRow = document.createElement('div');
+    Object.assign(clickShakeRow.style, trackingToggleRowStyle);
+
+    const clickShakeCheckbox = document.createElement('input');
+    clickShakeCheckbox.type = 'checkbox';
+    clickShakeCheckbox.style.display = 'none';
+    // 以颤动模块的判定为准：没加载 app-settings.js 的页面也能读到已存的设置；默认开启
+    const isClickShakeEnabled = () => (window.NekoAvatarClickShake
+        ? window.NekoAvatarClickShake.isEnabled()
+        : window.modelClickShakeEnabled !== false);
+    clickShakeCheckbox.checked = isClickShakeEnabled();
+
+    const {
+        indicator: clickShakeIndicator,
+        updateStyle: updateClickShakeIndicatorStyle
+    } = manager._createCheckIndicator();
+    Object.assign(clickShakeIndicator.style, { width: '20px', height: '20px', flexShrink: '0' });
+
+    const updateClickShakeRowStyle = () => {
+        updateClickShakeIndicatorStyle(clickShakeCheckbox.checked);
+        updateTrackingToggleRowBackground(clickShakeRow, clickShakeCheckbox.checked);
+        clickShakeRow.setAttribute('aria-checked', String(clickShakeCheckbox.checked));
+    };
+    clickShakeCheckbox.updateStyle = updateClickShakeRowStyle;
+
+    const clickShakeLabel = document.createElement('span');
+    clickShakeLabel.textContent = window.t ? window.t('settings.toggles.modelClickShake') : '点击颤动反馈';
+    clickShakeLabel.setAttribute('data-i18n', 'settings.toggles.modelClickShake');
+    Object.assign(clickShakeLabel.style, { userSelect: 'none', fontSize: '12px', flex: '1' });
+
+    clickShakeRow.appendChild(clickShakeCheckbox);
+    clickShakeRow.appendChild(clickShakeIndicator);
+    clickShakeRow.appendChild(clickShakeLabel);
+    bindTrackingToggleRowHover(clickShakeRow, () => clickShakeCheckbox.checked);
+    updateClickShakeRowStyle();
+
+    const handleClickShakeChange = () => {
+        // 按实际值切换：别的窗口改过设置时，面板显示可能还没刷新
+        const enabled = !isClickShakeEnabled();
+        clickShakeCheckbox.checked = enabled;
+        window.modelClickShakeEnabled = enabled;
+        updateClickShakeRowStyle();
+        if (typeof window.saveNEKOSettings === 'function') window.saveNEKOSettings();
+    };
+
+    clickShakeRow.addEventListener('click', (e) => {
+        e.stopPropagation();
+        handleClickShakeChange();
+    });
+    clickShakeRow.setAttribute('role', 'switch');
+    clickShakeRow.tabIndex = 0;
+    clickShakeRow.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            handleClickShakeChange();
+        }
+    });
+
+    trackingRow.appendChild(clickShakeRow);
 
     // ── 锻造券掉落动画与音效开关 ──
     const forgeDropEffectsRow = document.createElement('div');
@@ -1834,6 +2169,14 @@ function createAnimationSettingsSidePanel(manager, prefix) {
 
     trackingRow.appendChild(communityEntryRow);
 
+    // 面板只建一次；每次展开前按实际值刷新点击颤动开关
+    const originalExpand = container._expand;
+    container._expand = () => {
+        clickShakeCheckbox.checked = isClickShakeEnabled();
+        updateClickShakeRowStyle();
+        originalExpand();
+    };
+
     document.body.appendChild(container);
     return container;
 }
@@ -1863,7 +2206,7 @@ function createSidePanelContainer(manager, prefix, options = {}) {
     container.setAttribute('data-neko-sidepanel', '');
     const getInteractionGuardDelay = () => {
         const sidePanelType = container.getAttribute('data-neko-sidepanel-type') || '';
-        if (sidePanelType === 'agent-user-plugin-actions' || sidePanelType === 'agent-openclaw-actions') {
+        if (sidePanelType === 'agent-user-plugin-actions') {
             return 220;
         }
         return 0;
@@ -2084,7 +2427,6 @@ function attachSidePanelHover(manager, prefix, anchorEl, sidePanel) {
 
         return [
             'agent-user-plugin-actions',
-            'agent-openclaw-actions',
             'chat-settings',
             'animation-settings',
             'cat-settings',
@@ -2128,7 +2470,8 @@ function attachSidePanelHover(manager, prefix, anchorEl, sidePanel) {
     sidePanel._stopHoverPointerTracking = stopPointerTracking;
 
     const isHoveringAnchorOrPanel = () => {
-        return anchorEl.matches(':hover') || sidePanel.matches(':hover');
+        return anchorEl.matches(':hover, :focus-visible') || sidePanel.matches(':hover, :focus-visible')
+            || Boolean(sidePanel.querySelector(':focus-visible'));
     };
 
     const isPointerInTransferBridge = () => {
@@ -2210,6 +2553,27 @@ function attachSidePanelHover(manager, prefix, anchorEl, sidePanel) {
     };
 
     anchorEl.addEventListener('mouseenter', expandPanel);
+    const focusPanel = () => {
+        expandPanel();
+        if (isTutorialHoverDisabled()) return;
+        sidePanel.querySelector('button, input, select, a[href], [tabindex="0"]')?.focus();
+    };
+    anchorEl.addEventListener('keydown', (event) => {
+        if (event.target !== anchorEl || !['Enter', ' ', 'ArrowRight'].includes(event.key)) return;
+        if (event.key !== 'ArrowRight' && anchorEl.getAttribute('role') === 'switch') return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        focusPanel();
+    }, true);
+    sidePanel.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        sidePanel._collapse();
+        anchorEl.focus();
+    });
+    anchorEl.addEventListener('focusout', collapsePanel);
+    sidePanel.addEventListener('focusout', collapsePanel);
     anchorEl.addEventListener('mousemove', rememberPointerPosition);
     anchorEl.addEventListener('mouseleave', collapsePanel);
     sidePanel.addEventListener('mouseenter', () => {
@@ -2773,6 +3137,10 @@ function createSettingsToggleItem(manager, prefix, toggle) {
         checkbox.checked = window.proactiveChatEnabled;
     } else if (toggle.id === 'proactive-vision' && typeof window.proactiveVisionEnabled !== 'undefined') {
         checkbox.checked = toggle.inverted ? !window.proactiveVisionEnabled : window.proactiveVisionEnabled;
+    } else if (toggle.id === 'capture-self-ui-mask' && typeof window.captureSelfUiMaskEnabled !== 'undefined') {
+        checkbox.checked = window.captureSelfUiMaskEnabled !== false;
+    } else if (toggle.id === 'screenshot-local-save') {
+        checkbox.checked = screenshotLocalSaveState.available === true && screenshotLocalSaveState.enabled === true;
     } else if (toggle.id === 'fullscreen-tracking' && typeof window.live2dFullscreenTrackingEnabled !== 'undefined') {
         checkbox.checked = window.live2dFullscreenTrackingEnabled;
     } else if (toggle.id === 'auto-cat' && window.nekoAutoGoodbye && typeof window.nekoAutoGoodbye.isAutoCatEnabled === 'function') {
@@ -2860,12 +3228,13 @@ function createSettingsToggleItem(manager, prefix, toggle) {
 
     const updateStyle = () => {
         const enabledByDependency = updateDependentToggleState();
+        const isInteractive = enabledByDependency && !checkbox.disabled;
         const isChecked = checkbox.checked;
-        const hovered = toggleItem.matches(':hover');
+        const hovered = typeof toggleItem.matches === 'function' && toggleItem.matches(':hover');
         toggleItem.setAttribute('aria-checked', isChecked ? 'true' : 'false');
         indicator.setAttribute('aria-checked', isChecked ? 'true' : 'false');
         updateIndicatorStyle(isChecked);
-        toggleItem.style.background = enabledByDependency && hovered
+        toggleItem.style.background = isInteractive && hovered
             ? (isChecked
                 ? 'var(--neko-popup-selected-hover, rgba(68,183,254,0.15))'
                 : 'var(--neko-popup-hover-subtle, rgba(68,183,254,0.08))')
@@ -2963,6 +3332,21 @@ function createSettingsToggleItem(manager, prefix, toggle) {
             } else if (!isChecked && typeof window.stopProactiveChatSchedule === 'function') {
                 window.stopProactiveChatSchedule();
             }
+            // Proactive vision (voice-call viewing, text-chat screenshots) needs
+            // this switch too; acquire the stream on this click, since it was
+            // released when the switch went off and later captures never prompt.
+            if (isChecked && typeof window.acquireProactiveVisionAfterUserEnable === 'function') {
+                window.acquireProactiveVisionAfterUserEnable();
+            }
+        } else if (toggle.id === 'capture-self-ui-mask') {
+            // Read by app-capture-mask.js on every frame; other windows pick
+            // it up through the shared settings snapshot (storage event).
+            window.captureSelfUiMaskEnabled = isChecked;
+            if (typeof window.saveNEKOSettings === 'function') {
+                window.saveNEKOSettings();
+            }
+        } else if (toggle.id === 'screenshot-local-save') {
+            void updateScreenshotLocalSaveSetting(isChecked);
         } else if (toggle.id === 'proactive-vision') {
             const visionEnabled = toggle.inverted ? !isChecked : isChecked;
             window.proactiveVisionEnabled = visionEnabled;
@@ -2970,13 +3354,19 @@ function createSettingsToggleItem(manager, prefix, toggle) {
                 window.saveNEKOSettings();
             }
             if (visionEnabled) {
-                if (typeof window.acquireProactiveVisionStream === 'function') {
-                    window.acquireProactiveVisionStream();
+                // Same click entry as the two switches: it prefetches the screen
+                // stream only when something will use it (speech heartbeat or
+                // text-chat screenshots), skips an open manual-share picker or
+                // a pending acquisition, and sends a frame once it arrives.
+                if (typeof window.acquireProactiveVisionAfterUserEnable === 'function') {
+                    window.acquireProactiveVisionAfterUserEnable();
                 }
                 if (typeof window.resetProactiveChatBackoff === 'function') {
                     window.resetProactiveChatBackoff();
                 }
-                if (typeof window.isRecording !== 'undefined' && window.isRecording) {
+                if (typeof window.isRecording !== 'undefined' && window.isRecording
+                    && typeof window.canProactiveVisionRunDuringSpeech === 'function'
+                    && window.canProactiveVisionRunDuringSpeech() === true) {
                     if (typeof window.startProactiveVisionDuringSpeech === 'function') {
                         window.startProactiveVisionDuringSpeech();
                     }
@@ -3289,6 +3679,10 @@ const AvatarPopupMixin = {
                                 windowName = 'neko_voice_identity';
                             } else if (typeof finalUrl === 'string' && finalUrl.startsWith('/memory_browser')) {
                                 windowName = 'neko_memory_browser';
+                            } else if (typeof finalUrl === 'string' && finalUrl.startsWith('/emote_maker')) {
+                                windowName = 'neko_emote_maker';
+                            } else if (typeof finalUrl === 'string' && finalUrl.startsWith('/settings/theme-packages')) {
+                                windowName = 'neko_theme_packages';
                             }
                             features = getAvatarNavigationWindowFeatures(finalUrl);
                         }
@@ -3326,7 +3720,7 @@ const AvatarPopupMixin = {
 
         // 新增的核心方法
         ManagerProto.showPopup = function (buttonId, popup) {
-            const isVisible = popup.style.display === 'flex';
+            const isVisible = popup.style.display === 'flex' && !popup._hideTimeoutId;
             const popupUi = window.AvatarPopupUI || null;
             if (typeof popup._showToken !== 'number') popup._showToken = 0;
 
@@ -3534,6 +3928,9 @@ const AvatarPopupMixin = {
                 { id: 'memory', label: window.t ? window.t('settings.menu.memoryBrowser') : '记忆浏览', labelKey: 'settings.menu.memoryBrowser', icon: '/static/icons/memory_icon.png', action: 'navigate', url: '/memory_browser' },
             ];
 
+            if (document.getElementById('neko-theme-package')) {
+                settingsItems.push({ id: 'theme-packages', label: window.t ? window.t('themePackages.title') : '主题包', labelKey: 'themePackages.title', icon: '/static/favicon.ico', action: 'navigate', url: '/settings/theme-packages' });
+            }
             settingsItems.forEach(item => {
                 const menuItem = this._createMenuItem(item);
                 popup.appendChild(menuItem);

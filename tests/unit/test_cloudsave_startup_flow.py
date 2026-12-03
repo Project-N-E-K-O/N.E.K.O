@@ -104,7 +104,6 @@ def test_launcher_disables_cloudsave_when_local_state_directory_fails(monkeypatc
         "report_startup_failure",
         lambda message, show_dialog=True: reported_failures.append((message, show_dialog)),
     )
-    monkeypatch.setattr(launcher, "_ensure_playwright_browsers", lambda: None)
     monkeypatch.setattr(launcher, "_should_use_merged_mode", lambda: False)
     monkeypatch.setattr(launcher, "SERVERS", [{"name": "Main Server", "process": None}])
     monkeypatch.setattr(launcher, "start_server", lambda server: True)
@@ -336,11 +335,26 @@ def test_launcher_env_override_beats_default_process_mode(monkeypatch):
     assert launcher._should_use_merged_mode() is False
 
 
+@contextmanager
+def _preserve_module_namespaces(*modules):
+    """Restore full module namespaces after an in-process ``importlib.reload``."""
+    snapshots = [(module, dict(vars(module))) for module in modules]
+    try:
+        yield
+    finally:
+        for module, snapshot in snapshots:
+            for name in [n for n in vars(module) if n not in snapshot]:
+                delattr(module, name)
+            for name, value in snapshot.items():
+                setattr(module, name, value)
+
+
 @pytest.mark.unit
 def test_runtime_config_reload_preserves_negotiated_fallback_ports(monkeypatch):
     from launcher_core import runtime as launcher
 
     network_config = launcher.importlib.import_module("config.network")
+    original_csrf_token = launcher.config_module.AUTOSTART_CSRF_TOKEN
     selected_ports = {
         "MAIN_SERVER_PORT": 53111,
         "MEMORY_SERVER_PORT": 53112,
@@ -349,36 +363,43 @@ def test_runtime_config_reload_preserves_negotiated_fallback_ports(monkeypatch):
     }
     stale_ports = {name: port - 1000 for name, port in selected_ports.items()}
 
-    for module in (network_config, launcher.config_module):
-        for name, port in stale_ports.items():
-            monkeypatch.setattr(module, name, port)
-        monkeypatch.setattr(module, "INSTANCE_ID", "stale-instance")
-        monkeypatch.setattr(module, "USER_PLUGIN_BASE", "http://127.0.0.1:52116")
-        monkeypatch.setattr(module, "AUTOSTART_ALLOWED_ORIGINS", ())
+    with _preserve_module_namespaces(network_config, launcher.config_module):
+        for module in (network_config, launcher.config_module):
+            for name, port in stale_ports.items():
+                setattr(module, name, port)
+            setattr(module, "INSTANCE_ID", "stale-instance")
+            setattr(module, "AUTOSTART_CSRF_TOKEN", "stale-csrf")
+            setattr(module, "USER_PLUGIN_BASE", "http://127.0.0.1:52116")
+            setattr(module, "AUTOSTART_ALLOWED_ORIGINS", ())
 
-    monkeypatch.setattr(launcher, "INSTANCE_ID", "stale-instance")
-    monkeypatch.setattr(launcher, "MAIN_SERVER_PORT", stale_ports["MAIN_SERVER_PORT"])
-    monkeypatch.setattr(launcher, "MEMORY_SERVER_PORT", stale_ports["MEMORY_SERVER_PORT"])
-    monkeypatch.setattr(launcher, "TOOL_SERVER_PORT", stale_ports["TOOL_SERVER_PORT"])
-    monkeypatch.setenv("NEKO_INSTANCE_ID", "fallback-instance")
-    for name, port in selected_ports.items():
-        monkeypatch.setenv(f"NEKO_{name}", str(port))
-
-    launcher._reload_runtime_config_from_env()
-
-    for module in (network_config, launcher.config_module):
+        monkeypatch.setattr(launcher, "INSTANCE_ID", "stale-instance")
+        monkeypatch.setattr(launcher, "MAIN_SERVER_PORT", stale_ports["MAIN_SERVER_PORT"])
+        monkeypatch.setattr(launcher, "MEMORY_SERVER_PORT", stale_ports["MEMORY_SERVER_PORT"])
+        monkeypatch.setattr(launcher, "TOOL_SERVER_PORT", stale_ports["TOOL_SERVER_PORT"])
+        monkeypatch.delenv("NEKO_AUTOSTART_CSRF_TOKEN", raising=False)
+        monkeypatch.setenv("NEKO_INSTANCE_ID", "fallback-instance")
         for name, port in selected_ports.items():
-            assert getattr(module, name) == port
-        assert module.INSTANCE_ID == "fallback-instance"
-        assert module.USER_PLUGIN_BASE == "http://127.0.0.1:53116"
-        assert f"http://127.0.0.1:{selected_ports['MAIN_SERVER_PORT']}" in (
-            module.AUTOSTART_ALLOWED_ORIGINS
-        )
+            monkeypatch.setenv(f"NEKO_{name}", str(port))
 
-    assert launcher.INSTANCE_ID == "fallback-instance"
-    assert launcher.MAIN_SERVER_PORT == selected_ports["MAIN_SERVER_PORT"]
-    assert launcher.MEMORY_SERVER_PORT == selected_ports["MEMORY_SERVER_PORT"]
-    assert launcher.TOOL_SERVER_PORT == selected_ports["TOOL_SERVER_PORT"]
+        launcher._reload_runtime_config_from_env()
+
+        for module in (network_config, launcher.config_module):
+            for name, port in selected_ports.items():
+                assert getattr(module, name) == port
+            assert module.INSTANCE_ID == "fallback-instance"
+            assert module.AUTOSTART_CSRF_TOKEN == "fallback-instance"
+            assert module.USER_PLUGIN_BASE == "http://127.0.0.1:53116"
+            assert f"http://127.0.0.1:{selected_ports['MAIN_SERVER_PORT']}" in (
+                module.AUTOSTART_ALLOWED_ORIGINS
+            )
+
+        assert launcher.INSTANCE_ID == "fallback-instance"
+        assert launcher.MAIN_SERVER_PORT == selected_ports["MAIN_SERVER_PORT"]
+        assert launcher.MEMORY_SERVER_PORT == selected_ports["MEMORY_SERVER_PORT"]
+        assert launcher.TOOL_SERVER_PORT == selected_ports["TOOL_SERVER_PORT"]
+
+    assert network_config.AUTOSTART_CSRF_TOKEN == original_csrf_token
+    assert launcher.config_module.AUTOSTART_CSRF_TOKEN == original_csrf_token
 
 
 @pytest.mark.unit
@@ -1333,7 +1354,6 @@ def test_launcher_main_schedules_restart_for_storage_restart_requested_during_st
     monkeypatch.setattr(launcher, "setup_job_object", lambda: None)
     monkeypatch.setattr(launcher, "_resolve_storage_layout_for_launch", lambda: {})
     monkeypatch.setattr(launcher, "_prepare_cloudsave_runtime_for_launch", lambda: {})
-    monkeypatch.setattr(launcher, "_ensure_playwright_browsers", lambda: None)
     monkeypatch.setattr(launcher, "_should_use_merged_mode", lambda: False)
     monkeypatch.setattr(launcher, "emit_frontend_event", lambda *args, **kwargs: None)
     monkeypatch.setattr(

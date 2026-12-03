@@ -29,9 +29,96 @@
   var loadingRefreshRevision = 0;
   var invitationSnapshotRevision = 0;
   var presenceRefreshInFlight = false;
+  var presenceResyncRequested = 0;
+  var presenceResyncApplied = 0;
+  var presenceResyncAttempts = 0;
+  var presenceResyncTimer = null;
+  var presenceResyncNextAt = 0;
   var presencePushRevision = 0;
   var presencePushRevisions = new Map();
   var dismissedRecommendationIds = new Set();
+  var invitationOwnerSnapshot = null;
+  var ownerAccountLoadPending = false;
+  var recommendationCachedAt = 0;
+  var correctedPresenceGeneration = -1;
+  var legacyTimers = [];
+  var invitationExpiryTimer = 0;
+  function realtimeInvitations() { return !!(invitationOwnerSnapshot && invitationOwnerSnapshot.realtimeEnabled); }
+  function scheduleInvitationExpiry() {
+    clearTimeout(invitationExpiryTimer);
+    if (!realtimeInvitations()) return;
+    var deadlines = Array.from(state.invitations.values()).map(function (i) { return Number(i.expiresAt) * 1000; })
+      .filter(function (time) { return time > Date.now(); });
+    if (!deadlines.length) return;
+    invitationExpiryTimer = setTimeout(function () {
+      state.invitations.forEach(function (i, id) { if (invitationExpired(i)) state.invitations.delete(id); });
+      saveInvitations(); render(); scheduleInvitationExpiry();
+    }, Math.min(2147483647, Math.min.apply(null, deadlines) - Date.now() + 1));
+  }
+  function applyOwnerSnapshot(snapshot) {
+    if (!snapshot || !Number.isSafeInteger(snapshot.generation)
+        || invitationOwnerSnapshot && snapshot.generation < invitationOwnerSnapshot.generation) return;
+    var accountChanged = invitationOwnerSnapshot && (snapshot.accountKey !== invitationOwnerSnapshot.accountKey
+      || invitationOwnerSnapshot.realtimeEnabled && !snapshot.realtimeEnabled && !snapshot.replicaValid);
+    invitationOwnerSnapshot = snapshot;
+    if (accountChanged) {
+      ownerAccountLoadPending = true;
+      ++openGeneration; ++hubRefreshRevision; appliedRefreshRevision = hubRefreshRevision;
+      state.incoming = null; state.invitations.clear(); state.friends = []; state.recommendations = [];
+      state.accountId = ''; state.account = null; state.loggedIn = false;
+      state.restoredAccountId = ''; recommendationCachedAt = 0; correctedPresenceGeneration = -1;
+    }
+    if (!realtimeInvitations()) {
+      startLegacyTimers();
+      if (ownerAccountLoadPending && state.open) {
+        ownerAccountLoadPending = false;
+        void refreshOpenPanel(openGeneration);
+      }
+      return;
+    }
+    legacyTimers.forEach(function (id) { clearInterval(id); }); legacyTimers = [];
+    clearTimeout(incomingDeliveryTimer); incomingDeliveryKey = '';
+    var items = Array.isArray(snapshot.items) ? snapshot.items : [];
+    var incoming = items.find(function (i) { return i.actionable; });
+    state.incoming = incoming ? normalizeIncoming({ id: incoming.id, visit_id: incoming.visit_id,
+      actor_id: incoming.sender_id, actor_display_name: incoming.sender_display_name,
+      actor_avatar_url: incoming.sender_avatar_url, expires_at: new Date(incoming.expires_at).getTime() / 1000 }) : null;
+    state.invitations.forEach(function (invitation, id) {
+      // An invitation deadline cannot end an already connected visit. Those
+      // rows belong to the visit lifecycle until its ended event arrives.
+      if (invitation.invitationId && ['joining', 'awaiting_accept', 'active', 'wrap_up', 'ending'].indexOf(invitation.phase) === -1
+          && !items.some(function (i) { return i.id === invitation.invitationId; })) state.invitations.delete(id);
+    });
+    items.filter(function (i) { return i.sender_id === snapshot.accountId; }).forEach(function (i) {
+      var old = state.invitations.get(i.recipient_id);
+      if (['declined', 'cancelled', 'expired'].indexOf(i.status) !== -1) {
+        if (old && old.visitId === i.visit_id) {
+          state.invitations.delete(i.recipient_id);
+          window.dispatchEvent(new CustomEvent('neko-social-invite-response', {
+            detail: { visitId: i.visit_id, accepted: false }
+          }));
+        }
+      } else if (i.status === 'pending' || i.status === 'accepted' && old) {
+        if (old && old.visitId !== i.visit_id) return;
+        state.invitations.set(i.recipient_id, Object.assign({}, old || {}, {
+          invitationId: i.id, visitId: i.visit_id,
+          phase: i.status === 'accepted' && (!old || old.phase === 'invite_ready') ? 'joining' : old && old.phase || 'invite_ready',
+          expiresAt: new Date(i.expires_at).getTime() / 1000,
+          displayName: i.recipient_display_name || old && old.displayName || '', avatarUrl: i.recipient_avatar_url || ''
+        }));
+      }
+    });
+    saveInvitations(); scheduleInvitationExpiry(); render();
+    if (ownerAccountLoadPending && state.open) {
+      ownerAccountLoadPending = false;
+      void refreshOpenPanel(openGeneration);
+    }
+    else if (state.open && snapshot.synced && correctedPresenceGeneration !== snapshot.generation && state.loggedIn) {
+      // Presence deltas cannot add/remove mutuals. Reconcile the roster once
+      // per stream generation, without invitations or recommendation ranking.
+      correctedPresenceGeneration = snapshot.generation; void refresh(true);
+    }
+  }
 
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -75,8 +162,9 @@
     var fallback = el('span', 'neko-social-hub-avatar is-hue');
     fallback.style.setProperty('--neko-avatar-hue', String(hue));
     fallback.setAttribute('role', 'img');
-    fallback.setAttribute('aria-label', displayName || '喵友');
-    fallback.textContent = Array.from(String(displayName || '喵').trim())[0] || '喵';
+    fallback.setAttribute('aria-label', displayName || tr('visit.socialHub.friendFallback', '喵友'));
+    var defaultChar = tr('visit.socialHub.avatarFallbackChar', '喵');
+    fallback.textContent = Array.from(String(displayName || defaultChar).trim())[0] || defaultChar;
     return fallback;
   }
   function button(label, className, handler) {
@@ -142,6 +230,7 @@
     if (body && body.detail === 'community_login_required') return tr('visit.socialHub.loginRequired', '请先在 N.E.K.O 设置里登录喵宇宙');
     if (body && body.detail === 'mutual_follow_required') return tr('visit.socialHub.mutualRequired', '你们已不再互相关注，无法发送邀请');
     if (body && body.detail === 'target_offline') return tr('visit.socialHub.targetOffline', '对方当前离线，暂时不能邀请');
+    if (body && body.detail === 'invitation_capacity_reached') return tr('visit.socialHub.invitationCapacity', '当前邀请较多，请稍后再试');
     if (body && body.detail === 'community_unavailable') return tr('visit.socialHub.communityUnavailable', '暂时连不上喵宇宙，稍后再试一次');
     if (body && body.detail === 'user_relationship_blocked') return tr('visit.socialHub.followBlocked', '当前关系无法关注这位用户');
     return fallback;
@@ -151,9 +240,10 @@
     if (['online', 'away', 'offline'].indexOf(presenceStatus) === -1) {
       presenceStatus = item && item.online === true ? 'online' : 'offline';
     }
+    var rawName = String(item && (item.display_name || item.username) || '');
     return {
       id: String(item && item.id || ''),
-      displayName: String(item && (item.display_name || item.username) || '喵友'),
+      get displayName() { return rawName || tr('visit.socialHub.friendFallback', '喵友'); },
       avatarUrl: String(item && item.avatar_url || ''),
       online: item && item.online === true,
       presenceStatus: presenceStatus,
@@ -164,9 +254,10 @@
     if (!item || !item.id) return null;
     var presenceStatus = String(item.presence_status || 'online');
     if (['online', 'away', 'invisible'].indexOf(presenceStatus) === -1) presenceStatus = 'online';
+    var rawName = String(item.display_name || item.username || '');
     return {
       id: String(item.id),
-      displayName: String(item.display_name || item.username || '我'),
+      get displayName() { return rawName || tr('visit.socialHub.selfFallback', '我'); },
       username: String(item.username || ''),
       avatarUrl: String(item.avatar_url || ''),
       presenceStatus: presenceStatus
@@ -176,9 +267,10 @@
     if (!item || !item.id) return null;
     var reason = String(item.reason || 'active_user');
     if (['active_user', 'liked_you', 'recent_follower'].indexOf(reason) === -1) reason = 'active_user';
+    var rawName = String(item.display_name || item.username || '');
     return {
       id: String(item.id),
-      displayName: String(item.display_name || item.username || '喵友'),
+      get displayName() { return rawName || tr('visit.socialHub.friendFallback', '喵友'); },
       username: String(item.username || ''),
       avatarUrl: String(item.avatar_url || ''),
       reason: reason,
@@ -187,13 +279,15 @@
   }
   function normalizeIncoming(item) {
     if (!item || (!item.visit_id && !item.invite_code)) return null;
+    var rawName = String(item.actor_display_name || '');
     return {
       id: String(item.id || ''),
       actorId: String(item.actor_id || ''),
-      displayName: String(item.actor_display_name || '喵友'),
+      get displayName() { return rawName || tr('visit.socialHub.friendFallback', '喵友'); },
       avatarUrl: String(item.actor_avatar_url || ''),
       visitId: String(item.visit_id || ''),
       inviteCode: String(item.invite_code || ''),
+      visitMode: item.visit_mode === 'cat' ? 'cat' : 'model',
       expiresAt: Number(item.expires_at) || 0
     };
   }
@@ -238,6 +332,8 @@
         if (!friendId || !phase || !restoredVisitId || invitationExpired(item)) return;
         state.invitations.set(friendId, {
           visitId: restoredVisitId, phase: phase,
+          visitMode: item && item.visitMode === 'cat' ? 'cat' : 'model',
+          ...(typeof item.invitationId === 'string' ? { invitationId: item.invitationId } : {}),
           expiresAt: Number(item.expiresAt) || 0,
           displayName: String(item.displayName || ''),
           avatarUrl: String(item.avatarUrl || '')
@@ -252,6 +348,7 @@
     if (!invitation) state.invitations.delete(friendId);
     else state.invitations.set(friendId, invitation);
     saveInvitations();
+    scheduleInvitationExpiry();
   }
 
   function activeInvitation(exceptFriendId) {
@@ -315,6 +412,7 @@
     });
     if (changed) {
       saveInvitations();
+      scheduleInvitationExpiry();
       render();
     }
   }
@@ -370,6 +468,7 @@
   }
 
   function deliverIncomingToChat(attempt) {
+    if (!social() || realtimeInvitations()) return;
     if (standalone || !state.incoming || !state.incoming.visitId) return;
     var incoming = state.incoming;
     var key = incoming.id + ':' + incoming.visitId;
@@ -390,6 +489,7 @@
       actor_id: incoming.actorId,
       display_name: incoming.displayName,
       visit_id: incoming.visitId,
+      visit_mode: incoming.visitMode,
       expires_at: incoming.expiresAt
     })).then(function (delivered) {
       if (delivered) return;
@@ -406,6 +506,8 @@
   }
 
   function applyInvitationSnapshot(body, revision) {
+    if (!social()) return false;
+    if (realtimeInvitations()) return false;
     if (revision < invitationSnapshotRevision) return false;
     invitationSnapshotRevision = revision;
     body = body || {};
@@ -432,14 +534,23 @@
     var refreshGeneration = openGeneration;
     var refreshRevision = ++hubRefreshRevision;
     var presenceRevisionAtStart = presencePushRevision;
+    var presenceResyncAtStart = presenceResyncRequested;
+    var ownerAccountAtStart = invitationOwnerSnapshot && invitationOwnerSnapshot.accountKey;
+    var realtime = realtimeInvitations();
+    if (realtime) ownerAccountLoadPending = false;
+    // Follow/dismiss and presence correction never recalculate recommendations.
+    var requestRecommendations = !realtime || state.open && !silent
+      && (!recommendationCachedAt || Date.now() - recommendationCachedAt >= 300000);
     if (!silent) {
       loadingRefreshRevision = refreshRevision;
       state.loading = true;
       render();
     }
     try {
-      var response = await fetch('/api/community/visit-hub', { credentials: 'same-origin' });
+      var response = await fetch('/api/community/visit-hub' + (realtime
+        ? '?include_recommendations=' + requestRecommendations + '&include_invitations=false' : ''), { credentials: 'same-origin' });
       var body = await json(response);
+      if (invitationOwnerSnapshot && invitationOwnerSnapshot.accountKey !== ownerAccountAtStart) return;
       // 登录态失效按“未登录”处理，引导重新登录，而不是显示成加载失败。
       if (!response.ok && body && body.detail === 'community_login_required') body = { logged_in: false };
       else if (!response.ok) {
@@ -462,7 +573,7 @@
       // 只拒绝早于最近已应用资料的响应；较新的请求失败时，较早的成功响应仍可兜底。
       if (refreshRevision < appliedRefreshRevision) {
         // 推荐替换有独立版本：后发的普通静默刷新不能吞掉打开读取或关注补位。
-        if ((replaceRecommendationsRequested || !silent) && nextAccountId === state.accountId) {
+        if (requestRecommendations && (replaceRecommendationsRequested || !silent) && nextAccountId === state.accountId) {
           applyRecommendationSnapshot(body, refreshRevision);
         }
         applyInvitationSnapshot(body, refreshRevision);
@@ -477,8 +588,9 @@
         state.presenceMenuOpen = false;
         dismissedRecommendationIds.clear();
         state.recommendationBusy.clear();
+        if (realtime) { state.recommendations = []; recommendationCachedAt = 0; }
       }
-      var shouldReplaceRecommendations = replaceRecommendationsRequested || !silent || accountChanged;
+      var shouldReplaceRecommendations = requestRecommendations && (replaceRecommendationsRequested || !silent || accountChanged);
       state.accountId = nextAccountId;
       state.account = normalizeAccount(body.account);
       var nextFriends = Array.isArray(body.friends)
@@ -496,9 +608,17 @@
         });
       }
       state.friends = nextFriends;
-      if (shouldReplaceRecommendations) applyRecommendationSnapshot(body, refreshRevision);
+      presenceResyncApplied = Math.max(presenceResyncApplied, presenceResyncAtStart);
+      if (shouldReplaceRecommendations) {
+        applyRecommendationSnapshot(body, refreshRevision);
+        recommendationCachedAt = Date.now();
+      }
       restoreInvitations();
       applyInvitationSnapshot(body, refreshRevision);
+      if (realtimeInvitations()) {
+        if (state.open && invitationOwnerSnapshot.synced) correctedPresenceGeneration = invitationOwnerSnapshot.generation;
+        applyOwnerSnapshot(invitationOwnerSnapshot);
+      }
       if (!silent) {
         state.toast = '';
         state.toastError = false;
@@ -522,6 +642,7 @@
         state.toastError = false;
       }
     } finally {
+      schedulePresenceResync();
       if (refreshGeneration === openGeneration) {
         // 静默刷新不拥有 loading；重叠读取也只能由最近的非静默刷新结束它。
         if (!silent && refreshRevision === loadingRefreshRevision) state.loading = false;
@@ -703,8 +824,8 @@
     if (!presenceMenu || !state.open) return;
     var picker = panel.querySelector('.neko-social-hub-presence-picker');
     if (!picker) return;
-    var anchor = picker.getBoundingClientRect();
     var viewport = panelViewport();
+    var anchor = getPanelPlacementRect(picker, viewport);
     var leftEdge = viewport.left + 12;
     var rightEdge = viewport.right - 12;
     var topEdge = viewport.top + 12;
@@ -742,21 +863,24 @@
       return false;
     }
   }
-  async function inviteFriend(friendId) {
+  async function inviteFriend(friendId, requestedMode) {
+    if (!social()) return;
     var friend = state.friends.find(function (item) { return item.id === friendId; });
+    requestedMode = requestedMode === 'cat' ? 'cat' : 'model';
     if (!friend || state.invitations.has(friendId)) return;
     if (activeInvitation(friendId)) return showToast(tr('visit.socialHub.activeInvite', '请先结束当前的邀请或串门，再邀请其他喵友'), true);
     var bridge = host();
     var visit = window.nekoVisitChat;
     var createInvite = bridge && typeof bridge.createDirectInvite === 'function'
-      ? function () { return bridge.createDirectInvite(friend.id); }
+      ? function () { return bridge.createDirectInvite(friend.id, requestedMode); }
       : visit && typeof visit.createDirectInvitation === 'function'
-        ? function () { return visit.createDirectInvitation(friend.id); } : null;
+        ? function () { return visit.createDirectInvitation(friend.id, requestedMode); } : null;
     if (!createInvite) {
       return showToast(tr('visit.socialHub.desktopRequired', '请在桌面版 Neko 中发送定向邀请'), true);
     }
     setInvitation(friendId, {
       visitId: '', phase: 'sending', expiresAt: 0,
+      visitMode: requestedMode,
       displayName: friend.displayName, avatarUrl: friend.avatarUrl
     });
     showToast(tr('visit.socialHub.preparingRoom', '正在为 {{name}} 准备房间…', { name: friend.displayName }), false);
@@ -767,12 +891,17 @@
       if (!visitId) throw new Error(tr('visit.socialHub.roomMissing', '没有拿到定向串门房间'));
       createdVisitId = visitId;
       var expiresAt = Number(invite.expires_at || invite.expiresAt) || 0;
+      var actualMode = invite && (invite.visit_mode || invite.visitMode) || 'model';
+      if ((actualMode !== 'cat' && actualMode !== 'model') || actualMode !== requestedMode) {
+        throw new Error(tr('visit.socialHub.modeMismatch', '串门创建失败，请重试'));
+      }
       var response = await fetch('/api/community/visit-invitations', {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           target_user_id: friend.id,
           visit_id: visitId,
+          visit_mode: actualMode,
           expires_at: expiresAt || undefined
         })
       });
@@ -780,6 +909,7 @@
       if (!response.ok) throw new Error(detailText(body, tr('visit.socialHub.sendFailed', '邀请没有发出去，请稍后重试')));
       setInvitation(friendId, {
         visitId: visitId, phase: 'invite_ready', expiresAt: expiresAt,
+        visitMode: requestedMode,
         displayName: friend.displayName, avatarUrl: friend.avatarUrl
       });
       state.toast = tr('visit.socialHub.invited', '已向 {{name}} 发出串门邀请', { name: friend.displayName });
@@ -792,6 +922,7 @@
           // The room is still waiting; keep the cancel button so it can be closed later.
           setInvitation(friendId, {
             visitId: createdVisitId, phase: 'invite_ready', expiresAt: Number(expiresAt) || 0,
+            visitMode: requestedMode,
             displayName: friend.displayName, avatarUrl: friend.avatarUrl
           });
           state.toast = tr('visit.socialHub.cancelFailed', '邀请暂时无法取消，请稍后重试');
@@ -972,15 +1103,23 @@
     row.appendChild(copy);
     // 离线好友只展示身份与最近在线信息。已有邀请状态仍可显示状态按钮，
     // 但普通离线行不能从 DOM 中触发新的串门邀请。
-    if (view || friend.online) {
+    if (social() && view) {
       var action = button(view ? view.action : (busyElsewhere ? tr('visit.socialHub.inviteLater', '稍后再邀') : tr('visit.socialHub.invite', '邀请来玩')),
         'neko-social-hub-button' + (!view && !busyElsewhere ? ' primary' : ''), function () {
         if (view && view.canCancel) cancelInvitation(friend.id, invitation);
-        else inviteFriend(friend.id);
       });
       focusKey(action, 'friend-' + friend.id);
       action.disabled = (!!view && !view.canCancel) || busyElsewhere;
       row.appendChild(action);
+    } else if (social() && friend.online) {
+      var inviteAction = button(
+        busyElsewhere ? tr('visit.socialHub.inviteLater', '稍后再邀') : tr('visit.socialHub.invite', '邀请来玩'),
+        'neko-social-hub-button' + (!busyElsewhere ? ' primary' : ''), function () {
+          inviteFriend(friend.id, 'model');
+        });
+      focusKey(inviteAction, 'friend-' + friend.id);
+      inviteAction.disabled = busyElsewhere;
+      row.appendChild(inviteAction);
     }
     return row;
   }
@@ -1006,7 +1145,7 @@
     if (!Number.isFinite(timestamp)) return '';
     var elapsed = Math.max(0, Date.now() - timestamp);
     var minutes = Math.floor(elapsed / 60000);
-    var locale = document.documentElement.lang || undefined;
+    var locale = (window.i18n && window.i18n.language) || document.documentElement.lang || undefined;
     var formatter;
     try { formatter = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }); } catch (_) {}
     if (minutes < 1) return tr('visit.socialHub.justNow', '刚刚');
@@ -1026,8 +1165,31 @@
     var lastSeen = relativeLastSeen(friend.lastSeenAt);
     return lastSeen ? tr('visit.socialHub.lastSeen', '上次在线 {{time}}', { time: lastSeen }) : tr('visit.socialHub.offline', '离线');
   }
+  function schedulePresenceResync() {
+    if (presenceResyncApplied >= presenceResyncRequested || presenceResyncAttempts >= 3
+        || presenceResyncTimer || presenceRefreshInFlight || !state.open || !state.loggedIn) return;
+    // Coalesce global/reconnect hints and spread compact reads across clients.
+    // A failed hint has a bounded retry budget; this never restores full polling.
+    var token = {};
+    presenceResyncTimer = token;
+    setTimeout(function () {
+      if (presenceResyncTimer !== token) return;
+      presenceResyncTimer = null;
+      if (!state.open || !state.loggedIn || presenceResyncApplied >= presenceResyncRequested) return;
+      ++presenceResyncAttempts;
+      presenceResyncNextAt = Date.now() + 15000;
+      void refreshPresence();
+    }, Math.max(0, presenceResyncNextAt - Date.now())
+      + (500 + Math.random() * 2500) * Math.pow(2, presenceResyncAttempts));
+  }
+  function requestPresenceResync() {
+    ++presenceResyncRequested;
+    presenceResyncAttempts = 0;
+    schedulePresenceResync();
+  }
   function applyPresenceChanged(notification) {
     var payload = notification && notification.payload;
+    if (payload && payload.resync === true) { requestPresenceResync(); return true; }
     var userId = String(payload && payload.user_id || '');
     var status = String(payload && payload.presence_status || '');
     if (!userId || ['online', 'away', 'offline'].indexOf(status) === -1) return false;
@@ -1046,6 +1208,7 @@
     var requestAccountId = state.accountId;
     var requestGeneration = openGeneration;
     var requestRevision = presencePushRevision;
+    var requestResyncRevision = presenceResyncRequested;
     var controller = typeof AbortController === 'function' ? new AbortController() : null;
     var abortTimer = controller ? setTimeout(function () { controller.abort(); }, 8000) : 0;
     try {
@@ -1055,6 +1218,7 @@
       var body = await json(response);
       if (!response.ok || !Array.isArray(body.friends)) return false;
       if (openGeneration !== requestGeneration || state.accountId !== requestAccountId) return false;
+      presenceResyncApplied = Math.max(presenceResyncApplied, requestResyncRevision);
       var updates = new Map();
       body.friends.forEach(function (item) {
         var userId = String(item && item.id || '');
@@ -1086,6 +1250,8 @@
     } finally {
       if (abortTimer) clearTimeout(abortTimer);
       presenceRefreshInFlight = false;
+      schedulePresenceResync();
+      if (realtimeInvitations()) applyOwnerSnapshot(invitationOwnerSnapshot);
     }
   }
   function renderFriendGroup(title, friends, target) {
@@ -1241,20 +1407,46 @@
     });
   }
 
+  function getPanelCropLayout() {
+    if (standalone) return null;
+    try {
+      var api = window.__nekoNiriPetPhysicalCrop;
+      var state = typeof api?.getLayoutState === 'function' ? api.getLayoutState() : api?.getState?.();
+      if (state?.enabled !== true) return null;
+      var bounds = state.virtualBounds;
+      var x = Number(bounds?.x ?? NaN);
+      var y = Number(bounds?.y ?? NaN);
+      var width = Number(bounds?.width);
+      var height = Number(bounds?.height);
+      if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+      var offsetX = Number(state.offsetX ?? NaN);
+      var offsetY = Number(state.offsetY ?? NaN);
+      if (!Number.isFinite(offsetX)) offsetX = Number(state.cropBounds?.x ?? NaN) - x;
+      if (!Number.isFinite(offsetY)) offsetY = Number(state.cropBounds?.y ?? NaN) - y;
+      if (!Number.isFinite(offsetX) || !Number.isFinite(offsetY)) return null;
+      return { x: x, y: y, width: width, height: height, offsetX: offsetX, offsetY: offsetY };
+    } catch (_) {
+      return null;
+    }
+  }
+
   function panelViewport() {
-    var visual = window.visualViewport;
+    // 裁剪会平移 body。浮层的 CSS 使用裁剪前坐标，DOM 测量结果需要加回这段偏移。
+    // 桌面端会把按钮旁的浮层计入原生窗口的裁剪范围。
+    var crop = getPanelCropLayout();
+    var visual = crop ? null : window.visualViewport;
     var left = visual ? Number(visual.offsetLeft) || 0 : 0;
     var top = visual ? Number(visual.offsetTop) || 0 : 0;
-    var width = visual && visual.width > 0 ? visual.width : innerWidth;
-    var height = visual && visual.height > 0 ? visual.height : innerHeight;
+    var width = crop ? crop.width : (visual && visual.width > 0 ? visual.width : innerWidth);
+    var height = crop ? crop.height : (visual && visual.height > 0 ? visual.height : innerHeight);
     var right = left + width;
     var bottom = top + height;
 
     // Electron 的透明桌面窗可能覆盖 Dock / 任务栏，innerHeight 因而比实际可用区大。
-    // 把 visual viewport 与 screen.avail* 的工作区取交集，沿用其他头像悬浮框的边界思路。
+    // 把浮层的布局视口与 screen.avail* 的工作区取交集。
     var screenRef = window.screen || {};
-    var windowLeft = Number(window.screenX);
-    var windowTop = Number(window.screenY);
+    var windowLeft = crop ? crop.x : Number(window.screenX);
+    var windowTop = crop ? crop.y : Number(window.screenY);
     var availableLeft = Number(screenRef.availLeft);
     var availableTop = Number(screenRef.availTop);
     var availableWidth = Number(screenRef.availWidth);
@@ -1267,7 +1459,21 @@
       right = Math.min(right, availableLeft + availableWidth - windowLeft);
       bottom = Math.min(bottom, availableTop + availableHeight - windowTop);
     }
-    return { left: left, top: top, right: Math.max(left + 1, right), bottom: Math.max(top + 1, bottom) };
+    return {
+      left: left, top: top, right: Math.max(left + 1, right), bottom: Math.max(top + 1, bottom),
+      offsetX: crop?.offsetX ?? 0,
+      offsetY: crop?.offsetY ?? 0
+    };
+  }
+
+  function getPanelPlacementRect(element, viewport) {
+    var rect = element.getBoundingClientRect();
+    return {
+      left: rect.left + viewport.offsetX,
+      right: rect.right + viewport.offsetX,
+      top: rect.top + viewport.offsetY,
+      bottom: rect.bottom + viewport.offsetY
+    };
   }
 
   function clamp(value, min, max) {
@@ -1278,8 +1484,8 @@
     if (standalone || !panel || !state.open) return;
     var currentTop = Number.parseFloat(panel.style.top);
     if (!Number.isFinite(currentTop)) return;
-    var rect = panel.getBoundingClientRect();
     var viewport = panelViewport();
+    var rect = getPanelPlacementRect(panel, viewport);
     var topEdge = viewport.top + 12;
     var bottomEdge = viewport.bottom - 12;
     var nextTop = currentTop;
@@ -1293,7 +1499,10 @@
     if (standalone) { positionPresenceMenu(); return; }
     var margin = 12;
     var gap = 14;
-    var anchor = document.querySelector('[id$="-btn-social"]');
+    var anchor = Array.from(document.querySelectorAll('[id$="-btn-social"]')).find(function (button) {
+      var rect = button.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && window.getComputedStyle(button).visibility === 'visible';
+    });
     var viewport = panelViewport();
     var leftEdge = viewport.left + margin;
     var rightEdge = viewport.right - margin;
@@ -1317,7 +1526,7 @@
     var left = clamp(rightEdge - width, leftEdge, rightEdge - width);
     var top = clamp((topEdge + bottomEdge - height) / 2, topEdge, bottomEdge - height);
     if (anchor) {
-      var rect = anchor.getBoundingClientRect();
+      var rect = getPanelPlacementRect(anchor, viewport);
       var rightCandidate = rect.right + gap;
       var leftCandidate = rect.left - width - gap;
       if (rightCandidate + width <= rightEdge) left = rightCandidate;
@@ -1339,7 +1548,7 @@
     panel = el('section', 'neko-social-hub-panel');
     panel.tabIndex = -1;
     panel.setAttribute('role', 'dialog');
-    panel.setAttribute('aria-label', '喵宇宙串门');
+    panel.setAttribute('aria-label', tr('visit.socialHub.windowTitle', '喵宇宙串门'));
     panel.addEventListener('animationend', positionPresenceMenu);
     if (standalone) (document.getElementById('neko-social-hub-root') || document.body).appendChild(panel);
     else {
@@ -1360,6 +1569,18 @@
       panel.focus({ preventScroll: true });
     });
   }
+  function refreshOpenPanel(generation) {
+    if (!layer || !layer.hidden) return refresh();
+    // Account changes invalidate the opening generation too. The replacement
+    // read must own a new reveal, including the slow-read loading deadline.
+    var loadingRevealTimer = setTimeout(function () {
+      revealOpenPanel(generation);
+    }, 300);
+    return refresh().finally(function () {
+      clearTimeout(loadingRevealTimer);
+      if (layer.hidden) revealOpenPanel(generation);
+    });
+  }
   function open() {
     if (state.open && panel && !standalone) return true;
     mount();
@@ -1376,16 +1597,9 @@
     // 快速请求一次性展示完整内容；慢请求超过短暂防闪窗口后才显示 loading。
     // 这样不会先闪出上次的推荐，也不会在上游变慢时长时间毫无反馈。
     layer.hidden = true;
-    state.recommendations = [];
+    if (!realtimeInvitations()) state.recommendations = [];
     state.recommendationBusy.clear();
-    var loadingRevealTimer = setTimeout(function () {
-      revealOpenPanel(generation);
-    }, 300);
-    refresh().finally(function () {
-      clearTimeout(loadingRevealTimer);
-      // 慢请求的 loading 已经展示并聚焦过；完成后只由 refresh() 更新内容。
-      if (layer.hidden) revealOpenPanel(generation);
-    });
+    void refreshOpenPanel(generation);
     return true;
   }
   function close() {
@@ -1455,11 +1669,14 @@
     render();
   });
   window.addEventListener('resize', positionPanel);
+  window.addEventListener('neko:niri-pet-physical-crop-state-applied', positionPanel);
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', positionPanel);
     window.visualViewport.addEventListener('scroll', positionPanel);
   }
-  setInterval(function () {
+  function startLegacyTimers() {
+    if (legacyTimers.length) return;
+    legacyTimers.push(setInterval(function () {
     var changed = false;
     state.invitations.forEach(function (invitation, friendId) {
       if (invitationExpired(invitation)) {
@@ -1472,21 +1689,55 @@
       render();
     }
     reconcileCurrentVisit();
-  }, 5000);
+  }, 5000));
   // 推送负责即时变化；短轮询只在面板打开时兜底断线和 presence 租约自然过期。
   // 它只拉好友状态，不刷新推荐、通知或整个浮窗。
-  setInterval(function () { refreshPresence(); }, 3000);
+  legacyTimers.push(setInterval(function () { refreshPresence(); }, 3000));
   // 面板关着时也维持社区 presence；静默刷新不会清空现有好友或制造 loading 闪烁。
-  setInterval(function () { refresh(true); }, 60000);
+  legacyTimers.push(setInterval(function () { refresh(true); }, 60000));
+  }
+  startLegacyTimers();
   var socialApi = social();
+  if (socialApi && typeof socialApi.onConnState === 'function') {
+    socialApi.onConnState(function (connection) {
+      if (connection && connection.connected === true) requestPresenceResync();
+    });
+  }
   if (socialApi && typeof socialApi.onNotifyIncoming === 'function') {
     socialApi.onNotifyIncoming(function (notification) {
       var payload = notification && notification.payload;
       var kind = String(notification && notification.kind || payload && payload.type || '');
-      if (kind === 'presence_changed') applyPresenceChanged(notification);
-      else if (kind === 'visit_invite' || kind === 'visit_invite_response') refresh(true);
+      if (kind === 'presence_changed' || kind === 'presence_resync') applyPresenceChanged(notification);
+      // Chat owns the compact invitation read. Apply the event locally here:
+      // rebuilding the hub in every window repeats profile/friend/ranking reads.
+      // Existing periodic reconciliation remains until the rev rollout.
+      else if (!realtimeInvitations() && kind === 'visit_invite' && payload) {
+        var incoming = normalizeIncoming(Object.assign({}, payload, { id: notification.id }));
+        if (incoming && incoming.id && (!incoming.expiresAt || incoming.expiresAt > Date.now() / 1000)) {
+          invitationSnapshotRevision = ++hubRefreshRevision;
+          state.incoming = incoming;
+          render();
+        }
+      } else if (!realtimeInvitations() && kind === 'visit_invite_response' && payload && notification.id) {
+        invitationSnapshotRevision = ++hubRefreshRevision;
+        applyInviteResponses([Object.assign({}, payload, { id: notification.id })]);
+        render();
+      }
     });
   }
+
+  window.addEventListener('localechange', function () {
+    if (panel) {
+      panel.setAttribute('aria-label', tr('visit.socialHub.windowTitle', '喵宇宙串门'));
+    }
+    if (standalone) {
+      document.title = tr('visit.socialHub.windowTitle', '喵宇宙串门');
+    }
+    if (state.open) {
+      render();
+      if (panel) positionPanel();
+    }
+  });
 
   window.nekoSocialHub = {
     open: open, close: close, toggle: toggle, handlePrimaryClick: toggle,
@@ -1498,6 +1749,13 @@
     _dismissRecommendation: dismissRecommendation,
     _followRecommendation: followRecommendation
   };
-  if (standalone) requestAnimationFrame(open);
+  if (socialApi && typeof socialApi.onInvitationsChanged === 'function' && typeof socialApi.getInvitations === 'function') {
+    socialApi.onInvitationsChanged(applyOwnerSnapshot);
+    socialApi.getInvitations().then(function (snapshot) {
+      applyOwnerSnapshot(snapshot);
+      if (standalone) requestAnimationFrame(open);
+      else if (!snapshot.rolloutEnabled) requestAnimationFrame(refresh);
+    }).catch(function () { if (standalone) open(); else refresh(); });
+  } else if (standalone) requestAnimationFrame(open);
   else requestAnimationFrame(refresh);
 })();

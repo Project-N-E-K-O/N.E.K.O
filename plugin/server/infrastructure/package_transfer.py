@@ -30,6 +30,7 @@ from typing import Any, BinaryIO, TypeVar
 from plugin.logging_config import get_logger
 from plugin.server.infrastructure.package_download import (
     PackageDownloadWriteError,
+    cleanup_download_file,
     PackageSizeExceeded,
     open_download_file,
     owned_download_file,
@@ -173,6 +174,18 @@ class _Transfer:
 
     async def _open_first(self) -> _Opened:
         """Open queued routes, staggered by hedge delay, until one answers acceptably."""
+        owned: list[_Opened] = []
+        try:
+            return await self._race_open(owned)
+        except BaseException:
+            if owned:
+                async def close_owned():
+                    await asyncio.gather(*(item.response.aclose() for item in owned), return_exceptions=True)
+                await await_cancellation_safe(asyncio.create_task(close_owned()))
+            raise
+
+    async def _race_open(self, owned: list[_Opened]) -> _Opened:
+        """Retain response ownership until losing attempts have finished cleanup."""
         pending: dict[asyncio.Task[_Opened], Route] = {}
         try:
             while True:
@@ -193,6 +206,7 @@ class _Transfer:
                     error = task.exception()
                     if error is None:
                         opened.append(task.result())
+                        owned.append(task.result())
                     elif isinstance(error, self.route_failures):
                         self.last_error = error
                         self.observations.append(RouteObservation(source_id, failed=True))
@@ -205,7 +219,10 @@ class _Transfer:
                 winner = None if fatal else next(iter(opened), None)
                 for loser in opened:
                     if loser is not winner:
-                        await loser.response.aclose()
+                        # HTTPX marks a response closed before its stream has
+                        # finished closing; retrying a cancelled close is a no-op.
+                        await await_cancellation_safe(asyncio.create_task(loser.response.aclose()))
+                        owned.remove(loser)
                         # It answered, so it can carry the rest if the winner fails.
                         self.queue.append((loser.source_id, loser.url))
                 if fatal is not None:
@@ -307,7 +324,7 @@ class _Transfer:
                 raise
             await flush()
         finally:
-            await opened.response.aclose()
+            await await_cancellation_safe(asyncio.create_task(opened.response.aclose()))
         body_seconds = time.monotonic() - opened.headers_at
         body_bytes = self.received - start
         sampled = body_bytes >= THROUGHPUT_SAMPLE_BYTES and body_seconds > 0
@@ -341,10 +358,20 @@ async def download_package(
         httpx, routes, maximum_bytes=maximum_bytes, report_progress=report_progress,
         report_route=report_route, check_cancelled=check_cancelled,
     )
+    delivered: Path | None = None
     try:
         async with owned_download_file(directory) as path:
             async with package_download_deadline(total_timeout):
                 await transfer.run(path)
-        return path
+        delivered = path
     finally:
-        await commit_route_observations(transfer.observations, generation)
+        try:
+            await commit_route_observations(transfer.observations, generation)
+        except BaseException:
+            # Cancelled while saving the history: the caller never gets the
+            # finished file, so it is removed here.
+            if delivered is not None:
+                await run_file_operation(cleanup_download_file, delivered)
+            raise
+    assert delivered is not None  # Set unless the block above raised.
+    return delivered

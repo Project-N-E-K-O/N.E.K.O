@@ -138,6 +138,7 @@ async def _fetch_memory(
     session_started_at: float | None,
     deadline: float,
     settings_loader,
+    exclude_memory_ids: list[str] = (),
 ) -> dict | None:
     try:
         settings = await settings_loader()
@@ -152,6 +153,7 @@ async def _fetch_memory(
             "budget_ms": max(_remaining_ms(deadline), _MIN_PROVIDER_BUDGET_MS),
             "language": language,
             "session_started_at": session_started_at,
+            "exclude_memory_ids": list(exclude_memory_ids),
         },
         deadline=deadline,
     )
@@ -164,6 +166,7 @@ def start_turn_context(
     text: str,
     language: Optional[str],
     exclude_card_ids: Iterable[str] = (),
+    exclude_memory_ids: Iterable[str] = (),
     knowledge_available: bool,
     session_started_at: float | None,
     settings_loader,
@@ -195,6 +198,7 @@ def start_turn_context(
         _fetch_memory(
             port, lanlan_name, query, language or job.language,
             session_started_at, job.deadline, settings_loader,
+            exclude_memory_ids=list(exclude_memory_ids),
         )
     )
     for task in job.tasks.values():
@@ -249,9 +253,13 @@ def build_turn_context(results: dict[str, dict | None], language: str) -> TurnCo
     knowledge_text, knowledge_ids = _section(knowledge, "knowledge")
     corpus_text, _corpus_ids = _section(knowledge, "corpus")
     memory_text = ""
+    memory_ids: list[str] = []
     if isinstance(memory, dict) and memory.get("result") == "matched":
         raw = memory.get("context")
         memory_text = raw.strip() if isinstance(raw, str) else ""
+        raw_ids = memory.get("memory_ids")
+        if memory_text and isinstance(raw_ids, list):
+            memory_ids = [item for item in raw_ids if isinstance(item, str) and item]
 
     resident = None
     resident_tokens = 0
@@ -292,6 +300,7 @@ def build_turn_context(results: dict[str, dict | None], language: str) -> TurnCo
         resident_ids=tuple(knowledge_ids) if resident is not None else (),
         resident_tokens=resident_tokens,
         ephemeral=ephemeral,
+        memory_ids=tuple(memory_ids),
     )
 
 

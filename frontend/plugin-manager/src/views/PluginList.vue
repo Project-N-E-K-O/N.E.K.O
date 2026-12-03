@@ -46,7 +46,7 @@
             :class="{ 'workbench-header--compact': headerActionsCompact }"
           >
             <!-- 左：市场相关入口；右：模式 │ 面板 │ 视图选项 │ 数据操作。窄头部只保留图标。 -->
-            <div ref="headerMarketRef" class="workbench-header__market">
+            <div ref="headerMarketRef" class="workbench-header__market" data-motion-group>
               <button
                 v-if="marketUrl"
                 class="market-trigger"
@@ -167,7 +167,7 @@
             </div>
 
             <!-- 三级：导入是唯一主按钮；其余为描边次按钮，开关态用浅底；低频视图选项和全部重载收进“更多”。 -->
-            <div ref="headerActionsRef" class="header-actions" data-testid="plugin-list-header-actions">
+            <div ref="headerActionsRef" class="header-actions" data-testid="plugin-list-header-actions" data-motion-group>
               <el-button
                 data-motion="resize"
                 :type="multiSelectEnabled ? 'primary' : 'default'"
@@ -545,6 +545,7 @@ import type {
 } from '@/composables/workbenchDescriptors'
 import { getMarketUrl } from '@/api/market'
 import { deletePlugin } from '@/api/plugins'
+import { collectBatchPluginDeleteWarnings } from '@/utils/pluginDeleteResult'
 import { buildPluginCli, downloadPluginPackage } from '@/api/pluginCli'
 import { usePluginListContextActions, type ResolvedPluginListAction } from '@/composables/usePluginListContextActions'
 import { usePluginWorkbench } from '@/composables/usePluginWorkbench'
@@ -555,7 +556,7 @@ import { transitionLayout, holdLeave, cancelLeave } from '@/motion/scheduler'
 import { METRICS_REFRESH_INTERVAL, PANEL_HOST_MIN_HEIGHT } from '@/utils/constants'
 import { formatHttpError, isRequestTimeout } from '@/utils/request'
 import { resolveLocalizedText } from '@/utils/i18nLabel'
-import { findDuplicatePluginDisplayNameIds, isOrdinaryPlugin } from '@/utils/pluginDisplay'
+import { findDuplicatePluginDisplayNameIds } from '@/utils/pluginDisplay'
 import { openExternalUrl } from '@/utils/openExternal'
 import { isOpenUiNavigationAction } from '@/utils/pluginListActions'
 import { useI18n } from 'vue-i18n'
@@ -649,7 +650,8 @@ const dangerDialogMessage = computed(() => {
   )
 })
 
-const rawPlugins = computed(() => pluginStore.pluginSummariesWithStatus.filter(isOrdinaryPlugin))
+const rawPlugins = computed(() => pluginStore.pluginSummariesWithStatus)
+
 const duplicateDisplayNamePluginIds = computed(() => [
   ...findDuplicatePluginDisplayNameIds(rawPlugins.value, locale.value),
 ])
@@ -1304,24 +1306,25 @@ async function handleBatchDelete() {
 
   batchBusy.value = true
   let ok = 0; let fail = 0
-  const restartWarnings: string[] = []
+  const deleted: Array<{
+    result: Awaited<ReturnType<typeof deletePlugin>>
+    plugin: string
+    pluginId: string
+  }> = []
   for (const p of plugins) {
     try {
       const result = await deletePlugin(p.id)
       ok++
-      if (result.restored_builtin_restart_error) {
-        restartWarnings.push(t('messages.pluginDeletedBuiltinRestartFailed', {
-          plugin: p.name,
-          error: result.restored_builtin_restart_error.message,
-        }))
-      }
+      deleted.push({ result, plugin: p.name, pluginId: p.id })
     } catch { fail++ }
   }
   batchBusy.value = false
   clearSelection()
-  if (restartWarnings.length > 0) ElMessage.warning(restartWarnings.join('; '))
+  // One notice per warning, so sentences are not glued together.
+  const deleteWarnings = collectBatchPluginDeleteWarnings(deleted, t)
+  deleteWarnings.forEach((warning) => ElMessage.warning(warning))
   if (fail > 0) ElMessage.warning(t('plugins.batchPartial', { success: ok, fail }))
-  else if (restartWarnings.length === 0) {
+  else if (deleteWarnings.length === 0) {
     ElMessage.success(t('plugins.batchDeleteSuccess', { count: ok }))
   }
   await refreshAfterPluginChange()
@@ -1586,6 +1589,7 @@ onUnmounted(() => {
 
 /* 头部内边距与 el-card 默认一致；底边不用 border，改由绝对定位的 rule 画在同一位置。 */
 .plugin-list-shell__header {
+  contain: layout;
   padding: 18px 20px 19px;
   box-sizing: border-box;
 }
@@ -1618,6 +1622,7 @@ onUnmounted(() => {
 
 .workbench-header__market,
 .header-actions {
+  contain: layout;
   display: flex;
   align-items: center;
   min-width: 0;

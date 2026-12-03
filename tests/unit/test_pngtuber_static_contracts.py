@@ -1662,7 +1662,7 @@ def test_pngtuber_load_announces_identity_change_before_async_setup():
 def test_pngtuber_loader_finishes_loading_state_on_every_exit():
     source = PNGTUBER_CORE_PATH.read_text(encoding="utf-8")
     loader_block = source[
-        source.index("    async function loadPNGTuberAvatar(config) {"):
+        source.index("    async function loadPNGTuberAvatar("):
         source.index("    function playPNGTuberAnimation")
     ]
 
@@ -1678,17 +1678,19 @@ def test_pngtuber_loader_binds_lifecycle_events_to_one_load_token():
         source.index("        stateToSrc(state)")
     ]
     loader_block = source[
-        source.index("    async function loadPNGTuberAvatar(config) {"):
+        source.index("    async function loadPNGTuberAvatar("):
         source.index("    function playPNGTuberAnimation")
     ]
 
     assert "let pngtuberLoadSequence = 0;" in source
     assert "const loadToken = ++pngtuberLoadSequence;" in loader_block
-    assert "await window.pngtuberManager.load(config || {}, { loadToken });" in loader_block
+    assert "await window.pngtuberManager.load(config || {}, { loadToken, isCurrent: isCurrentLoad });" in loader_block
     assert "const loadToken = Number(options.loadToken) || 0;" in load_block
     assert "if (!isCurrentLoad()) return false;" in load_block
-    assert loader_block.count("if (loadToken !== pngtuberLoadSequence)") == 3
-    assert "if (!loaded || loadToken !== pngtuberLoadSequence)" in loader_block
+    assert "loadToken === pngtuberLoadSequence" in loader_block
+    assert "typeof options.isCurrent !== 'function' || options.isCurrent()" in loader_block
+    assert loader_block.count("if (!isCurrentLoad())") == 4
+    assert "if (!loaded || !isCurrentLoad())" in loader_block
     assert load_block.count("detail: { loadToken }") == 1
     assert loader_block.count("detail: { loadToken }") == 3
 
@@ -1803,7 +1805,9 @@ def test_layered_pngtuber_alt_one_cycles_states_without_imported_hotkeys():
     assert "event.key === '1' || event.code === 'Digit1' || event.keyCode === 49" in cycle_hotkey_block
     assert "this.getLayeredStateCount() <= 1" in cycle_block
     assert "const stateCount = this.getLayeredStateCount();" in cycle_block
-    assert "this.setLayeredStateIndex((this.layeredStateIndex + 1) % stateCount" in cycle_block
+    assert "next = (next + 1) % stateCount" in cycle_block
+    assert "group !== 'visit-leave' && group !== 'visit-return'" in cycle_block
+    assert "this.setLayeredStateIndex(next" in cycle_block
     assert "source: 'alt-one-cycle-hotkey'" in cycle_block
 
 
@@ -1912,7 +1916,7 @@ def test_layered_pngtuber_keeps_stable_breathing_without_raw_layer_motion():
         source.index("        attachLayeredHotkeys()")
     ]
     restart_block = source[
-        source.index("restartLayeredAnimationLoop()"):
+        source.index("        restartLayeredAnimationLoop(options = {})"):
         source.index("        motionValue(")
     ]
     animation_loop_block = source[
@@ -1939,7 +1943,7 @@ def test_layered_pngtuber_keeps_stable_breathing_without_raw_layer_motion():
     assert "this.layeredBreathingFrame = null;" in constructor_block
     assert "this.layeredBreathingStart = 0;" in constructor_block
     assert "this.stopLayeredBreathingLoop();" in timers_block
-    assert "this.startLayeredAnimationLoop();" in restart_block
+    assert "this.startLayeredAnimationLoop(options);" in restart_block
     assert "this.startLayeredBreathingLoop();" in animation_loop_block
     assert "features.layered_breathing === false" in breathing_enabled_block
     assert "return this.isLayeredActive();" in breathing_enabled_block

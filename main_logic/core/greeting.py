@@ -23,6 +23,7 @@ import time
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient, _strip_nonverbal_directives
 from main_logic.session_state import SessionEvent, session_reply_in_progress
+from main_logic.agent_event_bus import conversation_reply_origin
 from services.chat_sync.source import mark_turn_origin
 from main_logic.startup_greeting_policy import (
     _STARTUP_GREETING_BURST_SECONDS,
@@ -58,6 +59,8 @@ from uuid import uuid4
 from ._shared import (
     logger,
     _proactive_expected_sid,
+    _proactive_expected_engagement,
+    _reply_observation_owner,
     _proactive_published_text_chunks,
 )
 
@@ -393,6 +396,11 @@ class GreetingMixin:
                 meta=self._pending_turn_meta,
             )
 
+            reply_turn.observation_origin = {
+                "kind": "avatar", "is_proactive": None,
+                "plugin_id": None, "task_id": None,
+            }
+
             async def response_done_callback() -> None:
                 await self.handle_response_complete(reply_turn=reply_turn)
 
@@ -401,6 +409,7 @@ class GreetingMixin:
             # must match _proactive_expected_sid in handle_text_data/handle_output_transcript,
             # discarding mismatches with the same protection as trigger_agent_callbacks.
             _sid_token = _proactive_expected_sid.set(current_turn_id)
+            _observation_token = _reply_observation_owner.set(reply_turn)
             try:
                 try:
                     reply_turn.session = self.session
@@ -424,6 +433,7 @@ class GreetingMixin:
                     await self.send_avatar_interaction_ack(interaction_id, False, "error")
                     return {"accepted": False, "reason": "error", "interaction_id": interaction_id}
             finally:
+                _reply_observation_owner.reset(_observation_token)
                 _proactive_expected_sid.reset(_sid_token)
                 self._end_reply_turn(reply_turn)
 
@@ -865,7 +875,18 @@ class GreetingMixin:
                         self.lanlan_name,
                     )
                     return
+                from main_logic.omni_offline_client._lifecycle import (
+                    _ephemeral_anti_repeat_handled_by_caller,
+                )
+
                 _sid_token = _proactive_expected_sid.set(proactive_sid)
+                _eng_token = _proactive_expected_engagement.set(
+                    getattr(self, "last_user_engagement_time", None)
+                )
+                _ar_token = _ephemeral_anti_repeat_handled_by_caller.set(True)
+                _origin_token = conversation_reply_origin.set({
+                    "kind": "system", "is_proactive": True, "plugin_id": None, "task_id": None,
+                })
                 _published_text_token = _proactive_published_text_chunks.set(
                     greeting_published_text_chunks
                 )
@@ -909,11 +930,20 @@ class GreetingMixin:
                             on_committed_text=_on_greeting_committed,
                         )
                     finally:
+                        if not greeting_commit_seen and greeting_published_text_chunks:
+                            published_fallback = _strip_nonverbal_directives(
+                                "".join(greeting_published_text_chunks)
+                            ).strip()
+                            if published_fallback:
+                                _on_greeting_committed(published_fallback)
                         greeting_history.release_reservation(
                             greeting_name, greeting_reservation_token
                         )
                 finally:
                     _proactive_published_text_chunks.reset(_published_text_token)
+                    conversation_reply_origin.reset(_origin_token)
+                    _ephemeral_anti_repeat_handled_by_caller.reset(_ar_token)
+                    _proactive_expected_engagement.reset(_eng_token)
                     _proactive_expected_sid.reset(_sid_token)
                 logger.info("[%s] trigger_greeting: delivered=%s", self.lanlan_name, delivered)
         finally:
@@ -928,7 +958,7 @@ class GreetingMixin:
         *,
         render_language: str | None = None,
     ) -> None:
-        """When transforming back from cat form to catgirl (asking her back), trigger one dedicated greeting based on "behavior (tier) × time spent as a cat".
+        """When transforming back from cat form to neko (asking her back), trigger one dedicated greeting based on "behavior (tier) × time spent as a cat".
 
         Dual of trigger_greeting, but with independent timing: it doesn't query
         last_conversation_gap, instead using the server-observed cat-dwell
@@ -1078,7 +1108,20 @@ class GreetingMixin:
                     proactive_sid = self.current_speech_id
                 await self.state.fire(SessionEvent.PROACTIVE_CLAIM, sid=proactive_sid)
                 await self.state.fire(SessionEvent.PROACTIVE_PHASE2)
+                from main_logic.omni_offline_client._lifecycle import (
+                    _ephemeral_published_text_chunks,
+                )
+
+                _cat_published_chunks: list[str] = []
                 _sid_token = _proactive_expected_sid.set(proactive_sid)
+                _eng_token = _proactive_expected_engagement.set(
+                    getattr(self, "last_user_engagement_time", None)
+                )
+                _pub_token = _proactive_published_text_chunks.set(_cat_published_chunks)
+                _eph_pub_token = _ephemeral_published_text_chunks.set(_cat_published_chunks)
+                _origin_token = conversation_reply_origin.set({
+                    "kind": "system", "is_proactive": True, "plugin_id": None, "task_id": None,
+                })
                 try:
                     # Stale-session defense: same captured reference/type check as trigger_greeting.
                     session_ref = self.session
@@ -1091,6 +1134,10 @@ class GreetingMixin:
                         return
                     delivered = await session_ref.prompt_ephemeral(instruction)
                 finally:
+                    conversation_reply_origin.reset(_origin_token)
+                    _ephemeral_published_text_chunks.reset(_eph_pub_token)
+                    _proactive_published_text_chunks.reset(_pub_token)
+                    _proactive_expected_engagement.reset(_eng_token)
                     _proactive_expected_sid.reset(_sid_token)
                 logger.info("[%s] trigger_cat_greeting: delivered=%s", self.lanlan_name, delivered)
         finally:
@@ -1196,10 +1243,27 @@ class GreetingMixin:
                 history = getattr(self.session, "_conversation_history", None)
                 if isinstance(history, list):
                     history_len = len(history)
+                from main_logic.omni_offline_client._lifecycle import (
+                    _ephemeral_published_text_chunks,
+                )
+
+                _nc_published_chunks: list[str] = []
                 _sid_token = _proactive_expected_sid.set(proactive_sid)
+                _eng_token = _proactive_expected_engagement.set(
+                    getattr(self, "last_user_engagement_time", None)
+                )
+                _pub_token = _proactive_published_text_chunks.set(_nc_published_chunks)
+                _eph_pub_token = _ephemeral_published_text_chunks.set(_nc_published_chunks)
+                _origin_token = conversation_reply_origin.set({
+                    "kind": "system", "is_proactive": True, "plugin_id": None, "task_id": None,
+                })
                 try:
                     delivered = await self.session.prompt_ephemeral(instruction)
                 finally:
+                    conversation_reply_origin.reset(_origin_token)
+                    _ephemeral_published_text_chunks.reset(_eph_pub_token)
+                    _proactive_published_text_chunks.reset(_pub_token)
+                    _proactive_expected_engagement.reset(_eng_token)
                     _proactive_expected_sid.reset(_sid_token)
                 if history_len is not None and isinstance(history, list) and len(history) > history_len:
                     appended_snapshot = list(history[history_len:])

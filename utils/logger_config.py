@@ -44,15 +44,26 @@ For exe-packaged applications, supporting:
 ╚══════════════════════════════════════════════════════════════════════════╝
 """
 import os
+import re
+import stat
 import sys
 import logging
-from logging.handlers import RotatingFileHandler
+import threading
+import urllib.parse
+from collections.abc import Mapping
+from logging.handlers import RotatingFileHandler as _StdlibRotatingFileHandler
 from pathlib import Path
 from datetime import datetime, timedelta
 
 from config import APP_NAME
 
-NEKO_STORAGE_SELECTED_ROOT_ENV = "NEKO_STORAGE_SELECTED_ROOT"
+from utils.logging_layout import (
+    NEKO_STORAGE_SELECTED_ROOT_ENV, documents_directory,
+    get_selected_storage_root as _get_selected_storage_root_from_env,
+    is_symlink_or_reparse_point as _is_symlink_or_reparse_point,
+    log_directory_candidates, log_filename,
+)
+
 
 
 def _get_application_root() -> Path:
@@ -70,19 +81,321 @@ def _get_writable_application_directory() -> Path:
     return _get_application_root()
 
 
-def _get_selected_storage_root_from_env() -> Path | None:
-    raw_root = str(os.environ.get(NEKO_STORAGE_SELECTED_ROOT_ENV) or "").strip()
-    if not raw_root:
+def _get_development_log_directory() -> Path:
+    return _get_application_root() / "logs"
+
+
+def mark_project_handler(handler):
+    """Identify project-created sinks for explicit plugin child rebinding."""
+    handler._neko_owned = True
+    handler._neko_pid = os.getpid()
+
+
+class _SafeStdStreamHandler(logging.StreamHandler):
+    """StreamHandler bound to a standard stream that recovers if that stream is closed.
+
+    When ``sys.stdout`` / ``sys.stderr`` is temporarily swapped and closed (for example,
+    pytest ``capsys`` in an xdist worker), a long-lived ``StreamHandler`` would otherwise
+    keep writing to the closed buffer and emit full ``Handler.handleError()`` tracebacks
+    on every subsequent log record. Rebinding to the live standard stream only when the
+    bound stream is closed avoids both closed-stream errors and redirecting logs into an
+    unrelated capture while the previously bound stream is still open.
+    """
+
+    def __init__(self, stream_name: str = "stdout") -> None:
+        if stream_name not in ("stdout", "stderr"):
+            raise ValueError(f"Unsupported standard stream: {stream_name!r}")
+        self._stream_name = stream_name
+        logging.Handler.__init__(self)
+        self.stream = getattr(sys, stream_name, None)
+
+    @staticmethod
+    def _is_open_stream(stream) -> bool:
+        return stream is not None and getattr(stream, "closed", False) is not True
+
+    def _resolve_open_stream(self):
+        if self._is_open_stream(self.stream):
+            return self.stream
+        for candidate in (
+            getattr(sys, self._stream_name, None),
+            getattr(sys, f"__{self._stream_name}__", None),
+        ):
+            if self._is_open_stream(candidate):
+                self.stream = candidate
+                return candidate
+        self.stream = None
         return None
 
+    def flush(self) -> None:
+        self.acquire()
+        try:
+            stream = self._resolve_open_stream()
+            if stream is not None and hasattr(stream, "flush"):
+                stream.flush()
+        finally:
+            self.release()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            stream = self._resolve_open_stream()
+            if stream is None:
+                return
+            msg = self.format(record)
+            stream.write(msg + self.terminator)
+            self.flush()
+        except RecursionError:
+            raise
+        except Exception:
+            self.handleError(record)
+
+
+def create_console_stream_handler(stream_name: str = "stdout") -> logging.StreamHandler:
+    """Create a console StreamHandler that recovers if its captured std stream is closed."""
+    return _SafeStdStreamHandler(stream_name)
+
+
+def _assert_safe_log_file_target(path: str | os.PathLike[str], allowed_root: Path) -> Path:
+    """Validate that allowed_root is a real directory and target is a safe non-symlink path inside it."""
+    root = Path(allowed_root)
+    if _is_symlink_or_reparse_point(root):
+        raise OSError(f"Refusing symlink/reparse allowed log root: {root}")
+    st_root = os.lstat(os.fspath(root))
+    if not stat.S_ISDIR(st_root.st_mode):
+        raise OSError(f"Allowed log root is not a directory: {root}")
+    target = Path(path)
+    if _is_symlink_or_reparse_point(target):
+        raise OSError(f"Refusing symlink/reparse log target: {target}")
+    root_real = os.path.normcase(os.path.realpath(str(root)))
+    parent_real = os.path.normcase(os.path.realpath(str(target.parent)))
+    if os.path.commonpath([root_real, parent_real]) != root_real:
+        raise ValueError(f"Log directory escapes allowed root: {target.parent}")
+    target_real = os.path.normcase(os.path.realpath(str(target)))
+    if os.path.commonpath([root_real, target_real]) != root_real or target_real == root_real:
+        raise ValueError(f"Log target escapes allowed root: {target}")
+    return target
+
+
+def _assert_existing_regular_log_file(path: str | os.PathLike[str]) -> None:
+    """Allow absent log slots and regular files; reject special files such as FIFOs or directories."""
     try:
-        selected_root = Path(raw_root).expanduser()
-    except Exception:
-        return None
+        st = os.lstat(os.fspath(path))
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(st.st_mode):
+        raise OSError(f"Refusing non-regular log rotation target: {path}")
 
-    if not selected_root.is_absolute():
-        return None
-    return selected_root
+
+def _open_log_file_nofollow(
+    path: str | os.PathLike[str],
+    mode: str,
+    encoding: str | None,
+    errors: str | None,
+    allowed_root: Path,
+):
+    """Open a regular log file within allowed_root without following symlinks or reparse points."""
+    target = _assert_safe_log_file_target(path, allowed_root)
+    base_mode = mode.replace("b", "").replace("t", "")
+    if base_mode == "a":
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    elif base_mode == "a+":
+        flags = os.O_RDWR | os.O_CREAT | os.O_APPEND
+    elif base_mode == "w":
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    elif base_mode == "w+":
+        flags = os.O_RDWR | os.O_CREAT | os.O_TRUNC
+    else:
+        raise ValueError(f"Unsupported log file mode: {mode!r}")
+
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags |= getattr(os, "O_BINARY", 0)
+
+    def _opener(file_path: str, _default_flags: int) -> int:
+        fd = os.open(file_path, flags, 0o666)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError(f"Refusing non-regular log target: {target}")
+        except BaseException:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+        return fd
+
+    return open(os.fspath(target), mode, encoding=encoding, errors=errors, opener=_opener)
+
+
+class _SafeRotatingFileHandler(_StdlibRotatingFileHandler):
+    """RotatingFileHandler that rejects symlinks/reparse points and root escapes on open."""
+
+    def __init__(
+        self,
+        filename,
+        allowed_root: Path | None = None,
+        mode: str = "a",
+        maxBytes: int = 0,
+        backupCount: int = 0,
+        encoding: str | None = None,
+        delay: bool = False,
+        errors: str | None = None,
+    ):
+        """Initialize the handler after validating the initial target path and allowed root."""
+        root = Path(allowed_root) if allowed_root is not None else Path(filename).parent
+        self._bind_allowed_root(root)
+        _assert_safe_log_file_target(filename, self._allowed_root)
+        super().__init__(
+            filename,
+            mode=mode,
+            maxBytes=maxBytes,
+            backupCount=backupCount,
+            encoding=encoding,
+            delay=delay,
+            errors=errors,
+        )
+
+    def _bind_allowed_root(self, allowed_root: Path) -> None:
+        """Bind and fail-closed verify allowed_root directory before opening or rotating logs."""
+        root = Path(os.path.abspath(os.fspath(allowed_root)))
+        if _is_symlink_or_reparse_point(root):
+            raise OSError(f"Refusing symlink/reparse allowed log root: {root}")
+        st = os.lstat(os.fspath(root))
+        if not stat.S_ISDIR(st.st_mode):
+            raise OSError(f"Allowed log root is not a directory: {root}")
+        self._allowed_root = root
+        self._allowed_root_real = os.path.normcase(os.path.realpath(os.fspath(root)))
+        self._allowed_root_identity = (
+            (int(st.st_dev), int(st.st_ino)) if getattr(st, "st_ino", 0) else None
+        )
+
+    def _assert_allowed_root_unchanged(self) -> None:
+        """Ensure allowed_root remains a real directory at the same canonical path."""
+        if _is_symlink_or_reparse_point(self._allowed_root):
+            raise OSError(f"Refusing symlink/reparse allowed log root: {self._allowed_root}")
+        st = os.lstat(os.fspath(self._allowed_root))
+        if not stat.S_ISDIR(st.st_mode):
+            raise OSError(f"Allowed log root is not a directory: {self._allowed_root}")
+        current_real = os.path.normcase(os.path.realpath(os.fspath(self._allowed_root)))
+        if current_real != self._allowed_root_real:
+            raise OSError(f"Allowed log root resolved path changed: {self._allowed_root}")
+        current_identity = (
+            (int(st.st_dev), int(st.st_ino)) if getattr(st, "st_ino", 0) else None
+        )
+        if current_identity != self._allowed_root_identity:
+            self._allowed_root_identity = current_identity
+
+    def _open(self):
+        """Open the active log file without following symlinks."""
+        self._assert_allowed_root_unchanged()
+        return _open_log_file_nofollow(
+            self.baseFilename,
+            self.mode,
+            self.encoding,
+            self.errors,
+            self._allowed_root,
+        )
+
+    def doRollover(self):
+        """Validate root identity and rotation targets before performing rollover."""
+        self._assert_allowed_root_unchanged()
+        _assert_safe_log_file_target(self.baseFilename, self._allowed_root)
+        _assert_existing_regular_log_file(self.baseFilename)
+        for idx in range(1, self.backupCount + 1):
+            rotated = self.rotation_filename(f"{self.baseFilename}.{idx}")
+            _assert_safe_log_file_target(rotated, self._allowed_root)
+            _assert_existing_regular_log_file(rotated)
+        return super().doRollover()
+
+
+# Keep module-level RotatingFileHandler exported for tests that monkeypatch it
+# (e.g. plugin/tests/integration/test_logging_compatibility.py).
+RotatingFileHandler = _SafeRotatingFileHandler
+
+
+def _create_rotating_file_handler(
+    filename,
+    *,
+    allowed_root: Path,
+    maxBytes: int,
+    backupCount: int,
+    encoding: str,
+    delay: bool,
+):
+    """Instantiate a rotating file handler via RotatingFileHandler with safe containment checks."""
+    _assert_safe_log_file_target(filename, allowed_root)
+    if RotatingFileHandler is _SafeRotatingFileHandler:
+        return RotatingFileHandler(
+            filename,
+            allowed_root=allowed_root,
+            maxBytes=maxBytes,
+            backupCount=backupCount,
+            encoding=encoding,
+            delay=delay,
+        )
+    handler = RotatingFileHandler(
+        filename,
+        maxBytes=maxBytes,
+        backupCount=backupCount,
+        encoding=encoding,
+        delay=delay,
+    )
+    if isinstance(handler, _SafeRotatingFileHandler):
+        handler._bind_allowed_root(allowed_root)
+    return handler
+
+
+def format_log_message(message, args):
+    """One interpolation policy for SDK records and ordinary stdlib records."""
+    text = str(message)
+    if not args:
+        return text
+    # Match LogRecord's normalization when an adapter passes one mapping.
+    if isinstance(args, tuple) and len(args) == 1 and isinstance(args[0], Mapping) and args[0]:
+        args = args[0]
+    braces = "{" in text and "}" in text
+    legacy_braces = braces and "%" not in text
+    if not legacy_braces:
+        try:
+            return text % args
+        except (TypeError, ValueError):
+            if not braces:
+                raise
+    try:
+        if isinstance(args, Mapping):
+            try:
+                return text.format(**args)
+            except IndexError:
+                return text.format(args)
+        return text.format(*(args if isinstance(args, tuple) else (args,)))
+    except Exception:
+        return f"{text} | args={args!r}"
+
+
+def install_message_formatting() -> None:
+    if getattr(logging, "_neko_brace_compat_installed", False):
+        return
+
+    original_get_message = logging.LogRecord.getMessage
+
+    def _compat_get_message(record: logging.LogRecord) -> str:
+        try:
+            return original_get_message(record)
+        except TypeError:
+            msg = str(record.msg)
+            args = record.args
+            if not args or "%" in msg or "{" not in msg or "}" not in msg:
+                raise
+            try:
+                if isinstance(args, dict):
+                    return msg.format(**args)
+                if not isinstance(args, tuple):
+                    args = (args,)
+                return msg.format(*args)
+            except Exception:
+                return f"{msg} | args={record.args!r}"
+
+    logging.LogRecord.getMessage = _compat_get_message
+    logging._neko_brace_compat_installed = True
 
 
 _LOG_CONTROL_CHARACTER_ESCAPES = str.maketrans({
@@ -102,6 +415,12 @@ class _SafeLogFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         return super().format(record).translate(_LOG_CONTROL_CHARACTER_ESCAPES)
+
+
+def create_log_formatter():
+    """Use the shared output format and terminal-control escaping for every sink."""
+    return _SafeLogFormatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+                             '%Y-%m-%d %H:%M:%S')
 
 
 class RobustLoggerConfig:
@@ -132,8 +451,12 @@ class RobustLoggerConfig:
                 subdirectory, keeping them apart from host-process logs like
                 PluginServer / Main / Memory / Agent.
         """
+        from utils.logging_layout import _validate_log_name_component
+
         self.app_name = app_name if app_name is not None else APP_NAME
+        _validate_log_name_component(self.app_name, label="app_name")
         self.service_name = service_name  # Service name distinguishes filenames.
+        _validate_log_name_component(self.service_name, label="service_name")
         self.log_level = log_level or self.DEFAULT_LOG_LEVEL
         self.max_bytes = max_bytes or self.DEFAULT_MAX_BYTES
         self.backup_count = backup_count or self.DEFAULT_BACKUP_COUNT
@@ -142,170 +465,76 @@ class RobustLoggerConfig:
 
         # Get the base log directory, then route to the log_subdir subdirectory.
         self.log_dir = self._get_log_directory()
-        if log_subdir:
-            # Reject caller paths containing "/" to prevent accidental escape from the base directory.
-            safe = str(log_subdir).strip().strip("/\\")
+        self._log_root = self.log_dir
+        root_is_link = _is_symlink_or_reparse_point(self._log_root)
+        if log_subdir is not None:
+            raw_subdir = str(log_subdir)
+            if "\x00" in raw_subdir:
+                raise ValueError("log_subdir must not contain NUL bytes")
+            safe = raw_subdir.strip().strip("/\\")
             if safe:
-                self.log_dir = self.log_dir / safe
-        
+                if os.path.splitdrive(safe)[0] or ":" in safe:
+                    raise ValueError(f"log_subdir must not contain a drive prefix: {log_subdir!r}")
+                parts = safe.replace("\\", "/").split("/")
+                if any(part in ("", ".", "..") for part in parts):
+                    raise ValueError(f"log_subdir must not contain traversal segments: {log_subdir!r}")
+                candidate_dir = self.log_dir.joinpath(*parts)
+                if not root_is_link:
+                    prefix = self._log_root
+                    for part in parts:
+                        prefix = prefix / part
+                        if _is_symlink_or_reparse_point(prefix):
+                            raise ValueError(f"log_subdir must not traverse symlinks: {log_subdir!r}")
+                    log_root_real = os.path.normcase(os.path.realpath(str(self._log_root)))
+                    candidate_real = os.path.normcase(os.path.realpath(str(candidate_dir)))
+                    if os.path.commonpath([log_root_real, candidate_real]) != log_root_real or candidate_real == log_root_real:
+                        raise ValueError(f"log_subdir escapes log root: {log_subdir!r}")
+                self.log_dir = candidate_dir
+
         # Log filename includes service_name when present; otherwise use only app_name.
-        if self.service_name:
-            log_filename = f"{self.app_name}_{self.service_name}_{datetime.now().strftime('%Y%m%d')}.log"
-        else:
-            log_filename = f"{self.app_name}_{datetime.now().strftime('%Y%m%d')}.log"
-        self.log_file = self.log_dir / log_filename
+        self.log_file = self.log_dir / log_filename(self.service_name, app_name=self.app_name)
         
-        # Ensure the log directory exists.
-        self._ensure_log_directory()
-        
-        # Clean up old logs.
-        self._cleanup_old_logs()
+        if not root_is_link:
+            # Ensure the log directory exists.
+            self._ensure_log_directory()
+            
+            # Clean up old logs.
+            self._cleanup_old_logs()
     
     def _get_log_directory(self):
-        """
-        Get a suitable log directory
-        Priority:
-        1. selected runtime storage directory/logs (injected by the launcher via environment variables)
-        2. user documents directory/{APP_NAME}/logs (compatible with old versions and direct runs)
-        3. application directory/logs
-        4. user data directory (AppData etc.)
-        5. user home directory
-        6. temp directory (last-resort fallback)
-        
-        Returns:
-            Path: log directory path
-        """
-        # Attempt 1: current storage root. Do not migrate old logs; new logs follow the new root.
-        try:
-            selected_root = _get_selected_storage_root_from_env()
-            if selected_root is not None:
-                log_dir = selected_root / "logs"
-                if self._test_directory_writable(log_dir):
-                    return log_dir
-        except Exception as e:
-            print(f"Warning: Failed to use selected storage log directory: {e}", file=sys.stderr)
-
-        # Attempt 2: user Documents directory (compatible with older versions and direct non-launcher runs).
-        try:
-            docs_dir = self._get_documents_directory()
-            # Use the configured application-name directory.
-            log_dir = docs_dir / self.app_name / "logs"
-            if self._test_directory_writable(log_dir):
-                return log_dir
-        except Exception as e:
-            print(f"Warning: Failed to use Documents directory: {e}", file=sys.stderr)
-        
-        # Attempt 2: application directory.
-        try:
-            app_dir = _get_writable_application_directory()
-            log_dir = app_dir / "logs"
-            if self._test_directory_writable(log_dir):
-                return log_dir
-        except Exception as e:
-            print(f"Warning: Failed to use application directory: {e}", file=sys.stderr)
-        
-        # Attempt 3: system user-data directory.
-        try:
-            if sys.platform == "win32":
-                # Windows: %APPDATA%\AppName\logs
-                base_dir = os.getenv('APPDATA')
-                if base_dir:
-                    log_dir = Path(base_dir) / self.app_name / "logs"
-                    if self._test_directory_writable(log_dir):
-                        return log_dir
-            elif sys.platform == "darwin":
-                # macOS: ~/Library/Application Support/AppName/logs
-                base_dir = Path.home() / "Library" / "Application Support"
-                log_dir = base_dir / self.app_name / "logs"
-                if self._test_directory_writable(log_dir):
-                    return log_dir
-            else:
-                # Linux: ~/.local/share/AppName/logs
-                xdg_data_home = os.getenv('XDG_DATA_HOME')
-                if xdg_data_home:
-                    log_dir = Path(xdg_data_home) / self.app_name / "logs"
-                else:
-                    log_dir = Path.home() / ".local" / "share" / self.app_name / "logs"
-                if self._test_directory_writable(log_dir):
-                    return log_dir
-        except Exception as e:
-            print(f"Warning: Failed to get system data directory: {e}", file=sys.stderr)
-        
-        # Attempt 4: user home directory.
-        try:
-            log_dir = Path.home() / f".{self.app_name}" / "logs"
-            if self._test_directory_writable(log_dir):
-                return log_dir
-        except Exception as e:
-            print(f"Warning: Failed to use home directory: {e}", file=sys.stderr)
-        
-        # Attempt 5: temporary directory (last-resort fallback).
-        try:
-            import tempfile
-            log_dir = Path(tempfile.gettempdir()) / self.app_name / "logs"
-            if self._test_directory_writable(log_dir):
-                return log_dir
-        except Exception as e:
-            print(f"Warning: Failed to use temp directory: {e}", file=sys.stderr)
-        
-        # If every method fails, return the current directory.
+        """Probe the shared candidates in the historical fallback order."""
+        candidates = log_directory_candidates(
+            self.app_name, documents=self._get_documents_directory,
+            application=_get_writable_application_directory,
+            selected_root=_get_selected_storage_root_from_env,
+        )
+        for directory in candidates:
+            try:
+                if self._test_directory_writable(directory):
+                    return directory
+            except Exception as error:
+                print(f"Warning: Failed to use log directory {directory}: {error}", file=sys.stderr)
         print("Warning: All log directory attempts failed, using application directory", file=sys.stderr)
         return _get_writable_application_directory() / "logs"
-    
+
     def _get_documents_directory(self):
-        """Get the system's user documents directory (via system APIs)"""
-        if sys.platform == "win32":
-            # Windows: use the system API to find the actual Documents path.
-            try:
-                import ctypes
-                from ctypes import windll, wintypes
-                
-                # Use SHGetFolderPath to get the Documents path.
-                CSIDL_PERSONAL = 5  # My Documents
-                SHGFP_TYPE_CURRENT = 0
-                
-                buf = ctypes.create_unicode_buffer(wintypes.MAX_PATH)
-                windll.shell32.SHGetFolderPathW(None, CSIDL_PERSONAL, None, SHGFP_TYPE_CURRENT, buf)
-                docs_dir = Path(buf.value)
-                
-                if docs_dir.exists():
-                    return docs_dir
-            except Exception as e:
-                print(f"Warning: Failed to get Documents path via API: {e}", file=sys.stderr)
-            
-            # Fallback: try reading the registry.
-            try:
-                import winreg
-                key = winreg.OpenKey(
-                    winreg.HKEY_CURRENT_USER,
-                    r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
-                )
-                docs_dir = Path(winreg.QueryValueEx(key, "Personal")[0])
-                winreg.CloseKey(key)
-                
-                # Expand environment variables.
-                docs_dir = Path(os.path.expandvars(str(docs_dir)))
-                if docs_dir.exists():
-                    return docs_dir
-            except Exception as e:
-                print(f"Warning: Failed to get Documents path from registry: {e}", file=sys.stderr)
-            
-            # Final fallback.
-            docs_dir = Path.home() / "Documents"
-            if not docs_dir.exists():
-                docs_dir = Path.home() / "文档"
-            return docs_dir
-        
-        elif sys.platform == "darwin":
-            # macOS
-            return Path.home() / "Documents"
-        else:
-            # Linux: try XDG.
-            xdg_docs = os.getenv('XDG_DOCUMENTS_DIR')
-            if xdg_docs:
-                return Path(xdg_docs)
-            return Path.home() / "Documents"
-    
+        return documents_directory()
+
+    @staticmethod
+    def _create_directory_incrementally(directory: Path) -> None:
+        """Create missing ancestor directories incrementally, stopping at self-parent roots."""
+        dirs_to_create = []
+        current = directory
+        while current and not current.exists():
+            dirs_to_create.append(current)
+            parent = current.parent
+            if parent == current:
+                raise FileNotFoundError(f"Root directory does not exist: {current}")
+            current = parent
+        for dir_path in reversed(dirs_to_create):
+            if not dir_path.exists():
+                dir_path.mkdir(exist_ok=True)
+
     def _test_directory_writable(self, directory):
         """
         Test whether a directory is writable
@@ -317,21 +546,18 @@ class RobustLoggerConfig:
             bool: whether it is writable
         """
         try:
-            # Create directories incrementally to avoid possible packaged-app problems with parents=True.
-            # Collect all parent directories needing creation.
-            dirs_to_create = []
-            current = directory
-            while current and not current.exists():
-                dirs_to_create.append(current)
-                current = current.parent
+            if _is_symlink_or_reparse_point(directory):
+                return False
+            RobustLoggerConfig._create_directory_incrementally(directory)
+            if _is_symlink_or_reparse_point(directory):
+                return False
             
-            # Create directories from the top down.
-            for dir_path in reversed(dirs_to_create):
-                if not dir_path.exists():
-                    dir_path.mkdir(exist_ok=True)
-            
-            # Try creating a test file.
-            test_file = directory / ".write_test"
+            # Try creating a test file. The name is per process and thread: plugin
+            # processes start concurrently against one log directory, and with a
+            # shared name one probe's unlink races another's write. The loser
+            # read the directory as unwritable and fell back to the next
+            # candidate (Documents/N.E.K.O/logs), even with a selected root set.
+            test_file = directory / f".write_test.{os.getpid()}.{threading.get_ident()}"
             test_file.write_text("test", encoding="utf-8")
             test_file.unlink()
             return True
@@ -341,17 +567,10 @@ class RobustLoggerConfig:
     def _ensure_log_directory(self):
         """Ensure the log directory exists"""
         try:
-            # Create directories incrementally to avoid possible packaged-app problems with parents=True.
-            dirs_to_create = []
-            current = self.log_dir
-            while current and not current.exists():
-                dirs_to_create.append(current)
-                current = current.parent
-            
-            # Create directories from the top down.
-            for dir_path in reversed(dirs_to_create):
-                if not dir_path.exists():
-                    dir_path.mkdir(exist_ok=True)
+            log_root = getattr(self, "_log_root", None)
+            if (log_root is not None and _is_symlink_or_reparse_point(log_root)) or _is_symlink_or_reparse_point(self.log_dir):
+                return
+            RobustLoggerConfig._create_directory_incrementally(self.log_dir)
         except Exception as e:
             print(f"Error: Failed to create log directory: {e}", file=sys.stderr)
             raise
@@ -363,11 +582,14 @@ class RobustLoggerConfig:
         directory (``<repo>/logs/``), so daily-rolled ``*_debug_YYYYMMDD.log`` files
         don't pile up forever.
         """
+        log_root = getattr(self, "_log_root", None)
+        if log_root is not None and _is_symlink_or_reparse_point(log_root):
+            return
         cutoff_date = datetime.now() - timedelta(days=self.retention_days)
         dirs_to_scan = [self.log_dir]
         if not getattr(sys, "frozen", False):
             try:
-                dev_dir = _get_application_root() / "logs"
+                dev_dir = _get_development_log_directory()
                 if dev_dir.exists() and dev_dir.resolve() != self.log_dir.resolve():
                     dirs_to_scan.append(dev_dir)
             except Exception as e:
@@ -375,6 +597,8 @@ class RobustLoggerConfig:
 
         for scan_dir in dirs_to_scan:
             try:
+                if _is_symlink_or_reparse_point(scan_dir):
+                    continue
                 for log_file in scan_dir.glob(f"{self.app_name}_*.log*"):
                     try:
                         file_mtime = datetime.fromtimestamp(log_file.stat().st_mtime)
@@ -408,38 +632,33 @@ class RobustLoggerConfig:
         return str(self.log_dir)
     
     def setup_logger(self, logger_name=None):
-        """
-        Configure and return a logger instance
-        
-        Args:
-            logger_name: name of the logger; returns the root logger when None
-            
-        Returns:
-            logging.Logger: the configured logger instance
-        """
-        # Create or retrieve the logger; default to a service-specific logger rather than root.
-        if not logger_name:
-            if self.service_name:
-                logger_name = f"{self.app_name}.{self.service_name}"
-            else:
-                logger_name = self.app_name
+        """Configure a host logger with the upstream replacement semantics."""
+        logger_name = logger_name or (f"{self.app_name}.{self.service_name}" if self.service_name else self.app_name)
         logger = logging.getLogger(logger_name)
         logger.setLevel(self.log_level)
-        # Disable propagation to root so external handlers cannot redirect logs to the wrong file.
         logger.propagate = False
-        # Idempotent rebuild: remove existing handlers from this logger to avoid duplicate writes.
-        if logger.handlers:
-            for handler in list(logger.handlers):
-                logger.removeHandler(handler)
-                try:
-                    handler.close()
-                except Exception:
-                    pass
-        
+        for handler in list(logger.handlers):
+            logger.removeHandler(handler)
+            try:
+                handler.close()
+            except Exception:
+                pass
+        for handler in self.iter_handlers():
+            try:
+                logger.addHandler(handler)
+            except Exception as error:
+                handler.close()
+                print(f"Warning: Failed to add log handler: {error}", file=sys.stderr)
+        return logger
+
+    def iter_handlers(self, *, delay=False):
+        """Construct backend sinks without installing or replacing logger bindings.
+
+        The host installs each sink as before. Plugins may build a complete set
+        with delayed file opens before committing their own configuration.
+        """
         # Log format.
-        log_format = '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-        date_format = '%Y-%m-%d %H:%M:%S'
-        formatter = _SafeLogFormatter(log_format, date_format)
+        formatter = create_log_formatter()
         
         # Console defaults to INFO: DEBUG floods terminals instantly; disk logging suffices.
         # Set NEKO_LOG_CONSOLE_LEVEL=DEBUG for rare local troubleshooting requiring console DEBUG.
@@ -447,26 +666,38 @@ class RobustLoggerConfig:
 
         # 1. Console handler.
         try:
-            console_handler = logging.StreamHandler(sys.stdout)
+            console_handler = create_console_stream_handler("stdout")
             console_handler.setLevel(console_level)
             console_handler.setFormatter(formatter)
-            logger.addHandler(console_handler)
+            mark_project_handler(console_handler)
+            yield console_handler
         except Exception as e:
             print(f"Warning: Failed to add console handler: {e}", file=sys.stderr)
         
         # 2. Rotating file handler.
         try:
-            # Use RotatingFileHandler for size-based rotation.
-            file_handler = RotatingFileHandler(
+            # Use _SafeRotatingFileHandler for size-based rotation without following symlinks.
+            # Probe now, but open the live stream on first emit. A previous
+            # writer may rotate the file while replacements are being built.
+            if delay:
+                with _open_log_file_nofollow(
+                    self.log_file, "a", encoding="utf-8", errors=None, allowed_root=self._log_root
+                ):
+                    pass
+            file_handler = _create_rotating_file_handler(
                 self.log_file,
+                allowed_root=self._log_root,
                 maxBytes=self.max_bytes,
                 backupCount=self.backup_count,
-                encoding='utf-8'
+                encoding='utf-8',
+                delay=delay,
             )
             # Main log accepts INFO+; DEBUG goes to a separate dev file to keep the unified user log clean.
             file_handler.setLevel(max(self.log_level, logging.INFO))
             file_handler.setFormatter(formatter)
-            logger.addHandler(file_handler)
+            mark_project_handler(file_handler)
+            file_handler._neko_log_root = self._log_root.absolute()
+            yield file_handler
         except Exception as e:
             print(f"Error: Failed to add file handler: {e}", file=sys.stderr)
             # File-handler failures must not stop the application.
@@ -476,14 +707,12 @@ class RobustLoggerConfig:
         # AppImage squashfs is read-only, and packaged users do not need developer debug logs.
         if not getattr(sys, "frozen", False) and self.log_level <= logging.DEBUG:
             try:
-                dev_debug_dir = _get_application_root() / "logs"
+                dev_debug_dir = _get_development_log_directory()
                 dev_debug_dir.mkdir(parents=True, exist_ok=True)
-                if self.service_name:
-                    debug_filename = f"{self.app_name}_{self.service_name}_debug_{datetime.now().strftime('%Y%m%d')}.log"
-                else:
-                    debug_filename = f"{self.app_name}_debug_{datetime.now().strftime('%Y%m%d')}.log"
-                debug_handler = RotatingFileHandler(
+                debug_filename = log_filename(self.service_name, app_name=self.app_name, kind="debug")
+                debug_handler = _create_rotating_file_handler(
                     dev_debug_dir / debug_filename,
+                    allowed_root=dev_debug_dir,
                     maxBytes=self.max_bytes,
                     backupCount=self.backup_count,
                     encoding='utf-8',
@@ -492,30 +721,35 @@ class RobustLoggerConfig:
                 debug_handler.setLevel(logging.DEBUG)
                 debug_handler.addFilter(lambda r: r.levelno < logging.INFO)
                 debug_handler.setFormatter(formatter)
-                logger.addHandler(debug_handler)
+                mark_project_handler(debug_handler)
+                yield debug_handler
             except Exception as e:
                 print(f"Warning: Failed to add dev debug handler: {e}", file=sys.stderr)
 
         # 3. Error-log handler (separate ERROR-and-above output).
         try:
-            if self.service_name:
-                error_filename = f"{self.app_name}_{self.service_name}_error.log"
-            else:
-                error_filename = f"{self.app_name}_error.log"
+            error_filename = log_filename(self.service_name, app_name=self.app_name, kind="error")
             error_log_file = self.log_dir / error_filename
-            error_handler = RotatingFileHandler(
+            if delay:
+                with _open_log_file_nofollow(
+                    error_log_file, "a", encoding="utf-8", errors=None, allowed_root=self._log_root
+                ):
+                    pass
+            error_handler = _create_rotating_file_handler(
                 error_log_file,
+                allowed_root=self._log_root,
                 maxBytes=self.max_bytes,
                 backupCount=self.backup_count,
-                encoding='utf-8'
+                encoding='utf-8',
+                delay=delay,
             )
             error_handler.setLevel(logging.ERROR)
             error_handler.setFormatter(formatter)
-            logger.addHandler(error_handler)
+            mark_project_handler(error_handler)
+            yield error_handler
         except Exception as e:
             print(f"Warning: Failed to add error handler: {e}", file=sys.stderr)
         
-        return logger
 
 
 class EnhancedLogger:
@@ -578,14 +812,14 @@ def setup_logging(app_name=None, service_name=None, log_level=None, silent=False
         log_subdir=log_subdir,
     )
     # Use namespaced logger names (e.g. N.E.K.O.Agent)
-    # to avoid collisions with third-party loggers (browser_use internally has an "Agent" logger).
+    # to avoid collisions with third-party loggers (a library may well have an "Agent" logger of its own).
     base_logger = config.setup_logger()
     
     # Attach handlers to the APP_NAME parent logger so cross-service shared modules (utils, config, etc.)
     # also write to files. Shared modules use get_module_logger(__name__) for loggers such as
     # N.E.K.O.utils.xxx, whose propagation reaches this parent and is captured.
     _ensure_shared_parent_logger(config, base_logger)
-    
+
     # Wrap as an enhanced logger.
     logger = EnhancedLogger(base_logger)
     
@@ -603,6 +837,41 @@ def setup_logging(app_name=None, service_name=None, log_level=None, silent=False
 # =============================================================================
 # Unified rate-limiting log filter.
 # =============================================================================
+
+# A single quote is a legal URL path character, so it must not end the match:
+# stopping there would leave the query (and any token in it) unredacted.
+_HTTP_REQUEST_URL_RE = re.compile(r'https?://[^\s"<>]+', re.IGNORECASE)
+
+
+def _redact_httpx_url(raw_url: object) -> str:
+    """Strip userinfo and redact all query parameter values from a logged URL."""
+    url_str = str(raw_url)
+    if "@" not in url_str and "?" not in url_str and "#" not in url_str:
+        return url_str
+    try:
+        parts = urllib.parse.urlsplit(url_str)
+    except ValueError:
+        return "<redacted-url>"
+    netloc = parts.netloc
+    if "@" in netloc:
+        _, host_part = netloc.rsplit("@", 1)
+        netloc = f"***@{host_part}"
+    query = parts.query
+    if query:
+        redacted_segments = []
+        for segment in query.split("&"):
+            if not segment:
+                redacted_segments.append("")
+            elif "=" in segment:
+                key, _ = segment.split("=", 1)
+                redacted_segments.append(f"{key}=***")
+            else:
+                # A valueless segment may itself be a bare token (e.g. ?SECRET).
+                redacted_segments.append("***")
+        query = "&".join(redacted_segments)
+    fragment = "***" if parts.fragment else ""
+    return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, query, fragment))
+
 
 class RateLimitedEndpointFilter(logging.Filter):
     """
@@ -630,7 +899,8 @@ class RateLimitedEndpointFilter(logging.Filter):
                  rate_limited_endpoints: list = None,
                  rate_limit_interval: float = None,
                  rate_limit_message: str = None,
-                 suppressed_on_success_endpoints: list = None):
+                 suppressed_on_success_endpoints: list = None,
+                 redact_request_urls: bool = False):
         """
         Initialize the filter
 
@@ -642,6 +912,10 @@ class RateLimitedEndpointFilter(logging.Filter):
             suppressed_on_success_endpoints: endpoints whose logs are hidden only
                 when the record's status code is 2xx; other statuses, or records
                 without a readable status code, are still shown
+            redact_request_urls: when True, strip userinfo and redact query values
+                from ``HTTP Request:`` records before they are emitted (applied
+                after endpoint matching so query-bearing suppression patterns keep
+                working)
         """
         super().__init__()
         self.suppressed_endpoints = suppressed_endpoints or []
@@ -649,6 +923,7 @@ class RateLimitedEndpointFilter(logging.Filter):
         self.rate_limited_endpoints = rate_limited_endpoints or []
         self.rate_limit_interval = rate_limit_interval or self.DEFAULT_RATE_LIMIT_INTERVAL
         self.rate_limit_message = rate_limit_message or f"(此日志每{int(self.rate_limit_interval)}秒显示一次)"
+        self.redact_request_urls = bool(redact_request_urls)
         
         # Track each endpoint's previous log time.
         self._last_log_times = {}
@@ -664,6 +939,8 @@ class RateLimitedEndpointFilter(logging.Filter):
         
         # Always display WARNING and ERROR logs.
         if record.levelno > logging.INFO:
+            if self.redact_request_urls:
+                self._redact_request_url(record)
             return True
         
         msg = record.getMessage()
@@ -686,13 +963,31 @@ class RateLimitedEndpointFilter(logging.Filter):
                 last_time = self._last_log_times.get(endpoint, 0)
                 if current_time - last_time >= self.rate_limit_interval:
                     self._last_log_times[endpoint] = current_time
+                    if self.redact_request_urls:
+                        self._redact_request_url(record)
                     # Add a rate-limit notice.
                     record.msg = f"{record.msg} {self.rate_limit_message}"
                     return True
                 else:
                     return False
         
+        if self.redact_request_urls:
+            self._redact_request_url(record)
         return True
+
+    @staticmethod
+    def _redact_request_url(record: logging.LogRecord) -> None:
+        """Redact userinfo and query values from httpx ``HTTP Request:`` records."""
+        msg = record.msg
+        if not isinstance(msg, str) or not msg.startswith("HTTP Request:"):
+            return
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 2:
+            record.args = (args[0], _redact_httpx_url(args[1]), *args[2:])
+        elif not args:
+            record.msg = _HTTP_REQUEST_URL_RE.sub(
+                lambda match: _redact_httpx_url(match.group(0)), msg
+            )
 
     @staticmethod
     def _is_success_status(record: logging.LogRecord) -> bool:
@@ -798,6 +1093,8 @@ MAIN_SERVER_SUPPRESSED_ENDPOINTS = [
     "/api/agent/computer_use/availability",
     "/api/agent/mcp/availability",
     "/api/steam/update-playtime",
+    # Active appearance renderers poll the current palette from each window.
+    "/api/appearance/theme.json",
     # OAuth callbacks carry short-lived code/state in the query string.  The
     # route handles them, but the raw request target must never reach access logs.
     "/oauth/callback",
@@ -895,7 +1192,8 @@ def create_httpx_filter() -> RateLimitedEndpointFilter:
         suppressed_endpoints=HTTPX_SUPPRESSED_PATTERNS,
         suppressed_on_success_endpoints=HTTPX_SUPPRESSED_ON_SUCCESS_PATTERNS,
         rate_limited_endpoints=HTTPX_RATE_LIMITED_PATTERNS,
-        rate_limit_interval=15.0
+        rate_limit_interval=15.0,
+        redact_request_urls=True,
     )
 
 
@@ -960,6 +1258,10 @@ __all__ = [
     'RobustLoggerConfig', 
     'EnhancedLogger', 
     'setup_logging',
+    'create_log_formatter',
+    'mark_project_handler',
+    'format_log_message',
+    'install_message_formatting',
     'get_module_logger',
     # Rate limiting.
     'RateLimitedEndpointFilter',

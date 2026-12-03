@@ -934,7 +934,7 @@ class TrustMutation:
 
     * activity is recorded against ``speaker_account_id`` (who spoke);
     * every signal event is routed by ITS OWN ``speaker_id``, which is the
-      **target** of the correction, not the speaker. See ``memory/facts.py``'s
+      **target** of the correction, not the speaker. See ``memory/facts/speaker_trust.py``'s
       event body ``{'speaker_id': target_id}``.
     """
 

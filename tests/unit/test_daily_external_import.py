@@ -34,7 +34,7 @@ class _DailyHarness(FactStore):
     async def aload_facts(self, lanlan_name):
         return self.store
 
-    async def aload_facts_full(self, lanlan_name):
+    async def aload_facts_full(self, lanlan_name, *, include_cold_stubs=False):
         # Mirror real load_facts_full: active + archive, including archived-day provenance.
         return self.store + self.archive
 
@@ -52,6 +52,7 @@ class _DailyHarness(FactStore):
     async def _allm_extract_facts(
         self, lanlan_name, messages, *, treat_malformed_as_failure=False,
         parse_max_retries: int = 3, failure_info=None, before_attempt=None,
+        per_message_max_tokens=None, conversation_max_tokens=None,
     ):
         if before_attempt is not None:
             await before_attempt()
@@ -874,7 +875,7 @@ class _SidecarFileHarness(FactStore):
     async def aload_facts(self, name):
         return []
 
-    async def aload_facts_full(self, name):
+    async def aload_facts_full(self, name, *, include_cold_stubs=False):
         return []
 
 

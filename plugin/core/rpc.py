@@ -81,6 +81,13 @@ class RpcDeadlineExceededError(TimeoutError):
     code = "DEADLINE_EXCEEDED"
 
 
+class RpcDeadlineExpiredBeforeSendError(RpcDeadlineExceededError):
+    """The budget expired before the request was handed to the transport:
+    the peer never received it, so nothing was applied there."""
+
+    sent = False
+
+
 class RpcTransportError(RuntimeError):
     code = "TRANSPORT_ERROR"
 
@@ -105,6 +112,48 @@ def log_rpc_failure(logger: Any, message: str, exc: BaseException) -> None:
     logger.error(f"{message}, error_type={type(exc).__name__}, stack={stack}")
 
 
+class QuotaWarnings:
+    """Rate-limit quota warnings per plugin; log metadata only, never request content."""
+
+    _MAX_TRACKED = 1024
+
+    def __init__(self, logger: Any, *, interval: float = 10.0):
+        self._logger = logger
+        self._interval = interval
+        self._next: dict[tuple[str, str], float] = {}
+        self._suppressed: dict[tuple[str, str], int] = {}
+
+    def warn(
+        self,
+        quota: str,
+        plugin_id: object,
+        operation: object,
+        count: int,
+        limit: int,
+        *,
+        target_plugin: object = None,
+    ) -> None:
+        # Both strings come from the plugin; clip them so a log line stays small.
+        plugin = str(plugin_id)[:64]
+        key = quota, plugin
+        now = time.monotonic()
+        if now < self._next.get(key, 0.0):
+            self._suppressed[key] = self._suppressed.get(key, 0) + 1
+            return
+        if len(self._next) >= self._MAX_TRACKED:
+            for stale in [k for k, until in self._next.items() if until <= now]:
+                self._next.pop(stale)
+                self._suppressed.pop(stale, None)
+        self._next[key] = now + self._interval
+        suppressed = self._suppressed.pop(key, 0)
+        target = "" if target_plugin is None else f", target_plugin={str(target_plugin)[:64]}"
+        self._logger.warning(
+            f"Plugin RPC quota reached: quota={quota}, plugin_id={plugin}, "
+            f"operation={str(operation)[:64]}{target}, count={count}, limit={limit}, "
+            f"suppressed_since_last={suppressed}"
+        )
+
+
 class RpcRemoteError(RuntimeError):
     def __init__(self, error: object):
         if isinstance(error, Mapping):
@@ -114,6 +163,18 @@ class RpcRemoteError(RuntimeError):
         else:
             self.code, self.message, self.details = "REQUEST_FAILED", str(error), None
         super().__init__(self.message)
+
+
+def remote_error_details(exc: BaseException) -> dict[str, object]:
+    """Details the peer attached to the remote error that caused ``exc``.
+
+    Callers merge these under their own identifying keys, so local values such
+    as ``plugin_id`` always win over what the peer reported.
+    """
+    cause = exc.__cause__
+    if isinstance(cause, RpcRemoteError) and isinstance(cause.details, Mapping):
+        return dict(cause.details)
+    return {}
 
 
 @dataclass
@@ -138,9 +199,21 @@ class RpcContext:
     deadline: float
     trace_id: str
     depth: int
+    # Plugin-supplied and untrusted: only a lookup key into the host's own
+    # call registry, scoped by ``from_plugin``. Never a source of identity.
+    parent_request_id: str | None = None
 
     def remaining(self) -> float:
         return max(0.0, self.deadline - time.monotonic())
+
+
+_MAX_PARENT_REQUEST_ID_LENGTH = 128
+
+
+def bounded_parent_request_id(value: object) -> str | None:
+    if isinstance(value, str) and 0 < len(value) <= _MAX_PARENT_REQUEST_ID_LENGTH:
+        return value
+    return None
 
 
 DEFAULT_HANDLER_TIMEOUT_SECONDS = 10.0
@@ -188,6 +261,29 @@ def request_deadline(request: Mapping[str, Any], timeout: float | None) -> float
     ):
         deadline = float(supplied) if deadline is None else min(deadline, supplied)
     return deadline
+
+
+def current_request_id() -> str | None:
+    """The active invocation's request id, as nested requests would report it."""
+    parent = _scope.get()
+    if parent is None or parent.closed:
+        return None
+    return parent.request_id
+
+
+def narrow_scope_deadline(deadline: float) -> None:
+    """Lower the active invocation's deadline to ``deadline`` if that is earlier.
+
+    Call it inside the ``request_scope`` opened for the invocation whose
+    deadline this is: the scope object is changed in place, so tasks that
+    already share it see the new deadline too. It only ever moves the deadline
+    earlier. A closed or missing scope is left alone.
+    """
+    current = _scope.get()
+    if current is None or current.closed:
+        return
+    if current.deadline is None or deadline < current.deadline:
+        current.deadline = deadline
 
 
 @contextmanager
@@ -273,6 +369,10 @@ class RpcPeer:
             request["_request_deadline_monotonic"] = deadline
         loop = asyncio.get_running_loop()
         future = loop.create_future()
+        # Set just before the send starts, so a request whose send was started
+        # but not finished counts as sent (the safe side); while it is False a
+        # deadline means the peer never saw the request.
+        send_started = False
         with self._lock:
             if self._closed:
                 raise RpcClosedError("Plugin RPC connection is closed")
@@ -281,12 +381,14 @@ class RpcPeer:
             self._pending[request_id] = loop, future
 
         async def exchange():
+            nonlocal send_started
             if future.done():
                 return future.result()
             budget = remaining_budget(timeout, deadline)
             if budget is not None and budget <= 0:
-                raise RpcDeadlineExceededError("Request deadline expired before send")
+                raise RpcDeadlineExpiredBeforeSendError("Request deadline expired before send")
             request["timeout"] = budget
+            send_started = True
             send_task = asyncio.create_task(self._send(request, budget))
             try:
                 await asyncio.wait(
@@ -332,6 +434,15 @@ class RpcPeer:
                         "code": "TRANSPORT_TIMEOUT",
                         "message": f"{operation} transport timed out",
                     }
+                ) from None
+            if not send_started:
+                # The peer never saw this request: nothing to cancel there.
+                self._logger.warning(
+                    f"RPC not sent, deadline expired: operation={operation}, request_id={request_id}, "
+                    f"trace_id={request['_rpc_trace_id']}"
+                )
+                raise RpcDeadlineExpiredBeforeSendError(
+                    f"{operation} not sent: the request deadline expired before send"
                 ) from None
             self._logger.error(
                 f"RPC timed out: operation={operation}, request_id={request_id}, "
@@ -463,11 +574,27 @@ class RpcPeer:
                 )
 
 
+def _acquire(counts: dict[Any, int], key: object) -> None:
+    counts[key] = counts.get(key, 0) + 1
+
+
+def _release(counts: dict[Any, int], key: object) -> None:
+    # Drop zero entries: keys include plugin-supplied target names.
+    remaining = counts.get(key, 0) - 1
+    if remaining > 0:
+        counts[key] = remaining
+    else:
+        counts.pop(key, None)
+
+
 class RpcDispatcher:
     """Own incoming tasks and turn each handler outcome into one wire reply.
 
     Admission is nonblocking: overload produces BUSY rather than parking child
-    requests behind parents that hold all available slots.
+    requests behind parents that hold all available slots. Optional per-owner
+    and per-target limits keep one connection, or one hung target, from
+    taking every slot. One owner may hold at most half of a target's share,
+    so a single caller cannot lock other callers out of a slow target.
     """
 
     def __init__(
@@ -475,14 +602,24 @@ class RpcDispatcher:
         handlers: Mapping[str, Handler],
         *,
         max_in_flight: int = 256,
+        max_in_flight_per_owner: int | None = None,
+        target_of: Callable[[Mapping[str, Any]], str | None] | None = None,
+        max_in_flight_per_target: int | None = None,
         error_mapper: Callable[[Exception], object | None] | None = None,
         logger: Any = None,
     ):
         self._handlers = handlers
         self._limit = max_in_flight
+        self._owner_limit = max_in_flight_per_owner
+        self._target_of = target_of
+        self._target_limit = max_in_flight_per_target
         self._error_mapper = error_mapper
         self._logger = logger or logging.getLogger(__name__)
         self._tasks: dict[tuple[str, str], asyncio.Task] = {}
+        self._owner_counts: dict[str, int] = {}
+        self._target_counts: dict[str, int] = {}
+        self._owner_target_counts: dict[tuple[str, str], int] = {}
+        self._warnings = QuotaWarnings(self._logger)
         self._active = 0
         self._closed = False
 
@@ -506,6 +643,43 @@ class RpcDispatcher:
             return True
         if self._closed or len(self._tasks) >= self._limit:
             return False
+        owned = self._owner_counts.get(owner, 0)
+        if self._owner_limit is not None and owned >= self._owner_limit:
+            self._warnings.warn(
+                "in_flight_per_plugin",
+                request.get("from_plugin", owner),
+                request.get("type"),
+                owned,
+                self._owner_limit,
+            )
+            return False
+        target = self._target_of(request) if self._target_of is not None else None
+        if target is not None and self._target_limit is not None:
+            targeted = self._target_counts.get(target, 0)
+            if targeted >= self._target_limit:
+                self._warnings.warn(
+                    "in_flight_per_target_plugin",
+                    request.get("from_plugin", owner),
+                    request.get("type"),
+                    targeted,
+                    self._target_limit,
+                    target_plugin=target,
+                )
+                return False
+            # Derived, not configured: whatever the target share is set to,
+            # one caller always leaves room for the others.
+            pair_limit = max(1, self._target_limit // 2)
+            paired = self._owner_target_counts.get((owner, target), 0)
+            if paired >= pair_limit:
+                self._warnings.warn(
+                    "in_flight_per_caller_per_target_plugin",
+                    request.get("from_plugin", owner),
+                    request.get("type"),
+                    paired,
+                    pair_limit,
+                    target_plugin=target,
+                )
+                return False
 
         async def serve():
             reply = await self.dispatch(request)
@@ -522,11 +696,21 @@ class RpcDispatcher:
 
         task = asyncio.create_task(serve(), name=f"plugin-rpc:{key[1]}")
         self._tasks[key] = task
-        task.add_done_callback(lambda done: self._finished(key, done))
+        _acquire(self._owner_counts, owner)
+        if target is not None:
+            _acquire(self._target_counts, target)
+            _acquire(self._owner_target_counts, (owner, target))
+        task.add_done_callback(lambda done: self._finished(key, done, target))
         return True
 
-    def _finished(self, key: tuple[str, str], task: asyncio.Task) -> None:
+    def _finished(
+        self, key: tuple[str, str], task: asyncio.Task, target: str | None = None
+    ) -> None:
         self._tasks.pop(key, None)
+        _release(self._owner_counts, key[0])
+        if target is not None:
+            _release(self._target_counts, target)
+            _release(self._owner_target_counts, (key[0], target))
         if not task.cancelled() and task.exception() is not None:
             log_rpc_failure(
                 self._logger,
@@ -587,6 +771,7 @@ class RpcDispatcher:
             deadline=deadline,
             trace_id=trace_id,
             depth=depth,
+            parent_request_id=bounded_parent_request_id(request.get("_rpc_parent_request_id")),
         )
         scope = _CallScope(request_id, trace_id, deadline, depth)
         token = _scope.set(scope)

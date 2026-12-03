@@ -224,11 +224,18 @@ def test_overlap_replay_carries_the_real_onset_not_the_replay_instant() -> None:
     everything captured in between as "after the user spoke", so the successor
     utterance loses the frames it was actually about.
     """
-    import inspect
+    from pathlib import Path
 
     from main_logic.asr_client import runtime as asr_runtime_module
 
-    source = inspect.getsource(asr_runtime_module).splitlines()
+    runtime_dir = Path(asr_runtime_module.__file__).resolve().parent
+    runtime_paths = [
+        runtime_dir / "runtime.py",
+        *sorted(runtime_dir.glob("_runtime_*.py")),
+    ]
+    source: list[str] = []
+    for path in runtime_paths:
+        source.extend(path.read_text(encoding="utf-8").splitlines())
 
     record = [
         index

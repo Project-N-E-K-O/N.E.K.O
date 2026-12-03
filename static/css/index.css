@@ -458,6 +458,20 @@ button * {
     transform-origin: var(--neko-model-exit-origin-x, 50%) var(--neko-model-exit-origin-y, 50%);
 }
 
+/* 省算力形态切换：窗口坐标准备完成前不显示新模型，子 canvas 不播放回归淡入。 */
+html body #live2d-container[data-neko-model-form-pending="true"],
+html body #vrm-container[data-neko-model-form-pending="true"],
+html body #mmd-container[data-neko-model-form-pending="true"],
+html body #pngtuber-container[data-neko-model-form-pending="true"] {
+    opacity: 0 !important;
+    transition: none !important;
+    transform: none !important;
+}
+[data-neko-model-form-pending="true"] canvas {
+    opacity: 1 !important;
+    transition: none !important;
+}
+
 /* 看板娘判定框-最小化状态 */
 #live2d-container.minimized {
     transform: scale(0.38) translateZ(0);
@@ -858,6 +872,25 @@ body.neko-game-active [id$="-lock-icon"] {
     height: 100%;
 }
 
+.neko-idle-cat1-compact-mirror[data-neko-cat1-art-layout="wide-centered"] .neko-idle-cat1-compact-mirror-art {
+    width: 175%;
+    min-width: 175%;
+    max-width: none;
+    height: 100%;
+    position: relative;
+    left: -37.5%;
+}
+
+.neko-idle-cat1-compact-mirror[data-neko-cat1-art-layout="tall-bottom"] .neko-idle-cat1-compact-mirror-art {
+    width: 100%;
+    height: 137.5%;
+    min-height: 137.5%;
+    max-height: none;
+    position: relative;
+    top: -37.5%;
+    object-position: center bottom;
+}
+
 .neko-idle-return-btn {
     --neko-idle-return-size: clamp(96px, 14vw, 122px);
     position: relative;
@@ -950,6 +983,29 @@ body.neko-game-active [id$="-lock-icon"] {
     height: 100% !important;
 }
 
+.neko-idle-return-btn[data-neko-cat1-visual-layout="wide-centered"] > .neko-idle-return-art {
+    width: 175% !important;
+    min-width: 175%;
+    max-width: none;
+    height: 100% !important;
+}
+
+.neko-idle-return-btn[data-neko-cat1-visual-layout="wide-125-centered"] > .neko-idle-return-art {
+    width: 125% !important;
+    min-width: 125%;
+    max-width: none;
+    height: 100% !important;
+}
+
+.neko-idle-return-btn[data-neko-cat1-visual-layout="tall-bottom"] > .neko-idle-return-art {
+    width: 100% !important;
+    height: 137.5% !important;
+    min-height: 137.5%;
+    max-height: none;
+    align-self: flex-end;
+    object-position: center bottom;
+}
+
 #react-chat-window-shell.is-minimized[data-neko-cat1-play-hidden="true"] {
     visibility: hidden !important;
     pointer-events: none !important;
@@ -979,8 +1035,13 @@ body.neko-game-active [id$="-lock-icon"] {
     --neko-idle-return-facing-transform: scaleX(1);
 }
 
-.neko-idle-return-btn.is-desktop-window-gravity > .neko-idle-return-art {
-    scale: var(--neko-window-gravity-scale-x, 1) var(--neko-window-gravity-scale-y, 1);
+.neko-idle-return-btn.is-neko-collision-deforming > .neko-idle-return-art,
+.neko-playground-collision-deformation-target.is-neko-collision-deforming {
+    translate:
+        var(--neko-collision-shift-x, 0%)
+        var(--neko-collision-shift-y, 0%);
+    scale: var(--neko-collision-scale-x, 1) var(--neko-collision-scale-y, 1);
+    will-change: opacity, transform, translate, scale, filter;
 }
 
 .neko-idle-return-btn.is-cat1-desktop-window-top-edge-active.is-cat1-desktop-window-top-edge-facing-right > .neko-idle-return-art {
@@ -1152,6 +1213,10 @@ body.neko-game-active [id$="-lock-icon"] {
 .neko-idle-return-btn.is-cat1-desktop-window-top-edge-walking .neko-idle-thought-bubble,
 .neko-idle-return-btn.is-cat1-desktop-window-edge-peek-walking .neko-idle-thought-bubble,
 .neko-idle-return-button-container.is-cat1-desktop-window-edge-peeking .neko-idle-thought-bubble,
+.neko-idle-return-btn.is-cat1-visual-action .neko-idle-thought-bubble,
+.neko-idle-return-btn.is-cat1-happy .neko-idle-thought-bubble,
+.neko-idle-return-btn.is-cat1-touching .neko-idle-thought-bubble,
+.neko-idle-return-btn.is-cat1-cosplay-1 .neko-idle-thought-bubble,
 .neko-idle-return-btn.is-cat1-stretching .neko-idle-thought-bubble,
 .neko-idle-return-btn.is-cat1-playing .neko-idle-thought-bubble,
 .neko-idle-return-btn.is-cat1-eating:not(.is-thought-bubble-popping) .neko-idle-thought-bubble,
@@ -1714,6 +1779,7 @@ body.subtitle-web-host #react-chat-window-shell.is-minimized #react-chat-window-
     width: 100%;
     height: 100%;
     cursor: pointer;
+    touch-action: none;
 }
 
 /* 最小化悬浮球内图标 */
@@ -1728,6 +1794,88 @@ body.subtitle-web-host #react-chat-window-shell.is-minimized .react-chat-minimiz
     object-fit: contain;
     pointer-events: none;
     image-rendering: auto !important;
+}
+
+/* 最小化小球的 14px 4 色单字符角标（决策 2A/2B）：
+   严守 14x14px 轮廓，1px 白色内描边（box-sizing: border-box），无外溢光晕与旋转环；
+   挂在拖拽手柄（小球的点击区）里，压在毛线球右上沿，不接指针事件，点击和拖动照旧落在小球上。 */
+body.subtitle-web-host #react-chat-window-shell .react-chat-minimized-ask-badge {
+    display: none;
+}
+
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-nekopower-ask-waiting="true"] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="waiting"] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="failed"] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="running"] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="done"] .react-chat-minimized-ask-badge {
+    display: block;
+    position: absolute;
+    top: 2px;
+    right: 9px;
+    width: 14px;
+    height: 14px;
+    box-sizing: border-box;
+    border: 1px solid #fff;
+    border-radius: 50%;
+    background: #E8962A;
+    color: #fff;
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 12px;
+    text-align: center;
+    font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+    overflow: hidden;
+    user-select: none;
+    pointer-events: none;
+}
+
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="waiting"] .react-chat-minimized-ask-badge {
+    background: #E8962A;
+}
+
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="failed"] .react-chat-minimized-ask-badge {
+    background: #DC3545;
+}
+
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="running"] .react-chat-minimized-ask-badge {
+    background: #2A7BC4;
+}
+
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="done"] .react-chat-minimized-ask-badge {
+    background: #1FA866;
+}
+
+/* 入场/弹回动画期间隐藏角标，避免缩放形变（选择器优先级高于 (1,4,1) 显示规则）。 */
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-collapsing[data-nekopower-ask-waiting] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-expanding[data-nekopower-ask-waiting] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-collapsing[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-expanding[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-collapsing .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-expanding .react-chat-minimized-ask-badge {
+    display: none;
+}
+
+/* 旧版 full 形态的呼吸灯球是撑满 51px 的整圆：角标贴右上角。 */
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-nekopower-ask-waiting="true"] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge {
+    top: 0;
+    right: 0;
+}
+
+#react-chat-window-shell.is-minimized[data-minimized-message-unread] .react-chat-minimized-icon {
+    filter: saturate(1.18) brightness(1.05) drop-shadow(0 0 2px rgba(54, 169, 232, 0.58));
+}
+
+@keyframes neko-minimized-message-glow {
+    50% {
+        filter: saturate(1.28) brightness(1.12) drop-shadow(0 0 3px rgba(103, 220, 255, 0.76));
+    }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    #react-chat-window-shell.is-minimized[data-minimized-message-unread] .react-chat-minimized-icon {
+        animation: neko-minimized-message-glow 1.25s ease-in-out 2;
+    }
 }
 
 /* 隐藏 resize 边缘 */
@@ -1803,10 +1951,9 @@ body.subtitle-web-host #react-chat-window-shell.is-dragging {
 }
 .compact-chat-surface-shell.neko-compact-collapsing > .compact-chat-surface-frame,
 .compact-chat-surface-shell.neko-compact-expanding > .compact-chat-surface-frame {
-    /* Electron/Chromium 在 mask 动画首帧可能把 backdrop-filter 合成为矩形纹理；
-       仅在擦除期间强制胶囊裁剪，稳态移除 class 后外阴影仍可正常越界绘制。 */
-    -webkit-clip-path: inset(0 round 999px);
-    clip-path: inset(0 round 999px);
+    /* 遮罩动画期间按输入框当前的边框与圆角裁剪。 */
+    -webkit-clip-path: border-box;
+    clip-path: border-box;
 }
 .compact-chat-surface-shell.neko-compact-collapsing {
     animation: neko-compact-collapse-wipe 280ms ease forwards;
@@ -1860,25 +2007,6 @@ body.galgame-mode-enabled #react-chat-window-shell:not(.is-minimized):not(.is-co
     gap: 6px;
     z-index: 4;
     pointer-events: auto;
-}
-
-/* Keep opt-in sync reachable in both full and compact current-chat surfaces. */
-#chatSyncButton {
-    width: 32px;
-    height: 32px;
-    border: 0;
-    border-radius: 8px;
-    color: #5f6c82;
-    background: transparent;
-    cursor: pointer;
-    pointer-events: auto;
-    flex: 0 0 auto;
-}
-
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"] #chatSyncButton {
-    position: absolute;
-    top: -36px;
-    right: 40px;
 }
 
 /* Only sync modals opt in to clicks; the transparent chat/body remains pass-through. */
@@ -1964,6 +2092,11 @@ body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"
 body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding)::after {
     content: none !important;
     display: none !important;
+}
+
+body.subtitle-web-host:not(.electron-chat-window) #react-chat-window-shell[data-chat-surface-mode="compact"][data-compact-surface-anchor-ready="true"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
+    top: auto !important;
+    bottom: calc(100% - var(--compact-surface-top) - var(--compact-surface-height)) !important;
 }
 
 body.subtitle-web-host.galgame-mode-enabled #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
@@ -2504,6 +2637,45 @@ body.react-chat-window-dragging {
 /* 语音模式下隐藏文本输入区 */
 #text-input-area.hidden {
     display: none;
+}
+
+/* 小剧场主动入口独立于邀约开关，复用浮动菜单的明暗主题。 */
+.theater-market-enter {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    margin-left: auto;
+    flex-shrink: 0;
+    min-height: 24px;
+    padding: 0 9px;
+    border: 1px solid var(--neko-popup-accent-border, rgba(68, 183, 254, 0.25));
+    border-radius: 999px;
+    background: var(--neko-popup-accent-bg, rgba(68, 183, 254, 0.05));
+    color: var(--neko-popup-accent, #2a7bc4);
+    font: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+.theater-market-enter::after {
+    content: '';
+    width: 4px;
+    height: 4px;
+    border-top: 1.5px solid currentColor;
+    border-right: 1.5px solid currentColor;
+    transform: rotate(45deg);
+}
+.theater-market-enter:hover {
+    background: var(--neko-popup-selected-hover, rgba(68, 183, 254, 0.15));
+    border-color: var(--neko-popup-accent, #2a7bc4);
+}
+.theater-market-enter:focus-visible {
+    outline: 2px solid var(--neko-popup-accent, #2a7bc4);
+    outline-offset: 2px;
 }
 
 /* 独立头像预览弹窗（chat.html / index.html 共用）
@@ -4270,10 +4442,14 @@ body.react-chat-window-dragging {
     }
 }
 
+body.yui-guide-compact-chat-fixed.subtitle-web-host:not(.neko-electron-runtime) {
+    --guide-compact-surface-top: max(24px, calc(min(62vh + 58px, 100vh - 24px) - var(--compact-surface-height, 58px)));
+}
+
 body.yui-guide-compact-chat-fixed.subtitle-web-host:not(.neko-electron-runtime) #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
     left: clamp(24px, 6vw, 72px) !important;
-    top: min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) !important;
-    bottom: auto !important;
+    top: auto !important;
+    bottom: calc(100% - var(--guide-compact-surface-top) - var(--compact-surface-height, 58px)) !important;
     width: min(400px, calc(100vw - 32px)) !important;
     transform: none !important;
 }
@@ -4284,11 +4460,11 @@ body.yui-guide-compact-chat-fixed.subtitle-web-host:not(.neko-electron-runtime) 
 
 body.yui-guide-compact-chat-fixed.subtitle-web-host:not(.neko-electron-runtime) > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-choice-placement="above"] {
     top: auto;
-    bottom: calc(100vh - min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) + 16px);
+    bottom: calc(100vh - var(--guide-compact-surface-top) + 16px);
 }
 
 body.yui-guide-compact-chat-fixed.subtitle-web-host:not(.neko-electron-runtime) > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-choice-placement="below"] {
-    top: calc(min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) + var(--compact-surface-height, 58px) + 16px);
+    top: calc(var(--guide-compact-surface-top) + var(--compact-surface-height, 58px) + 16px);
     bottom: auto;
 }
 
@@ -4766,8 +4942,8 @@ body.chat-export-modal-open {
 /* 访客猫娘与对方家里人的台词复用 role 'tool'：用紫色底色与头像区分身份，
    气泡轮廓仍与其他聊天消息一致，不额外描边。 */
 #react-chat-window-root .message-bubble-tool {
-    background: linear-gradient(135deg, #f3edff 0%, #e6dcff 100%);
-    color: #352557;
+    background: var(--nts-tool-bubble-bg, linear-gradient(135deg, #f3edff 0%, #e6dcff 100%));
+    color: var(--nts-tool-bubble-text, #352557);
     box-shadow: 0 5px 14px rgba(99, 68, 158, 0.12);
 }
 
@@ -4777,8 +4953,8 @@ body.chat-export-modal-open {
 }
 
 [data-theme="dark"] #react-chat-window-root .message-bubble-tool {
-    background: linear-gradient(135deg, #392d50 0%, #2d2342 100%);
-    color: #f0e9ff;
+    background: var(--nts-tool-bubble-bg, linear-gradient(135deg, #392d50 0%, #2d2342 100%));
+    color: var(--nts-tool-bubble-text, #f0e9ff);
     box-shadow: 0 5px 14px rgba(16, 10, 26, 0.28);
 }
 

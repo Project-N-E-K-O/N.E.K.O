@@ -1,6 +1,7 @@
 import copy
 import contextlib
 import json
+import os
 import shutil
 import sqlite3
 import sys
@@ -851,7 +852,7 @@ def test_theater_scaffolding_alone_is_not_user_content(tmp_path):
 
 
 @pytest.mark.unit
-def test_theater_scaffolding_after_real_maintenance_is_not_user_content(tmp_path):
+def test_empty_theater_maintenance_does_not_create_user_content(tmp_path):
     cm = _make_config_manager(tmp_path)
 
     from services.theater.numeric_v2_maintenance import maintain_numeric_v2_storage_once
@@ -866,7 +867,8 @@ def test_theater_scaffolding_after_real_maintenance_is_not_user_content(tmp_path
         character_ids_by_name={},
     )
 
-    assert theater_root.is_dir()
+    # With no bundled packages or user records, maintenance leaves fresh storage untouched.
+    assert not theater_root.exists()
     assert runtime_root_has_user_content(root, config_manager=cm) is False
 
 
@@ -2463,6 +2465,60 @@ def test_export_snapshot_includes_external_import_state_sidecar(tmp_path):
     assert json.loads(staged.read_text(encoding="utf-8"))["daily"][
         "imported_day_fingerprints"
     ] == ["fp-x"]
+
+
+@pytest.mark.unit
+def test_export_snapshot_includes_pinned_facts(tmp_path):
+    # Pinned important facts are what the user asked to be remembered; a device
+    # change or restore must bring them along with facts.json.
+    cm = _make_config_manager(tmp_path)
+
+    from memory.pinned_facts import PINNED_FACTS_FILENAME
+    from utils.cloudsave_runtime import (
+        MANAGED_MEMORY_FILENAMES,
+        export_local_cloudsave_snapshot,
+    )
+
+    assert PINNED_FACTS_FILENAME in MANAGED_MEMORY_FILENAMES
+    _write_runtime_state(cm, character_name="小满")
+    payload = {"version": 1, "facts": [{"id": "pin_0a1b2c3d", "text": "主人下周三考试"}], "history": []}
+    atomic_write_json(
+        Path(cm.memory_dir) / "小满" / PINNED_FACTS_FILENAME,
+        payload, ensure_ascii=False, indent=2,
+    )
+    export_local_cloudsave_snapshot(cm)
+
+    staged = cm.cloudsave_dir / "characters" / "小满" / "memory" / PINNED_FACTS_FILENAME
+    assert json.loads(staged.read_text(encoding="utf-8")) == payload
+
+
+@pytest.mark.unit
+def test_export_snapshot_includes_habitual_phrase_overrides(tmp_path):
+    # The user's allow / suppress choices on the habitual-phrase avoid list
+    # cannot be rebuilt from history, so a device change or restore must bring
+    # them along; the mined list itself is recomputed and stays local.
+    cm = _make_config_manager(tmp_path)
+
+    from memory.habitual_phrases import (
+        HABITUAL_PHRASE_OVERRIDES_FILENAME,
+        HABITUAL_PHRASES_FILENAME,
+    )
+    from utils.cloudsave_runtime import export_local_cloudsave_snapshot
+
+    _write_runtime_state(cm, character_name="小满")
+    payload = {
+        "version": 1,
+        "allowed": [{"phrase": "下不为例", "normalized_phrase": "下不为例", "at": 1.0}],
+        "suppressed": [],
+    }
+    character_dir = Path(cm.memory_dir) / "小满"
+    atomic_write_json(character_dir / HABITUAL_PHRASE_OVERRIDES_FILENAME, payload, ensure_ascii=False, indent=2)
+    atomic_write_json(character_dir / HABITUAL_PHRASES_FILENAME, {"entries": []}, ensure_ascii=False, indent=2)
+    export_local_cloudsave_snapshot(cm)
+
+    staged = cm.cloudsave_dir / "characters" / "小满" / "memory"
+    assert json.loads((staged / HABITUAL_PHRASE_OVERRIDES_FILENAME).read_text(encoding="utf-8")) == payload
+    assert not (staged / HABITUAL_PHRASES_FILENAME).exists()
 
 
 @pytest.mark.unit
@@ -5720,3 +5776,182 @@ def test_keyed_write_bookkeeping_names_match_the_memory_server():
     assert set(KEYED_WRITE_BOOKKEEPING_FILENAMES) == {idempotency.IDEMPOTENCY_KEYS_FILENAME}
     assert KEYED_WRITE_TOMBSTONES_FILENAME == idempotency.TOMBSTONES_FILENAME
     assert KEYED_WRITE_STAGING_DIRNAME == idempotency.STAGING_DIRNAME
+
+
+@pytest.mark.parametrize('state', ['pending', 'unreadable'])
+def test_legacy_bootstrap_preserves_old_root_with_unfinished_workshop(tmp_path, state):
+    from utils.cloudsave_runtime import import_legacy_runtime_root_if_needed
+    from utils.model_workshop_storage import inspect_model_workshop_metadata
+    cm = _make_config_manager(tmp_path / 'new')
+    cm.app_docs_dir.mkdir(parents=True, exist_ok=True)
+    old = tmp_path / 'old'; workshop = old / 'model_workshop'; workshop.mkdir(parents=True)
+    if state == 'pending':
+        transactions = workshop / 'transactions'; transactions.mkdir()
+        (transactions / ('a' * 32 + '.json')).write_text('{}', encoding='utf-8')
+    else:
+        (workshop / 'installed.json').write_text('{', encoding='utf-8')
+    cm.get_legacy_app_root_candidates = lambda: [old]
+    before = {str(p.relative_to(old)): p.read_bytes() for p in old.rglob('*') if p.is_file()}
+    result = import_legacy_runtime_root_if_needed(cm)
+    assert not result['migrated'] and result['result'].startswith('legacy_root_model_workshop_')
+    assert not (cm.app_docs_dir / 'model_workshop').exists()
+    assert inspect_model_workshop_metadata(cm.app_docs_dir) is None
+    assert {str(p.relative_to(old)): p.read_bytes() for p in old.rglob('*') if p.is_file()} == before
+
+
+@pytest.mark.parametrize('state,error', [
+    ('pending', 'model_workshop_pending'),
+    ('unreadable', 'model_workshop_state_unreadable'),
+])
+def test_legacy_bootstrap_does_not_replace_current_workshop_with_unfinished_state(tmp_path, state, error):
+    from utils.cloudsave_runtime import bootstrap_local_cloudsave_environment
+
+    cm = _make_config_manager(tmp_path / 'current')
+    cm._get_localized_characters_source = lambda: None
+    cm.project_config_dir = tmp_path / 'empty_project_config'
+    cm.ensure_config_directory()
+    atomic_write_json(cm.config_dir / 'characters.json', cm.get_default_characters())
+    old = tmp_path / 'old'
+    shutil.copytree(cm.config_dir, old / 'config')
+    legacy_characters = old / 'config/characters.json'
+    characters = cm.get_default_characters()
+    next(iter(characters['猫娘'].values()))['性格'] = 'Edited legacy character'
+    atomic_write_json(legacy_characters, characters)
+    workshop = cm.app_docs_dir / 'model_workshop'
+    evidence = workshop / ('transactions/' + 'a' * 32 + '.json' if state == 'pending' else 'installed.json')
+    evidence.parent.mkdir(parents=True)
+    evidence.write_text('{}' if state == 'pending' else '{', encoding='utf-8')
+    evidence_before = evidence.stat(), evidence.read_bytes()
+    legacy_before = legacy_characters.read_bytes()
+    current_before = (cm.config_dir / 'characters.json').read_bytes()
+    cm.get_legacy_app_root_candidates = lambda: [old]
+
+    result = bootstrap_local_cloudsave_environment(cm)['legacy_import']
+
+    assert not result['migrated'] and result['result'] == 'legacy_root_' + error
+    assert result['backup_path'] == '' and result['copied_paths'] == []
+    assert os.path.samestat(evidence.stat(), evidence_before[0])
+    assert evidence.read_bytes() == evidence_before[1]
+    assert legacy_characters.read_bytes() == legacy_before
+    assert (cm.config_dir / 'characters.json').read_bytes() == current_before
+    root_state = cm.load_root_state()
+    assert root_state.get('last_migration_source') != str(old)
+    root_state['last_successful_boot_at'] = '2026-11-27T00:00:00Z'
+    if state == 'pending':
+        # Recover a state file previously written by a build with the bug.
+        root_state.update(last_migration_source=str(old), last_migration_result=result['result'])
+    cm.save_root_state(root_state)
+    evidence.unlink()
+
+    retry = bootstrap_local_cloudsave_environment(cm)['legacy_import']
+
+    assert retry['migrated'] and retry['result'] == 'legacy_root_imported'
+    assert cm.load_root_state()['last_migration_source'] == str(old)
+    assert cm.load_root_state()['last_migration_result'] == retry['result']
+
+
+def test_legacy_bootstrap_preserves_both_completed_workshop_registries(tmp_path):
+    from utils.cloudsave_runtime import import_legacy_runtime_root_if_needed
+    from services.model_workshop.registry import make_record, REGISTRY_SCHEMA
+    from services.model_workshop.formats import validate_model_bundle
+    from tests.unit.test_model_workshop_formats import live2d_files, make_native_bundle
+    cm = _make_config_manager(tmp_path / 'current')
+    cm._get_localized_characters_source = lambda: None
+    cm.project_config_dir = tmp_path / 'empty_project_config'
+    cm.ensure_config_directory()
+    atomic_write_json(cm.config_dir / 'characters.json', cm.get_default_characters())
+    old = tmp_path / 'old'; shutil.copytree(cm.config_dir, old / 'config')
+    characters = cm.get_default_characters()
+    next(iter(characters['猫娘'].values()))['性格'] = 'Edited legacy character'
+    atomic_write_json(old / 'config' / 'characters.json', characters)
+    for index, root in enumerate((old, cm.app_docs_dir)):
+        files = live2d_files(); files['LICENSE.txt'] = str(index).encode()
+        bundle = validate_model_bundle(make_native_bundle(tmp_path, files=files))
+        record = make_record(bundle, str(index + 1) * 32)
+        workshop = root / 'model_workshop'; workshop.mkdir()
+        atomic_write_json(workshop / 'installed.json', {'schema': REGISTRY_SCHEMA,
+            'installed': {bundle.sha256: record}, 'attempts': {bundle.sha256: record['install_id']}})
+        for item in record['files']:
+            path = root / item['local_path']; path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(files[item['path']])
+    def snapshot(root): return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob('*') if p.is_file()}
+    before = snapshot(old), snapshot(cm.app_docs_dir)
+    cm.get_legacy_app_root_candidates = lambda: [old]
+    result = import_legacy_runtime_root_if_needed(cm)
+    assert not result['migrated'] and result['result'] == 'legacy_root_model_workshop_root_conflict'
+    assert (snapshot(old), snapshot(cm.app_docs_dir)) == before
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "existing_result",
+    ["legacy_root_imported", "failed:target_not_empty"],
+)
+def test_cloud_apply_fence_preserves_last_migration_result(tmp_path, existing_result):
+    """Entering and exiting cloud_apply_fence must not clobber last_migration_result."""
+    cm = _make_config_manager(tmp_path)
+
+    from utils.cloudsave_runtime import (
+        ROOT_MODE_BOOTSTRAP_IMPORTING,
+        cloud_apply_fence,
+        get_root_state,
+        set_root_mode,
+    )
+
+    set_root_mode(cm, "normal", last_migration_result=existing_result)
+
+    with cloud_apply_fence(cm, mode=ROOT_MODE_BOOTSTRAP_IMPORTING, reason="launcher_phase0_bootstrap") as entered:
+        assert entered["last_migration_result"] == existing_result
+        assert entered["last_cloud_fence_reason"] == "launcher_phase0_bootstrap"
+        assert get_root_state(cm)["last_migration_result"] == existing_result
+
+    after = get_root_state(cm)
+    assert after["last_migration_result"] == existing_result
+    assert after["last_cloud_fence_reason"] == "launcher_phase0_bootstrap"
+
+
+@pytest.mark.unit
+def test_cloud_apply_fence_boot2_does_not_reimport_legacy_root_after_user_deletes(tmp_path, monkeypatch):
+    """Boot 2 inside launcher bootstrap fence must see Boot 1's legacy_root_imported marker."""
+    from utils.cloudsave_runtime import (
+        ROOT_MODE_BOOTSTRAP_IMPORTING,
+        bootstrap_local_cloudsave_environment,
+        cloud_apply_fence,
+        export_local_cloudsave_snapshot,
+        get_root_state,
+        set_root_mode,
+    )
+
+    cm = _make_config_manager(tmp_path)
+    legacy_root = tmp_path / "legacy-root"
+    (legacy_root / "config").mkdir(parents=True)
+    (legacy_root / "config" / "characters.json").write_text(
+        json.dumps({"当前猫娘": "小黑", "猫娘": {"小黑": {"voice_id": "v1"}}, "主人": {}}),
+        encoding="utf-8",
+    )
+    (legacy_root / "memory" / "小黑").mkdir(parents=True)
+    (legacy_root / "memory" / "小黑" / "facts.json").write_text("[]", encoding="utf-8")
+
+    monkeypatch.setattr(cm, "get_legacy_app_root_candidates", lambda: [legacy_root])
+
+    with cloud_apply_fence(cm, mode=ROOT_MODE_BOOTSTRAP_IMPORTING, reason="launcher_phase0_bootstrap"):
+        boot1 = bootstrap_local_cloudsave_environment(cm)
+    assert boot1["legacy_import"]["migrated"] is True
+    assert get_root_state(cm)["last_migration_result"].startswith("legacy_root_")
+    set_root_mode(cm, "normal", last_successful_boot_at="2026-11-22T00:00:00Z")
+
+    _write_runtime_state(cm, character_name="小黑")
+    export_local_cloudsave_snapshot(cm)
+
+    # User deletes the character on the active root before restarting.
+    cm.get_config_path("characters.json").write_text(
+        json.dumps({"当前猫娘": "", "猫娘": {}, "主人": {}}),
+        encoding="utf-8",
+    )
+
+    with cloud_apply_fence(cm, mode=ROOT_MODE_BOOTSTRAP_IMPORTING, reason="launcher_phase0_bootstrap"):
+        boot2 = bootstrap_local_cloudsave_environment(cm)
+
+    assert boot2["legacy_import"]["migrated"] is False
+    chars_after = json.loads(cm.get_config_path("characters.json").read_text(encoding="utf-8"))
+    assert chars_after["猫娘"] == {}

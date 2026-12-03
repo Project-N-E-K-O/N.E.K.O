@@ -34,6 +34,10 @@ from datetime import datetime
 
 
 from memory.facts import safe_int_field
+from memory.introspection import (
+    is_permanently_suppressed,
+    retirement_blocks_restatement,
+)
 
 
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
@@ -45,6 +49,11 @@ from utils.file_utils import (
     read_json_async,
     robust_json_loads,
 )
+from utils.tokenize import (
+    count_tokens,
+    take_lines_within_token_budget,
+    truncate_to_tokens,
+)
 
 
 
@@ -55,6 +64,181 @@ from ._shared import (
 _VALID_CORRECTION_ACTIONS = frozenset({
     'merge', 'keep_new', 'keep_old', 'keep_both',
 })
+
+
+def _format_correction_pair_line(
+    index: int,
+    item: dict,
+    old_text: str,
+    new_text: str,
+    old_label: str,
+    new_label: str,
+) -> str:
+    """Format a single correction pair line for the arbitration prompt."""
+    return (
+        f"[{index}] {old_label}: {old_text} | "
+        f"{new_label}: {new_text} | old trust="
+        f"{_correction_prompt_trust_band(item, 'old')} | new trust="
+        f"{_correction_prompt_trust_band(item, 'new')}"
+    )
+
+
+def _pack_correction_pair_lines(
+    pairs: list[tuple[int, dict]],
+    *,
+    old_label: str,
+    new_label: str,
+    max_tokens: int,
+) -> tuple[list[tuple[int, dict]], list[str], set[int]]:
+    """Pack full-text correction pairs into ``max_tokens`` without per-side capping.
+
+    Normal pairs are sent completely untruncated so tail differences stay
+    visible; tail pairs beyond ``max_tokens`` remain queued for the next batch.
+    Only when the very first single pair alone exceeds ``max_tokens`` is it
+    truncated to fit, and its global index is recorded in ``truncated_indices``
+    so the apply phase refuses lossy ``keep_old`` / ``merge`` verdicts.
+    """
+    if not pairs:
+        return [], [], set()
+
+    first_idx, first_item = pairs[0]
+    first_old = str(first_item['old_text'])
+    first_new = str(first_item['new_text'])
+    first_line = _format_correction_pair_line(
+        first_idx, first_item, first_old, first_new, old_label, new_label,
+    )
+    if count_tokens(first_line) > max_tokens:
+        wrapper_overhead = count_tokens(
+            _format_correction_pair_line(
+                first_idx, first_item, "", "", old_label, new_label,
+            )
+        )
+        available = max(2, max_tokens - wrapper_overhead)
+        old_tokens = count_tokens(first_old)
+        new_tokens = count_tokens(first_new)
+        half = available // 2
+        if old_tokens <= half:
+            old_budget = old_tokens
+            new_budget = max(1, available - old_budget)
+        elif new_tokens <= available - half:
+            new_budget = new_tokens
+            old_budget = max(1, available - new_budget)
+        else:
+            old_budget = max(1, half)
+            new_budget = max(1, available - old_budget)
+        capped_old = truncate_to_tokens(first_old, old_budget)
+        capped_new = truncate_to_tokens(first_new, new_budget)
+        fallback_line = _format_correction_pair_line(
+            first_idx, first_item, capped_old, capped_new, old_label, new_label,
+        )
+        while count_tokens(fallback_line) > max_tokens and (
+            old_budget > 1 or new_budget > 1
+        ):
+            over = count_tokens(fallback_line) - max_tokens
+            step = max(1, (over + 1) // 2)
+            if old_budget >= new_budget and old_budget > 1:
+                old_budget = max(1, old_budget - step)
+            elif new_budget > 1:
+                new_budget = max(1, new_budget - step)
+            else:
+                break
+            capped_old = truncate_to_tokens(first_old, old_budget)
+            capped_new = truncate_to_tokens(first_new, new_budget)
+            fallback_line = _format_correction_pair_line(
+                first_idx, first_item, capped_old, capped_new, old_label, new_label,
+            )
+        return [pairs[0]], [fallback_line], {first_idx}
+
+    pair_lines = [first_line]
+    for i, item in pairs[1:]:
+        pair_lines.append(
+            _format_correction_pair_line(
+                i,
+                item,
+                str(item['old_text']),
+                str(item['new_text']),
+                old_label,
+                new_label,
+            )
+        )
+    kept_lines, dropped_count = take_lines_within_token_budget(
+        pair_lines, max_tokens,
+    )
+    if dropped_count:
+        pairs = pairs[:len(kept_lines)]
+    return pairs, kept_lines, set()
+
+
+def _has_applied_cid(entry_obj: object, target_cid: str) -> bool:
+    if not isinstance(entry_obj, dict) or not target_cid:
+        return False
+    if entry_obj.get("applied_correction_id") == target_cid:
+        return True
+    applied_list = entry_obj.get("applied_correction_ids")
+    return isinstance(applied_list, list) and target_cid in applied_list
+
+
+def _applied_cids(entry_obj: object) -> list[str]:
+    if not isinstance(entry_obj, dict):
+        return []
+    ids: list[str] = []
+    for raw in entry_obj.get("applied_correction_ids") or []:
+        if isinstance(raw, str) and raw and raw not in ids:
+            ids.append(raw)
+    single = entry_obj.get("applied_correction_id")
+    if isinstance(single, str) and single and single not in ids:
+        ids.append(single)
+    return ids
+
+
+_MAX_APPLIED_CORRECTION_IDS = 32
+
+
+def _record_applied_cid(
+    entry_obj: dict,
+    target_cid: str,
+    *,
+    inherited_cids: list[str] | tuple[str, ...] = (),
+    protected_cids: set[str] | frozenset[str] = frozenset(),
+) -> None:
+    """Record target and inherited correction IDs without evicting protected tokens."""
+    existing_ids = _applied_cids(entry_obj)
+    inherited = [
+        str(x) for x in inherited_cids
+        if isinstance(x, str) and x
+    ]
+    if not target_cid and not inherited:
+        return
+
+    # Place inherited history from superseded entries ahead of the survivor's
+    # own IDs, keeping each deduplicated ID at its newest position.
+    combined: list[str] = []
+    tail = [target_cid] if target_cid else []
+    for cid in (*inherited, *existing_ids, *tail):
+        if not cid:
+            continue
+        if cid in combined:
+            combined.remove(cid)
+        combined.append(cid)
+
+    protected = set(protected_cids)
+    if target_cid:
+        protected.add(target_cid)
+    if protected:
+        history_ids = [c for c in combined if c not in protected]
+        protected_order = [c for c in combined if c in protected]
+        history_budget = max(0, _MAX_APPLIED_CORRECTION_IDS - len(protected_order))
+        combined = (
+            history_ids[-history_budget:] if history_budget else []
+        ) + protected_order
+    elif len(combined) > _MAX_APPLIED_CORRECTION_IDS:
+        combined = combined[-_MAX_APPLIED_CORRECTION_IDS:]
+
+    entry_obj["applied_correction_ids"] = combined
+    if target_cid:
+        entry_obj["applied_correction_id"] = target_cid
+    elif not entry_obj.get("applied_correction_id") and combined:
+        entry_obj["applied_correction_id"] = combined[-1]
 
 _LEGACY_CORRECTION_IDENTITY_FIELDS = (
     'created_at', 'entity', 'old_text', 'new_text',
@@ -79,8 +263,25 @@ def _correction_queue_identity(item: dict) -> tuple[str, ...] | None:
     ))
 
 
+def _correction_replay_token(
+    item: dict,
+    ambiguous_identities: set[tuple[str, ...]],
+) -> str:
+    """Return a stable replay marker for a correction row, including unambiguous legacy rows."""
+    cid = str(item.get('correction_id') or '').strip()
+    if cid:
+        return cid
+    identity = _correction_queue_identity(item)
+    if identity is None or identity in ambiguous_identities:
+        return ''
+    digest = hashlib.sha256(
+        '\x1f'.join(identity).encode('utf-8')
+    ).hexdigest()[:24]
+    return f'legacy_cid_{digest}'
+
+
 def _correction_prompt_trust_band(item: dict, side: str) -> str:
-    """Return exactly the provenance band exposed to the correction model."""
+    """Return exactly the provenance band exposed to the summary (memory) model."""
     from memory.speaker_trust import trust_band
 
     if item.get(f'{side}_speaker_provenance_mixed') is True:
@@ -419,9 +620,9 @@ class CorrectionsMixin:
         *,
         prompt_locale_resolver=None,
     ) -> int:
-        """Batch-review the contradiction queue with the correction model (single LLM call).
+        """Batch-review the contradiction queue with the summary model (single LLM call).
 
-        Merges all pending corrections into one prompt for the correction model;
+        Merges all pending corrections into one prompt for the summary model;
         returns the number of contradictions processed.
 
         C4 refactor + thinking: the LLM call runs outside the data lock. The
@@ -543,8 +744,10 @@ class CorrectionsMixin:
             # that was not in this batch's prompt (e.g. hallucinating an index from a future batch); without this guard, it would wrongly modify
             # corrections that were not reviewed and consume queue data
             # incorrectly.
-            allowed_indices = {i for i, _ in pairs}
-
+            from config import (
+                MEMORY_LLM_HARD_TIMEOUT_SECONDS,
+                PERSONA_MERGE_POOL_MAX_TOKENS,
+            )
             from config.prompts.prompts_memory import (
                 get_persona_correction_pair_labels,
             )
@@ -556,13 +759,17 @@ class CorrectionsMixin:
             old_label, new_label = get_persona_correction_pair_labels(
                 prompt_language
             )
-            batch_text = "\n".join(
-                f"[{i}] {old_label}: {item['old_text']} | "
-                f"{new_label}: {item['new_text']} | old trust="
-                f"{_correction_prompt_trust_band(item, 'old')} | new trust="
-                f"{_correction_prompt_trust_band(item, 'new')}"
-                for i, item in pairs
+            pairs, kept_lines, truncated_indices = await asyncio.to_thread(
+                _pack_correction_pair_lines,
+                pairs,
+                old_label=old_label,
+                new_label=new_label,
+                max_tokens=PERSONA_MERGE_POOL_MAX_TOKENS,
             )
+            allowed_indices = {i for i, _ in pairs}
+            from utils.prompt_fence import fence_safe
+
+            batch_text = fence_safe("\n".join(kept_lines))
             prompt = get_persona_correction_prompt(prompt_language).format(
                 pairs=batch_text,
                 count=len(pairs),
@@ -573,7 +780,7 @@ class CorrectionsMixin:
                 from utils.token_tracker import set_call_type
                 from memory.thinking_llm import ainvoke_thinking
                 set_call_type("memory_correction")
-                api_config = await self._config_manager.aget_model_api_config('correction')
+                api_config = await self._config_manager.aget_model_api_config('memory')
                 # timeout: see MEMORY_LLM_HARD_TIMEOUT_SECONDS (upstream forwarding
                 # hard cap is 120s, so this must be ≤110). Batch decisions (keep_old /
                 # keep_new / keep_both / merge + rewrite merged_text) deserve full
@@ -582,8 +789,7 @@ class CorrectionsMixin:
                 # aapply_signal。
                 # There is no business retry here; one attempt is terminal. Explicitly enable thinking; budget and fallback are in
                 # memory.thinking_llm。
-                from config import MEMORY_LLM_HARD_TIMEOUT_SECONDS
-                resp, _ = await ainvoke_thinking(  # noqa: LLM_INPUT_BUDGET  # correction prompt built from PERSONA_MERGE_POOL_MAX_TOKENS-capped entity pool.
+                resp, _ = await ainvoke_thinking(
                     api_config, prompt,
                     timeout=MEMORY_LLM_HARD_TIMEOUT_SECONDS,
                     call_label=f"{name} memory_correction",
@@ -595,7 +801,7 @@ class CorrectionsMixin:
                 if not isinstance(results, list):
                     results = [results]
             except Exception as e:
-                logger.warning(f"[Persona] {name}: correction model 调用失败: {e}")
+                logger.warning(f"[Persona] {name}: summary model 调用失败: {e}")
                 # Liveness fallback: bump resolve_attempts for this batch's corrections;
                 # move entries that reach MEMORY_LIVENESS_MAX_ATTEMPTS to the dead-letter queue.
                 # Otherwise the same queue-head entry with (old_text, new_text) is sent into the same prompt on every resolve
@@ -613,6 +819,7 @@ class CorrectionsMixin:
                 name, corrections, allowed_indices, results,
                 refresh_pending=True,
                 stale_prompt_indices=stale_prompt_indices,
+                truncated_indices=truncated_indices,
             )
             # Symmetric with fact_dedup: the LLM returned a list, but ``_apply_correction_results_locked``
             # consumed no corrections (all invalid indexes / all unknown actions),
@@ -630,7 +837,7 @@ class CorrectionsMixin:
                     )
                     return 0
                 logger.warning(
-                    f"[Persona] {name}: correction model 输出 {len(results)} "
+                    f"[Persona] {name}: summary model 输出 {len(results)} "
                     f"条 action 全部无效（invalid index / unknown action），"
                     f"batch 0 条 correction 消费，按 attempt 失败计"
                 )
@@ -648,6 +855,7 @@ class CorrectionsMixin:
         *,
         refresh_pending: bool = False,
         stale_prompt_indices: set[int] | None = None,
+        truncated_indices: set[int] | None = None,
     ) -> int:
         """The post-LLM apply phase of resolve_corrections. Runs inside the data lock."""
         async with self._get_alock(name):
@@ -660,6 +868,7 @@ class CorrectionsMixin:
                 name, persona, corrections, allowed_indices, results,
                 fresh_corrections=fresh_corrections,
                 stale_prompt_indices=stale_prompt_indices,
+                truncated_indices=truncated_indices,
             )
 
     async def _apply_correction_results_locked(
@@ -672,10 +881,38 @@ class CorrectionsMixin:
         *,
         fresh_corrections: list[dict] | None = None,
         stale_prompt_indices: set[int] | None = None,
+        truncated_indices: set[int] | None = None,
     ) -> int:
         """Apply implementation for when the data lock is already held."""
         resolved = 0
         resolved_indices: set[int] = set()
+        replaced_old_entries: dict[
+            tuple[str, tuple[str, str, str] | None, str], dict
+        ] = {}
+
+        def _redirect_replaced_entries(old_ids: set[int], new_entry: object) -> None:
+            if not isinstance(new_entry, dict) or not old_ids:
+                return
+            for key, tracked in list(replaced_old_entries.items()):
+                if id(tracked) in old_ids:
+                    replaced_old_entries[key] = new_entry
+
+        batch_recorded_cids: set[str] = set()
+
+        def _stamp_applied_cid(
+            entry_obj: dict,
+            cid: str,
+            *,
+            inherited: list[str] | tuple[str, ...] = (),
+        ) -> None:
+            if cid:
+                batch_recorded_cids.add(cid)
+            _record_applied_cid(
+                entry_obj,
+                cid,
+                inherited_cids=inherited,
+                protected_cids=batch_recorded_cids,
+            )
         fresh_by_identity = None
         ambiguous_fresh_identities: set[tuple[str, ...]] = set()
         if fresh_corrections is not None:
@@ -688,6 +925,35 @@ class CorrectionsMixin:
                     ambiguous_fresh_identities.add(identity)
                     continue
                 fresh_by_identity[identity] = fresh_item
+        seen_batch_identities: set[tuple[str, ...]] = set()
+        ambiguous_batch_identities: set[tuple[str, ...]] = set()
+        for batch_item in corrections:
+            batch_identity = _correction_queue_identity(batch_item)
+            if batch_identity is None:
+                continue
+            if batch_identity in seen_batch_identities:
+                ambiguous_batch_identities.add(batch_identity)
+            else:
+                seen_batch_identities.add(batch_identity)
+        ambiguous_replay_identities = (
+            ambiguous_fresh_identities | ambiguous_batch_identities
+        )
+        # Protect every still-pending queue token up front so an out-of-order
+        # retry cannot evict an inherited token from a prior failed save
+        # before its own queued result is revisited later in the same batch.
+        for pending_item in corrections:
+            pending_cid = _correction_replay_token(
+                pending_item, ambiguous_replay_identities,
+            )
+            if pending_cid:
+                batch_recorded_cids.add(pending_cid)
+        if fresh_corrections is not None:
+            for fresh_item in fresh_corrections:
+                fresh_cid = _correction_replay_token(
+                    fresh_item, ambiguous_replay_identities,
+                )
+                if fresh_cid:
+                    batch_recorded_cids.add(fresh_cid)
         for result in results:
             if not isinstance(result, dict):
                 continue
@@ -796,6 +1062,7 @@ class CorrectionsMixin:
                 MemoryScopeError,
                 MemorySubject,
                 entry_matches_subject,
+                is_legacy_private_entry,
                 subject_from_entry,
             )
 
@@ -812,10 +1079,16 @@ class CorrectionsMixin:
                         )
                     except MemoryScopeError:
                         continue
+            item_scope_key = (
+                (item_subject.kind, item_subject.subject_id, item_subject.scope)
+                if item_subject is not None else None
+            )
 
             def _entry_in_scope(entry, _subj=item_subject) -> bool:
                 if _subj is None:
-                    return True
+                    if isinstance(entry, dict):
+                        return is_legacy_private_entry(entry)
+                    return isinstance(entry, str)
                 return isinstance(entry, dict) and entry_matches_subject(entry, _subj)
 
             if preference is not None:
@@ -824,6 +1097,7 @@ class CorrectionsMixin:
                     if isinstance(entry, dict)
                     and entry.get('text', '') == old_text
                     and _entry_in_scope(entry)
+                    and not is_permanently_suppressed(entry)
                 ]
                 current_old = (
                     current_old_entries[0]
@@ -859,6 +1133,36 @@ class CorrectionsMixin:
                         f"new_speaker={new_speaker_id} action={action!r}->{forced}"
                     )
                 action = forced
+            if (
+                truncated_indices
+                and idx in truncated_indices
+                and action != 'keep_both'
+            ):
+                logger.warning(
+                    f"[Persona] {name}: 截断矛盾条目的 {action!r} 决策降级为 'keep_both' "
+                    f"(index={idx}, entity={entity})，保留完整新旧原文且避免阻塞队列"
+                )
+                action = 'keep_both'
+            if action == 'merge':
+                if not isinstance(merged_text, str) or not merged_text.strip():
+                    continue
+                merged_text = merged_text.strip()
+
+            def _ensure_entry_id(entry: dict, _subj=item_subject) -> None:
+                if entry.get('id'):
+                    return
+                # A newly created or migrated correction entry must have an ID (with a scope salt,
+                # matching _build_fact_entry): an empty ID causes ID-indexed refine/
+                # signal/archive operations to skip it, and multiple entries would collide on the empty string.
+                salt = (
+                    f"{_subj.key}|{_subj.scope}|" if _subj is not None else ""
+                )
+                digest = hashlib.sha256(
+                    (salt + str(entry.get('text', ''))).encode()
+                ).hexdigest()[:8]
+                entry['id'] = (
+                    f"corr_{datetime.now().strftime('%Y%m%d%H%M%S')}_{digest}"
+                )
 
             def _stamped_new_entry(text_value, _subj=item_subject) -> dict:
                 new_entry = self._normalize_entry_for_section(
@@ -866,19 +1170,7 @@ class CorrectionsMixin:
                 )
                 if _subj is not None:
                     new_entry.update(_subj.as_entry_fields())
-                if not new_entry.get('id'):
-                    # A newly created correction entry must have an ID (with a scope salt, matching
-                    # _build_fact_entry): an empty ID causes ID-indexed refine/
-                    # signal/archive operations to skip it, and multiple entries would collide on the empty string.
-                    salt = (
-                        f"{_subj.key}|{_subj.scope}|" if _subj is not None else ""
-                    )
-                    digest = hashlib.sha256(
-                        (salt + str(text_value)).encode()
-                    ).hexdigest()[:8]
-                    new_entry['id'] = (
-                        f"corr_{datetime.now().strftime('%Y%m%d%H%M%S')}_{digest}"
-                    )
+                _ensure_entry_id(new_entry, _subj)
                 if item.get('new_speaker_provenance_mixed') is True:
                     new_entry['speaker_provenance_mixed'] = True
                 elif item.get('new_speaker_id'):
@@ -908,6 +1200,93 @@ class CorrectionsMixin:
                         new_entry[entry_key] = deepcopy(item[queued_key])
                 return new_entry
 
+            def _queued_source(prefix: str) -> dict:
+                src: dict = {
+                    'speaker_id': item.get(f'{prefix}_speaker_id'),
+                    'speaker_trust': item.get(f'{prefix}_speaker_trust'),
+                }
+                ent = str(item.get(f'{prefix}_speaker_entity_id') or '').strip()
+                if ent:
+                    src['speaker_entity_id'] = ent
+                if item.get(f'{prefix}_speaker_provenance_mixed') is True:
+                    src['speaker_provenance_mixed'] = True
+                return src
+
+            def _is_blocked_by_retirement(text_value: str) -> bool:
+                return any(
+                    isinstance(e, dict)
+                    and e.get('text', '') == text_value
+                    and _entry_in_scope(e)
+                    and is_permanently_suppressed(e)
+                    and (
+                        text_value == old_text
+                        or retirement_blocks_restatement(e)
+                    )
+                    for e in section_facts
+                )
+
+            def _find_live_entry(target_text: str):
+                legacy_match = None
+                for j, e in enumerate(section_facts):
+                    if (
+                        (e.get('text', '') if isinstance(e, dict) else str(e)) == target_text
+                        and _entry_in_scope(e)
+                        and not is_permanently_suppressed(e)
+                    ):
+                        if isinstance(e, dict):
+                            return (j, e)
+                        if legacy_match is None:
+                            legacy_match = (j, e)
+                return legacy_match
+
+            def _fold_into_live_entry(
+                live_idx: int,
+                live_entry,
+                *,
+                include_old_source: bool = False,
+                inherited_cids: list[str] | None = None,
+            ) -> dict:
+                prev_live_id = id(live_entry)
+                if not isinstance(live_entry, dict):
+                    live_entry = self._normalize_entry_for_section(
+                        persona, entity, live_entry,
+                    )
+                    if item_subject is not None:
+                        live_entry.update(item_subject.as_entry_fields())
+                live_entry.update(
+                    _merged_correction_event_fields(live_entry, item)
+                )
+                sources_to_fold: list[dict] = []
+                if include_old_source:
+                    sources_to_fold.append(_queued_source('old'))
+                sources_to_fold.append(_queued_source('new'))
+                from memory.speaker_trust import provenance_of_entries
+                folded_provenance = provenance_of_entries([
+                    live_entry, *sources_to_fold,
+                ])
+                for key in (
+                    'speaker_id', 'speaker_trust', 'speaker_label',
+                    'speaker_entity_id',
+                ):
+                    live_entry.pop(key, None)
+                live_entry.update(folded_provenance)
+                if any(
+                    src.get('speaker_provenance_mixed') is True
+                    for src in sources_to_fold
+                ):
+                    live_entry['speaker_provenance_mixed'] = True
+                live_entry = self._normalize_entry(live_entry)
+                if isinstance(live_entry, dict):
+                    _ensure_entry_id(live_entry)
+                    _stamp_applied_cid(
+                        live_entry,
+                        item_cid,
+                        inherited=inherited_cids or (),
+                    )
+                section_facts[live_idx] = live_entry
+                _redirect_replaced_entries({prev_live_id}, live_entry)
+                return live_entry
+
             def _history_snapshot(text_value: str, prefix: str, reason: str) -> dict:
                 snapshot = {
                     'text': text_value,
@@ -928,7 +1307,20 @@ class CorrectionsMixin:
                         snapshot['speaker_trust'] = trust
                 return snapshot
 
-            if action == 'merge':
+            item_cid = _correction_replay_token(
+                item, ambiguous_replay_identities,
+            )
+            already_applied = bool(
+                item_cid
+                and any(
+                    _entry_in_scope(e) and _has_applied_cid(e, item_cid)
+                    for e in section_facts
+                )
+            )
+            if already_applied:
+                if item_cid:
+                    batch_recorded_cids.add(item_cid)
+            elif action == 'merge':
                 # `replace` means "new observation is an update/correction to
                 # the old memory" — semantically an in-place edit, not a
                 # fresh insertion. We update `text` + extend the version
@@ -941,13 +1333,45 @@ class CorrectionsMixin:
                 history_entry = _history_snapshot(
                     old_text, 'old', 'correction',
                 )
+                matched = False
                 for j, existing in enumerate(section_facts):
                     et = existing.get('text', '') if isinstance(existing, dict) else str(existing)
-                    if et == old_text and _entry_in_scope(existing):
+                    if et == old_text and _entry_in_scope(existing) and not is_permanently_suppressed(existing):
+                        matched = True
+                        prev_existing_id = id(existing)
+                        if merged_text != old_text and _is_blocked_by_retirement(merged_text):
+                            if not isinstance(existing, dict):
+                                existing = self._normalize_entry_for_section(
+                                    persona, entity, existing,
+                                )
+                                if item_subject is not None:
+                                    existing.update(item_subject.as_entry_fields())
+                                existing = self._normalize_entry(existing)
+                                if isinstance(existing, dict):
+                                    _ensure_entry_id(existing)
+                                section_facts[j] = existing
+                                _redirect_replaced_entries(
+                                    {prev_existing_id}, existing,
+                                )
+                            if isinstance(existing, dict):
+                                _stamp_applied_cid(existing, item_cid)
+                            live_new = _find_live_entry(new_text)
+                            if live_new is not None:
+                                _fold_into_live_entry(
+                                    live_new[0],
+                                    live_new[1],
+                                    include_old_source=False,
+                                )
+                            elif not _is_blocked_by_retirement(new_text):
+                                new_entry = _stamped_new_entry(new_text)
+                                _stamp_applied_cid(new_entry, item_cid)
+                                section_facts.append(new_entry)
+                            break
                         if isinstance(existing, dict):
                             from config import PERSONA_VERSION_HISTORY_MAX as _VH_MAX
-                            prior_history = existing.get('version_history', []) or []
                             from memory.speaker_trust import provenance_of_entries
+                            text_changed = merged_text != old_text
+                            prior_history = existing.get('version_history', []) or []
                             new_source = {
                                 'speaker_id': new_speaker_id,
                                 'speaker_trust': item.get('new_speaker_trust'),
@@ -970,13 +1394,17 @@ class CorrectionsMixin:
                             mixed_speakers = not folded_provenance.get(
                                 'speaker_id'
                             )
-                            merged_history = list(prior_history) + [history_entry]
-                            if mixed_speakers and new_speaker_id:
+                            merged_history = list(prior_history)
+                            if text_changed:
+                                merged_history.append(history_entry)
+                            if text_changed and mixed_speakers and new_speaker_id:
                                 merged_history.append(_history_snapshot(
                                     new_text, 'new', 'correction_merge_source',
                                 ))
-                            existing['text'] = merged_text
-                            existing['version_history'] = merged_history[-_VH_MAX:]
+                            if text_changed:
+                                existing['text'] = merged_text
+                            if len(merged_history) > len(prior_history):
+                                existing['version_history'] = merged_history[-_VH_MAX:]
                             existing.update(
                                 _merged_correction_event_fields(existing, item)
                             )
@@ -986,13 +1414,6 @@ class CorrectionsMixin:
                             # the older stronger score. Mixed/unknown sources
                             # yield an empty fold and clear single-speaker
                             # provenance entirely.
-                            # ``speaker_entity_id`` must be in this clear set,
-                            # not just the fold's output: a merge between two
-                            # different people folds to mixed-only, and leaving
-                            # the old entity id beside the mixed marker lets
-                            # `same_provenance_source` read that row back as
-                            # "same person" via entity equality — which it
-                            # checks BEFORE anything else.
                             for key in (
                                 'speaker_id', 'speaker_trust', 'speaker_label',
                                 'speaker_entity_id',
@@ -1003,58 +1424,212 @@ class CorrectionsMixin:
                                 'speaker_provenance_mixed'
                             ) is True:
                                 existing['speaker_provenance_mixed'] = True
-                            # Text changed → invalidate the derived
-                            # caches so the next render recomputes
-                            # against the new text instead of serving
-                            # stale counts/vectors tied to old_text.
-                            self._invalidate_token_count_cache(existing)
-                            self._invalidate_embedding_cache(existing)
+                            if text_changed:
+                                # Text changed → invalidate the derived
+                                # caches so the next render recomputes
+                                # against the new text instead of serving
+                                # stale counts/vectors tied to old_text.
+                                self._invalidate_token_count_cache(existing)
+                                self._invalidate_embedding_cache(existing)
+                            _stamp_applied_cid(existing, item_cid)
                             section_facts[j] = self._normalize_entry(existing)
                         else:
                             # Legacy str entry — no metadata to preserve;
                             # migrate to dict form and seed the chain.
                             new_entry = _stamped_new_entry(merged_text)
-                            new_entry['version_history'] = [history_entry]
+                            if merged_text != old_text:
+                                new_entry['version_history'] = [history_entry]
+                            _stamp_applied_cid(new_entry, item_cid)
                             section_facts[j] = new_entry
+                        updated_entry = section_facts[j]
+                        _redirect_replaced_entries({prev_existing_id}, updated_entry)
+                        if merged_text != old_text and isinstance(updated_entry, dict):
+                            replaced_old_entries[
+                                (entity, item_scope_key, old_text)
+                            ] = updated_entry
                         break
+                if not matched:
+                    live_merged = _find_live_entry(merged_text)
+                    if live_merged is not None:
+                        _fold_into_live_entry(
+                            live_merged[0],
+                            live_merged[1],
+                            include_old_source=True,
+                        )
+                    elif not _is_blocked_by_retirement(merged_text):
+                        from memory.speaker_trust import provenance_of_entries
+                        new_entry = _stamped_new_entry(merged_text)
+                        old_source = _queued_source('old')
+                        new_source = _queued_source('new')
+                        folded_provenance = provenance_of_entries([
+                            old_source, new_source,
+                        ])
+                        for key in (
+                            'speaker_id', 'speaker_trust', 'speaker_label',
+                            'speaker_entity_id',
+                        ):
+                            new_entry.pop(key, None)
+                        new_entry.update(folded_provenance)
+                        if (
+                            old_source.get('speaker_provenance_mixed') is True
+                            or new_source.get('speaker_provenance_mixed') is True
+                        ):
+                            new_entry['speaker_provenance_mixed'] = True
+                        if merged_text != old_text:
+                            new_entry['version_history'] = [history_entry]
+                        _stamp_applied_cid(new_entry, item_cid)
+                        section_facts.append(new_entry)
+                    else:
+                        live_new = _find_live_entry(new_text)
+                        if live_new is not None:
+                            _fold_into_live_entry(
+                                live_new[0],
+                                live_new[1],
+                                include_old_source=False,
+                            )
+                        elif not _is_blocked_by_retirement(new_text):
+                            new_entry = _stamped_new_entry(new_text)
+                            _stamp_applied_cid(new_entry, item_cid)
+                            section_facts.append(new_entry)
             elif action == 'keep_new':
-                old_entries = [
-                    e for e in section_facts
+                old_matches = [
+                    (j, e) for j, e in enumerate(section_facts)
                     if (e.get('text', '') if isinstance(e, dict) else str(e)) == old_text
                     and _entry_in_scope(e)
+                    and not is_permanently_suppressed(e)
                 ]
-                section_facts[:] = [
-                    e for e in section_facts
-                    if (e.get('text', '') if isinstance(e, dict) else str(e)) != old_text
-                    or not _entry_in_scope(e)
-                ]
-                replacement = _stamped_new_entry(new_text)
-                from config import PERSONA_VERSION_HISTORY_MAX as _VH_MAX
-                if preference == 'new':
-                    prior_history = (
-                        list(old_entries[0].get('version_history') or [])
-                        if old_entries and isinstance(old_entries[0], dict)
-                        else []
-                    )
-                    replacement['version_history'] = (
-                        prior_history
-                        + list(replacement.get('version_history') or [])
-                        + [
-                            _history_snapshot(
-                                old_text, 'old', 'trust_superseded',
+                old_entries = [e for _, e in old_matches]
+                inherited_cids: list[str] = []
+                for old_entry in old_entries:
+                    for cid in _applied_cids(old_entry):
+                        if cid not in inherited_cids:
+                            inherited_cids.append(cid)
+                has_other_live_new = (
+                    new_text != old_text and _find_live_entry(new_text) is not None
+                )
+                if not has_other_live_new and _is_blocked_by_retirement(new_text):
+                    # Replacement wording is blocked by permanent suppression:
+                    # retain old_entries in place instead of deleting them, and
+                    # stamp item_cid / inherited_cids so replay dedup stays intact
+                    # (aligned with the merge branch above).
+                    if old_matches:
+                        first_idx, retained = old_matches[0]
+                        prev_retained_id = id(retained)
+                        if not isinstance(retained, dict):
+                            retained = self._normalize_entry_for_section(
+                                persona, entity, retained,
                             )
-                            for _ in old_entries[:1]
-                        ]
-                    )[-_VH_MAX:]
-                section_facts.append(replacement)
+                            if item_subject is not None:
+                                retained.update(item_subject.as_entry_fields())
+                            retained = self._normalize_entry(retained)
+                            if isinstance(retained, dict):
+                                _ensure_entry_id(retained)
+                            section_facts[first_idx] = retained
+                            _redirect_replaced_entries(
+                                {prev_retained_id}, retained,
+                            )
+                        if isinstance(retained, dict):
+                            _stamp_applied_cid(
+                                retained,
+                                item_cid,
+                                inherited=inherited_cids,
+                            )
+                else:
+                    section_facts[:] = [
+                        e for e in section_facts
+                        if (e.get('text', '') if isinstance(e, dict) else str(e)) != old_text
+                        or not _entry_in_scope(e)
+                        or is_permanently_suppressed(e)
+                    ]
+                    live_new_match = _find_live_entry(new_text)
+                    if live_new_match is None:
+                        replacement = _stamped_new_entry(new_text)
+                        from config import PERSONA_VERSION_HISTORY_MAX as _VH_MAX
+                        if preference == 'new':
+                            prior_history = (
+                                list(old_entries[0].get('version_history') or [])
+                                if old_entries and isinstance(old_entries[0], dict)
+                                else []
+                            )
+                            replacement['version_history'] = (
+                                prior_history
+                                + list(replacement.get('version_history') or [])
+                                + [
+                                    _history_snapshot(
+                                        old_text, 'old', 'trust_superseded',
+                                    )
+                                    for _ in old_entries[:1]
+                                ]
+                            )[-_VH_MAX:]
+                        _stamp_applied_cid(
+                            replacement,
+                            item_cid,
+                            inherited=inherited_cids,
+                        )
+                        section_facts.append(replacement)
+                        target_entry = replacement
+                    else:
+                        existing_idx, existing = live_new_match
+                        if not isinstance(existing, dict):
+                            existing = self._normalize_entry_for_section(
+                                persona, entity, existing,
+                            )
+                            if item_subject is not None:
+                                existing.update(item_subject.as_entry_fields())
+                        if old_entries and preference == 'new':
+                            from config import PERSONA_VERSION_HISTORY_MAX as _VH_MAX
+                            prior_history = (
+                                list(old_entries[0].get('version_history') or [])
+                                if isinstance(old_entries[0], dict)
+                                else []
+                            )
+                            existing['version_history'] = (
+                                list(existing.get('version_history') or [])
+                                + prior_history
+                                + [
+                                    _history_snapshot(
+                                        old_text, 'old', 'trust_superseded',
+                                    )
+                                ]
+                            )[-_VH_MAX:]
+                        target_entry = _fold_into_live_entry(
+                            existing_idx,
+                            existing,
+                            include_old_source=False,
+                            inherited_cids=inherited_cids,
+                        )
+                    redirected_ids = {id(e) for e in old_entries}
+                    if live_new_match is not None:
+                        redirected_ids.add(id(live_new_match[1]))
+                    _redirect_replaced_entries(redirected_ids, target_entry)
+                    if (
+                        old_entries
+                        and new_text != old_text
+                        and isinstance(target_entry, dict)
+                    ):
+                        replaced_old_entries[
+                            (entity, item_scope_key, old_text)
+                        ] = target_entry
             elif action == 'keep_old':
                 # When trust arbitration selects the old observation, the new observation must not silently disappear: embed it in the winner's
                 # version_history, preserving full text, speaker, and trust so it can be manually restored.
-                if preference == 'old':
-                    from config import PERSONA_VERSION_HISTORY_MAX as _VH_MAX
-                    for existing in section_facts:
-                        et = existing.get('text', '') if isinstance(existing, dict) else str(existing)
-                        if et == old_text and _entry_in_scope(existing) and isinstance(existing, dict):
+                matched = False
+                for j, existing in enumerate(section_facts):
+                    et = existing.get('text', '') if isinstance(existing, dict) else str(existing)
+                    if et == old_text and _entry_in_scope(existing) and not is_permanently_suppressed(existing):
+                        matched = True
+                        if not isinstance(existing, dict):
+                            existing = self._normalize_entry_for_section(
+                                persona, entity, existing,
+                            )
+                            if item_subject is not None:
+                                existing.update(item_subject.as_entry_fields())
+                            existing = self._normalize_entry(existing)
+                            if isinstance(existing, dict):
+                                _ensure_entry_id(existing)
+                            section_facts[j] = existing
+                        if preference == 'old':
+                            from config import PERSONA_VERSION_HISTORY_MAX as _VH_MAX
                             history = list(existing.get('version_history') or [])
                             correction_identity = hashlib.sha256('|'.join((
                                 str(item.get('created_at') or ''),
@@ -1084,21 +1659,62 @@ class CorrectionsMixin:
                                 existing['version_history'] = (
                                     history + [rejected]
                                 )[-_VH_MAX:]
-                            break
+                        _stamp_applied_cid(existing, item_cid)
+                        break
+                if not matched:
+                    replaced_target = replaced_old_entries.get(
+                        (entity, item_scope_key, old_text)
+                    )
+                    if replaced_target is not None:
+                        _stamp_applied_cid(replaced_target, item_cid)
+                    elif _is_blocked_by_retirement(old_text):
+                        live_new = _find_live_entry(new_text)
+                        if live_new is not None:
+                            _fold_into_live_entry(
+                                live_new[0],
+                                live_new[1],
+                                include_old_source=False,
+                            )
+                        elif not _is_blocked_by_retirement(new_text):
+                            new_entry = _stamped_new_entry(new_text)
+                            _stamp_applied_cid(new_entry, item_cid)
+                            section_facts.append(new_entry)
             else:  # keep_both
-                existing_texts = {
-                    (e.get('text', '') if isinstance(e, dict) else str(e))
-                    for e in section_facts
-                    if _entry_in_scope(e)
-                }
-                if new_text not in existing_texts:
-                    section_facts.append(_stamped_new_entry(new_text))
+                live_new = _find_live_entry(new_text)
+                if live_new is None:
+                    if not _is_blocked_by_retirement(new_text):
+                        new_entry = _stamped_new_entry(new_text)
+                        _stamp_applied_cid(new_entry, item_cid)
+                        section_facts.append(new_entry)
+                elif item_cid:
+                    live_idx, live_entry = live_new
+                    if not isinstance(live_entry, dict):
+                        live_entry = self._normalize_entry_for_section(
+                            persona, entity, live_entry,
+                        )
+                        if item_subject is not None:
+                            live_entry.update(item_subject.as_entry_fields())
+                        live_entry = self._normalize_entry(live_entry)
+                        if isinstance(live_entry, dict):
+                            _ensure_entry_id(live_entry)
+                        section_facts[live_idx] = live_entry
+                    if isinstance(live_entry, dict):
+                        _stamp_applied_cid(live_entry, item_cid)
 
             resolved += 1
             resolved_indices.add(idx)
 
         if resolved:
-            await self.asave_persona(name, persona)
+            try:
+                assert_cloudsave_writable(
+                    self._config_manager,
+                    operation="save",
+                    target=f"memory/{name}/persona_corrections.json",
+                )
+                await self.asave_persona(name, persona)
+            except Exception:
+                self._personas.pop(name, None)
+                raise
             # New rows carry a generated id. Legacy rows use their complete
             # immutable payload, so equal timestamps cannot cross-apply.
             processed_identities = [
@@ -1210,3 +1826,320 @@ class CorrectionsMixin:
                     f"[Persona] {name}: dead-letter 丢弃 {dropped} 条 correction，"
                     f"剩余 {len(kept)} 条"
                 )
+
+    async def aresolve_correction_manual(
+        self,
+        name: str,
+        correction_index: int | None,
+        action: str,
+        *,
+        merged_text: str | None = None,
+        correction_id: str | None = None,
+        expected_old_text: str | None = None,
+        expected_new_text: str | None = None,
+        expected_entity: str | None = None,
+        expected_scope: str | None = None,
+        expected_queued_at: str | None = None,
+    ) -> dict:
+        """Manually resolve one pending persona correction from the UI.
+
+        Supported actions: ``keep_new``, ``keep_old``, ``merge``, ``keep_both``.
+        Matches by ``correction_id`` when provided so concurrent queue removals
+        never apply the user's decision to a shifted index.
+        """
+        from config import PERSONA_VERSION_HISTORY_MAX
+        from memory.scopes import (
+            SCOPED_PERSONA_PREFIX,
+            MemoryScopeError,
+            MemorySubject,
+            entry_matches_subject,
+            is_legacy_private_entry,
+            subject_from_entry,
+        )
+
+        if action not in ("keep_new", "keep_old", "merge", "keep_both"):
+            raise ValueError(f"Unsupported correction action: {action}")
+
+        def _legacy_matches(cand: object) -> bool:
+            if not isinstance(cand, dict):
+                return False
+            if str(cand.get("old_text") or "").strip() != str(expected_old_text or "").strip():
+                return False
+            if str(cand.get("new_text") or "").strip() != str(expected_new_text or "").strip():
+                return False
+            if expected_entity is not None:
+                cand_entity = str(cand.get("entity") or "master").strip() or "master"
+                if cand_entity != str(expected_entity).strip():
+                    return False
+            if expected_scope is not None:
+                cand_scope = str(cand.get("scope") or "").strip()
+                if cand_scope != str(expected_scope).strip():
+                    return False
+            if expected_queued_at is not None:
+                cand_ts = str(cand.get("queued_at") or cand.get("created_at") or "").strip()
+                if cand_ts != str(expected_queued_at).strip():
+                    return False
+            return True
+
+        async with self._get_resolve_alock(name):
+            async with self._get_alock(name):
+                corrections = await self.aload_pending_corrections(name)
+                resolved_idx: int | None = None
+                cid = str(correction_id or "").strip()
+                if cid:
+                    for idx, cand in enumerate(corrections):
+                        if isinstance(cand, dict) and str(cand.get("correction_id") or "").strip() == cid:
+                            resolved_idx = idx
+                            break
+                    if resolved_idx is None:
+                        raise LookupError(f"Correction already resolved or removed: {cid}")
+                elif expected_old_text is not None or expected_new_text is not None:
+                    if (
+                        correction_index is not None
+                        and 0 <= correction_index < len(corrections)
+                        and _legacy_matches(corrections[correction_index])
+                    ):
+                        resolved_idx = correction_index
+                    else:
+                        for idx, cand in enumerate(corrections):
+                            if _legacy_matches(cand):
+                                resolved_idx = idx
+                                break
+                    if resolved_idx is None:
+                        raise LookupError("Correction already resolved or modified")
+                else:
+                    if correction_index is None or not (0 <= correction_index < len(corrections)):
+                        raise IndexError("Correction index out of range")
+                    resolved_idx = correction_index
+
+                item = corrections[resolved_idx]
+                correction_index = resolved_idx
+                raw_entity = item.get("entity")
+                if raw_entity is None or (isinstance(raw_entity, str) and not raw_entity.strip()):
+                    # Legacy queue entries without entity default to "master" to match overview rendering.
+                    entity = "master"
+                elif isinstance(raw_entity, str):
+                    entity = raw_entity.strip()
+                else:
+                    raise ValueError("Correction item has invalid entity")
+
+                item_subject = subject_from_entry(item)
+                if item_subject is None and entity.startswith(SCOPED_PERSONA_PREFIX):
+                    section_key_body = entity[len(SCOPED_PERSONA_PREFIX):]
+                    kind, sep, subject_id = section_key_body.partition(":")
+                    if not sep or not kind or not subject_id:
+                        raise ValueError("Scoped correction item has invalid subject entity")
+                    try:
+                        item_subject = MemorySubject.create(
+                            kind,
+                            subject_id,
+                            scope=item.get("scope") or section_key_body,
+                        )
+                    except MemoryScopeError as exc:
+                        raise ValueError(f"Scoped correction subject invalid: {exc}") from exc
+                elif item_subject is None and entity not in ("master", "neko", "relationship"):
+                    raise ValueError(f"Correction item has unsupported entity: {entity}")
+
+                item_cid = str(item.get("correction_id") or "").strip()
+                old_text = str(item.get("old_text") or "").strip()
+                new_text = str(item.get("new_text") or "").strip()
+                final_text = str(merged_text or "").strip()
+
+                persona = await self._aensure_persona_locked(name)
+                section_facts = self._get_section_facts(persona, entity, subject=item_subject)
+                now_iso = datetime.now().isoformat()
+                persona_changed = False
+
+                def _matches_scope(entry_obj: object) -> bool:
+                    if item_subject is None:
+                        if isinstance(entry_obj, dict):
+                            return is_legacy_private_entry(entry_obj)
+                        return isinstance(entry_obj, str)
+                    return isinstance(entry_obj, dict) and entry_matches_subject(entry_obj, item_subject)
+
+                _SPEAKER_PROVENANCE_KEYS = (
+                    "speaker_id",
+                    "speaker_trust",
+                    "speaker_label",
+                    "speaker_entity_id",
+                    "speaker_provenance_mixed",
+                )
+
+                def _build_new_speaker_source() -> dict:
+                    src: dict = {}
+                    raw_sid = item.get("new_speaker_id")
+                    if raw_sid is not None and str(raw_sid).strip():
+                        src["speaker_id"] = str(raw_sid).strip()
+                    raw_trust = item.get("new_speaker_trust")
+                    if isinstance(raw_trust, (int, float)) and not isinstance(raw_trust, bool):
+                        src["speaker_trust"] = float(raw_trust)
+                    raw_label = item.get("new_speaker_label")
+                    if raw_label is not None and str(raw_label).strip():
+                        src["speaker_label"] = str(raw_label).strip()
+                    raw_ent = item.get("new_speaker_entity_id")
+                    if raw_ent is not None and str(raw_ent).strip():
+                        src["speaker_entity_id"] = str(raw_ent).strip()
+                    if item.get("new_speaker_provenance_mixed") is True:
+                        src["speaker_provenance_mixed"] = True
+                    return src
+
+                new_speaker_source = _build_new_speaker_source()
+
+                def _apply_provenance_on_replace(target_entry: dict, mode: str) -> None:
+                    if mode == "keep_new":
+                        for key in _SPEAKER_PROVENANCE_KEYS:
+                            target_entry.pop(key, None)
+                        target_entry.update(new_speaker_source)
+                        return
+                    from memory.speaker_trust import provenance_of_entries
+
+                    folded = provenance_of_entries([target_entry, new_speaker_source])
+                    for key in _SPEAKER_PROVENANCE_KEYS:
+                        target_entry.pop(key, None)
+                    target_entry.update(folded)
+                    if new_speaker_source.get("speaker_provenance_mixed") is True:
+                        target_entry["speaker_provenance_mixed"] = True
+
+                _EVENT_WINDOW_KEYS = (
+                    "event_when_raw",
+                    "event_start_at",
+                    "event_end_at",
+                )
+                _QUEUED_EVENT_KEY_MAP = (
+                    ("new_event_when_raw", "event_when_raw"),
+                    ("new_event_start_at", "event_start_at"),
+                    ("new_event_end_at", "event_end_at"),
+                )
+
+                def _apply_event_window_on_replace(target_entry: dict, mode: str) -> None:
+                    if mode == "keep_new":
+                        for key in _EVENT_WINDOW_KEYS:
+                            target_entry.pop(key, None)
+                        for queued_key, entry_key in _QUEUED_EVENT_KEY_MAP:
+                            if queued_key in item:
+                                target_entry[entry_key] = deepcopy(item[queued_key])
+                        return
+                    merged_events = _merged_correction_event_fields(target_entry, item)
+                    if merged_events:
+                        target_entry.update(merged_events)
+
+                def _make_entry(text_val: str) -> dict:
+                    raw = {
+                        "id": f"manual_{uuid.uuid4().hex[:8]}",
+                        "text": text_val,
+                        "source": "manual",
+                        "created_at": now_iso,
+                    }
+                    if item_cid:
+                        _record_applied_cid(raw, item_cid)
+                    if item_subject is not None:
+                        raw.update(item_subject.as_entry_fields())
+                    if new_speaker_source:
+                        raw.update(new_speaker_source)
+                    for queued_key, entry_key in _QUEUED_EVENT_KEY_MAP:
+                        if queued_key in item:
+                            raw[entry_key] = deepcopy(item[queued_key])
+                    return self._normalize_entry(raw)
+
+                already_applied = bool(
+                    item_cid
+                    and any(
+                        _has_applied_cid(e, item_cid) and _matches_scope(e)
+                        for e in section_facts
+                    )
+                )
+
+                # Unlike automated batch resolution, manual UI resolution
+                # (keep_both / keep_new / merge) intentionally does not apply
+                # _is_blocked_by_retirement so an explicit user decision can
+                # override an automated introspection retirement while leaving
+                # existing tombstones untouched.
+                if action == "keep_old" or already_applied:
+                    pass
+                elif action == "keep_both":
+                    text_to_add = final_text or new_text
+                    if text_to_add and not any(
+                        _matches_scope(e)
+                        and not is_permanently_suppressed(e)
+                        and (e.get("text") if isinstance(e, dict) else str(e)) == text_to_add
+                        for e in section_facts
+                    ):
+                        section_facts.append(_make_entry(text_to_add))
+                        persona_changed = True
+                elif action in ("keep_new", "merge"):
+                    replacement_text = (
+                        final_text if action == "merge" and final_text
+                        else (final_text or new_text or old_text)
+                    )
+                    if not replacement_text:
+                        raise ValueError("Resolved text cannot be empty")
+                    replaced = False
+                    for idx, existing in enumerate(section_facts):
+                        if not _matches_scope(existing) or is_permanently_suppressed(existing):
+                            continue
+                        et = (
+                            existing.get("text", "")
+                            if isinstance(existing, dict)
+                            else str(existing)
+                        )
+                        if et == old_text and not (
+                            isinstance(existing, dict) and existing.get("protected")
+                        ):
+                            if isinstance(existing, dict):
+                                prior = list(existing.get("version_history") or [])
+                                prior.append({
+                                    "text": old_text,
+                                    "replaced_at": now_iso,
+                                    "reason": f"manual_correction_{action}",
+                                })
+                                existing["text"] = replacement_text
+                                existing["version_history"] = prior[-PERSONA_VERSION_HISTORY_MAX:]
+                                _apply_provenance_on_replace(existing, action)
+                                _apply_event_window_on_replace(existing, action)
+                                if item_cid:
+                                    _record_applied_cid(existing, item_cid)
+                                self._invalidate_token_count_cache(existing)
+                                self._invalidate_embedding_cache(existing)
+                                section_facts[idx] = self._normalize_entry(existing)
+                            else:
+                                entry_obj = _make_entry(replacement_text)
+                                entry_obj["version_history"] = [{
+                                    "text": old_text,
+                                    "replaced_at": now_iso,
+                                    "reason": f"manual_correction_{action}",
+                                }]
+                                section_facts[idx] = entry_obj
+                            replaced = True
+                            persona_changed = True
+                            break
+                    if not replaced and not any(
+                        _matches_scope(e)
+                        and not is_permanently_suppressed(e)
+                        and (e.get("text") if isinstance(e, dict) else str(e)) == replacement_text
+                        for e in section_facts
+                    ):
+                        section_facts.append(_make_entry(replacement_text))
+                        persona_changed = True
+
+                if persona_changed:
+                    await self.asave_persona(name, persona)
+
+                remaining = [
+                    c for i, c in enumerate(corrections) if i != correction_index
+                ]
+                assert_cloudsave_writable(
+                    self._config_manager,
+                    operation="save",
+                    target=f"memory/{name}/persona_corrections.json",
+                )
+                await atomic_write_json_async(
+                    self._corrections_path(name),
+                    remaining,
+                    indent=2,
+                    ensure_ascii=False,
+                )
+                return {
+                    "action": action,
+                    "entity": entity,
+                    "remaining_corrections": len(remaining),
+                }

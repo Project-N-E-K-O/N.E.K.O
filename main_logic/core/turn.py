@@ -34,10 +34,12 @@ from utils.llm_client import AIMessage
 from utils.game_route_state import get_active_game_route_generation_identity
 from utils.external_route_registry import is_route_slot_taken
 from main_logic.session_state import SessionEvent, TurnOwner
-from services.chat_sync.source import is_chat_input_source, mark_tool_turn, mark_turn_origin, save_original
+from services.chat_sync.source import is_chat_input_source, mark_turn_origin, save_original
 from main_logic.agent_event_bus import (
     dispatch_user_utterance,
+    conversation_reply_observation,
     publish_conversation_turn_observed_best_effort,
+    schedule_conversation_fact_observed_best_effort,
 )
 from config import SESSION_ARCHIVE_TRIGGER_TOKENS, SESSION_TURN_THRESHOLD
 from uuid import uuid4
@@ -45,6 +47,7 @@ import numpy as np
 from ._shared import (
     _REQUEST_ID_UNSET,
     _ReplyTurn,
+    _reply_observation_owner,
     _taken_over_reply_turn,
     _MAGIC_COMMAND_IMAGE_DROP_REQUEST_MAX,
     _VOICE_ECHO_LOOKBACK_SECONDS,
@@ -52,9 +55,12 @@ from ._shared import (
     _looks_like_recent_ai_echo,
     logger,
     _proactive_expected_sid,
+    _proactive_expected_engagement,
+    _proactive_turn_end_kind,
     _proactive_published_text_chunks,
     _get_chat_locale_text,
 )
+from .callback_render import ws_supports_capability
 from .game_speech_audio_cache import GAME_SPEECH_AUDIO_CACHE
 
 # Late-binding read point for symbols that tests rebind on the facade via
@@ -383,18 +389,6 @@ class TurnMixin:
 
     async def handle_new_message(self):
         """Handle new model output: clear the TTS queue and notify the frontend"""
-        voice_session = getattr(self, 'session', None)
-        agent_owner = getattr(voice_session, '_gemini_proactive_outcome_owner', None)
-        # The outcome owner tracks both Agent and ordinary proactive injections. Transfer the explicit
-        # origin, not the mere presence of an outcome callback, when Gemini opens its next host reply.
-        injected_origin = getattr(self, '_chat_original_turns', {}).get(str(self.current_speech_id or ''), {}).get('origin')
-        if (injected_origin not in ('agent', 'proactive')
-            and callable(getattr(voice_session, "get_conversation_turn_type", None))
-            and voice_session.get_conversation_turn_type() == "proactive_reply"):
-            # Ordinary voice nudges have no text-path finish callback. Reuse
-            # the client's fixed inject-owner proof before the first output;
-            # an explicit Agent callback remains local under its own origin.
-            injected_origin = 'proactive'
         if self._takeover_active:
             logger.info("[%s] session takeover active: suppressing ordinary realtime new-message handling", self.lanlan_name)
             return
@@ -422,15 +416,6 @@ class TurnMixin:
         async with self.lock:
             self.current_speech_id = str(uuid4())
             new_sid = self.current_speech_id
-            if (injected_origin in ('agent', 'proactive') and isinstance(agent_owner, tuple) and len(agent_owner) == 5
-                and agent_owner[0] == getattr(voice_session, '_connection_generation', None)
-                and agent_owner[1] is getattr(voice_session, '_gemini_session', None)
-                and agent_owner[4] == getattr(voice_session, '_tool_scope_generation', None)
-                and voice_session is getattr(self, "session", None)
-                and agent_owner is getattr(voice_session, "_gemini_proactive_outcome_owner", None)):
-                # Keep ordinary proactive speech syncable, while Agent stays local.
-                # A real user's changed provider generation or tool scope cannot inherit either origin.
-                mark_turn_origin(self, new_sid, injected_origin)
             # Synchronously set _preempted under self.lock, making new sid+preempt atomically visible
             # to prepare_proactive_delivery rechecking is_proactive_preempted under the same lock;
             # otherwise proactive work can overwrite user sid between unlock and fire().
@@ -505,6 +490,93 @@ class TurnMixin:
         async with self.lock:
             self.current_speech_id = str(uuid4())
 
+    async def _send_spoken_only_delta_frame(
+        self,
+        text: str,
+        *,
+        turn_id: str | None = None,
+        tts_cutover: bool = False,
+        timeout_s: float | None = None,
+    ) -> bool:
+        """Forward a TTS-only spoken stream delta over WebSocket for subtitle/capsule sync.
+
+        Does not touch ``sync_message_queue``, ``_current_ai_turn_text``, or
+        ``message_cache_for_new_session`` so the full UI text already recorded
+        in chat history is never duplicated by post-cutover summary audio.
+        Bounded by a short timeout on lock acquisition and ``send_json`` so
+        display-socket backpressure never stalls subsequent TTS chunks.
+        """
+        ws = getattr(self, "websocket", None)
+        if not (
+            ws
+            and hasattr(ws, "client_state")
+            and ws.client_state == ws.client_state.CONNECTED
+            and ws_supports_capability(ws, "spoken_delta")
+        ):
+            return False
+        emotion_pattern = getattr(self, "emotion_pattern", None)
+        text_clean = emotion_pattern.sub("", text) if emotion_pattern is not None else text
+        if not text_clean:
+            return False
+        effective_turn_id = turn_id or self.current_speech_id
+        payload: dict[str, Any] = {
+            "type": "gemini_response",
+            "text": text_clean,
+            "isNewMessage": False,
+            "turn_id": effective_turn_id,
+            "request_id": getattr(self, "_active_text_request_id", None),
+            "ui_enabled": False,
+            "tts_enabled": True,
+        }
+        if tts_cutover:
+            payload["tts_cutover"] = True
+        effective_timeout = (
+            float(getattr(self, "_spoken_only_delta_send_timeout_s", 0.25))
+            if timeout_s is None
+            else max(0.0, float(timeout_s))
+        )
+        try:
+            async def _do_send() -> bool:
+                if (
+                    effective_turn_id
+                    and getattr(self, "current_speech_id", None) != effective_turn_id
+                ):
+                    return False
+                cur_ws = getattr(self, "websocket", None)
+                if (
+                    cur_ws
+                    and hasattr(cur_ws, "client_state")
+                    and cur_ws.client_state == cur_ws.client_state.CONNECTED
+                    and ws_supports_capability(cur_ws, "spoken_delta")
+                ):
+                    await cur_ws.send_json(payload)
+                    return True
+                return False
+
+            async def _locked_send() -> bool:
+                ws_lock = getattr(self, "websocket_lock", None)
+                if ws_lock is not None:
+                    async with ws_lock:
+                        return await _do_send()
+                return await _do_send()
+
+            return await asyncio.wait_for(_locked_send(), timeout=effective_timeout)
+        except asyncio.TimeoutError:
+            logger.debug(
+                "[%s] _send_spoken_only_delta_frame timed out after %.2fs (turn_id=%s); skipping delta",
+                getattr(self, "lanlan_name", ""),
+                effective_timeout,
+                effective_turn_id,
+            )
+            return False
+        except Exception as exc:
+            logger.debug(
+                "[%s] _send_spoken_only_delta_frame WS send failed: %s",
+                getattr(self, "lanlan_name", ""),
+                exc,
+            )
+            return False
+
     async def handle_text_data(
         self,
         text: str,
@@ -512,6 +584,7 @@ class TurnMixin:
         *,
         ui_enabled: bool = True,
         tts_enabled: bool = True,
+        tts_cutover: bool = False,
     ):
         """Text callback: handles text display and TTS (for text mode).
 
@@ -519,8 +592,11 @@ class TurnMixin:
         long-reply summary path: the tail text after the cutover goes to UI only
         (keeping the frontend "show full text"), while the condensed version from
         the summary LLM goes to TTS only (keeping TTS from reading the whole
-        tail). Both flags off is also consistent — going to neither UI nor TTS
-        equals discarding the segment, so return immediately.
+        tail) and forwards an explicit ``ui_enabled=False, tts_enabled=True``
+        (plus ``tts_cutover=True`` on summary cutover) delta frame so subtitles
+        and compact capsules stay aligned with spoken audio. Both flags off is
+        also consistent — going to neither UI nor TTS equals discarding the
+        segment, so return immediately.
         """
         if self._takeover_active:
             logger.info("[%s] session takeover active: dropping ordinary realtime text chunk len=%d", self.lanlan_name, len(text or ""))
@@ -575,6 +651,15 @@ class TurnMixin:
 
                 on_published = _record_published_text
 
+            extra_send_kwargs: dict[str, Any] = {}
+            if _reply_observation_owner.get() is not None:
+                extra_send_kwargs["reply_owner"] = _reply_observation_owner.get()
+            if not tts_enabled:
+                extra_send_kwargs["tts_enabled"] = False
+            if tts_cutover:
+                extra_send_kwargs["tts_cutover"] = True
+
+            emitted_turn_id = expected_sid if expected_sid is not None else self.current_speech_id
             publish_result = await self.send_lanlan_response(
                 text,
                 is_first_chunk,
@@ -582,13 +667,19 @@ class TurnMixin:
                 remember_voice_echo=not self.use_tts,
                 expected_speech_id=expected_sid,
                 on_published=on_published,
+                **extra_send_kwargs,
             )
             # ``None`` means the guarded send lost ownership at its internal
             # queue-write boundary.  Do not leak the same stale chunk into TTS.
             if expected_sid is not None and publish_result is None:
                 return
+            note_reply = getattr(self, "_note_voice_reply_turn_emitted", None)
+            if callable(note_reply):
+                note_reply(emitted_turn_id)
 
         # With configured TTS, send text to its queue/cache.
+        spoken_turn_id: str | None = None
+        tts_accepted = False
         if self.use_tts and tts_enabled:
             async with self.tts_cache_lock:
                 # ``send_lanlan_response`` may await the WebSocket after its
@@ -596,16 +687,19 @@ class TurnMixin:
                 # intervening user turn cannot inherit proactive audio.
                 if expected_sid is not None and self.current_speech_id != expected_sid:
                     return
+                spoken_turn_id = self.current_speech_id
                 # Check TTS readiness.
                 if self.tts_ready and self.tts_thread and self.tts_thread.is_alive():
                     # Ready: send directly.
                     try:
-                        self._enqueue_tts_text_chunk(self.current_speech_id, text)
+                        self._enqueue_tts_text_chunk(spoken_turn_id, text)
+                        tts_accepted = True
                     except Exception as e:
                         logger.warning(f"⚠️ 发送TTS请求失败: {e}")
                 else:
                     # Unready: buffer, deferring normalization to _flush_tts_pending_chunks.
-                    self.tts_pending_chunks.append((self.current_speech_id, text))
+                    self.tts_pending_chunks.append((spoken_turn_id, text))
+                    tts_accepted = True
                     if len(self.tts_pending_chunks) == 1:
                         logger.info("TTS未就绪，开始缓存文本chunk...")
                     # Restart only on the first reply chunk, not every chunk.
@@ -614,6 +708,26 @@ class TurnMixin:
                         or not self._tts_runtime_is_current(self._snapshot_tts_runtime())
                     ):
                         self._respawn_tts_worker()
+
+            # For TTS-only spoken deltas (e.g., post-cutover summary audio),
+            # emit the lightweight WebSocket frame only AFTER TTS accepted or
+            # buffered the chunk so a cut turn or worker enqueue error never
+            # leaks a phantom subtitle/capsule delta without matching audio.
+            if tts_accepted and not ui_enabled and getattr(self, "websocket", None) is not None:
+                sender = getattr(self, "_send_spoken_only_delta_frame", None)
+                if callable(sender):
+                    await sender(
+                        text,
+                        turn_id=spoken_turn_id,
+                        tts_cutover=tts_cutover,
+                    )
+                else:
+                    await TurnMixin._send_spoken_only_delta_frame(
+                        self,
+                        text,
+                        turn_id=spoken_turn_id,
+                        tts_cutover=tts_cutover,
+                    )
 
     def _set_conversation_turn_language(self, language: str | None) -> None:
         dispatcher = getattr(self, '_turn_dispatcher', None)
@@ -667,6 +781,8 @@ class TurnMixin:
         self._current_ai_turn_started_at = 0.0
         self._current_ai_turn_type = None
         self._current_ai_turn_client_owned = False
+        self._current_ai_turn_reply_owner = None
+        self._current_ai_turn_observation = None
 
     def _flush_ai_turn_text_to_tracker(self, *, turn_type: str | None = None) -> None:
         """Flush the per-turn AI text buffer into conversation turn sinks.
@@ -696,12 +812,16 @@ class TurnMixin:
         turn_id = getattr(self, "_current_ai_turn_id", "")
         started_at = float(getattr(self, "_current_ai_turn_started_at", 0.0) or 0.0)
         client_owned = getattr(self, "_current_ai_turn_client_owned", False)
+        reply_owner = getattr(self, "_current_ai_turn_reply_owner", None)
+        observation = getattr(self, "_current_ai_turn_observation", None)
         self._note_ai_turn(text=ai_text or None)
         self._reset_ai_turn_buffer()
         self._discarded_turn_open = False
         self._publish_ai_message_to_plugin_bus(
             ai_text, turn_type, turn_id=turn_id, started_at=started_at,
             client_owned=client_owned,
+            **({"reply_owner": reply_owner} if reply_owner is not None else {}),
+            **({"observation": observation} if observation is not None else {}),
         )
 
     def _publish_ai_message_to_plugin_bus(
@@ -712,6 +832,8 @@ class TurnMixin:
         turn_id: str = "",
         started_at: float = 0.0,
         client_owned: bool = False,
+        reply_owner: _ReplyTurn | None = None,
+        observation: dict | None = None,
     ) -> None:
         """Publish one finished AI turn to the plugin conversation bus.
 
@@ -732,7 +854,13 @@ class TurnMixin:
         # a different task, whose context no longer carries the proactive sid.
         if client_owned:
             return
+        if observation is not None and observation.get("allow_text_continuations") and observation.get("_message_enqueued"):
+            # Late Gemini chunks correct the retained message via reply.updated.
+            return
         try:
+            # The existing scheduler requires a running loop. Check before
+            # constructing a coroutine so synchronous teardown cannot leak it.
+            asyncio.get_running_loop()
             finished_at = time.time()
             spoken_at = float(started_at or 0.0) or finished_at
             resolved_turn_id = str(turn_id or "")
@@ -743,9 +871,18 @@ class TurnMixin:
                 conversation_id=resolved_turn_id,
                 source="main_logic.core",
                 message_count=1,
-                metadata={"role": "cat", "ts": spoken_at, "ts_end": finished_at},
+                metadata={
+                    "role": "cat", "ts": spoken_at, "ts_end": finished_at,
+                    **({"reply_id": reply_owner.observation_id,
+                        "input_id": reply_owner.observation_input_id,
+                        "origin": reply_owner.observation_origin} if reply_owner else {}),
+                    **({"reply_id": observation["reply_id"], "origin": observation["origin"]}
+                       if observation is not None and observation.get("lifecycle") in ("external_voice", "realtime", "proactive_direct") else {}),
+                },
                 ts=spoken_at,
             ))
+            if observation is not None and observation.get("allow_text_continuations"):
+                observation["_message_enqueued"] = True
         except Exception:
             logger.debug("[plugin-bus] ai message not published", exc_info=True)
 
@@ -1030,12 +1167,18 @@ class TurnMixin:
         counts as said. Returns the turn end it queued, or None.
         """
         owner = _taken_over_reply_turn(kind)
+        self._close_reply_observation(owner, "interrupted")
+        if owner is None:
+            self._close_external_reply_observation(getattr(self, "_current_ai_turn_observation", None), "interrupted")
         kind = str(kind) if isinstance(kind, str) else "response"
         said = bool(self._current_ai_turn_text) or getattr(
             self, "_discarded_turn_open", False
         )
         if kind == "agent_callback":
             if not said:
+                # No turn end goes out; what the cut reply noted about its
+                # tool calls must still not ride on the next turn.
+                self._close_turn_tool_state()
                 return None
             self._flush_ai_turn_text_to_tracker()
             return self._queue_agent_callback_turn_end()
@@ -1049,6 +1192,7 @@ class TurnMixin:
                 owner.meta is not None and self._pending_turn_meta is owner.meta
             ):
                 self._pending_turn_meta = None
+            self._close_turn_tool_state()
             return None
         turn_end_msg = self._queue_turn_end(request_id, reply_turn=owner)
         self._flush_ai_turn_text_to_tracker()
@@ -1076,15 +1220,50 @@ class TurnMixin:
         """
         return self._close_taken_over_offline_reply(kind, displaced=True)
 
-    async def handle_proactive_complete(self, content_committed: bool = True):
+    async def handle_proactive_complete(
+        self,
+        content_committed: bool = True,
+        *,
+        expected_speech_id: Any = Ellipsis,
+        expected_user_engagement_time: Any = Ellipsis,
+    ):
         """Lightweight completion for proactive (agent callback) replies.
 
         Only flushes TTS and sends turn_end to the frontend so that the
         realistic-queue buffer is flushed.  Does NOT trigger hot-swap,
         analyze_request, or agent-callback re-delivery — those belong
         exclusively to user-initiated conversation turns.
+
+        ``expected_speech_id`` and ``expected_user_engagement_time`` are the
+        reply's turn as the caller saw it before sending it; left out, they
+        are read here. A user turn begun since keeps its words and its tool
+        calls.
         """
+        if expected_speech_id is Ellipsis:
+            ctx_sid = _proactive_expected_sid.get()
+            speech_id_at_start = ctx_sid if ctx_sid is not None else self.current_speech_id
+        else:
+            speech_id_at_start = expected_speech_id
+        if expected_user_engagement_time is Ellipsis:
+            ctx_eng = _proactive_expected_engagement.get()
+            engagement_at_start = (
+                getattr(self, "last_user_engagement_time", None)
+                if ctx_eng is Ellipsis
+                else ctx_eng
+            )
+        else:
+            engagement_at_start = expected_user_engagement_time
         if not content_committed:
+            # An acting tool call may have run in prompt_ephemeral before the
+            # model produced no visible text. Close tool state if no user turn
+            # took over meanwhile so _turn_acted_through_tools / _tool_wait_bubble
+            # never leak into the next user turn.
+            user_turn_began_early = (
+                self.current_speech_id != speech_id_at_start
+                or getattr(self, "last_user_engagement_time", None) != engagement_at_start
+            )
+            if not user_turn_began_early:
+                self._close_turn_tool_state()
             logger.debug("[%s] handle_proactive_complete: no content committed, skipping completion flush", self.lanlan_name)
             return
         # Activity tracker flush: proactive speech counts too. Mirror _emit_turn_end
@@ -1094,10 +1273,19 @@ class TurnMixin:
         self._flush_ai_turn_text_to_tracker(turn_type="proactive_reply")
         if self.use_tts and self.tts_thread and self.tts_thread.is_alive():
             try:
-                await self._request_tts_done_for_turn("handle_proactive_complete")
+                # Only for the reply's turn: a user turn begun meanwhile has its
+                # own speech, which this signal would cut off.
+                await self._request_tts_done_for_turn("handle_proactive_complete", expected_speech_id=speech_id_at_start)
             except Exception as e:
                 logger.warning(f"⚠️ 发送TTS结束信号失败 (proactive): {e}")
-        turn_end_msg = self._queue_agent_callback_turn_end()
+        # The user may have begun a turn while the TTS signal was awaited.
+        # Its words and its tool calls are that turn's, which closes them
+        # itself when it ends (as in finish_proactive_delivery).
+        user_turn_began = (
+            self.current_speech_id != speech_id_at_start
+            or getattr(self, "last_user_engagement_time", None) != engagement_at_start
+        )
+        turn_end_msg = self._queue_agent_callback_turn_end(close_tool_state=not user_turn_began)
         try:
             if self.websocket and hasattr(self.websocket, 'client_state') and self.websocket.client_state == self.websocket.client_state.CONNECTED:
                 await self.websocket.send_json(turn_end_msg)
@@ -1138,21 +1326,71 @@ class TurnMixin:
         proof = getattr(self, '_chat_original_turns', {}).get(str(speech_id or ''))
         if proof:
             turn_end_msg['chat_original_id'] = proof['recordId']
+        if self._close_turn_tool_state():
+            # She called a tool that acts in this turn; its result was the
+            # one judgement of the turn, so nothing checks her words afterwards.
+            turn_end_msg['acted_through_tools'] = True
         self.sync_message_queue.put(turn_end_msg)
         if reply_turn is not None:
             reply_turn.turn_ended = True
         return turn_end_msg
 
-    def _queue_agent_callback_turn_end(self, request_id=None) -> dict:
+    def _close_turn_tool_state(self) -> bool:
+        """Reset what a turn noted about its tool calls; returns whether it acted through one.
+
+        Also drops the "…" bubble a tool call lit when she never got to
+        speak afterwards. getattr defaults guard managers built without
+        ``__init__`` (bare test managers).
+        """
+        acted = bool(getattr(self, "_turn_acted_through_tools", False))
+        self._turn_acted_through_tools = False
+        self._turn_has_spoken = False
+        # The user's words belong to the turn they started. A later turn she
+        # starts herself (a report, a greeting) must not hand them on with a
+        # task of its own.
+        self._latest_user_utterance = ''
+        self._drop_tool_wait_bubble()
+        return acted
+
+    def _drop_tool_wait_bubble(self) -> None:
+        """Drop the "…" bubble a tool call lit, if it is still up."""
+        if getattr(self, "_tool_wait_bubble", False):
+            self._tool_wait_bubble = False
+            try:
+                self._fire_task(self._push_focus_thinking(False))
+            except Exception:
+                logger.debug("[%s] clearing the tool-wait bubble failed", self.lanlan_name, exc_info=True)
+
+    def _session_end_message(self) -> dict:
+        """Return the ``session end`` message for the sync queue.
+
+        A session that ends in the middle of a turn never sends that turn's
+        ``turn end``. Whether she acted through a tool in it travels here
+        instead, so the cut-off turn is not checked afterwards and its task
+        is not dispatched a second time.
+        """
+        message: dict = {'type': 'system', 'data': 'session end'}
+        if self._close_turn_tool_state():
+            message['acted_through_tools'] = True
+        return message
+
+    def _queue_agent_callback_turn_end(self, request_id=None, *, close_tool_state: bool = True) -> dict:
         """Put a ``turn end agent_callback`` on the sync queue and return it.
 
         The one builder for the memory side of a proactive reply's turn end
         (``handle_proactive_complete``, the close of a taken-over proactive
         reply, a command's own turn), the counterpart of ``_queue_turn_end``:
         cross_server ends the assistant turn without an analyze request.
-        ``_send_turn_end_to_frontend`` sends its WebSocket copy."""
+        ``_send_turn_end_to_frontend`` sends its WebSocket copy.
+        ``close_tool_state=False`` leaves the turn state alone, for a caller
+        that saw a user turn begin in the meantime."""
         turn_end_msg: dict = {'type': 'system', 'data': 'turn end agent_callback'}
-        # Agent origin remains tied to this speech identity rather than shared flags.
+        proactive_kind = _proactive_turn_end_kind.get()
+        if proactive_kind:
+            turn_end_msg['proactive_kind'] = proactive_kind
+        if close_tool_state:
+            self._close_turn_tool_state()
+        # The source identity stays tied to this speech ID rather than shared flags.
         proof = getattr(self, '_chat_original_turns', {}).get(str(self.current_speech_id or ''))
         if proof:
             turn_end_msg['chat_original_id'] = proof['recordId']
@@ -1200,6 +1438,12 @@ class TurnMixin:
         instead (see ``_queue_turn_end``), and its ``turn_ended`` is set once
         the turn end is queued, so the completion that follows a final
         discard does not end the turn again."""
+        if reply_turn is not None:
+            self._close_reply_observation(reply_turn, reply_turn.observation_close_reason)
+        else:
+            observation = getattr(self, "_current_ai_turn_observation", None)
+            reason = observation.get("close_reason", "unknown") if observation else "unknown"
+            self._close_external_reply_observation(observation, reason)
         turn_end_msg = self._queue_turn_end(active_request_id, reply_turn=reply_turn)
         # Activity tracker flush after normal/truncation-recovery AI endings. Text supports
         # unfinished_thread question heuristics opening five-minute follow-up windows;
@@ -1277,6 +1521,56 @@ class TurnMixin:
                         del pending[index]
                         break
         self._prune_request_staged_images()
+
+    def _publish_reply_observation(
+        self, reply_turn: _ReplyTurn, fact: str, *, text: str | None = None,
+        close_reason: str | None = None,
+        turn_id: str | None = None,
+    ) -> None:
+        if fact == "reply.closed":
+            if reply_turn.observation_closed:
+                return
+            reply_turn.observation_closed = True
+        payload = {
+            "reply_id": reply_turn.observation_id,
+            "input_id": reply_turn.observation_input_id,
+            "turn_id": turn_id,
+            "character": self.lanlan_name,
+            "text": text,
+            "origin": reply_turn.observation_origin,
+            "audio_expected": reply_turn.observation_audio_expected,
+            "text_state": "closed" if fact == "reply.closed" else "started",
+            "close_reason": close_reason,
+            "occurred_at": time.time(),
+        }
+        schedule_conversation_fact_observed_best_effort(self.lanlan_name, fact=fact, payload=payload)
+
+    def _close_reply_observation(self, reply_turn: _ReplyTurn | None, reason: str) -> None:
+        if reply_turn is None or reply_turn.observation_closed:
+            return
+        owner = getattr(self, "_current_ai_turn_reply_owner", None)
+        text = self._current_ai_turn_text if owner is reply_turn else None
+        self._publish_reply_observation(
+            reply_turn, "reply.closed", text=text, close_reason=reason,
+            turn_id=reply_turn.observation_turn_id,
+        )
+
+    def _close_external_reply_observation(self, observation: dict | None, reason: str) -> None:
+        if not observation or observation.get("lifecycle") not in ("external_voice", "realtime", "proactive_direct") or observation.get("closed"):
+            return
+        observation["closed"] = True
+        text = self._current_ai_turn_text if getattr(self, "_current_ai_turn_observation", None) is observation else None
+        schedule_conversation_fact_observed_best_effort(
+            self.lanlan_name,
+            fact="reply.closed",
+            payload={
+                "reply_id": observation["reply_id"], "input_id": None,
+                "turn_id": observation.get("turn_id"),
+                "character": self.lanlan_name, "text": text or None,
+                "origin": observation["origin"], "audio_expected": observation.get("audio_expected"),
+                "text_state": "closed", "close_reason": reason, "occurred_at": time.time(),
+            },
+        )
 
     def _begin_reply_turn(
         self,
@@ -1380,21 +1674,36 @@ class TurnMixin:
             self._stand_down_reply_turn(reply_turn)
             return
 
-        if self._takeover_active:
-            logger.info("[%s] session takeover active: dropping ordinary realtime response completion", self.lanlan_name)
-            await self._clear_tts_pipeline()
-            self._pending_turn_meta = None
-            self._reset_ai_turn_buffer()
-            self._discarded_turn_open = False
-            self._active_text_request_id = None
-            return
-
         if reply_turn is None:
             active_request_id = self._active_text_request_id
             tts_expected_speech_id = None
         else:
             active_request_id = reply_turn.request_id
             tts_expected_speech_id = reply_turn.speech_id
+
+        if self._takeover_active:
+            logger.info("[%s] session takeover active: dropping ordinary realtime response completion", self.lanlan_name)
+            owns_speech = reply_turn is None or self.current_speech_id == reply_turn.speech_id
+            expected_speech_id = self.current_speech_id if owns_speech else None
+            # Release the old turn before either await can admit a successor.
+            if reply_turn is None or getattr(self, "_pending_turn_meta", None) is reply_turn.meta:
+                self._pending_turn_meta = None
+            if owns_speech:
+                self._reset_ai_turn_buffer()
+                self._discarded_turn_open = False
+            if reply_turn is not None:
+                reply_turn.turn_ended = True
+            if self._active_text_request_id == active_request_id:
+                self._active_text_request_id = None
+            try:
+                if owns_speech:
+                    await self._clear_tts_pipeline(
+                        still_owned=lambda: self.current_speech_id == expected_speech_id,
+                    )
+            finally:
+                if active_request_id:
+                    await self._send_turn_abandoned(active_request_id)
+            return
 
         if self.use_tts and self.tts_thread and self.tts_thread.is_alive():
             logger.info("📨 Response complete (LLM 回复结束)")
@@ -1421,6 +1730,9 @@ class TurnMixin:
         if reply_turn is not None and not self._reply_turn_is_current(reply_turn):
             self._stand_down_reply_turn(reply_turn)
             return
+        note_complete = getattr(self, "_note_voice_response_completed", None)
+        if callable(note_complete):
+            note_complete()
         await self._finalize_turn_after_emit()
 
     async def _finalize_turn_after_emit(self) -> None:
@@ -1574,6 +1886,17 @@ class TurnMixin:
             )
 
         logger.warning(f"[{self.lanlan_name}] 响应异常已丢弃 (reason={reason}, attempt={attempt}/{max_attempts}, will_retry={will_retry})")
+        # A truncation recovery turns this back into "completed" once its body
+        # is published (``_mark_recovery_published``); cut before that, the
+        # user saw nothing and the reply stays discarded.
+        external_observation = None
+        if not will_retry:
+            if reply_turn is not None:
+                reply_turn.observation_close_reason = "discarded"
+            observation = conversation_reply_observation.get()
+            if isinstance(observation, dict) and observation.get("lifecycle") in ("external_voice", "realtime", "proactive_direct"):
+                observation["close_reason"] = "discarded"
+                external_observation = observation
 
         # Detect final RESPONSE_TOO_LONG discard /RESPONSE_LENGTH_TRUNCATED recovery.
         _is_too_long_final = False
@@ -1715,6 +2038,15 @@ class TurnMixin:
                     and reply_turn.reply_tail is not None
                 ):
                     reply_turn.reply_tail.completed = True
+                    if getattr(reply_turn.reply_tail, "hooks", ()):
+                        reply_turn.reply_tail.text = _truncated_text
+                # The truncated text is what the user got, so observers see
+                # this reply close as completed, not discarded.
+                if _truncated_text is not None:
+                    if reply_turn is not None:
+                        reply_turn.observation_close_reason = "completed"
+                    if external_observation is not None:
+                        external_observation["close_reason"] = "completed"
 
             try:
                 if _truncated_text is not None:
@@ -1755,6 +2087,11 @@ class TurnMixin:
                     # Match send_lanlan_response text handling by stripping emotion tags.
                     if not self._current_ai_turn_text:
                         self._current_ai_turn_started_at = time.time()
+                        self._current_ai_turn_reply_owner = reply_turn
+                        observation = conversation_reply_observation.get()
+                        self._current_ai_turn_observation = (
+                            observation if isinstance(observation, dict) and observation.get("lifecycle") in ("external_voice", "realtime", "proactive_direct") else None
+                        )
                         self._current_ai_turn_client_owned = (
                             _proactive_expected_sid.get() is not None
                             and isinstance(getattr(self, "session", None), OmniOfflineClient)
@@ -1790,6 +2127,7 @@ class TurnMixin:
                         request_id=active_request_id,
                         track_ai_turn=False,
                         on_published=_mark_recovery_published,
+                        reply_owner=reply_turn,
                         publish_if=may_clear_shared_output,
                     ),
                 ]
@@ -1833,6 +2171,9 @@ class TurnMixin:
                     self._active_text_request_id = None
 
         if not will_retry and not _is_too_long_final and _truncated_text is None:
+            self._close_reply_observation(reply_turn, "discarded")
+            if reply_turn is None:
+                self._close_external_reply_observation(conversation_reply_observation.get(), "discarded")
             # Compare-and-clear only while shared fields match this snapshot.
             if self._active_text_request_id == active_request_id:
                 self._active_text_request_id = None
@@ -1910,7 +2251,8 @@ class TurnMixin:
             await self.send_audio_done(self.current_speech_id)
 
     def _publish_user_utterance_to_plugin_bus(
-        self, text: Optional[str], *, is_voice_source: bool, ts: float | None = None
+        self, text: Optional[str], *, is_voice_source: bool, ts: float | None = None,
+        input_id: str | None = None,
     ) -> None:
         """Publish one verbatim user utterance to the plugin bus's user-context bucket.
 
@@ -1932,10 +2274,18 @@ class TurnMixin:
         cleaned = text.strip()
         if not cleaned:
             return
+        # The user's own words of the turn now starting; the dispatch tool
+        # passes them on with the task (plugins read them as
+        # ``_ctx.latest_user_request``). Preserve raw leading indentation so
+        # downstream Markdown/code-block grounding sees the exact lines while
+        # the plugin bus event still publishes ``cleaned``.
+        self._latest_user_utterance = text
+        published_at = time.time() if ts is None else ts
+        event_id = uuid4().hex
         # Plugin conversations bus: original user wording, paired with _publish_ai_message_to_plugin_bus;
         # voice timestamps reflect transcription arrival, not guaranteed actual cross-character speech order.
         try:
-            published_at = time.time() if ts is None else ts
+            asyncio.get_running_loop()
             # Speech ids remain diagnostic context; each record is one message.
             user_turn_id = str(getattr(self, "current_speech_id", "") or "")
             self._fire_task(publish_conversation_turn_observed_best_effort(
@@ -1949,13 +2299,17 @@ class TurnMixin:
                     "role": "master",
                     "is_voice": bool(is_voice_source),
                     "ts": published_at,
+                    **({"input_id": input_id} if input_id else {}),
                 },
                 ts=published_at,
+                event_id=event_id,
             ))
         except Exception:
             logger.debug("[plugin-bus] user message not published", exc_info=True)
         event = {
             "type": "user_message",
+            "event_id": event_id,
+            "_ts": published_at,
             "content": cleaned,
             "lanlan": self.lanlan_name,
             "is_voice": bool(is_voice_source),
@@ -2184,30 +2538,6 @@ class TurnMixin:
         await self.handle_input_transcript(transcript, is_voice_source=False)
 
     @staticmethod
-    def _normalize_explicit_openclaw_magic_command(text: str) -> Optional[str]:
-        raw = str(text or "").strip()
-        if not raw:
-            return None
-        lowered = " ".join(raw.lower().split())
-        prefix = None
-        for candidate in ("/openclaw ", "/qwenpaw "):
-            if lowered.startswith(candidate):
-                prefix = candidate
-                break
-        if prefix is None:
-            return None
-        command = lowered[len(prefix):].strip()
-        if command in {"/clear", "clear"}:
-            return "/clear"
-        if command in {"/new", "new"}:
-            return "/new"
-        if command in {"/stop", "stop"}:
-            return "/stop"
-        if command in {"/daemon approve", "daemon approve", "/approve", "approve"}:
-            return "/daemon approve"
-        return None
-
-    @staticmethod
     def _normalize_mini_game_magic_command(text: str) -> Optional[str]:
         """Return the game_type for a whole-message ``/<alias>`` mini-game command.
 
@@ -2387,52 +2717,6 @@ class TurnMixin:
         )
         return False
 
-    def _clear_text_pending_images(self) -> None:
-        if not isinstance(self.session, OmniOfflineClient):
-            return
-        pending_images = getattr(self.session, "_pending_images", None)
-        if hasattr(pending_images, "clear"):
-            pending_images.clear()
-        # Empty queues invalidate request-attachment entries; release them too.
-        self._prune_request_staged_images()
-        # Plugin-read image staging is also pending visual context, with identical invalidation.
-        pending_plugin_images = getattr(self.session, "_pending_plugin_images", None)
-        if hasattr(pending_plugin_images, "clear"):
-            pending_plugin_images.clear()
-        # Text bypassing stream_text (magic commands, etc.) makes proactive-staged screenshots
-        # no longer the next reply's context; these paths do not consume them,
-        # so leftovers leak into unrelated messages. Clear here alongside _pending_images,
-        # the symmetric user-did-something-else visual-invalidation choke point (Codex P2).
-        clear_shot = getattr(self.session, "set_proactive_screenshot", None)
-        if callable(clear_shot):
-            clear_shot(None)
-
-    async def _publish_openclaw_magic_command(self, command: str) -> None:
-        try:
-            sent = await _core_facade.publish_analyze_request_reliably(
-                lanlan_name=self.lanlan_name,
-                trigger="text_openclaw_magic_command",
-                messages=[{"role": "user", "content": command}],
-                ack_timeout_s=0.8,
-                retries=1,
-                conversation_id=uuid4().hex,
-                # Session locale (full code) so the agent process prompts in the
-                # UI language instead of its own Steam/system locale.
-                language=getattr(self, "user_language", None),
-            )
-        except Exception as exc:
-            logger.warning("[%s] openclaw magic command publish failed: %s", self.lanlan_name, exc)
-            await self.send_status(json.dumps({
-                "code": "OPENCLAW_COMMAND_DISPATCH_FAILED",
-                "details": {"command": command},
-            }))
-            return
-        if not sent:
-            logger.warning("[%s] openclaw magic command publish failed: no ack", self.lanlan_name)
-            await self.send_status(json.dumps({
-                "code": "OPENCLAW_COMMAND_DISPATCH_FAILED",
-                "details": {"command": command},
-            }))
 
     async def handle_input_transcript(
         self,
@@ -2543,6 +2827,11 @@ class TurnMixin:
                     self.lanlan_name, handled, len(transcript_text),
                 )
                 if handled:
+                    note_user_interrupt = getattr(
+                        self, "_note_voice_user_input_interrupted", None
+                    )
+                    if callable(note_user_interrupt):
+                        note_user_interrupt()
                     self.note_user_engagement(at=_transcript_arrival_ts)
                     if isinstance(self.session, OmniRealtimeClient):
                         try:
@@ -2564,6 +2853,13 @@ class TurnMixin:
                 self.lanlan_name, len(transcript_text),
             )
             return False
+
+        if record_transcript_text:
+            note_user_interrupt = getattr(
+                self, "_note_voice_user_input_interrupted", None
+            )
+            if callable(note_user_interrupt):
+                note_user_interrupt()
 
         if is_voice_source and not voice_rms_recorded:
             # Transcript arrival means VAD detected sound within the window; mark voice RMS active
@@ -2637,6 +2933,11 @@ class TurnMixin:
             user_message["source"] = source_value
         if isinstance(metadata, dict) and metadata:
             user_message["metadata"] = metadata
+        live_vision_recent = getattr(self, "_live_vision_recent", None)
+        if record_transcript_text and callable(live_vision_recent) and live_vision_recent() is True:
+            # Said while the screen or camera was shared: memory notes it on
+            # the stored line (cross_server), nothing else reads it.
+            user_message["live_vision"] = True
         if not is_voice_source and self._active_text_request_id:
             user_message["request_id"] = self._active_text_request_id
         raw_source = chat_input_source if chat_input_source is not None else source_value
@@ -2659,17 +2960,7 @@ class TurnMixin:
                 )
             except Exception:
                 print('[chat-sync] original_save_failed')
-        # The frontend matches its optimistic bubble using the frozen request ID.
-        if original_id and not is_voice_source and self.websocket:
-            try:
-                await self.websocket.send_json({
-                    'type': 'chat_original_identity', 'role': 'user',
-                    'request_id': chat_request_id or user_message.get('request_id'),
-                    'message_id': original_id,
-                })
-            except Exception:
-                pass
-        
+
         # Only voice-mode OmniRealtimeClient sends user transcription to frontend;
         # text frontends display locally, so backend echoes would duplicate it.
         # [DIAG] Blank chat after character switching: record trigger/session type/WS state.
@@ -2689,9 +2980,6 @@ class TurnMixin:
                         "type": "user_transcript",
                         "text": transcript.strip()
                     }
-                    # ASR identities are also generated by the backend, never the UI.
-                    if original_id:
-                        message['chat_original_id'] = original_id
                     if source_game_route_identity is not None:
                         game_type, session_id, route_instance_id = source_game_route_identity
                         message["game_type"] = game_type
@@ -2759,6 +3047,9 @@ class TurnMixin:
         # Same rule; proactive only: ordinary rounds pass no expected_speech_id and never return None.)
         if expected_sid is not None and publish_result is None:
             return
+        note_reply = getattr(self, "_note_voice_reply_turn_emitted", None)
+        if callable(note_reply):
+            note_reply(turn_sid)
 
         # With configured TTS, send text to its queue/cache.
         if self.use_tts:
@@ -2806,7 +3097,11 @@ class TurnMixin:
         expected_speech_id: str | None = None,
         expected_user_engagement_time: Any = Ellipsis,
         on_published: Callable[[float], None] | None = None,
+        reply_owner: _ReplyTurn | None = None,
         publish_if: Callable[[], bool] | None = None,
+        ui_enabled: bool = True,
+        tts_enabled: bool = True,
+        tts_cutover: bool = False,
     ):
         """Qwen output transcription callback: usable for frontend display/cache/sync.
 
@@ -2866,44 +3161,8 @@ class TurnMixin:
             "request_id": effective_request_id,
         }
         # Source proof is server-created and immutable for this particular reply.
-        voice_session = getattr(self, "session", None)
-        gemini_source = getattr(voice_session, "_gemini_tool_response_source", None)
-        explicit_origin = getattr(self, "_chat_original_turns", {}).get(str(effective_turn_id or ""), {}).get("origin")
-        if (getattr(voice_session, "_is_gemini", False) is True
-            and isinstance(gemini_source, tuple) and len(gemini_source) == 2
-            and explicit_origin not in ("agent", "tool")
-            and (explicit_origin != "proactive" or (
-                getattr(gemini_source[0], "proactive_outcome_owner", None) is not None
-                and gemini_source[0].proactive_outcome_owner
-                is getattr(voice_session, "_gemini_proactive_outcome_owner", None)
-            ))
-            and voice_session._tool_task_owner_is_current(gemini_source[0])):
-            # Only actual Gemini tool dispatch/result continuation may label
-            # this response local. A still-current cancellation scope alone
-            # does not prove that a later SERVER_VAD voice reply used a tool.
-            # A proactive reply can itself invoke tools, but requires that
-            # dispatch's frozen injection owner, not a preceding tool token.
-            # A fixed tool origin already carries this evidence on all chunks.
-            mark_tool_turn(self, effective_turn_id)
-        tool_owner = getattr(self, "_chat_original_tool_owner", None)
-        if tool_owner is not None:
-            session, scope, marked_speech_id = tool_owner
-            explicit_origin = getattr(self, "_chat_original_turns", {}).get(str(effective_turn_id or ""), {}).get("origin")
-            if effective_turn_id != marked_speech_id and explicit_origin in ("proactive", "agent"):
-                # A later explicit injection is independent, even when it intentionally keeps the
-                # provider tool scope. In particular, ordinary proactive speech must not inherit tools.
-                self._chat_original_tool_owner = None
-            elif session is getattr(self, "session", None) and session._tool_task_owner_is_current(scope):
-                if effective_turn_id != marked_speech_id:
-                    # Provider continuations may rotate speech IDs inside one user tool scope.
-                    # Mark each fixed reply once, retaining pre-tool prefixes and never tainting a new user turn.
-                    mark_tool_turn(self, effective_turn_id)
-                    self._chat_original_tool_owner = (session, scope, effective_turn_id)
-            else:
-                self._chat_original_tool_owner = None
         proof = mark_turn_origin(self, effective_turn_id, 'chat')
         message['chat_original_source'] = proof
-        message['chat_original_id'] = proof['recordId']
         if metadata:
             message["metadata"] = metadata
 
@@ -2925,6 +3184,12 @@ class TurnMixin:
         if not guarded_delivery_is_current():
             return None
 
+        if text_clean.strip():
+            # She has said something this turn; a tool call from here on no
+            # longer leaves the user facing silence. Not before the check
+            # above: text it turns away was never said.
+            self._turn_has_spoken = True
+
         # Append to current AI text buffer, later flushed for activity-tracker
         # unfinished_thread detection. Rejected guarded publishing must not pollute buffers,
         # so do this after final validation. emotion_pattern stripped emotion tags but retains <expr>
@@ -2933,6 +3198,11 @@ class TurnMixin:
             if not self._current_ai_turn_text:
                 # Record speech-onset time at turn start for plugin-bus timestamps on flush.
                 self._current_ai_turn_started_at = time.time()
+                self._current_ai_turn_reply_owner = reply_owner
+                observation = conversation_reply_observation.get()
+                self._current_ai_turn_observation = (
+                    observation if isinstance(observation, dict) and observation.get("lifecycle") in ("external_voice", "realtime", "proactive_direct") else None
+                )
                 self._current_ai_turn_client_owned = (
                     _proactive_expected_sid.get() is not None
                     and isinstance(getattr(self, "session", None), OmniOfflineClient)
@@ -2945,12 +3215,55 @@ class TurnMixin:
                         if getattr(getattr(self, "state", None), "owner", None) is TurnOwner.PROACTIVE
                         else "assistant_message"
                     )
+            current_observation = conversation_reply_observation.get()
+            buffered_observation = getattr(self, "_current_ai_turn_observation", None)
+            if buffered_observation is not None and current_observation is not buffered_observation:
+                self._current_ai_turn_observation = None
             self._current_ai_turn_text += text_clean
             self._current_ai_turn_id = str(effective_turn_id or '')
             if remember_voice_echo:
                 self._remember_recent_ai_voice_echo(text_clean)
         published_at = time.time()
         self.sync_message_queue.put({"type": "json", "data": message})
+        if reply_owner is not None and text_clean.strip():
+            reply_owner.observation_turn_id = str(effective_turn_id) if effective_turn_id else None
+            if not reply_owner.observation_started:
+                reply_owner.observation_started = True
+                self._publish_reply_observation(
+                    reply_owner, "reply.started", text=text_clean,
+                    turn_id=reply_owner.observation_turn_id,
+                )
+        observation = conversation_reply_observation.get()
+        if reply_owner is None and observation is not None and text_clean.strip() and not observation.get("closed"):
+            observation["turn_id"] = str(effective_turn_id) if effective_turn_id else None
+        if reply_owner is None and observation is not None and isinstance(observation.get("_text_snapshot"), str):
+            schedule_conversation_fact_observed_best_effort(
+                self.lanlan_name,
+                fact="reply.updated",
+                payload={
+                    "reply_id": observation["reply_id"], "character": self.lanlan_name,
+                    "text": self.emotion_pattern.sub('', observation["_text_snapshot"]).strip(),
+                    "occurred_at": published_at,
+                },
+            )
+        if reply_owner is None and observation is not None and text_clean.strip() and not observation["started"]:
+            observation["started"] = True
+            schedule_conversation_fact_observed_best_effort(
+                self.lanlan_name,
+                fact="reply.started",
+                payload={
+                    "reply_id": observation["reply_id"],
+                    "input_id": None,
+                    "turn_id": observation.get("turn_id"),
+                    "character": self.lanlan_name,
+                    "text": text_clean,
+                    "origin": observation["origin"],
+                    "audio_expected": observation.get("audio_expected"),
+                    "text_state": "started",
+                    "close_reason": None,
+                    "occurred_at": published_at,
+                },
+            )
         logger.debug(
             "[voice-chain] stage=model_text_publish turn_id=%s request_id=%s first=%s text_len=%d",
             effective_turn_id,
@@ -3000,8 +3313,25 @@ class TurnMixin:
             )
         try:
             async def _do_send():
-                if self.websocket and hasattr(self.websocket, 'client_state') and self.websocket.client_state == self.websocket.client_state.CONNECTED:
-                    await self.websocket.send_json(message)
+                cur_ws = getattr(self, "websocket", None)
+                if (
+                    cur_ws
+                    and hasattr(cur_ws, 'client_state')
+                    and cur_ws.client_state == cur_ws.client_state.CONNECTED
+                ):
+                    ws_payload = message
+                    if (
+                        (not ui_enabled or not tts_enabled or tts_cutover)
+                        and ws_supports_capability(cur_ws, "spoken_delta")
+                    ):
+                        ws_payload = dict(message)
+                        if not ui_enabled:
+                            ws_payload["ui_enabled"] = False
+                        if not tts_enabled:
+                            ws_payload["tts_enabled"] = False
+                        if tts_cutover:
+                            ws_payload["tts_cutover"] = True
+                    await cur_ws.send_json(ws_payload)
                     return True
                 return False
 
@@ -3299,6 +3629,23 @@ class TurnMixin:
             "request_id": request_id,
             "meta": metadata if isinstance(metadata, dict) else {},
         }
+        from main_logic.mirror_meta import is_mirror_turn_end_meta
+
+        if is_mirror_turn_end_meta(turn_end_msg["meta"]):
+            # cross_server skips this turn end (the mirrored event keeps out
+            # of memory) and leaves the user's turn open: her own reply may
+            # still come and end it, and that turn end is the one checked.
+            # What she did through a tool and the user's words stay for it,
+            # or that reply would be checked and the task dispatched again.
+            # Only "has spoken" and the "…" bubble go: the mirrored reply was
+            # said, and "has spoken" must not last into the next turn.
+            self._turn_has_spoken = False
+            self._drop_tool_wait_bubble()
+        # Whether she acted through a tool travels on this turn end as on
+        # the others, or the turn would be checked and its task dispatched
+        # a second time.
+        elif self._close_turn_tool_state():
+            turn_end_msg["acted_through_tools"] = True
         self.sync_message_queue.put(turn_end_msg)
         try:
             if (

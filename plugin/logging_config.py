@@ -1,94 +1,24 @@
-"""
-Plugin logging configuration: thin stdlib wrapper.
+"""Plugin-facing stdlib adapter and explicit host bootstrap.
 
-╔══════════════════════════════════════════════════════════════════════════╗
-║                                                                          ║
-║                          WARNING                                         ║
-║                                                                          ║
-║   Third-party logging libraries such as loguru/structlog/logbook are       ║
-║   completely forbidden throughout Python code, including plugin/utils/    ║
-║   main/agent/memory modules. Use utils.logger_config.RobustLoggerConfig,   ║
-║   automatically writing to Documents/N.E.K.O/logs/.                       ║
-║                                                                          ║
-║   Repeated unauthorized loguru additions previously caused:               ║
-║     1. AppImage's read-only squashfs cwd crashed default relative          ║
-║        loguru paths.                                                     ║
-║     2. Separate main/loguru systems made troubleshooting logs elusive.    ║
-║     3. Loguru-to-stdlib bridges complicated simple logging.                ║
-║                                                                          ║
-║   Anyone adding loguru, writing plugin logs to cwd, or inventing paths,    ║
-║   in the maintainer's words: **will be killed.**                           ║
-║                                                                          ║
-║   scripts/check_no_loguru.py enforces this in analyze.yml CI;              ║
-║   imports fail PRs and prevent merging.                                   ║
-║                                                                          ║
-╚══════════════════════════════════════════════════════════════════════════╝
-
-Public APIs, all using stdlib logging:
-  - get_logger(component) / logger     — Get plugin-namespaced loggers.
-  - setup_logging(...)                 — Forward to utils.logger_config.setup_logging.
-  - configure_default_logger(level)    — Compatibility no-op; main logging owns sinks.
-  - intercept_standard_logging()       — Compatibility no-op; main logging is stdlib.
-  - format_log_text(...)               — Truncation/wrapping helpers.
-
-PluginLoggerAdapter:
-  Supports existing plugin bind/opt/braces/keyword-extra calls by forwarding internally to
-  stdlib logging.Logger. This does not authorize new loguru-style code; it merely avoids
-  changing 1000+ calls. New code uses stdlib logger.info(f"...") directly.
-
-Environment variables, preserving NEKO_LOG_* compatibility; new code uses logger_config:
-  NEKO_LOG_LEVEL          Global level: TRACE/DEBUG/INFO/WARNING/ERROR/CRITICAL.
+Host entrypoints install handlers through the shared logging backend. SDK lookup
+is side-effect-free. Historical bind/opt/brace calling conventions are adapted
+here, so plugins keep one public interface and one persistence implementation.
 """
 from __future__ import annotations
 
+import copy
+import io
 import logging
+import logging.handlers
+from collections.abc import Mapping
 import os
 import re
 import sys
 import threading
+import traceback
 from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
-
-
-# ──────────────────────────────────────────────────────────────────────────
-# Brace compatibility enables loguru-style logger.info("msg {}",x) in stdlib.
-# Moved from plugin/user_plugin_server.py to share across processes.
-# ──────────────────────────────────────────────────────────────────────────
-
-def _install_logging_brace_compat() -> None:
-    """Patch stdlib LogRecord.getMessage to support brace formatting without errors.
-
-    Default percent formatting raises TypeError for logger.info("msg {}",x);
-    fall back to str.format(*args), supporting both styles.
-    """
-    if getattr(logging, "_neko_brace_compat_installed", False):
-        return
-
-    original_get_message = logging.LogRecord.getMessage
-
-    def _compat_get_message(self: logging.LogRecord) -> str:
-        try:
-            return original_get_message(self)
-        except TypeError:
-            msg = str(self.msg)
-            args = self.args
-            if not args or "%" in msg or "{" not in msg or "}" not in msg:
-                raise
-            try:
-                if isinstance(args, dict):
-                    return msg.format(**args)
-                if not isinstance(args, tuple):
-                    args = (args,)
-                return msg.format(*args)
-            except Exception:
-                return f"{msg} | args={self.args!r}"
-
-    setattr(logging.LogRecord, "getMessage", _compat_get_message)
-    setattr(logging, "_neko_brace_compat_installed", True)
-
-
-_install_logging_brace_compat()
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -152,11 +82,9 @@ LOG_COMPRESSION = os.getenv("NEKO_LOG_COMPRESSION", "gz")
 FORMAT_CONSOLE = (
     "{asctime} | {levelname:<8} | {name:<20} | {message}"
 )
-FORMAT_FILE = (
-    "{asctime} | {levelname:<8} | {name:<20} | {message}"
-)
+FORMAT_FILE = FORMAT_CONSOLE
 FORMAT_CONSOLE_SIMPLE = "{asctime} | {levelname:<8} | {message}"
-FORMAT_FILE_SIMPLE = "{asctime} | {levelname:<8} | {message}"
+FORMAT_FILE_SIMPLE = FORMAT_CONSOLE_SIMPLE
 
 
 def get_plugin_format_console(plugin_id: str) -> str:
@@ -164,18 +92,62 @@ def get_plugin_format_console(plugin_id: str) -> str:
 
 
 def get_plugin_format_file(plugin_id: str) -> str:
-    return f"{{asctime}} | {{levelname:<8}} | [{plugin_id}] {{message}}"
+    return get_plugin_format_console(plugin_id)
 
 
 # ──────────────────────────────────────────────────────────────────────────
 # Sensitive-information filtering.
 # ──────────────────────────────────────────────────────────────────────────
 
+_QUOTED_OR_TOKEN_VALUE = (
+    r'(?:"(?:\\.|[^"\\\r\n])*"?'
+    r"|'(?:\\.|[^'\\\r\n])*'?"
+    r'|[^"\'\s]+)'
+)
 REDACT_PATTERNS = [
-    re.compile(r'(password|passwd|pwd)["\']?\s*[:=]\s*["\']?[^"\'\s]+', re.I),
-    re.compile(r'(token|api_key|apikey|secret)["\']?\s*[:=]\s*["\']?[^"\'\s]+', re.I),
-    re.compile(r'(authorization|auth)["\']?\s*[:=]\s*["\']?[^"\'\s]+', re.I),
+    re.compile(rf'(password|passwd|pwd)["\']?\s*[:=]\s*{_QUOTED_OR_TOKEN_VALUE}', re.I),
+    re.compile(rf'(token|api_key|apikey|secret)["\']?\s*[:=]\s*{_QUOTED_OR_TOKEN_VALUE}', re.I),
+    re.compile(
+        rf'(authorization|auth)["\']?\s*[:=]\s*(?:(?:bearer|basic)\s+)?{_QUOTED_OR_TOKEN_VALUE}',
+        re.I,
+    ),
 ]
+_SENSITIVE_EXTRA_KEY_RE = re.compile(
+    r"(?:^|_)(?:password|passwd|pwd|token|api_key|apikey|secret|authorization|auth)$",
+    re.I,
+)
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
+_STANDARD_LOG_RECORD_ATTRS = frozenset(
+    logging.LogRecord("", 0, "", 0, "", (), None).__dict__.keys()
+) | {"message", "asctime", "taskName"}
+_HANDLER_WRAP_LOCK = threading.Lock()
+_HANDLER_WRAP_LOCK_PID = os.getpid()
+
+
+def _reset_handler_wrap_lock_in_child() -> None:
+    global _HANDLER_WRAP_LOCK, _HANDLER_WRAP_LOCK_PID
+    _HANDLER_WRAP_LOCK = threading.Lock()
+    _HANDLER_WRAP_LOCK_PID = os.getpid()
+
+
+def _handler_wrap_lock() -> threading.Lock:
+    global _HANDLER_WRAP_LOCK, _HANDLER_WRAP_LOCK_PID
+    if _HANDLER_WRAP_LOCK_PID != os.getpid():
+        _HANDLER_WRAP_LOCK = threading.Lock()
+        _HANDLER_WRAP_LOCK_PID = os.getpid()
+    return _HANDLER_WRAP_LOCK
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_handler_wrap_lock_in_child)
+
+_THIS_FILE = os.path.abspath(__file__)
+_LOGGING_PACKAGE_DIRS = frozenset(os.path.abspath(p) for p in logging.__path__)
+
+
+def _is_sensitive_extra_key(key: str) -> bool:
+    normalized = _CAMEL_BOUNDARY_RE.sub(r"\1_\2", key).replace("-", "_")
+    return bool(_SENSITIVE_EXTRA_KEY_RE.search(normalized))
 
 
 def _redact_sensitive(message: str) -> str:
@@ -184,105 +156,882 @@ def _redact_sensitive(message: str) -> str:
     return message
 
 
-# ──────────────────────────────────────────────────────────────────────────
-# Lazy main-logger initialization avoids import cycles.
-# ──────────────────────────────────────────────────────────────────────────
+def _redact_bytes_if_sensitive(data: bytes | bytearray) -> bytes | bytearray:
+    raw = bytes(data)
+    try:
+        decoded = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        decoded = raw.decode("latin-1")
+        redacted = _redact_sensitive(decoded)
+        if redacted == decoded:
+            return data
+        return redacted.encode("latin-1")
+    redacted = _redact_sensitive(decoded)
+    if redacted == decoded:
+        return data
+    return redacted.encode("utf-8")
 
-_setup_lock = threading.Lock()
-_root_initialised = False
+
+def _normalize_http_key(key: Any) -> str | None:
+    if isinstance(key, str):
+        return key
+    if isinstance(key, (bytes, bytearray)):
+        return bytes(key).decode("utf-8", errors="replace")
+    return None
 
 
-def _ensure_root_logger() -> None:
-    """Ensure plugin namespaces use main RobustLoggerConfig.
+def _args_may_contain_sensitive(args: Any, _seen: set[int] | None = None) -> bool:
+    """Inspect percent-format args without calling str() on arbitrary objects."""
+    if isinstance(args, str):
+        return _redact_sensitive(args) != args
+    if isinstance(args, (bytes, bytearray)):
+        return _redact_bytes_if_sensitive(args) != args
+    if _seen is None:
+        _seen = set()
+    if isinstance(args, Mapping):
+        obj_id = id(args)
+        if obj_id in _seen:
+            return False
+        _seen.add(obj_id)
+        for key, value in args.items():
+            if (
+                isinstance(key, str)
+                and _is_sensitive_extra_key(key)
+                and value is not None
+                and value != ""
+            ):
+                return True
+            if _args_may_contain_sensitive(value, _seen):
+                return True
+        return False
+    if isinstance(args, (tuple, list)):
+        obj_id = id(args)
+        if obj_id in _seen:
+            return False
+        _seen.add(obj_id)
+        return any(_args_may_contain_sensitive(item, _seen) for item in args)
+    if isinstance(args, BaseException):
+        obj_id = id(args)
+        if obj_id in _seen:
+            return False
+        _seen.add(obj_id)
+        if _args_may_contain_sensitive(args.args, _seen):
+            return True
+        notes = getattr(args, "__notes__", ())
+        if isinstance(notes, (tuple, list)) and _args_may_contain_sensitive(notes, _seen):
+            return True
+        sub_exceptions = getattr(args, "exceptions", ())
+        if isinstance(sub_exceptions, (tuple, list)) and _args_may_contain_sensitive(sub_exceptions, _seen):
+            return True
+        if args.__cause__ is not None and _args_may_contain_sensitive(args.__cause__, _seen):
+            return True
+        if args.__context__ is not None and _args_may_contain_sensitive(args.__context__, _seen):
+            return True
+        return False
+    return False
 
-    Idempotent, but set _root_initialised=True only after successful setup.
-    Early imports lacking utils in sys.path or transient bootstrap failures must
-    not permanently disable retries and short-circuit later viable setup,
-    leaving logging disconnected forever.
-    """
-    global _root_initialised
-    if _root_initialised:
-        return
-    with _setup_lock:
-        if _root_initialised:
-            return
-        # Use utils.logger_config's main persistence path.
-        try:
-            from utils.logger_config import (
-                install_httpx_filter as _install_httpx_filter,
-                setup_logging as _bootstrap_setup_logging,
-            )
-        except ModuleNotFoundError:
-            # Very early SDK-test imports may lack utils in sys.path;
-            # return silently without freezing _root_initialised, allowing later retry.
-            return
 
-        service_name = os.getenv("NEKO_PLUGIN_SERVICE_NAME") or "Plugin"
-
-        try:
-            from config import APP_NAME as _app_name
-        except Exception:
-            _app_name = "N.E.K.O"
-
-        service_logger = logging.getLogger(f"{_app_name}.{service_name}")
-
-        # Short-circuit if user_plugin_server/_setup_plugin_logger already called
-        # setup_logging for service_name and attached file/console handlers.
-        # Repeating RobustLoggerConfig.setup_logger triggers idempotent teardown/rebuild,
-        # wasting IO and adding another initialized-log message.
-        if not service_logger.handlers:
-            # Plugin_<id> subprocesses use logs/plugin/;
-            # PluginServer hosts remain under top-level logs/.
-            # Match Plugin_ including underscore to avoid misrouting PluginServer.
-            log_subdir = "plugin" if service_name.startswith("Plugin_") else None
+def _redact_format_arg_value(value: Any, _memo: dict[int, Any] | None = None) -> Any:
+    if isinstance(value, str):
+        return _redact_sensitive(value)
+    if isinstance(value, (bytes, bytearray)):
+        return _redact_bytes_if_sensitive(value)
+    if _memo is None:
+        _memo = {}
+    if isinstance(value, Mapping):
+        return _redact_extra_mapping(value, _memo)
+    if isinstance(value, list):
+        obj_id = id(value)
+        if obj_id in _memo:
+            return _memo[obj_id]
+        redacted_list: list[Any] = []
+        _memo[obj_id] = redacted_list
+        redacted_list.extend(_redact_format_arg_value(item, _memo) for item in value)
+        return redacted_list
+    if isinstance(value, tuple):
+        obj_id = id(value)
+        if obj_id in _memo:
+            return _memo[obj_id]
+        redacted_tuple = tuple(_redact_format_arg_value(item, _memo) for item in value)
+        _memo[obj_id] = redacted_tuple
+        return redacted_tuple
+    if isinstance(value, BaseException):
+        if _args_may_contain_sensitive(value):
             try:
-                _bootstrap_setup_logging(
-                    service_name=service_name,
-                    log_level=_level_to_int(LOG_LEVEL),
-                    silent=True,
-                    log_subdir=log_subdir,
-                )
+                return _redact_sensitive(str(value))
             except Exception:
-                # Bootstrap failure likewise leaves flags retryable for later success.
-                return
-            # Bootstrap should have attached service_logger handlers; retrieve again.
-            service_logger = logging.getLogger(f"{_app_name}.{service_name}")
-
-        # Bridge root loggers to service handlers so uvicorn/aiohttp/urllib3 and others
-        # using logging.getLogger("xxx") persist when propagating to root.
-        # Loguru's intercept_standard_logging previously installed root forwarding;
-        # removing loguru removed that bridge, requiring explicit restoration.
-        _install_root_bridge(service_logger)
-        # The bridge is what lands httpx client records in this service's log
-        # (standalone PluginServer and the server embedded in the Agent
-        # process alike), so it brings the shared httpx filter with it.
-        _install_httpx_filter()
-
-        _root_initialised = True
+                return f"<{type(value).__name__}>"
+        return value
+    return value
 
 
-def _install_root_bridge(service_logger: logging.Logger) -> None:
-    """Copy root records into service_logger handlers.
+def _redact_extra_mapping(
+    extra: Mapping[Any, Any],
+    _memo: dict[int, Any] | None = None,
+) -> dict[Any, Any]:
+    if _memo is None:
+        _memo = {}
+    obj_id = id(extra)
+    if obj_id in _memo:
+        return _memo[obj_id]
+    redacted: dict[Any, Any] = {}
+    _memo[obj_id] = redacted
+    for key, value in extra.items():
+        if isinstance(key, str) and _is_sensitive_extra_key(key):
+            if value is not None and value != "":
+                redacted[key] = "***REDACTED***"
+            else:
+                redacted[key] = value
+        else:
+            redacted[key] = (
+                _redact_format_arg_value(value, _memo)
+                if _args_may_contain_sensitive(value)
+                else value
+            )
+    return redacted
 
-    Run once for the first genuinely configured service; idempotent.
 
-    N.E.K.O.<service> loggers set propagate=False, so plugin logs reach service
-    handlers once without root duplication; only propagating third-party
-    loggers reach this bridge through root.
+def _redact_format_args(args: Any) -> Any:
+    if isinstance(args, Mapping):
+        return _redact_extra_mapping(args)
+    if isinstance(args, tuple):
+        return tuple(_redact_format_arg_value(item) for item in args)
+    if isinstance(args, list):
+        return [_redact_format_arg_value(item) for item in args]
+    return _redact_format_arg_value(args)
+
+
+def _redact_record_extras(record: logging.LogRecord) -> None:
+    """Redact sensitive custom LogRecord extras regardless of caller entry point."""
+    for key, value in list(record.__dict__.items()):
+        if isinstance(key, str) and (key in _STANDARD_LOG_RECORD_ATTRS or key.startswith("_neko_")):
+            continue
+        if isinstance(key, str) and _is_sensitive_extra_key(key):
+            if value is not None and value != "":
+                record.__dict__[key] = "***REDACTED***"
+        elif isinstance(value, str):
+            redacted = _redact_sensitive(value)
+            if redacted != value:
+                record.__dict__[key] = redacted
+        elif isinstance(value, (bytes, bytearray)):
+            redacted_bytes = _redact_bytes_if_sensitive(value)
+            if redacted_bytes != value:
+                record.__dict__[key] = redacted_bytes
+        elif isinstance(value, (Mapping, tuple, list, BaseException)) and _args_may_contain_sensitive(value):
+            record.__dict__[key] = _redact_format_arg_value(value)
+
+
+def _redact_record_message(record: logging.LogRecord) -> None:
+    """Redact string and non-string messages and mask sensitive args before interpolation."""
+    sensitive_args = bool(record.args) and _args_may_contain_sensitive(record.args)
+    if isinstance(record.msg, str):
+        if record.args:
+            if sensitive_args:
+                safe_args = _redact_format_args(record.args)
+                try:
+                    rendered = record.msg % safe_args
+                except Exception:
+                    record.msg = _redact_sensitive(record.msg)
+                    record.args = ()
+                else:
+                    record.msg = _redact_sensitive(rendered)
+                    record.args = ()
+            else:
+                redacted_template = _redact_sensitive(record.msg)
+                try:
+                    rendered = record.getMessage()
+                except Exception:
+                    if redacted_template != record.msg:
+                        record.msg = redacted_template
+                        record.args = ()
+                else:
+                    redacted = _redact_sensitive(rendered)
+                    if redacted != rendered or redacted_template != record.msg:
+                        record.msg = redacted
+                        record.args = ()
+        else:
+            redacted_msg = _redact_sensitive(record.msg)
+            if redacted_msg != record.msg:
+                record.msg = redacted_msg
+        return
+
+    if isinstance(record.msg, Mapping) and _args_may_contain_sensitive(record.msg):
+        safe_msg_str = _redact_sensitive(str(_redact_extra_mapping(record.msg)))
+        if record.args:
+            safe_args = _redact_format_args(record.args) if sensitive_args else record.args
+            try:
+                rendered = safe_msg_str % safe_args
+            except Exception:
+                record.msg = safe_msg_str
+                record.args = ()
+            else:
+                record.msg = _redact_sensitive(rendered)
+                record.args = ()
+        else:
+            record.msg = safe_msg_str
+        return
+
+    if sensitive_args:
+        safe_args = _redact_format_args(record.args)
+        try:
+            raw_msg_text = str(record.msg)
+        except Exception:
+            record.msg = f"<{type(record.msg).__name__}>"
+            record.args = ()
+        else:
+            try:
+                rendered = raw_msg_text % safe_args
+            except Exception:
+                record.msg = _redact_sensitive(raw_msg_text)
+                record.args = ()
+            else:
+                record.msg = _redact_sensitive(rendered)
+                record.args = ()
+        return
+
+    try:
+        raw_msg_text = str(record.msg)
+    except Exception:
+        return
+
+    if record.args:
+        try:
+            rendered = raw_msg_text % record.args
+        except Exception:
+            redacted_msg = _redact_sensitive(raw_msg_text)
+            if redacted_msg != raw_msg_text:
+                record.msg = redacted_msg
+                record.args = ()
+        else:
+            redacted = _redact_sensitive(rendered)
+            if redacted != rendered or _redact_sensitive(raw_msg_text) != raw_msg_text:
+                record.msg = redacted
+                record.args = ()
+    else:
+        redacted = _redact_sensitive(raw_msg_text)
+        if redacted != raw_msg_text:
+            record.msg = redacted
+
+
+def _emit_redacted_handle_error(record: logging.LogRecord) -> None:
+    """Mirror Handler.handleError into a private buffer and redact exception chains."""
+    if not (logging.raiseExceptions and sys.stderr):
+        return
+    t, v, tb = sys.exc_info()
+    buf = io.StringIO()
+    try:
+        buf.write("--- Logging error ---\n")
+        if t is not None:
+            traceback.print_exception(t, v, tb, None, buf)
+        buf.write("Call stack:\n")
+        frame = tb.tb_frame if tb is not None else None
+        while frame and (
+            os.path.abspath(os.path.dirname(frame.f_code.co_filename)) in _LOGGING_PACKAGE_DIRS
+            or os.path.abspath(frame.f_code.co_filename) == _THIS_FILE
+        ):
+            frame = frame.f_back
+        if frame:
+            traceback.print_stack(frame, file=buf)
+        else:
+            buf.write("Logged from file %s, line %s\n" % (record.filename, record.lineno))
+        try:
+            buf.write("Message: %r\nArguments: %s\n" % (record.msg, record.args))
+        except RecursionError:
+            raise
+        except Exception:
+            buf.write(
+                "Unable to print the message and arguments"
+                " - possible formatting error.\nUse the"
+                " traceback above to help find the error.\n"
+            )
+        try:
+            sys.stderr.write(_redact_sensitive(buf.getvalue()))
+        except OSError:
+            pass
+    finally:
+        del t, v, tb
+
+
+def _handler_needs_wrapping(handler: logging.Handler) -> bool:
+    if not getattr(handler.format, "_neko_redacting_format", False):
+        return True
+    if not getattr(handler.emit, "_neko_isolating_emit", False):
+        return True
+    h_dict = getattr(handler, "__dict__", None)
+    if isinstance(h_dict, dict) and "handleError" not in h_dict:
+        if type(handler).handleError is logging.Handler.handleError or (
+            isinstance(handler, logging.handlers.SocketHandler)
+            and type(handler).handleError is logging.handlers.SocketHandler.handleError
+        ):
+            return True
+    if (
+        isinstance(handler, logging.handlers.HTTPHandler)
+        and not getattr(handler.mapLogRecord, "_neko_redacting_map_record", False)
+    ):
+        return True
+    if isinstance(handler, logging.handlers.MemoryHandler) and (
+        not getattr(handler.flush, "_neko_redacting_flush", False)
+        or not getattr(handler.setTarget, "_neko_redacting_set_target", False)
+    ):
+        return True
+    return False
+
+
+def _sanitize_http_kv(key: Any, value: Any, record: logging.LogRecord) -> tuple[bool, Any]:
+    norm_key = _normalize_http_key(key)
+    if norm_key == "_neko_plugin_redact":
+        return False, None
+    if norm_key == "exc_info":
+        return True, None
+    if record.exc_info is not None and value is record.exc_info:
+        return True, record.exc_text
+    if norm_key is not None and _is_sensitive_extra_key(norm_key):
+        if value is None or value == "" or value == b"":
+            return True, value
+        return True, (
+            b"***REDACTED***" if isinstance(value, (bytes, bytearray)) else "***REDACTED***"
+        )
+    if isinstance(value, str):
+        return True, _redact_sensitive(value)
+    if isinstance(value, (bytes, bytearray)):
+        return True, _redact_bytes_if_sensitive(value)
+    if isinstance(value, (Mapping, tuple, list, BaseException)) and _args_may_contain_sensitive(value):
+        return True, _redact_format_arg_value(value)
+    return True, value
+
+
+def _ensure_handler_output_redaction(
+    handler: logging.Handler,
+    _seen: set[int] | None = None,
+) -> None:
+    """Wrap handler boundaries idempotently for format, emit, handleError, and HTTP serialization."""
+    if _seen is None:
+        _seen = set()
+    handler_id = id(handler)
+    if handler_id in _seen:
+        return
+    _seen.add(handler_id)
+
+    if _handler_needs_wrapping(handler):
+        with _handler_wrap_lock():
+            orig_format = handler.format
+            if not getattr(orig_format, "_neko_redacting_format", False):
+
+                def _redacting_handler_format(record: logging.LogRecord) -> str:
+                    target_record, should_redact = _prepare_record_for_handler(handler, record)
+                    if not should_redact:
+                        return orig_format(record)
+                    rendered = orig_format(target_record)
+                    if isinstance(getattr(handler, "formatter", None), _RedactingLogFormatter):
+                        return rendered
+                    if isinstance(target_record.exc_text, str):
+                        redacted_exc_text = _redact_sensitive(target_record.exc_text)
+                        if redacted_exc_text != target_record.exc_text:
+                            target_record.exc_text = redacted_exc_text
+                    return _redact_sensitive(rendered)
+
+                _redacting_handler_format._neko_redacting_format = True  # type: ignore[attr-defined]
+                try:
+                    handler.format = _redacting_handler_format  # type: ignore[method-assign]
+                except (AttributeError, TypeError):
+                    pass
+
+            orig_emit = handler.emit
+            if not getattr(orig_emit, "_neko_isolating_emit", False):
+
+                def _isolating_handler_emit(record: logging.LogRecord) -> None:
+                    target_record, should_redact = _prepare_record_for_handler(handler, record)
+                    if not should_redact:
+                        return orig_emit(record)
+                    orig_exc_text = target_record.exc_text
+                    try:
+                        return orig_emit(target_record)
+                    finally:
+                        if orig_exc_text is None and target_record.exc_info:
+                            target_record.exc_text = None
+
+                _isolating_handler_emit._neko_isolating_emit = True  # type: ignore[attr-defined]
+                try:
+                    handler.emit = _isolating_handler_emit  # type: ignore[method-assign]
+                except (AttributeError, TypeError):
+                    pass
+
+            h_dict = getattr(handler, "__dict__", None)
+            if isinstance(h_dict, dict) and "handleError" not in h_dict:
+                handler_cls = type(handler)
+                if handler_cls.handleError is logging.Handler.handleError:
+                    orig_handle_error = handler.handleError
+
+                    def _redacting_handle_error(record: logging.LogRecord) -> None:
+                        target_record, should_redact = _prepare_record_for_handler(handler, record)
+                        if not should_redact:
+                            return orig_handle_error(record)
+                        _emit_redacted_handle_error(target_record)
+
+                    _redacting_handle_error._neko_redacting_handle_error = True  # type: ignore[attr-defined]
+                    try:
+                        handler.handleError = _redacting_handle_error  # type: ignore[method-assign]
+                    except (AttributeError, TypeError):
+                        pass
+                elif (
+                    isinstance(handler, logging.handlers.SocketHandler)
+                    and handler_cls.handleError is logging.handlers.SocketHandler.handleError
+                ):
+                    orig_handle_error = handler.handleError
+
+                    def _redacting_socket_handle_error(record: logging.LogRecord) -> None:
+                        target_record, should_redact = _prepare_record_for_handler(handler, record)
+                        if not should_redact or (handler.closeOnError and handler.sock):
+                            return orig_handle_error(target_record if should_redact else record)
+                        _emit_redacted_handle_error(target_record)
+
+                    _redacting_socket_handle_error._neko_redacting_handle_error = True  # type: ignore[attr-defined]
+                    try:
+                        handler.handleError = _redacting_socket_handle_error  # type: ignore[method-assign]
+                    except (AttributeError, TypeError):
+                        pass
+
+            if isinstance(handler, logging.handlers.HTTPHandler):
+                orig_map_record = handler.mapLogRecord
+                if not getattr(orig_map_record, "_neko_redacting_map_record", False):
+
+                    def _redacting_map_log_record(record: logging.LogRecord) -> Any:
+                        target_record, should_redact = _prepare_record_for_handler(handler, record)
+                        if not should_redact:
+                            return orig_map_record(record)
+                        if target_record.exc_info and not target_record.exc_text:
+                            try:
+                                handler.format(target_record)
+                            except Exception:
+                                pass
+                        mapped = orig_map_record(target_record)
+                        if isinstance(mapped, Mapping):
+                            sanitized: dict[Any, Any] = {}
+                            for key, value in mapped.items():
+                                keep, safe_value = _sanitize_http_kv(key, value, target_record)
+                                if keep:
+                                    sanitized[key] = safe_value
+                            return sanitized
+                        if isinstance(mapped, (list, tuple)):
+                            sanitized_seq: list[Any] = []
+                            for item in mapped:
+                                if isinstance(item, (tuple, list)) and len(item) == 2:
+                                    k, v = item
+                                    keep, safe_v = _sanitize_http_kv(k, v, target_record)
+                                    if keep:
+                                        sanitized_seq.append(
+                                            [k, safe_v] if isinstance(item, list) else (k, safe_v)
+                                        )
+                                else:
+                                    sanitized_seq.append(item)
+                            return tuple(sanitized_seq) if isinstance(mapped, tuple) else sanitized_seq
+                        return mapped
+
+                    _redacting_map_log_record._neko_redacting_map_record = True  # type: ignore[attr-defined]
+                    try:
+                        handler.mapLogRecord = _redacting_map_log_record  # type: ignore[method-assign]
+                    except (AttributeError, TypeError):
+                        pass
+
+            if isinstance(handler, logging.handlers.MemoryHandler):
+                orig_set_target = handler.setTarget
+                if not getattr(orig_set_target, "_neko_redacting_set_target", False):
+
+                    def _redacting_set_target(target: Any) -> None:
+                        if isinstance(target, logging.Handler):
+                            _ensure_handler_output_redaction(target)
+                        return orig_set_target(target)
+
+                    _redacting_set_target._neko_redacting_set_target = True  # type: ignore[attr-defined]
+                    try:
+                        handler.setTarget = _redacting_set_target  # type: ignore[method-assign]
+                    except (AttributeError, TypeError):
+                        pass
+
+                orig_flush = handler.flush
+                if not getattr(orig_flush, "_neko_redacting_flush", False):
+
+                    def _redacting_memory_flush() -> None:
+                        target_handler = getattr(handler, "target", None)
+                        if isinstance(target_handler, logging.Handler):
+                            _ensure_handler_output_redaction(target_handler)
+                        return orig_flush()
+
+                    _redacting_memory_flush._neko_redacting_flush = True  # type: ignore[attr-defined]
+                    try:
+                        handler.flush = _redacting_memory_flush  # type: ignore[method-assign]
+                    except (AttributeError, TypeError):
+                        pass
+
+    if isinstance(handler, logging.handlers.MemoryHandler):
+        target = getattr(handler, "target", None)
+        if isinstance(target, logging.Handler):
+            _ensure_handler_output_redaction(target, _seen)
+
+
+def _find_existing_logger(logger_name: str) -> logging.Logger | None:
+    logger_dict = logging.Logger.manager.loggerDict
+    if logger_name:
+        candidate = logger_dict.get(logger_name)
+        if isinstance(candidate, logging.Logger):
+            return candidate
+        parent_name = logger_name
+        while "." in parent_name:
+            parent_name = parent_name.rsplit(".", 1)[0]
+            parent = logger_dict.get(parent_name)
+            if isinstance(parent, logging.Logger):
+                return parent
+    root = logging.root
+    return root if isinstance(root, logging.Logger) else None
+
+
+def _logger_chain_has_redacting_filter(logger_name: str) -> bool:
+    lg = _find_existing_logger(logger_name)
+    while lg is not None:
+        if _REDACTING_FILTER in lg.filters:
+            return True
+        lg = lg.parent
+    return False
+
+
+def _ensure_logger_chain_format_redaction(logger_name: str) -> None:
+    lg = _find_existing_logger(logger_name)
+    while lg is not None:
+        for handler in lg.handlers:
+            _ensure_handler_output_redaction(handler)
+        if not lg.propagate:
+            break
+        lg = lg.parent
+
+
+def _redact_record_fields(record: logging.LogRecord) -> None:
+    _redact_record_message(record)
+    _redact_record_extras(record)
+    if isinstance(record.exc_text, str):
+        redacted_exc_text = _redact_sensitive(record.exc_text)
+        if redacted_exc_text != record.exc_text:
+            record.exc_text = redacted_exc_text
+    if isinstance(record.stack_info, str):
+        redacted_stack = _redact_sensitive(record.stack_info)
+        if redacted_stack != record.stack_info:
+            record.stack_info = redacted_stack
+    record._neko_plugin_redact = True  # type: ignore[attr-defined]
+
+
+def _apply_plugin_record_redaction(record: logging.LogRecord) -> None:
+    _redact_record_fields(record)
+    _ensure_logger_chain_format_redaction(record.name)
+
+
+def _make_redacted_record_copy(record: logging.LogRecord) -> logging.LogRecord:
+    redacted_copy = copy.copy(record)
+    _redact_record_fields(redacted_copy)
+    return redacted_copy
+
+
+def _prepare_record_for_handler(
+    handler: logging.Handler,
+    record: logging.LogRecord,
+) -> tuple[logging.LogRecord, bool]:
+    if getattr(record, "_neko_plugin_redact", False):
+        _redact_record_fields(record)
+        return record, True
+    if _logger_chain_has_redacting_filter(record.name):
+        _apply_plugin_record_redaction(record)
+        return record, True
+    if getattr(handler, "_neko_owned", False):
+        return _make_redacted_record_copy(record), True
+    return record, False
+
+
+class _RedactingLogFilter(logging.Filter):
+    """Redact formatted messages, extras, args, and tracebacks before any handler emits."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        _apply_plugin_record_redaction(record)
+        return True
+
+
+_REDACTING_FILTER = _RedactingLogFilter()
+
+
+def _is_redacting_record_factory_installed() -> bool:
+    current = logging.getLogRecordFactory()
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if getattr(current, "_neko_redacting_record_factory", False):
+            return True
+        current = getattr(current, "__wrapped__", None)
+    return False
+
+
+def _make_redacting_record_factory(previous: Any) -> Any:
+    def _neko_redacting_record_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+        name = args[0] if args else kwargs.get("name")
+        if isinstance(name, str) and _logger_chain_has_redacting_filter(name):
+            child_lg = _find_existing_logger(name)
+            if child_lg is not None and _REDACTING_FILTER not in child_lg.filters:
+                with _handler_wrap_lock():
+                    if _REDACTING_FILTER not in child_lg.filters:
+                        child_lg.addFilter(_REDACTING_FILTER)
+            _ensure_logger_chain_format_redaction(name)
+        return previous(*args, **kwargs)
+
+    _neko_redacting_record_factory._neko_redacting_record_factory = True  # type: ignore[attr-defined]
+    _neko_redacting_record_factory.__wrapped__ = previous  # type: ignore[attr-defined]
+    return _neko_redacting_record_factory
+
+
+def _install_redacting_log_record_factory() -> None:
+    if _is_redacting_record_factory_installed():
+        return
+    with _handler_wrap_lock():
+        if _is_redacting_record_factory_installed():
+            return
+        previous = logging.getLogRecordFactory()
+        logging.setLogRecordFactory(_make_redacting_record_factory(previous))
+
+
+class _RedactingLogFormatter(logging.Formatter):
+    """Wrap a formatter so rendered log messages and tracebacks are redacted."""
+
+    def __init__(self, inner: logging.Formatter) -> None:
+        super().__init__()
+        self._inner = inner
+
+    def format(self, record: logging.LogRecord) -> str:
+        target_record = record
+        if getattr(record, "_neko_plugin_redact", False):
+            _redact_record_fields(record)
+        elif _logger_chain_has_redacting_filter(record.name):
+            _apply_plugin_record_redaction(record)
+        else:
+            target_record = _make_redacted_record_copy(record)
+        rendered = self._inner.format(target_record)
+        if isinstance(target_record.exc_text, str):
+            redacted_exc_text = _redact_sensitive(target_record.exc_text)
+            if redacted_exc_text != target_record.exc_text:
+                target_record.exc_text = redacted_exc_text
+        return _redact_sensitive(rendered)
+
+
+def _wrap_handler_formatter(handler: logging.Handler) -> None:
+    from utils.logger_config import create_log_formatter
+
+    formatter = handler.formatter or create_log_formatter()
+    if not isinstance(formatter, _RedactingLogFormatter):
+        handler.setFormatter(_RedactingLogFormatter(formatter))
+
+
+# Runtime ownership is process-local. SDK lookup stays pure; legacy SDK users
+# without a host runner initialize on explicit setup or on their first record.
+_runtime_pid: int | None = None
+_runtime_service: str | None = None
+_runtime_result: Any = None
+_runtime_owns_root = False
+_runtime_lock = threading.RLock()
+_runtime_lock_pid = os.getpid()
+
+
+def _process_lock():
+    global _runtime_lock, _runtime_lock_pid
+    if _runtime_lock_pid != os.getpid():
+        # A fork may copy a lock held by another parent thread.
+        _runtime_lock = threading.RLock()
+        _runtime_lock_pid = os.getpid()
+    return _runtime_lock
+
+
+def _bind_process_logging(base_logger: logging.Logger, previous_handlers=()) -> None:
+    """Retarget inherited project sinks in a dedicated plugin process.
+
+    Rebind the handlers rather than clearing logger objects: cached Main/Agent
+    loggers may deliberately stop propagation and still need a working outlet.
+    The containing application's process never calls this operation.
     """
-    if not service_logger.handlers:
-        return
+    from config import APP_NAME
+    from plugin._logging_runtime import (
+        all_loggers as _all_loggers, close_unbound_handlers as _close_unbound_handlers,
+        is_inherited_handler as _is_inherited_handler, replace_handlers as _replace_handlers,
+    )
+
+    handlers = [h for h in base_logger.handlers if getattr(h, "_neko_owned", False)]
+    inherited = {h for lg in _all_loggers() for h in lg.handlers if _is_inherited_handler(h)}
+    retired = set(previous_handlers) | inherited
+    for target in _all_loggers():
+        selected = retired if target.name == APP_NAME or target.name.startswith(APP_NAME + ".") else inherited
+        _replace_handlers(target, selected, handlers)
+    shared = logging.getLogger(APP_NAME)
+    shared.setLevel(base_logger.level)
+    shared.propagate = False
     root = logging.getLogger()
-    if getattr(root, "_neko_plugin_root_bridged", False):
+    retired.update(h for target in (shared, root) for h in target.handlers
+                   if getattr(h, "_neko_owned", False) and h not in handlers)
+    for target in (shared, root):
+        target.handlers = [h for h in target.handlers if not getattr(h, "_neko_owned", False)] + handlers
+    root.setLevel(base_logger.level)
+    root._neko_sdk_bridge = None
+    _close_unbound_handlers(retired)
+
+
+def _active_file_handler(service_name: str) -> logging.FileHandler | None:
+    """Inspect the currently attached canonical writer, including public reconfiguration."""
+    from config import APP_NAME
+    from utils.logging_layout import is_service_log_file
+
+    for handler in logging.getLogger(f"{APP_NAME}.{service_name}").handlers:
+        if isinstance(handler, logging.FileHandler) and getattr(handler, "_neko_owned", False):
+            path = Path(handler.baseFilename)
+            if is_service_log_file(path.name, service_name) and "_error.log" not in path.name:
+                return handler
+    return None
+
+
+def _active_log_file(service_name: str) -> Path | None:
+    handler = _active_file_handler(service_name)
+    return Path(handler.baseFilename) if handler is not None else None
+
+
+def setup_plugin_logging(service_name: str = "PluginServer", *, own_root: bool | None = None,
+                         log_level: int = logging.INFO):
+    """Initialize an embedded namespace or a dedicated plugin process.
+
+    Official entrypoints retain their historical INFO default. SDK-only scripts
+    pass their legacy environment level explicitly. File setup failure degrades
+    to stderr, so logging cannot prevent plugin startup; explicit setup retries.
+    """
+    global _runtime_pid, _runtime_service, _runtime_result, _runtime_owns_root
+    from config import APP_NAME
+    from utils.logger_config import (EnhancedLogger, RobustLoggerConfig, mark_project_handler, create_log_formatter,
+                                     create_console_stream_handler, install_httpx_filter, install_message_formatting)
+    from plugin._logging_runtime import install_namespace_handlers
+
+    with _process_lock():
+        if own_root is None:
+            own_root = (_runtime_pid == os.getpid() and _runtime_service == service_name
+                        and _runtime_owns_root)
+        if (_runtime_pid == os.getpid() and _runtime_service == service_name
+                and _runtime_result is not None and _runtime_result[1] is not None
+                and _runtime_owns_root == own_root and _runtime_result[0].level == log_level
+                and _active_log_file(service_name) == _runtime_result[1].log_file.absolute()):
+            os.environ["NEKO_PLUGIN_SERVICE_NAME"] = service_name
+            return _runtime_result
+        previous_handlers = [h for h in logging.getLogger(f"{APP_NAME}.{service_name}").handlers
+                             if getattr(h, "_neko_owned", False)]
+        install_message_formatting()
+        config = None
+        try:
+            config = RobustLoggerConfig(service_name=service_name, log_level=log_level,
+                                        log_subdir="plugin" if service_name.startswith("Plugin_") else None)
+            base_logger = logging.getLogger(f"{APP_NAME}.{service_name}")
+            handlers = list(config.iter_handlers(delay=True))
+            for handler in handlers:
+                _wrap_handler_formatter(handler)
+                _ensure_handler_output_redaction(handler)
+            install_namespace_handlers(base_logger, handlers, log_level)
+            if _active_log_file(service_name) != config.log_file.absolute():
+                # The backend tolerates file-open failures itself. A console-only
+                # result must still be marked degraded and explicitly retryable.
+                raise OSError("Primary plugin log file could not be opened")
+        except Exception as error:
+            config = None
+            base_logger = logging.getLogger(f"{APP_NAME}.{service_name}")
+            handler = create_console_stream_handler("stderr")
+            handler.setFormatter(_RedactingLogFormatter(create_log_formatter()))
+            mark_project_handler(handler)
+            _ensure_handler_output_redaction(handler)
+            install_namespace_handlers(base_logger, [handler], log_level)
+            base_logger.warning("Plugin file logging unavailable (%s); using stderr", type(error).__name__)
+        if own_root:
+            _bind_process_logging(base_logger, previous_handlers)
+        else:
+            from plugin._logging_runtime import ensure_legacy_root_collection
+            root = logging.getLogger()
+            if getattr(root, "_neko_sdk_bridge", None) in root.handlers:
+                ensure_legacy_root_collection(base_logger)
+        if _REDACTING_FILTER not in base_logger.filters:
+            base_logger.addFilter(_REDACTING_FILTER)
+        for existing_handler in list(base_logger.handlers):
+            _ensure_handler_output_redaction(existing_handler)
+        prefix = f"{base_logger.name}."
+        for candidate in list(logging.Logger.manager.loggerDict.values()):
+            if isinstance(candidate, logging.Logger) and candidate.name.startswith(prefix):
+                if _REDACTING_FILTER not in candidate.filters:
+                    with _handler_wrap_lock():
+                        if _REDACTING_FILTER not in candidate.filters:
+                            candidate.addFilter(_REDACTING_FILTER)
+                for child_handler in list(candidate.handlers):
+                    _ensure_handler_output_redaction(child_handler)
+        _install_redacting_log_record_factory()
+        _runtime_pid, _runtime_service = os.getpid(), service_name
+        _runtime_result = (EnhancedLogger(base_logger), config)
+        _runtime_owns_root = own_root
+        os.environ["NEKO_PLUGIN_SERVICE_NAME"] = service_name
+        install_httpx_filter()
+        return _runtime_result
+
+
+def _ensure_sdk_logging() -> None:
+    """Initialize legacy SDK persistence and its compatibility collection."""
+    # The established runtime is immutable until explicit reconfiguration. Keep
+    # the per-record path lock-free; a fork changes PID and takes the slow path.
+    if _runtime_pid == os.getpid() and _runtime_result is not None:
         return
-    for h in service_logger.handlers:
-        if h not in root.handlers:
-            root.addHandler(h)
-    # Root defaults to WARNING; lower to service level or it drops INFO before
-    # handlers see records.
-    if root.level == logging.NOTSET or root.level > service_logger.level:
-        root.setLevel(service_logger.level or logging.INFO)
-    setattr(root, "_neko_plugin_root_bridged", True)
+    from config import APP_NAME
+
+    with _process_lock():
+        if _runtime_pid == os.getpid() and _runtime_result is not None:
+            return
+        from plugin._logging_runtime import all_loggers, ensure_legacy_root_collection, is_inherited_handler
+
+        service = os.getenv("NEKO_PLUGIN_SERVICE_NAME") or "Plugin"
+        namespace = logging.getLogger(f"{APP_NAME}.{service}")
+        inherited = any(is_inherited_handler(h) for lg in all_loggers() for h in lg.handlers)
+        if namespace.handlers and not inherited:
+            return  # Respect a logger explicitly configured by the containing app.
+        result = setup_plugin_logging(service, own_root=inherited, log_level=_level_to_int(LOG_LEVEL))
+        ensure_legacy_root_collection(result[0])
+
+
+def ensure_plugin_log_collection():
+    """Preserve historical third-party file collection at plugin app startup."""
+    from plugin._logging_runtime import ensure_legacy_root_collection
+
+    if _runtime_pid == os.getpid() and _runtime_result is not None:
+        ensure_legacy_root_collection(_runtime_result[0])
+
+
+def resolve_plugin_log_file(plugin_id: str) -> Path:
+    """Inspect the attached writer; only cold paths infer a daily filename."""
+    from plugin.logging_layout import plugin_log_service_name
+    from utils.logging_layout import log_filename
+
+    service = plugin_log_service_name(plugin_id)
+    return _active_log_file(service) or (resolve_plugin_log_directory(log_subdir="plugin") / log_filename(service))
+
+
+def resolve_plugin_log_directory(*, log_subdir: str | None = None) -> Path:
+    """Use the actual attached writer; cold or degraded inspection stays pure."""
+    from utils.logging_layout import log_subdirectory, resolve_log_directory
+
+    service = _service_name()
+    handler = _active_file_handler(service)
+    if handler is not None:
+        directory = Path(handler.baseFilename).parent
+        own_directory = log_subdir == "plugin" if service.startswith("Plugin_") else log_subdir is None
+        if own_directory:
+            return directory
+        base = getattr(handler, "_neko_log_root", None)
+        if base is not None:
+            return Path(base) / log_subdirectory(log_subdir)
+    return resolve_log_directory(log_subdir=log_subdir)
+
+
+def _service_name() -> str:
+    if _runtime_pid == os.getpid() and _runtime_service:
+        return _runtime_service
+    return os.getenv("NEKO_PLUGIN_SERVICE_NAME") or "Plugin"
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -290,7 +1039,7 @@ def _install_root_bridge(service_logger: logging.Logger) -> None:
 #  -------------------------------------------------------------------------
 # Preserve 1000+ legacy loguru-style plugin calls:
 #    .info / .warning / .error / .debug / .critical / .exception
-#   info("msg {}",x) -> internal format.
+#   info("msg {}",x) -> the shared backend's formatting policy.
 #   info("msg",key=value) -> stdlib extra.
 #   bind(plugin_id=...) -> new adapter with extra.
 #   opt(exception=True) -> temporary next-log exc_info wrapper.
@@ -307,44 +1056,11 @@ _LOGGER_KWARGS = {"exc_info", "stack_info", "stacklevel"}
 _LOGURU_KW_BLACKLIST = {"colors", "lazy", "raw", "capture", "depth"}
 
 
-def _format_brace_msg(msg: Any, args: tuple) -> tuple[str, tuple]:
-    """If msg contains braces and args exist, try format(*args); otherwise return unchanged."""
-    if not args:
-        return msg, args
-    text = msg if isinstance(msg, str) else str(msg)
-    if "{" not in text or "}" not in text:
-        return msg, args
-    # Prefer stdlib percent formatting, falling back to format on failure.
-    try:
-        text % args
-        return msg, args
-    except (TypeError, ValueError):
-        pass
-    try:
-        formatted = text.format(*args)
-        return formatted, ()
-    except Exception:
-        return msg, args
-
-
 class PluginLoggerAdapter:
     """Public logger adapter.
 
-    Lazy resolution stores component names, not bound loggers; every call
-    reads current NEKO_PLUGIN_SERVICE_NAME to resolve
-    N.E.K.O.<service>.<component> through stdlib.
-
-    Why not bind logging.Logger at initialization:
-      Shared child-process modules import
-      ``from plugin.logging_config import logger``,
-      invoking get_logger("plugin") before host _setup_plugin_logger
-      has configured NEKO_PLUGIN_SERVICE_NAME as
-      Plugin_<id>. Bound loggers freeze to default Plugin namespaces,
-      unrecoverable by later setup_logging: logs land in N.E.K.O_Plugin_*.log
-      while new N.E.K.O_Plugin_<id>_*.log stays empty.
-
-      logging.getLogger caches by name, retrieving the same instance
-      in O(1), so lazy resolution adds no performance cost.
+    Adapters created before host bootstrap resolve the explicit current service
+    when used, so module-level SDK loggers follow child-process initialization.
     """
 
     __slots__ = ("_component", "_extra", "_opt_exc_info")
@@ -365,12 +1081,42 @@ class PluginLoggerAdapter:
             from config import APP_NAME as _app_name
         except Exception:
             _app_name = "N.E.K.O"
-        service_name = os.getenv("NEKO_PLUGIN_SERVICE_NAME") or "Plugin"
+        service_name = _service_name()
         return logging.getLogger(f"{_app_name}.{service_name}.{self._component}")
 
     # -- Internal dispatch --
     def _log(self, level: int, msg: Any, args: tuple, kwargs: dict) -> None:
-        msg, args = _format_brace_msg(msg, args)
+        _ensure_sdk_logging()
+        resolved_logger = self._resolve_logger()
+        if not resolved_logger.isEnabledFor(level):
+            self._opt_exc_info = None
+            return
+        if _REDACTING_FILTER not in resolved_logger.filters:
+            resolved_logger.addFilter(_REDACTING_FILTER)
+        _install_redacting_log_record_factory()
+        # Leave standard percent records intact for filters and handler error
+        # handling. Only legacy brace calls need adapter-side interpolation.
+        if args and isinstance(msg, str) and "{" in msg and "}" in msg:
+            legacy_braces = "%" not in msg
+            if not legacy_braces:
+                percent_args = args[0] if len(args) == 1 and isinstance(args[0], Mapping) and args[0] else args
+                try:
+                    msg % percent_args
+                except (TypeError, ValueError):
+                    legacy_braces = True
+                except Exception:
+                    pass  # Keep conversion failures inside standard handlers.
+            if legacy_braces:
+                from utils.logger_config import format_log_message
+
+                brace_args = _redact_format_args(args) if _args_may_contain_sensitive(args) else args
+                try:
+                    msg, args = format_log_message(msg, brace_args), ()
+                except Exception:
+                    pass  # Standard handlers own formatting failures.
+
+        if not args and isinstance(msg, str):
+            msg = _redact_sensitive(msg)
 
         std_kwargs: dict[str, Any] = {}
         for key in list(kwargs):
@@ -387,19 +1133,19 @@ class PluginLoggerAdapter:
         # Merge bound/call extras, supporting both extra={...} and logger.info("msg",k=v).
         merged_extra = dict(self._extra)
         user_extra = kwargs.pop("extra", None)
-        if isinstance(user_extra, dict):
+        if isinstance(user_extra, Mapping):
             merged_extra.update(user_extra)
         if kwargs:
             # Remaining kwargs become loguru-style extra fields.
             merged_extra.update(kwargs)
 
         if merged_extra:
-            std_kwargs["extra"] = merged_extra
+            std_kwargs["extra"] = _redact_extra_mapping(merged_extra)
 
         # Skip adapter frames for caller filename/lineno.
         std_kwargs.setdefault("stacklevel", 2)
 
-        self._resolve_logger().log(level, msg, *args, **std_kwargs)
+        resolved_logger.log(level, msg, *args, **std_kwargs)
 
     # -- Standard methods --
     def trace(self, msg: Any, *args, **kwargs) -> None:
@@ -485,34 +1231,27 @@ def setup_logging(
     level: Optional[Any] = None,  # noqa: ARG001 — Same rationale.
     force: bool = False,  # noqa: ARG001 — Same rationale.
 ) -> None:
-    """Configure component logging with legacy signatures.
+    """Compatibility entrypoint; host startup owns persistence configuration.
 
-    RobustLoggerConfig owns actual setup; this only ensures main logging
-    initialized. Component names specify namespaces, never separate sinks.
+    Component/force historically did not select independent sinks. Retain that
+    contract without allowing SDK calls to take ownership of host handlers.
     """
-    _ensure_root_logger()
+    _ensure_sdk_logging()
 
 
 def get_logger(component: str) -> PluginLoggerAdapter:
     """Get component-namespaced loggers.
 
-    Resolve N.E.K.O.<service>.<component> dynamically from current
-    NEKO_PLUGIN_SERVICE_NAME on each call; see PluginLoggerAdapter.
-    Thus module-level logger=get_logger(...) follows later
-    host service_name assignments.
+    Resolve the current explicit host identity when used, so module-level
+    adapters follow later child bootstrap without freezing the parent namespace.
     """
-    _ensure_root_logger()
     safe = component.strip(".") or "plugin"
     return PluginLoggerAdapter(safe)
 
 
 def configure_default_logger(level: str = "INFO") -> None:
-    """Compatibility no-op.
-
-    Main RobustLoggerConfig already sets up logging at entrypoints such as user_plugin_server;
-    retain signatures for legacy imports without configuring sinks again.
-    """
-    _ensure_root_logger()
+    """Legacy explicit initialization; the level argument remains ignored."""
+    _ensure_sdk_logging()
 
 
 def intercept_standard_logging() -> None:

@@ -1138,6 +1138,11 @@
         _renderGameVoiceChatControl();
         try {
           const state = await soccerGame.voice.toggle();
+          // The route this command was addressed to ended while it ran. Its
+          // reply describes that route, not the current one, and its ok:false
+          // does not mean the host microphone is off; the state stream carries
+          // the current route's truth, so do not paint this over it.
+          if (state && state.reason === 'route_superseded') return;
           _renderGameVoiceChatControl(state);
           soccerSessionDebugLog('info', 'voice', 'game_voice_control_toggle', '小游戏语音对话开关完成', {
             active: state.active === true,
@@ -4294,7 +4299,7 @@
             textLength: clean.length,
           }, {
             promptType: 'rest',
-            userSpeech: clean.slice(0, 240),
+            userSpeech: clean,
           }).then((result) => {
             if (String(result?.recommendedAction || '') === 'cancel_candidate') {
               _clearRestCandidate('user_soothing_cancelled');
@@ -4314,7 +4319,7 @@
             textLength: clean.length,
           }, {
             promptType: 'surrender',
-            userSpeech: clean.slice(0, 240),
+            userSpeech: clean,
           }).then((result) => {
             if (String(result?.recommendedAction || '') === 'cancel_candidate') {
               _clearOrdinaryCandidate('user_recovery_cancelled');

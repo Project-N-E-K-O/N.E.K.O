@@ -20,10 +20,10 @@ const zhCnLocaleSource = fs.readFileSync(
   path.join(repoRoot, 'static', 'locales/zh-CN.json'),
   'utf8'
 );
-const launcherSpecSource = fs.readFileSync(
-  path.join(repoRoot, 'specs', 'launcher.spec'),
+const desktopWorkflowSources = ['build-desktop.yml', 'build-desktop-linux.yml'].map((name) => fs.readFileSync(
+  path.join(repoRoot, '.github', 'workflows', name),
   'utf8'
-);
+));
 const localeCodes = ['en', 'es', 'ja', 'ko', 'pt', 'ru', 'zh-CN', 'zh-TW'];
 const localeSources = Object.fromEntries(localeCodes.map((code) => [
   code,
@@ -130,7 +130,9 @@ test('Day1 system tray intro modal combines the tray location and menu guidance'
     /box-shadow/
   );
   assert.match(yuiGuideCssSource, /@media \(max-width: 620px\)/);
-  assert.match(launcherSpecSource, /add_data\('static', 'static'\)/);
+  for (const workflowSource of desktopWorkflowSources) {
+    assert.match(workflowSource, /--include-data-dir=static=static/);
+  }
 
   const zhCn = JSON.parse(zhCnLocaleSource);
   assert.equal(zhCn.tutorial.systray.location.title, '📍 托盘图标位置');
@@ -161,6 +163,30 @@ test('Day1 system tray intro modal combines the tray location and menu guidance'
     assert.ok(locale.tutorial.systray.location.desc.trim(), `${code} systray location desc should not be empty`);
     assert.doesNotMatch(locale.tutorial.systray.location.desc, /right-click|clic derecho|右クリック|오른쪽 버튼|botão direito|правой кнопкой|鼠标右击|滑鼠右鍵/i);
     assert.doesNotMatch(locale.tutorial.systray.location.desc, /menu panel|panel del menú|メニューパネル|메뉴 패널|painel do menu|панель меню|菜单面板|選單面板/i);
+  }
+});
+
+test('Day1 systray intro menu labels match the desktop tray menu text', () => {
+  // 弹窗教用户去托盘里找同名菜单项，所以这几项必须逐字等于桌面端托盘菜单的文字。
+  // 期望值抄自 N.E.K.O.-PC 8995de27f0cc 的 src/main/tray-menu-locales.js
+  // （settings / resetModelPosition / openChatWindow / exit）；那边改了文字，这里要一起改。
+  const trayMenuLabels = {
+    en: { settings: 'Settings', resetPosition: 'Reset Avatar Position', openChat: 'Open Chat Window', exit: 'Exit' },
+    es: { settings: 'Ajustes', resetPosition: 'Restablecer posición del avatar', openChat: 'Abrir chat', exit: 'Salir' },
+    ja: { settings: '設定', resetPosition: 'アバター位置をリセット', openChat: 'チャットウィンドウを開く', exit: '終了' },
+    ko: { settings: '설정', resetPosition: '아바타 위치 초기화', openChat: '채팅 창 열기', exit: '종료' },
+    pt: { settings: 'Configurações', resetPosition: 'Redefinir posição do avatar', openChat: 'Abrir chat', exit: 'Sair' },
+    ru: { settings: 'Настройки', resetPosition: 'Сбросить позицию аватара', openChat: 'Открыть чат', exit: 'Выход' },
+    'zh-CN': { settings: '设置', resetPosition: '重置角色位置', openChat: '打开对话框', exit: '退出' },
+    'zh-TW': { settings: '設定', resetPosition: '重置角色位置', openChat: '開啟對話框', exit: '結束' },
+  };
+  assert.deepEqual(Object.keys(trayMenuLabels).sort(), [...localeCodes].sort());
+
+  for (const [code, labels] of Object.entries(trayMenuLabels)) {
+    const systray = JSON.parse(localeSources[code]).tutorial.systray;
+    for (const [key, expected] of Object.entries(labels)) {
+      assert.equal(systray[key], expected, `${code} tutorial.systray.${key} should match the tray menu`);
+    }
   }
 });
 

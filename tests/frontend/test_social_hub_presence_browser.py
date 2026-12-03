@@ -1,6 +1,8 @@
 """Real-browser presence menu regression checks; run this file directly, without a server."""
 
+import json
 import mimetypes
+import time
 import unittest
 from pathlib import Path
 from urllib.parse import urlparse
@@ -20,6 +22,146 @@ BODY = {
     'recommendations': [{'id': f'rec-{i}', 'display_name': f'Recommended {i}', 'avatar_url': 'hue:120'}
                         for i in range(3)],
 }
+
+
+class SocialHubAccountSwitchBrowserTests(unittest.TestCase):
+    """Exercise the real first-reveal deadline with browser fetch scheduling."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.playwright = sync_playwright().start()
+        cls.browser = cls.playwright.chromium.launch(headless=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.playwright.stop()
+
+    def test_global_presence_recovery_uses_one_compact_read_on_all_desktop_routes(self):
+        for entry in ['/', '/chat', '/chat_full']:
+            with self.subTest(entry=entry):
+                context = self.browser.new_context()
+                page = context.new_page()
+                page.clock.install()
+                reads, errors = [], []
+                page.on('pageerror', lambda error: errors.append(str(error)))
+
+                def route(request_route):
+                    path = urlparse(request_route.request.url).path
+                    if path == entry:
+                        request_route.fulfill(content_type='text/html', body='''<!doctype html><body><script>
+                        Math.random = () => 0;
+                        window.nekoSocial = {
+                          onNotifyIncoming(callback) { window.__notify = callback; },
+                          onConnState(callback) { window.__connection = callback; },
+                          onInvitationsChanged() {},
+                          getInvitations: async () => ({generation: 1, accountKey: 'owner', accountId: 'owner',
+                            rolloutEnabled: true, realtimeEnabled: true, synced: true, replicaValid: true, items: []})
+                        };
+                        </script><script src="/static/social-hub.js"></script></body>''')
+                    elif path == '/api/community/visit-hub':
+                        reads.append('hub')
+                        request_route.fulfill(json=BODY)
+                    elif path == '/api/community/friend-presence':
+                        reads.append('compact')
+                        request_route.fulfill(json={'friends': [{'id': 'friend-0',
+                            'presence_status': 'away' if reads.count('compact') == 1 else 'online'}]})
+                    else:
+                        asset = ROOT / path.lstrip('/')
+                        request_route.fulfill(status=200 if asset.is_file() else 404,
+                            body=asset.read_bytes() if asset.is_file() else b'',
+                            content_type=(mimetypes.guess_type(asset.name)[0] or 'application/octet-stream') + '; charset=utf-8')
+
+                try:
+                    page.route('**/*', route)
+                    page.goto('http://neko.test' + entry)
+                    self.assertEqual(errors, [])
+                    page.wait_for_function('!!(window.nekoSocialHub && window.__notify)', timeout=5000)
+                    page.evaluate('nekoSocialHub.open()')
+                    page.wait_for_function('nekoSocialHub._state.loggedIn && !nekoSocialHub._state.loading')
+                    baseline = reads.count('hub')
+                    page.evaluate('''() => { for(let i=0; i<20; i++) __notify({kind: 'presence_resync', payload: {resync: true}}); }''')
+                    page.wait_for_function("nekoSocialHub._state.friends[0].presenceStatus === 'away'")
+                    self.assertEqual(page.evaluate('nekoSocialHub._state.friends.length'), len(BODY['friends']))
+                    self.assertEqual(reads.count('compact'), 1)
+                    self.assertEqual(reads.count('hub'), baseline)
+                    page.clock.fast_forward(16000)
+                    page.evaluate('__connection({connected: true})')
+                    page.clock.run_for(600)
+                    page.wait_for_function("nekoSocialHub._state.friends[0].presenceStatus === 'online'")
+                    self.assertEqual(reads.count('compact'), 2)
+                    self.assertEqual(page.evaluate('nekoSocialHub._state.friends.length'), len(BODY['friends']))
+                    self.assertEqual(reads.count('hub'), baseline)
+                    page.evaluate('nekoSocialHub.close(); __connection({connected: true})')
+                    page.wait_for_timeout(600)
+                    self.assertEqual(reads.count('compact'), 2)
+                    self.assertEqual(errors, [])
+                finally:
+                    context.close()
+
+    def test_account_switch_before_first_reveal_does_not_leave_hidden_or_reopen_closed_panel(self):
+        for outcome in ['fast', 'slow', 'closed']:
+            with self.subTest(outcome=outcome):
+                context = self.browser.new_context(viewport={'width': 1280, 'height': 800})
+                page = context.new_page()
+                pending, errors = [], []
+                page.on('pageerror', lambda error: errors.append(str(error)))
+
+                def route(request_route):
+                    path = urlparse(request_route.request.url).path
+                    if path == '/':
+                        request_route.fulfill(content_type='text/html', body='''<!doctype html>
+                            <html><head><link rel="stylesheet" href="/static/css/social-hub.css"></head>
+                            <body><script>
+                            window.__owner = { generation: 1, accountKey: 'account-a', accountId: 'account-a',
+                              rolloutEnabled: true, realtimeEnabled: true, synced: true, replicaValid: true, items: [] };
+                            window.nekoSocial = {
+                              onInvitationsChanged(callback) { window.__changeOwner = callback; },
+                              getInvitations() { return Promise.resolve(window.__owner); }
+                            };
+                            </script><script src="/static/social-hub.js"></script></body></html>''')
+                    elif path == '/api/community/visit-hub':
+                        pending.append(request_route)
+                    else:
+                        asset = ROOT / path.lstrip('/')
+                        request_route.fulfill(status=200 if asset.is_file() else 404,
+                            body=asset.read_bytes() if asset.is_file() else b'',
+                            content_type=mimetypes.guess_type(asset.name)[0] or 'application/octet-stream')
+
+                try:
+                    page.route('**/*', route)
+                    page.goto('http://neko.test/')
+                    page.wait_for_function('window.__changeOwner && window.nekoSocialHub')
+                    page.evaluate('''() => {
+                        nekoSocialHub.open();
+                        __changeOwner({ ...__owner, generation: 2, accountKey: 'account-b', accountId: 'account-b' });
+                    }''')
+                    page.wait_for_function('window.nekoSocialHub._state.loading')
+                    deadline = time.monotonic() + 3
+                    while len(pending) < 2 and time.monotonic() < deadline:
+                        page.wait_for_timeout(10)
+                    self.assertEqual(len(pending), 2)
+                    old, replacement = pending
+                    old.fulfill(json={'logged_in': True, 'account': {'id': 'account-a'},
+                        'friends': [], 'recommendations': []})
+                    if outcome == 'closed':
+                        page.evaluate('nekoSocialHub.close()')
+                    elif outcome == 'slow':
+                        expect(page.locator(PANEL)).to_be_visible(timeout=2000)
+                        self.assertTrue(page.evaluate('nekoSocialHub._state.loading'))
+                    replacement.fulfill(json={'logged_in': True,
+                        'account': {'id': 'account-b', 'display_name': 'New Account'},
+                        'friends': [], 'recommendations': []})
+                    pending.clear()
+                    if outcome == 'closed':
+                        page.wait_for_timeout(350)
+                        expect(page.locator(PANEL)).to_be_hidden()
+                    else:
+                        expect(page.locator(PANEL)).to_be_visible()
+                        page.wait_for_function("nekoSocialHub._state.accountId === 'account-b' && !nekoSocialHub._state.loading")
+                    self.assertEqual(errors, [])
+                finally:
+                    context.close()
 
 
 class SocialHubPresenceBrowserTests(unittest.TestCase):
@@ -202,6 +344,73 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
         self.open_menu()
         self.assertEqual(self.page.locator(MENU).evaluate('e=>getComputedStyle(e).getPropertyValue("--hub-text").trim()'), '#edf5ff')
 
+    def test_power_save_crop_keeps_panel_and_menu_beside_the_button(self):
+        body = {**BODY, 'friends': BODY['friends'][:1], 'recommendations': []}
+        self.complete_refresh(body)
+        button = self.page.locator('#preview-btn-social')
+        button.click()
+        self.page.set_viewport_size({'width': 576, 'height': 740})
+        self.page.evaluate('''() => {
+            Object.defineProperties(screen, {
+                availLeft: {value: 0}, availTop: {value: 0},
+                availWidth: {value: 1700}, availHeight: {value: 1050}
+            });
+            window.__nekoNiriPetPhysicalCrop = {getLayoutState: () => ({
+                enabled: true, offsetX: 840, offsetY: 280,
+                virtualBounds: {x: 0, y: 0, width: 1700, height: 1050}
+            })};
+            Object.assign(document.body.style, {
+                width: '1700px', height: '1050px', transform: 'translate(-840px, -280px)'
+            });
+            Object.assign(document.querySelector('#preview-btn-social').style, {left: '950px', top: '430px'});
+            const hiddenButton = document.createElement('button');
+            hiddenButton.id = 'mmd-btn-social';
+            hiddenButton.hidden = true;
+            document.body.prepend(hiddenButton);
+        }''')
+
+        button.click()
+        self.complete_refresh(body)
+        expect(self.page.locator(PANEL)).to_be_in_viewport(ratio=0.9)
+        self.open_menu()
+        self.assert_options_hit_test()
+
+        # Older host snapshots may only supply the two window origins.
+        self.page.evaluate('''() => {
+            const { virtualBounds } = window.__nekoNiriPetPhysicalCrop.getLayoutState();
+            window.__nekoNiriPetPhysicalCrop = {getState: () => ({
+                enabled: true, virtualBounds, cropBounds: {x: 840, y: 280}
+            })};
+            Object.assign(document.querySelector('#preview-btn-social').style, {left: '900px', top: '480px'});
+            window.dispatchEvent(new Event('neko:niri-pet-physical-crop-state-applied'));
+        }''')
+        panel = self.page.locator(PANEL)
+        expect(panel).to_be_in_viewport(ratio=0.9)
+        button_rect = button.bounding_box()
+        self.assertAlmostEqual(panel.bounding_box()['x'] - (button_rect['x'] + button_rect['width']), 14, delta=1)
+        self.assert_options_hit_test()
+
+    def test_unusable_crop_layout_preserves_panel_and_menu_positioning(self):
+        self.complete_refresh()
+        button = self.page.locator('#preview-btn-social')
+        for scenario in ['throws', 'incomplete']:
+            with self.subTest(scenario=scenario):
+                button.click()
+                self.page.evaluate('''scenario => {
+                    window.__nekoNiriPetPhysicalCrop = {getLayoutState() {
+                        if (scenario === 'throws') throw new Error('crop layout unavailable');
+                        return {enabled: true, offsetX: -2400, offsetY: -2000,
+                            virtualBounds: {x: 0, y: 0, width: 0, height: 800}};
+                    }};
+                }''', scenario)
+                button.click()
+                self.complete_refresh()
+                expect(self.page.locator(PANEL)).to_be_focused()
+                expect(self.page.locator(PANEL)).to_be_in_viewport(ratio=0.9)
+                self.open_menu()
+                self.assert_options_hit_test()
+                self.page.keyboard.press('Escape')
+
     def test_standalone_window_menu_uses_root_and_remains_clickable(self):
         for route in self.pending:
             route.abort()
@@ -210,13 +419,58 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
         html = (ROOT / 'templates/social_hub.html').read_text(encoding='utf-8').replace('{{ static_asset_version }}', 'test')
         self.page.route('**/social_hub', lambda route: route.fulfill(body=html, content_type='text/html; charset=utf-8'))
         self.page.goto('http://neko.test/social_hub')
-        self.page.wait_for_function('window.nekoSocialHub && !nekoSocialHub._state.loading')
+        self.page.wait_for_function(
+            'window.nekoSocialHub && !nekoSocialHub._state.loading && window.i18n && typeof window.t === "function"'
+        )
         self.open_menu()
         self.assertEqual(self.page.locator(MENU).evaluate('e=>e.parentNode.id'), 'neko-social-hub-root')
         self.assert_options_hit_test()
         self.page.locator('[data-neko-focus-key="presence-away"]').click()
         self.page.wait_for_function('!nekoSocialHub._state.presenceSaving')
         self.assertEqual(self.presence_updates, ['away'])
+
+    def test_standalone_window_bootstraps_dark_theme_and_localechange(self):
+        for route in self.pending:
+            route.abort()
+        self.pending.clear()
+        self.reads = 0
+        self.page.evaluate("localStorage.setItem('neko-dark-mode', 'true');")
+        self.page.route(
+            '**/api/config/page_config*',
+            lambda route: route.fulfill(
+                status=200,
+                content_type='application/json',
+                body=json.dumps({'ok': True, 'lanlan_name': 'Neko'}),
+            ),
+        )
+        en_locale = (ROOT / 'static/locales/en.json').read_text(encoding='utf-8')
+        self.page.route(
+            '**/static/locales/en.json*',
+            lambda route: route.fulfill(
+                status=200,
+                content_type='application/json',
+                body=en_locale,
+            ),
+        )
+        html = (ROOT / 'templates/social_hub.html').read_text(encoding='utf-8').replace('{{ static_asset_version }}', 'test')
+        self.page.route('**/social_hub*', lambda route: route.fulfill(body=html, content_type='text/html; charset=utf-8'))
+        self.page.goto('http://neko.test/social_hub?lang=en')
+        self.page.wait_for_function('window.nekoSocialHub && !nekoSocialHub._state.loading')
+        self.assertEqual(
+            self.page.evaluate('document.documentElement.dataset.theme'),
+            'dark',
+        )
+        en_data = json.loads(en_locale)
+        self.page.wait_for_function("window.i18n && window.i18n.language === 'en' && typeof window.t === 'function'")
+        self.assertEqual(
+            self.page.locator('.neko-social-hub-panel').get_attribute('aria-label'),
+            en_data['visit']['socialHub']['windowTitle'],
+        )
+        self.assertEqual(
+            self.page.evaluate('document.title'),
+            en_data['visit']['socialHub']['windowTitle'],
+        )
+        self.assertEqual(self.errors, [])
 
     def test_animation_completion_keeps_menu_attached_to_current_anchor(self):
         self.page.emulate_media(reduced_motion='no-preference')

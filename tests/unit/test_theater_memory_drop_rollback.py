@@ -32,6 +32,7 @@ def _isolated_recent_state(monkeypatch):
     for registry in registries:
         registry.clear()
     monkeypatch.setattr("memory.recent.assert_cloudsave_writable", lambda *a, **kw: None)
+    monkeypatch.setattr("app.memory_server.runtime.experience_store", None)
     yield
     for registry in registries:
         registry.clear()

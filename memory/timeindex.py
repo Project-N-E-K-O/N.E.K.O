@@ -39,7 +39,7 @@ import unicodedata
 
 logger = get_module_logger(__name__, "Memory")
 
-# Two thresholds for ``token_overlap`` (consumed by Stage-2 in memory/facts.py).
+# Two thresholds for ``token_overlap`` (consumed by Stage-2 in memory/facts/write_pipeline.py).
 #
 # 0.25 is the lower bound worth showing an LLM, **not** the duplicate threshold. Measurements
 # cannot separate semantics: '养了一只猫' vs '养了一只狗' scores 0.87 (keep both), whereas
@@ -47,6 +47,20 @@ logger = get_module_logger(__name__, "Memory")
 # recall: prefer sending unrelated pairs to arbitration (at most one per new fact; stop if rejected)
 # over excluding pairs that should merge; the fact_dedup LLM makes the actual decision.
 FACT_NEAR_DUP_ARBITRATE_OVERLAP = 0.25
+# Guarded asymmetric containment (|A & B| / min(|A|, |B|)) acts strictly as an
+# admission fallback when symmetrical Dice drops below FACT_NEAR_DUP_ARBITRATE_OVERLAP
+# for short-inside-long correction facts ("lives in Shanghai" vs "moved to
+# Hangzhou (previously lived in Shanghai)"). Requires both a minimum shared token
+# count and at least 4 shorter-side tokens (filtering 3-char CJK 2/3-gram stubs)
+# plus a 0.40 floor, and scores admitted pairs at FACT_NEAR_DUP_ARBITRATE_OVERLAP
+# so containment never inflates text_overlap to 1.0 or outranks genuine Dice hits.
+FACT_NEAR_DUP_CONTAINMENT_THRESHOLD = 0.40
+FACT_NEAR_DUP_CONTAINMENT_MIN_INTERSECTION = 2
+FACT_NEAR_DUP_CONTAINMENT_MIN_SHORTER = 4
+# Maximum distinct same-entity FTS5 candidates nominated per newly written fact.
+# Expanding from 1 to 2 prevents a topically close unrelated fact from masking
+# the actual older statement a correction replaces.
+FACT_NEAR_DUP_FTS_MAX_CANDIDATES = 2
 # Maximum wait for the resolver lock when submitting candidates. aresolve holds it throughout the LLM call
 # (with a 60s timeout), and submission is on the request path **after committing** the fact;
 # delaying a request a minute for unrelated background arbitration is not worthwhile. Drop it on timeout: a best-effort side path.
@@ -69,6 +83,40 @@ class LatestAssistantTexts:
     # lose the alignment callers need to tell which analyzed replies are
     # linkable, and a partial set silently misrepresents the scope.
     response_ids: list[str | None] = field(default_factory=list)
+    # Aligned the same way: the row's stored time as a naive local datetime,
+    # ``None`` for a legacy row without one or a value that does not parse.
+    timestamps: list[datetime | None] = field(default_factory=list)
+
+
+def _coerce_row_timestamp(value: object) -> datetime | None:
+    """A stored ``timestamp`` cell as a naive LOCAL datetime, or None if unusable.
+
+    Rows written by this process are naive local time. A value carrying an
+    offset (import and migration paths) is converted to local time first:
+    dropping the offset alone would keep its foreign wall-clock time and put
+    the reply hours away from its neighbours.
+    """
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            try:
+                parsed = datetime.strptime(value, "%Y-%m-%d %H:%M:%S.%f")
+            except ValueError:
+                return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        return parsed
+    try:
+        return parsed.astimezone().replace(tzinfo=None)
+    except (OverflowError, OSError, ValueError):
+        # Out of range once shifted (year 1 at +14:00), or before the epoch
+        # on Windows, where local conversion goes through the C runtime. One
+        # such cell must cost one timestamp, not the whole history read.
+        return None
 
 
 _ANTI_REPEAT_RESPONSE_ID_KEY = "anti_repeat_response_id"
@@ -363,7 +411,7 @@ def fts_tokens(content: str, stop_names: list[str] | None = None) -> list[str]:
     * Traditional characters fold to Simplified. Two renderings of the
       same sentence otherwise share almost no characters at all, which
       makes every character-level overlap score read them as unrelated.
-    * Stop-names (master / catgirl and their nicknames) are stripped.
+    * Stop-names (master / neko and their nicknames) are stripped.
       They appear in nearly every fact; leaving them in lets two facts
       about entirely different things score as similar.
     * The text is split with the *same* rules as
@@ -451,6 +499,47 @@ def token_overlap(left: list[str], right: list[str]) -> float:
     if not left_set or not right_set:
         return 0.0
     return 2 * len(left_set & right_set) / (len(left_set) + len(right_set))
+
+
+def _near_dup_components(left: list[str], right: list[str]) -> tuple[float, float, float]:
+    """Return ``(score, dice, containment)`` for FTS near-duplicate nomination.
+
+    ``score`` equals Dice whenever ``dice >= FACT_NEAR_DUP_ARBITRATE_OVERLAP``,
+    preserving true lexical similarity for ranking and arbitration prompts.
+    Only when Dice falls below the threshold does guarded asymmetric containment
+    (requiring at least ``FACT_NEAR_DUP_CONTAINMENT_MIN_INTERSECTION`` shared
+    tokens, ``FACT_NEAR_DUP_CONTAINMENT_MIN_SHORTER`` tokens on the shorter side,
+    and ``containment >= FACT_NEAR_DUP_CONTAINMENT_THRESHOLD``) admit the pair
+    at ``FACT_NEAR_DUP_ARBITRATE_OVERLAP`` so a short phrase never receives a
+    misleading 1.0 score or outranks genuine paraphrases.
+    """
+    left_set, right_set = set(left), set(right)
+    if not left_set or not right_set:
+        return 0.0, 0.0, 0.0
+    inter = len(left_set & right_set)
+    if inter == 0:
+        return 0.0, 0.0, 0.0
+    dice = 2 * inter / (len(left_set) + len(right_set))
+    shorter = min(len(left_set), len(right_set))
+    containment = inter / shorter
+    if dice >= FACT_NEAR_DUP_ARBITRATE_OVERLAP:
+        return dice, dice, containment
+    if (
+        inter >= FACT_NEAR_DUP_CONTAINMENT_MIN_INTERSECTION
+        and shorter >= FACT_NEAR_DUP_CONTAINMENT_MIN_SHORTER
+        and containment >= FACT_NEAR_DUP_CONTAINMENT_THRESHOLD
+    ):
+        return FACT_NEAR_DUP_ARBITRATE_OVERLAP, dice, containment
+    return dice, dice, containment
+
+
+def near_dup_similarity(left: list[str], right: list[str]) -> float:
+    """FTS5 near-duplicate nomination score using Dice with guarded containment admission.
+
+    Nomination only: hits still go to LLM arbitration (``FactDedupResolver``)
+    and never cause irreversible auto-discard.
+    """
+    return _near_dup_components(left, right)[0]
 
 
 # Bootstraps the per-instance engine-lock guard for instances built through
@@ -876,36 +965,38 @@ class TimeIndexedMemory:
             )
 
     def store_conversation(self, event_id, messages, lanlan_name, timestamp=None):
-        self._assert_timeindex_writable(lanlan_name)
-        # Ensure the database engine and path exist.
-        if not self._ensure_engine_exists(lanlan_name):
-            logger.error(f"严重错误：无法为角色 {lanlan_name} 创建任何数据库连接")
-            return
+        with self._get_engine_lock(lanlan_name):
+            self._assert_timeindex_writable(lanlan_name)
+            # Ensure the database engine and path exist.
+            if not self._ensure_engine_exists(lanlan_name):
+                logger.error(f"严重错误：无法为角色 {lanlan_name} 创建任何数据库连接")
+                return
 
-        if timestamp is None:
-            timestamp = datetime.now()
+            if not messages:
+                return
 
-        db_path = self.db_paths[lanlan_name]
-        uri_path = db_path.replace("\\", "/")
-        connection_string = f"sqlite:///{uri_path}"
+            if timestamp is None:
+                timestamp = datetime.now()
 
-        original_table = self._validate_table_name(TIME_ORIGINAL_TABLE_NAME)
-
-        origin_history = SQLChatMessageHistory(
-            connection_string=connection_string,
-            session_id=event_id,
-            table_name=original_table,
-        )
-
-        origin_history.add_messages(messages)
-        # NOTE: compressed table writes are deprecated; the fact/reflection layer replaces their functionality.
-
-        with self.engines[lanlan_name].connect() as conn:
-            conn.execute(
-                text(f"UPDATE {original_table} SET timestamp = :timestamp WHERE session_id = :session_id"),
-                {"timestamp": timestamp, "session_id": event_id}
-            )
-            conn.commit()
+            original_table = self._validate_table_name(TIME_ORIGINAL_TABLE_NAME)
+            rows = [
+                {
+                    "session_id": event_id,
+                    "message": SQLChatMessageHistory.serialize_message(msg),
+                    "timestamp": timestamp,
+                }
+                for msg in messages
+            ]
+            # NOTE: compressed table writes are deprecated; the fact/reflection layer replaces their functionality.
+            with self.engines[lanlan_name].connect() as conn:
+                conn.execute(
+                    text(
+                        f"INSERT INTO {original_table} (session_id, message, timestamp) "
+                        "VALUES (:session_id, :message, :timestamp)"
+                    ),
+                    rows,
+                )
+                conn.commit()
 
     async def astore_conversation(self, event_id, messages, lanlan_name, timestamp=None):
         await asyncio.to_thread(
@@ -1168,34 +1259,118 @@ class TimeIndexedMemory:
         store_conversation triggers table creation. The read path is readonly;
         reads are allowed even in maintenance mode.
         """
-        try:
-            if not self._ensure_engine_exists(lanlan_name, readonly=True):
-                return []
-        except MaintenanceModeError as exc:
-            logger.debug(f"[TimeIndexedMemory] 维护态跳过读取 {lanlan_name} 的历史对话: {exc}")
-            return []
         table_name = self._validate_table_name(TIME_ORIGINAL_TABLE_NAME)
-        try:
-            sql = (
-                f"SELECT timestamp, session_id, message FROM {table_name} "
-                f"WHERE timestamp BETWEEN :start_time AND :end_time "
-                f"ORDER BY timestamp ASC"
-            )
-            params: dict = {"start_time": start_time, "end_time": end_time}
-            if limit_rows is not None and limit_rows > 0:
-                sql += " LIMIT :limit_rows"
-                params["limit_rows"] = int(limit_rows)
-            with self.engines[lanlan_name].connect() as conn:
-                result = conn.execute(text(sql), params)
-                return result.fetchall()
-        except Exception as e:
-            logger.warning(f"[TimeIndexedMemory] 按时间范围读取原始对话失败: {e}")
-            return []
+        sql = (
+            f"SELECT timestamp, session_id, message FROM {table_name} "
+            f"WHERE timestamp BETWEEN :start_time AND :end_time "
+            f"ORDER BY timestamp ASC"
+        )
+        params: dict = {"start_time": start_time, "end_time": end_time}
+        if limit_rows is not None and limit_rows > 0:
+            sql += " LIMIT :limit_rows"
+            params["limit_rows"] = int(limit_rows)
+        # Hold the per-character engine lock across engine lookup and query lifetime
+        # so concurrent disposal/rebuild cannot tear down the engine mid-read.
+        with self._get_engine_lock(lanlan_name):
+            try:
+                if not self._ensure_engine_exists(lanlan_name, readonly=True):
+                    return []
+            except MaintenanceModeError as exc:
+                logger.debug(f"[TimeIndexedMemory] 维护态跳过读取 {lanlan_name} 的历史对话: {exc}")
+                return []
+            try:
+                with self.engines[lanlan_name].connect() as conn:
+                    result = conn.execute(text(sql), params)
+                    return result.fetchall()
+            except Exception as e:
+                logger.warning(f"[TimeIndexedMemory] 按时间范围读取原始对话失败: {e}")
+                return []
 
     async def aretrieve_original_by_timeframe(self, lanlan_name, start_time, end_time, limit_rows: int | None = None):
         return await asyncio.to_thread(
             self.retrieve_original_by_timeframe, lanlan_name, start_time, end_time, limit_rows
         )
+
+    def retrieve_latest_original_since(self, lanlan_name, start_time, limit_rows: int) -> list:
+        """The newest ``limit_rows`` raw rows from ``start_time`` on, oldest first.
+
+        ``retrieve_original_by_timeframe`` applies its LIMIT to an ascending scan,
+        so a long window hands back its OLDEST rows. A caller that wants what was
+        said lately needs the other end. Returns ``[(timestamp, session_id,
+        message), ...]``, ``[]`` when the character has no database. A failed read
+        raises, so a caller can tell it from a character with nothing to read.
+        """
+        if limit_rows < 1:
+            raise ValueError("limit_rows must be greater than zero")
+        table_name = self._validate_table_name(TIME_ORIGINAL_TABLE_NAME)
+        # Held for the whole read: see retrieve_latest_assistant_texts.
+        with self._get_engine_lock(lanlan_name):
+            if not self._ensure_engine_exists(lanlan_name, readonly=True):
+                return []
+            with self.engines[lanlan_name].connect() as conn:
+                rows = conn.execute(
+                    text(
+                        f"SELECT timestamp, session_id, message FROM {table_name} "
+                        "WHERE timestamp >= :start_time "
+                        "ORDER BY timestamp DESC, rowid DESC LIMIT :limit_rows"
+                    ),
+                    {"start_time": start_time, "limit_rows": int(limit_rows)},
+                ).fetchall()
+        rows.reverse()
+        return rows
+
+    async def aretrieve_latest_original_since(self, lanlan_name, start_time, limit_rows: int) -> list:
+        return await asyncio.to_thread(
+            self.retrieve_latest_original_since, lanlan_name, start_time, limit_rows
+        )
+
+    def get_original_source_evidence(self, lanlan_name: str, source_ids: list[str]) -> dict[str, tuple[str, int | float]]:
+        """Read original role/time evidence by identity, without interpreting message text."""
+        if not source_ids:
+            return {}
+        from memory.long_term_sync import original_message_source
+        from memory.message_sources import is_theater_memory_message
+        import re
+        wanted = {
+            value
+            for value in source_ids
+            if isinstance(value, str) and re.fullmatch(r'(?:sync:[0-9a-f]{32}|desktop:[0-9a-f]{64})', value)
+        }
+        if not wanted:
+            return {}
+        table = self._validate_table_name(TIME_ORIGINAL_TABLE_NAME)
+        found = {}
+        ordered = sorted(wanted)
+        # Legacy hashes are derived from originals rather than embedded in them.
+        batches = [None] if any(value.startswith('desktop:') for value in wanted) else [
+            ordered[offset:offset + 32] for offset in range(0, len(ordered), 32)]
+        with self._get_engine_lock(lanlan_name):
+            if not self._ensure_engine_exists(lanlan_name, readonly=True):
+                return {}
+            with self.engines[lanlan_name].connect() as connection:
+                for batch in batches:
+                    params = {f'source_{index}': f'%{value[5:]}%' for index, value in enumerate(batch or [])}
+                    condition = ' WHERE ' + ' OR '.join(f'message LIKE :{key}' for key in params) if params else ''
+                    rows = connection.execute(text(f'SELECT timestamp,session_id,message FROM {table}{condition}'), params)
+                    for original_time, session_id, serialized in rows:
+                        try:
+                            stored = json.loads(serialized)
+                        except (ValueError, TypeError):
+                            # JSONDecodeError subclasses ValueError; this also catches Python 3.11+ int-digit limit ValueError.
+                            continue
+                        if (not isinstance(stored, dict) or stored.get('type') not in ('human', 'ai')
+                                or is_theater_memory_message(stored)):
+                            continue
+                        try:
+                            identity, at = original_message_source(stored, session_id, original_time)
+                        except (TypeError, ValueError):
+                            continue
+                        if identity in wanted and at is not None:
+                            found.setdefault(identity, set()).add((stored['type'], at))
+        return {identity: next(iter(times)) for identity, times in found.items() if len(times) == 1}
+
+    async def aget_original_source_evidence(self, lanlan_name: str, source_ids: list[str]) -> dict[str, tuple[str, int | float]]:
+        return await asyncio.to_thread(self.get_original_source_evidence, lanlan_name, source_ids)
 
     def retrieve_latest_assistant_texts(
         self,
@@ -1305,6 +1480,7 @@ class TimeIndexedMemory:
 
         cursor: tuple[object, int] | None = None
         records: list[tuple[str, str | None]] = []
+        record_timestamps: list[datetime | None] = []
         skipped_row_count = 0
         scanned_row_count = 0
         scan_budget = max(
@@ -1376,6 +1552,7 @@ class TimeIndexedMemory:
                     skipped_row_count += 1
                     continue
                 records.append(assistant_record)
+                record_timestamps.append(_coerce_row_timestamp(key[0]))
                 if len(records) >= limit:
                     break
             cursor = (keys[-1][0], int(keys[-1][1]))
@@ -1391,11 +1568,13 @@ class TimeIndexedMemory:
                 )
 
         records.reverse()
+        record_timestamps.reverse()
         return LatestAssistantTexts(
             [message for message, _response_id in records],
             True,
             skipped_row_count,
             [response_id for _message, response_id in records],
+            record_timestamps,
         )
 
     async def aretrieve_latest_assistant_texts(
@@ -1683,80 +1862,96 @@ class TimeIndexedMemory:
         full-string match. Feeding it space-separated n-grams puts the
         tokenization under our control and keeps the dependency at zero.
         """
-        if not self._ensure_engine_exists(lanlan_name, readonly=readonly):
-            return False
-        if readonly:
+        with self._get_engine_lock(lanlan_name):
+            if not self._ensure_engine_exists(lanlan_name, readonly=readonly):
+                return False
+            if readonly:
+                try:
+                    with self.engines[lanlan_name].connect() as conn:
+                        result = conn.execute(
+                            text(
+                                "SELECT name FROM sqlite_master "
+                                "WHERE type='table' AND name = :table_name"
+                            ),
+                            {"table_name": self.FACTS_FTS_TABLE},
+                        )
+                        return result.fetchone() is not None
+                except Exception as e:
+                    logger.debug(f"[TimeIndexedMemory] 只读检查 FTS5 表失败: {e}")
+                    return False
+            self._assert_timeindex_writable(lanlan_name)
             try:
                 with self.engines[lanlan_name].connect() as conn:
-                    result = conn.execute(
-                        text(
-                            "SELECT name FROM sqlite_master "
-                            "WHERE type='table' AND name = :table_name"
-                        ),
-                        {"table_name": self.FACTS_FTS_TABLE},
-                    )
-                    return result.fetchone() is not None
+                    # fact_id must be UNINDEXED: otherwise the Latin token 'fact' in an OR query
+                    # matches every row's id column and turns the candidate set into the entire table.
+                    conn.execute(text(
+                        f"CREATE VIRTUAL TABLE IF NOT EXISTS {self.FACTS_FTS_TABLE} "
+                        f"USING fts5(fact_id UNINDEXED, content, tokenize='unicode61')"
+                    ))
+                    conn.execute(text(
+                        f"CREATE TABLE IF NOT EXISTS {self.FACTS_FTS_META_TABLE} "
+                        f"(key TEXT PRIMARY KEY, value TEXT)"
+                    ))
+                    for legacy in self._LEGACY_FACTS_FTS_TABLES:
+                        conn.execute(text(f"DROP TABLE IF EXISTS {legacy}"))
+                    conn.commit()
+                return True
             except Exception as e:
-                logger.debug(f"[TimeIndexedMemory] 只读检查 FTS5 表失败: {e}")
+                logger.warning(f"[TimeIndexedMemory] 创建 FTS5 表失败: {e}")
                 return False
-        self._assert_timeindex_writable(lanlan_name)
-        try:
-            with self.engines[lanlan_name].connect() as conn:
-                # fact_id must be UNINDEXED: otherwise the Latin token 'fact' in an OR query
-                # matches every row's id column and turns the candidate set into the entire table.
-                conn.execute(text(
-                    f"CREATE VIRTUAL TABLE IF NOT EXISTS {self.FACTS_FTS_TABLE} "
-                    f"USING fts5(fact_id UNINDEXED, content, tokenize='unicode61')"
-                ))
-                conn.execute(text(
-                    f"CREATE TABLE IF NOT EXISTS {self.FACTS_FTS_META_TABLE} "
-                    f"(key TEXT PRIMARY KEY, value TEXT)"
-                ))
-                for legacy in self._LEGACY_FACTS_FTS_TABLES:
-                    conn.execute(text(f"DROP TABLE IF EXISTS {legacy}"))
-                conn.commit()
-            return True
-        except Exception as e:
-            logger.warning(f"[TimeIndexedMemory] 创建 FTS5 表失败: {e}")
-            return False
 
     async def a_ensure_fts_table(self, lanlan_name: str) -> None:
         await asyncio.to_thread(self._ensure_fts_table, lanlan_name)
 
-    def index_fact(self, lanlan_name: str, fact_id: str, content: str) -> None:
-        """Insert a fact into the FTS5 index.
+    def index_fact(
+        self, lanlan_name: str, fact_id: str, content: str, *, replace: bool = False,
+    ) -> bool:
+        """Insert (or replace when ``replace=True``) a fact in the FTS5 index.
 
         What lands in the ``content`` column is the token list from
         ``fts_tokens``, space-joined — never the raw fact text. Nothing
         reads this column back as prose (search returns ids), so the
         stored form is free to be whatever makes matching work.
+        Returns True when the index reflects the fact (or already had it in
+        insert mode), False when engine/table was unavailable or DB write failed.
         """
-        self._assert_timeindex_writable(lanlan_name)
-        if not self._ensure_engine_exists(lanlan_name):
-            return
-        if not self._ensure_fts_table(lanlan_name):
-            return
-        stop_names = collect_stop_names(get_config_manager(), lanlan_name)
-        indexed_content = " ".join(fts_tokens(content, stop_names))
-        try:
-            with self.engines[lanlan_name].connect() as conn:
-                # Check for existence first.
-                result = conn.execute(
-                    text(f"SELECT fact_id FROM {self.FACTS_FTS_TABLE} WHERE fact_id = :fid"),
-                    {"fid": fact_id}
-                )
-                if result.fetchone():
-                    return  # Already indexed.
-                conn.execute(
-                    text(f"INSERT INTO {self.FACTS_FTS_TABLE}(fact_id, content) VALUES(:fid, :content)"),
-                    {"fid": fact_id, "content": indexed_content}
-                )
-                conn.commit()
-        except Exception as e:
-            logger.warning(f"[TimeIndexedMemory] 索引事实失败: {e}")
+        with self._get_engine_lock(lanlan_name):
+            self._assert_timeindex_writable(lanlan_name)
+            if not self._ensure_engine_exists(lanlan_name):
+                return False
+            if not self._ensure_fts_table(lanlan_name):
+                return False
+            stop_names = collect_stop_names(get_config_manager(), lanlan_name)
+            indexed_content = " ".join(fts_tokens(content, stop_names))
+            try:
+                with self.engines[lanlan_name].connect() as conn:
+                    if replace:
+                        conn.execute(
+                            text(f"DELETE FROM {self.FACTS_FTS_TABLE} WHERE fact_id = :fid"),
+                            {"fid": fact_id}
+                        )
+                    else:
+                        # Check for existence first.
+                        result = conn.execute(
+                            text(f"SELECT fact_id FROM {self.FACTS_FTS_TABLE} WHERE fact_id = :fid"),
+                            {"fid": fact_id}
+                        )
+                        if result.fetchone():
+                            return True  # Already indexed.
+                    conn.execute(
+                        text(f"INSERT INTO {self.FACTS_FTS_TABLE}(fact_id, content) VALUES(:fid, :content)"),
+                        {"fid": fact_id, "content": indexed_content}
+                    )
+                    conn.commit()
+                return True
+            except Exception as e:
+                logger.warning(f"[TimeIndexedMemory] 索引事实失败: {e}")
+                return False
 
-    async def aindex_fact(self, lanlan_name: str, fact_id: str, content: str) -> None:
-        await asyncio.to_thread(self.index_fact, lanlan_name, fact_id, content)
+    async def aindex_fact(
+        self, lanlan_name: str, fact_id: str, content: str, *, replace: bool = False,
+    ) -> bool:
+        return await asyncio.to_thread(self.index_fact, lanlan_name, fact_id, content, replace=replace)
 
     # ── v1 → v2 index backfill ──────────────────────────────────────────
 
@@ -1773,42 +1968,43 @@ class TimeIndexedMemory:
         never stop. The marker row is.
         """
         try:
-            if not self._ensure_engine_exists(lanlan_name, readonly=True):
-                # Even read-only open fails (the db file does not exist or is currently unreadable): treat this
-                # as 'backfill needed'; the write path creates the database, tables, and marker in one convergent pass.
-                # Treating it as 'no backfill needed' would permanently exclude a character without a database
-                # from backfill, even though this is the normal path for brand-new characters.
-                return True
-            with self.engines[lanlan_name].connect() as conn:
-                present = {
-                    row[0] for row in conn.execute(
-                        text(
-                            "SELECT name FROM sqlite_master "
-                            "WHERE type='table' AND name IN "
-                            "(:meta_table, :fts_table)"
-                        ),
-                        {
-                            "meta_table": self.FACTS_FTS_META_TABLE,
-                            "fts_table": self.FACTS_FTS_TABLE,
-                        },
-                    ).fetchall()
-                }
-                # A marker table without an index table (partial repair / manual restore) means the marker is
-                # wrong: trusting it permanently loses historical rows; the next index_fact only creates
-                # an empty table and inserts the current row.
-                if (
-                    self.FACTS_FTS_META_TABLE not in present
-                    or self.FACTS_FTS_TABLE not in present
-                ):
+            with self._get_engine_lock(lanlan_name):
+                if not self._ensure_engine_exists(lanlan_name, readonly=True):
+                    # Even read-only open fails (the db file does not exist or is currently unreadable): treat this
+                    # as 'backfill needed'; the write path creates the database, tables, and marker in one convergent pass.
+                    # Treating it as 'no backfill needed' would permanently exclude a character without a database
+                    # from backfill, even though this is the normal path for brand-new characters.
                     return True
-                row = conn.execute(
-                    text(
-                        f"SELECT value FROM {self.FACTS_FTS_META_TABLE} "
-                        f"WHERE key = :key"
-                    ),
-                    {"key": self._FTS_BACKFILL_META_KEY},
-                ).fetchone()
-                return row is None
+                with self.engines[lanlan_name].connect() as conn:
+                    present = {
+                        row[0] for row in conn.execute(
+                            text(
+                                "SELECT name FROM sqlite_master "
+                                "WHERE type='table' AND name IN "
+                                "(:meta_table, :fts_table)"
+                            ),
+                            {
+                                "meta_table": self.FACTS_FTS_META_TABLE,
+                                "fts_table": self.FACTS_FTS_TABLE,
+                            },
+                        ).fetchall()
+                    }
+                    # A marker table without an index table (partial repair / manual restore) means the marker is
+                    # wrong: trusting it permanently loses historical rows; the next index_fact only creates
+                    # an empty table and inserts the current row.
+                    if (
+                        self.FACTS_FTS_META_TABLE not in present
+                        or self.FACTS_FTS_TABLE not in present
+                    ):
+                        return True
+                    row = conn.execute(
+                        text(
+                            f"SELECT value FROM {self.FACTS_FTS_META_TABLE} "
+                            f"WHERE key = :key"
+                        ),
+                        {"key": self._FTS_BACKFILL_META_KEY},
+                    ).fetchone()
+                    return row is None
         except MaintenanceModeError:
             raise
         except Exception as e:
@@ -1834,67 +2030,68 @@ class TimeIndexedMemory:
         a crash between the inserts and the marker) costs a rescan, not
         duplicate index entries.
         """
-        self._assert_timeindex_writable(lanlan_name)
-        if not self._ensure_engine_exists(lanlan_name):
-            return None
-        if not self._ensure_fts_table(lanlan_name):
-            return None
-        stop_names = collect_stop_names(get_config_manager(), lanlan_name)
-        try:
-            with self.engines[lanlan_name].connect() as conn:
-                indexed = {
-                    r[0] for r in conn.execute(
-                        text(f"SELECT fact_id FROM {self.FACTS_FTS_TABLE}")
-                    ).fetchall()
-                }
-                # Deduplicate input by fact_id (prefer active rows, which appear first in rows):
-                # an interrupted archive commit can leave the same id in both facts.json and
-                # facts_archive.json. FTS has no uniqueness constraint, so inserting both consumes
-                # two candidate slots and pushes actual near-duplicates out of the window.
-                # Include the type in deduplication keys: id 1 and '1' intentionally identify distinct rows here
-                # (_speaker_trust_fact_id also tags types); merging them permanently excludes
-                # one row from near-duplicate retrieval.
-                seen: set[tuple[str, object]] = set()
-                payload = []
-                for fact_id, content in rows:
-                    try:
-                        key = (type(fact_id).__name__, fact_id)
-                        skip = fact_id is None or fact_id in indexed or key in seen
-                    except TypeError:
-                        # Unhashable ids (list / dict): the caller already filters via _readable_fact_id;
-                        # this is a second defense. A malformed row must not abort the whole
-                        # backfill and prevent the marker from ever being written.
-                        continue
-                    if skip:
-                        continue
-                    seen.add(key)
-                    payload.append({
-                        "fid": fact_id,
-                        "content": " ".join(fts_tokens(content, stop_names)),
-                    })
-                if payload:
+        with self._get_engine_lock(lanlan_name):
+            self._assert_timeindex_writable(lanlan_name)
+            if not self._ensure_engine_exists(lanlan_name):
+                return None
+            if not self._ensure_fts_table(lanlan_name):
+                return None
+            stop_names = collect_stop_names(get_config_manager(), lanlan_name)
+            try:
+                with self.engines[lanlan_name].connect() as conn:
+                    indexed = {
+                        r[0] for r in conn.execute(
+                            text(f"SELECT fact_id FROM {self.FACTS_FTS_TABLE}")
+                        ).fetchall()
+                    }
+                    # Deduplicate input by fact_id (prefer active rows, which appear first in rows):
+                    # an interrupted archive commit can leave the same id in both facts.json and
+                    # facts_archive.json. FTS has no uniqueness constraint, so inserting both consumes
+                    # two candidate slots and pushes actual near-duplicates out of the window.
+                    # Include the type in deduplication keys: id 1 and '1' intentionally identify distinct rows here
+                    # (_speaker_trust_fact_id also tags types); merging them permanently excludes
+                    # one row from near-duplicate retrieval.
+                    seen: set[tuple[str, object]] = set()
+                    payload = []
+                    for fact_id, content in rows:
+                        try:
+                            key = (type(fact_id).__name__, fact_id)
+                            skip = fact_id is None or fact_id in indexed or key in seen
+                        except TypeError:
+                            # Unhashable ids (list / dict): the caller already filters via _readable_fact_id;
+                            # this is a second defense. A malformed row must not abort the whole
+                            # backfill and prevent the marker from ever being written.
+                            continue
+                        if skip:
+                            continue
+                        seen.add(key)
+                        payload.append({
+                            "fid": fact_id,
+                            "content": " ".join(fts_tokens(content, stop_names)),
+                        })
+                    if payload:
+                        conn.execute(
+                            text(
+                                f"INSERT INTO {self.FACTS_FTS_TABLE}(fact_id, content) "
+                                f"VALUES(:fid, :content)"
+                            ),
+                            payload,
+                        )
                     conn.execute(
                         text(
-                            f"INSERT INTO {self.FACTS_FTS_TABLE}(fact_id, content) "
-                            f"VALUES(:fid, :content)"
+                            f"INSERT OR REPLACE INTO {self.FACTS_FTS_META_TABLE}"
+                            f"(key, value) VALUES(:key, :value)"
                         ),
-                        payload,
+                        {
+                            "key": self._FTS_BACKFILL_META_KEY,
+                            "value": datetime.now().isoformat(),
+                        },
                     )
-                conn.execute(
-                    text(
-                        f"INSERT OR REPLACE INTO {self.FACTS_FTS_META_TABLE}"
-                        f"(key, value) VALUES(:key, :value)"
-                    ),
-                    {
-                        "key": self._FTS_BACKFILL_META_KEY,
-                        "value": datetime.now().isoformat(),
-                    },
-                )
-                conn.commit()
-                return len(payload)
-        except Exception as e:
-            logger.warning(f"[TimeIndexedMemory] 回填 FTS 索引失败: {e}")
-            return None
+                    conn.commit()
+                    return len(payload)
+            except Exception as e:
+                logger.warning(f"[TimeIndexedMemory] 回填 FTS 索引失败: {e}")
+                return None
 
     def replace_fact_index(self, lanlan_name: str, rows: list[tuple[object, str]]) -> None:
         """Replace only derived fact-search rows after an authoritative snapshot.
@@ -1902,23 +2099,24 @@ class TimeIndexedMemory:
         Failures propagate to the memory owner's file rollback and event replay.
         Conversation/archive tables and their ordering remain untouched.
         """
-        self._assert_timeindex_writable(lanlan_name)
-        if not self._ensure_fts_table(lanlan_name):
-            raise OSError('fact_search_index_unavailable')
-        stop_names = collect_stop_names(get_config_manager(), lanlan_name)
-        seen = set()
-        payload = []
-        for fact_id, content in rows:
-            key = (type(fact_id).__name__, fact_id)
-            if key not in seen:
-                seen.add(key)
-                payload.append({'fid': fact_id, 'content': ' '.join(fts_tokens(content, stop_names))})
-        with self.engines[lanlan_name].begin() as conn:
-            conn.execute(text(f'DELETE FROM {self.FACTS_FTS_TABLE}'))
-            if payload:
-                conn.execute(text(f'INSERT INTO {self.FACTS_FTS_TABLE}(fact_id, content) VALUES(:fid, :content)'), payload)
-            conn.execute(text(f'INSERT OR REPLACE INTO {self.FACTS_FTS_META_TABLE}(key, value) VALUES(:key, :value)'),
-                         {'key': self._FTS_BACKFILL_META_KEY, 'value': datetime.now().isoformat()})
+        with self._get_engine_lock(lanlan_name):
+            self._assert_timeindex_writable(lanlan_name)
+            if not self._ensure_fts_table(lanlan_name):
+                raise OSError('fact_search_index_unavailable')
+            stop_names = collect_stop_names(get_config_manager(), lanlan_name)
+            seen = set()
+            payload = []
+            for fact_id, content in rows:
+                key = (type(fact_id).__name__, fact_id)
+                if key not in seen:
+                    seen.add(key)
+                    payload.append({'fid': fact_id, 'content': ' '.join(fts_tokens(content, stop_names))})
+            with self.engines[lanlan_name].begin() as conn:
+                conn.execute(text(f'DELETE FROM {self.FACTS_FTS_TABLE}'))
+                if payload:
+                    conn.execute(text(f'INSERT INTO {self.FACTS_FTS_TABLE}(fact_id, content) VALUES(:fid, :content)'), payload)
+                conn.execute(text(f'INSERT OR REPLACE INTO {self.FACTS_FTS_META_TABLE}(key, value) VALUES(:key, :value)'),
+                             {'key': self._FTS_BACKFILL_META_KEY, 'value': datetime.now().isoformat()})
 
     async def abackfill_fact_index(
         self, lanlan_name: str, rows: list[tuple[object, str]],
@@ -1932,60 +2130,63 @@ class TimeIndexedMemory:
     ) -> list[tuple[str, float]]:
         """Find textually near-duplicate facts. Returns [(fact_id, overlap), ...].
 
-        ``overlap`` is the ``token_overlap`` Dice score in 0.0..1.0,
-        sorted descending — the *higher*, the more alike. (The predecessor
-        ``search_facts`` returned raw bm25(), which runs the other way and
-        has no fixed scale; the rename is there so no caller can keep the
-        old comparison and silently invert its meaning.)
+        ``overlap`` is the ``near_dup_similarity`` score in 0.0..1.0
+        (true Dice when >= ``FACT_NEAR_DUP_ARBITRATE_OVERLAP``, or the admission
+        floor ``FACT_NEAR_DUP_ARBITRATE_OVERLAP`` for guarded containment hits),
+        sorted descending by ``(score, dice, containment)`` — the *higher*,
+        the more alike. (The predecessor ``search_facts`` returned raw bm25(),
+        which runs the other way and has no fixed scale; the rename is there so
+        no caller can keep the old comparison and silently invert its meaning.)
 
         FTS5 does the retrieval: an OR over the query's tokens, ranked by
         bm25 and cut at ``limit``, so a large history doesn't have to be
         scored row by row in Python. The returned score is then computed
         from the stored token lists, which is what the caller thresholds.
         """
-        try:
-            if not self._ensure_engine_exists(lanlan_name, readonly=True):
+        with self._get_engine_lock(lanlan_name):
+            try:
+                if not self._ensure_engine_exists(lanlan_name, readonly=True):
+                    return []
+                if not self._ensure_fts_table(lanlan_name, readonly=True):
+                    return []
+            except MaintenanceModeError as exc:
+                logger.debug(f"[TimeIndexedMemory] 维护态跳过搜索 {lanlan_name} 的 FTS 索引初始化: {exc}")
                 return []
-            if not self._ensure_fts_table(lanlan_name, readonly=True):
+            stop_names = collect_stop_names(get_config_manager(), lanlan_name)
+            query_tokens = fts_tokens(query, stop_names)
+            if not query_tokens:
+                # Nothing remains after folding + stripping, probably a name-only query; prevent FTS5
+                # from raising a syntax error on an empty query.
                 return []
-        except MaintenanceModeError as exc:
-            logger.debug(f"[TimeIndexedMemory] 维护态跳过搜索 {lanlan_name} 的 FTS 索引初始化: {exc}")
-            return []
-        stop_names = collect_stop_names(get_config_manager(), lanlan_name)
-        query_tokens = fts_tokens(query, stop_names)
-        if not query_tokens:
-            # Nothing remains after folding + stripping, probably a name-only query; prevent FTS5
-            # from raising a syntax error on an empty query.
-            return []
-        try:
-            # Quote each token separately: FTS5 Boolean keywords (AND / OR / NOT) in bare
-            # term positions become operators, and Latin tokens may happen to be these words.
-            # Tokens cannot contain `"` (fts_tokens strips it first), so their own contents cannot
-            # terminate the quotes. OR joining addresses issue #2703: AND semantics
-            # require a rewritten sentence to contain **all** original tokens; one changed word gives zero matches,
-            # making the near-duplicate gate ineffective for any rewrite.
-            fts_query = ' OR '.join(
-                f'"{t}"' for t in dict.fromkeys(query_tokens)
-            )
-            with self.engines[lanlan_name].connect() as conn:
-                result = conn.execute(
-                    text(
-                        f"SELECT fact_id, content, bm25({self.FACTS_FTS_TABLE}) as score "
-                        f"FROM {self.FACTS_FTS_TABLE} "
-                        f'WHERE {self.FACTS_FTS_TABLE} MATCH :query '
-                        f"ORDER BY score LIMIT :limit"
-                    ),
-                    {"query": fts_query, "limit": limit}
+            try:
+                # Quote each token separately: FTS5 Boolean keywords (AND / OR / NOT) in bare
+                # term positions become operators, and Latin tokens may happen to be these words.
+                # Tokens cannot contain `"` (fts_tokens strips it first), so their own contents cannot
+                # terminate the quotes. OR joining addresses issue #2703: AND semantics
+                # require a rewritten sentence to contain **all** original tokens; one changed word gives zero matches,
+                # making the near-duplicate gate ineffective for any rewrite.
+                fts_query = ' OR '.join(
+                    f'"{t}"' for t in dict.fromkeys(query_tokens)
                 )
-                scored = [
-                    (row[0], token_overlap(query_tokens, str(row[1] or '').split()))
-                    for row in result.fetchall()
-                ]
-            scored.sort(key=lambda item: item[1], reverse=True)
-            return scored
-        except Exception as e:
-            logger.debug(f"[TimeIndexedMemory] FTS5 搜索失败（可能是查询为空或语法）: {e}")
-            return []
+                with self.engines[lanlan_name].connect() as conn:
+                    result = conn.execute(
+                        text(
+                            f"SELECT fact_id, content, bm25({self.FACTS_FTS_TABLE}) as score "
+                            f"FROM {self.FACTS_FTS_TABLE} "
+                            f'WHERE {self.FACTS_FTS_TABLE} MATCH :query '
+                            f"ORDER BY score LIMIT :limit"
+                        ),
+                        {"query": fts_query, "limit": limit}
+                    )
+                    scored_detail = [
+                        (row[0], *_near_dup_components(query_tokens, str(row[1] or '').split()))
+                        for row in result.fetchall()
+                    ]
+            except Exception as e:
+                logger.debug(f"[TimeIndexedMemory] FTS5 搜索失败（可能是查询为空或语法）: {e}")
+                return []
+        scored_detail.sort(key=lambda item: (item[1], item[2], item[3]), reverse=True)
+        return [(fid, score) for fid, score, _, _ in scored_detail]
 
     async def asearch_similar_facts(
         self, lanlan_name: str, query: str, limit: int = 10,
@@ -2002,32 +2203,33 @@ class TimeIndexedMemory:
         ``strict`` is used by privacy erasure: any inability to confirm the
         deletion must abort before the authoritative JSON rows are removed.
         """
-        self._assert_timeindex_writable(lanlan_name)
-        if not self._ensure_engine_exists(lanlan_name):
-            if strict:
-                raise RuntimeError(
-                    f"Unable to initialize time index for {lanlan_name}"
-                )
-            return
-        if not self._ensure_fts_table(lanlan_name):
-            if strict:
-                raise RuntimeError(
-                    f"Unable to initialize facts FTS index for {lanlan_name}"
-                )
-            return
-        try:
-            with self.engines[lanlan_name].connect() as conn:
-                conn.execute(
-                    text(f"DELETE FROM {self.FACTS_FTS_TABLE} WHERE fact_id = :fid"),
-                    {"fid": fact_id}
-                )
-                conn.commit()
-        except Exception as e:
-            if strict:
-                raise RuntimeError(
-                    f"Unable to delete fact {fact_id} from FTS index"
-                ) from e
-            logger.warning(f"[TimeIndexedMemory] 删除 FTS5 索引失败: {e}")
+        with self._get_engine_lock(lanlan_name):
+            self._assert_timeindex_writable(lanlan_name)
+            if not self._ensure_engine_exists(lanlan_name):
+                if strict:
+                    raise RuntimeError(
+                        f"Unable to initialize time index for {lanlan_name}"
+                    )
+                return
+            if not self._ensure_fts_table(lanlan_name):
+                if strict:
+                    raise RuntimeError(
+                        f"Unable to initialize facts FTS index for {lanlan_name}"
+                    )
+                return
+            try:
+                with self.engines[lanlan_name].connect() as conn:
+                    conn.execute(
+                        text(f"DELETE FROM {self.FACTS_FTS_TABLE} WHERE fact_id = :fid"),
+                        {"fid": fact_id}
+                    )
+                    conn.commit()
+            except Exception as e:
+                if strict:
+                    raise RuntimeError(
+                        f"Unable to delete fact {fact_id} from FTS index"
+                    ) from e
+                logger.warning(f"[TimeIndexedMemory] 删除 FTS5 索引失败: {e}")
 
     async def adelete_fact_from_index(
         self, lanlan_name: str, fact_id: str, *, strict: bool = False,
@@ -2038,3 +2240,57 @@ class TimeIndexedMemory:
             fact_id,
             strict=strict,
         )
+
+    def rebuild_fact_index(
+        self, lanlan_name: str, facts: list[dict],
+    ) -> int:
+        """Atomically rebuild ``facts_fts_v2`` for ``lanlan_name`` from ``facts``.
+
+        Used after snapshot restore so restored, un-archived, or reverted facts
+        immediately match the on-disk ``facts.json`` state for near-duplicate
+        checks (instead of retaining stale pre-restore tokens or missing deleted rows).
+        """
+        with self._get_engine_lock(lanlan_name):
+            self._assert_timeindex_writable(lanlan_name)
+            if not self._ensure_engine_exists(lanlan_name):
+                return 0
+            if not self._ensure_fts_table(lanlan_name):
+                return 0
+            stop_names = collect_stop_names(get_config_manager(), lanlan_name)
+            rows: list[tuple[object, str]] = []
+            seen_ids: set[tuple[type, object]] = set()
+            for f in facts:
+                if not isinstance(f, dict):
+                    continue
+                fid = f.get("id")
+                if not isinstance(fid, (str, int, float)) or isinstance(fid, bool) or fid == "":
+                    continue
+                content = str(f.get("text") or "").strip()
+                if not content:
+                    continue
+                dedup_key = (type(fid), fid)
+                if dedup_key in seen_ids:
+                    continue
+                seen_ids.add(dedup_key)
+                rows.append((fid, " ".join(fts_tokens(content, stop_names))))
+            try:
+                with self.engines[lanlan_name].connect() as conn:
+                    conn.execute(text(f"DELETE FROM {self.FACTS_FTS_TABLE}"))
+                    for fid, indexed_content in rows:
+                        conn.execute(
+                            text(
+                                f"INSERT INTO {self.FACTS_FTS_TABLE}(fact_id, content) "
+                                "VALUES(:fid, :content)"
+                            ),
+                            {"fid": fid, "content": indexed_content},
+                        )
+                    conn.commit()
+                return len(rows)
+            except Exception as e:
+                logger.warning(f"[TimeIndexedMemory] 重建 FTS5 索引失败: {e}")
+                return 0
+
+    async def arebuild_fact_index(
+        self, lanlan_name: str, facts: list[dict],
+    ) -> int:
+        return await asyncio.to_thread(self.rebuild_fact_index, lanlan_name, facts)

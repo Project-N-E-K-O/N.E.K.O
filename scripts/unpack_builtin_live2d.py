@@ -23,7 +23,7 @@ from pathlib import Path, PurePosixPath
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ASSETS_ROOT = PROJECT_ROOT / "assets"
 STATIC_ROOT = PROJECT_ROOT / "static"
-MODELS = ("yui-origin", "yui-lolita")
+MODELS = ("yui-origin", "yui-lolita", "yui-sister")
 COMPLETE_MARKER = ".unpacked"
 REQUIRED_FILES = (
     "{model}.moc3",

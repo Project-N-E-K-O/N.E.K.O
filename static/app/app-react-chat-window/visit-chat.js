@@ -146,6 +146,7 @@
     }
 
     var compactGeometryRefreshTimer = 0;
+    var catModelReturnProbe = { visitId: '', catgirl: '' };
 
     function render() {
         if (typeof I.renderWindow === 'function') I.renderWindow();
@@ -225,10 +226,10 @@
         }
     }
 
-    async function api(method, path, body) {
+    async function api(method, path, body, signal) {
         var send = async function () {
             var headers = Object.assign({}, await mutationHeaders(false));
-            var init = { method: method, cache: 'no-store', headers: headers };
+            var init = { method: method, cache: 'no-store', headers: headers, signal: signal };
             if (body !== undefined) {
                 headers['Content-Type'] = 'application/json';
                 init.body = JSON.stringify(body);
@@ -243,7 +244,7 @@
                 // 然后只重放一次原请求。
                 var refreshed = await mutationHeaders(true);
                 var retryHeaders = Object.assign({}, refreshed);
-                var retryInit = { method: method, cache: 'no-store', headers: retryHeaders };
+                var retryInit = { method: method, cache: 'no-store', headers: retryHeaders, signal: signal };
                 if (body !== undefined) {
                     retryHeaders['Content-Type'] = 'application/json';
                     retryInit.body = JSON.stringify(body);
@@ -300,6 +301,7 @@
     }
 
     function openDialog(spec) {
+        var returnFocus = document.activeElement;
         var overlay = document.createElement('div');
         overlay.className = 'visit-dialog-overlay';
         var dialog = document.createElement('div');
@@ -309,11 +311,14 @@
         // 宿主页弹窗在 React 根之外：登记成 Electron 透明窗的原生命中岛（与小剧场弹窗同一套）
         dialog.setAttribute('data-compact-geometry-owner', 'surface');
         dialog.setAttribute('data-compact-geometry-item', 'visitDialog');
-        var title = document.createElement('div');
-        title.className = 'visit-dialog-title';
-        title.textContent = spec.title || '';
-        dialog.setAttribute('aria-label', spec.title || '');
-        dialog.appendChild(title);
+        var titleText = spec.title || '';
+        if (titleText) {
+            var title = document.createElement('div');
+            title.className = 'visit-dialog-title';
+            title.textContent = titleText;
+            dialog.appendChild(title);
+        }
+        dialog.setAttribute('aria-label', spec.ariaLabel || titleText || '');
         var linesBox = document.createElement('div');
         linesBox.className = 'visit-dialog-lines';
         dialog.appendChild(linesBox);
@@ -332,11 +337,19 @@
                 if (handle.closed) return;
                 handle.closed = true;
                 if (typeof document.removeEventListener === 'function') document.removeEventListener('keydown', onKeydown, true);
+                var active = document.activeElement;
+                var shouldRestoreFocus = !active || active === document.body
+                    || (typeof dialog.contains === 'function' && dialog.contains(active))
+                    || focusableElements().indexOf(active) !== -1;
                 if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
                 releaseInteractive();
                 refreshCompactGeometry();
                 var index = openDialogs.indexOf(handle);
                 if (index >= 0) openDialogs.splice(index, 1);
+                if (shouldRestoreFocus && returnFocus && typeof returnFocus.focus === 'function'
+                        && (returnFocus.isConnected === undefined || returnFocus.isConnected)) {
+                    try { returnFocus.focus({ preventScroll: true }); } catch (_) { /* noop */ }
+                }
                 settle(value === undefined ? null : value);
             },
             setLines: function (lines) {
@@ -373,11 +386,46 @@
                 if (event.target === overlay) handle.close(null);
             });
         }
-        // 焦点留在对话框后面的页面上时 overlay 收不到按键：Escape 挂在 document 上（只认最上面那个对话框）
+        function focusableElements() {
+            if (typeof dialog.querySelectorAll === 'function') {
+                return Array.prototype.slice.call(dialog.querySelectorAll(
+                    'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), '
+                    + 'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+                ));
+            }
+            return Array.prototype.slice.call(actions.children || []).filter(function (element) {
+                return !element.disabled && typeof element.focus === 'function';
+            });
+        }
+        function commonModalIsAbove() {
+            if (typeof document.querySelectorAll !== 'function') return false;
+            return Array.prototype.slice.call(document.querySelectorAll('.modal-overlay')).some(function (element) {
+                return element && element.hidden !== true
+                    && (!element.style || element.style.display !== 'none');
+            });
+        }
+        // 焦点留在对话框后面的页面上时 overlay 收不到按键：键盘处理挂在 document 上（只认最上面那个对话框）
         function onKeydown(event) {
-            if (event.key !== 'Escape' || spec.dismissible === false) return;
-            if (openDialogs[openDialogs.length - 1] !== handle) return;
-            handle.close(null);
+            // 公共 modal 的固定层级高于串门层；下层串门框不能与其争夺键盘焦点。
+            if (commonModalIsAbove() || openDialogs[openDialogs.length - 1] !== handle) return;
+            if (event.key === 'Tab') {
+                var focusable = focusableElements();
+                var first = focusable[0];
+                var last = focusable[focusable.length - 1];
+                var activeIndex = focusable.indexOf(document.activeElement);
+                if (!first) {
+                    if (typeof event.preventDefault === 'function') event.preventDefault();
+                    if (typeof dialog.focus === 'function') dialog.focus();
+                } else if (event.shiftKey && activeIndex <= 0) {
+                    if (typeof event.preventDefault === 'function') event.preventDefault();
+                    last.focus();
+                } else if (!event.shiftKey && (activeIndex === -1 || activeIndex === focusable.length - 1)) {
+                    if (typeof event.preventDefault === 'function') event.preventDefault();
+                    first.focus();
+                }
+                return;
+            }
+            if (event.key === 'Escape' && spec.dismissible !== false) handle.close(null);
         }
         if (typeof document.addEventListener === 'function') document.addEventListener('keydown', onKeydown, true);
         (document.body || document.documentElement).appendChild(overlay);
@@ -398,8 +446,10 @@
 
     function confirmDialog(text, options) {
         options = options || {};
+        var hasTitle = Object.prototype.hasOwnProperty.call(options, 'title');
         return openDialog({
-            title: options.title || t('visit.common.confirmTitle', '确认'),
+            title: hasTitle ? options.title : t('visit.common.confirmTitle', '确认'),
+            ariaLabel: options.ariaLabel || text,
             lines: [text],
             buttons: [
                 { id: 'cancel', label: t('visit.common.cancel', '取消') },
@@ -423,6 +473,7 @@
     var peerAvatarUrl = '';
     var inviteDialog = null;     // {visitId, handle, timer}
     var endedVisitIds = [];      // 本页见过 ended 的场次（最多 32 个）
+    var endedVisitPeers = new Map(); // visit_id → {peerName, peerShortId}（场次结束后首次到达的迟到台词沿用原场次称呼与短码，最多 32 条）
     var boundCatgirl = '';       // 最近一次 bind 时这一页的角色名
     var visitStateKnown = false; // 首次恢复完成前，空白状态不代表后端已经空闲。
     var previewedPeer = null;    // 出门确认时预览到的对端 {visitId, name, shortCode, crossRegion}
@@ -433,9 +484,22 @@
         if (endedVisitIds.length > 32) endedVisitIds.shift();
     }
 
+    function rememberEndedPeer(visitId, peerName, peerShortId) {
+        if (!visitId) return;
+        var name = String(peerName || '');
+        var shortId = String(peerShortId || '');
+        endedVisitPeers.delete(visitId);
+        if (!name && !shortId) return;
+        endedVisitPeers.set(visitId, { peerName: name, peerShortId: shortId });
+        while (endedVisitPeers.size > 32) {
+            endedVisitPeers.delete(endedVisitPeers.keys().next().value);
+        }
+    }
+
     function blankVisit() {
         return {
             visitId: null, side: null, phase: null,
+            visitMode: 'model',
             peerName: '', peerShortId: '', peerHumanLabel: '',
             inviteCode: '', inviteExpiresAt: 0, targetUserId: '', crossRegion: false,
             peerHidden: false, reconnecting: false, cancelRequested: false, endingSoonAt: 0,
@@ -455,7 +519,8 @@
         if (state.phase === 'active' || state.phase === 'wrap_up') return true;
         if (state.phase !== 'ending') return false;
         return (!!state.room && typeof state.room === 'object')
-            || (Array.isArray(state.transcript) && state.transcript.length > 0);
+            || (Array.isArray(state.transcript) && state.transcript.length > 0)
+            || (state.cat_scene === 2 && state.cat_started === true);
     }
 
     function phaseOf(action) {
@@ -500,8 +565,14 @@
         return visit.ownName || currentCatgirl() || t('visit.speaker.ownCat', '她');
     }
 
+    function peerCatFallbackName(shortCode) {
+        var label = t('visit.speaker.peerCat', '对方的猫娘');
+        var code = String(shortCode || '').trim();
+        return code ? (label + ' ' + code) : label;
+    }
+
     function peerCatName() {
-        return visit.peerName || t('visit.speaker.peerCat', '对方的猫娘');
+        return visit.peerName || peerCatFallbackName(visit.peerShortId);
     }
 
     function userName() {
@@ -552,11 +623,15 @@
 
     function idleBar() {
         if (pendingDirectInvitation) {
+            var isCatInvite = pendingDirectInvitation.payload
+                && pendingDirectInvitation.payload.visit_mode === 'cat';
             return {
                 tone: 'waiting',
                 actions: [
                     barAction('direct_decline', t('visit.directInvite.decline', '拒绝'), 'secondary', { disabled: pendingDirectInvitation.busy === true }),
-                    barAction('direct_accept', t('visit.directInvite.accept', '接受'), 'primary', { disabled: pendingDirectInvitation.busy === true })
+                    barAction('direct_accept', isCatInvite
+                        ? t('visit.directInvite.acceptCat', '接受猫猫串门')
+                        : t('visit.directInvite.accept', '接受'), 'primary', { disabled: pendingDirectInvitation.busy === true })
                 ]
             };
         }
@@ -698,13 +773,30 @@
             setTimeout(function () { restoreDraft(requestId); }, 0);
             return false;
         }
-        var send = window.appButtons && typeof window.appButtons.sendTextPayload === 'function'
-            ? window.appButtons.sendTextPayload
-            : (typeof window.sendTextPayload === 'function' ? window.sendTextPayload : null);
+        var send = visitLineSender();
         if (!send) {
             setTimeout(function () { restoreDraft(requestId); }, 0);
             return false;
         }
+        dispatchVisitLine(send, text, requestId, detail.submitMethod).then(function (ok) {
+            // 前端自己没发出去（会话没起来 / WS 未连等）：同样标「未送达」
+            if (!ok) markNotDelivered(requestId, true);
+        });
+        return true;
+    };
+
+    function visitLineSender() {
+        if (window.appButtons && typeof window.appButtons.sendTextPayload === 'function') {
+            return window.appButtons.sendTextPayload;
+        }
+        return typeof window.sendTextPayload === 'function' ? window.sendTextPayload : null;
+    }
+
+    /**
+     * 把一句已过阶段检查的亲人句交出去：出本地气泡、记进等回显的列表、按当前收件人发 WS。
+     * 返回 Promise<boolean>：false 表示前端自己没发出去（调用方决定怎么收尾）。
+     */
+    function dispatchVisitLine(send, text, requestId, submitMethod, expectedLanlanName) {
         var messageId = 'visit-local-' + requestId;
         var appState = window.appState;
         // 页面还没有普通文本会话：这句会先发开会话请求，串门路由只回 ack、并不起普通会话
@@ -715,24 +807,85 @@
         }
         submitSeq += 1;
         pendingLocal.push({ requestId: requestId, messageId: messageId, text: text.trim(), submitSeq: submitSeq });
+        var options = {
+            source: 'neko_visit:' + visit.recipient,
+            visitId: visit.visitId || '',
+            requestId: requestId,
+            // 串门只收文字：待发截图留在输入区，不上传、不清掉
+            ignoreComposerAttachments: true,
+            submitMethod: submitMethod,
+            visitLine: true,
+            skipAvatarInteractionDeferral: true
+        };
+        // 语音消息：发送链路等完开会话、真正发出前再核对一次录音时的角色
+        if (expectedLanlanName) options.expectedLanlanName = expectedLanlanName;
         try {
-            Promise.resolve(send(text, {
-                source: 'neko_visit:' + visit.recipient,
-                visitId: visit.visitId || '',
-                requestId: requestId,
-                // 串门只收文字：待发截图留在输入区，不上传、不清掉
-                ignoreComposerAttachments: true,
-                submitMethod: detail.submitMethod,
-                visitLine: true,
-                skipAvatarInteractionDeferral: true
-            })).then(function (ok) {
-                // 前端自己没发出去（会话没起来 / WS 未连等）：同样标「未送达」
-                if (ok === false) markNotDelivered(requestId, true);
-            }, function () { markNotDelivered(requestId, true); });
+            return Promise.resolve(send(text, options)).then(function (ok) { return ok !== false; }, function () { return false; });
         } catch (_) {
-            markNotDelivered(requestId, true);
+            return Promise.resolve(false);
         }
+    }
+
+    // ── 语音消息的转写文本（app-buttons.js 的 sendAudioMessagePayload）──────────
+    // 串门接管输入框时，转写文本和亲人打字走同一条串门链路（收件人、visitId、neko_visit: source）。
+    // 与打字不同的是：录音草稿留在聊天窗里，要等这句的结果出来再决定清不清草稿——
+    // 后端回显（认领本地气泡）算已发出；按 request_id 拒收、前端没发出去都算被拒，草稿保留可重发。
+    // 本机后端的拒收与回显都很快；迟迟等不到时按已发出处理，之后的拒收照打字那样标「未送达」。
+    var AUDIO_LINE_VERDICT_MS = 10000;
+    var audioLineWaiters = new Map();   // request_id → {settle, timer}
+
+    function settleAudioLine(requestId, outcome) {
+        var waiter = audioLineWaiters.get(requestId);
+        if (!waiter) return false;
+        audioLineWaiters.delete(requestId);
+        clearTimeout(waiter.timer);
+        waiter.settle(outcome);
         return true;
+    }
+
+    /**
+     * detail: {text, requestId}（requestId 是录音的 id，重试沿用同一个）。
+     * 返回 Promise<'sent' | 'refused' | 'empty'>：'empty' 表示清洗后没有可发的字（当作没识别到语音）。
+     * 被拒时不往文字输入框塞转写文本，也不留「未送达」气泡（草稿还在，重发会再出一条）。
+     */
+    I.submitVisitAudioTranscript = function submitVisitAudioTranscript(detail) {
+        var text = detail && typeof detail.text === 'string' ? detail.text.trim() : '';
+        var requestId = detail && typeof detail.requestId === 'string' ? detail.requestId : '';
+        if (!requestId) return Promise.resolve('refused');
+        if (!text || relayCleanIsEmpty(text)) return Promise.resolve('empty');
+        // 录音属于别的角色（排队期间换了角色）：不发进这一场串门
+        var expectedLanlanName = detail && typeof detail.expectedLanlanName === 'string' ? detail.expectedLanlanName : '';
+        if (expectedLanlanName && expectedLanlanName !== currentCatgirl().trim()) return Promise.resolve('refused');
+        var refused = blockReason();
+        if (refused) {
+            toast(refusalToast(refused));
+            return Promise.resolve('refused');
+        }
+        // 同一段录音还在等结果（重复提交）：不再发第二次
+        if (audioLineWaiters.has(requestId) || pendingLocal.some(function (entry) { return entry.requestId === requestId; })) {
+            return Promise.resolve('refused');
+        }
+        var send = visitLineSender();
+        if (!send) return Promise.resolve('refused');
+        // 上次被拒后重发：本地气泡沿用同一个 id，先撤掉可能留下的旧气泡与迟到回显登记
+        lateEchoBubbles.delete(requestId);
+        var host = getHost();
+        if (host && typeof host.removeMessage === 'function') host.removeMessage('visit-local-' + requestId);
+        return new Promise(function (resolve) {
+            var waiter = { settle: resolve, timer: 0 };
+            audioLineWaiters.set(requestId, waiter);
+            dispatchVisitLine(send, text, requestId, undefined, expectedLanlanName).then(function (ok) {
+                if (!ok) {
+                    markNotDelivered(requestId, true);
+                    return;
+                }
+                // 真正发出去之后才开始等回显：发送前可能还要先开文本会话（自带更长的超时），
+                // 那段时间里按已发出处理会清掉草稿，之后开会话失败就没法再报被拒
+                if (audioLineWaiters.get(requestId) === waiter) {
+                    waiter.timer = setTimeout(function () { settleAudioLine(requestId, 'sent'); }, AUDIO_LINE_VERDICT_MS);
+                }
+            });
+        });
     };
 
     function takePending(requestId) {
@@ -746,6 +899,14 @@
         var entry = takePending(requestId);
         if (!entry) return false;
         var host = getHost();
+        // 还在等结果的语音消息被拒（restore：拒收 / 前端没发出去）：录音草稿留着重发，撤掉本地气泡即可。
+        // 场次结束（restore=false）不算拒收——这句可能已经送达，照打字那样标「未送达」、留给迟到的回显认领
+        if (restore && settleAudioLine(requestId, 'refused')) {
+            if (host && typeof host.removeMessage === 'function') host.removeMessage(entry.messageId);
+            if (typeof I.clearPendingRollbackDraft === 'function') I.clearPendingRollbackDraft(requestId);
+            return true;
+        }
+        settleAudioLine(requestId, 'sent');
         if (host && typeof host.updateMessage === 'function') {
             var message = localBubbleMessage(entry.messageId, entry.text, 'failed');
             message.blocks.push({ type: 'status', tone: 'warning', text: t('visit.input.notDelivered', '未送达') });
@@ -774,6 +935,8 @@
             claimed = pendingLocal.shift() || null;
         }
         if (claimed && typeof I.clearPendingRollbackDraft === 'function') I.clearPendingRollbackDraft(claimed.requestId);
+        // 回显到了：等结果的语音消息算已发出
+        if (claimed) settleAudioLine(claimed.requestId, 'sent');
         return claimed;
     }
 
@@ -798,6 +961,7 @@
                 // line_id 每场重新计数（h:1、g:1…）：气泡 id 带上场次，下一场的同号台词不会改到上一场的气泡
                 lineId: id, visitId: entryVisit, clauses: [], text: '', final: false,
                 truncated: false, messageId: 'visit-line-' + entryVisit + ':' + id, speaker: frame.speaker || {}, addressee: frame.addressee || {},
+                peerName: '', peerShortId: '',
                 stallTimer: 0, rendered: false, key: key
             };
             lines.set(key, entry);
@@ -811,7 +975,17 @@
         if (frame.speaker) entry.speaker = frame.speaker;
         if (frame.addressee) entry.addressee = frame.addressee;
         if (!entry.requestId && typeof frame.request_id === 'string' && frame.request_id) entry.requestId = frame.request_id;
-        if (entry.visitId && entry.visitId === visit.visitId) visit.everStarted = true;
+        if (entry.visitId && entry.visitId === visit.visitId) {
+            visit.everStarted = true;
+            entry.peerName = visit.peerName || '';
+            if (visit.peerShortId) entry.peerShortId = visit.peerShortId;
+        } else if (entry.visitId) {
+            var endedPeer = endedVisitPeers.get(entry.visitId);
+            if (endedPeer) {
+                if (!entry.peerName && endedPeer.peerName) entry.peerName = endedPeer.peerName;
+                if (!entry.peerShortId && endedPeer.peerShortId) entry.peerShortId = endedPeer.peerShortId;
+            }
+        }
         // 全序键 (lp, side_rank)：同 lp 时 host 在前（§3.6.6 ①），两侧页面显示顺序一致
         if (typeof entry.lp !== 'number' && Number.isInteger(frame.lp)) entry.lp = frame.lp;
         var side = frame.speaker && frame.speaker.side;
@@ -862,7 +1036,14 @@
         return out.join('');
     }
 
-    function speakerAuthor(speaker, addressee) {
+    function peerCatNameForEntry(entry) {
+        if (entry && entry.visitId && entry.visitId !== visit.visitId) {
+            return entry.peerName || peerCatFallbackName(entry.peerShortId);
+        }
+        return visit.peerName || peerCatFallbackName(visit.peerShortId || (entry && entry.peerShortId) || '');
+    }
+
+    function speakerAuthor(speaker, addressee, entry) {
         speaker = speaker || {};
         if (speaker.self === true) {
             if (speaker.kind === 'human') {
@@ -870,7 +1051,7 @@
                 var ownSide = speaker.side || visit.side;
                 var toOwn = addressee && addressee.side === ownSide && addressee.kind === 'cat';
                 return t('visit.speaker.toArrow', '{{from}} → {{to}}', {
-                    from: userName(), to: toOwn ? ownCatName() : peerCatName()
+                    from: userName(), to: toOwn ? ownCatName() : peerCatNameForEntry(entry)
                 });
             }
             return ownCatName();
@@ -879,14 +1060,14 @@
         if (speaker.kind === 'human') {
             return name || visit.peerHumanLabel || t('visit.speaker.peerHuman', '对方的家里人');
         }
-        return name || peerCatName();
+        return name || peerCatNameForEntry(entry);
     }
 
     function participantName(participant) {
         participant = participant || {};
         var explicit = String(participant.name || '').trim();
         if (explicit) return explicit;
-        var own = participant.side && participant.side === visit.side;
+        var own = participant.self === true || !!(participant.side && participant.side === visit.side);
         if (participant.kind === 'cat') return own ? ownCatName() : peerCatName();
         if (participant.kind === 'human') {
             return own ? userName() : (visit.peerHumanLabel || t('visit.speaker.peerHuman', '对方的家里人'));
@@ -956,7 +1137,7 @@
             // 第一次上屏（含认领本地气泡）时按全序键落位；之后的分片 / 终稿原地更新，不再挪
             sortKey: entry.rendered ? undefined : lineSortKey(entry),
             speaker: entry.speaker,
-            author: speakerAuthor(entry.speaker, entry.addressee),
+            author: speakerAuthor(entry.speaker, entry.addressee, entry),
             avatarUrl: entry.speaker && entry.speaker.self !== true && entry.speaker.kind === 'cat' ? peerAvatarUrl : '',
             text: visibleText,
             notice: notice,
@@ -984,6 +1165,14 @@
         }, STREAM_STALL_MS);
     }
 
+    function typingMatchesSpeaker(typingState, speaker) {
+        if (!typingState || !speaker) return false;
+        if (typingState.side && typingState.kind && speaker.side && speaker.kind) {
+            return typingState.side === speaker.side && typingState.kind === speaker.kind;
+        }
+        return speakerAuthor(speaker) === typingState.name;
+    }
+
     function onLineDelta(frame) {
         var entry = lineEntry(frame);
         if (!entry || entry.final) return;  // 收口之后迟到的片不再动气泡
@@ -992,7 +1181,10 @@
         if (entry.aborted && i >= entry.clauses.length) return;   // 截断点之后的片不再上屏
         entry.clauses[i] = String(frame.text || '');
         entry.text = assembleClauses(entry.clauses);
-        if (typing && frame.speaker && frame.speaker.name === typing.name) typing = null;
+        if (typing && typingMatchesSpeaker(typing, frame.speaker)) {
+            typing = null;
+            render();
+        }
         renderLine(entry);
         armStall(entry);
     }
@@ -1016,7 +1208,10 @@
         entry.final = true;
         entry.text = String(frame.text || '');
         entry.truncated = frame.truncated === true;
-        if (typing && frame.speaker && frame.speaker.name === typing.name) typing = null;
+        if (typing && typingMatchesSpeaker(typing, frame.speaker)) {
+            typing = null;
+            render();
+        }
         // authoritative final 为空时，撤掉此前 delta 形成的半截气泡；否则会留下“空回复”。
         if (relayCleanIsEmpty(entry.text) && !entry.truncated) {
             removeRenderedLine(entry);
@@ -1048,7 +1243,12 @@
     function onTyping(frame) {
         var speaker = frame.speaker || {};
         if (frame.on === true) {
-            typing = { name: speakerAuthor(speaker), until: now() + TYPING_CLEAR_MS };
+            typing = {
+                name: speakerAuthor(speaker),
+                side: speaker.side || '',
+                kind: speaker.kind || '',
+                until: now() + TYPING_CLEAR_MS
+            };
         } else {
             typing = null;
         }
@@ -1099,6 +1299,7 @@
         releaseVisitTextSession();
         lines.forEach(function (entry) { if (entry.stallTimer) clearTimeout(entry.stallTimer); });
         lines.clear();
+        endedVisitPeers.clear();
         pendingLocal = [];
         visit = blankVisit();
         typing = null;
@@ -1106,6 +1307,7 @@
         previewedPeer = null;
         lastEnded = null;
         render();
+        Promise.resolve().then(reconcileRealtimeInvitations);
     }
 
     // 换到另一场：清掉上一场的状态、台词拼接、待认领的本地气泡与访客头像（line_id 按场次计数）
@@ -1167,6 +1369,7 @@
         if (typeof frame.peer_human_label === 'string' && frame.peer_human_label) visit.peerHumanLabel = frame.peer_human_label;
         if (typeof frame.cross_region === 'boolean') visit.crossRegion = frame.cross_region;
         if (typeof frame.target_user_id === 'string') visit.targetUserId = frame.target_user_id;
+        if (frame.visit_mode === 'cat' || frame.visit_mode === 'model') visit.visitMode = frame.visit_mode;
         visit.ownName = currentCatgirl();
         applyPreviewedPeer();
         // 后端只给已激活的场次推 ending（额度不足、登录失效等激活前失败走状态横幅 + ended）：
@@ -1246,13 +1449,17 @@
             rememberStartFailure(frame.visit_id, START_FAILURE_CODES[frame.reason] || '', { reason: frame.reason });
         }
         markEnded(frame.visit_id);
+        if (frame.visit_id && visit.visitId === frame.visit_id) {
+            rememberEndedPeer(frame.visit_id, visit.peerName, visit.peerShortId);
+        }
         peerAvatarUrl = '';
         if (previewedPeer && previewedPeer.visitId === frame.visit_id) previewedPeer = null;
         closeInviteDialog(frame.visit_id);
         clearReconnectPoll();
         var ended = {
             visitId: frame.visit_id, side: visit.side || frame.side, reason: frame.reason || '',
-            peerName: visit.peerName, started: visit.everStarted === true
+            peerName: visit.peerName || (visit.peerShortId ? peerCatFallbackName(visit.peerShortId) : ''),
+            started: visit.everStarted === true
         };
         // 还挂着的本地气泡：这一场已经结束，等不到回显了。记下 request_id → 气泡：空闲快照抢在回显前面时，
         // 迟到的回显还能认领这个已标「未送达」的气泡、原地改回已发出，不再另出一条
@@ -1272,6 +1479,7 @@
             lastEnded = ended;
             appendEndedMessage(ended);
         }
+        Promise.resolve().then(reconcileRealtimeInvitations);
     }
 
     // ── 结束后该场系统消息（折叠区：查看详情 / 导出 / 举报）──────────────
@@ -1701,6 +1909,10 @@
         if (code === 'VISIT_INVITE_INVALID') {
             var reason = (body.details && body.details.reason) || body.reason || '';
             if (reason === 'invite_expired') return t('visit.preview.expired', '邀请码已过期');
+            if (reason === 'invite_expiring') return t('visit.inviteError.invite_expiring', '邀请即将过期，请让对方重新邀请');
+            if (reason === 'room_full') return t('visit.inviteError.room_full', '房间已满');
+            if (reason === 'self_invite') return t('visit.inviteError.self_invite', '不能接受自己发出的邀请');
+            if (reason === 'role_taken') return t('visit.inviteError.role_taken', '这个位置已经有人了');
             if (reason === 'peer_blocked') return t('visit.join.blocked', '你已屏蔽此人');
             return t('visit.preview.invalid', '邀请码无效');
         }
@@ -1710,7 +1922,7 @@
         }
         if (code === 'voice_session_active') return t('visit.error.voiceSession', '先结束语音通话再串门');
         if (code === 'already_visiting') return t('visit.error.alreadyVisiting', '她已经在串门了');
-        return t('visit.error.generic', '没能完成，请稍后再试');
+        return t('visit.error.generic', '操作失败，请重试');
     }
 
     function rememberStartFailure(visitId, code, details) {
@@ -1725,7 +1937,7 @@
         return {
             ok: false, visit_id: visitId, code: failure.code,
             error: failure.code ? startErrorText({ status: 409, body: failure })
-                : t('visit.error.generic', '没能完成，请稍后再试')
+                : t('visit.error.generic', '操作失败，请重试')
         };
     }
 
@@ -1739,6 +1951,12 @@
             if (value === 'upper' || value === 'full') return value;
         } catch (_) { /* noop */ }
         return 'full';
+    }
+
+    function readCatAsset() {
+        var registry = window.NekoCatResourceRegistry;
+        var selected = registry && registry.selectedAppearanceGroupId;
+        return selected === 'yui_neko' ? 'yui_neko' : 'dev_neko';
     }
 
     // 建房 / 入房请求在途时换了角色：后端照样收下了那位，这一页却已不管她——立刻把那一场硬结束，免得空占角色与邀请码
@@ -1766,11 +1984,13 @@
         if (phase === 'invite_ready' && typeof body.invite_code === 'string') frame.invite_code = body.invite_code;
         if (typeof body.invite_expires_at === 'number') frame.invite_expires_at = body.invite_expires_at;
         if (typeof body.target_user_id === 'string') frame.target_user_id = body.target_user_id;
+        if (body.visit_mode === 'cat' || body.visit_mode === 'model') frame.visit_mode = body.visit_mode;
         onStateChange(frame);
         return {
             visitId: visitId, phase: phase,
             hasCode: INVITE_CODE_RE.test(String(body.invite_code || '')),
-            targetUserId: String(body.target_user_id || '')
+            targetUserId: String(body.target_user_id || ''),
+            visitMode: body.visit_mode === 'cat' ? 'cat' : 'model'
         };
     }
 
@@ -1817,10 +2037,11 @@
         }
     }
 
-    async function startInvite(targetUserId) {
+    async function startInvite(targetUserId, requestedMode) {
         var catgirl = currentCatgirl();
         if (!catgirl) return { ok: false, error: t('visit.error.noCharacter', '当前没有可串门的角色') };
         targetUserId = String(targetUserId || '');
+        requestedMode = requestedMode === 'cat' ? 'cat' : 'model';
         if (targetUserId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(targetUserId)) {
             return { ok: false, error: '好友账号格式无效，请刷新好友列表后重试' };
         }
@@ -1840,6 +2061,9 @@
                 if (String(visit.targetUserId || '') !== targetUserId) {
                     return { ok: false, error: '当前已有另一条串门邀请，请先结束后再继续' };
                 }
+                if (visit.visitMode !== requestedMode) {
+                    return { ok: false, error: t('visit.error.otherVisitActive', '已有其他串门，请先结束') };
+                }
                 recoverCurrentHostInviteIfWaiting(catgirl);
                 return { ok: true, visit_id: visit.visitId };
             }
@@ -1847,6 +2071,9 @@
             if (restored) {
                 if (restored.targetUserId !== targetUserId) {
                     return { ok: false, error: '当前已有另一条串门邀请，请先结束后再邀请这位好友' };
+                }
+                if (restored.visitMode !== requestedMode) {
+                    return { ok: false, error: t('visit.error.otherVisitActive', '已有其他串门，请先结束') };
                 }
                 if (!targetUserId && !restored.hasCode) scheduleInviteRecovery(catgirl, restored.visitId, 0);
                 return { ok: true, visit_id: restored.visitId };
@@ -1860,7 +2087,10 @@
             var crop = readCrop();
             var createSeq = stateFrameSeq;
             var result = await withPersonaRetry(function () {
-                var room = { catgirl: catgirl, crop: crop };
+                var room = {
+                    catgirl: catgirl, crop: crop, cat_asset: readCatAsset(),
+                    visit_mode: requestedMode
+                };
                 if (targetUserId) room.target_user_id = targetUserId;
                 return api('POST', '/api/visit/rooms', room);
             }, catgirl);
@@ -1873,11 +2103,20 @@
                 if (String(visit.targetUserId || '') !== targetUserId) {
                     return { ok: false, error: '当前已有另一条串门邀请，请先结束后再继续' };
                 }
+                if (visit.visitMode !== requestedMode) {
+                    return { ok: false, error: t('visit.error.otherVisitActive', '已有其他串门，请先结束') };
+                }
                 recoverCurrentHostInviteIfWaiting(catgirl);
                 return { ok: true, visit_id: visit.visitId };
             }
             var created = applyHostRoomResponse(result, catgirl, createSeq);
             if (created) {
+                if (created.visitMode !== requestedMode) {
+                    if (targetUserId) {
+                        try { await cancelDirectInvitation(created.visitId); } catch (_) { /* keep visible for manual retry */ }
+                    }
+                    return { ok: false, error: t('visit.socialHub.modeMismatch', '串门创建失败，请重试') };
+                }
                 if (!targetUserId && !created.hasCode) scheduleInviteRecovery(catgirl, created.visitId, 0);
                 return { ok: true, visit_id: created.visitId };
             }
@@ -1891,6 +2130,9 @@
                     if (String(visit.targetUserId || '') !== targetUserId) {
                         return { ok: false, error: '当前已有另一条串门邀请，请先结束后再继续' };
                     }
+                    if (visit.visitMode !== requestedMode) {
+                        return { ok: false, error: t('visit.error.otherVisitActive', '已有其他串门，请先结束') };
+                    }
                     recoverCurrentHostInviteIfWaiting(catgirl);
                     return { ok: true, visit_id: visit.visitId };
                 }
@@ -1898,6 +2140,9 @@
                 if (recovered) {
                     if (recovered.targetUserId !== targetUserId) {
                         return { ok: false, error: '当前已有另一条串门邀请，请先结束后再邀请这位好友' };
+                    }
+                    if (recovered.visitMode !== requestedMode) {
+                        return { ok: false, error: t('visit.error.otherVisitActive', '已有其他串门，请先结束') };
                     }
                     if (!targetUserId && !recovered.hasCode) scheduleInviteRecovery(catgirl, recovered.visitId, 0);
                     return { ok: true, visit_id: recovered.visitId };
@@ -1952,15 +2197,21 @@
     }
 
     /** 好友面板使用：房间直接绑定接收账号，不生成、传递或兑换邀请码。 */
-    async function createDirectInvitation(targetUserId) {
+    async function createDirectInvitation(targetUserId, requestedMode) {
+        // Phase-one outgoing invitations are desktop-only: friendRow and
+        // inviteFriend require nekoSocial. Browser HTTP receive fallback does
+        // not enable an outgoing invitation entry point.
+        if (!window.nekoSocial) throw new Error(t('visit.directInvite.unavailable', '现在还出不了门，可以再试一次'));
         targetUserId = String(targetUserId || '');
-        if (visit.targetUserId === targetUserId && visit.visitId && visit.phase === 'invite_ready') {
+        requestedMode = requestedMode === 'cat' ? 'cat' : 'model';
+        if (visit.targetUserId === targetUserId && visit.visitMode === requestedMode
+                && visit.visitId && visit.phase === 'invite_ready') {
             return {
                 target_user_id: targetUserId, expires_at: visit.inviteExpiresAt || null,
-                visit_id: visit.visitId, phase: visit.phase
+                visit_id: visit.visitId, phase: visit.phase, visit_mode: requestedMode
             };
         }
-        var started = await startInvite(targetUserId);
+        var started = await startInvite(targetUserId, requestedMode);
         if (!started || started.ok !== true) {
             throw new Error((started && started.error) || '没能创建定向串门房间，请稍后再试');
         }
@@ -1975,11 +2226,12 @@
                         reject(new Error(failure.error));
                         return;
                     }
-                    if (visit.targetUserId === targetUserId && visit.visitId === expectedVisitId && visit.phase === 'invite_ready') {
+                    if (visit.targetUserId === targetUserId && visit.visitMode === requestedMode
+                            && visit.visitId === expectedVisitId && visit.phase === 'invite_ready') {
                         clearInterval(timer);
                         resolve({
                             target_user_id: targetUserId, expires_at: visit.inviteExpiresAt || null,
-                            visit_id: visit.visitId, phase: visit.phase
+                            visit_id: visit.visitId, phase: visit.phase, visit_mode: requestedMode
                         });
                         return;
                     }
@@ -2016,7 +2268,7 @@
         if (result.status === 503) return t('visit.preview.unreachable', '暂时连不上串门服务，稍后再试');
         if (code === 'VISIT_LOGIN_REQUIRED') return t('visit.status.VISIT_LOGIN_REQUIRED', '请先登录');
         if (code === 'invite_code_format') return t('visit.join.codeFormat', '邀请码是 10 位，由字母和数字 2–7 组成');
-        return t('visit.error.generic', '没能完成，请稍后再试');
+        return t('visit.error.generic', '操作失败，请重试');
     }
 
     /** 先预览（只读、不消耗邀请码），预览失败不弹确认框、不发 join。 */
@@ -2032,7 +2284,8 @@
             return null;
         }
         var data = preview.body;
-        var hostName = String(data.host_display_name || '');
+        var hostName = String(data.host_display_name || '').trim()
+            || t('visit.speaker.peerCat', '对方的猫娘');
         var shortCode = String(data.host_short_code || '');
         var linesOut = [t('visit.join.confirmBody', '让 {{cat}} 去 {{host}}（{{code}}）家串门？', {
             cat: catgirl, host: hostName, code: shortCode
@@ -2057,12 +2310,13 @@
         if (!data) return null;
         var visitId = String(data.visit_id);
         previewedPeer = {
-            visitId: visitId, name: String(data.host_display_name || ''),
+            visitId: visitId, name: String(data.host_display_name || '').trim(),
             shortCode: String(data.host_short_code || ''), crossRegion: data.cross_region === true
         };
         var result = await withPersonaRetry(function () {
             return api('POST', '/api/visit/rooms/' + encodeURIComponent(visitId) + '/join', {
-                catgirl: catgirl, invite_code: inviteCode, confirm: true, crop: readCrop()
+                catgirl: catgirl, invite_code: inviteCode, confirm: true, crop: readCrop(),
+                cat_asset: readCatAsset()
             });
         }, catgirl);
         if (await abandonIfCharacterSwitched(result, catgirl)) return null;
@@ -2070,8 +2324,9 @@
         return result;
     }
 
-    async function joinDirect(visitId, alreadyConfirmed) {
+    async function joinDirect(visitId, alreadyConfirmed, requestedMode) {
         visitId = String(visitId || '');
+        requestedMode = requestedMode === 'cat' ? 'cat' : 'model';
         if (!VISIT_ID_RE.test(visitId)) throw new Error('定向串门邀请格式无效');
         var catgirl = currentCatgirl();
         if (!catgirl) return null;
@@ -2094,12 +2349,13 @@
         if (!data) return null;
         if (String(data.visit_id || '') !== visitId) throw new Error('定向串门邀请不匹配');
         previewedPeer = {
-            visitId: visitId, name: String(data.host_display_name || ''),
+            visitId: visitId, name: String(data.host_display_name || '').trim(),
             shortCode: String(data.host_short_code || ''), crossRegion: data.cross_region === true
         };
         var result = await withPersonaRetry(function () {
             return api('POST', '/api/visit/rooms/' + encodeURIComponent(visitId) + '/join-direct', {
-                catgirl: catgirl, confirm: true, crop: readCrop()
+                catgirl: catgirl, confirm: true, crop: readCrop(), cat_asset: readCatAsset(),
+                visit_mode: requestedMode
             });
         }, catgirl);
         if (await abandonIfCharacterSwitched(result, catgirl)) return null;
@@ -2122,7 +2378,7 @@
         try {
             window.dispatchEvent(new CustomEvent('neko-social-incoming-resolved', {
                 detail: {
-                    id: String(payload.notification_id || ''),
+                    id: String(payload.invitation_id || payload.notification_id || ''),
                     actorId: String(payload.actor_id || ''),
                     visitId: String(payload.visit_id || ''),
                     expiresAt: Number(payload.expires_at) || 0,
@@ -2133,6 +2389,12 @@
     }
 
     async function reportDirectInviteDecision(payload, accepted) {
+        if (payload.invitation_id) {
+            var snapshot = await window.nekoSocial.getInvitations();
+            if (snapshot.accountKey !== payload.account_key) return { status: 409, body: {} };
+            var queued = await window.nekoSocial.reportInvitationDecision(payload.invitation_id, accepted === true, snapshot.generation);
+            return { status: queued && queued.ok ? 200 : 503, body: queued };
+        }
         var notificationId = String(payload.notification_id || '');
         if (!notificationId) return { status: 400, body: {} };
         return api('POST', '/api/community/visit-invitations/'
@@ -2158,6 +2420,14 @@
         var expiresAt = Number(payload && payload.expires_at) || 0;
         return expiresAt > 0 && expiresAt <= now() / 1000;
     }
+    function connectInvitationInvalid(result) {
+        if (!result) return false;
+        if (result.status === 404 || result.status === 410) return true;
+        var body = result.body || {};
+        // The local host wraps Connect codes as VISIT_INVITE_INVALID + reason.
+        // Other reasons (for example peer_blocked/room_full) remain retryable UI errors.
+        return ['invite_invalid', 'invite_expired', 'invite_expiring'].indexOf(String(body.reason || body.code || '')) !== -1;
+    }
 
     async function decideDirectInvitation(decision) {
         var pending = pendingDirectInvitation;
@@ -2166,19 +2436,24 @@
         var visitId = String(payload.visit_id || '');
         if (!VISIT_ID_RE.test(visitId) || (decision !== 'accept' && decision !== 'decline')) return;
         if (payload.catgirl && payload.catgirl !== currentCatgirl()) {
-            pendingDirectInvitation = null;
-            render();
-            refreshCompactGeometry();
-            await presentDirectInvitation({
-                id: payload.notification_id,
-                actor_id: payload.actor_id,
-                visit_id: payload.visit_id,
-                expires_at: payload.expires_at
-            });
-            return;
+            if (payload.invitation_id) {
+                payload.catgirl = currentCatgirl();
+            } else {
+                pendingDirectInvitation = null;
+                render();
+                refreshCompactGeometry();
+                await presentDirectInvitation({
+                    id: payload.notification_id,
+                    actor_id: payload.actor_id,
+                    visit_id: payload.visit_id,
+                    expires_at: payload.expires_at,
+                    visit_mode: payload.visit_mode
+                });
+                return;
+            }
         }
         if (directInvitationExpired(payload)) {
-            await markDirectInviteRead(String(payload.notification_id || ''));
+            if (!payload.invitation_id) await markDirectInviteRead(String(payload.notification_id || ''));
             clearPendingDirectInvitation(payload, false);
             toast(t('visit.directInvite.expired', '这次邀请已经失效了'), 5000);
             return;
@@ -2206,7 +2481,7 @@
         }
         var result;
         try {
-            result = await joinDirect(visitId, true);
+            result = await joinDirect(visitId, true, payload.visit_mode);
         } catch (_) {
             pending.busy = false;
             render();
@@ -2217,18 +2492,19 @@
             clearPendingDirectInvitation(payload, true);
             // 房间连接本身已经让邀请方知道“接受”；社区结果只负责把通知收口，失败不反悔这次串门。
             reportDirectInviteDecision(payload, true).then(function (response) {
-                if (!response || response.status < 200 || response.status >= 300) {
+                if (!payload.invitation_id && (!response || response.status < 200 || response.status >= 300)) {
                     markDirectInviteRead(String(payload.notification_id || ''));
                 }
             }).catch(function () {
-                markDirectInviteRead(String(payload.notification_id || ''));
+                if (!payload.invitation_id) markDirectInviteRead(String(payload.notification_id || ''));
             });
             return;
         }
         pending.busy = false;
         render();
-        if (result && (result.status === 404 || result.status === 410)) {
-            await markDirectInviteRead(String(payload.notification_id || ''));
+        if (connectInvitationInvalid(result)) {
+            if (payload.invitation_id) await invalidateRealtimeInvitation(payload);
+            else await markDirectInviteRead(String(payload.notification_id || ''));
             clearPendingDirectInvitation(payload, false);
             toast(t('visit.directInvite.expired', '这次邀请已经失效了'), 5000);
             return;
@@ -2244,13 +2520,44 @@
         await decideDirectInvitation(String(payload.decision || ''));
     }
 
+    async function deliverLegacyInvitationQuestion(presentation, visitId, catgirl) {
+        presentation.questionAttempted = true;
+        presentation.deliveryInFlight = true;
+        try {
+            var delivered = await api('POST', '/api/visit/direct/' + encodeURIComponent(visitId) + '/deliver-question', {
+                catgirl: catgirl
+            });
+            presentation.questionDelivered = delivered.status === 200 && delivered.body && delivered.body.delivered === true;
+            // Only these local-route replies prove that no assistant turn began.
+            // Unknown failures and lost responses remain uncertain side effects.
+            var body = delivered.body || {};
+            var refusedBeforeWrite = delivered.status >= 400 && delivered.status < 500 && body.ok === false
+                && ['visit_id_format', 'catgirl_required', 'VISIT_E_UNAUTHORIZED', 'VISIT_DISABLED',
+                    'VISIT_LOGIN_REQUIRED', 'direct_invite_question_not_ready'].indexOf(body.code) !== -1;
+            if (refusedBeforeWrite || delivered.status === 200 && body.delivered === false
+                    && body.reason === 'project_tts_unavailable') presentation.questionAttempted = false;
+        } finally {
+            presentation.deliveryInFlight = false;
+            if (realtimeInvitationState && realtimeInvitationState.realtimeEnabled) void reconcileRealtimeInvitations();
+        }
+    }
+
     /** 把喵宇宙定向邀请变成当前猫娘的一条聊天提问，而不是悬浮窗卡片。 */
     async function presentDirectInvitation(incoming) {
+        if (realtimeInvitationState && realtimeInvitationState.realtimeEnabled) {
+            await reconcileRealtimeInvitations();
+            return true;
+        }
         incoming = incoming && typeof incoming === 'object' ? incoming : {};
         var visitId = String(incoming.visit_id || incoming.visitId || '');
         var notificationId = String(incoming.notification_id || incoming.id || '');
         if (!isUiWindow() || !releaseEnabled || !userSwitchOn()
                 || !VISIT_ID_RE.test(visitId) || !notificationId) return false;
+        var accountAtStart = String(realtimeInvitationState && realtimeInvitationState.accountKey || '');
+        function stillLegacyOwner() {
+            return !(realtimeInvitationState && realtimeInvitationState.realtimeEnabled)
+                && String(realtimeInvitationState && realtimeInvitationState.accountKey || '') === accountAtStart;
+        }
         if (resolvedDirectInvitationIds.has(notificationId)) {
             await markDirectInviteRead(notificationId);
             return true;
@@ -2278,11 +2585,7 @@
             } else {
                 render();
                 if (!pendingDirectInvitation.questionDelivered) {
-                    var retried = await api('POST', '/api/visit/direct/' + encodeURIComponent(visitId) + '/deliver-question', {
-                        catgirl: catgirl
-                    });
-                    pendingDirectInvitation.questionDelivered = retried.status === 200
-                        && retried.body && retried.body.delivered === true;
+                    await deliverLegacyInvitationQuestion(pendingDirectInvitation, visitId, catgirl);
                 }
                 return true;
             }
@@ -2291,15 +2594,17 @@
         try {
             // 先由 Connect 用当前登录账号核验定向房间；聊天里不展示伪造或已失效的通知。
             var preview = await api('GET', '/api/visit/direct/' + encodeURIComponent(visitId) + '/preview');
+            if (currentCatgirl() !== catgirl || !stillLegacyOwner()) return false;
             if (preview.status !== 200 || !preview.body || String(preview.body.visit_id || '') !== visitId) {
                 if (preview.status === 410) await markDirectInviteRead(notificationId);
                 return false;
             }
-            if (currentCatgirl() !== catgirl) return false;
             var payload = {
                 notification_id: notificationId,
+                account_key: accountAtStart,
                 actor_id: String(incoming.actor_id || incoming.actorId || ''),
                 visit_id: visitId,
+                visit_mode: incoming.visit_mode === 'cat' || incoming.visitMode === 'cat' ? 'cat' : 'model',
                 expires_at: Number(incoming.expires_at || incoming.expiresAt) || Number(preview.body.expires_at) || 0,
                 catgirl: catgirl
             };
@@ -2310,20 +2615,18 @@
             if (generated.status !== 200 || !generated.body || !String(generated.body.question || '').trim()) {
                 return false;
             }
-            if (currentCatgirl() !== catgirl) return false;
-            pendingDirectInvitation = {
+            if (currentCatgirl() !== catgirl || !stillLegacyOwner()) return false;
+            var presentation = {
                 messageId: messageId, payload: payload, busy: false, questionDelivered: false
             };
+            pendingDirectInvitation = presentation;
             render();
             refreshCompactGeometry();
-            var delivered = await api('POST', '/api/visit/direct/' + encodeURIComponent(visitId) + '/deliver-question', {
-                catgirl: catgirl
-            });
-            pendingDirectInvitation.questionDelivered = delivered.status === 200
-                && delivered.body && delivered.body.delivered === true;
+            await deliverLegacyInvitationQuestion(presentation, visitId, catgirl);
             return true;
         } finally {
             directInvitationPresenting.delete(messageId);
+            if (realtimeInvitationState && realtimeInvitationState.realtimeEnabled) void reconcileRealtimeInvitations();
         }
     }
 
@@ -2332,11 +2635,20 @@
     // 轮询负责覆盖本地 Verse 断流、窗口晚启动和通知重放丢失。
     var directInvitationPollInFlight = false;
     async function pollDirectInvitations() {
+        if (realtimeInvitationState && realtimeInvitationState.realtimeEnabled) return reconcileRealtimeInvitations();
+        if (!invitationBridgeReady) return false;
         if (!isUiWindow() || !releaseEnabled || !userSwitchOn() || directInvitationPollInFlight) return false;
         directInvitationPollInFlight = true;
         try {
-            var result = await api('GET', '/api/community/visit-hub');
+            var result = await api('GET', '/api/community/visit-invitations');
+            // A cached chat page can meet an older local host during an upgrade.
+            // Older hosts have POST on this path, so GET can return 405 as well
+            // as 404. Other failures must not look like invitation withdrawal.
+            if (result.status === 404 || result.status === 405) {
+                result = await api('GET', '/api/community/visit-hub');
+            }
             var incoming = result.status === 200 && result.body && result.body.incoming_invite;
+            if (realtimeInvitationState && realtimeInvitationState.realtimeEnabled) return false;
             var notificationIds = result.status === 200 && result.body
                 && Array.isArray(result.body.incoming_invite_ids)
                 ? result.body.incoming_invite_ids.map(String) : [];
@@ -2360,6 +2672,216 @@
             return await presentDirectInvitation(incoming);
         } finally {
             directInvitationPollInFlight = false;
+        }
+    }
+
+    // The main process is the only invitation replica and delivery arbiter. Renderer
+    // retries only request an existing pending row; they never read cloud invitations.
+    var realtimeInvitationState = null;
+    var realtimeInvitationFlight = false;
+    var realtimeInvitationWake = false;
+    var legacyInvitationTimer = 0;
+    var invitationBridgeTimer = 0;
+    var invitationBridgeReady = !(window.nekoSocial && typeof window.nekoSocial.getInvitations === 'function'
+        && typeof window.nekoSocial.onInvitationsChanged === 'function');
+
+    function recoverLegacyInvitationRead() {
+        if (invitationBridgeReady) return;
+        invitationBridgeReady = true;
+        if (!legacyInvitationTimer) legacyInvitationTimer = setInterval(pollDirectInvitations, 5000);
+        void pollDirectInvitations();
+    }
+
+    function realtimePayload(item, snapshot) {
+        return { invitation_id: item.id, notification_id: item.notification_id || '',
+            actor_id: item.sender_id, visit_id: item.visit_id,
+            visit_mode: item.visit_mode === 'cat' ? 'cat' : 'model',
+            expires_at: new Date(item.expires_at).getTime() / 1000,
+            catgirl: currentCatgirl(), account_key: snapshot.accountKey, generation: snapshot.generation };
+    }
+    async function realtimeInvitationApi(method, path, item, body) {
+        var controller = typeof AbortController === 'function' ? new AbortController() : null;
+        var timer;
+        var timeout = new Promise(function (resolve) {
+            timer = setTimeout(function () {
+                if (controller) controller.abort();
+                resolve({ status: 0, body: {} });
+            }, Math.max(0, Math.min(15000, new Date(item.expires_at).getTime() - now())));
+        });
+        try { return await Promise.race([api(method, path, body, controller && controller.signal), timeout]); }
+        finally { clearTimeout(timer); }
+    }
+    async function invalidateRealtimeInvitation(payload) {
+        var snapshot = await window.nekoSocial.getInvitations();
+        if (snapshot.accountKey === payload.account_key) {
+            await window.nekoSocial.markInvitationInvalid(payload.invitation_id, snapshot.generation);
+        }
+    }
+    function receiveRealtimeInvitations(snapshot) {
+        if (!snapshot || !Number.isSafeInteger(snapshot.generation)
+                || realtimeInvitationState && snapshot.generation < realtimeInvitationState.generation) return;
+        realtimeInvitationState = snapshot;
+        invitationBridgeReady = true;
+        clearTimeout(invitationBridgeTimer); invitationBridgeTimer = 0;
+        if (snapshot.realtimeEnabled && legacyInvitationTimer) {
+            clearInterval(legacyInvitationTimer); legacyInvitationTimer = 0;
+        } else if (!snapshot.realtimeEnabled && isUiWindow() && !legacyInvitationTimer) {
+            legacyInvitationTimer = setInterval(pollDirectInvitations, 5000);
+        }
+        if (snapshot.realtimeEnabled || pendingDirectInvitation) {
+            void reconcileRealtimeInvitations();
+        }
+    }
+    async function confirmLegacyInvitationDelivery(presentation, snapshot) {
+        var confirmation = presentation.legacyDelivery;
+        if (confirmation.nextAt > now()) return false;
+        var delay = Math.min(30000, 1000 * Math.pow(2, Math.min(confirmation.attempts || 0, 5)));
+        confirmation.attempts = (confirmation.attempts || 0) + 1;
+        confirmation.nextAt = now() + delay;
+        var result;
+        try {
+            result = await window.nekoSocial.completeInvitationDelivery(presentation.payload.invitation_id,
+                confirmation.token, snapshot.generation);
+        } catch (_) { /* retain this claim for a bounded completion-only retry */ }
+        if (result && (result.ok || result.error === 'stale_claim' || result.error === 'not_delivering')) {
+            clearTimeout(confirmation.timer);
+            presentation.legacyDelivery = null;
+            return !!result.ok;
+        }
+        clearTimeout(confirmation.timer);
+        confirmation.timer = setTimeout(function () {
+            if (pendingDirectInvitation === presentation && presentation.legacyDelivery === confirmation
+                    && realtimeInvitationState && realtimeInvitationState.accountKey === snapshot.accountKey
+                    && realtimeInvitationState.generation === snapshot.generation) void reconcileRealtimeInvitations();
+        }, delay);
+        return false;
+    }
+    async function reconcileRealtimeInvitations() {
+        if (!isUiWindow()) return false;
+        if (realtimeInvitationFlight) { realtimeInvitationWake = true; return false; }
+        var snapshot = realtimeInvitationState;
+        if (!snapshot) return false;
+        var items = Array.isArray(snapshot.items) ? snapshot.items : [];
+        var legacyItem = null, legacyAttempted = false, legacyConfirmed = false;
+        if (pendingDirectInvitation && pendingDirectInvitation.payload.invitation_id) {
+            var old = pendingDirectInvitation.payload;
+            var stillPending = snapshot.accountKey === old.account_key && items.some(function (i) {
+                return i.id === old.invitation_id && i.actionable;
+            });
+            if (!stillPending) { pendingDirectInvitation = null; render(); refreshCompactGeometry(); }
+        }
+        else if (pendingDirectInvitation) {
+            var legacy = pendingDirectInvitation;
+            var sameAccount = !legacy.payload.account_key || legacy.payload.account_key === snapshot.accountKey;
+            if (snapshot.realtimeEnabled) {
+                legacyItem = sameAccount && items.find(function (i) {
+                    return i.actionable && i.notification_id === legacy.payload.notification_id
+                        && i.visit_id === legacy.payload.visit_id;
+                });
+                if (legacyItem) {
+                    if (legacy.deliveryInFlight) return false;
+                    legacyConfirmed = !!legacy.questionDelivered;
+                    legacyAttempted = !!(legacy.questionAttempted || legacyConfirmed);
+                }
+            }
+            if (!sameAccount || snapshot.realtimeEnabled && !legacyItem) {
+                // Withdrawing a stale toolbar is not a user decision or a read
+                // receipt. Never send either action under the replacement account.
+                pendingDirectInvitation = null; render(); refreshCompactGeometry();
+            }
+        }
+        if (!snapshot.realtimeEnabled || !releaseEnabled || !userSwitchOn() || inVisit()) return false;
+        var handoff = pendingDirectInvitation && pendingDirectInvitation.legacyDelivery
+            && items.find(function (i) { return i.id === pendingDirectInvitation.payload.invitation_id && i.actionable; });
+        var item = legacyItem || handoff || items.find(function (i) { return i.actionable; });
+        var catgirl = currentCatgirl();
+        if (!item || !catgirl || !getHost()) return false;
+        // A delivered/delivering question still leaves a decision in the toolbar,
+        // including after a renderer/process restart or a character switch.
+        if (!pendingDirectInvitation || pendingDirectInvitation.payload.invitation_id !== item.id) {
+            pendingDirectInvitation = { messageId: directInviteMessageId(item.id),
+                payload: realtimePayload(item, snapshot), busy: false, questionDelivered: legacyConfirmed || !item.promptEligible,
+                legacyDelivery: legacyAttempted ? { confirmed: legacyConfirmed } : null };
+            render(); refreshCompactGeometry();
+        } else {
+            pendingDirectInvitation.payload.catgirl = catgirl;
+            if (pendingDirectInvitation.legacyDelivery) {
+                legacyAttempted = true;
+                legacyConfirmed = pendingDirectInvitation.legacyDelivery.confirmed;
+            }
+        }
+        var confirmation = pendingDirectInvitation.legacyDelivery;
+        if (!item.promptEligible && !(confirmation && confirmation.token)) return true;
+        realtimeInvitationFlight = true;
+        var bridge = window.nekoSocial;
+        var claim;
+        var delivering = false;
+        function current() {
+            return realtimeInvitationState && realtimeInvitationState.realtimeEnabled
+                && realtimeInvitationState.accountKey === snapshot.accountKey
+                && realtimeInvitationState.generation === snapshot.generation
+                && currentCatgirl() === catgirl && !inVisit() && userSwitchOn()
+                && realtimeInvitationState.items.some(function (i) { return i.id === item.id && i.actionable; });
+        }
+        try {
+            if (confirmation && confirmation.token) {
+                // beginDelivery is not repeatable once durable 'delivering' is
+                // recorded. Retry only completion with the original owned claim.
+                if (confirmation.generation !== snapshot.generation) {
+                    pendingDirectInvitation.legacyDelivery = null; return false;
+                }
+                if (!current()) return false;
+                return await confirmLegacyInvitationDelivery(pendingDirectInvitation, snapshot);
+            }
+            claim = await bridge.claimInvitation(item.id, snapshot.generation);
+            if (!claim || !claim.ok || !current()) return false;
+            if (legacyAttempted) {
+                // Adopt a pre-takeover HTTP side effect into the owner's durable
+                // delivery state. An uncertain attempt must not generate a second question.
+                var adoptedPresentation = pendingDirectInvitation;
+                var adopted = await bridge.beginInvitationDelivery(item.id, claim.token, snapshot.generation);
+                if (!adopted || !adopted.ok) return false;
+                delivering = true;
+                if (legacyConfirmed) {
+                    // A character switch may retire this invocation after begin.
+                    // Retain the original claim on its captured card before fencing.
+                    adoptedPresentation.legacyDelivery.token = claim.token;
+                    adoptedPresentation.legacyDelivery.generation = snapshot.generation;
+                }
+                if (!current()) return false;
+                if (legacyConfirmed) {
+                    return await confirmLegacyInvitationDelivery(adoptedPresentation, snapshot);
+                }
+                adoptedPresentation.legacyDelivery = null;
+                return true;
+            }
+            var preview = await realtimeInvitationApi('GET', '/api/visit/direct/' + encodeURIComponent(item.visit_id) + '/preview', item);
+            if (!current()) return false;
+            if (connectInvitationInvalid(preview)) {
+                await invalidateRealtimeInvitation(realtimePayload(item, snapshot)); return false;
+            }
+            if (preview.status !== 200 || !preview.body || preview.body.visit_id !== item.visit_id) return false;
+            var generated = await realtimeInvitationApi('GET', '/api/visit/direct/' + encodeURIComponent(item.visit_id)
+                + '/question?catgirl=' + encodeURIComponent(catgirl), item);
+            if (!current() || generated.status !== 200 || !generated.body || !String(generated.body.question || '').trim()) return false;
+            var permission = await bridge.beginInvitationDelivery(item.id, claim.token, snapshot.generation);
+            if (!permission || !permission.ok) return false;
+            delivering = true;
+            if (!current()) return false;
+            // Durable 'delivering' precedes the side effect; an uncertain POST is
+            // never retried automatically, even when its response is lost.
+            var delivered = await realtimeInvitationApi('POST', '/api/visit/direct/' + encodeURIComponent(item.visit_id) + '/deliver-question', item, { catgirl: catgirl });
+            if (delivered.status === 200 && delivered.body && delivered.body.delivered === true) {
+                await bridge.completeInvitationDelivery(item.id, claim.token, snapshot.generation);
+            }
+            return true;
+        } catch (_) { return false; }
+        finally {
+            if (claim && claim.ok && !delivering) {
+                try { await bridge.releaseInvitation(item.id, claim.token, snapshot.generation); } catch (_) { /* owner fences stale claims */ }
+            }
+            realtimeInvitationFlight = false;
+            if (realtimeInvitationWake) { realtimeInvitationWake = false; Promise.resolve().then(reconcileRealtimeInvitations); }
         }
     }
 
@@ -2453,11 +2975,14 @@
         var expiresAt = Number(frame.expires_at) || (now() / 1000 + 60);
         var lineList = function () {
             var left = Math.max(0, Math.round(expiresAt - now() / 1000));
+            var inviteName = String(frame.peer_name || '').trim()
+                || visit.peerName
+                || t('visit.speaker.peerCat', '对方的猫娘');
             var out = [t('visit.invite.body', '{{name}}（{{code}}）来串门了，要接待吗？', {
-                name: String(frame.peer_name || peerCatName()), code: String(frame.peer_short_id || '')
+                name: inviteName, code: String(frame.peer_short_id || '')
             })];
             if (frame.cross_region === true) out.push({ text: t('visit.join.crossRegion', '对方在另一个地区，连接可能不太稳定'), tone: 'warning' });
-            if (failed) out.push({ text: failedText || t('visit.error.generic', '没能完成，请稍后再试'), tone: 'warning' });
+            if (failed) out.push({ text: failedText || t('visit.error.generic', '操作失败，请重试'), tone: 'warning' });
             out.push({ text: t('visit.invite.countdown', '{{s}} 秒后自动婉拒', { s: left }), tone: 'muted' });
             return out;
         };
@@ -2521,9 +3046,253 @@
         if (result.status === 409 && bodyCode(result) === 'VISIT_RECALL_ALREADY') {
             toast(t('visit.wrapUp.recallAlready', '她们已经在道别了'));
         } else if (result.status !== 200 && result.status !== 404) {
-            toast(t('visit.error.generic', '没能完成，请稍后再试'));
+            toast(t('visit.error.generic', '操作失败，请重试'));
         }
         return result;
+    }
+
+    function requestVisitExit(reason) {
+        if (visit.visitMode !== 'cat') return endRoute(reason);
+        var visitId = visit.visitId;
+        var message = t('visit.catScene.exitConfirm', '是否退出猫猫串门');
+        return confirmDialog(message, {
+            title: '',
+            ariaLabel: message,
+            danger: true
+        }).then(function (confirmed) {
+            if (!confirmed || visit.visitId !== visitId || visit.visitMode !== 'cat') return null;
+            return endRoute(reason).then(function (result) {
+                if (result && (result.status === 200 || result.status === 404)
+                        && visit.visitId === visitId && inVisit()) {
+                    // The single ended frame can be lost. Reuse the existing
+                    // authoritative state poll until applyState releases this visit.
+                    visit.cancelRequested = true;
+                    pollReconnect();
+                    dispatchVisitStatus();
+                    render();
+                }
+                return result;
+            });
+        });
+    }
+
+    async function requestCatAction(visitId, kind) {
+        visitId = String(visitId || '');
+        kind = String(kind || '');
+        if (!VISIT_ID_RE.test(visitId) || ['greet', 'play', 'rest', 'move'].indexOf(kind) === -1) return false;
+        var result = await api('POST', '/api/visit/route/cat-action', {
+            visit_id: visitId,
+            kind: kind
+        });
+        if (result.status !== 200 && result.status !== 202) {
+            toast(t('visit.catScene.actionFailed', '动作传输失败，请重试'));
+            return false;
+        }
+        return {
+            ok: true,
+            seq: result.body && Number.isSafeInteger(result.body.seq) ? result.body.seq : null
+        };
+    }
+
+    async function requestCatPose(visitId, phase, pose) {
+        visitId = String(visitId || '');
+        phase = String(phase || '');
+        if (!VISIT_ID_RE.test(visitId) || (phase !== 'sample' && phase !== 'commit')
+                || !pose || typeof pose !== 'object') return false;
+        var integerFields = ['motion_id', 'sample_seq', 'x_q16', 'y_q16'];
+        if (integerFields.some(function (key) { return !Number.isSafeInteger(pose[key]); })) return false;
+        if (pose.motion_id < 1 || pose.motion_id > 0xffffffff
+                || pose.sample_seq < 1 || pose.sample_seq > 0xffffffff
+                || pose.x_q16 < 0 || pose.x_q16 > 65535
+                || pose.y_q16 < 0 || pose.y_q16 > 65535) return false;
+        if (['idle', 'walk', 'drag', 'airborne', 'edge', 'follow'].indexOf(pose.mode) === -1
+                || ['left', 'right'].indexOf(pose.facing) === -1
+                || ['cat1', 'cat2', 'cat3'].indexOf(pose.tier) === -1) return false;
+        var slots = [
+            'idle.cat1', 'idle.cat2', 'idle.cat3',
+            'click.cat1', 'click.cat2', 'click.cat3',
+            'drag.cat1', 'drag.cat2', 'drag.cat3', 'drag.rapid',
+            'movement.cat1.walking', 'movement.cat1.stretch', 'movement.cat1.interactive',
+            'action.cat1.eat', 'action.cat1.play_yarn', 'playground.cat1.air'
+        ];
+        if (slots.indexOf(pose.slot) === -1) return false;
+        var slotTierMatch = pose.slot.match(/\.cat([123])(?:\.|$)/);
+        var expectedTier = pose.slot === 'drag.rapid'
+            ? 'cat1'
+            : (slotTierMatch ? 'cat' + slotTierMatch[1] : '');
+        if (expectedTier && pose.tier !== expectedTier) return false;
+        var result = await api('POST', '/api/visit/route/cat-pose', {
+            visit_id: visitId,
+            phase: phase,
+            motion_id: pose.motion_id,
+            sample_seq: pose.sample_seq,
+            x_q16: pose.x_q16,
+            y_q16: pose.y_q16,
+            mode: pose.mode,
+            facing: pose.facing,
+            tier: pose.tier,
+            slot: pose.slot
+        });
+        if (result.status === 200 || result.status === 202) return { ok: true };
+        var code = bodyCode(result);
+        if (result.status === 409 && code === 'VISIT_CAT_POSE_STALE') {
+            var cursor = result.body && result.body.cursor;
+            return {
+                ok: false,
+                stale: true,
+                current_motion_id: cursor && Number.isSafeInteger(cursor.motion_id)
+                    ? cursor.motion_id : null
+            };
+        }
+        // Pose samples are continuous state, not user commands. Backpressure,
+        // reconnects and teardown are recovered by the next sample/commit and
+        // must not produce a toast storm.
+        return false;
+    }
+
+    function validCatWorldQ16(value) {
+        return Number.isSafeInteger(value) && value >= 0 && value <= 65535;
+    }
+
+    async function requestCatWorldIntent(payload) {
+        payload = payload && typeof payload === 'object' ? payload : {};
+        var visitId = String(payload.visit_id || '');
+        if (!VISIT_ID_RE.test(visitId)
+                || !Number.isSafeInteger(payload.intent_id) || payload.intent_id < 1
+                || payload.intent_id > 0xffffffff
+                || ['yarn_spawn', 'yarn_grab', 'yarn_release', 'question_tap'].indexOf(payload.kind) === -1
+                || !validCatWorldQ16(payload.x_q16) || !validCatWorldQ16(payload.y_q16)) return false;
+        var result = await api('POST', '/api/visit/route/cat-world-intent', {
+            visit_id: visitId,
+            intent_id: payload.intent_id,
+            kind: payload.kind,
+            x_q16: payload.x_q16,
+            y_q16: payload.y_q16
+        });
+        if (result.status === 200 || result.status === 202) return { ok: true };
+        if (result.status === 409 && bodyCode(result) === 'VISIT_CAT_WORLD_INTENT_STALE') {
+            return {
+                ok: false,
+                stale: true,
+                current_intent_id: result.body && Number.isSafeInteger(result.body.current_intent_id)
+                    ? result.body.current_intent_id : null
+            };
+        }
+        // status 0 means no response came back: the request may still have landed.
+        return { ok: false, status: result.status };
+    }
+
+    async function requestCatWorldPointer(payload) {
+        payload = payload && typeof payload === 'object' ? payload : {};
+        var visitId = String(payload.visit_id || '');
+        if (!VISIT_ID_RE.test(visitId)
+                || !Number.isSafeInteger(payload.intent_id) || payload.intent_id < 1
+                || payload.intent_id > 0xffffffff
+                || !validCatWorldQ16(payload.x_q16) || !validCatWorldQ16(payload.y_q16)) return false;
+        var result = await api('POST', '/api/visit/route/cat-world-pointer', {
+            visit_id: visitId,
+            intent_id: payload.intent_id,
+            x_q16: payload.x_q16,
+            y_q16: payload.y_q16
+        });
+        return result.status === 200 || result.status === 202 ? { ok: true } : false;
+    }
+
+    async function requestCatWorldState(payload) {
+        payload = payload && typeof payload === 'object' ? payload : {};
+        var visitId = String(payload.visit_id || '');
+        var phase = String(payload.phase || '');
+        var intFields = [
+            'world_seq', 'yarn_x_q16', 'yarn_y_q16', 'yarn_vx_q12', 'yarn_vy_q12',
+            'question_x_q16', 'question_y_q16', 'collision_seq'
+        ];
+        if (!VISIT_ID_RE.test(visitId) || (phase !== 'frame' && phase !== 'commit')
+                || intFields.some(function (key) { return !Number.isSafeInteger(payload[key]); })
+                || payload.world_seq < 1 || payload.world_seq > 0xffffffff
+                || !validCatWorldQ16(payload.yarn_x_q16) || !validCatWorldQ16(payload.yarn_y_q16)
+                || payload.yarn_vx_q12 < -4096 || payload.yarn_vx_q12 > 4095
+                || payload.yarn_vy_q12 < -4096 || payload.yarn_vy_q12 > 4095
+                || ['none', 'host', 'guest'].indexOf(payload.yarn_holder) === -1
+                || typeof payload.yarn_active !== 'boolean'
+                || typeof payload.question_active !== 'boolean'
+                || !validCatWorldQ16(payload.question_x_q16)
+                || !validCatWorldQ16(payload.question_y_q16)
+                || payload.collision_seq < 0 || payload.collision_seq > 0xffffffff) return false;
+        var body = {
+            visit_id: visitId,
+            phase: phase,
+            world_seq: payload.world_seq,
+            yarn_active: payload.yarn_active,
+            yarn_x_q16: payload.yarn_x_q16,
+            yarn_y_q16: payload.yarn_y_q16,
+            yarn_vx_q12: payload.yarn_vx_q12,
+            yarn_vy_q12: payload.yarn_vy_q12,
+            yarn_holder: payload.yarn_holder,
+            question_active: payload.question_active,
+            question_x_q16: payload.question_x_q16,
+            question_y_q16: payload.question_y_q16,
+            collision_seq: payload.collision_seq
+        };
+        var result = await api('POST', '/api/visit/route/cat-world-state', body);
+        if (result.status === 200 || result.status === 202) return { ok: true };
+        if (result.status === 409 && bodyCode(result) === 'VISIT_CAT_WORLD_STALE') {
+            return {
+                ok: false,
+                stale: true,
+                current_world_seq: result.body && Number.isSafeInteger(result.body.current_world_seq)
+                    ? result.body.current_world_seq : null
+            };
+        }
+        return false;
+    }
+
+    async function endCatVisitForModelReturn(visitId) {
+        visitId = String(visitId || '');
+        var catgirl = currentCatgirl();
+        if (!VISIT_ID_RE.test(visitId) || !catgirl) return false;
+        var result = await api('POST', '/api/visit/route/end', {
+            lanlan_name: catgirl,
+            visit_id: visitId,
+            reason: 'route_end'
+        });
+        if (result.status === 200 || result.status === 404) {
+            catModelReturnProbe = { visitId: visitId, catgirl: catgirl };
+            return true;
+        }
+        if (result.status === 0) {
+            // No response: the end may still have landed, so the scene confirms it from state.
+            catModelReturnProbe = { visitId: visitId, catgirl: catgirl };
+            return 'unknown';
+        }
+        toast(t('visit.error.generic', '操作失败，请重试'));
+        return false;
+    }
+
+    async function confirmCatVisitEnded(visitId) {
+        visitId = String(visitId || '');
+        var catgirl = catModelReturnProbe.visitId === visitId ? catModelReturnProbe.catgirl : '';
+        if (!VISIT_ID_RE.test(visitId) || !catgirl) return false;
+        var seqAtRequest = stateFrameSeq;
+        var localVisitAtRequest = visit.visitId;
+        var result = await api('GET', '/api/visit/state?catgirl=' + encodeURIComponent(catgirl));
+        if (result.status !== 200 || !result.body || typeof result.body !== 'object') return false;
+        var activeVisitId = String(result.body.visit_id || '');
+        var ended = result.body.active === false
+            || (result.body.active === true && VISIT_ID_RE.test(activeVisitId) && activeVisitId !== visitId);
+        if (!ended || currentCatgirl() !== catgirl) return false;
+        if ((stateFrameSeq !== seqAtRequest && visit.visitId !== localVisitAtRequest)
+                || (visit.visitId && visit.visitId !== visitId)) return false;
+        var hadLocalVisit = visit.visitId === visitId && inVisit();
+        var endedSide = visit.side;
+        applyState(result.body, false);
+        if (result.body.active === false) {
+            if (!hadLocalVisit) relayEndedToDisplay(visitId, endedSide);
+            dispatchVisitStatus({ action: 'ended', visit_id: visitId });
+        } else {
+            dispatchVisitStatus();
+        }
+        catModelReturnProbe = { visitId: '', catgirl: '' };
+        return true;
     }
 
     async function cancelDirectInvitation(visitId) {
@@ -2564,10 +3333,10 @@
             render();
             return;
         case 'recall':
-            endRoute('recall');
+            requestVisitExit('recall');
             return;
         case 'end_now':
-            endRoute('route_end');
+            requestVisitExit('route_end');
             return;
         default:
         }
@@ -2703,7 +3472,7 @@
             var target = findDebriefMessages(function (requestId) { return requestId === frame.request_id; });
             var choice = frame.choice;
             var text = '';
-            if (choice === 'diary') text = t('visit.debrief.savedDiary', '已记成日记');
+            if (choice === 'diary') text = t('visit.debrief.savedDiary', '已记成日记，并留下了一条共同经历');
             else if (choice === 'forget') text = t('visit.debrief.forgot', '好的，这次不记');
             else if (choice === 'abandoned') {
                 var parsed = parseDebriefRequestId(frame.request_id);
@@ -2795,7 +3564,7 @@
                 return;
             }
             if (body.applied === 'diary') {
-                patchDebriefMessage(message, 'all', t('visit.debrief.savedDiary', '已记成日记'), 'success');
+                patchDebriefMessage(message, 'all', t('visit.debrief.savedDiary', '已记成日记，并留下了一条共同经历'), 'success');
                 return;
             }
             if (body.applied === 'forget') {
@@ -2854,7 +3623,7 @@
                 patchDebriefMessage(message, ['forget'], committing, 'info');
             } else {
                 restoreButtons(message, 'all');
-                toast(t('visit.error.generic', '没能完成，请稍后再试'));
+                toast(t('visit.error.generic', '操作失败，请重试'));
             }
             return;
         }
@@ -2864,7 +3633,7 @@
         }
         // 其他（400 / 网络错）：恢复可点，让用户再试
         restoreButtons(message, 'all');
-        toast(t('visit.error.generic', '没能完成，请稍后再试'));
+        toast(t('visit.error.generic', '操作失败，请重试'));
     }
 
     function restoreButtons(message, which) {
@@ -2927,7 +3696,8 @@
         var detail = event && event.detail || {};
         if (detail.accepted === false && String(detail.visitId || '') === visit.visitId
                 && visit.side === 'host' && WAITING_PHASES.indexOf(visit.phase) !== -1) {
-            endRoute('route_end');
+            if (visit.targetUserId) cancelDirectInvitation(visit.visitId);
+            else endRoute('route_end');
         }
     });
 
@@ -3002,11 +3772,15 @@
                 && typeof window.nekoVisitParentBridge.onStateChange === 'function') {
             try { window.nekoVisitParentBridge.onStateChange(frame); } catch (_) { /* 不阻止聊天面的收尾 */ }
         }
-        if (typeof window.nekoRelayVisitStateToDisplay === 'function') window.nekoRelayVisitStateToDisplay(frame);
+        var restore = typeof window.nekoRestoreVisitStateToDisplay === 'function'
+            ? window.nekoRestoreVisitStateToDisplay : window.nekoRelayVisitStateToDisplay;
+        if (typeof restore === 'function') restore(frame);
     }
 
     function relayStateSnapshotToDisplay(state, visitId) {
-        if (!visitId || typeof window.nekoRelayVisitStateToDisplay !== 'function') return;
+        var restore = typeof window.nekoRestoreVisitStateToDisplay === 'function'
+            ? window.nekoRestoreVisitStateToDisplay : window.nekoRelayVisitStateToDisplay;
+        if (!visitId || typeof restore !== 'function') return;
         var phase = phaseFromState(state.phase);
         if (!phase) return;
         var frame = {
@@ -3021,16 +3795,44 @@
             ? state.room.peer_crop
             : (state.peer && (state.peer.crop === 'upper' || state.peer.crop === 'full') ? state.peer.crop : '');
         if (peerCrop) frame.peer_crop = peerCrop;
-        window.nekoRelayVisitStateToDisplay(frame);
+        if (state.cat_scene === 2) frame.cat_scene = 2;
+        if (state.self_cat_asset === 'dev_neko' || state.self_cat_asset === 'yui_neko') {
+            frame.self_cat_asset = state.self_cat_asset;
+        }
+        if (state.peer_cat_asset === 'dev_neko' || state.peer_cat_asset === 'yui_neko') {
+            frame.peer_cat_asset = state.peer_cat_asset;
+        }
+        restore(frame);
+        if (state.cat_scene === 2 && state.cat_poses
+                && typeof window.nekoRelayVisitCatPoseToDisplay === 'function') {
+            ['self', 'peer'].forEach(function (actor) {
+                var pose = state.cat_poses[actor];
+                if (!pose || typeof pose !== 'object') return;
+                window.nekoRelayVisitCatPoseToDisplay(Object.assign({}, pose, {
+                    type: 'visit_cat_pose',
+                    visit_id: visitId,
+                    actor: actor,
+                    phase: 'commit'
+                }));
+            });
+        }
+        if (state.cat_scene === 2 && state.cat_world
+                && typeof window.nekoRelayVisitCatWorldToDisplay === 'function') {
+            window.nekoRelayVisitCatWorldToDisplay(Object.assign({}, state.cat_world, {
+                type: 'visit_cat_world',
+                visit_id: visitId,
+                phase: 'commit'
+            }));
+        }
         // 这一帧可能先于 Pet 窗自己的重载恢复建出 iframe，恢复随即作废，它本该套上的出门样式 / 对端显隐
         // 也就没了：按后端 started → departed 的顺序补上出门，再按快照同步对端显隐（建 iframe 会清掉这两样，必须排在阶段帧之后）
         if (frame.side === 'guest' && (phase === 'active' || phase === 'wrap_up')) {
-            window.nekoRelayVisitStateToDisplay({
+            restore({
                 type: 'visit_state_change', action: 'departed', side: frame.side, visit_id: visitId
             });
         }
         if (state.peer && typeof state.peer.hidden === 'boolean') {
-            window.nekoRelayVisitStateToDisplay({
+            restore({
                 type: 'visit_state_change', action: state.peer.hidden ? 'peer_hidden' : 'peer_visible',
                 side: frame.side, visit_id: visitId
             });
@@ -3047,15 +3849,34 @@
         }
         var peer = state.peer;
         if (peer && typeof peer === 'object') {
-            if (peer.cat_name && (!onlyFill || !visit.peerName)) visit.peerName = String(peer.cat_name);
+            if (!onlyFill) {
+                visit.peerName = String(peer.cat_name || '');
+                if (visit.visitId && previewedPeer && previewedPeer.visitId === visit.visitId) {
+                    previewedPeer.name = visit.peerName;
+                }
+            } else if (peer.cat_name && !visit.peerName) {
+                visit.peerName = String(peer.cat_name);
+            }
             if (peer.short_id && (!onlyFill || !visit.peerShortId)) visit.peerShortId = String(peer.short_id);
             if (peer.human_label && (!onlyFill || !visit.peerHumanLabel)) visit.peerHumanLabel = String(peer.human_label);
             if (!onlyFill) visit.peerHidden = peer.hidden === true;
+            if (visit.visitId) {
+                // 快照字段合并后同步同场已缓存台词的对端名称与短码，避免场次结束后的迟到终稿恢复旧名或丢短码
+                lines.forEach(function (entry) {
+                    if (entry.visitId !== visit.visitId) return;
+                    if (!onlyFill) entry.peerName = visit.peerName;
+                    else if (visit.peerName && !entry.peerName) entry.peerName = visit.peerName;
+                    if (visit.peerShortId && (!onlyFill || !entry.peerShortId)) entry.peerShortId = visit.peerShortId;
+                });
+            }
         }
         if (onlyFill) {
             if (state.cross_region === true) visit.crossRegion = true;
         } else {
             visit.crossRegion = state.cross_region === true;
+        }
+        if (state.visit_mode === 'cat' || state.visit_mode === 'model') {
+            visit.visitMode = state.visit_mode;
         }
         // 重载前的台词按 visit_line 同形重放（已有的 line_id 不重复上屏）
         (Array.isArray(state.transcript) ? state.transcript : []).forEach(function (frame) {
@@ -3069,6 +3890,7 @@
 
     function applyState(state, stale) {
         if (!state || typeof state !== 'object') return;
+        Promise.resolve().then(reconcileRealtimeInvitations);
         if (!stale) visitStateKnown = true;
         releaseEnabled = state.enabled === true;
         if (!releaseEnabled && pendingDirectInvitation) {
@@ -3100,8 +3922,14 @@
         }
         if (state.active === true && endedVisitIds.indexOf(state.visit_id) !== -1 && snapshotStarted(state)) {
             // ended 帧先到时本页还不知道这场开始过（没留结束消息）：按快照补上，不复活这一场
+            if (state.peer && typeof state.peer === 'object' && !endedVisitPeers.has(state.visit_id)) {
+                rememberEndedPeer(state.visit_id, state.peer.cat_name, state.peer.short_id);
+            }
+            var endedPeerName = state.peer && state.peer.cat_name
+                ? String(state.peer.cat_name)
+                : (state.peer && state.peer.short_id ? peerCatFallbackName(state.peer.short_id) : '');
             ensureEndedMessage({ visitId: state.visit_id, side: state.side || state.role || null,
-                peerName: state.peer && state.peer.cat_name ? String(state.peer.cat_name) : '' });
+                peerName: endedPeerName });
         }
         if (stale) {
             // 读的期间到过 visit_state_change：帧定下的阶段为准；帧没定下阶段（peer_hidden / ending_soon /
@@ -3322,6 +4150,15 @@
         createInviteCode: createInviteCode,
         createDirectInvitation: createDirectInvitation,
         cancelDirectInvitation: cancelDirectInvitation,
+        requestCatAction: requestCatAction,
+        requestCatPose: requestCatPose,
+        requestCatWorldIntent: requestCatWorldIntent,
+        requestCatWorldPointer: requestCatWorldPointer,
+        requestCatWorldState: requestCatWorldState,
+        endCatVisitForModelReturn: endCatVisitForModelReturn,
+        confirmCatVisitEnded: confirmCatVisitEnded,
+        // 语音消息（app-buttons.js）：串门接管输入框时把转写文本当作亲人句发出
+        submitAudioTranscript: function (detail) { return I.submitVisitAudioTranscript(detail); },
         // 测试用：只读快照与内部入口
         _test: {
             assembleClauses: assembleClauses,
@@ -3343,10 +4180,30 @@
         }
     };
 
+    window.nekoVisitCatWorldApi = Object.freeze({
+        sendIntent: requestCatWorldIntent,
+        sendPointer: requestCatWorldPointer,
+        sendState: requestCatWorldState
+    });
+
     if (isUiWindow()) {
         setTimeout(pollDirectInvitations, 500);
-        setInterval(pollDirectInvitations, 5000);
+        if (invitationBridgeReady) legacyInvitationTimer = setInterval(pollDirectInvitations, 5000);
         var socialNotifications = window.nekoSocial;
+        if (socialNotifications && typeof socialNotifications.onInvitationsChanged === 'function'
+                && typeof socialNotifications.getInvitations === 'function') {
+            socialNotifications.onInvitationsChanged(receiveRealtimeInvitations);
+            invitationBridgeTimer = setTimeout(recoverLegacyInvitationRead, 3000);
+            Promise.resolve().then(function () { return socialNotifications.getInvitations(); })
+                .then(function (snapshot) {
+                    receiveRealtimeInvitations(snapshot);
+                    if (!invitationBridgeReady) recoverLegacyInvitationRead();
+                }).catch(recoverLegacyInvitationRead).finally(function () {
+                    clearTimeout(invitationBridgeTimer); invitationBridgeTimer = 0;
+                });
+        }
+        window.addEventListener('neko-visit-status-change', function () { void reconcileRealtimeInvitations(); });
+        window.addEventListener('neko-visit-bound', function () { void reconcileRealtimeInvitations(); });
         if (socialNotifications && typeof socialNotifications.onNotifyIncoming === 'function') {
             socialNotifications.onNotifyIncoming(function (notification) {
                 var payload = notification && notification.payload;

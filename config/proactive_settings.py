@@ -59,11 +59,14 @@ MINI_GAME_INVITE_AVAILABLE_GAMES: tuple[str, ...] = (
     "drawing_guess",
     "air_basketball",
     "watch-together",
+    "theater",
 )
 """Available game_type list for mini-game invitations.
 - On a hit, select one via random.choice and retrieve its text from
   config.prompts.prompts_proactive.MINI_GAME_INVITE_LINES_BY_GAME[game_type].
-- Supports soccer, badminton, draw-and-guess, air basketball, and watch-together; new games require both invitation text and a page URL.
+- Supports soccer, badminton, draw-and-guess, air basketball, watch-together, and theater.
+- Theater uses its own user toggle; other entries share the mini-game toggle.
+- New entries require invitation text and a page URL.
 - Order is irrelevant (random.choice); use a tuple to prevent runtime mutation."""
 
 MINI_GAME_INVITE_COOLDOWN_CHATS = 10
@@ -81,6 +84,7 @@ MINI_GAME_INVITE_LATER_SUPPRESS_SECONDS = 5 * 60
 - Upstream: 'later' action at endpoint /api/mini_game/invite/respond."""
 
 MINI_GAME_LAUNCH_URL_BY_GAME: dict[str, str] = {
+    'theater': '/theater',
     'soccer': '/soccer_demo',
     'badminton': '/badminton_demo',
     'air_basketball': '/air_basketball',
@@ -138,3 +142,41 @@ MESSAGE_REACTION_EMOJIS_BY_EMOTION = {
     "surprised": ("😮", "😲", "👀", "❗"),
     "angry": ("😤", "😠", "💢", "😾"),
 }
+
+# ---- Messenger cat deep proactive chat (NekoPower ON) ----
+PROACTIVE_MESSENGER_TIMEOUT_SECONDS = 30.0
+"""Overall HTTP timeout in seconds for POST /nekopower/dialogue/proactive_turn.
+- Purpose: hard client-side deadline on main_logic/proactive_chat -> agent_server.
+  Exceeding this cancels the request and falls back seamlessly to legacy Phase 2.
+- Rationale: slightly higher than PROACTIVE_MESSENGER_TURN_TIMEOUT_SECONDS so the
+  agent server can return a structured fallback=True timeout before the socket drops."""
+
+PROACTIVE_MESSENGER_TURN_TIMEOUT_SECONDS = 25.0
+"""Per-turn execution timeout hint (seconds) passed to /nekopower/dialogue/proactive_turn.
+- Purpose: bounds the Messenger cat dialogue turn on the agent server side.
+- Upstream: matches the legacy Phase 2 25s latency envelope while leaving 5s margin
+  below PROACTIVE_MESSENGER_TIMEOUT_SECONDS for clean fallback framing."""
+
+PROACTIVE_MESSENGER_MAX_REQUESTS = 3
+"""Maximum model/tool request rounds per Messenger cat proactive turn.
+- Purpose: caps multi-step recall/inspection loops so proactive turns stay concise
+  and bounded in both latency and token cost."""
+
+PROACTIVE_MESSENGER_MAX_OUTPUT_TOKENS = 300
+"""Maximum output tokens requested for a Messenger cat proactive turn.
+- Purpose: matches PROACTIVE_PHASE2_OUTPUT_MAX_TOKENS so proactive replies stay
+  short and conversational before local output guards run."""
+
+PROACTIVE_MESSENGER_SYSTEM_CONTEXT_MAX_TOKENS = 2000
+"""Token budget for stable persona system_context sent to /nekopower/dialogue/proactive_turn.
+- Purpose: bounds caller-supplied persona framing before wire serialization."""
+
+PROACTIVE_MESSENGER_PROMPT_MAX_TOKENS = 4000
+"""Token budget for per-turn dynamic prompt_text sent to /nekopower/dialogue/proactive_turn.
+- Purpose: bounds memory/source/activity/directive cues with head+tail truncation
+  so closing format instructions and [PASS] rules are preserved."""
+
+PROACTIVE_MESSENGER_MAX_IMAGE_BASE64_CHARS = 2 * 1024 * 1024
+"""Maximum base64 character length for one inbound desktop screenshot image.
+- Purpose: prevents oversized screenshots from bloating the HTTP payload or
+  runtime image budget; compressed 720p JPEG screenshots are typically 40-200KB."""

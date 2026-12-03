@@ -11,6 +11,14 @@ on:
 permissions:
   contents: read
 
+# A new push to a PR supersedes the old run. Every other run gets a group of
+# its own (keyed by run id): GitHub keeps only one pending run per group, so a
+# shared main group would let a later merge replace a waiting run and leave
+# that commit without an Analyze result.
+concurrency:
+  group: analyze-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Five parallel jobs, split by concern so a failing check name points at a
 # category (expand it to see which step is red) instead of one giant title
@@ -34,15 +42,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: Install ruff
         # ruff is the only dev dep we need; a full uv sync pulls heavy native
@@ -57,10 +65,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
@@ -96,13 +104,13 @@ jobs:
         # Electron's desktopCapturer region path.
         run: python scripts/check_no_tkinter.py
 
-      - name: Forbid `temperature=` kwargs on LLM client calls (memory + utils)
-        # Project policy: do NOT pass `temperature=` to create_chat_llm /
-        # ChatOpenAI / wrappers in memory_server.py + memory/ + utils/. The
-        # default (None) omits the field — required for o1/o3/gpt-5-thinking/
-        # Claude extended-thinking, and avoids per-call-site temperature drift
-        # across memory tasks. See memory/__init__.py and .agent/rules/
-        # neko-guide.md for the rationale.
+      - name: Forbid setting a model temperature anywhere in the repository
+        # Project policy: repository code does not set a sampling
+        # temperature (keyword, parameter, request-body key, attribute or
+        # schema field); every provider uses its own default. Required for
+        # o1/o3/gpt-5-thinking/Claude extended-thinking, and avoids
+        # per-call-site temperature drift. Exemptions are listed with their
+        # reasons in the script. See .agent/rules/neko-guide.md.
         run: python scripts/check_no_temperature.py
 
       - name: Keep heavy SDKs off the startup import chain (lazy-import contract)
@@ -122,7 +130,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           # i18n-sync / docstring-cjk are diff-based and need full history to
           # diff against the merge-base of origin/main. The other steps don't
@@ -137,20 +145,25 @@ jobs:
           filter: blob:none
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
-      - name: Enforce prompt-i18n conventions (inline-EN-only + multilang-in-config)
-        # Two rules in one walker:
+      - name: Enforce prompt-i18n & frontend/backend copy boundaries
+        # Three rules in one tool:
         #   - INLINE_PROMPT_NON_EN: any string at an LLM call site or in a
         #     module-level *PROMPT/*INSTRUCTION/*SYSTEM constant must be
         #     English-bodied (CJK ratio <30%). Embedded short examples in
         #     CJK are allowed under the threshold.
-        #   - I18N_NOT_IN_CONFIG: multi-language dicts (≥2 lang keys, must
-        #     include 'en') belong in config/prompts_*.py, not regular code.
-        # Per-line `# noqa: <CODE>` suppression supported. See PR #974 for
-        # the reference incident that motivated this lint.
+        #   - I18N_NOT_IN_CONFIG: flat and nested multi-language dicts (>=2 lang
+        #     keys, must include 'en') must not live in regular backend code
+        #     (frontend UI copy -> frontend locale bundles + stable keys; only
+        #     LLM prompts / character lines / persisted backend text ->
+        #     config/prompts/prompts_*.py). Legacy nested dicts are ratcheted.
+        #   - PROMPT_UI_COPY: blocks explicit frontend UI symbol names and HTML
+        #     UI snippets inside config/prompts/, and blocks HTTPException detail
+        #     or UI payload keys referencing config.prompts symbols.
+        # Per-node `# noqa: <CODE>` suppression supported. See PR #974 / #4305 / #4395.
         run: python scripts/check_prompt_hygiene.py
 
       - name: Enforce LLM budget/timeout discipline (output budget + timeout + input budget)
@@ -230,7 +243,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           # The baseline-growth step below diffs scripts/nonascii_asset_baseline.txt
           # against the merge-base, which a shallow clone cannot reach. Same
@@ -239,7 +252,7 @@ jobs:
           filter: blob:none
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
@@ -270,8 +283,8 @@ jobs:
       - name: Enforce top-level module layering (no inversions, no cycles)
         # Top-level packages have a strict ordering — only higher layers may
         # depend on lower ones (config/steamworks → utils →
-        # knowledge/memory/main_logic/services → main_routers/theater_workshop
-        # → plugin → brain → app/launcher_core). The walker descends into
+        # knowledge/memory/main_logic/services → main_routers
+        # → plugin → nekopower → app/launcher_core). The walker descends into
         # function bodies and string-form dynamic imports
         # (importlib.import_module / __import__), so deferred / conditional
         # imports cannot smuggle in a layer inversion or cycle. FORBIDDEN_EDGES
@@ -330,10 +343,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 

@@ -34,11 +34,10 @@ import shutil
 import sys
 import inspect
 import stat
-import subprocess
 import tempfile
 import uuid
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
@@ -46,6 +45,8 @@ from typing import Any
 
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field, field_validator
+
+from services.model_workshop import runtime as model_workshop
 
 from config import APP_NAME
 from main_routers.shared_state import (
@@ -80,12 +81,15 @@ from utils.storage_migration import (
     entry_parents_are_real_directories,
     delete_storage_migration,
     get_storage_migration_path,
+    is_companion_runtime_entry,
     is_legacy_unproven_checkpoint,
     is_retained_root_cleanup_available,
     is_storage_migration_pending,
     load_storage_migration,
     metadata_fingerprint,
+    migrated_runtime_entry_names,
     move_entry_without_overwrite,
+    owner_has_nonempty_companion,
     private_cleanup_entry_name,
     private_cleanup_name,
     reconcile_finished_retained_cleanup,
@@ -114,6 +118,7 @@ from utils.storage_policy import (
 )
 from utils.config_manager import get_config_manager as get_runtime_config_manager
 from utils.root_state_lock import root_state_transaction
+from utils import native_directory
 
 router = APIRouter(prefix="/api/storage/location", tags=["storage_location"])
 logger = logging.getLogger(__name__)
@@ -531,6 +536,7 @@ async def _apply_storage_mutation_writes(
     write: Callable[[], Any],
     include_policy: bool = True,
     include_migration: bool = True,
+    write_guard: Callable[[], Any] | None = None,
 ) -> Any:
     """Take the rollback snapshot and run one storage-state write sequence off the loop.
 
@@ -541,6 +547,9 @@ async def _apply_storage_mutation_writes(
     migration checkpoint deleted while root mode still says maintenance. One job
     keeps the sequence indivisible from the caller's point of view, because a
     cancelled ``to_thread`` still lets the worker run to completion.
+
+    The optional ``write_guard`` freezes model admissions before root_state is
+    acquired and remains in the same worker through both commit and rollback.
 
     ``snapshot_out`` is filled in place rather than returned so the rollback
     snapshot survives a write that fails halfway through; returning it would
@@ -556,7 +565,10 @@ async def _apply_storage_mutation_writes(
         #
         # Also avoid snapshotting cloud_apply_fence's temporary mode and restoring it after fence exit;
         # snapshot and writes must share a transaction.
-        with root_state_transaction():
+        # Model admissions must be frozen BEFORE taking root_state: an active
+        # model writer may already own admission while waiting for that fence.
+        # The optional guard remains held until rollback has finished too.
+        with (write_guard() if write_guard is not None else nullcontext()), root_state_transaction():
             snapshot_out.clear()
             snapshot_out.update(_snapshot_storage_mutation_state(
                 config_manager, anchor_root=anchor_root,
@@ -596,6 +608,7 @@ async def _apply_storage_mutation_writes_or_rollback(
     write: Callable[[], Any],
     include_policy: bool = True,
     include_migration: bool = True,
+    write_guard: Callable[[], Any] | None = None,
 ) -> tuple[Any, dict[str, Any] | None]:
     """Run one storage-state write; on failure roll back and return the shared failure body.
 
@@ -626,6 +639,9 @@ async def _apply_storage_mutation_writes_or_rollback(
             write=write,
             include_policy=include_policy,
             include_migration=include_migration,
+            # First-selection/rebind callers retain their original call
+            # contract; only the model-aware full migration supplies a guard.
+            **({"write_guard": write_guard} if write_guard is not None else {}),
         )
     except asyncio.CancelledError:
         # Worker finished. Successful writes still behind an uncleared fence require rollback; failed writes already
@@ -664,6 +680,13 @@ async def _apply_storage_mutation_writes_or_rollback(
             "error": "写入存储位置配置失败：状态文件当前无法读取（可能不存在，或所在目录不可访问），未发生落盘改动，请稍后重试或检查本机状态目录是否可访问。",
         }
     except Exception as exc:
+        # A guard can reject before any snapshot/write, or a final recheck can
+        # reject inside the transaction. Only a successful rollback may report
+        # that latter conflict as a retryable model-workshop error.
+        if not snapshot_out or snapshot_out.get("_write_outcome") == "rolled_back":
+            blocked = _model_workshop_migration_error(exc)
+            if blocked is not None:
+                return None, blocked
         # Write failed, typically an unwritable local-state directory under sandbox / ransomware protection.
         # _job already performed synchronous rollback within the same root_state_transaction()
         # (see _apply_storage_mutation_writes). Never submit another rollback job here: the transaction gap
@@ -838,7 +861,11 @@ def _safe_path_size(path: Path) -> int:
 
 def _estimate_runtime_payload_bytes(source_root: Path) -> int:
     total = 0
-    for name in MIGRATED_RUNTIME_ENTRY_NAMES:
+    try:
+        entry_names = migrated_runtime_entry_names(source_root)
+    except OSError:
+        entry_names = MIGRATED_RUNTIME_ENTRY_NAMES
+    for name in entry_names:
         total += _safe_path_size(source_root / name)
     return total
 
@@ -924,6 +951,33 @@ def _collect_warning_codes(current_root: Path, target_root: Path) -> list[str]:
         warning_codes.append("external_volume")
 
     return sorted(set(warning_codes))
+
+
+def _model_workshop_migration_error(exc) -> dict[str, Any] | None:
+    """Expose only stable model-conflict codes, never paths or raw I/O errors."""
+    if not isinstance(exc, (model_workshop.WorkshopError, StorageMigrationError)):
+        return None
+    code = getattr(exc, "error_code", str(exc))
+    if not code.startswith("model_workshop_"):
+        return None
+    messages = {
+        "model_workshop_busy": "Model changes are still in progress. Please retry after they finish.",
+        "model_workshop_pending": "An unfinished model installation must be resolved at its current location.",
+        "model_workshop_state_unreadable": "Model installation state cannot be verified. Please check it before moving data.",
+        "model_workshop_root_conflict": "The selected location would mix model files and installation records. Choose an empty location.",
+    }
+    if code not in messages:
+        code = "model_workshop_state_unreadable"
+    return {"ok": False, "error_code": code, "error": messages[code]}
+
+
+async def _workshop_migration_preflight(current_root: Path, target_root: Path):
+    """Read-only and off the event loop; actual scheduling must check again."""
+    try:
+        await _run_locked_storage_job(partial(model_workshop.check_migration_ready, current_root, target_root))
+    except model_workshop.WorkshopError as exc:
+        return _model_workshop_migration_error(exc)
+    return None
 
 
 def _build_restart_preflight(
@@ -1030,279 +1084,37 @@ def _build_maintenance_message(bootstrap_payload: dict[str, Any]) -> str:
     return ""
 
 
-def _normalize_directory_picker_start_path(raw_value: str) -> str:
-    candidate_text = str(raw_value or "").strip()
-    if not candidate_text:
-        return ""
-
-    try:
-        candidate = normalize_runtime_root(candidate_text)
-    except Exception:
-        candidate = Path(candidate_text).expanduser()
-        if not candidate.is_absolute():
-            return ""
-
-    if candidate.exists() and candidate.is_dir():
-        return str(candidate)
-
-    current = candidate.parent
-    while current != current.parent:
-        if current.exists() and current.is_dir():
-            return str(current)
-        current = current.parent
-
-    if current.exists() and current.is_dir():
-        return str(current)
-    return ""
-
-
-def _resolve_executable_name(*candidates: str) -> str:
-    for candidate in candidates:
-        if not candidate:
-            continue
-        if os.path.isabs(candidate) and os.path.exists(candidate):
-            return candidate
-        resolved = shutil.which(candidate)
-        if resolved:
-            return resolved
-    return candidates[0]
-
-
-def _pick_directory_via_osascript(*, start_path: str) -> str:
-    command = [_resolve_executable_name("/usr/bin/osascript", "osascript")]
-    if start_path:
-        safe_start_path = start_path.replace("\\", "\\\\").replace('"', '\\"')
-        command.extend(
-            [
-                "-e",
-                'tell application "Finder" to activate',
-                "-e",
-                f'set defaultLocation to POSIX file "{safe_start_path}"',
-                "-e",
-                'set selectedFolder to choose folder with prompt "请选择存储位置目录" default location defaultLocation',
-            ]
-        )
-    else:
-        command.extend(
-            [
-                "-e",
-                'tell application "Finder" to activate',
-                "-e",
-                'set selectedFolder to choose folder with prompt "请选择存储位置目录"',
-            ]
-        )
-    command.extend(["-e", "POSIX path of selectedFolder"])
-
-    try:
-        completed = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=120,
-        )
-    except FileNotFoundError as exc:
-        raise _DirectoryPickerUnavailable(
-            "directory_picker_unavailable",
-            "当前环境暂不支持系统目录选择，请手动输入路径。",
-        ) from exc
-    except Exception as exc:
-        raise _DirectoryPickerUnavailable(
-            "directory_picker_unavailable",
-            f"打开系统目录选择器失败: {exc}",
-        ) from exc
-
-    if completed.returncode != 0:
-        stderr = str(completed.stderr or "").strip()
-        if "User canceled" in stderr or "(-128)" in stderr:
-            raise _DirectoryPickerCancelled()
-        raise _DirectoryPickerUnavailable(
-            "directory_picker_failed",
-            f"打开系统目录选择器失败: {stderr or completed.returncode}",
-        )
-
-    selected_root = str(completed.stdout or "").strip()
-    if not selected_root:
-        raise _DirectoryPickerCancelled()
-    return selected_root
-
-
-def _pick_directory_via_powershell(*, start_path: str) -> str:
-    powershell_executable = _resolve_executable_name(
-        os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-        "powershell.exe",
-        "powershell",
-        "pwsh.exe",
-        "pwsh",
-    )
-    if not os.path.isabs(powershell_executable) and not shutil.which(powershell_executable):
-        raise _DirectoryPickerUnavailable(
-            "directory_picker_unavailable",
-            "当前系统未找到 PowerShell，无法打开目录选择器。",
-        )
-
-    escaped_start_path = start_path.replace("'", "''")
-    script = """
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-$owner = New-Object System.Windows.Forms.Form
-$owner.Text = 'N.E.K.O'
-$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
-$owner.Size = New-Object System.Drawing.Size(1, 1)
-$owner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedToolWindow
-$owner.ShowInTaskbar = $false
-$owner.Opacity = 0
-$owner.TopMost = $true
-$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-$dialog.Description = '请选择存储位置目录'
-$dialog.ShowNewFolderButton = $true
-if ('{start_path}') {{
-    $dialog.SelectedPath = '{start_path}'
-}}
-$owner.Show()
-$owner.Activate()
-$owner.BringToFront()
-[System.Windows.Forms.Application]::DoEvents()
-$result = $dialog.ShowDialog($owner)
-if ($result -eq [System.Windows.Forms.DialogResult]::OK) {{
-    Write-Output $dialog.SelectedPath
-    exit 0
-}}
-exit 2
-""".strip().format(start_path=escaped_start_path)
-
-    try:
-        completed = subprocess.run(
-            [powershell_executable, "-NoProfile", "-STA", "-Command", script],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=120,
-        )
-    except FileNotFoundError as exc:
-        raise _DirectoryPickerUnavailable(
-            "directory_picker_unavailable",
-            "当前系统未找到 PowerShell，无法打开目录选择器。",
-        ) from exc
-    except Exception as exc:
-        raise _DirectoryPickerUnavailable(
-            "directory_picker_failed",
-            f"打开系统目录选择器失败: {exc}",
-        ) from exc
-
-    if completed.returncode == 2:
-        raise _DirectoryPickerCancelled()
-    if completed.returncode != 0:
-        stderr = str(completed.stderr or "").strip()
-        raise _DirectoryPickerUnavailable(
-            "directory_picker_failed",
-            f"打开系统目录选择器失败: {stderr or completed.returncode}",
-        )
-
-    selected_root = str(completed.stdout or "").strip()
-    if not selected_root:
-        raise _DirectoryPickerCancelled()
-    return selected_root
-
-
-def _pick_directory_via_linux_dialog(*, start_path: str) -> str:
-    commands: list[list[str]] = []
-    zenity_executable = _resolve_executable_name("/usr/bin/zenity", "/bin/zenity", "zenity")
-    if os.path.isabs(zenity_executable) and os.path.exists(zenity_executable) or shutil.which(zenity_executable):
-        command = [zenity_executable, "--file-selection", "--directory", "--title=请选择存储位置目录"]
-        if start_path:
-            command.append(f"--filename={start_path.rstrip('/')}/")
-        commands.append(command)
-    kdialog_executable = _resolve_executable_name("/usr/bin/kdialog", "/bin/kdialog", "kdialog")
-    if os.path.isabs(kdialog_executable) and os.path.exists(kdialog_executable) or shutil.which(kdialog_executable):
-        command = [kdialog_executable, "--getexistingdirectory"]
-        if start_path:
-            command.append(start_path)
-        commands.append(command)
-    yad_executable = _resolve_executable_name("/usr/bin/yad", "/bin/yad", "yad")
-    if os.path.isabs(yad_executable) and os.path.exists(yad_executable) or shutil.which(yad_executable):
-        command = [yad_executable, "--file-selection", "--directory", "--title=请选择存储位置目录"]
-        if start_path:
-            command.append(f"--filename={start_path.rstrip('/')}/")
-        commands.append(command)
-
-    if not commands:
-        raise _DirectoryPickerUnavailable(
-            "directory_picker_unavailable",
-            "当前系统未安装可用的图形目录选择器。",
-        )
-
-    last_error = None
-    for command in commands:
-        try:
-            completed = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=120,
-            )
-        except Exception as exc:
-            last_error = exc
-            continue
-
-        if completed.returncode == 0:
-            selected_root = str(completed.stdout or "").strip()
-            if selected_root:
-                return selected_root
-            raise _DirectoryPickerCancelled()
-        if completed.returncode in (1, 252):
-            raise _DirectoryPickerCancelled()
-        last_error = str(completed.stderr or "").strip() or completed.returncode
-
-    raise _DirectoryPickerUnavailable(
-        "directory_picker_failed",
-        f"打开系统目录选择器失败: {last_error}",
-    )
-
-
 def _pick_storage_location_directory(*, start_path: str) -> str:
-    # Project policy excludes Tk/Tcl. Trust only platform-native bridges (osascript / PowerShell /
-    # zenity-kdialog-yad); failure raises _DirectoryPickerUnavailable so the frontend requests manual paths,
-    # never tkinter fallback, whose tk.Tk() raises SystemExit and kills the backend when Nuitka lacks tk-inter.
-    # scripts/check_no_tkinter.py enforces this.
-    normalized_start_path = _normalize_directory_picker_start_path(start_path)
-    if sys.platform == "darwin":
-        return _pick_directory_via_osascript(start_path=normalized_start_path)
-    if sys.platform == "win32":
-        return _pick_directory_via_powershell(start_path=normalized_start_path)
-    return _pick_directory_via_linux_dialog(start_path=normalized_start_path)
+    # Project policy excludes Tk/Tcl. utils.native_directory only uses platform-native bridges
+    # (osascript / PowerShell / zenity-kdialog-yad); failure raises _DirectoryPickerUnavailable so the
+    # frontend requests manual paths, never tkinter fallback, whose tk.Tk() raises SystemExit and kills
+    # the backend when Nuitka lacks tk-inter. scripts/check_no_tkinter.py enforces this.
+    try:
+        return native_directory.pick_directory(start_path=start_path, title="请选择存储位置目录")
+    except native_directory.DirectoryPickerCancelled as exc:
+        raise _DirectoryPickerCancelled() from exc
+    except native_directory.NativeDirectoryError as exc:
+        if exc.code == "DIRECTORY_PICKER_UNAVAILABLE":
+            message = "当前环境暂不支持系统目录选择，请手动输入路径。"
+        else:
+            message = f"打开系统目录选择器失败: {exc}"
+        raise _DirectoryPickerUnavailable(exc.code.lower(), message) from exc
 
 
 def _open_path_in_file_manager(path: Path | str) -> None:
-    target_path = normalize_runtime_root(path)
-    if not target_path.exists() or not target_path.is_dir():
-        raise _OpenStorageRootUnavailable(
-            "storage_root_unavailable",
-            "当前数据目录不存在或不可访问。",
-        )
-
     try:
-        if sys.platform == "win32":
-            os.startfile(str(target_path))  # type: ignore[attr-defined]
-            return
-        if sys.platform == "darwin":
-            subprocess.Popen(["open", str(target_path)])
-            return
-
-        opener = shutil.which("xdg-open") or shutil.which("gio")
-        if not opener:
+        native_directory.open_directory(normalize_runtime_root(path))
+    except native_directory.NativeDirectoryError as exc:
+        if exc.code == "DIRECTORY_UNAVAILABLE":
+            raise _OpenStorageRootUnavailable(
+                "storage_root_unavailable",
+                "当前数据目录不存在或不可访问。",
+            ) from exc
+        if exc.code == "OPEN_DIRECTORY_UNAVAILABLE":
             raise _OpenStorageRootUnavailable(
                 "open_storage_root_unavailable",
                 "当前系统未找到可用的文件管理器打开命令。",
-            )
-        if os.path.basename(opener) == "gio":
-            subprocess.Popen([opener, "open", str(target_path)])
-        else:
-            subprocess.Popen([opener, str(target_path)])
-    except _OpenStorageRootUnavailable:
-        raise
-    except Exception as exc:
+            ) from exc
         raise _OpenStorageRootUnavailable(
             "open_storage_root_failed",
             f"打开当前数据目录失败: {exc}",
@@ -1907,8 +1719,15 @@ def _cleanup_retained_runtime_root(
             # reported under its own name and put back once that is free.
             logger.warning("Retained root cleanup left %s under %s: %s", entry_name, private.name, exc)
 
+    # Clean companion files (such as SQLite WAL logs) before their owning
+    # databases so a retained database is never deleted while a non-empty
+    # companion still sits beside it (for example if the companion changed
+    # since migration, reappeared via a sync client, or could not be removed).
+    proved_entries.sort(key=lambda item: (0 if is_companion_runtime_entry(item[0]) else 1))
+    legacy_entries.sort(key=lambda name: (0 if is_companion_runtime_entry(name) else 1))
+
     for entry_name, proof in proved_entries:
-        if _referenced_by_live_config(entry_name):
+        if _referenced_by_live_config(entry_name) or owner_has_nonempty_companion(retained_path, entry_name):
             continue
         if os.path.lexists(retained_path / entry_name) and _target_still_holds_copy(entry_name, proof):
             source_manifest = proof.get("source_manifest")
@@ -1918,16 +1737,22 @@ def _cleanup_retained_runtime_root(
                 # Still the recorded kind, not merely present: a directory
                 # replaced by a file meanwhile is no longer the copy.
                 lambda name=entry_name, recorded=proof: (
-                    _target_still_holds_copy(name, recorded) and not _referenced_by_live_config(name)
+                    _target_still_holds_copy(name, recorded)
+                    and not _referenced_by_live_config(name)
+                    and not owner_has_nonempty_companion(retained_path, name)
                 ),
             )
     for entry_name in legacy_entries:
-        if _referenced_by_live_config(entry_name):
+        if _referenced_by_live_config(entry_name) or owner_has_nonempty_companion(retained_path, entry_name):
             continue
         _delete_if_still_matching(
             entry_name,
             lambda path, name=entry_name: _matches_target(name, path),
-            lambda name=entry_name: _target_unchanged_since_compared(name) and not _referenced_by_live_config(name),
+            lambda name=entry_name: (
+                _target_unchanged_since_compared(name)
+                and not _referenced_by_live_config(name)
+                and not owner_has_nonempty_companion(retained_path, name)
+            ),
         )
 
     # The anchor root holds more than runtime data (state, cloud saves) and
@@ -1935,6 +1760,11 @@ def _cleanup_retained_runtime_root(
     # kept in it stay put.
     def _collect_remaining() -> tuple[str, ...]:
         leftovers = _private_cleanup_leftovers(retained_path)
+        try:
+            entry_names = migrated_runtime_entry_names(retained_path)
+        except OSError:
+            entry_names = MIGRATED_RUNTIME_ENTRY_NAMES
+            leftovers = None
         return tuple(
             dict.fromkeys(
                 # A v1 checkpoint also carries evidence for what was copied
@@ -1946,7 +1776,7 @@ def _cleanup_retained_runtime_root(
                     # Every migrated name counts here, a v1 checkpoint's too:
                     # one restored in the old root after its catch-up (a sync
                     # client) is data the cleanup must not pass over.
-                    for entry_name in dict.fromkeys([*MIGRATED_RUNTIME_ENTRY_NAMES, *proofs, *catch_up_skipped])
+                    for entry_name in dict.fromkeys([*entry_names, *proofs, *catch_up_skipped])
                     if _entry_may_exist(retained_path / entry_name)
                 ]
                 + [entry_name for entry_name, _private in leftovers or []]
@@ -2546,6 +2376,13 @@ async def _post_storage_location_select_locked(
             **restart_preflight,
         }
 
+    # The existing storage overlay previews through /select, while desktop
+    # consumers can call /preflight directly. Both must use the same check.
+    workshop_blocked = await _workshop_migration_preflight(current_root, normalized_selected_root)
+    if workshop_blocked is not None:
+        response.status_code = 409
+        return workshop_blocked
+
     restart_preflight = _build_restart_preflight(
         current_root,
         normalized_selected_root,
@@ -2620,6 +2457,11 @@ async def post_storage_location_preflight(
             "target_root": str(normalized_selected_root),
             "selection_source": payload.selection_source,
         }
+
+    workshop_blocked = await _workshop_migration_preflight(current_root, normalized_selected_root)
+    if workshop_blocked is not None:
+        response.status_code = 409
+        return workshop_blocked
 
     restart_preflight = _build_restart_preflight(
         current_root,
@@ -2793,6 +2635,11 @@ async def _post_storage_location_restart_locked(
             **restart_preflight,
         }
 
+    workshop_blocked = await _workshop_migration_preflight(current_root, normalized_selected_root)
+    if workshop_blocked is not None:
+        response.status_code = 409
+        return workshop_blocked
+
     restart_preflight = _build_restart_preflight(
         current_root,
         normalized_selected_root,
@@ -2824,6 +2671,9 @@ async def _post_storage_location_restart_locked(
         # The pre-images cannot be captured while cloud_apply_fence exposes a
         # temporary root mode. Keep them in the same transaction as both writes
         # so rollback always restores the state immediately preceding this job.
+        # Admission stays frozen by write_guard; verify full metadata again
+        # here under root_state, rather than trusting the earlier HTTP result.
+        model_workshop.check_migration_ready(current_root, normalized_selected_root)
         pending_payload = create_pending_storage_migration(
             config_manager,
             source_root=current_root,
@@ -2843,9 +2693,10 @@ async def _post_storage_location_restart_locked(
     migration_payload, write_error = await _apply_storage_mutation_writes_or_rollback(
         config_manager, anchor_root=anchor_root, snapshot_out=rollback_state,
         write=_schedule_pending_migration, include_policy=False,
+        write_guard=partial(model_workshop.prepare_migration, current_root, normalized_selected_root),
     )
     if write_error is not None:
-        response.status_code = 500
+        response.status_code = 409 if write_error.get("error_code", "").startswith("model_workshop_") else 500
         return _restart_write_error(
             write_error, restart_mode="migrate_after_shutdown", preflight=restart_preflight,
         )

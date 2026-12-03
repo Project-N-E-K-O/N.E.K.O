@@ -33,6 +33,7 @@ from utils.file_utils import (
     read_bytes_tolerating_replace,
     read_json,
     read_json_async,
+    read_json_tolerating_replace,
 )
 
 pytestmark = pytest.mark.unit
@@ -74,6 +75,20 @@ def test_atomic_write_text_creates_missing_parents(tmp_path):
 
     atomic_write_text(target, "hello")
 
+    assert target.read_text(encoding="utf-8") == "hello"
+
+
+def test_atomic_write_text_can_refuse_to_recreate_a_missing_parent(tmp_path):
+    """For writers that must not resurrect a directory deleted under them."""
+    target = tmp_path / "gone" / "state.txt"
+
+    with pytest.raises(FileNotFoundError):
+        atomic_write_text(target, "hello", create_parents=False)
+
+    assert not target.parent.exists()
+
+    target.parent.mkdir()
+    atomic_write_text(target, "hello", create_parents=False)
     assert target.read_text(encoding="utf-8") == "hello"
 
 
@@ -320,6 +335,56 @@ def test_a_busy_target_is_retried_until_the_other_handle_goes_away(tmp_path, mon
     assert _tmp_siblings(target) == []
 
 
+def _busy_open(monkeypatch, times: int) -> list[str]:
+    """Make ``open`` in file_utils (only) fail ``times`` times as busy, the
+    way Windows' CRT ``open()`` reports it: EACCES, no ``winerror``."""
+    import builtins
+    import errno
+    from types import SimpleNamespace
+
+    attempts: list[str] = []
+
+    def flaky(path, *args, **kwargs):
+        attempts.append(str(path))
+        if len(attempts) <= times:
+            exc = PermissionError(errno.EACCES, "Permission denied", str(path))
+            assert getattr(exc, "winerror", None) is None
+            raise exc
+        return builtins.open(path, *args, **kwargs)
+
+    monkeypatch.setattr(file_utils, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(file_utils, "open", flaky, raising=False)
+    return attempts
+
+
+def test_read_bytes_with_busy_retry_reads_once_the_file_is_free(tmp_path, monkeypatch):
+    target = tmp_path / "marker.json"
+    target.write_bytes(b"0123456789")
+    attempts = _busy_open(monkeypatch, 2)
+    spy = _SleepSpy()
+    monkeypatch.setattr(file_utils, "time", spy)
+
+    assert file_utils.read_bytes_with_busy_retry(target, 4) == b"0123"
+    assert len(attempts) == 3
+    assert spy.delays == [0.005, 0.01]
+
+
+def test_read_bytes_with_busy_retry_never_sleeps_on_an_event_loop(tmp_path, monkeypatch):
+    target = tmp_path / "marker.json"
+    target.write_bytes(b"x")
+    attempts = _busy_open(monkeypatch, 1)
+    spy = _SleepSpy()
+    monkeypatch.setattr(file_utils, "time", spy)
+
+    async def read():
+        return file_utils.read_bytes_with_busy_retry(target, 1)
+
+    with pytest.raises(PermissionError):
+        asyncio.run(read())
+    assert len(attempts) == 1
+    assert spy.delays == []
+
+
 def test_a_target_that_stays_busy_raises_the_real_replace_error(tmp_path, monkeypatch):
     # Enforce a hard retry bound and ultimately raise os.replace's actual exception,
     # not a retry-failed wrapper. Permanently held/read-only targets retain previous behavior:
@@ -371,6 +436,264 @@ def test_read_bytes_tolerating_replace_retries_busy_windows_read(
     assert read_bytes_tolerating_replace(target) == b"persisted bytes"
     assert attempts == 3
     assert spy.delays == [0.005, 0.01]
+
+
+@pytest.mark.parametrize("reader_kind", ["json", "bytes"])
+def test_read_tolerating_replace_retries_windows_crt_eacces_without_winerror(
+    tmp_path, monkeypatch, reader_kind
+):
+    """Windows CRT open() drops winerror to None on sharing violations (errno=EACCES)."""
+    import errno
+    from types import SimpleNamespace
+
+    target = tmp_path / ("state.json" if reader_kind == "json" else "state.bin")
+    if reader_kind == "json":
+        atomic_write_json(target, {"ok": True})
+    else:
+        target.write_bytes(b"persisted bytes")
+
+    def _crt_eacces() -> PermissionError:
+        exc = PermissionError(errno.EACCES, "Permission denied", str(target))
+        assert getattr(exc, "winerror", None) is None
+        return exc
+
+    monkeypatch.setattr(file_utils, "os", SimpleNamespace(name="nt"))
+    attempts = 0
+    spy = _SleepSpy()
+    monkeypatch.setattr(file_utils, "time", spy)
+
+    if reader_kind == "json":
+        real_read = file_utils.read_json
+
+        def flaky_json(path, *, encoding="utf-8"):
+            nonlocal attempts
+            attempts += 1
+            if attempts <= 2:
+                raise _crt_eacces()
+            return real_read(path, encoding=encoding)
+
+        monkeypatch.setattr(file_utils, "read_json", flaky_json)
+        assert read_json_tolerating_replace(target) == {"ok": True}
+    else:
+        real_read_bytes = Path.read_bytes
+
+        def flaky_bytes(path):
+            nonlocal attempts
+            attempts += 1
+            if attempts <= 2:
+                raise _crt_eacces()
+            return real_read_bytes(path)
+
+        monkeypatch.setattr(Path, "read_bytes", flaky_bytes)
+        assert read_bytes_tolerating_replace(target) == b"persisted bytes"
+
+    assert attempts == 3
+    assert spy.delays == [0.005, 0.01]
+
+
+@pytest.mark.parametrize("reader_kind", ["json", "bytes"])
+@pytest.mark.parametrize(
+    "os_name,make_error",
+    [
+        pytest.param(
+            "posix",
+            lambda: PermissionError(13, "Permission denied"),
+            id="posix-eacces-no-retry",
+        ),
+        pytest.param(
+            "nt",
+            lambda: PermissionError("synthetic-without-errno"),
+            id="windows-permission-without-errno",
+        ),
+        pytest.param(
+            "nt",
+            lambda: _busy_error(2),
+            id="windows-non-busy-winerror",
+        ),
+        pytest.param(
+            "nt",
+            lambda: OSError(28, "No space left on device"),
+            id="windows-non-permission-oserror",
+        ),
+    ],
+)
+def test_read_tolerating_replace_does_not_retry_non_busy_errors(
+    tmp_path, monkeypatch, reader_kind, os_name, make_error
+):
+    from types import SimpleNamespace
+
+    target = tmp_path / ("state.json" if reader_kind == "json" else "state.bin")
+    monkeypatch.setattr(file_utils, "os", SimpleNamespace(name=os_name))
+    attempts = 0
+    spy = _SleepSpy()
+    monkeypatch.setattr(file_utils, "time", spy)
+
+    def fail(*_args, **_kwargs):
+        nonlocal attempts
+        attempts += 1
+        raise make_error()
+
+    if reader_kind == "json":
+        monkeypatch.setattr(file_utils, "read_json", fail)
+        with pytest.raises(OSError):
+            read_json_tolerating_replace(target)
+    else:
+        monkeypatch.setattr(Path, "read_bytes", fail)
+        with pytest.raises(OSError):
+            read_bytes_tolerating_replace(target)
+
+    assert attempts == 1
+    assert spy.delays == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader_kind", ["json", "bytes"])
+async def test_read_tolerating_replace_never_sleeps_on_event_loop_for_crt_eacces(
+    tmp_path, monkeypatch, reader_kind
+):
+    import errno
+    from types import SimpleNamespace
+
+    target = tmp_path / ("state.json" if reader_kind == "json" else "state.bin")
+    monkeypatch.setattr(file_utils, "os", SimpleNamespace(name="nt"))
+    attempts = 0
+    spy = _SleepSpy()
+    monkeypatch.setattr(file_utils, "time", spy)
+
+    def fail(*_args, **_kwargs):
+        nonlocal attempts
+        attempts += 1
+        raise PermissionError(errno.EACCES, "Permission denied", str(target))
+
+    if reader_kind == "json":
+        monkeypatch.setattr(file_utils, "read_json", fail)
+        with pytest.raises(PermissionError):
+            read_json_tolerating_replace(target)
+    else:
+        monkeypatch.setattr(Path, "read_bytes", fail)
+        with pytest.raises(PermissionError):
+            read_bytes_tolerating_replace(target)
+
+    assert attempts == 1
+    assert spy.delays == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows-only handle semantics")
+@pytest.mark.parametrize("reader_kind", ["json", "bytes"])
+def test_windows_real_exclusive_handle_read_tolerating_replace_recovers(
+    tmp_path, monkeypatch, reader_kind
+):
+    """Pin real Windows CRT open() sharing-violation recovery without synthetic mocks."""
+    import ctypes
+    from ctypes import wintypes
+    import errno
+
+    target = tmp_path / ("state.json" if reader_kind == "json" else "state.bin")
+    if reader_kind == "json":
+        atomic_write_json(target, {"v": 42})
+    else:
+        target.write_bytes(b"real-windows-bytes")
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    invalid_handle = wintypes.HANDLE(-1).value
+    handle = kernel32.CreateFileW(str(target), 0xC0000000, 0, None, 3, 0x80, None)
+    if handle == invalid_handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+
+    closed = False
+    spy = _SleepSpy()
+    original_sleep = spy.sleep
+
+    def release_on_first_backoff(delay: float) -> None:
+        nonlocal closed
+        original_sleep(delay)
+        if not closed:
+            kernel32.CloseHandle(handle)
+            closed = True
+
+    spy.sleep = release_on_first_backoff
+    monkeypatch.setattr(file_utils, "time", spy)
+    try:
+        # Pin the Windows CRT premise: raw open() fails with EACCES and winerror=None.
+        with pytest.raises(PermissionError) as raw_exc:
+            open(target, "r", encoding="utf-8")
+        assert raw_exc.value.errno == errno.EACCES
+        assert getattr(raw_exc.value, "winerror", None) is None
+
+        if reader_kind == "json":
+            assert read_json_tolerating_replace(target) == {"v": 42}
+        else:
+            assert read_bytes_tolerating_replace(target) == b"real-windows-bytes"
+    finally:
+        if not closed:
+            kernel32.CloseHandle(handle)
+
+    assert spy.delays == [file_utils._REPLACE_RETRY_BACKOFF_S[0]]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows-only handle semantics")
+def test_windows_concurrent_replace_and_tolerating_reads_succeed(tmp_path):
+    """Real Windows os.replace contention must be absorbed by tolerating reads."""
+    target = tmp_path / "state.json"
+    atomic_write_json(target, {"v": 0})
+    stop = threading.Event()
+    reader_errors: list[Exception] = []
+    writer_errors: list[Exception] = []
+    writes = 0
+
+    def writer() -> None:
+        nonlocal writes
+        idx = 1
+        while not stop.is_set():
+            try:
+                atomic_write_json(target, {"v": idx})
+                writes += 1
+            except PermissionError as exc:
+                # Open reader handles can legitimately deny os.replace past its
+                # 155 ms backoff on Windows; keep publishing so readers race real replaces.
+                if getattr(exc, "winerror", None) not in file_utils._REPLACE_BUSY_WINERRORS:
+                    writer_errors.append(exc)
+                    return
+            except Exception as exc:  # noqa: BLE001
+                writer_errors.append(exc)
+                return
+            idx += 1
+
+    def reader() -> None:
+        for _ in range(100):
+            try:
+                data = read_json_tolerating_replace(target)
+                assert isinstance(data.get("v"), int)
+                raw = read_bytes_tolerating_replace(target)
+                assert b'"v"' in raw
+            except Exception as exc:  # noqa: BLE001
+                reader_errors.append(exc)
+                return
+
+    writer_thread = threading.Thread(target=writer)
+    reader_threads = [threading.Thread(target=reader) for _ in range(2)]
+    writer_thread.start()
+    for t in reader_threads:
+        t.start()
+    try:
+        for t in reader_threads:
+            t.join(timeout=20)
+            assert not t.is_alive()
+    finally:
+        stop.set()
+        writer_thread.join(timeout=20)
+        assert not writer_thread.is_alive()
+
+    assert reader_errors == []
+    assert writer_errors == []
+    assert writes > 0
 
 
 @pytest.mark.parametrize(
@@ -1077,3 +1400,147 @@ def test_both_publishes_share_one_busy_backoff(tmp_path):
         "a destination that won the race was retried %d times instead of "
         "being taken as the answer" % first_only
     )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Directory fsync uses POSIX open/fsync")
+def test_atomic_write_text_and_bytes_fsync_parent_directory_after_replace(
+    tmp_path, monkeypatch
+):
+    """B21A-004: atomic_write_text and atomic_write_bytes fsync target.parent after os.replace."""
+    real_open = os.open
+    real_fsync = os.fsync
+    real_close = os.close
+    real_replace = os.replace
+
+    for writer, target_name, payload in (
+        (atomic_write_text, "text.txt", "hello"),
+        (file_utils.atomic_write_bytes, "bytes.bin", b"\x00\x01\x02"),
+    ):
+        target = tmp_path / target_name
+        dir_fds: set[int] = set()
+        events: list[tuple[str, str]] = []
+
+        def spy_open(path_arg, flags, *args, **kwargs):
+            fd = real_open(path_arg, flags, *args, **kwargs)
+            if os.fspath(path_arg) == str(tmp_path):
+                dir_fds.add(fd)
+                events.append(("open_dir", os.fspath(path_arg)))
+            return fd
+
+        def spy_replace(src, dst):
+            events.append(("replace", os.fspath(dst)))
+            return real_replace(src, dst)
+
+        def spy_fsync(fd):
+            if fd in dir_fds:
+                events.append(("fsync_dir", str(tmp_path)))
+            else:
+                events.append(("fsync_file", "temp"))
+            return real_fsync(fd)
+
+        def spy_close(fd):
+            if fd in dir_fds:
+                events.append(("close_dir", str(tmp_path)))
+                dir_fds.discard(fd)
+            return real_close(fd)
+
+        monkeypatch.setattr(file_utils.os, "open", spy_open)
+        monkeypatch.setattr(file_utils.os, "replace", spy_replace)
+        monkeypatch.setattr(file_utils.os, "fsync", spy_fsync)
+        monkeypatch.setattr(file_utils.os, "close", spy_close)
+
+        writer(target, payload)
+
+        assert ("replace", str(target)) in events
+        replace_idx = events.index(("replace", str(target)))
+        post_replace = events[replace_idx + 1 :]
+        assert ("open_dir", str(tmp_path)) in post_replace
+        assert ("fsync_dir", str(tmp_path)) in post_replace
+        assert ("close_dir", str(tmp_path)) in post_replace
+        assert post_replace.index(("open_dir", str(tmp_path))) < post_replace.index(("fsync_dir", str(tmp_path)))
+        assert post_replace.index(("fsync_dir", str(tmp_path))) < post_replace.index(("close_dir", str(tmp_path)))
+        assert dir_fds == set()
+
+
+@pytest.mark.parametrize("fail_stage", ["open", "fsync"])
+def test_fsync_directory_tolerates_oserror_and_windows_short_circuits(
+    tmp_path, monkeypatch, fail_stage
+):
+    """B21A-004: directory fsync is best-effort on OSError and no-ops on Windows."""
+    import errno
+    from types import SimpleNamespace
+
+    target = tmp_path / "resilient.txt"
+    real_open = os.open
+    real_fsync = os.fsync
+    real_close = os.close
+    closed_dir_fds: list[int] = []
+    dir_fds: set[int] = set()
+
+    def flaky_open(path_arg, flags, *args, **kwargs):
+        if os.fspath(path_arg) == str(tmp_path):
+            if fail_stage == "open":
+                raise OSError(errno.EINVAL, "directory sync unsupported")
+            fd = real_open(path_arg, flags, *args, **kwargs)
+            dir_fds.add(fd)
+            return fd
+        return real_open(path_arg, flags, *args, **kwargs)
+
+    def flaky_fsync(fd):
+        if fd in dir_fds:
+            raise OSError(errno.EOPNOTSUPP, "fsync unsupported on fs")
+        return real_fsync(fd)
+
+    def tracked_close(fd):
+        if fd in dir_fds:
+            closed_dir_fds.append(fd)
+            dir_fds.discard(fd)
+        return real_close(fd)
+
+    monkeypatch.setattr(file_utils.os, "open", flaky_open)
+    monkeypatch.setattr(file_utils.os, "fsync", flaky_fsync)
+    monkeypatch.setattr(file_utils.os, "close", tracked_close)
+
+    if os.name != "nt":
+        atomic_write_text(target, "persisted")
+        assert target.read_text(encoding="utf-8") == "persisted"
+        assert _tmp_siblings(target) == []
+        if fail_stage == "fsync":
+            assert len(closed_dir_fds) == 1
+
+    # Verify Windows early return never attempts os.open on the directory.
+    nt_os = SimpleNamespace(
+        name="nt",
+        open=lambda *a, **k: (_ for _ in ()).throw(AssertionError("os.open called on Windows")),
+    )
+    monkeypatch.setattr(file_utils, "os", nt_os)
+    file_utils._fsync_directory(tmp_path)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory fsync")
+@pytest.mark.parametrize("writer,payload", [(atomic_write_text, "new"), (file_utils.atomic_write_bytes, b"new")])
+def test_directory_io_error_identifies_published_target(tmp_path, monkeypatch, caplog, writer, payload):
+    import errno
+    import logging
+    import stat
+
+    target = tmp_path / "state"
+    target.write_bytes(b"old")
+    real_sync = os.fsync
+
+    def fail_directory_sync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(errno.EIO, "injected directory error")
+        real_sync(fd)
+
+    monkeypatch.setattr(os, "fsync", fail_directory_sync)
+    with caplog.at_level(logging.WARNING, logger=file_utils.__name__):
+        writer(target, payload)
+    assert target.read_bytes() == b"new"
+    assert "parent directory sync failed" in caplog.text
+
+    target.write_bytes(b"old")
+    with pytest.raises(file_utils.PublishedFileSyncError, match="File replaced") as exc:
+        writer(target, payload, strict_dir_sync=True)
+    assert exc.value.errno == errno.EIO
+    assert target.read_bytes() == b"new"

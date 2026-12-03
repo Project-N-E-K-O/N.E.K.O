@@ -29,7 +29,7 @@ Design notes:
   ``acollect_stop_names``, which read ``主人.档案名`` + ``主人.昵称`` from
   ``ConfigManager.get_character_data`` plus the given ``lanlan_name`` itself +
   that character's ``昵称``. ``lanlan_name`` defaults to the currently active
-  catgirl, since some call sites only care about the active character.
+  neko, since some call sites only care about the active character.
 - The ``昵称`` field is a comma-separated string (CJK or ASCII punctuation
   both fine); it is split into individual aliases.
 - The list is deduped and ordered longest-first — in substring replacement the
@@ -43,6 +43,8 @@ from __future__ import annotations
 
 import re
 from functools import lru_cache
+
+from config import get_character_nickname
 
 # Nickname separators include ASCII/Chinese commas, enumeration commas, semicolons, and whitespace.
 _NICKNAME_SPLIT_RE = re.compile(r"[,，;；、\s]+")
@@ -93,11 +95,11 @@ def _assemble_stop_names(
     if target:
         names.append(str(target))
     if isinstance(master_basic, dict):
-        names.extend(split_nickname_aliases(master_basic.get('昵称', '')))
+        names.extend(split_nickname_aliases(get_character_nickname(master_basic)))
     if target and isinstance(catgirl_data, dict):
         char_cfg = catgirl_data.get(target)
         if isinstance(char_cfg, dict):
-            names.extend(split_nickname_aliases(char_cfg.get('昵称', '')))
+            names.extend(split_nickname_aliases(get_character_nickname(char_cfg)))
     seen: set[str] = set()
     unique: list[str] = []
     for n in names:
@@ -112,7 +114,7 @@ def _assemble_stop_names(
 def collect_stop_names(config_manager, lanlan_name: str | None = None) -> list[str]:
     """Sync: master + master_nicknames + lanlan + lanlan_nicknames.
 
-    ``lanlan_name`` defaults to the current catgirl when ``None``.
+    ``lanlan_name`` defaults to the current neko when ``None``.
     Failures (config corruption, etc.) degrade silently to ``[]`` so the
     caller's keyword layer keeps working — losing stop-name stripping is
     strictly less harmful than crashing the recall path.

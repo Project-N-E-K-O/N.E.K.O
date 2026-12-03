@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Text hygiene for catgirl visits (design OD-23, §3.6.6, §3.8).
+"""Text hygiene for neko visits (design OD-23, §3.6.6, §3.8).
 
 Every function here is pure and synchronous.
 
@@ -580,6 +580,41 @@ def _impersonation_key(name: str) -> str:
     return "".join(ch for ch in fold_text(name) if unicodedata.category(ch)[0] in ("L", "N"))
 
 
+def sanitize_display_name(
+    raw: str | None,
+    *,
+    protected_names: Iterable[str],
+) -> str | None:
+    """Clean a peer display name, returning ``None`` when empty or impersonating.
+
+    Cleaning follows ``FactStore.sanitize_speaker_label`` /
+    ``_sanitized_display_name`` (structural characters and non-printables to
+    spaces, whitespace collapsed), folds ``======`` runs, applies NFC, then
+    caps at ``VISIT_PEER_LABEL_MAX_TOKENS`` tokens and 64 characters.
+
+    Returns ``None`` when the cleaned name has no letters or digits, or when
+    its letters-and-digits key (casefold + compatibility normalisation) equals
+    that of any ``protected_names`` entry or a reserved system label. Frontend
+    UI endpoints pass ``""`` + ``short_code`` in that case so the UI formats
+    the fallback from its own locale pack.
+    """
+    text = str(raw or "")
+    text = _LABEL_STRUCTURAL_RE.sub(" ", text)
+    text = "".join(ch if ch.isprintable() else " " for ch in text)
+    text = escape_envelope(text)
+    text = unicodedata.normalize("NFC", " ".join(text.split()))
+    text = _truncate_tokens(text, VISIT_PEER_LABEL_MAX_TOKENS)[:_DISPLAY_NAME_MAX_CHARS].strip()
+    key = _impersonation_key(text)
+    if not key:
+        return None
+    protected = {_impersonation_key(n) for n in protected_names if isinstance(n, str)}
+    protected.update(_impersonation_key(n) for n in _RESERVED_LABELS)
+    protected.discard("")
+    if key in protected:
+        return None
+    return text
+
+
 def neutralize_display_name(
     raw: str | None,
     *,
@@ -589,33 +624,16 @@ def neutralize_display_name(
 ) -> str:
     """Clean a peer display name and replace it when it impersonates someone.
 
-    Cleaning follows ``FactStore.sanitize_speaker_label`` /
-    ``_sanitized_display_name`` (structural characters and non-printables to
-    spaces, whitespace collapsed), folds ``======`` runs, applies NFC, then
-    caps at ``VISIT_PEER_LABEL_MAX_TOKENS`` tokens and 64 characters.
-
-    The result is replaced by ``"{generic_label} {short_code}"`` when it is
-    empty, or when its letters-and-digits key (casefold + compatibility
-    normalisation) equals that of any ``protected_names`` entry (local family
-    names, local cat names, the neutral family term, the generic label) or of
-    a reserved system label. ``short_code`` is ``visit_uid[:6].upper()``.
+    Delegates hygiene and impersonation detection to
+    :func:`sanitize_display_name`, substituting
+    ``"{generic_label} {short_code}"`` when that returns ``None``. Used for
+    LLM prompts, memory attribution, and backend spoken fallbacks.
+    ``short_code`` is ``visit_uid[:6].upper()``.
     """
-    fallback = f"{generic_label} {short_code}".strip()
-    text = str(raw or "")
-    text = _LABEL_STRUCTURAL_RE.sub(" ", text)
-    text = "".join(ch if ch.isprintable() else " " for ch in text)
-    text = escape_envelope(text)
-    text = unicodedata.normalize("NFC", " ".join(text.split()))
-    text = _truncate_tokens(text, VISIT_PEER_LABEL_MAX_TOKENS)[:_DISPLAY_NAME_MAX_CHARS].strip()
-    key = _impersonation_key(text)
-    if not key:
-        return fallback
-    protected = {_impersonation_key(n) for n in protected_names if isinstance(n, str)}
-    protected.update(_impersonation_key(n) for n in _RESERVED_LABELS)
-    protected.discard("")
-    if key in protected:
-        return fallback
-    return text
+    cleaned = sanitize_display_name(raw, protected_names=protected_names)
+    if cleaned is not None:
+        return cleaned
+    return f"{generic_label} {short_code}".strip()
 
 
 # Emotional decoration tags: models sometimes emit short <happy> / </sad> / <开心> tags in dialogue; TTS strips them separately.
@@ -772,6 +790,7 @@ __all__ = [
     "redact_outbound",
     "redact_outbound_boundary",
     "redact_outbound_with_spans",
+    "sanitize_display_name",
     "sanitize_relay_text",
     "strip_control_chars",
     "strip_emotion_tags",

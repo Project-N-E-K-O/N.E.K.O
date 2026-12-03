@@ -69,7 +69,7 @@
             left: 0;
             width: 100%;
             height: 100%;
-            background: rgba(0, 0, 0, 0.5);
+            background: var(--nts-overlay-bg, rgba(0, 0, 0, 0.5));
             display: flex;
             align-items: center;
             justify-content: center;
@@ -89,8 +89,8 @@
         }
 
         .modal-dialog {
-            background: white;
-            border-radius: 12px;
+            background: var(--nts-modal-bg, white);
+            border-radius: var(--nts-modal-radius, 12px);
             box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
             min-width: 320px;
             max-width: 500px;
@@ -110,13 +110,13 @@
             margin: 0;
             font-size: 1.2rem;
             font-weight: 600;
-            color: #222;
+            color: var(--nts-modal-text, #222);
             pointer-events: auto !important;
         }
 
         .modal-body {
             padding: 20px 24px;
-            color: #444;
+            color: var(--nts-modal-text, #444);
             font-size: 1rem;
             line-height: 1.6;
             max-height: 60vh;
@@ -957,6 +957,7 @@
     function createModal(config) {
         return new Promise((resolve) => {
             const modalConfig = config || {};
+            const returnFocus = document.activeElement;
             const isAutostartRetentionSkin = modalConfig.skin === 'autostart-retention';
             const isTheaterSkin = modalConfig.skin === 'theater';
             const isDecisionPrompt = modalConfig.type === 'decision';
@@ -992,7 +993,7 @@
             }
             dialog.setAttribute('role', 'dialog');
             dialog.setAttribute('aria-modal', 'true');
-            dialog.setAttribute('aria-label', modalConfig.title || 'Dialog');
+            dialog.setAttribute('aria-label', modalConfig.ariaLabel || modalConfig.title || modalConfig.message || 'Dialog');
             if (modalConfig.maxWidth) {
                 dialog.style.maxWidth = String(modalConfig.maxWidth);
             }
@@ -1165,6 +1166,10 @@
                 // 动画与 DOM 清理均为 200ms；保持末帧，避免两者调度错开时闪回可见状态。
                 overlay.style.animation = 'fadeOut 0.2s ease-out forwards';
                 setTimeout(() => {
+                    const active = document.activeElement;
+                    const shouldRestoreFocus = !active || active === document.body
+                        || (typeof dialog.contains === 'function' && dialog.contains(active))
+                        || modalFocusables().includes(active);
                     if (overlay.parentNode) {
                         overlay.parentNode.removeChild(overlay);
                     }
@@ -1176,6 +1181,14 @@
                         });
                     }
                     restoreObscuredUi();
+                    if (shouldRestoreFocus && returnFocus && typeof returnFocus.focus === 'function'
+                        && (returnFocus.isConnected === undefined || returnFocus.isConnected)) {
+                        try {
+                            returnFocus.focus({ preventScroll: true });
+                        } catch (error) {
+                            // The opener may have been removed while the modal was open.
+                        }
+                    }
                     resolve(value);
                 }, 200);
             }
@@ -1312,6 +1325,15 @@
             dialog.appendChild(footer);
             overlay.appendChild(dialog);
 
+            function modalFocusables() {
+                const controls = [];
+                if (input && !input.disabled && typeof input.focus === 'function') controls.push(input);
+                footer.querySelectorAll('.modal-btn').forEach((button) => {
+                    if (!button.disabled && typeof button.focus === 'function') controls.push(button);
+                });
+                return controls;
+            }
+
             // 点击遮罩层关闭（可选）
             if (modalConfig.closeOnClickOutside !== false) {
                 overlay.addEventListener('click', (e) => {
@@ -1323,6 +1345,25 @@
 
             // ESC 键关闭
             const escHandler = (e) => {
+                const openOverlays = document.querySelectorAll('.modal-overlay');
+                if (openOverlays.length > 0 && openOverlays[openOverlays.length - 1] !== overlay) return;
+                if (e.key === 'Tab') {
+                    const focusable = modalFocusables();
+                    const first = focusable[0];
+                    const last = focusable[focusable.length - 1];
+                    const activeIndex = focusable.indexOf(document.activeElement);
+                    if (!first) {
+                        if (typeof e.preventDefault === 'function') e.preventDefault();
+                        dialog.focus();
+                    } else if (e.shiftKey && activeIndex <= 0) {
+                        if (typeof e.preventDefault === 'function') e.preventDefault();
+                        last.focus();
+                    } else if (!e.shiftKey && (activeIndex === -1 || activeIndex === focusable.length - 1)) {
+                        if (typeof e.preventDefault === 'function') e.preventDefault();
+                        first.focus();
+                    }
+                    return;
+                }
                 if (modalConfig.closeOnEscape === false) {
                     return;
                 }
@@ -1413,14 +1454,13 @@
      * @returns {Promise<boolean>}
      */
     window.showConfirm = function(message, title = null, options = {}) {
-        console.log('[showConfirm] 被调用，参数:', { message, title, options });
         if (title === null) {
             title = safeT('common.confirm', '确认');
         }
-        console.log('[showConfirm] 创建对话框，title:', title, 'message:', message);
-        const promise = createModal({
+        return createModal({
             type: 'confirm',
             title: title,
+            ariaLabel: options.ariaLabel,
             message: message,
             okText: options.okText,
             cancelText: options.cancelText,
@@ -1428,8 +1468,6 @@
             skin: options.skin,
             onResolve: options.onResolve,
         });
-        console.log('[showConfirm] 返回 Promise:', promise);
-        return promise;
     };
 
     /**
@@ -1504,9 +1542,6 @@
  */
 (function() {
     'use strict';
-
-    // Pages can reuse dialogs while retaining their existing keyboard and zoom behavior.
-    if (document.currentScript?.dataset.dialogsOnly === 'true') return;
     
     // 禁用 Ctrl+/-、Ctrl+0 和 Ctrl/Cmd+W 键盘快捷键
     document.addEventListener('keydown', function(event) {

@@ -2207,6 +2207,3 @@ async def test_real_itunes_integration():
         raise e
     finally:
         await crawler.close()
-
-if __name__ == "__main__":
-    pytest.main([__file__])

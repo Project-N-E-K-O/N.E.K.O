@@ -13,12 +13,18 @@ from plugin.core.rpc import (
     RpcClosedError,
     RpcDispatcher,
     RpcDeadlineExceededError,
+    RpcDeadlineExpiredBeforeSendError,
     RpcPeer,
     RpcRemoteError,
     RpcTransportError,
     owns_deadline,
     request_scope,
 )
+
+# Budgets here are (monotonic() + budget) - monotonic(). When both reads land on
+# the same coarse Windows clock tick, float rounding can still overshoot budget by a
+# few ulps (e.g. 10.000000000000057), so upper bounds on them need this slack.
+_FLOAT_SLACK = 1e-6
 
 
 async def test_replies_are_correlated_even_when_reversed() -> None:
@@ -88,7 +94,7 @@ async def test_background_request_uses_its_own_budget_after_entry_scope_ends(out
         assert request["_rpc_parent_request_id"] is None
         assert request["_rpc_trace_id"] == request["request_id"]
         assert request["_rpc_depth"] == 0
-        assert 0.5 < budget <= 1
+        assert 0.5 < budget <= 1 + _FLOAT_SLACK
     finally:
         await peer.aclose()
 
@@ -177,7 +183,7 @@ async def test_gather_children_keep_the_active_parent_deadline_and_trace():
             assert request["_rpc_parent_request_id"] == "active-entry"
             assert request["_rpc_trace_id"] == "trace"
             assert request["_rpc_depth"] == 3
-            assert 0 < budget <= 0.03
+            assert 0 < budget <= 0.03 + _FLOAT_SLACK
     finally:
         await peer.aclose()
 
@@ -197,6 +203,55 @@ async def test_request_already_started_keeps_its_budget_when_parent_scope_ends()
             await sent.wait()
         with pytest.raises(RpcDeadlineExceededError):
             await request
+    finally:
+        await peer.aclose()
+
+
+@pytest.mark.parametrize("delta", [-1.0, 0.0])
+async def test_request_not_sent_because_the_parent_deadline_passed_says_so(delta):
+    """The caller can tell "never reached the peer" from "sent, no answer":
+    same type and code as before, plus ``sent=False``."""
+    sent = []
+    cancelled = []
+
+    async def send(request, timeout):
+        sent.append(request)
+
+    async def cancel(request):
+        cancelled.append(request)
+
+    peer = RpcPeer(send, cancel=cancel)
+    try:
+        with request_scope({
+            "request_id": "entry", "_request_deadline_monotonic": time.monotonic() + delta,
+        }):
+            with pytest.raises(RpcDeadlineExpiredBeforeSendError) as caught:
+                await peer.request("lookup", {}, timeout=1)
+        assert sent == []
+        assert isinstance(caught.value, RpcDeadlineExceededError)
+        assert caught.value.code == "DEADLINE_EXCEEDED"
+        assert caught.value.sent is False
+        assert "not sent" in str(caught.value)
+        await asyncio.sleep(0)
+        # Nothing reached the peer, so no cancel is sent for it either.
+        assert cancelled == []
+    finally:
+        await peer.aclose()
+
+
+async def test_request_sent_then_timed_out_is_not_reported_as_not_sent():
+    sent = []
+
+    async def send(request, timeout):
+        sent.append(request)
+
+    peer = RpcPeer(send)
+    try:
+        with pytest.raises(RpcDeadlineExceededError) as caught:
+            await peer.request("lookup", {}, timeout=0.02)
+        assert len(sent) == 1
+        assert not isinstance(caught.value, RpcDeadlineExpiredBeforeSendError)
+        assert getattr(caught.value, "sent", True) is not False
     finally:
         await peer.aclose()
 
@@ -226,18 +281,21 @@ async def test_timeout_cancellation_and_close_release_waiters() -> None:
         cancelled.append(request["request_id"])
 
     peer = RpcPeer(send, cancel=cancel)
+    # Give enough budget (> Windows 15.6ms monotonic tick) so the request
+    # reliably enters send() before timing out instead of raising
+    # RpcDeadlineExpiredBeforeSendError and starving the queue drain below.
     with pytest.raises(TimeoutError):
-        await peer.request("hang", {}, timeout=0.01)
+        await peer.request("hang", {}, timeout=0.06)
+    await asyncio.wait_for(sent.get(), timeout=2.0)
     assert peer.pending_count == 0
-    task = asyncio.create_task(peer.request("hang", {}, timeout=1))
-    await sent.get()
-    await sent.get()
+    task = asyncio.create_task(peer.request("hang", {}, timeout=2.0))
+    await asyncio.wait_for(sent.get(), timeout=2.0)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     assert peer.pending_count == 0
-    waiting = asyncio.create_task(peer.request("hang", {}, timeout=1))
-    await sent.get()
+    waiting = asyncio.create_task(peer.request("hang", {}, timeout=2.0))
+    await asyncio.wait_for(sent.get(), timeout=2.0)
     peer.close()
     with pytest.raises(RpcClosedError):
         await waiting
@@ -556,7 +614,7 @@ async def test_handler_receives_normalized_context():
     assert reply["error"] is None
     (ctx,) = seen
     assert (ctx.from_plugin, ctx.request_id, ctx.depth) == ("p1", "r1", 0)
-    assert 0 < ctx.remaining() <= 1.5
+    assert 0 < ctx.remaining() <= 1.5 + _FLOAT_SLACK
 
 
 @pytest.mark.parametrize(
@@ -583,4 +641,4 @@ async def test_unusable_timeout_falls_back_instead_of_rejecting(timeout, budget)
     )
     assert reply["error"] is None
     (remaining,) = seen
-    assert budget - 1 < remaining <= budget
+    assert budget - 1 < remaining <= budget + _FLOAT_SLACK

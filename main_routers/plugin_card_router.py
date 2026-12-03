@@ -57,4 +57,8 @@ async def card_action(plugin_id: str, action_id: str, request: CardActionRequest
         raise HTTPException(504, {"code": "plugin_card_action_timeout"}) from None
     except httpx.HTTPError:
         raise HTTPException(502, {"code": "plugin_card_server_unavailable"}) from None
-    return Response(response.content, status_code=response.status_code, media_type="application/json")
+    headers = {}
+    error_code = response.headers.get("X-Error-Code")
+    if error_code:
+        headers["X-Error-Code"] = error_code
+    return Response(response.content, status_code=response.status_code, media_type="application/json", headers=headers)

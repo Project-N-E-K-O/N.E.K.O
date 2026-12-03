@@ -26,8 +26,10 @@ hard-coding their own.
 from __future__ import annotations
 
 import copy
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
 
 
 # ────────────────────────────────────────────────────────────────
@@ -46,7 +48,7 @@ EXTRA_BODY_OPENAI_THINKING = {"enable_thinking": True}
 #   - Nested {"reasoning": {"effort": ...}} belongs to OpenRouter / Responses API; Chat
 #     Completions returns 400 Unknown parameter: 'reasoning'; native accepts top-level reasoning_effort only.
 #   - Effort levels vary by model; there is no universal minimum:
-#       gpt-5.6-luna / gpt-5.6-terra → none / low / medium / high / xhigh (no minimal).
+#       gpt-5.6-luna / gpt-5.6-terra / gpt-6-luna → none / low / medium / high / xhigh (no minimal).
 #       gpt-5-nano                   → minimal / low / medium / high (no none).
 #     Thus thinking-off requires two constant groups; focused cognition uses low for both, supported by both families.
 EXTRA_BODY_OPENAI_NATIVE = {"reasoning_effort": "none"}
@@ -79,6 +81,10 @@ EXTRA_BODY_GEMINI_THINKING = {"extra_body": {"google": {"thinking_config": {"thi
 EXTRA_BODY_GEMINI_3 = {"extra_body": {"google": {"thinking_config": {"thinking_level": "low", "include_thoughts": False}}}}
 # Gemini 3: keep lowest thinking level (low), exposing thoughts separately without mixing into content.
 EXTRA_BODY_GEMINI_3_THINKING = {"extra_body": {"google": {"thinking_config": {"thinking_level": "low", "include_thoughts": True}}}}
+# Flash-Lite models sit on minimal: gemini-3.5-flash-lite already defaults to it (Google's 3.6 guide)
+# and 3.1-flash-lite accepts it, so low would only add billed thinking tokens.
+# Focused cognition pairs with the same low form as the rest of Gemini 3.
+EXTRA_BODY_GEMINI_3_MINIMAL = {"extra_body": {"google": {"thinking_config": {"thinking_level": "minimal", "include_thoughts": False}}}}
 
 EXTRA_BODY_OPENROUTER = {"reasoning": {"effort": "none"}}
 # OpenRouter: effort none→low (enable thinking at minimum effort).
@@ -88,8 +94,14 @@ EXTRA_BODY_OPENROUTER_THINKING = {"reasoning": {"effort": "low"}}
 # "Reasoning is mandatory for this endpoint and cannot be disabled."。
 # Observed minimal uses 0 thinking tokens, replacing none; focused cognition still switches to low.
 # Observed (2026-10-07): google/gemini-3.5-flash / 3.6-flash / 3.8-flash reject none;
-# 3.1-flash-lite / 3-flash-preview still accept none, remaining in EXTRA_BODY_OPENROUTER.
+# 3.1-flash-lite / 3-flash-preview still accept none.
 EXTRA_BODY_OPENROUTER_MINIMAL = {"reasoning": {"effort": "minimal"}}
+# Router-bound efforts follow the upstream floor in UPSTREAM_REASONING_FLOOR (owner-confirmed
+# 2026-11-05: the floor is the vendor's rule, so every router must respect it even when one
+# accepts a lower value): Gemini 3.x and gemini-2.5-flash bottom out at minimal, except
+# gemini-3.8-flash at low (it rejects minimal). At low the focused-cognition form equals the
+# regular form, so it has no enable pair.
+EXTRA_BODY_OPENROUTER_LOW = {"reasoning": {"effort": "low"}}
 
 # MiniMax reasoning_split controls only thinking output format, not enablement; M2.x always
 # reasons internally and cannot disable it. True puts thoughts in reasoning_details; False/omitted embeds <think>
@@ -109,6 +121,17 @@ EXTRA_BODY_MINIMAX = {"reasoning_split": True}
 # Documentation: https://platform.stepfun.ai/docs/en/api-reference/chat/chat-completion-create
 EXTRA_BODY_STEP_LOW = {"reasoning_effort": "low"}
 
+# Kimi K3 always thinks; docs ask for top-level reasoning_effort (low / high / max, default
+# max) and no thinking field, yet the live API still honours thinking.disabled (observed
+# 2026-11-22: 0 reasoning tokens, 12-14 completion tokens vs 34-36 at reasoning_effort=low).
+# Owner chose the cheaper, undocumented off form; recheck if Kimi starts rejecting it.
+# Focused cognition must not send thinking.enabled alone (that runs at max), so it pairs
+# with the documented low effort like the other providers. Distinct object from
+# EXTRA_BODY_CLAUDE because _THINKING_ENABLE_FORM pairs by id().
+# Documentation: https://platform.kimi.com/docs/guide/use-reasoning-effort
+EXTRA_BODY_KIMI_K3 = {"thinking": {"type": "disabled"}}
+EXTRA_BODY_KIMI_K3_THINKING = {"reasoning_effort": "low"}
+
 # Unified agent-call switch: whether to load extra_body.
 # Enabled by default; with MODELS_EXTRA_BODY_MAP, disables thinking by default.
 AGENT_USE_EXTRA_BODY = True
@@ -121,6 +144,8 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     "gpt-5.6-terra": EXTRA_BODY_OPENAI_NATIVE,
     "gpt-5.6-sol": EXTRA_BODY_OPENAI_NATIVE,
     "gpt-5-nano": EXTRA_BODY_OPENAI_NATIVE_MINIMAL,
+    # gpt-5-nano's replacement (it shuts down 2026-12-11): none / low / medium / high / xhigh.
+    "gpt-6-luna": EXTRA_BODY_OPENAI_NATIVE,
     # Qwen family.
     "qwen-flash": EXTRA_BODY_OPENAI,
     "qwen3.6-flash": EXTRA_BODY_OPENAI,
@@ -138,6 +163,10 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     "qwen3.7-flash": EXTRA_BODY_OPENAI,
     "qwen3.7-flash-2026-07-15": EXTRA_BODY_OPENAI,
     "qwen3.8-flash": EXTRA_BODY_OPENAI,
+    # Subscriptions & plans (Bailian Token Plan): same DashScope dialect as the family;
+    # not yet tested with a real plan key.
+    "qwen3.8-max": EXTRA_BODY_OPENAI,
+    "qwen4-max": EXTRA_BODY_OPENAI,
     # Non-realtime omni models (realtime has -realtime suffix and WebSocket, bypassing this table):
     # same protocol as ordinary text models with additional audio/video input and text-only output; thinking defaults on,
     # and enable_thinking=False works (observed 2026-10-07).
@@ -150,22 +179,47 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     "glm-5v-turbo": EXTRA_BODY_CLAUDE,
     "glm-5.1": EXTRA_BODY_CLAUDE,
     "glm-5.2": EXTRA_BODY_CLAUDE,
+    # GLM Coding Plan defaults; family dialect, not yet tested with a real plan key.
+    "glm-5.3": EXTRA_BODY_CLAUDE,
+    "glm-5.4": EXTRA_BODY_CLAUDE,
+    # glm-5.3-flash always thinks: thinking.type=disabled returns 400 code 1210
+    # ("始终思考，不支持关闭思考；请使用 low、high 或 max", observed 2026-11-22).
+    # reasoning_effort=low is the floor, for ordinary and focused turns alike.
+    "glm-5.3-flash": EXTRA_BODY_STEP_LOW,
     # Kimi family.
     "kimi-k2-0905-preview": EXTRA_BODY_CLAUDE,
     "kimi-k2.5": EXTRA_BODY_CLAUDE,
     "kimi-k2.6": EXTRA_BODY_CLAUDE,
-    "kimi-k3": EXTRA_BODY_CLAUDE,
+    "kimi-k3": EXTRA_BODY_KIMI_K3,
+    # K3.1 Pro cannot turn thinking off (Kimi docs); low effort is the floor. Listed for
+    # the plan gateways that offer it (OpenCode Go, Ollama Cloud); not yet tested there.
+    "kimi-k3.1-pro": EXTRA_BODY_KIMI_K3_THINKING,
     # MiniMax family.
     "MiniMax-M2.5": EXTRA_BODY_MINIMAX,
     "MiniMax-M2.7": EXTRA_BODY_MINIMAX,
     "MiniMax-M3": EXTRA_BODY_CLAUDE,
+    # MiniMax M Plan default; same dialect as M3, not yet tested with a real plan key.
+    "MiniMax-M3.1-Flash": EXTRA_BODY_CLAUDE,
+    # MiMo V2.6 (V2.5 was retired 2026-10-21). MiMo documents a `thinking` request
+    # field; the thinking.type form is assumed, not yet tested with a real key.
+    "mimo-v2.6-pro": EXTRA_BODY_CLAUDE,
+    "mimo-v2.6-flash": EXTRA_BODY_CLAUDE,
+    "mimo-v2.6-pro-ultraspeed": EXTRA_BODY_CLAUDE,
     "MiniMax-Text-01": EXTRA_BODY_MINIMAX,
     # Silicon
     "zai-org/GLM-4.6V": EXTRA_BODY_OPENAI,
     "deepseek-ai/DeepSeek-V3.2": EXTRA_BODY_OPENAI,
     "deepseek-ai/DeepSeek-V4-Flash": EXTRA_BODY_OPENAI,
+    # V4.1 Flash reads images; enable_thinking=False reaches 0 reasoning tokens (2026-11-22).
+    "deepseek-ai/DeepSeek-V4.1-Flash": EXTRA_BODY_OPENAI,
     "Qwen/Qwen3.5-397B-A17B": EXTRA_BODY_OPENAI,
     "Qwen/Qwen3.5-122B-A10B": EXTRA_BODY_OPENAI,
+    # Former silicon recognition preset; hybrid thinking defaults on, so the regular
+    # form must send enable_thinking=False. Kept for configs that still name it.
+    "Qwen/Qwen3.5-35B-A3B": EXTRA_BODY_OPENAI,
+    # The silicon recognition preset since 2026-11-23, Qwen/Qwen3-VL-30B-A3B-Instruct, is
+    # deliberately NOT listed: it never thinks (0 reasoning tokens) and SiliconFlow rejects
+    # enable_thinking for it with 400 code 20015 "does not support parameter".
     # Official DeepSeek (api.deepseek.com): V4 defaults thinking on, using thinking.type dialect,
     # matching GLM/Kimi/Doubao, so reuse EXTRA_BODY_CLAUDE. Reseller gateways use different
     # model keys (SiliconFlow deepseek-ai/…, OpenRouter deepseek/…) and their own dialects,
@@ -177,6 +231,9 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     "deepseek-v4-flash": EXTRA_BODY_CLAUDE,
     "deepseek-v4-flash-vision-exp": EXTRA_BODY_CLAUDE,
     "deepseek-v4-pro": EXTRA_BODY_CLAUDE,
+    # The V4.1 Flash id that plan gateways (Bailian Token Plan, Ark and Qianfan plans,
+    # Ollama Cloud) list; same dialect as the official endpoint, not yet tested there.
+    "deepseek-v4.1-flash": EXTRA_BODY_CLAUDE,
     # Step
     "step-2-mini": {"tools": [{"type": "web_search", "function": {"description": "这个web_search用来搜索互联网的信息"}}]},
     # reasoning_effort lacks none; thinking cannot disable, so ordinary and focused modes both use low.
@@ -187,6 +244,7 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     # Free service (lanlan.tech / lanlan.app, fixed free-model name) uses thinking.type style,
     # normally sending disabled; focus_extra_body flips it to enabled for focused cognition.
     "free-model": EXTRA_BODY_CLAUDE,
+    "free-memory-model": EXTRA_BODY_CLAUDE,
     # Claude family (native Anthropic: enabling requires adaptive; no switch in this PR, see EXTRA_BODY_ANTHROPIC).
     "claude-sonnet-5-5": EXTRA_BODY_ANTHROPIC_BETWEEN_TOOLS,
     "claude-haiku-5-5": EXTRA_BODY_ANTHROPIC,
@@ -201,28 +259,43 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     "doubao-seed-2-0-pro-260215": EXTRA_BODY_CLAUDE,
     "doubao-seed-2-0-lite-260428": EXTRA_BODY_CLAUDE,
     "doubao-seed-2-0-mini-260428": EXTRA_BODY_CLAUDE,
+    # Ark Coding Plan ids; Ark's thinking.type dialect, not yet tested with a real plan key.
+    "doubao-seed-2.1-pro": EXTRA_BODY_CLAUDE,
+    "doubao-seed-2.1-lite": EXTRA_BODY_CLAUDE,
+    "doubao-seed-2.0-mini": EXTRA_BODY_CLAUDE,
     # Gemini family.
     "gemini-2.5-flash": EXTRA_BODY_GEMINI,
     "gemini-2.5-flash-lite": EXTRA_BODY_GEMINI,
     "gemini-3-flash-preview": EXTRA_BODY_GEMINI_3,
-    "gemini-3.1-flash-lite": EXTRA_BODY_GEMINI_3,
+    "gemini-3.1-flash-lite": EXTRA_BODY_GEMINI_3_MINIMAL,
     "gemini-3.5-flash": EXTRA_BODY_GEMINI_3,
+    "gemini-3.5-flash-lite": EXTRA_BODY_GEMINI_3_MINIMAL,
     "gemini-3.6-flash": EXTRA_BODY_GEMINI_3,
+    "gemini-3.7-flash": EXTRA_BODY_GEMINI_3,
     "gemini-3.8-flash": EXTRA_BODY_GEMINI_3,
     # OpenRouter format (provider/model): unified reasoning parameter.
-    "google/gemini-2.5-flash": EXTRA_BODY_OPENROUTER,
+    "google/gemini-2.5-flash": EXTRA_BODY_OPENROUTER_MINIMAL,
     "google/gemini-2.5-flash-lite": EXTRA_BODY_OPENROUTER,
-    "google/gemini-3-flash-preview": EXTRA_BODY_OPENROUTER,
-    "google/gemini-3.1-flash-lite": EXTRA_BODY_OPENROUTER,
+    "google/gemini-3-flash-preview": EXTRA_BODY_OPENROUTER_MINIMAL,
+    "google/gemini-3.1-flash-lite": EXTRA_BODY_OPENROUTER_MINIMAL,
+    # Atlas Cloud's DeepSeek id (lowercase; SiliconFlow spells it deepseek-ai/DeepSeek-V4-Flash).
+    # Atlas turns DeepSeek thinking off only through reasoning:{effort:none}; see ROUTER_REASONING.
+    "deepseek-ai/deepseek-v4-flash": EXTRA_BODY_OPENROUTER,
     "google/gemini-3.5-flash": EXTRA_BODY_OPENROUTER_MINIMAL,
+    "google/gemini-3.5-flash-lite": EXTRA_BODY_OPENROUTER_MINIMAL,
     "google/gemini-3.6-flash": EXTRA_BODY_OPENROUTER_MINIMAL,
-    "google/gemini-3.8-flash": EXTRA_BODY_OPENROUTER_MINIMAL,
+    "google/gemini-3.7-flash": EXTRA_BODY_OPENROUTER_LOW,
+    "google/gemini-3.8-flash": EXTRA_BODY_OPENROUTER_LOW,
     "qwen/qwen3.5-9b": EXTRA_BODY_OPENROUTER,
 }
 
 
-def get_extra_body(model: str) -> dict | None:
+def get_extra_body(model: str, base_url: str | None = None) -> dict | None:
     """Return the extra_body config for the given model name.
+
+    ``base_url`` lets a router host map its own model id onto the registered
+    upstream id (see ``ROUTER_REASONING``); without it the lookup is by model
+    name only.
 
     Returns:
         The matching extra_body dict; an empty dict when the model needs no
@@ -230,14 +303,14 @@ def get_extra_body(model: str) -> dict | None:
     """
     if not model:
         return None
-    return MODELS_EXTRA_BODY_MAP.get(model, {})
+    return MODELS_EXTRA_BODY_MAP.get(resolve_router_model(model, base_url), {})
 
 
-def get_agent_extra_body(model: str) -> dict | None:
+def get_agent_extra_body(model: str, base_url: str | None = None) -> dict | None:
     """Return extra_body for Agent calls based on a single global switch."""
     if not AGENT_USE_EXTRA_BODY:
         return None
-    return get_extra_body(model)
+    return get_extra_body(model, base_url)
 
 
 # Focused cognition (thinking on) converts each provider's thinking-off extra_body to its thinking-on form.
@@ -253,8 +326,10 @@ _THINKING_ENABLE_FORM: dict[int, dict] = {
     id(EXTRA_BODY_CLAUDE): EXTRA_BODY_CLAUDE_THINKING,
     id(EXTRA_BODY_GEMINI): EXTRA_BODY_GEMINI_THINKING,
     id(EXTRA_BODY_GEMINI_3): EXTRA_BODY_GEMINI_3_THINKING,
+    id(EXTRA_BODY_GEMINI_3_MINIMAL): EXTRA_BODY_GEMINI_3_THINKING,
     id(EXTRA_BODY_OPENROUTER): EXTRA_BODY_OPENROUTER_THINKING,
     id(EXTRA_BODY_OPENROUTER_MINIMAL): EXTRA_BODY_OPENROUTER_THINKING,
+    id(EXTRA_BODY_KIMI_K3): EXTRA_BODY_KIMI_K3_THINKING,
 }
 
 # model → focused-cognition extra_body, derived from MODELS_EXTRA_BODY_MAP with one shared model list
@@ -267,7 +342,7 @@ MODELS_FOCUS_EXTRA_BODY_MAP: dict[str, dict] = {
 }
 
 
-def focus_extra_body(model: str) -> dict | None:
+def focus_extra_body(model: str, base_url: str | None = None) -> dict | None:
     """extra_body for a Focus (thinking-on) turn.
 
     Regular turns send the provider's thinking-DISABLED extra_body (see
@@ -276,7 +351,8 @@ def focus_extra_body(model: str) -> dict | None:
     provider's own dialect (see ``_THINKING_ENABLE_FORM`` and the paired
     ``EXTRA_BODY_*_THINKING`` constants):
       - enable_thinking: False -> True                  (Qwen / Silicon / free OpenAI-shape)
-      - thinking.type: disabled -> enabled              (GLM / Kimi / Doubao / Claude / free)
+      - thinking.type: disabled -> enabled              (GLM / Kimi K2 / Doubao / Claude / free)
+      - thinking.disabled -> reasoning_effort: low      (Kimi K3; enabled alone runs at max)
       - thinking_budget: 0 -> 800 (low fixed budget)    (Gemini 2.5)
       - thinking_level low (kept minimal), include_thoughts->True (Gemini 3)
       - reasoning.effort: none|minimal -> low           (OpenRouter; minimal
@@ -291,11 +367,263 @@ def focus_extra_body(model: str) -> dict | None:
     Returns ``None`` when the model has no registered extra_body."""
     if not model:
         return None
-    enabled = MODELS_FOCUS_EXTRA_BODY_MAP.get(model)
+    enabled = MODELS_FOCUS_EXTRA_BODY_MAP.get(resolve_router_model(model, base_url))
     # deepcopy: enabled is a shared module-level constant, possibly nested
     # (Gemini's thinking_config); a caller mutating the result must not poison
     # the registry. Cheap — focus_extra_body runs once per focus turn.
     return copy.deepcopy(enabled) if enabled else None
+
+
+# Lowest reasoning effort each upstream vendor allows (owner-confirmed 2026-11-05). It is the
+# vendor's rule, so every router-bound effort respects it even where a router accepts lower:
+# Claude has no none / minimal; Gemini 3.x cannot turn thinking off (no none) and bottoms out
+# at minimal, except the 3.x Pro models and gemini-3.7-flash / 3.8-flash at low; gemini-2.5-flash
+# and gpt-5-nano at minimal. The Pro models are not registered; Opper returns the same 400 for
+# them and 3.7-flash as for 3.8 (gemini/gemini-3-pro-preview is served by 3.1-pro-preview there).
+# Gemini 3.x evidence (2026-11-06): Google's Gemini 3.5 Flash guide lists MINIMAL / LOW / MEDIUM /
+# HIGH and the legacy thinking page marks minimal as an error on 3.8 Flash; Opper returns 400
+# "does not support reasoning_effort minimal; use thinking_level (low, medium, high)" for 3.8 and
+# reaches 0 reasoning tokens with minimal on 3-flash-preview / 3.1-flash-lite / 3.5 / 3.6 /
+# 3.5-flash-lite. Matched on the upstream id with any router prefix ("google/", "gemini/",
+# "anthropic/") stripped; exact ids win over prefixes; unlisted models have no floor.
+REASONING_EFFORT_ORDER: tuple[str, ...] = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+UPSTREAM_REASONING_FLOOR: dict[str, str] = {
+    "gemini-2.5-flash": "minimal",
+    "gemini-3-pro-preview": "low",
+    "gemini-3.1-pro-preview": "low",
+    "gemini-3.7-flash": "low",
+    "gemini-3.8-flash": "low",
+    "gpt-5-nano": "minimal",
+}
+UPSTREAM_REASONING_FLOOR_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("claude-", "low"),
+    ("gemini-3", "minimal"),
+)
+
+
+def reasoning_effort_floor(model: str) -> str | None:
+    """Lowest effort the model's upstream vendor accepts, or ``None`` if unrestricted."""
+    # Router prefix and variant suffix ("google/…", "…:flex", "…:free") do not change the upstream model.
+    upstream = (model or "").rsplit("/", 1)[-1].split(":", 1)[0]
+    floor = UPSTREAM_REASONING_FLOOR.get(upstream)
+    if floor is not None:
+        return floor
+    for prefix, prefix_floor in UPSTREAM_REASONING_FLOOR_PREFIXES:
+        if upstream.startswith(prefix):
+            return prefix_floor
+    return None
+
+
+def clamp_reasoning_effort(model: str, effort: str) -> str:
+    """Raise ``effort`` to the model's upstream floor; unknown levels pass through."""
+    floor = reasoning_effort_floor(model)
+    if floor is None or effort not in REASONING_EFFORT_ORDER:
+        return effort
+    if REASONING_EFFORT_ORDER.index(effort) < REASONING_EFFORT_ORDER.index(floor):
+        return floor
+    return effort
+
+
+@dataclass(frozen=True)
+class RouterReasoningConfig:
+    """How one router host expects thinking to be expressed.
+
+    The registry (``MODELS_EXTRA_BODY_MAP``) stays keyed by upstream / OpenRouter
+    ids; a router row maps its own ids onto those entries and translates the
+    registered body into the router's wire form."""
+
+    # Router id prefixes stripped to find the registered upstream id.
+    strip_prefixes: tuple[str, ...] = ()
+    # Map dotted versions (claude-sonnet-5.5) onto the registered hyphen form.
+    dotted_versions: bool = False
+    # Router-to-registry renames applied after prefix stripping.
+    model_aliases: dict[str, str] = field(default_factory=dict)
+    # Translate OpenRouter's reasoning:{effort} into a top-level reasoning_effort.
+    reasoning_to_top_level: bool = False
+    # Router id -> (regular, focus) top-level reasoning_effort replacing the registered body.
+    efforts: dict[str, tuple[str, str]] = field(default_factory=dict)
+
+
+# Opper (api.opper.ai/v3/compat) honours only top-level reasoning_effort: thinking.type,
+# extra_body.google.thinking_config, reasoning.effort and enable_thinking all return 200 but are
+# ignored. Router id -> (regular, focus) effort, replacing the registered Google-dialect forms;
+# gemini/-prefixed ids (the Opper catalogue form) resolve to the same registry entries.
+# Observed (2026-11-05), then raised to UPSTREAM_REASONING_FLOOR:
+#   - gemini-2.5-flash (bare id) ignores none / minimal (~2200 reasoning tokens on a hard prompt);
+#     low is the lowest that works (~800). gemini/gemini-2.5-flash honours minimal (~0 tokens).
+#   - 2.5-flash-lite reaches 0 with none. 3-flash-preview / 3.1-flash-lite / 3.5 / 3.6 reach 0
+#     with none or minimal and sit on the minimal floor; 3.8-flash returns 400 on minimal and
+#     barely reduces with none (~500, same as low), so it sits on low.
+#   - Claude is not listed: 4.x does not think by default, 5.x keeps thinking under every effort
+#     and thinking.type, and low turns thinking on for 4.x, so nothing is sent.
+OPPER_REASONING_EFFORT: dict[str, tuple[str, str]] = {
+    "gemini-2.5-flash": ("low", "low"),
+    "gemini/gemini-2.5-flash": ("minimal", "low"),
+    "gemini-2.5-flash-lite": ("none", "low"),
+    "gemini/gemini-2.5-flash-lite": ("none", "low"),
+    "gemini-3-flash-preview": ("minimal", "low"),
+    "gemini/gemini-3-flash-preview": ("minimal", "low"),
+    "gemini-3.1-flash-lite": ("minimal", "low"),
+    "gemini/gemini-3.1-flash-lite": ("minimal", "low"),
+    "gemini-3.5-flash": ("minimal", "low"),
+    "gemini/gemini-3.5-flash": ("minimal", "low"),
+    "gemini-3.5-flash-lite": ("minimal", "low"),
+    "gemini/gemini-3.5-flash-lite": ("minimal", "low"),
+    "gemini-3.6-flash": ("minimal", "low"),
+    "gemini/gemini-3.6-flash": ("minimal", "low"),
+    "gemini-3.7-flash": ("low", "low"),
+    "gemini/gemini-3.7-flash": ("low", "low"),
+    "gemini-3.8-flash": ("low", "low"),
+    "gemini/gemini-3.8-flash": ("low", "low"),
+}
+
+# Hostname -> router row. OpenRouter needs none: its dialect is the registry's own form.
+#   - Requesty documents a top-level reasoning_effort (https://docs.requesty.ai/features/reasoning).
+#   - OrcaRouter passes each vendor's native knob through unchanged (official integration note,
+#     2026-11-05): top-level reasoning_effort for OpenAI, a thinking block for Anthropic; OpenRouter's
+#     reasoning:{...} and enable_thinking are ignored. Its Claude ids use OpenRouter naming
+#     (anthropic/claude-sonnet-5.5), so they resolve to the native entries and send the native
+#     thinking body. Not live-tested on Claude (paid models returned 402); verified only on the
+#     free deepseek/deepseek-v4-flash-free, where thinking:{type:disabled} reached 0 reasoning tokens.
+#     Its DeepSeek ids (deepseek/deepseek-v4-flash) resolve to the native DeepSeek entries the same
+#     way; the free variant thinks by default and maps onto deepseek-v4-flash.
+_REQUESTY_REASONING = RouterReasoningConfig(reasoning_to_top_level=True)
+_OPPER_REASONING = RouterReasoningConfig(strip_prefixes=("gemini/",), efforts=OPPER_REASONING_EFFORT)
+_ORCAROUTER_REASONING = RouterReasoningConfig(
+    strip_prefixes=("anthropic/", "deepseek/"),
+    dotted_versions=True,
+    model_aliases={
+        "claude-haiku-4-5": "claude-haiku-4-5-20251001",
+        "deepseek-v4-flash-free": "deepseek-v4-flash",
+    },
+)
+# Atlas Cloud (api.atlascloud.ai/v1) honours a different knob per upstream, so it has no host-wide
+# conversion. Observed (2026-11-11, reasoning tokens on a short logic prompt):
+#   - Gemini: top-level reasoning_effort works on every model; reasoning:{effort} is ignored on
+#     2.5-flash / 2.5-flash-lite. 2.5-flash-lite does not think with none but does with minimal
+#     (~400); 2.5-flash bottoms out at minimal (~350, ~1300 unset); 3.1-flash-lite / 3.5-flash
+#     reach 0 with minimal; 3-flash-preview keeps thinking (~500-1000) under every knob;
+#     3.8-flash returns 400 on none / minimal.
+#   - DeepSeek (deepseek-ai/deepseek-v4-flash): only reasoning:{effort:none} reaches 0 (6/6);
+#     top-level reasoning_effort, thinking.type and enable_thinking are ignored (6/6 still think),
+#     so the registered OpenRouter body is sent unchanged.
+#   - Claude: ids are dotted, some with a route suffix (-ccmax / -aws); the native thinking block
+#     passes through on 5.x (haiku-5.5 and sonnet-5 honour {type:disabled}; sonnet-5.5 returns 400
+#     on disabled and accepts between_tools), while reasoning_effort low / medium / high return 400
+#     on 5.5. 4.x ignores the thinking block and does not think by default.
+#   - max_completion_tokens and max_tokens both cap reasoning + answer; sending both returns 400.
+ATLASCLOUD_REASONING_EFFORT: dict[str, tuple[str, str]] = {
+    "google/gemini-2.5-flash": ("minimal", "low"),
+    "google/gemini-2.5-flash-lite": ("none", "low"),
+    "google/gemini-3-flash-preview": ("minimal", "low"),
+    "google/gemini-3.1-flash-lite": ("minimal", "low"),
+    "google/gemini-3.5-flash": ("minimal", "low"),
+    # Atlas Cloud recognition default; not measured on Atlas, placed with 3.1-flash-lite /
+    # 3.5-flash (0 reasoning tokens at minimal there) and on the Gemini 3.x minimal floor.
+    "google/gemini-3.5-flash-lite": ("minimal", "low"),
+    "google/gemini-3.8-flash": ("low", "low"),
+}
+_ATLASCLOUD_REASONING = RouterReasoningConfig(
+    strip_prefixes=("anthropic/",),
+    dotted_versions=True,
+    model_aliases={
+        "claude-haiku-5-5-ccmax": "claude-haiku-5-5",
+        "claude-sonnet-5-5-ccmax": "claude-sonnet-5-5",
+        "claude-sonnet-5-aws": "claude-sonnet-5",
+    },
+    efforts=ATLASCLOUD_REASONING_EFFORT,
+)
+# Subscription plan gateways that list upstream models under their own ids. They pass
+# the vendor's thinking knob through (assumed; not yet tested with real plan keys), so
+# only the ids are mapped onto registry entries; the body is sent unchanged.
+_TENCENT_TOKEN_PLAN_REASONING = RouterReasoningConfig(
+    strip_prefixes=("",),
+    model_aliases={
+        "deepseek-v4.1-flash-1017": "deepseek-v4.1-flash",
+        "deepseek-v4-pro-0813": "deepseek-v4-pro",
+        "minimax-m3": "MiniMax-M3",
+    },
+)
+_LOWERCASE_MINIMAX_REASONING = RouterReasoningConfig(
+    strip_prefixes=("",),
+    model_aliases={"minimax-m3": "MiniMax-M3"},
+)
+
+ROUTER_REASONING: dict[str, RouterReasoningConfig] = {
+    "router.requesty.ai": _REQUESTY_REASONING,
+    "router.eu.requesty.ai": _REQUESTY_REASONING,
+    "api.opper.ai": _OPPER_REASONING,
+    "api.orcarouter.ai": _ORCAROUTER_REASONING,
+    "api.atlascloud.ai": _ATLASCLOUD_REASONING,
+    "tokenhub.tencentmaas.com": _TENCENT_TOKEN_PLAN_REASONING,
+    "ollama.com": _LOWERCASE_MINIMAX_REASONING,
+    "opencode.ai": _LOWERCASE_MINIMAX_REASONING,
+}
+
+
+def router_reasoning_config(base_url: str | None) -> RouterReasoningConfig | None:
+    """Router row for an endpoint, matched on the exact hostname."""
+    return ROUTER_REASONING.get(urlsplit(str(base_url or "")).hostname or "")
+
+
+def resolve_router_model(model: str, base_url: str | None) -> str:
+    """Registry id for ``model`` as named on ``base_url``'s router.
+
+    Returns ``model`` unchanged when it is registered as is, when the endpoint
+    is not a router in ``ROUTER_REASONING``, or when no registered id matches."""
+    config = router_reasoning_config(base_url)
+    if config is None or not model or model in MODELS_EXTRA_BODY_MAP:
+        return model
+    for prefix in config.strip_prefixes:
+        if model.startswith(prefix):
+            upstream = model[len(prefix):]
+            if config.dotted_versions:
+                upstream = upstream.replace(".", "-")
+            upstream = config.model_aliases.get(upstream, upstream)
+            if upstream in MODELS_EXTRA_BODY_MAP:
+                return upstream
+    return model
+
+
+def rewrite_router_reasoning(
+    base_url: str | None, model: str, extra_body: dict | None,
+) -> tuple[dict | None, str | None]:
+    """Translate a registered thinking body into a router's top-level ``reasoning_effort``.
+
+    Applies the endpoint's ``ROUTER_REASONING`` row: OpenRouter's
+    ``reasoning:{effort}`` becomes a top-level effort, or, for models in the
+    row's ``efforts`` table, the model's registered regular (thinking-off) or
+    focus (thinking-on) knob is replaced by the effort for that mode. The
+    returned effort is raised to the upstream floor. Other keys are preserved,
+    an explicit ``reasoning_effort`` already in ``extra_body`` wins, and the
+    input dict is never mutated. Returns ``(extra_body, None)`` when nothing
+    applies."""
+    config = router_reasoning_config(base_url)
+    if config is None or not extra_body:
+        return extra_body, None
+    effort = None
+    if config.reasoning_to_top_level:
+        reasoning = extra_body.get("reasoning")
+        if isinstance(reasoning, dict) and set(reasoning) == {"effort"}:
+            extra_body = dict(extra_body)
+            extra_body.pop("reasoning")
+            effort = extra_body.pop("reasoning_effort", reasoning["effort"])
+    efforts = config.efforts.get(model)
+    if efforts:
+        upstream = resolve_router_model(model, base_url)
+        forms = (
+            (MODELS_EXTRA_BODY_MAP.get(upstream), efforts[0]),
+            (MODELS_FOCUS_EXTRA_BODY_MAP.get(upstream), efforts[1]),
+        )
+        for form, form_effort in forms:
+            if form and all(k in extra_body and extra_body[k] == v for k, v in form.items()):
+                extra_body = {k: v for k, v in extra_body.items() if k not in form}
+                if "reasoning_effort" not in extra_body:
+                    effort = form_effort
+                break
+    if effort is None:
+        return extra_body, None
+    return extra_body, clamp_reasoning_effort(model, effort)
 
 
 # Background memory calls intentionally enabling thinking (review, signal detection, refine, reflection synthesis, etc.) normally omit
@@ -321,6 +649,11 @@ def focus_extra_body(model: str) -> dict | None:
 EXTRA_BODY_DEEPSEEK_MEMORY_THINKING = {"reasoning_effort": "low"}
 EXTRA_BODY_DASHSCOPE_MEMORY_THINKING = {"thinking_budget": 4096}
 EXTRA_BODY_SILICON_MEMORY_THINKING = {"enable_thinking": True, "thinking_budget": 4096}
+# Kimi (api.moonshot.cn): K3 always thinks and defaults to reasoning_effort=max, so native
+# thinking on memory calls runs at max. The documented low effort bounds it; kimi-k2.6
+# accepts the field without error (observed 2026-11-22).
+# Documentation: https://platform.kimi.com/docs/guide/use-reasoning-effort
+EXTRA_BODY_KIMI_MEMORY_THINKING = {"reasoning_effort": "low"}
 
 
 def memory_thinking_extra_body(base_url: str | None, output_cap: int) -> dict | None:
@@ -569,6 +902,7 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         requires_header=False,
         min_cache_tokens=1024,
         cached_token_field="prompt_cache_hit_tokens",
+        memory_thinking_extra_body=EXTRA_BODY_KIMI_MEMORY_THINKING,
     ),
     "grok": CacheProviderConfig(
         provider_id="grok",
@@ -589,6 +923,35 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         requires_header=False,
         min_cache_tokens=1024,
         cached_token_field="prompt_tokens_details.cached_tokens",
+    ),
+    # OpenCode Go asks every request of a session to carry the same x-opencode-session
+    # header. The value is made once per process, so when the main and agent servers
+    # run as separate processes each sends its own; whether OpenCode wants one value
+    # across processes is on the PR's list of checks with a real subscription.
+    "opencode_go": CacheProviderConfig(
+        provider_id="opencode_go",
+        name="OpenCode Go",
+        base_url="https://opencode.ai/inference/go/openai/v1",
+        base_url_pattern="opencode.ai/inference/go",
+        cache_mode="upstream",
+        requires_header=True,
+        header_name="x-opencode-session",
+        header_value=f"ses_{uuid.uuid4().hex}",
+    ),
+    "anthropic": CacheProviderConfig(
+        provider_id="anthropic",
+        name="Anthropic Claude",
+        base_url="https://api.anthropic.com",
+        base_url_pattern="api.anthropic.com",
+        cache_mode="explicit",
+        requires_header=False,
+        requires_body_flag=True,
+        min_cache_tokens=1024,
+        auto_cache=False,
+        cache_price=0.10,
+        creation_price=1.25,
+        cached_token_field="cache_read_input_tokens",
+        token_limit_field="max_tokens",
     ),
 }
 

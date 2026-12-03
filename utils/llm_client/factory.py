@@ -31,7 +31,6 @@ def create_chat_llm(
     base_url: str | None,
     api_key: str | None,
     *,
-    temperature: float | None = None,
     streaming: bool = False,
     max_retries: int = 2,
     max_completion_tokens: int | None = None,
@@ -66,12 +65,29 @@ def create_chat_llm(
     """
     from config.providers import get_cache_kwargs, get_extra_body
 
+    if provider_type == "chatgpt":
+        from .chatgpt_client import ChatChatGPT
+
+        if extra_body is _SENTINEL:
+            explicit = (model_kwargs or {}).get("extra_body")
+            # User-supplied reasoning wins over the inferred model default.
+            extra_body = (
+                explicit if ChatChatGPT._reasoning_params(explicit)
+                else get_extra_body(model, base_url) or None
+            )
+        return ChatChatGPT(
+            model=model, base_url=base_url, streaming=streaming,
+            max_completion_tokens=max_completion_tokens, max_tokens=max_tokens,
+            timeout=timeout, extra_body=extra_body, model_kwargs=model_kwargs,
+            tools=tools, tool_choice=tool_choice, **kw,
+        )
+
     is_anthropic = _is_anthropic_endpoint(base_url, provider_type)
 
     cache_kw = get_cache_kwargs(base_url)
 
     if extra_body is _SENTINEL:
-        resolved = get_extra_body(model)
+        resolved = get_extra_body(model, base_url)
         extra_body = resolved or None
 
     if is_anthropic:
@@ -81,6 +97,12 @@ def create_chat_llm(
         default_headers.update(dict(kw.pop("default_headers", {}) or {}))
         if _is_kimi_code_anthropic_base_url(base_url):
             default_headers.setdefault("User-Agent", "claude-code/0.1.0")
+            merged_kw = {**cache_kw, **kw}
+        else:
+            # Native Anthropic and custom Anthropic-protocol gateways default
+            # to explicit cache_control breakpoints (with 400 auto-fallback),
+            # while allowing callers to opt out explicitly via kw.
+            merged_kw = {**cache_kw, "enable_cache_control": True, **kw}
         return ChatAnthropic(
             model=model,
             base_url=base_url,
@@ -95,27 +117,25 @@ def create_chat_llm(
             tools=tools,
             tool_choice=tool_choice,
             default_headers=default_headers or None,
-            **cache_kw,
-            **kw,
+            **merged_kw,
         )
 
     # Anthropic API uses x-api-key rather than a Bearer token; inject dedicated headers.
     _api_key = api_key
+    cache_default_headers = cache_kw.pop("default_headers", None) or {}
+    caller_default_headers = kw.pop("default_headers", None) or {}
+    merged_headers = {**cache_default_headers, **caller_default_headers}
     if base_url and "api.anthropic.com" in base_url:
-        anthropic_headers = {
+        merged_headers.update({
             "x-api-key": api_key or "",
             "anthropic-version": "2023-06-01",
-        }
-        # Merge default_headers from cache_kw / kw / anthropic to avoid duplicate keywords.
-        merged_headers = {
-            **cache_kw.pop("default_headers", {}),
-            **kw.pop("default_headers", {}),
-            **anthropic_headers,
-        }
-        kw["default_headers"] = merged_headers
+        })
         # OpenAI SDK requires a nonempty api_key; use a placeholder (actual authentication uses x-api-key).
         _api_key = "anthropic-via-header"
+    if merged_headers:
+        kw["default_headers"] = merged_headers
 
+    merged_openai_kw = {**cache_kw, **kw}
     return ChatOpenAI(
         model=model,
         base_url=base_url,
@@ -129,8 +149,7 @@ def create_chat_llm(
         model_kwargs=model_kwargs,
         tools=tools,
         tool_choice=tool_choice,
-        **cache_kw,
-        **kw,
+        **merged_openai_kw,
     )
 
 
@@ -140,9 +159,18 @@ def create_chat_llm(
 create_chat_llm._original_impl = create_chat_llm
 
 
+def _is_borrowed_async_http_closed(llm: Any) -> bool:
+    if getattr(llm, "_borrowed_async_http", False) is not True:
+        return False
+    aclient = getattr(llm, "_aclient", None)
+    underlying = getattr(aclient, "_client", None)
+    return getattr(underlying, "is_closed", False) is True
+
+
 async def create_chat_llm_async(*args: Any, **kwargs: Any) -> "ChatOpenAI | ChatAnthropic":
     """Create a chat client without blocking the running event loop."""
     from utils import llm_client as _facade
+    from .http_pool import reset_active_shared_http_pool_loop, set_active_shared_http_pool_loop
 
     loop = asyncio.get_running_loop()
     factory = create_chat_llm
@@ -150,14 +178,38 @@ async def create_chat_llm_async(*args: Any, **kwargs: Any) -> "ChatOpenAI | Chat
     original = getattr(facade_factory, "__dict__", {}).get("_original_impl")
     if original is None or factory is original:
         factory = facade_factory
-    task = asyncio.create_task(asyncio.to_thread(factory, *args, **kwargs))
+    token = set_active_shared_http_pool_loop(loop)
     try:
-        return await asyncio.shield(task)
+        task = asyncio.create_task(asyncio.to_thread(factory, *args, **kwargs))
+    finally:
+        reset_active_shared_http_pool_loop(token)
+    try:
+        llm = await asyncio.shield(task)
     except asyncio.CancelledError:
         task.add_done_callback(
             lambda done: loop.create_task(_close_cancelled_chat_llm_result(done))
         )
         raise
+
+    if _is_borrowed_async_http_closed(llm):
+        try:
+            await llm.aclose()
+        except Exception:
+            # Best-effort cleanup of the stale wrapper before rebuilding.
+            pass
+        retry_token = set_active_shared_http_pool_loop(None)
+        try:
+            retry_task = asyncio.create_task(asyncio.to_thread(factory, *args, **kwargs))
+        finally:
+            reset_active_shared_http_pool_loop(retry_token)
+        try:
+            return await asyncio.shield(retry_task)
+        except asyncio.CancelledError:
+            retry_task.add_done_callback(
+                lambda done: loop.create_task(_close_cancelled_chat_llm_result(done))
+            )
+            raise
+    return llm
 
 async def _close_cancelled_chat_llm_result(task: asyncio.Task["ChatOpenAI | ChatAnthropic"]) -> None:
     try:

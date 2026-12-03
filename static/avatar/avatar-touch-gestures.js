@@ -121,7 +121,7 @@
         };
     }
 
-    function installThree(interaction, { getModel, setScale, enabled }) {
+    function installThree(interaction, { getModel, setScale, enabled, isHostModelDragActive }) {
         const manager = interaction.manager;
         const canvas = manager.renderer.domElement;
         const THREE = global.THREE;
@@ -144,10 +144,14 @@
         return install(canvas, {
             enabled,
             hitTest: event => interaction._hitTestModel(event.clientX, event.clientY),
-            begin(points) {
+            begin(points, gesture) {
                 interaction._cancelGuidedMovement?.({ invalidateInteraction: true });
                 const model = getModel();
                 pinch = null;
+                // 只有单指首次按下才可能是点按；捏合后剩下的那根手指不算
+                interaction._clickShakeTap = points.length === 1 && !gesture?.pinched
+                    ? global.NekoAvatarClickShake?.tapStart(points[0]) || null
+                    : null;
                 if (points.length === 1) {
                     // Resume from the remaining contact without another hit test: it may
                     // now lie outside the shrunken model, but still owns this gesture.
@@ -182,9 +186,18 @@
             move(points, gesture) {
                 if (points.length === 1) { interaction.dragHandler(points[0]); return; }
                 if (!pinch || pinch.model !== getModel()) return;
+                const scale = Math.max(0.1, Math.min(50, pinch.scale * gesture.ratio));
+                // 宿主接管拖动时只让出模型坐标，缩放照常（和 Live2D 的捏合一致）。这条分支不挪位置，
+                // 用不到捏合中心：捏合途中中心投不到平面上（例如画布正好是 0×0）也照常缩放。第二根手指
+                // 按下时就投不到的话 begin 里不会建 pinch，这次捏合整个不缩放，和原来一样。
+                if (typeof isHostModelDragActive === 'function' && isHostModelDragActive()) {
+                    setScale(scale);
+                    manager._lastInteractionBoostTs = performance.now();
+                    return;
+                }
                 const desired = planePoint(gesture.center, pinch.plane);
                 if (!desired) return;
-                setScale(Math.max(0.1, Math.min(50, pinch.scale * gesture.ratio)));
+                setScale(scale);
                 const model = pinch.model;
                 model.updateWorldMatrix(true, false);
                 const current = model.localToWorld(pinch.local.clone());
