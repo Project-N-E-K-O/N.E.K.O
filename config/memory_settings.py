@@ -312,8 +312,8 @@ USER_PROFILE_SYNTHESIS_EVIDENCE_MAX_TOKENS = 2400
 USER_PROFILE_INCREMENTAL_MAX_OUTPUT_TOKENS = 800
 """Output token budget for the incremental dialectic synthesis call."""
 
-USER_PROFILE_WEEKLY_MAX_OUTPUT_TOKENS = 1000
-"""Output token budget for the weekly deep dialectic calibration call."""
+USER_PROFILE_IDLE_CHECK_INTERVAL_SECONDS = 600
+"""Minimum interval (seconds) between idle-loop user-profile disk scans."""
 
 USER_PROFILE_DIALOG_RENDER_MAX_TOKENS = 250
 """Token budget for the main-dialog ``/new_dialog`` user profile slice."""
@@ -322,7 +322,7 @@ USER_PROFILE_PROACTIVE_P1_RENDER_MAX_TOKENS = 200
 """Token budget for the proactive Phase 1 (interests/fatigue) profile slice."""
 
 USER_PROFILE_PROACTIVE_P2_RENDER_MAX_TOKENS = 200
-"""Token budget for the proactive Phase 2 / Messenger Cat profile slice."""
+"""Token budget for the proactive Phase 2 / Messenger Cat rhythm slice."""
 
 # ── Overall cap for scoped (group) L10 core memory ──────────────────────────
 # Per-subject budgets stop competition but not total growth: rendering five

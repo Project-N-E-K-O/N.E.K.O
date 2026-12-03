@@ -173,6 +173,7 @@ def test_evidence_collection_isolates_private_user_facts_and_respects_opt_out(tm
     })
     _write_char_json(tmp_path, "小天", "facts.json", [
         {"id": "f1", "entity": "master", "source": "user_observation", "text": "下个月要准备产品上线"},
+        {"id": "f_rel", "entity": "relationship", "source": "user_observation", "text": "用户叫小天老婆并约好每晚看她"},
         {"id": "f_ai", "entity": "master", "source": "ai_disclosure", "text": "AI独白不应该被当成用户证据"},
         {"id": "f_arch", "entity": "master", "source": "user_observation", "text": "已归档旧事", "archived": True},
         {
@@ -195,9 +196,9 @@ def test_evidence_collection_isolates_private_user_facts_and_respects_opt_out(tm
     texts = [item["text"] for item in evidence]
 
     assert fp
+    # Strictly master-only: character-specific relationship persona/facts must stay isolated.
     assert set(texts) == {
         "喜欢独立游戏开发",
-        "聊技术时喜欢直接给结论",
         "下个月要准备产品上线",
     }
     # Never created directory for characters without memory dirs.
@@ -450,7 +451,10 @@ def test_consumer_slices_enforce_token_budgets_and_merge_master_card_readonly(tm
 
     assert "独立开发者" in dialog and "技术问题先给结论" in dialog and "试玩版发布" in dialog
     assert "独立游戏" in p1 and "娱乐圈八卦" in p1
-    assert "技术问题先给结论" in p2 and "晚间 (18:00-24:00)" in p2
+    # Phase 2 slice carries only non-overlapping activity rhythm (style/concerns already arrive via /new_dialog).
+    assert "晚间 (18:00-24:00)" in p2
+    assert "技术问题先给结论" not in p2
+    assert "试玩版发布" not in p2
 
     assert count_tokens(dialog) <= USER_PROFILE_DIALOG_RENDER_MAX_TOKENS
     assert count_tokens(p1) <= USER_PROFILE_PROACTIVE_P1_RENDER_MAX_TOKENS
@@ -473,7 +477,12 @@ def test_user_profile_route_and_proactive_fetch_work_end_to_end(tmp_path, monkey
         "interests": [{"id": "int_1", "topic": "城市流行音乐", "polarity": "positive", "heat": 0.9, "why": "下班爱听", "evidence_ids": ["ev_1"], "updated_at": _T0}],
         "communication_style": [{"id": "sty_1", "text": "喜欢轻松不煽情的语气", "confidence": 0.8, "evidence_ids": ["ev_2"], "updated_at": _T0}],
         "active_concerns": [],
-        "activity_rhythm": {"weekday_hours": [0] * 24, "weekend_hours": [0] * 24, "total_samples": 0, "last_recorded_at": None},
+        "activity_rhythm": {
+            "weekday_hours": [0] * 20 + [5, 5, 2, 0],
+            "weekend_hours": [0] * 24,
+            "total_samples": 12,
+            "last_recorded_at": _T0,
+        },
         "meta": {"last_incremental_at": _T0, "last_weekly_at": None, "last_evidence_fingerprint": "fp", "last_evidence_count": 4},
     }
     with open(store.profile_path, "w", encoding="utf-8") as f:
@@ -484,7 +493,8 @@ def test_user_profile_route_and_proactive_fetch_work_end_to_end(tmp_path, monkey
     assert body["enabled"] is True
     assert "轻松不煽情" in body["dialog"]
     assert "城市流行音乐" in body["proactive_p1"]
-    assert "轻松不煽情" in body["proactive_p2"]
+    assert "晚间 (18:00-24:00)" in body["proactive_p2"]
+    assert "轻松不煽情" not in body["proactive_p2"]
 
     # Proactive helper parses endpoint payload cleanly and degrades safely on error.
     async def fake_get(url, params=None, timeout=None):
@@ -497,7 +507,8 @@ def test_user_profile_route_and_proactive_fetch_work_end_to_end(tmp_path, monkey
     )
     p1, p2 = asyncio.run(proactive_service._fetch_proactive_user_profile_slices("小天", "zh"))
     assert "城市流行音乐" in p1
-    assert "轻松不煽情" in p2
+    assert "晚间 (18:00-24:00)" in p2
+    assert "轻松不煽情" not in p2
 
     # Messenger Cat preserves Phase 2 user-profile slice even under privacy_mode=True.
     from main_logic.proactive_chat.generation import Phase2PromptContext
@@ -506,7 +517,7 @@ def test_user_profile_route_and_proactive_fetch_work_end_to_end(tmp_path, monkey
     ctx = Phase2PromptContext(
         music_playing_hint="",
         character_prompt="你是小天。",
-        inner_thoughts="",
+        inner_thoughts=body["dialog"],
         state_section="",
         memory_context="过往对话\n" + p2,
         recent_chats_section="",
@@ -526,6 +537,7 @@ def test_user_profile_route_and_proactive_fetch_work_end_to_end(tmp_path, monkey
         privacy_mode=True,
     )
     assert "轻松不煽情" in rendered
+    assert "晚间 (18:00-24:00)" in rendered
 
 
 def test_post_turn_records_activity_only_for_user_messages_not_ai_only(tmp_path, monkeypatch):
@@ -708,18 +720,24 @@ def test_incremental_cursor_processes_overflow_evidence_across_passes_and_weekly
     assert res1["shown_count"] < 6
     shown_pass1 = inc_prompts[0]
 
-    # Weekly calibration runs while incremental is in cooldown; it MUST NOT mark
-    # remaining unprocessed evidence as processed!
+    # First-ever incremental commit seeds last_weekly_at so an immediate weekly
+    # check in the same idle tick hits cooldown instead of double-billing.
     async def fake_thinking(api_config, prompt, **kwargs):
         return SimpleNamespace(content="[]"), 2048
 
     monkeypatch.setattr("memory.thinking_llm.ainvoke_thinking", fake_thinking)
-    res_week = asyncio.run(store.amaintain_weekly(now=_T0 + _HOUR))
+    res_week_early = asyncio.run(store.amaintain_weekly(now=_T0 + _HOUR))
+    assert res_week_early["skipped"] == "cooldown"
+
+    # Once the 7-day weekly window elapses, weekly calibration runs and MUST NOT
+    # mark remaining unprocessed evidence as processed!
+    t_week = _T0 + USER_PROFILE_WEEKLY_INTERVAL_DAYS * _DAY + 60
+    res_week = asyncio.run(store.amaintain_weekly(now=t_week))
     assert res_week["saved"] is True
 
-    # After 24h incremental cooldown, pass 2 MUST still run and prioritize the
-    # previously excluded evidence instead of skipping as "unchanged"!
-    t2 = _T0 + USER_PROFILE_INCREMENTAL_INTERVAL_HOURS * _HOUR + 60
+    # Next incremental pass MUST still run and prioritize the previously
+    # excluded evidence instead of skipping as "unchanged"!
+    t2 = t_week + 60
     res2 = asyncio.run(store.amaintain_incremental(now=t2))
     assert res2.get("skipped") is None
     assert res2["saved"] is True
@@ -731,17 +749,25 @@ def test_oversized_first_category_does_not_empty_slice_or_starve_later_categorie
     store = _make_store(tmp_path)
     seed = {
         "version": 1,
-        "identity": [],
-        "interests": [],
-        "communication_style": [
+        "identity": [
             {
-                "id": f"sty_{i}",
-                "text": f"沟通风格规则编号{i}：在讨论复杂项目架构和细节时偏好先列要点再逐步展开说明",
+                "id": f"id_{i}",
+                "text": f"长期背景特征条目编号{i}：平时独立开发图形渲染工具并记录详细架构笔记与设计思考",
                 "confidence": 0.9,
                 "evidence_ids": ["ev_1"],
                 "updated_at": _T0 + i,
             }
-            for i in range(8)
+            for i in range(10)
+        ],
+        "interests": [],
+        "communication_style": [
+            {
+                "id": "sty_1",
+                "text": "聊技术问题时先列结论再展开",
+                "confidence": 0.9,
+                "evidence_ids": ["ev_2"],
+                "updated_at": _T0,
+            },
         ],
         "active_concerns": [
             {
@@ -750,27 +776,172 @@ def test_oversized_first_category_does_not_empty_slice_or_starve_later_categorie
                 "ttl_days": 21,
                 "created_at": _T0,
                 "expires_at": _T0 + 21 * _DAY,
-                "evidence_ids": ["ev_2"],
+                "evidence_ids": ["ev_3"],
                 "updated_at": _T0,
             },
         ],
         "activity_rhythm": {
-            "weekday_hours": [0] * 20 + [5, 5, 2, 0],
+            "weekday_hours": [0] * 24,
             "weekend_hours": [0] * 24,
-            "total_samples": 12,
-            "last_recorded_at": _T0,
+            "total_samples": 0,
+            "last_recorded_at": None,
         },
-        "meta": {"last_incremental_at": _T0, "last_weekly_at": None, "last_evidence_fingerprint": "fp", "last_evidence_count": 4},
+        "meta": {"last_incremental_at": _T0, "last_weekly_at": _T0, "last_evidence_fingerprint": "fp", "last_evidence_count": 4},
     }
     with open(store.profile_path, "w", encoding="utf-8") as f:
         json.dump(seed, f, ensure_ascii=False)
 
-    p2 = store.render_for_proactive_phase2("zh", character_name="小天", now=_T0 + 60)
-    assert p2 != ""
-    assert count_tokens(p2) <= USER_PROFILE_PROACTIVE_P2_RENDER_MAX_TOKENS
-    # Must include at least one style rule, the concern, AND the rhythm summary.
-    assert "沟通风格规则编号" in p2
-    assert "准备下周版本上线" in p2
-    assert "晚间 (18:00-24:00)" in p2
+    dialog = store.render_for_dialog("zh", character_name="小天", now=_T0 + 60)
+    assert dialog != ""
+    assert count_tokens(dialog) <= USER_PROFILE_DIALOG_RENDER_MAX_TOKENS
+    # Must include at least one identity item, communication style, AND active concern.
+    assert "长期背景特征条目编号" in dialog
+    assert "先列结论再展开" in dialog
+    assert "准备下周版本上线" in dialog
+
+
+def test_rendered_synthesis_prompts_have_valid_single_brace_json_examples():
+    import re as _re
+    from config.prompts.prompts_user_profile import (
+        USER_PROFILE_LOCALES,
+        get_user_profile_incremental_prompt,
+        get_user_profile_weekly_calibration_prompt,
+    )
+    from memory.user_profile import _fill_template
+
+    for loc in USER_PROFILE_LOCALES:
+        for getter in (
+            get_user_profile_incremental_prompt,
+            get_user_profile_weekly_calibration_prompt,
+        ):
+            rendered = _fill_template(
+                getter(loc),
+                {
+                    "CURRENT_PROFILE": "(empty)",
+                    "NEW_EVIDENCE": "[ev_1] (persona:master) sample",
+                    "TODAY": "2026-11-01",
+                },
+            )
+            assert "{{" not in rendered, f"double open brace leaked in {loc}"
+            assert "}}" not in rendered, f"double close brace leaked in {loc}"
+            # The last line is the JSON example array; verify it parses cleanly.
+            last_line = rendered.strip().splitlines()[-1].strip()
+            parsed = json.loads(last_line)
+            assert isinstance(parsed, list) and len(parsed) >= 1
+            assert not _re.search(r"\{(CURRENT_PROFILE|NEW_EVIDENCE|TODAY)\}", rendered)
+
+
+def test_failed_incremental_and_weekly_calls_enter_cooldown_without_retry_storm(
+    tmp_path, monkeypatch,
+):
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": f"m{i}", "text": f"用户稳定事实条目{i}"}
+                for i in range(5)
+            ],
+        },
+    })
+    store = _make_store(tmp_path)
+    inc_calls = 0
+
+    class _BadLLM:
+        async def ainvoke(self, prompt):
+            nonlocal inc_calls
+            inc_calls += 1
+            return SimpleNamespace(content="not valid json at all")
+
+        async def aclose(self):
+            return None
+
+    async def fake_create(*args, **kwargs):
+        return _BadLLM()
+
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", fake_create)
+
+    res1 = asyncio.run(store.amaintain_incremental(now=_T0))
+    assert res1["failed"] is True
+    assert inc_calls == 1
+
+    # Next idle tick 40s later MUST hit cooldown (0 extra paid LLM calls).
+    res2 = asyncio.run(store.amaintain_incremental(now=_T0 + 40))
+    assert res2["skipped"] == "cooldown"
+    assert inc_calls == 1
+
+    # Seed a non-empty profile with expired weekly clock, then fail weekly calibration.
+    profile = store.load_profile(now=_T0 + 40)
+    profile["identity"].append({
+        "id": "id_1",
+        "text": "喜欢写代码",
+        "confidence": 0.8,
+        "evidence_ids": ["ev_1"],
+        "updated_at": _T0,
+    })
+    profile["meta"]["last_weekly_at"] = None
+    with open(store.profile_path, "w", encoding="utf-8") as f:
+        json.dump(profile, f, ensure_ascii=False)
+
+    weekly_calls = 0
+
+    async def failing_thinking(api_config, prompt, **kwargs):
+        nonlocal weekly_calls
+        weekly_calls += 1
+        raise RuntimeError("upstream 500")
+
+    monkeypatch.setattr("memory.thinking_llm.ainvoke_thinking", failing_thinking)
+
+    w1 = asyncio.run(store.amaintain_weekly(now=_T0 + 80))
+    assert w1["failed"] is True
+    assert weekly_calls == 1
+
+    # 40 seconds later -> hits cooldown instead of hammering thinking model.
+    w2 = asyncio.run(store.amaintain_weekly(now=_T0 + 120))
+    assert w2["skipped"] == "cooldown"
+    assert weekly_calls == 1
+
+    # After 24h backoff, weekly calibration is allowed to retry.
+    w3 = asyncio.run(
+        store.amaintain_weekly(
+            now=_T0 + 80 + USER_PROFILE_INCREMENTAL_INTERVAL_HOURS * _HOUR + 60,
+        )
+    )
+    assert w3["failed"] is True
+    assert weekly_calls == 2
+
+
+def test_idle_loop_throttles_repeated_user_profile_disk_scans(monkeypatch):
+    from app.memory_server import evidence_loops, gates, runtime
+    from config import USER_PROFILE_IDLE_CHECK_INTERVAL_SECONDS
+    from tests.fake_clock import patch_module_clock
+
+    inc_mock = AsyncMock(return_value={"skipped": "cold_start"})
+    week_mock = AsyncMock(return_value={"skipped": "empty_profile"})
+    fake_store = SimpleNamespace(
+        amaintain_incremental=inc_mock,
+        amaintain_weekly=week_mock,
+    )
+    monkeypatch.setattr(runtime, "user_profile_store", fake_store)
+    monkeypatch.setattr(gates, "_is_idle", lambda: True)
+    monkeypatch.setattr(evidence_loops, "_last_user_profile_idle_check_mono", None)
+
+    clock = [1000.0]
+    patch_module_clock(monkeypatch, evidence_loops, monotonic=lambda: clock[0])
+
+    asyncio.run(evidence_loops._maintain_shared_user_profile())
+    assert inc_mock.await_count == 1
+    assert week_mock.await_count == 1
+
+    # 40s later -> throttled, zero disk scans.
+    clock[0] += 40.0
+    asyncio.run(evidence_loops._maintain_shared_user_profile())
+    assert inc_mock.await_count == 1
+    assert week_mock.await_count == 1
+
+    # Past USER_PROFILE_IDLE_CHECK_INTERVAL_SECONDS -> allowed again.
+    clock[0] += USER_PROFILE_IDLE_CHECK_INTERVAL_SECONDS + 1.0
+    asyncio.run(evidence_loops._maintain_shared_user_profile())
+    assert inc_mock.await_count == 2
+    assert week_mock.await_count == 2
+
 
 

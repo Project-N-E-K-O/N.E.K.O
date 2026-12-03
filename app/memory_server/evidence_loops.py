@@ -25,6 +25,7 @@ are picked up; cross-loop gating and scheduling constants live in ``gates``.
 import asyncio
 import functools
 import os
+import time
 from datetime import datetime, timedelta
 
 from config import (
@@ -782,11 +783,25 @@ async def _periodic_idle_maintenance_loop():
             await asyncio.sleep(IDLE_CHECK_INTERVAL)
 
 
+_last_user_profile_idle_check_mono: float | None = None
+
+
 async def _maintain_shared_user_profile() -> None:
     """Run watermark-gated incremental and weekly calibration for the shared user profile."""
+    global _last_user_profile_idle_check_mono
+    from config import USER_PROFILE_IDLE_CHECK_INTERVAL_SECONDS
+
     store = getattr(runtime, "user_profile_store", None)
     if store is None:
         return
+    now_mono = time.monotonic()
+    if (
+        _last_user_profile_idle_check_mono is not None
+        and now_mono - _last_user_profile_idle_check_mono
+        < USER_PROFILE_IDLE_CHECK_INTERVAL_SECONDS
+    ):
+        return
+    _last_user_profile_idle_check_mono = now_mono
     await store.amaintain_incremental()
     if gates._is_idle():
         await store.amaintain_weekly()

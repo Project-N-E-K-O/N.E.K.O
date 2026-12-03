@@ -107,7 +107,7 @@ _SCHEMA_VERSION = 1
 _DAY_SECONDS = 86400.0
 _HOUR_SECONDS = 3600.0
 
-_PRIVATE_EVIDENCE_ENTITIES = frozenset({"master", "relationship"})
+_PRIVATE_EVIDENCE_ENTITIES = frozenset({"master"})
 _VALID_SECTIONS = frozenset(
     {"identity", "interests", "communication_style", "active_concerns"}
 )
@@ -247,7 +247,9 @@ def _empty_profile() -> dict[str, Any]:
         "activity_rhythm": _default_rhythm(),
         "meta": {
             "last_incremental_at": None,
+            "last_incremental_attempt_at": None,
             "last_weekly_at": None,
+            "last_weekly_attempt_at": None,
             "last_evidence_fingerprint": "",
             "last_evidence_count": 0,
             "processed_source_keys": [],
@@ -434,7 +436,9 @@ def _normalize_profile_data(raw: Any, *, now: float) -> dict[str, Any]:
     if isinstance(raw_meta, dict):
         base["meta"] = {
             "last_incremental_at": _as_float(raw_meta.get("last_incremental_at")),
+            "last_incremental_attempt_at": _as_float(raw_meta.get("last_incremental_attempt_at")),
             "last_weekly_at": _as_float(raw_meta.get("last_weekly_at")),
+            "last_weekly_attempt_at": _as_float(raw_meta.get("last_weekly_attempt_at")),
             "last_evidence_fingerprint": str(raw_meta.get("last_evidence_fingerprint") or "").strip(),
             "last_evidence_count": max(0, _as_int(raw_meta.get("last_evidence_count"), 0)),
             "processed_source_keys": _normalize_str_list(
@@ -756,7 +760,9 @@ class UserProfileStore:
                 elif skey not in existing[2]:
                     existing[2].append(skey)
 
-            # 1. Private persona entries (master & relationship only).
+            # 1. Private persona entries (master only; relationship entries stay
+            # strictly per-character so cross-character synthesis cannot leak
+            # character-specific nicknames, promises, or dynamics).
             persona_path = os.path.join(char_dir, "persona.json")
             if os.path.exists(persona_path):
                 try:
@@ -769,11 +775,9 @@ class UserProfileStore:
                 except (json.JSONDecodeError, OSError):
                     persona = None
                 if isinstance(persona, dict):
-                    for entity in ("master", "relationship"):
-                        section = persona.get(entity)
-                        facts = section.get("facts", []) if isinstance(section, dict) else []
-                        if not isinstance(facts, list):
-                            continue
+                    section = persona.get("master")
+                    facts = section.get("facts", []) if isinstance(section, dict) else []
+                    if isinstance(facts, list):
                         for entry in facts:
                             if isinstance(entry, dict):
                                 if not is_legacy_private_entry(entry):
@@ -787,7 +791,7 @@ class UserProfileStore:
                                 entry_id = ""
                             else:
                                 continue
-                            _record(f"persona:{entity}", entry_id, text)
+                            _record("persona:master", entry_id, text)
 
             # 2. Private user-side facts (excluding ai_disclosure & archived).
             facts_path = os.path.join(char_dir, "facts.json")
@@ -1306,9 +1310,11 @@ class UserProfileStore:
                 profile = pruned_profile
 
             last_at = _as_float(profile["meta"].get("last_incremental_at"))
+            last_attempt = _as_float(profile["meta"].get("last_incremental_attempt_at"))
+            last_refs = [v for v in (last_at, last_attempt) if v is not None]
             if (
-                last_at is not None
-                and ts - last_at < USER_PROFILE_INCREMENTAL_INTERVAL_HOURS * _HOUR_SECONDS
+                last_refs
+                and ts - max(last_refs) < USER_PROFILE_INCREMENTAL_INTERVAL_HOURS * _HOUR_SECONDS
             ):
                 return {"skipped": "cooldown", "purged": purged}
 
@@ -1349,6 +1355,13 @@ class UserProfileStore:
 
             ops = await self._acall_incremental_model(prompt)
             if ops is None:
+                def _record_inc_attempt() -> None:
+                    with _file_lock_for(self.profile_path):
+                        fresh = self._read_unlocked(now=ts)
+                        fresh["meta"]["last_incremental_attempt_at"] = ts
+                        self._write_unlocked(fresh)
+
+                await asyncio.to_thread(_record_inc_attempt)
                 return {"failed": True, "purged": purged}
 
             def _commit() -> dict[str, Any]:
@@ -1377,6 +1390,12 @@ class UserProfileStore:
                         if sk in active_skeys or _source_key_character(sk) in recovering_chars
                     )[:5000]
                     fresh["meta"]["last_incremental_at"] = ts
+                    fresh["meta"]["last_incremental_attempt_at"] = ts
+                    # Seed the weekly calibration clock on first-ever synthesis so
+                    # a freshly built profile does not immediately pay for a
+                    # thinking-on weekly calibration in the exact same idle tick.
+                    if fresh["meta"].get("last_weekly_at") is None:
+                        fresh["meta"]["last_weekly_at"] = ts
                     fresh["meta"]["processed_source_keys"] = kept_processed
                     if active_skeys.issubset(merged_processed):
                         fresh["meta"]["last_evidence_fingerprint"] = fingerprint
@@ -1428,9 +1447,14 @@ class UserProfileStore:
             )
             profile = await self.aload_profile(now=ts)
             last_weekly = _as_float(profile["meta"].get("last_weekly_at"))
+            last_weekly_attempt = _as_float(profile["meta"].get("last_weekly_attempt_at"))
             if (
                 last_weekly is not None
                 and ts - last_weekly < USER_PROFILE_WEEKLY_INTERVAL_DAYS * _DAY_SECONDS
+            ) or (
+                last_weekly_attempt is not None
+                and ts - last_weekly_attempt
+                < USER_PROFILE_INCREMENTAL_INTERVAL_HOURS * _HOUR_SECONDS
             ):
                 return {"skipped": "cooldown"}
 
@@ -1479,6 +1503,13 @@ class UserProfileStore:
 
             ops = await self._acall_weekly_model(prompt)
             if ops is None:
+                def _record_weekly_attempt() -> None:
+                    with _file_lock_for(self.profile_path):
+                        fresh = self._read_unlocked(now=ts)
+                        fresh["meta"]["last_weekly_attempt_at"] = ts
+                        self._write_unlocked(fresh)
+
+                await asyncio.to_thread(_record_weekly_attempt)
                 return {"failed": True, "purged": purged}
 
             def _commit() -> dict[str, Any]:
@@ -1500,6 +1531,7 @@ class UserProfileStore:
                     # Never advance incremental processed_source_keys or
                     # last_evidence_fingerprint from weekly calibration.
                     fresh["meta"]["last_weekly_at"] = ts
+                    fresh["meta"]["last_weekly_attempt_at"] = ts
                     saved = self._write_unlocked(fresh)
                     return {"saved": saved, "purged": purged, **counts}
 
@@ -1761,27 +1793,27 @@ class UserProfileStore:
         characters_data: Mapping[str, Any] | None = None,
         now: float | None = None,
     ) -> str:
-        """Render the proactive Phase 2 / Messenger Cat slice (<= 200 tokens)."""
+        """Render the proactive Phase 2 / Messenger Cat rhythm slice (<= 200 tokens).
+
+        Phase 2 and Messenger Cat already receive ``identity``,
+        ``communication_style``, and ``active_concerns`` via ``/new_dialog``'s
+        ``inner_thoughts`` block, so this slice carries only the non-overlapping
+        0-LLM ``activity_rhythm`` summary to avoid prompt duplication.
+        """
         chars = characters_data if characters_data is not None else self._load_characters_readonly()
         if character_name and not is_character_profile_shared(chars, character_name):
             return ""
-        profile = self._load_validated_profile_for_render(chars=chars, now=now)
+        profile = self.load_profile(now=now)
         norm_lang = normalize_user_profile_locale(lang)
         rhythm_summary = _summarize_activity_rhythm(
             profile["activity_rhythm"], norm_lang, characters_data=chars,
         )
+        if not rhythm_summary:
+            return ""
         groups: list[tuple[str, list[str]]] = [
             (
-                get_user_profile_group_label("style", norm_lang),
-                [item["text"] for item in profile["communication_style"]],
-            ),
-            (
-                get_user_profile_group_label("concerns", norm_lang),
-                [item["text"] for item in profile["active_concerns"]],
-            ),
-            (
                 get_user_profile_group_label("rhythm", norm_lang),
-                [rhythm_summary] if rhythm_summary else [],
+                [rhythm_summary],
             ),
         ]
         return self._render_grouped_section(
