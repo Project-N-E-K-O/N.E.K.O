@@ -65,13 +65,13 @@ BACKGROUND_LOOPS: tuple[LoopSpec, ...] = (
     LoopSpec("organizer", "long_term_sync.py:_periodic_organizer_loop", (), "needs a sync binding; idle in a sandbox"),
     LoopSpec("embedding_worker", "embedding_worker.py:_run", (r"EmbeddingService: ready",),
              "local ONNX vectors; polls every 5 or 20 s, shorter than a wake point, so its wake-ups are not logged"),
-    LoopSpec("idle_session_reset", "lifecycle.py:_idle_session_reset_loop", (),
+    LoopSpec("idle_session_reset", "lifecycle.py:_idle_session_reset_loop", (r"idle_session_reset: ",),
              "main server; ends a session after 30 minutes of silence"),
 )
 
 _TIMESTAMP = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
 #: Lines that show which speech-synthesis path a session took.
-TTS_PATTERNS = (r"dummy_tts", r"TTS.*禁用", r"DISABLE_TTS", r"tts_worker")
+TTS_PATTERNS = (r"dummy worker", r"TTS Worker 未启用")
 
 
 def scan_logs(log_dir: Path, patterns: dict[str, tuple[str, ...]]) -> dict[str, list[str]]:
