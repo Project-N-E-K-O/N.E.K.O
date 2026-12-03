@@ -273,9 +273,10 @@ def test_prompt_ui_copy_function_body_noqa_does_not_suppress_function_name(tmp_p
             '        return {"ui_error": p.AGENT_TASKS_HEADER[lang]}\n'
         ),
         (
-            "def error(lang: str):\n"
-            '    return {"ui_error": p.AGENT_TASKS_HEADER[lang]}\n'
             "from config.prompts import prompts_sys as p\n"
+            "def route(lang: str):\n"
+            "    q = p\n"
+            '    return {"ui_error": q.AGENT_TASKS_HEADER[lang]}\n'
         ),
         (
             "from config.prompts import prompts_sys as p\n"
@@ -374,6 +375,45 @@ def test_prompt_ui_copy_catches_router_http_exception_and_ui_payload_refs(
         (
             "from fastapi import HTTPException\n"
             "from config.prompts.prompts_self_settings import RESULT_CARD_FAILED\n"
+            "def route():\n"
+            '    return [HTTPException(400, detail=RESULT_CARD_FAILED) for RESULT_CARD_FAILED in ["Invalid input"]]\n'
+        ),
+        (
+            "from fastapi import HTTPException\n"
+            "from config.prompts.prompts_self_settings import RESULT_CARD_FAILED\n"
+            "def route():\n"
+            '    raise HTTPException(400, detail=(lambda RESULT_CARD_FAILED: RESULT_CARD_FAILED)("Invalid input"))\n'
+        ),
+        (
+            "from fastapi import HTTPException\n"
+            "import config.prompts.prompts_sys as p\n"
+            "def route(lang: str):\n"
+            "    q = p\n"
+            '    raise HTTPException(400, detail=f"unsupported {q.normalize_sys_prompt_locale(lang)}")\n'
+        ),
+        (
+            "from fastapi import HTTPException\n"
+            "from config.prompts.prompts_self_settings import RESULT_CARD_ASKED as config\n"
+            "import config\n"
+            "def route():\n"
+            '    raise HTTPException(400, detail=f"Invalid settings in {config.__name__}")\n'
+        ),
+        (
+            "from fastapi import HTTPException\n"
+            "def route():\n"
+            "    raise HTTPException(400, detail=str(400))\n"
+            "import config.prompts.prompts_sys as str\n"
+        ),
+        (
+            "from fastapi import HTTPException\n"
+            "from config.prompts.prompts_self_settings import RESULT_CARD_ASKED as label\n"
+            "def route(cache):\n"
+            '    label = cache[HTTPException(400, detail=label)] = "Invalid input"\n'
+            "    return label\n"
+        ),
+        (
+            "from fastapi import HTTPException\n"
+            "from config.prompts.prompts_self_settings import RESULT_CARD_FAILED\n"
             "def RESULT_CARD_FAILED() -> str:\n"
             '    return "Invalid input"\n'
             "def route():\n"
@@ -427,6 +467,9 @@ def test_prompt_ui_copy_allows_structured_keys_and_llm_usage_in_routers(
     [
         'def f(cache, model, result):\n    cache[model.invoke("请用中文完整总结这段历史对话并输出报告")] = result\n',
         'def f(cache, model, result):\n    cache[model.invoke("请用中文完整总结这段历史对话并输出报告")]: int = result\n',
+        'def f(cache, model, results):\n    for cache[model.invoke("请用中文完整总结这段历史对话并输出报告")] in results:\n        pass\n',
+        'async def f(cache, model, results):\n    async for cache[model.invoke("请用中文完整总结这段历史对话并输出报告")] in results:\n        pass\n',
+        'def f(cache, model, cm):\n    with cm as cache[model.invoke("请用中文完整总结这段历史对话并输出报告")]:\n        pass\n',
     ],
 )
 def test_assign_targets_still_scanned_for_inline_non_en_prompts(tmp_path: Path, source: str) -> None:
