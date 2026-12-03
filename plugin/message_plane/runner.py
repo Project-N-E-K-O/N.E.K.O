@@ -168,6 +168,16 @@ _EMBEDDED_JOIN_TIMEOUT_S = 2.0
 
 
 class PythonMessagePlaneRunner(MessagePlaneRunner):
+    _thread: threading.Thread | None = None
+    _ingest_thread: threading.Thread | None = None
+    _rpc: Any = None
+    _ingest: Any = None
+    _pub: Any = None
+    _stores: Any = None
+    _owned_ctx: Any = None
+    _owned_ctx_pid: int | None = None
+    _stopping: bool = False
+
     def __init__(
         self,
         *,
@@ -264,17 +274,16 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         # Wait for the serving threads to exit and close their own ZMQ sockets
         # before touching them from the caller thread: libzmq sockets are not
         # thread-safe, and both loops close their socket in their own finally
-        # block once poller.poll(250) wakes up.
-        try:
-            if ingest_thread is not None and ingest_thread.is_alive():
-                ingest_thread.join(timeout=_EMBEDDED_JOIN_TIMEOUT_S)
-        except Exception:
-            pass
-        try:
-            if rpc_thread is not None and rpc_thread.is_alive():
-                rpc_thread.join(timeout=_EMBEDDED_JOIN_TIMEOUT_S)
-        except Exception:
-            pass
+        # block once poller.poll(250) wakes up. Share a single deadline across
+        # both joins so worst-case stop() stays bounded to _EMBEDDED_JOIN_TIMEOUT_S.
+        join_deadline = time.monotonic() + _EMBEDDED_JOIN_TIMEOUT_S
+        for thread in (ingest_thread, rpc_thread):
+            try:
+                if thread is not None and thread.is_alive():
+                    remaining = max(0.0, join_deadline - time.monotonic())
+                    thread.join(timeout=remaining)
+            except Exception:
+                pass
 
         ingest_alive = ingest_thread is not None and ingest_thread.is_alive()
         rpc_alive = rpc_thread is not None and rpc_thread.is_alive()
@@ -289,12 +298,21 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
                 ingest_srv.close()
             except Exception:
                 pass
+        # MessagePlanePubServer.close() is mutex-serialized against publish(),
+        # so PUB can always be closed here even if a worker thread outlived the
+        # join budget.
+        if pub_srv is not None:
+            try:
+                pub_srv.close()
+            except Exception:
+                pass
         if ingest_alive or rpc_alive:
             # Keep pending teardown handles so a subsequent stop() (or start())
-            # can close PUB and destroy owned_ctx once the blocked thread exits,
-            # without calling libzmq destroy() while a worker still uses sockets.
+            # can close surviving servers and destroy owned_ctx once the blocked
+            # thread exits, without calling libzmq destroy() while a worker still
+            # uses sockets.
             logger.warning(
-                "deferring message_plane pub/context cleanup because worker thread is still alive "
+                "deferring message_plane context cleanup because worker thread is still alive "
                 "(ingest_alive={}, rpc_alive={})",
                 ingest_alive,
                 rpc_alive,
@@ -303,18 +321,13 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
             self._thread = rpc_thread if rpc_alive else None
             self._ingest = ingest_srv if ingest_alive else None
             self._ingest_thread = ingest_thread if ingest_alive else None
-            self._pub = pub_srv
+            self._pub = None
             self._stores = None
             self._owned_ctx = owned_ctx
             self._owned_ctx_pid = owned_ctx_pid
             self._stopping = True
             return
 
-        if pub_srv is not None:
-            try:
-                pub_srv.close()
-            except Exception:
-                pass
         if owned_ctx is not None:
             if owned_ctx_pid is not None and owned_ctx_pid != os.getpid():
                 pass

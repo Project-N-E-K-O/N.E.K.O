@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import secrets
+import threading
 import time
 from typing import Any, Callable, Dict, Optional
 
@@ -105,6 +106,7 @@ class MessagePlaneIngestServer:
         except Exception:
             self._sock.close(linger=0)
             raise
+        self._stop_event = threading.Event()
         self._running = False
 
         self._stats_last_ts = time.time()
@@ -121,6 +123,7 @@ class MessagePlaneIngestServer:
         self._drop_warn_state: Dict[tuple, tuple] = {}
 
     def stop(self) -> None:
+        self._stop_event.set()
         self._running = False
 
     def close(self) -> None:
@@ -501,25 +504,25 @@ class MessagePlaneIngestServer:
             time.sleep(sleep_s)
 
     def serve_forever(self) -> None:
-        self._running = True
+        self._running = not self._stop_event.is_set()
         poller = zmq.Poller()
         poller.register(self._sock, zmq.POLLIN)
         logger.info("ingest server bound: {}", self.endpoint)
         try:
-            while self._running:
+            while not self._stop_event.is_set():
                 try:
                     events = dict(poller.poll(timeout=250))
                 except (KeyboardInterrupt, SystemExit):
                     raise
                 except Exception:
-                    if not self._running:
+                    if self._stop_event.is_set():
                         break
                     try:
                         time.sleep(0.01)
                     except Exception:
                         pass
                     continue
-                if not self._running:
+                if self._stop_event.is_set():
                     break
                 if self._sock not in events:
                     continue
@@ -528,7 +531,7 @@ class MessagePlaneIngestServer:
                 except (KeyboardInterrupt, SystemExit):
                     raise
                 except Exception:
-                    if not self._running:
+                    if self._stop_event.is_set():
                         break
                     try:
                         time.sleep(0.001)
@@ -560,6 +563,7 @@ class MessagePlaneIngestServer:
                     pass
                 self._maybe_log_stats()
         finally:
+            self._running = False
             # IMPORTANT: ZeroMQ sockets are not thread-safe; close from the ingest thread.
             try:
                 self.close()

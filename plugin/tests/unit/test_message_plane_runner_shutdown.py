@@ -35,17 +35,37 @@ def _assert_ports_rebindable(ports: list[int]) -> None:
             sock.close()
 
 
-@pytest.mark.plugin_unit
-def test_runner_stop_synchronously_releases_tcp_listeners() -> None:
-    """stop() must terminate its owned ZMQ context so TCP listeners close before returning."""
-    for _ in range(8):
+def _start_runner_with_fresh_ports(
+    auth_token: str,
+    *,
+    max_attempts: int = 3,
+) -> tuple[PythonMessagePlaneRunner, list[int]]:
+    """Reserve ephemeral TCP ports and retry if another parallel worker steals one pre-start."""
+    import zmq
+
+    last_exc: Exception | None = None
+    for _ in range(max_attempts):
         ports = _reserve_free_ports(3)
         endpoints = MessagePlaneEndpoints(*(f"tcp://127.0.0.1:{p}" for p in ports))
         runner = PythonMessagePlaneRunner(
             endpoints=endpoints,
-            auth_token="shutdown-test-token",
+            auth_token=auth_token,
         )
-        runner.start()
+        try:
+            runner.start()
+            return runner, ports
+        except zmq.ZMQError as exc:
+            if exc.errno != zmq.EADDRINUSE:
+                raise
+            last_exc = exc
+    raise AssertionError(f"failed to bind fresh ephemeral ports after {max_attempts} attempts: {last_exc}")
+
+
+@pytest.mark.plugin_unit
+def test_runner_stop_synchronously_releases_tcp_listeners() -> None:
+    """stop() must terminate its owned ZMQ context so TCP listeners close before returning."""
+    for _ in range(8):
+        runner, ports = _start_runner_with_fresh_ports("shutdown-test-token")
         owned_ctx = runner._owned_ctx
         assert owned_ctx is not None
         try:
@@ -224,12 +244,13 @@ def test_runner_stop_retains_pending_cleanup_until_blocked_thread_exits(
     try:
         assert ingest_entered.wait(timeout=5.0)
 
-        # First stop times out waiting for the blocked ingest thread: it must NOT
-        # destroy the context while any worker is alive, and must retain handles.
+        # First stop times out waiting for the blocked ingest thread: PUB is
+        # closed immediately under its lock, while owned_ctx and surviving
+        # worker handles are retained until the thread exits.
         runner.stop()
         assert not runner.is_alive()
         assert runner._ingest_thread is not None and runner._ingest_thread.is_alive()
-        assert runner._pub is not None
+        assert runner._pub is None
         assert runner._owned_ctx is owned_ctx
         assert not owned_ctx.closed
 
@@ -253,6 +274,72 @@ def test_runner_stop_retains_pending_cleanup_until_blocked_thread_exits(
     assert runner._pub is None
     assert runner._owned_ctx is None
     _assert_ports_rebindable(ports)
+
+
+@pytest.mark.plugin_unit
+def test_pub_server_publish_and_close_are_thread_safe() -> None:
+    """Concurrent publish() calls from ingest/RPC threads and close() must be serialized."""
+    import zmq
+    from plugin.message_plane.pub_server import MessagePlanePubServer
+
+    ctx = zmq.Context()
+    pub = MessagePlanePubServer(endpoint="inproc://pub-thread-safe-test", ctx=ctx)
+    errors: list[BaseException] = []
+    start_barrier = threading.Barrier(2)
+
+    def _publisher(worker_idx: int) -> None:
+        try:
+            start_barrier.wait(timeout=5.0)
+            for seq in range(50):
+                pub.publish(f"topic.{worker_idx}", {"worker": worker_idx, "seq": seq})
+        except BaseException as exc:  # pragma: no cover - asserted empty below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_publisher, args=(i,)) for i in range(2)]
+    try:
+        for t in threads:
+            t.start()
+        # Close mid-flight while both publishers are active; must not crash or raise.
+        pub.close()
+        for t in threads:
+            t.join(timeout=5.0)
+            assert not t.is_alive()
+        # Publishing after close must cleanly no-op rather than raising on None socket.
+        pub.publish("topic.after_close", {"seq": -1})
+        assert errors == []
+    finally:
+        pub.close()
+        ctx.destroy(linger=0)
+
+
+@pytest.mark.plugin_unit
+def test_stop_before_serve_forever_enters_exits_immediately() -> None:
+    """stop() called before a newly started thread enters serve_forever() must not be overwritten."""
+    import zmq
+    from plugin.message_plane.ingest_server import MessagePlaneIngestServer
+    from plugin.message_plane.rpc_server import MessagePlaneRpcServer
+    from plugin.message_plane.stores import build_default_store_registry
+
+    ctx = zmq.Context()
+    stores = build_default_store_registry(maxlen=16, frames_maxlen=16)
+    rpc_srv = MessagePlaneRpcServer(endpoint="inproc://early-stop-rpc", stores=stores, ctx=ctx)
+    ingest_srv = MessagePlaneIngestServer(
+        endpoint="inproc://early-stop-ingest",
+        stores=stores,
+        pub_server=None,
+        auth_token="early-stop-token",
+        ctx=ctx,
+    )
+    try:
+        rpc_srv.stop()
+        ingest_srv.stop()
+        # Both serve_forever() calls must observe the already-set stop event and return immediately.
+        rpc_srv.serve_forever()
+        ingest_srv.serve_forever()
+    finally:
+        rpc_srv.close()
+        ingest_srv.close()
+        ctx.destroy(linger=0)
 
 
 @pytest.mark.plugin_unit
