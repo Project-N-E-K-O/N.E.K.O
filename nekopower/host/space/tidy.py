@@ -129,17 +129,26 @@ class TidyMixin:
         return await self._read(work)
 
     def _layer_rules_text(self, project: str | None) -> str:
-        """Return authoritative user rules visible to ``project`` (global + project/topic AGENTS.md). Blocking."""
+        """Return authoritative user rules visible to ``project`` (global + project/topic AGENTS.md). Blocking.
+
+        When the consolidated stray layer contains multiple active topics, only
+        global rules are exposed so one topic's ``AGENTS.md`` can never be misapplied
+        to entries in another topic within the same consolidation pass.
+        """
         paths = self._paths()
         parts: list[str] = []
         global_rules = self._text_to_change(paths.rules(None)).strip()
         if global_rules:
             parts.append(f"Global rules (AGENTS.md):\n{global_rules}")
         if project == STRAY_LAYER_SENTINEL:
-            for topic in self._active_stray_topics():
-                topic_rules = self._text_to_change(paths.rules(stray_scope(topic))).strip()
+            active_topics = self._active_stray_topics()
+            if len(active_topics) == 1:
+                only_topic = active_topics[0]
+                topic_rules = self._text_to_change(paths.rules(stray_scope(only_topic))).strip()
                 if topic_rules:
-                    parts.append(f"Topic {topic} rules (AGENTS.md — applies ONLY to topic {topic}):\n{topic_rules}")
+                    parts.append(
+                        f"Topic {only_topic} rules (AGENTS.md — applies ONLY to topic {only_topic}):\n{topic_rules}"
+                    )
         elif project is not None:
             from nekopower.host.paths import parse_stray_topic
 
@@ -160,7 +169,10 @@ class TidyMixin:
         if self._text_to_change(paths.rules(None)).strip():
             return True
         if project == STRAY_LAYER_SENTINEL:
-            return bool(self._text_to_change(paths.rules(entry_scope)).strip())
+            active_topics = self._active_stray_topics()
+            if len(active_topics) == 1:
+                return bool(self._text_to_change(paths.rules(entry_scope)).strip())
+            return False
         if project is not None:
             return bool(self._text_to_change(paths.rules(project)).strip())
         return False
@@ -446,6 +458,7 @@ class TidyMixin:
             noted=source.noted,
             call_evidence=best_call_ev,
             call_verified_at=best_call_at,
+            call_vouched=bool(best_call_ev),
         )
         into: Entry = target
         # Each text is written only into the entry as it was shown, or as

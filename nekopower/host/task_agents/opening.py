@@ -754,11 +754,27 @@ class OpeningMixin:
         lines = [json.dumps(definition, ensure_ascii=False) for definition in definitions]
         return "\n".join([texts.TASK_AGENT_COMMISSION_CANDIDATES_HEADER, *lines])
 
+    def _remember_session_topic(self, session_id: str | None, topic: str | None) -> None:
+        """Record a session's stray topic slug in a bounded LRU map."""
+        if not session_id or not topic:
+            return
+        from .types import _LAST_REQUESTS_KEPT
+
+        self._session_topics.pop(session_id, None)
+        self._session_topics[session_id] = topic
+        while len(self._session_topics) > _LAST_REQUESTS_KEPT:
+            oldest_sid = next(iter(self._session_topics))
+            if oldest_sid == session_id:
+                break
+            self._session_topics.pop(oldest_sid, None)
+
     async def _resolve_stray_topic_for_commission(self, commission: Commission) -> str | None:
         """Return the stray topic slug for an unprojected commission via session carry-over or literal match (0 LLM)."""
         from nekopower.host.paths import is_stray_scope
 
         if commission.project and not is_stray_scope(commission.project):
+            if commission.session_id:
+                self._session_topics.pop(commission.session_id, None)
             return None
         sid = commission.session_id
         if sid and sid in self._session_topics:
@@ -767,8 +783,7 @@ class OpeningMixin:
             earlier = await self._ledger.get(commission.continues)
             if earlier is not None and earlier.session_id and earlier.session_id in self._session_topics:
                 carried = self._session_topics[earlier.session_id]
-                if sid:
-                    self._session_topics[sid] = carried
+                self._remember_session_topic(sid, carried)
                 return carried
         matcher = getattr(self._space, "match_stray_topic", None)
         if callable(matcher):
@@ -779,7 +794,7 @@ class OpeningMixin:
             except Exception:  # noqa: BLE001 - best-effort topic match
                 matched = None
             if matched and sid:
-                self._session_topics[sid] = matched
+                self._remember_session_topic(sid, matched)
             return matched
         return None
 

@@ -1507,7 +1507,7 @@ class CallbacksMixin:
         if isinstance(raw_topic, str) and raw_topic.strip() and (commission.session_id or session_id):
             from nekopower.host.paths import normalize_topic_slug
 
-            self._session_topics[commission.session_id or session_id] = normalize_topic_slug(raw_topic)
+            self._remember_session_topic(commission.session_id or session_id, normalize_topic_slug(raw_topic))
         if self._lessons is self._space and self._space is not None:
             message = await self._space.submit(
                 commission,

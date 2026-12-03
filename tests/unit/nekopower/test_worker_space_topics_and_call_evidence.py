@@ -788,20 +788,27 @@ async def test_coderabbit_round2_space_and_call_audit_regressions(
     assert "global-note" in moved_rev.entries
     assert f"{stray_scope('keep-tmpl')}/shared-title" not in moved_rev.entries
 
-    # 4. _general AGENTS.md MUST NOT expire an entry in another stray topic (billing).
+    # 4. _general AGENTS.md MUST NOT be exposed or expire an entry in another stray topic (billing).
     await space.write_rules("Always use port 8000.", DEFAULT_PROJECT)
     await space.submit(
         _commission(id="c-bill"),
         _lesson("Billing port", "Billing uses port 9000.", topic="billing"),
     )
     layer = await space.read_layer(STRAY_LAYER_SENTINEL)
+    assert "port 8000" not in layer.rules
     out_msg, out_written = await space.tidy_entries(
         STRAY_LAYER_SENTINEL,
-        {"op": "outdated", "entry": "billing:billing-port", "by": "rules", "why": "conflicts with _general"},
+        {
+            "op": "outdated",
+            "entry": "billing:billing-port",
+            "by": "rules",
+            "by_rules": True,
+            "why": "conflicts with _general",
+        },
         layer.marks,
         rules_mark=layer.rules_mark,
     )
-    assert "no authoritative user rules apply to this topic" in out_msg and out_written == {}
+    assert out_written == {} and ("missing" in out_msg or "no authoritative user rules" in out_msg)
 
     # 5. Unreadable notes.json fails closed for pure call-audit vouching while allowing VERIFIED.
     orig_notes = space._notes
@@ -852,10 +859,122 @@ async def test_coderabbit_round2_space_and_call_audit_regressions(
 
     # 7. _usage_for_layer / _usage_for_entry honor canonicalized _usage_tombstone for None & stray:_general.
     await space.submit(_commission(id="c-u1"), _lesson("Tombstone Note", "Usage test.", topic="_general"))
-    await space.record_read(stray_scope("_general"), "tombstone-note")
+    stray_u_path = root / "strays" / "_general" / "memory" / "tombstone-note.md"
+    await space.record_read(str(stray_u_path))
     space._usage_tombstone.add((DEFAULT_PROJECT, "tombstone-note"))
     assert space._usage_for_layer(stray_scope("_general")).get("tombstone-note") is None
-    raw_u = (root / "strays" / "_general" / "memory" / "tombstone-note.md").read_text(encoding="utf-8")
+    raw_u = stray_u_path.read_text(encoding="utf-8")
     assert space._usage_for_entry(stray_scope("_general"), "tombstone-note", raw_u) == {}
     space._usage_tombstone.discard((DEFAULT_PROJECT, "tombstone-note"))
+
+    # Global-layer (project=None) tombstone test as well.
+    await space.file_entry(None, title="Global Tombstone", content="Global usage test.")
+    global_u_path = root / "memory" / "global-tombstone.md"
+    await space.record_read(str(global_u_path))
+    space._usage_tombstone.add(("", "global-tombstone"))
+    assert space._usage_for_layer(None).get("global-tombstone") is None
+    raw_gu = global_u_path.read_text(encoding="utf-8")
+    assert space._usage_for_entry(None, "global-tombstone", raw_gu) == {}
+    space._usage_tombstone.discard(("", "global-tombstone"))
+
+    # 8. Permanent multi-witness active entry MUST NOT be downgraded to call_audit on 3rd call-bearing submission.
+    await space.submit(
+        _commission(id="c-perm-1"),
+        _lesson("Permanent consensus", "Two witnesses proved this.", confidence="observed", topic="perm-t"),
+    )
+    await space.submit(
+        _commission(id="c-perm-2"),
+        _lesson("Permanent consensus", "Two witnesses proved this.", confidence="observed", topic="perm-t"),
+    )
+    perm_before = await space.read_entry("permanent-consensus", stray_scope("perm-t"))
+    assert perm_before is not None and perm_before.status == ENTRY_ACTIVE and perm_before.evidence_kind == ""
+    await space.submit(
+        _commission(id="c-perm-3"),
+        _lesson("Permanent consensus", "Two witnesses proved this.", confidence="observed", topic="perm-t"),
+        call_evidence=("plugin", "ops:ping", clock.now),
+    )
+    perm_after = await space.read_entry("permanent-consensus", stray_scope("perm-t"))
+    assert perm_after is not None and perm_after.status == ENTRY_ACTIVE
+    assert perm_after.evidence_kind == "" and perm_after.call_verified_at == ""
+
+    # 9. Pre-existing PENDING entry WITH non-empty file path re-submitted by same commission while
+    #    file check returns None (untold) MUST get call_audit markers AND expire after 60d TTL.
+    pending_ev_file = root / "pending_ev_check.txt"
+    pending_ev_file.write_text("seed\n", encoding="utf-8")
+    # Create pending entry with recorded file evidence via confidence="inferred" inside workdir.
+    await space.submit(
+        _commission(id="c-pend-untold", workdir=str(root)),
+        _lesson(
+            "Pending untold file",
+            "Initially pending with file path.",
+            confidence="inferred",
+            evidence=[str(pending_ev_file)],
+            topic="pend-t",
+        ),
+    )
+    pend_before = await space.read_entry("pending-untold-file", stray_scope("pend-t"))
+    assert pend_before is not None and pend_before.status == ENTRY_PENDING and len(pend_before.evidence) == 1
+    monkeypatch.setattr(space_pkg, "_stood", lambda paths: {p: None for p in paths})
+    await space.submit(
+        _commission(id="c-pend-untold", workdir=str(root)),
+        _lesson(
+            "Pending untold file",
+            "Initially pending with file path.",
+            confidence="observed",
+            topic="pend-t",
+        ),
+        call_evidence=("plugin", "ops:verify", clock.now),
+    )
+    pend_activated = await space.read_entry("pending-untold-file", stray_scope("pend-t"))
+    assert pend_activated is not None and pend_activated.status == ENTRY_ACTIVE
+    assert len(pend_activated.evidence) == 1
+    assert pend_activated.evidence_kind == EVIDENCE_KIND_CALL_AUDIT and pend_activated.call_verified_at != ""
+    monkeypatch.undo()
+    clock.now += SPACE_CALL_AUDIT_TTL_SECONDS + 2 * 86400
+    await space.check_evidence()
+    pend_expired = await space.read_entry("pending-untold-file", stray_scope("pend-t"))
+    assert pend_expired is not None and pend_expired.status == ENTRY_EXPIRED
+
+    # 10. Strict timestamp TTL boundary: 60d + 1h ago (even on same UTC day) is rejected; 60d - 1h is accepted.
+    # Pin clock.now to 12:00 UTC so +/- 1h stays within the same UTC calendar date.
+    clock.now = (int(clock.now) // 86400) * 86400 + 12 * 3600
+    over_1h_ts = clock.now - SPACE_CALL_AUDIT_TTL_SECONDS - 3600
+    under_1h_ts = clock.now - SPACE_CALL_AUDIT_TTL_SECONDS + 3600
+    assert (
+        datetime.fromtimestamp(over_1h_ts, tz=timezone.utc).strftime("%Y-%m-%d")
+        == datetime.fromtimestamp(clock.now - SPACE_CALL_AUDIT_TTL_SECONDS, tz=timezone.utc).strftime("%Y-%m-%d")
+    )
+    r_over = await space.submit(
+        _commission(id="c-ttl-over"),
+        _lesson("Boundary over 1h", "Over 60d by 1h.", confidence="observed", topic="ttl-t"),
+        call_evidence=("plugin", "ops:check", over_1h_ts),
+    )
+    assert "not in effect yet" in r_over
+    r_under = await space.submit(
+        _commission(id="c-ttl-under"),
+        _lesson("Boundary under 1h", "Under 60d by 1h.", confidence="observed", topic="ttl-t"),
+        call_evidence=("plugin", "ops:check", under_1h_ts),
+    )
+    assert "kept" in r_under
+
+    # 11. Multi-topic stray layer with rules in BOTH _general and billing MUST NOT expose topic rules
+    #     in the merged layer, preventing cross-topic rule misapplication.
+    await space.write_rules("Billing allows port 9000.", stray_scope("billing"))
+    multi_layer = await space.read_layer(STRAY_LAYER_SENTINEL)
+    assert "port 8000" not in multi_layer.rules
+    assert "port 9000" not in multi_layer.rules
+    cross_out, cross_wr = await space.tidy_entries(
+        STRAY_LAYER_SENTINEL,
+        {
+            "op": "outdated",
+            "entry": "billing:billing-port",
+            "by": "rules",
+            "by_rules": True,
+            "why": "misapplied _general",
+        },
+        multi_layer.marks,
+        rules_mark=multi_layer.rules_mark,
+    )
+    assert cross_wr == {} and ("missing" in cross_out or "no authoritative user rules" in cross_out)
+
 

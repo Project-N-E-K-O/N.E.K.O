@@ -856,11 +856,13 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         if known is not None and known.confidence:
             document.set("confidence", known.confidence)
         _set_evidence(document, evidence, outside)
+        has_confirmed_ev = known is not None and any(path not in known.untold for path in evidence)
         if (
             known is not None
+            and known.call_vouched
             and known.call_evidence
             and not pending
-            and not evidence
+            and not has_confirmed_ev
             and known.confidence != VERIFIED
         ):
             document.set(ENTRY_EVIDENCE_KIND_KEY, EVIDENCE_KIND_CALL_AUDIT)
@@ -1709,6 +1711,12 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         # observations when no file evidence exists, unless blocked by a retired
         # tombstone (Supplement 3: requires file evidence, verified, or 2 sightings)
         # or notes.json cannot be read (fail-closed for pure call-audit).
+        # Never downgrade an already-active permanent (non-call-audit) entry.
+        already_permanent_same = (
+            same is not None
+            and same.status == ENTRY_ACTIVE
+            and same.evidence_kind != EVIDENCE_KIND_CALL_AUDIT
+        )
         tomb_titles, tomb_marks, tombstones_readable = self._retired_tombstones_of(paths.notes_file(project))
         hit_retired_tombstone = _removed_note((tomb_titles, tomb_marks), _digest(content), title)
         call_vouched = bool(
@@ -1718,6 +1726,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             and not note.force_pending
             and known.confidence == OBSERVED
             and not has_file_vouch
+            and not already_permanent_same
             and known.call_evidence
             and tombstones_readable
             and not hit_retired_tombstone
@@ -1774,7 +1783,11 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         # downgrade markers so an expired call-audit note revived by sightings does
         # not keep its stale ``call_verified_at`` and expire again on next upkeep.
         if not force_pending and not call_vouched and seen >= SPACE_SEEN_TO_TAKE_EFFECT:
-            known = replace(known, clear_call_audit=True, call_evidence="", call_verified_at="")
+            known = replace(known, clear_call_audit=True, call_vouched=False, call_evidence="", call_verified_at="")
+        elif not force_pending and call_vouched:
+            known = replace(known, call_vouched=True)
+        elif already_permanent_same:
+            known = replace(known, call_vouched=False, call_evidence="", call_verified_at="")
 
         def spoke(later: dict[str, bool | None]) -> tuple[str, ...]:
             # Of the files the note named, the ones that spoke for it in
@@ -2422,10 +2435,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     if len(call_evidence) >= 3 and call_evidence[2] is not None
                     else now_ts
                 )
-                oldest_allowed = _date(now_ts - SPACE_CALL_AUDIT_TTL_SECONDS)
-                call_day = _date(call_ts)
-                if call_day >= oldest_allowed:
-                    verified_call_day = call_day
+                if now_ts - call_ts <= SPACE_CALL_AUDIT_TTL_SECONDS:
+                    verified_call_day = _date(call_ts)
                     verified_call_tag = format_call_evidence(call_evidence[0], call_evidence[1], verified_call_day)
             note = _Note(
                 title=str(lesson.get("title") or ""),

@@ -28,6 +28,7 @@ from .models import (
     logger,
     T,
     VERIFIED,
+    ENTRY_ACTIVE,
     ENTRY_PENDING,
     ENTRY_EXPIRED,
     ENTRY_EVIDENCE_KIND_KEY,
@@ -693,6 +694,8 @@ def _keep_known(
     # And the ones not found gone here (there, or not told of): on
     # record, though the look a moment before found them gone.
     not_gone_now: set[str] = set()
+    # Files explicitly confirmed present on disk by ``_stood`` during this write.
+    confirmed_now: set[str] = set()
     status = _status_of(document)
     waited = status == ENTRY_PENDING
     if status == ENTRY_EXPIRED or (status == ENTRY_PENDING and not pending):
@@ -714,6 +717,7 @@ def _keep_known(
             raise _Rewritten("a file the note was judged with does not speak for it by now", told=answers)
         gone_now = {path for path, stands in answers.items() if stands is False}
         not_gone_now = {path for path, stands in answers.items() if stands is not False}
+        confirmed_now = {path for path, stands in answers.items() if stands is True}
         if told is not None:
             told.update(answers)
         _set_evidence(document, [path for path in rested if path not in gone_now], apart)
@@ -734,19 +738,25 @@ def _keep_known(
     if evidence != before or outside != apart:
         _set_evidence(document, evidence, outside)
         changed = True
-    # Call-audit evidence metadata (Decision 2A): drop call_audit downgrade
-    # markers once stronger proof (confirmed non-untold file evidence, verified
-    # confidence, or independent multi-witness activation) holds; otherwise
-    # write/refresh call-audit markers so the 60-day TTL stays enforced even
-    # when unchecked (untold) file paths are present on the entry.
-    existing_file_proof = (
-        bool(before)
+    # Call-audit evidence metadata (Decision 2A):
+    # - Only count files as proof when the entry was ALREADY active with non-call-audit
+    #   file evidence, or a file was confirmed present now (not pending+untold).
+    # - Never downgrade an already-active permanent (non-call-audit) entry to call_audit.
+    # - Drop call_audit downgrade markers once stronger proof (confirmed file proof,
+    #   verified confidence, or independent multi-witness activation) holds.
+    existing_active_file_proof = (
+        status == ENTRY_ACTIVE
+        and bool(before)
         and document.get(ENTRY_EVIDENCE_KIND_KEY).strip().lower() != EVIDENCE_KIND_CALL_AUDIT
     )
     incoming_file_proof = any(
         path not in known.untold for path in known.evidence if path not in gone_now
     )
-    has_file_proof = existing_file_proof or incoming_file_proof
+    has_file_proof = existing_active_file_proof or bool(confirmed_now) or incoming_file_proof
+    already_permanent_active = (
+        status == ENTRY_ACTIVE
+        and document.get(ENTRY_EVIDENCE_KIND_KEY).strip().lower() != EVIDENCE_KIND_CALL_AUDIT
+    )
     if has_file_proof or confidence == VERIFIED or (known.clear_call_audit and not pending):
         if (
             document.get(ENTRY_EVIDENCE_KIND_KEY)
@@ -757,7 +767,7 @@ def _keep_known(
             document.drop(CALL_VERIFIED_AT_KEY)
             document.drop(CALL_EVIDENCE_KEY)
             changed = True
-    elif known.call_evidence and not pending:
+    elif known.call_vouched and known.call_evidence and not pending and not already_permanent_active:
         if document.get(ENTRY_EVIDENCE_KIND_KEY) != EVIDENCE_KIND_CALL_AUDIT:
             document.set(ENTRY_EVIDENCE_KIND_KEY, EVIDENCE_KIND_CALL_AUDIT)
             changed = True

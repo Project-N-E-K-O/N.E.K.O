@@ -495,6 +495,70 @@ async def test_coderabbit_round2_dialogue_and_storage_regressions(tmp_path: Path
         await host.task_agents.schedule_dialogue_idle_compact(dlg_sess.id, stops=turn_stops)
         assert dlg_sess.id not in host.task_agents._idle_timers
         assert dlg_sess.id in host.task_agents._idle_stopped
+
+        # 6. prefix_changed=True passes gap_seconds=None so prefix changes never tighten cache_ttl_high.
+        t_pc = clock.now
+        clock.now = t_pc + 1.0
+        await host.task_agents.record_dialogue_usage(
+            dlg_sess.id,
+            free=False,
+            input_tokens=100,
+            output_tokens=20,
+            cache_read=0,
+            cache_write=5000,
+            base_url="https://api.example.com/v1",
+            model="claude-prefix-test",
+            request_started_at=t_pc,
+        )
+        # 250s later, prefix changed -> cache miss must NOT tighten ttl_high!
+        clock.now = t_pc + 252.0
+        await host.task_agents.record_dialogue_usage(
+            dlg_sess.id,
+            free=False,
+            input_tokens=100,
+            output_tokens=20,
+            cache_read=0,
+            cache_write=5000,
+            base_url="https://api.example.com/v1",
+            model="claude-prefix-test",
+            request_started_at=t_pc + 251.0,
+            prefix_changed=True,
+        )
+        pc_info = await host.model_capabilities.cache_ttl_info("https://api.example.com/v1", "claude-prefix-test")
+        assert pc_info.get("ttl_high") is None
+
+        # 7. Ad-hoc workdir referenced by an active project's prior_workdirs is protected from overview/clean/reap.
+        old_ts = clock.now - (SPACE_WORK_DIR_KEPT_DAYS + 10) * 86400.0
+        prior_dir = host.paths.ad_hoc_work_dir("cid-prior", "Promoted artifacts", created_at=old_ts)
+        prior_dir.mkdir(parents=True, exist_ok=True)
+        prior_file = prior_dir / "keep.bin"
+        prior_file.write_text("P" * 512, encoding="utf-8")
+        os.utime(prior_file, (old_ts, old_ts))
+        os.utime(prior_dir, (old_ts, old_ts))
+        await host.space.open_project("PriorHolder")
+        await host.space.record_prior_workdirs("PriorHolder", [str(prior_dir)])
+
+        prior_id = format_work_dir_id("task", DEFAULT_PROJECT, prior_dir.name)
+        ov_prior = await host.storage.overview()
+        prior_item = next(item for item in ov_prior["work_dirs"] if item["id"] == prior_id)
+        assert prior_item["referenced_by_project"] is True
+        assert prior_item["can_clean"] is False
+
+        clean_res = await host.storage.clean_work_dirs([prior_id])
+        assert clean_res["cleaned"] == [] and clean_res["failed"] == [{"id": prior_id, "code": "in_use"}]
+        await host.storage.reap_work_dirs(clock.now, await host.space.read_state())
+        clock.now += SPACE_UPKEEP_INTERVAL_SECONDS + 10.0
+        await host.storage.reap_work_dirs(clock.now, await host.space.read_state())
+        assert prior_dir.is_dir() and prior_file.is_file()
+
+        # 8. _remember_session_topic enforces bounded LRU size (_LAST_REQUESTS_KEPT).
+        from nekopower.host.task_agents.types import _LAST_REQUESTS_KEPT
+
+        for i in range(_LAST_REQUESTS_KEPT + 10):
+            host.task_agents._remember_session_topic(f"s-lru-{i}", "topic-a")
+        assert len(host.task_agents._session_topics) == _LAST_REQUESTS_KEPT
+        assert "s-lru-0" not in host.task_agents._session_topics
+        assert f"s-lru-{_LAST_REQUESTS_KEPT + 9}" in host.task_agents._session_topics
     finally:
         await host.shutdown()
 

@@ -909,6 +909,9 @@ class StorageManager:
                 projects_by_name[proj.name] = proj
                 if proj.workdir:
                     active_project_workdirs.add(os.path.normcase(os.path.normpath(proj.workdir)))
+                for prior_wd in getattr(proj, "prior_workdirs", ()) or ():
+                    if prior_wd:
+                        active_project_workdirs.add(os.path.normcase(os.path.normpath(prior_wd)))
             elif proj.name not in projects_by_name:
                 projects_by_name[proj.name] = proj
         if not projects_readable:
