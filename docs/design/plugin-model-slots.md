@@ -175,7 +175,9 @@ Both read files synchronously; async callers use a worker thread.
 NekoPower's per-preset model settings (`role_models.json`, #3991) use this
 resolver: a preset can point at a slot only if the slot declares
 `tool_calling` (`nekopower/host/role_models.py`). When the slot cannot be
-resolved, the session uses the preset's default and keeps the failure code.
+resolved, the session uses the preset's default for that start. Only
+`slot_not_found`, `capability_missing` and `slot_changed` settle the session on
+that default; other failures keep the stored setting to try again next start.
 
 All endpoints are served by the plugin HTTP app under `/api/model-config` and
 use its existing management access policy.

@@ -216,7 +216,7 @@ JSON 视图文件仍是可编辑状态，因此这里不是完整事件溯源。
 
 近三周合并的改动，以及它们和本页的对应关系：
 
-- **逐轮被动召回。** 文字对话模型回复前，主服务器会请求 `POST /internal/memory/{lanlan_name}/turn_context`（`memory/turn_context.py`，#3439 加入），从系统提示词里还没有的内容中找和用户这句话相关的记忆，门槛很高，每轮最多两条记忆。#4380 起主服务器会带上 `exclude_memory_ids`（最多 64 个）：被动注入过的记忆在同一会话里 8 个已结算的文字轮次内不再注入（`TURN_CONTEXT_MEMORY_COOLDOWN_TURNS`），显式 `recall_memory` 展示给模型的条目只要展示它们的那条工具结果还在会话历史里，就不再被动注入。这不限制模型再次显式调用 `recall_memory`。
+- **逐轮被动召回。** 文字对话模型回复前，主服务器会请求 `POST /internal/memory/{lanlan_name}/turn_context`（`memory/turn_context.py`，#3439 加入），从系统提示词里还没有的内容中找和用户这句话相关的记忆，门槛很高，每轮最多两条记忆。#4380 起主服务器会带上 `exclude_memory_ids`（最多 64 个）：被动注入过的记忆在同一会话里 8 个已结算的文字轮次内不再注入（`TURN_CONTEXT_MEMORY_COOLDOWN_TURNS`），显式 `recall_memory` 展示给模型的条目只要展示它们的那条工具结果还在会话历史里，就不再被动注入。64 个名额先给被动冷却中的 ID，剩下的按从新到旧给显式召回的 ID，所以 ID 超过上限后，较早显式召回的记忆会被挤出列表，可能再次被动注入。这不限制模型再次显式调用 `recall_memory`。
 - **工作线程与缓存。** `recall_memory` 的余弦打分、BM25，以及打分前的池子准备（去重、层级标签、主体范围和硬过滤）都在工作线程里执行，结果不变（#4029、#4043、#4052）。混合召回的向量缓存和分词缓存上限各为 64 MiB（`HYBRID_RECALL_VEC_CACHE_MAX_BYTES`、`HYBRID_RECALL_TOKEN_CACHE_MAX_BYTES`）。
 - **决策模型重排。** 后台维护用的重排器先尝试一次原生决策请求，再退回聊天重排（#3894、#4186）；百炼的决策接口需要业务空间 ID，没填时直接用聊天重排（#3904）。面向用户的 `recall_memory` 仍然没有 LLM 重排。
 - **档位名。** 记忆模型档位叫 `memory`（原 `summary`），小模型档位叫 `recognition`（原 `emotion`），老配置会迁移（#3970）。

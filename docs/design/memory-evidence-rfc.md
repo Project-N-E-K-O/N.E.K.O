@@ -173,8 +173,9 @@ view removal and shard append can be repaired from the event snapshot on the nex
 startup.
 
 The same hourly sweep also calls `FactStore.aarchive_stale_weak_facts`, which moves
-private weak clues (`importance < 5`) that are unabsorbed, already past Stage-2,
-not referenced by a pending dedup pair, and not seen for 30 days (creation, update,
+private weak clues (`importance < 5`) that are unabsorbed, have `signal_processed` true
+(weak clues get this flag without a Stage-2 LLM call; a missing flag counts as
+true), not referenced by a pending dedup pair, and not seen for 30 days (creation, update,
 or a refreshed source timestamp) into `facts_archive.json` (PR #4354). This
 is fact archival, not evidence-based archival of reflections or persona entries.
 

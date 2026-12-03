@@ -3294,7 +3294,7 @@ owner 要的面板参考了 Antigravity 的 Swarm：成员之间的线（做完�
 - 问话的汇报（outbox，`send_report`）：`proactive_message` 上多带 `question`、`title`、`route`。主服务器照旧把那句话交给她转述，同时给聊天窗推一帧 `nekopower_question`。两样在同一个事件上，卡片不会在她那句话没送到时单独出现。
 - 委托离开 `waiting_user` 时，`_on_commission_change` 再发一个不带问题的 `nekopower_question`，带上它刚才问的那条的编号（台账在委托不再等时就把问话清掉了，编号由这个进程自己记着）。带编号是因为开卡和关卡走两条路：批准之后紧跟着又问一条时，上一条的「已结束」可能晚到，不带编号会把新卡关掉。task agent 自己起的 task agent 也发（HUD 不列它们，问话卡照出）。
 
-给页面的问话经过 `reports.page_question`：权限问话多一行 `line`（就是她转述时用的那套措辞，按委托的语言，不带选项），以及 `line_cut`（这一行里的命令或路径被截过）。页面不用再各抄一份 8 种语言的权限措辞。
+给页面的问话经过 `reports.page_question`：权限问话多一行 `line`（就是她转述时用的那套措辞，按委托的语言，不带选项），以及 `line_cut`（这一行里的命令或路径被截过）。页面不用再各抄一份 8 种语言的权限措辞。（#4395 起改了：权限问话带结构化字段 `wording`、`subject`、`subject_cut` 等，`line` / `line_cut` 只是一份英文兜底，传进来的 `lang` 不再起作用，页面用自己的语言包拼这一行。）
 
 `GET /console/questions` 列出现在还在等的问话（同样经过 `page_question`）。页面打开得晚、或者连接断过，推送就错过了；连上时读一次，答晚了（409）以后也读一次。
 
@@ -4249,7 +4249,7 @@ dsh 运行时里 dsh 自带的那套子代理没有开（`nekopower/dsh/profile.
 - 计划确认（`exit_plan_mode`）口头只转述标题和步数，计划全文看详文页。
 
 **主对话侧**
-- 喵能力总开关关着时，她有 `enable_nekopower` 工具：在聊天里出一张问话卡，用户点同意后打开喵能力（#4155，`main_logic/nekopower_enable.py`）。连续两次点「不」后冷却一段时间。
+- 喵能力总开关关着时，她有 `enable_nekopower` 工具：在聊天里出一张问话卡，用户点同意后打开喵能力（#4155，`main_logic/nekopower_enable.py`）。连续两次点「不」后冷却一段时间。远程后端部署时这个工具不出卡，直接回 `ENABLE_REMOTE` 错误（远程部署下主服务器拒掉 agent 命令，卡片答不了），所以远程部署不能从聊天里打开喵能力。
 - 内置信使猫：1:1 绑在对话上的只读 dialogue 档使魔；喵能力开着时主动搭话走它（agent 进程的 `POST /nekopower/dialogue/proactive_turn`），关着时仍走旧的单轮链路，开着但信使猫不可用、超时或出错时也回退旧链路（#4376）。
 
 **运行时和宿主**

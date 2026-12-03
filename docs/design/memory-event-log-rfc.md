@@ -120,7 +120,8 @@ During memory-server startup, the runtime:
 3. finishes any interrupted Memory Browser snapshot restore
    (`Reconciler.arun_pending_ahead(name, "memory.snapshot_restored")`) before
    the persona check can rewrite `persona.json`; a character whose restore
-   cannot be finished skips that persona check for this start. This runs the
+   raises an error skips that persona check for this start (a `False` return,
+   such as no record still in effect, does not skip it). This runs the
    handler without moving the sentinel, so the full reconcile replays the
    record again in order as a no-op;
 4. reconciles every configured character, awaited to completion;
