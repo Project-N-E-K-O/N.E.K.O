@@ -3663,6 +3663,7 @@ async def test_round11_codex_and_coderabbit_fixes(
 
         async def _unbind_mid_enqueue(plat: str, sender: str) -> tuple[bool, bool]:
             res = await orig_live(plat, sender)
+            assert res == (True, True)
             await adapter.expire_outbox_for_owner_unbind(f"{plat}:{sender}")
             return res
 
@@ -3683,6 +3684,117 @@ async def test_round11_codex_and_coderabbit_fixes(
             adapter._live_owner_status = orig_live  # type: ignore[method-assign]
         assert raced["queued"] is False and raced["reason"] == "channel_revoked"
         assert len(pushed_frames) == pushed_before
+
+        # 8. _mark_batch_dispatched failure retains _scheduled_msg_ids and retries ONLY the completion write without re-running dialogue.
+        calls_before_mark_fail = len(channels.calls)
+        orig_ledger_run = host.ledger.run
+        mark_fail_attempts = 0
+
+        async def _fail_mark_write(fn: Any) -> Any:
+            nonlocal mark_fail_attempts
+            if getattr(fn, "__name__", "") == "work" and "dispatch_pending = 0" in (fn.__code__.co_consts[1] if len(fn.__code__.co_consts) > 1 and isinstance(fn.__code__.co_consts[1], str) else ""):
+                mark_fail_attempts += 1
+                if mark_fail_attempts <= 3:
+                    raise RuntimeError("sqlite_locked_on_mark")
+            return await orig_ledger_run(fn)
+
+        # Configure silent group (mention_only) so process_batch returns None and runner calls _mark_batch_dispatched.
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="grp_mark_retry", chat_type="group",
+            lanlan_name="CharB", authorized=True, respond_mode="mention_only",
+        )
+        monkeypatch.setattr(host.ledger, "run", _fail_mark_write)
+        try:
+            acc_silent = await adapter.handle_inbound(
+                "qq-bridge",
+                {
+                    "platform": "qq",
+                    "chat_type": "group",
+                    "external_chat_id": "grp_mark_retry",
+                    "sender_id": "u_g11",
+                    "external_message_id": "m_r11_mark_retry",
+                    "text": "silent message",
+                    "mentioned": False,
+                },
+            )
+            assert acc_silent["accepted"] is True
+            await adapter.drain_pending_dispatches()
+            # After 3 immediate mark failures, ID remains protected in _scheduled_msg_ids & _pending_mark_dispatched_ids!
+            assert mark_fail_attempts == 3
+            assert len(adapter._pending_mark_dispatched_ids) == 1
+            assert adapter._pending_mark_dispatched_ids.issubset(adapter._scheduled_msg_ids)
+            # Recovery while mark is pending MUST skip it (never re-run batch).
+            assert await adapter.recover_pending_inbound() == 0
+        finally:
+            monkeypatch.setattr(host.ledger, "run", orig_ledger_run)
+        # Wait for deferred _retry_timer_task to flush the completion write only.
+        deadline = time.monotonic() + 2.0
+        while adapter._pending_mark_dispatched_ids and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        assert not adapter._pending_mark_dispatched_ids
+        assert len(channels.calls) == calls_before_mark_fail
+        assert await adapter.recover_pending_inbound() == 0
+
+        # 9. Post-turn trust_store_unavailable preserves tool_used=True so completed tool turns are never replayed.
+        async def _tool_reply_turn(**_kwargs: Any) -> DialogueTurnResult:
+            return DialogueTurnResult(ok=True, fallback=False, text="done with tool", tool_used=True, tools_called=("note",))
+
+        orig_run2 = channels.run_dialogue_turn
+        channels.run_dialogue_turn = _tool_reply_turn  # type: ignore[method-assign]
+        live_calls = 0
+
+        async def _healthy_pre_outage_post(plat: str, sender: str) -> tuple[bool, bool]:
+            nonlocal live_calls
+            live_calls += 1
+            if live_calls == 1:
+                return True, True
+            return False, False
+
+        adapter._live_owner_status = _healthy_pre_outage_post  # type: ignore[method-assign]
+        try:
+            post_res = await adapter.process_batch([
+                {
+                    "id": 9111,
+                    "event_id": "M9111",
+                    "external_message_id": "m_post_tool_outage",
+                    "channel_slug": "ext_qq_dm-post",
+                    "channel_kind": "ext_qq_dm",
+                    "session_key": "dm_post_outage",
+                    "platform": "qq",
+                    "chat_type": "dm",
+                    "external_chat_id": "dm_post_outage",
+                    "plugin_id": "qq-bridge",
+                    "sender_id": "u_r11_owner",
+                    "sender_name": "Owner",
+                    "text": "run note",
+                    "lanlan_name": "Xiao8",
+                    "mentioned": False,
+                }
+            ])
+        finally:
+            channels.run_dialogue_turn = orig_run2  # type: ignore[method-assign]
+            adapter._live_owner_status = orig_live  # type: ignore[method-assign]
+        assert post_res is not None
+        assert post_res.ok is False and post_res.tool_used is True and post_res.reason == "trust_store_unavailable"
+
+        # 10. Establishing first explicit DM policy over a default-character owner DM expires old pending replies.
+        adapter._downlink_pusher = None
+        enq_default_dm = await adapter.enqueue_outbound(
+            channel_slug="ext_qq_dm-first-pol",
+            plugin_id="qq-bridge",
+            platform="qq",
+            external_chat_id="dm_first_pol",
+            chat_type="dm",
+            peer_sender_id="u_r11_owner",
+            text="default char reply before policy",
+            semantic_key="sem:r11-first-dm-pol",
+        )
+        assert enq_default_dm["queued"] is True
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="dm_first_pol", chat_type="dm",
+            lanlan_name="CharB", authorized=True, respond_mode="always",
+        )
+        assert (await adapter.pull_outbound("qq-bridge", {"limit": 10}))["items"] == []
     finally:
         await adapter.shutdown()
         await host.shutdown()

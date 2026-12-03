@@ -478,6 +478,7 @@ class ExternalChannelAdapter:
         self._pairing_fail_windows: dict[str, deque[float]] = defaultdict(deque)
         self._pending_batches: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self._scheduled_msg_ids: set[int] = set()
+        self._pending_mark_dispatched_ids: set[int] = set()
         self._channel_runners: dict[str, asyncio.Task[Any]] = {}
         self._dispatch_tasks: set[asyncio.Task[Any]] = set()
         self._recovery_completed: bool = False
@@ -617,6 +618,24 @@ class ExternalChannelAdapter:
         self._pending_retry_streak += 1
         self._retry_timer_task = asyncio.create_task(self._run_pending_retry(delay))
 
+    async def _flush_pending_mark_dispatched(self) -> None:
+        """Retry clearing ``dispatch_pending`` for already-finished batches without re-running turns."""
+        msg_ids = sorted(self._pending_mark_dispatched_ids)
+        if not msg_ids:
+            return
+        placeholders = ",".join("?" for _ in msg_ids)
+
+        def work(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                f"UPDATE channel_messages SET dispatch_pending = 0 WHERE id IN ({placeholders})",
+                tuple(msg_ids),
+            )
+
+        await self._ledger.run(work)
+        for mid in msg_ids:
+            self._pending_mark_dispatched_ids.discard(mid)
+            self._scheduled_msg_ids.discard(mid)
+
     async def _run_pending_retry(self, delay: float) -> None:
         failed = False
         try:
@@ -624,6 +643,7 @@ class ExternalChannelAdapter:
                 await asyncio.sleep(delay)
             if self._closed:
                 return
+            await self._flush_pending_mark_dispatched()
             await self.recover_pending_inbound()
         except asyncio.CancelledError:
             raise
@@ -654,6 +674,7 @@ class ExternalChannelAdapter:
         self._channel_runners.clear()
         self._pending_batches.clear()
         self._scheduled_msg_ids.clear()
+        self._pending_mark_dispatched_ids.clear()
         for task in tasks:
             if not task.done():
                 task.cancel()
@@ -820,8 +841,10 @@ class ExternalChannelAdapter:
                     "WHERE platform = ? AND external_chat_id = ? AND status = 'pending' AND chat_type != ?",
                     (clean_platform, clean_chat, clean_type),
                 )
-                # Reassigning a channel to another character invalidates pending outbox replies from the old character.
-                if prev_lanlan and clean_lanlan and prev_lanlan != clean_lanlan:
+                # Reassigning a channel to another character (or establishing the first explicit
+                # character binding over a previously default-character DM) invalidates pending
+                # outbox replies queued under the prior character.
+                if clean_lanlan and prev_lanlan != clean_lanlan:
                     conn.execute(
                         "UPDATE channel_outbox SET status = 'expired', last_error = 'channel_character_changed' "
                         "WHERE platform = ? AND external_chat_id = ? AND status = 'pending'",
@@ -1678,9 +1701,11 @@ class ExternalChannelAdapter:
             )
 
         max_attempts = 3
+        marked = False
         for attempt in range(max_attempts):
             try:
                 await self._ledger.run(work)
+                marked = True
                 break
             except asyncio.CancelledError:
                 raise
@@ -1695,8 +1720,16 @@ class ExternalChannelAdapter:
                 delay = min(2.0, self._retry_base_delay * (2 ** attempt))
                 if delay > 0:
                     await asyncio.sleep(delay)
-        for mid in msg_ids:
-            self._scheduled_msg_ids.discard(mid)
+        if marked:
+            for mid in msg_ids:
+                self._pending_mark_dispatched_ids.discard(mid)
+                self._scheduled_msg_ids.discard(mid)
+        else:
+            # Keep msg_ids in _scheduled_msg_ids so recover_pending_inbound() never re-runs
+            # this already-finished batch, and schedule deferred completion-write retries only.
+            self._pending_mark_dispatched_ids.update(msg_ids)
+            if not self._closed:
+                self._schedule_pending_retry()
 
     @staticmethod
     def _split_fitting_batch(
@@ -2357,7 +2390,14 @@ class ExternalChannelAdapter:
                 )
             )
             if auth_unavailable_after:
-                return DialogueTurnResult(ok=False, fallback=False, reason="trust_store_unavailable")
+                return DialogueTurnResult(
+                    ok=False,
+                    fallback=False,
+                    tool_used=result.tool_used,
+                    tools_called=result.tools_called,
+                    session_id=result.session_id,
+                    reason="trust_store_unavailable",
+                )
             if not still_authorized:
                 return result
             if (
@@ -2404,7 +2444,12 @@ class ExternalChannelAdapter:
                 if enq_res.get("reason") == "trust_store_unavailable":
                     if self._closed or attempt + 1 >= max_enqueue_attempts:
                         return DialogueTurnResult(
-                            ok=False, fallback=False, reason="trust_store_unavailable"
+                            ok=False,
+                            fallback=False,
+                            tool_used=result.tool_used,
+                            tools_called=result.tools_called,
+                            session_id=result.session_id,
+                            reason="trust_store_unavailable",
                         )
                     delay = min(2.0, self._retry_base_delay * (2 ** attempt))
                     if delay > 0:
