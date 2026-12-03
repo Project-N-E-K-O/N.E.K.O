@@ -485,6 +485,9 @@ class IdleCompactMixin:
         marked = opened = compacted = staged = asked = cut_short = False
         free_compact = False
         fallback_free_compact = False
+        compact_model_name = ""
+        compact_fallback_model = ""
+        compact_call_type = "task_agent_precompact"
         usage_key = session_id
         # Set when the timer brought this here a moment early: how long to wait still.
         too_early: float | None = None
@@ -634,10 +637,20 @@ class IdleCompactMixin:
             fallback_free_compact = (
                 is_free_key(model.fallback_model.api_key) if model.fallback_model is not None else False
             )
+            compact_model_name = str(getattr(model, "model", "") or config.get("model") or "")
+            compact_fallback_model = str(getattr(getattr(model, "fallback_model", None), "model", "") or "")
+            compact_call_type = "task_agent_messenger_compact" if is_dialogue else "task_agent_precompact"
             usage_key = f"dialogue:{session_id}" if is_dialogue else commission.id
             service_free_map = getattr(self, "_service_free", None)
             if isinstance(service_free_map, dict):
                 service_free_map[session_id] = (free_compact, fallback_free_compact, usage_key)
+            service_tracker_meta = getattr(self, "_service_tracker_meta", None)
+            if isinstance(service_tracker_meta, dict):
+                service_tracker_meta[session_id] = (
+                    compact_model_name,
+                    compact_fallback_model,
+                    compact_call_type,
+                )
             self._closed_dialogue_sessions.pop(session_id, None)
             self._service[session_id] = events
             opened = True
@@ -677,9 +690,18 @@ class IdleCompactMixin:
                         else:
                             await runtime.compact(session_id)
                     elif kind == "usage":
-                        uses_free = fallback_free_compact if event.get("fallback") else free_compact
+                        is_fb = bool(event.get("fallback"))
+                        uses_free = fallback_free_compact if is_fb else free_compact
+                        resolved_model = (
+                            compact_fallback_model if is_fb and compact_fallback_model else compact_model_name
+                        )
                         await self._record_service_usage(
-                            session_id, event, free=uses_free, usage_key=usage_key
+                            session_id,
+                            event,
+                            free=uses_free,
+                            usage_key=usage_key,
+                            model_name=resolved_model,
+                            call_type=compact_call_type,
                         )
                     elif kind == "compacted":
                         # Written, whatever becomes of this from here on.
@@ -690,6 +712,21 @@ class IdleCompactMixin:
                     elif kind in ("ended", "error"):
                         # The summing up is over, or was refused; or the
                         # session could not be opened at all.
+                        from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
+
+                        if (
+                            kind == "ended"
+                            and event.get("reason") != "closed"
+                            and event.get("error") != PROCESS_EXITED_ERROR
+                            and (
+                                event.get("model_error") is True
+                                or (event.get("reason") == "error" and event.get("stop_reason") == "error")
+                            )
+                        ):
+                            self._record_token_tracker_error(
+                                model=str(event.get("error_model") or compact_model_name or "task_agent"),
+                                call_type=compact_call_type,
+                            )
                         return
 
             await asyncio.wait_for(summed_up(), TASK_AGENT_IDLE_COMPACT_SECONDS)
@@ -721,6 +758,8 @@ class IdleCompactMixin:
                     marked=marked, compacted=compacted, staged=staged, too_early=too_early, stops=stops,
                     asked=asked, cut_short=cut_short, idle_for=after, model=model,
                     free=free_compact, fallback_free=fallback_free_compact, usage_key=usage_key,
+                    model_name=compact_model_name, fallback_model_name=compact_fallback_model,
+                    call_type=compact_call_type,
                 )
             )
             self._idle_over[session_id] = over
@@ -764,8 +803,15 @@ class IdleCompactMixin:
         *,
         free: bool = False,
         usage_key: str | None = None,
+        model_name: str = "",
+        call_type: str = "task_agent_precompact",
     ) -> None:
-        """Record one service-session usage event into ledger and (when free) daily token quota."""
+        """Record one service-session usage event into ledger, TokenTracker, and (when free) daily token quota."""
+        self._record_token_tracker_usage(
+            event,
+            model=model_name or "task_agent",
+            call_type=call_type,
+        )
         await self._note_usage(session_id, None, event)
         if free:
             ledger = getattr(self, "_ledger", None)
@@ -798,6 +844,9 @@ class IdleCompactMixin:
         free: bool = False,
         fallback_free: bool = False,
         usage_key: str | None = None,
+        model_name: str = "",
+        fallback_model_name: str = "",
+        call_type: str = "task_agent_precompact",
     ) -> None:
         """Give a session back after the host had it to sum it up (``_idle_compact``).
 
@@ -818,6 +867,9 @@ class IdleCompactMixin:
                 free=free,
                 fallback_free=fallback_free,
                 usage_key=usage_key,
+                model_name=model_name,
+                fallback_model_name=fallback_model_name,
+                call_type=call_type,
             ):
                 # Said while the session was being closed.
                 compacted = True
@@ -864,6 +916,9 @@ class IdleCompactMixin:
         free: bool = False,
         fallback_free: bool = False,
         usage_key: str | None = None,
+        model_name: str = "",
+        fallback_model_name: str = "",
+        call_type: str = "task_agent_precompact",
     ) -> bool:
         """Close a session the host opened by itself and wait until the runtime says it is gone.
 
@@ -883,9 +938,18 @@ class IdleCompactMixin:
                     event = await events.get()
                     kind = event.get("type")
                     if kind == "usage":
-                        uses_free = fallback_free if event.get("fallback") else free
+                        is_fb = bool(event.get("fallback"))
+                        uses_free = fallback_free if is_fb else free
+                        resolved_model = (
+                            fallback_model_name if is_fb and fallback_model_name else model_name
+                        )
                         await self._record_service_usage(
-                            session_id, event, free=uses_free, usage_key=usage_key
+                            session_id,
+                            event,
+                            free=uses_free,
+                            usage_key=usage_key,
+                            model_name=resolved_model,
+                            call_type=call_type,
                         )
                     elif kind == "compacted":
                         if event.get("staged"):
@@ -899,6 +963,19 @@ class IdleCompactMixin:
                     elif kind == "error" and event.get("command") in ("close", "start"):
                         # It was never there, or is gone already.
                         return
+                    elif (
+                        kind == "ended"
+                        and event.get("reason") != "closed"
+                        and event.get("error") != PROCESS_EXITED_ERROR
+                        and (
+                            event.get("model_error") is True
+                            or (event.get("reason") == "error" and event.get("stop_reason") == "error")
+                        )
+                    ):
+                        self._record_token_tracker_error(
+                            model=str(event.get("error_model") or model_name or "task_agent"),
+                            call_type=call_type,
+                        )
                     elif kind == "ended" and event.get("error") == PROCESS_EXITED_ERROR:
                         # The runtime process went away, and the session with it.
                         return
@@ -942,6 +1019,9 @@ class IdleCompactMixin:
                 service_free_map = getattr(self, "_service_free", None)
                 if isinstance(service_free_map, dict):
                     service_free_map.pop(session_id, None)
+                service_tracker_meta = getattr(self, "_service_tracker_meta", None)
+                if isinstance(service_tracker_meta, dict):
+                    service_tracker_meta.pop(session_id, None)
                 service_prepaid = getattr(self, "_service_prepaid", None)
                 if isinstance(service_prepaid, dict):
                     service_prepaid.pop(session_id, None)
@@ -1058,6 +1138,8 @@ class IdleCompactMixin:
         opened = compacted = asked = cancelled_in_flight = False
         free_compact = bool(prev_choice.free)
         fallback_free_compact = False
+        compact_model_name = str(getattr(prev_model, "model", "") or "")
+        compact_fallback_model = str(getattr(getattr(prev_model, "fallback_model", None), "model", "") or "")
         usage_key = commission.id
         try:
             gateway_spec = None
@@ -1092,9 +1174,17 @@ class IdleCompactMixin:
             fallback_free_compact = (
                 is_free_key(prev_model.fallback_model.api_key) if prev_model.fallback_model is not None else False
             )
+            compact_fallback_model = str(getattr(getattr(prev_model, "fallback_model", None), "model", "") or "")
             service_free_map = getattr(self, "_service_free", None)
             if isinstance(service_free_map, dict):
                 service_free_map[session_id] = (free_compact, fallback_free_compact, usage_key)
+            service_tracker_meta = getattr(self, "_service_tracker_meta", None)
+            if isinstance(service_tracker_meta, dict):
+                service_tracker_meta[session_id] = (
+                    compact_model_name,
+                    compact_fallback_model,
+                    "task_agent_precompact",
+                )
             self._closed_dialogue_sessions.pop(session_id, None)
             self._service[session_id] = events
             opened = True
@@ -1119,13 +1209,37 @@ class IdleCompactMixin:
                         asked = True
                         await runtime.compact(session_id)
                     elif kind == "usage":
-                        uses_free = fallback_free_compact if event.get("fallback") else free_compact
+                        is_fb = bool(event.get("fallback"))
+                        uses_free = fallback_free_compact if is_fb else free_compact
+                        resolved_model = (
+                            compact_fallback_model if is_fb and compact_fallback_model else compact_model_name
+                        )
                         await self._record_service_usage(
-                            session_id, event, free=uses_free, usage_key=usage_key
+                            session_id,
+                            event,
+                            free=uses_free,
+                            usage_key=usage_key,
+                            model_name=resolved_model,
+                            call_type="task_agent_precompact",
                         )
                     elif kind == "compacted":
                         compacted = True
                     elif kind in ("ended", "error"):
+                        from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
+
+                        if (
+                            kind == "ended"
+                            and event.get("reason") != "closed"
+                            and event.get("error") != PROCESS_EXITED_ERROR
+                            and (
+                                event.get("model_error") is True
+                                or (event.get("reason") == "error" and event.get("stop_reason") == "error")
+                            )
+                        ):
+                            self._record_token_tracker_error(
+                                model=str(event.get("error_model") or compact_model_name or "task_agent"),
+                                call_type="task_agent_precompact",
+                            )
                         return
 
             await asyncio.wait_for(run_compact(), TASK_AGENT_IDLE_COMPACT_SECONDS)
@@ -1154,6 +1268,8 @@ class IdleCompactMixin:
                             free=free_compact,
                             fallback_free=fallback_free_compact,
                             usage_key=usage_key,
+                            model_name=compact_model_name,
+                            fallback_model_name=compact_fallback_model,
                         ):
                             compacted = True
                     finally:

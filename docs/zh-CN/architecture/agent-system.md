@@ -4,6 +4,8 @@
 
 下文有两个固定叫法：**委托**（代码名 `commission`）是她交办的一件事；**task agent** 是分多步去办一件委托的执行会话。界面上把 task agent 叫作「使魔」，代码、路由和字段值里一律是 `task_agent`。
 
+**状态：** 现行契约，2026-12-03 对照 `main` 核对过。上次整体同步没有覆盖到的改动列在本页末尾的「2026-12-03 状态」一节。
+
 ## 运行时组件
 
 ```text
@@ -23,14 +25,16 @@
 
 ## 两个任务工具
 
-总开关打开时，`main_logic/core/tool_calling.py` 会给主对话模型注册两个内置工具（即使键鼠、日常浏览器、静默无头浏览器、插件四个子开关全关，使魔也照常启用，需要某项已关能力时经网关的 `enable_capability` 请用户打开）。参数都只有一句自然语言，不带编号；这句话说的是哪一件委托，由宿主判断。工具定义在 `config/prompts/prompts_task_tools.py`。
+总开关打开时，`main_logic/core/tool_calling.py` 会给主对话模型注册两个内置工具（即使键鼠、日常浏览器、静默无头浏览器、插件四个子开关全关，使魔也照常启用，需要某项已关能力时经网关的 `enable_capability` 请用户打开）。参数都是一句自然语言；这句话说的是哪一件委托，由宿主判断。`query_tasks` 另有一个可选的短 `id`：列表里不止一件委托、或者列表被截断时，每行开头是委托 id 的最短无歧义前缀（至少 6 个字符），把这个前缀传回去就能拿到那一件委托的详情（上限 1200 token）。`dispatch_task` 不带 id。工具定义在 `config/prompts/prompts_task_tools.py`。
 
 | 工具 | 参数 | 用途 |
 |---|---|---|
 | `dispatch_task` | `task` | 派发：交办一件事。补充、改主意、叫停、转达用户对提问的回答也走它 |
-| `query_tasks` | `question` | 查询：在办什么、某件委托办得怎样、某件事能不能办。留空就列出在办的事 |
+| `query_tasks` | `question`，可选 `id` | 查询：在办什么、某件委托办得怎样、某件事能不能办。留空就列出在办的事 |
 
 处理函数调用智能体服务器的 `POST /nekopower/dispatch` 和 `POST /nekopower/query`，整个请求最多等 2.5 秒；连不上智能体服务器、或者请求没被处理就被拒掉（4xx）时，工具结果会写明这件事没有交出去；请求发出去了却没等到回应、或者智能体服务器自己出错（5xx）时，写明不确定有没有交出去（智能体服务器可能照样在办），并让模型稍后用查询确认，不要重新派发。主动搭话的请求不带这两个工具。
+
+总开关关着时，这两个工具会被撤下，主对话模型改为拿到 `enable_nekopower`（无参数；`main_logic/nekopower_enable.py`）。设置了 `NEKO_DISABLE_BUILTIN_TOOLS` 关掉内置工具、或同名的非内置工具已经存在时，这个工具不会注册（`main_logic/core/tool_calling.py` 的 `_register_enable_nekopower_tool`），这时无法从聊天里打开喵能力。调用后聊天里出现一张喵能力提问卡片，工具立刻返回（远程部署的后端、或会话没有聊天连接时，工具直接失败，不出卡片）；用户的回答之后以汇报的形式送到角色那里。用户点「同意」时，主服务器像面板开关那样尝试打开喵能力；打开失败时，角色会收到失败及原因。打开后主服务器尝试重建会话（最多等 90 秒），好让新会话带着任务工具开场；重建失败或没按时完成时，角色会被提醒先确认再行动：工具照样会送进正在进行的会话，只有 Gemini Live 例外，它只在连接时接收工具。只有点「不同意」才算拒绝：连续两次拒绝后 5 分钟内工具直接失败；没人回答的卡片 2 分钟后撤下；卡片还在等的时候再调用会直接失败。这些状态按角色存在内存里，重启后清空。
 
 ## 宿主内部
 
@@ -208,7 +212,7 @@ task agent 的工具清单里只有网关的两个工具，办哪件委托都一
 | 没事，或她有意不办 | 什么都不做 |
 | 她说做不到，但本地匹配找得到办法 | 提醒她，由她自己更正 |
 | 她答应了，却没派发 | 替她派发，并告诉她 |
-| 她说办完了，台账里没有这件委托 | 提醒她，由她自己更正 |
+| 她说办完了，但她名下没有一件对得上的委托是 `done` | 提醒她，由她自己更正：还在办（对得上的委托是 `queued`、`working` 或 `waiting_user`）、没办成（以 `failed`、`blocked` 或 `cancelled` 结束），或者没有这件事的记录。只对顶层委托，不看任务代理派出的子委托；`done`、`failed`、`cancelled` 只看最近 24 小时内更新过的，`blocked` 不论多久都算没办成。如果她刚用 `query_tasks` 查过、而且查到的结果里有一件是 `done`，就改成随她下一轮问她一句 |
 
 检查本身没有执行权：只有她派发了，或口头答应了，才会立案。
 
@@ -273,3 +277,15 @@ Manager 和智能体服务器构造时这些开关均为关闭。首次真实 `g
 | 结果投递与口播简化 | `main_logic/core/proactive.py`、`callback_render.py` |
 
 公共控制端点见[智能体 REST API](/zh-CN/api/rest/agent)，内部路由见 [Agent Server API](/zh-CN/api/agent-server)。
+
+## 2026-12-03 状态
+
+本页上次整体同步（#4288）没有覆盖到、并已对照代码核对的改动（#4155 在那次同步之前合并，其余在之后）：
+
+- **汇报里带图片**（#4291）。顶层 `report` 工具多了可选的 `artifacts`。位于委托的 `outputs/` 或工作目录内的本地 PNG、JPEG、WebP、GIF，先在 `nekopower/host/media_artifacts.py` 校验（路径、文件类型、大小、哈希），主服务器再核一次，经只读的 `GET /api/agent/media/{artifact_id}`（`main_routers/agent_media_router.py`）提供，并在使魔的 `task_result` 汇报里以图片块显示在聊天中。
+- **运行时**（#4293）。可选的备用模型槽（`TASK_AGENT_FALLBACK_MODEL_SLOT`，默认空）：主模型在还没有任何输出前的重试因 429（不含账单或额度耗尽）、529 或 500/502/503/504 用尽时，换备用槽试一次。`read`、`glob`、`grep`、`read_image` 可以在回复还在流式输出时就开始执行。`more_tools` 新增 `tasks` 分组（`task_create`、`task_update`、`task_list`、`task_get`；`nekopower/runtime/tools/tasks.py`），任务图存在会话或团队目录里。命令、Monitor 和 dsh 的子进程拿到的环境变量会去掉 N.E.K.O. 内部令牌（`nekopower/runtime/tools/procs.py` 的 `env_for_task_agent_subprocess`；可用 `NEKO_TASK_AGENT_ENV_SCRUB_EXTRA` 追加名字）；Windows 上用 job object 把活跃进程数限制在 `TASK_AGENT_JOB_MAX_ACTIVE_PROCESSES`（256，设 0 关闭）。
+- **控制台与 Cron**（#4296）。控制台新增 Cron 页签。使魔在 `more_tools` 的 `sessions` 分组里有按需加载的 `cron` 工具（`list`、`create`、`update`、`delete`），权限类别单独是 `cron_schedule`。计划审批提问改用八语模板，并带上计划全文和路径。日常浏览器轨可以使用 Electron 桌面壳按需拉起的隔离兜底浏览器，前提是壳提供了回环控制地址（`NEKO_ELECTRON_FALLBACK_BROWSER_URL`、`NEKO_ELECTRON_FALLBACK_BROWSER_TOKEN`；`nekopower/builtin/browser/fallback.py`）。
+- **上限与任务大脑**（#4303）。使魔一次回复最多执行 100 个工具调用（`TASK_AGENT_MAX_TOOL_CALLS_PER_TURN`），超出的调用不执行、直接返回错误结果。`query_tasks` 多了可选 `id`，事后检查区分「还在办」和「没办成」（见上文）。用户回答一个等待中的提问、同一句里又交代了无关的新事时，新事作为另一件委托派发（`also_new`）；但如果新事和一件在办的委托重复、回答没送达，或者新事没法从回答里干净地分出来，就不会另立新委托；没有能接手的能力时也不会立（`no_capability`）：没有合适的插件、也起不了使魔（这时给出的原因是插件被禁止、没装、没开，或者没有匹配的；只要有使魔能接，插件不可用本身不会让请求被拒），或者 NekoPower 已关闭，或者派发进行中用户停掉了全部事情。
+- **在对话里打开喵能力**（#4155）：`enable_nekopower`，见「两个任务工具」一节。
+
+主会话的 `self_settings` 工具（#4390）不属于智能体系统，本页不展开。

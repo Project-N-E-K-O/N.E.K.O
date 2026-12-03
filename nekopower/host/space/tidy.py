@@ -64,6 +64,7 @@ from .markdown import (
     _digest,
     _days_of,
     _status_of,
+    _seen_in,
     _listed,
     _seen_in,
     _points_at,
@@ -1163,3 +1164,200 @@ class TidyMixin:
                 logger.warning("the line of an entry whose date was put could not be changed", exc_info=True)
                 self._line_to_put(project, entry_id).described.add(described)
         return "made", {entry_id: written}
+
+    async def expire_unused_entries(self) -> dict[str, int]:
+        """Expire long-unused zero-read non-verified host entries in actively read layers (zero LLM calls).
+
+        Only host-made active entries whose confidence is not ``verified``,
+        whose validated read count is ``0``, and whose last update is older
+        than ``SPACE_UNUSED_ENTRY_EXPIRE_SECONDS`` are expired — and only in
+        layers that have accumulated at least ``SPACE_UNUSED_MIN_LAYER_READS``
+        total reads across their notes (so idle layers or fresh installs never
+        expire entries simply because the user took a break). Files remain on
+        disk and are not added to the user-removed blacklist, so filing them
+        again revives them cleanly.
+        """
+        from config.nekopower_settings import (
+            SPACE_CONSOLIDATE_REASON_MAX_TOKENS,
+            SPACE_PROJECT_IDLE_SECONDS,
+            SPACE_UNUSED_ENTRY_EXPIRE_SECONDS,
+            SPACE_UNUSED_MIN_LAYER_READS,
+        )
+        from nekopower.host.paths import DEFAULT_PROJECT, stray_scope
+
+        if SPACE_UNUSED_ENTRY_EXPIRE_SECONDS <= 0:
+            return {"expired": 0}
+        now = self._clock()
+        today = _date(now)
+        cutoff = _date(now - SPACE_UNUSED_ENTRY_EXPIRE_SECONDS)
+        days = max(1, int(round(SPACE_UNUSED_ENTRY_EXPIRE_SECONDS / 86400.0)))
+
+        def scan() -> list[tuple[str | None, str, str]]:
+            paths = self._paths()
+            scopes: list[str | None] = [
+                None,
+                *(stray_scope(topic) for topic in self._active_stray_topics()),
+                *(
+                    project.name
+                    for project in self._active_projects()
+                    if not (
+                        project.name != DEFAULT_PROJECT
+                        and project.last_commission_at > 0
+                        and now - project.last_commission_at >= SPACE_PROJECT_IDLE_SECONDS
+                    )
+                ),
+            ]
+            candidates: list[tuple[str | None, str, str]] = []
+            for scope in scopes:
+                directory = paths.memory_dir(scope)
+                try:
+                    files = sorted(item for item in directory.iterdir() if item.suffix == ".md" and item.is_file())
+                except (OSError, ValueError):
+                    continue
+                if not files:
+                    continue
+                loaded: list[tuple[Path, str]] = []
+                raw_by_id: dict[str, str] = {}
+                for path in files:
+                    text = self._read_text(path)
+                    if text is None:
+                        continue
+                    loaded.append((path, text))
+                    raw_by_id[path.stem] = text
+                usage = self._usage_for_layer(scope, raw_by_id=raw_by_id)
+                window_start = now - SPACE_UNUSED_ENTRY_EXPIRE_SECONDS
+                layer_reads = sum(
+                    max(0, int(stats.get("reads") or 0))
+                    for stats in usage.values()
+                    if float(stats.get("last_read_at") or 0.0) >= window_start
+                )
+                if layer_reads < SPACE_UNUSED_MIN_LAYER_READS:
+                    continue
+                for path, text in loaded:
+                    document = _parse_document(text)
+                    if not _listed(document, "texts"):
+                        continue
+                    if _status_of(document) != ENTRY_ACTIVE:
+                        continue
+                    if document.get("confidence").strip().lower() == VERIFIED:
+                        continue
+                    if _seen_in(document) > 1:
+                        continue
+                    entry_stats = usage.get(path.stem)
+                    if entry_stats and (
+                        int(entry_stats.get("reads") or 0) > 0
+                        or int(entry_stats.get("prefetches") or 0) > 0
+                    ):
+                        continue
+                    updated = (document.get("updated") or document.get("created") or "").strip()
+                    if not updated:
+                        continue
+                    try:
+                        datetime.strptime(updated, "%Y-%m-%d")
+                    except ValueError:
+                        continue
+                    if updated < cutoff:
+                        candidates.append((scope, path.stem, _text_mark(text)))
+            return candidates
+
+        stale = await self._read(scan)
+        if not stale:
+            return {"expired": 0}
+        reason = _space_facade._cut(
+            _one_line(f"unused for {days} days (never read)"),
+            SPACE_CONSOLIDATE_REASON_MAX_TOKENS,
+        )
+
+        def apply_all() -> int:
+            paths = self._paths()
+            tombstones = frozenset(self._usage_tombstone)
+            usage_data = self._usage_in(paths.usage_file())
+            window_start = now - SPACE_UNUSED_ENTRY_EXPIRE_SECONDS
+            scope_active: dict[str | None, bool] = {}
+
+            def is_scope_active(target_scope: str | None) -> bool:
+                cached = scope_active.get(target_scope)
+                if cached is not None:
+                    return cached
+                scope_key = self._usage_key(target_scope)
+                scope_bucket = usage_data.get(scope_key, {})
+                if not scope_bucket:
+                    scope_active[target_scope] = False
+                    return False
+                mem_dir = paths.memory_dir(target_scope)
+                live_reads = 0
+                for eid, stats in scope_bucket.items():
+                    if (scope_key, eid) in tombstones or (target_scope, eid) in tombstones:
+                        continue
+                    reads_val = max(0, int(stats.get("reads") or 0))
+                    if reads_val <= 0 or float(stats.get("last_read_at") or 0.0) < window_start:
+                        continue
+                    raw_text = self._read_text(mem_dir / f"{eid}.md")
+                    if raw_text is None:
+                        continue
+                    expected_id = stats.get("identity")
+                    if expected_id and self._entry_usage_tag(raw_text) != expected_id:
+                        continue
+                    live_reads += reads_val
+                    if live_reads >= SPACE_UNUSED_MIN_LAYER_READS:
+                        scope_active[target_scope] = True
+                        return True
+                scope_active[target_scope] = False
+                return False
+
+            expired_count = 0
+            removed_by_scope: dict[str | None, list[str]] = {}
+            for scope, entry_id, expected_mark in stale:
+                if not is_scope_active(scope):
+                    continue
+                path = paths.memory_dir(scope) / f"{entry_id}.md"
+                current_text = self._read_text(path)
+                if current_text is None:
+                    continue
+                scope_key = self._usage_key(scope)
+                live_stats: dict[str, Any] | None = None
+                if (scope_key, entry_id) not in tombstones and (scope, entry_id) not in tombstones:
+                    candidate_stats = usage_data.get(scope_key, {}).get(entry_id)
+                    if candidate_stats:
+                        expected_id = candidate_stats.get("identity")
+                        if not expected_id or self._entry_usage_tag(current_text) == expected_id:
+                            live_stats = candidate_stats
+                if live_stats and (
+                    int(live_stats.get("reads") or 0) > 0
+                    or int(live_stats.get("prefetches") or 0) > 0
+                ):
+                    continue
+
+                def mark_expired(document: _Document) -> None:
+                    if not _listed(document, "texts") or _status_of(document) != ENTRY_ACTIVE:
+                        raise _NotMade("entry no longer active")
+                    if document.get("confidence").strip().lower() == VERIFIED:
+                        raise _NotMade("entry became verified")
+                    if _seen_in(document) > 1:
+                        raise _NotMade("entry corroborated again")
+                    document.set("status", ENTRY_EXPIRED)
+                    document.set("expired", today)
+                    document.drop("notice")
+                    document.drop(_RULE_CONFLICT)
+                    document.set(_OUTDATED, reason)
+                    document.set(_SUPERSEDED_BY, "unused")
+
+                try:
+                    self._edit_as_shown(path, expected_mark, mark_expired)
+                except (_NotMade, OSError):
+                    continue
+                removed_by_scope.setdefault(scope, []).append(f"{paths.MEMORY_DIR}/{entry_id}.md")
+                expired_count += 1
+            for scope, targets in removed_by_scope.items():
+                try:
+                    self._index_remove_many(paths.index(scope), targets)
+                except OSError:
+                    logger.warning(
+                        "removing index lines for %d unused expired entries failed",
+                        len(targets),
+                        exc_info=True,
+                    )
+            return expired_count
+
+        expired_count = await self._write(apply_all)
+        return {"expired": expired_count}

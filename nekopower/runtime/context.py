@@ -1008,12 +1008,16 @@ class ContextManager:
         tokens_before: int,
         *,
         pinned: Collection[str] = (),
+        preserve_cache: bool = False,
+        summary_entry_ids_out: list[str] | None = None,
     ) -> tuple[str, tuple[str, ...], str, str, Usage | None, bool] | None:
         """Summarize the older prefix of ``rows`` without mutating ``transcript``.
 
         Returns ``(stored_summary, replaced_entry_ids, anchor_entry_id,
         tail_entry_id, usage, complete)`` or ``None`` if no summary could be
-        made or nothing qualifies to be compacted.
+        made or nothing qualifies to be compacted. When ``summary_entry_ids_out``
+        is provided and a summary succeeds, it is populated with the exact row
+        entry IDs passed to the summarizer.
         """
         if not rows:
             return None
@@ -1036,7 +1040,13 @@ class ContextManager:
         replaced = [row for row in region if row.entry_id not in kept_ids]
         if not any(row.kind in ("assistant", "tool", "notice") for row in replaced):
             return None
-        summary, usage, complete, head_truncated = await self._summarize_region(replaced, or_drop=False)
+        summary, usage, complete, head_truncated = await self._summarize_region(
+            replaced,
+            or_drop=False,
+            preserve_cache=preserve_cache,
+            prefix_rows=region,
+            summary_entry_ids_out=summary_entry_ids_out,
+        )
         if summary is None:
             return None
         stored = frame_summary(
@@ -1102,6 +1112,7 @@ class ContextManager:
         or_drop: bool = True,
         reserve_tokens: int = 0,
         summarize: bool = True,
+        preserve_cache: bool = False,
     ) -> list[Compaction]:
         """Bring the conversation under the threshold; rewrites ``transcript`` in place.
 
@@ -1125,6 +1136,16 @@ class ContextManager:
         was dropped, or by the summary as far as it got with a note that
         it ends early. False, for a conversation with nothing wrong with
         its length: it is left as it is, and no summary is returned.
+
+        ``preserve_cache`` avoids mutating the live prefix with Layer-2 tool-result
+        pruning right before a compaction summary call (when summarization is
+        enabled and this is not an overflow recovery ``force and or_drop``). For
+        non-forced fits, it dry-runs pruning without mutating the transcript first:
+        if pruning alone already brings size under the threshold, it applies the
+        pruned result and returns with 0 LLM calls; only when compaction must run
+        anyway does it leave the prefix unmutated so the summary request hits warm
+        provider KV cache. If compaction makes insufficient progress and ``or_drop``
+        is True, pruning still runs as a last-resort fallback.
 
         ``on_compaction`` is how the caller persists them. It is called for each
         summary as soon as that summary has replaced the older messages, with
@@ -1166,17 +1187,37 @@ class ContextManager:
         # As it is before anything is cut for the summary: put back when
         # the conversation is to stay as it is and no summary is made.
         as_it_was = None if or_drop else transcript.rows()
-        pruned = await asyncio.to_thread(
-            prune_rows, transcript.rows(), self.policy, include_latest=force
-        )
-        if pruned is not None:
-            transcript.rewrite(pruned)
-            self.invalidate()
-            if not force and await self.measure(transcript.messages) <= threshold:
-                if as_it_was is not None:
-                    transcript.rewrite(as_it_was)
-                    self.invalidate()
-                return []
+        pruned: list[Row] | None = None
+        skip_prune = preserve_cache and summarize and (not force or not or_drop)
+        if not skip_prune:
+            pruned = await asyncio.to_thread(
+                prune_rows, transcript.rows(), self.policy, include_latest=force
+            )
+            if pruned is not None:
+                transcript.rewrite(pruned)
+                self.invalidate()
+                if not force and await self.measure(transcript.messages) <= threshold:
+                    if as_it_was is not None:
+                        transcript.rewrite(as_it_was)
+                        self.invalidate()
+                    return []
+        elif not force:
+            # Dry-run pruning without mutating transcript or usage anchor: if
+            # pruning alone fits under threshold, apply it and return with 0 LLM
+            # calls instead of forcing an unnecessary compaction call. Only when
+            # compaction will run anyway do we preserve the unmutated prefix.
+            candidate_pruned = await asyncio.to_thread(
+                prune_rows, transcript.rows(), self.policy, include_latest=False
+            )
+            if candidate_pruned is not None:
+                pruned_tokens = self.fixed_tokens + await estimate_many(
+                    [row.message for row in candidate_pruned], self.policy.image_tokens
+                )
+                if pruned_tokens <= threshold:
+                    if as_it_was is None:
+                        transcript.rewrite(candidate_pruned)
+                        self.invalidate()
+                    return []
         if not summarize:
             if as_it_was is not None and pruned is not None:
                 transcript.rewrite(as_it_was)
@@ -1196,6 +1237,7 @@ class ContextManager:
                     tight=(force if tight is None else tight) or attempt > 0,
                     pinned=pinned,
                     or_drop=or_drop,
+                    preserve_cache=skip_prune,
                 )
                 if compaction is None:
                     break
@@ -1208,6 +1250,16 @@ class ContextManager:
                     on_compaction(compaction)
                 if await self.measure(transcript.messages) <= threshold:
                     break
+            if skip_prune and or_drop and await self.measure(transcript.messages) > threshold:
+                # Compaction could not shrink the conversation under threshold
+                # (e.g. every row sits inside the retained tail, or partial
+                # compaction left the prompt oversized); fall back to pruning.
+                pruned = await asyncio.to_thread(
+                    prune_rows, transcript.rows(), self.policy, include_latest=force
+                )
+                if pruned is not None:
+                    transcript.rewrite(pruned)
+                    self.invalidate()
         finally:
             # Also when this is cancelled, or fails, while the summary is
             # asked for. (One that was made stays, whatever comes after.)
@@ -1219,7 +1271,14 @@ class ContextManager:
         return done
 
     async def _compact(
-        self, rows: list[Row], tokens_before: int, *, tight: bool, pinned: Collection[str] = (), or_drop: bool = True
+        self,
+        rows: list[Row],
+        tokens_before: int,
+        *,
+        tight: bool,
+        pinned: Collection[str] = (),
+        or_drop: bool = True,
+        preserve_cache: bool = False,
     ) -> Compaction | None:
         policy = self.policy
         sizes = [estimate_tokens(row.message, policy.image_tokens) for row in rows]
@@ -1240,7 +1299,9 @@ class ContextManager:
             # Nothing but earlier summaries or oversized user text: no gain.
             return None
 
-        summary, usage, complete, head_truncated = await self._summarize_region(replaced, or_drop=or_drop)
+        summary, usage, complete, head_truncated = await self._summarize_region(
+            replaced, or_drop=or_drop, preserve_cache=preserve_cache, prefix_rows=region
+        )
         if summary is None:
             # No summary to be had, and nothing that has to go: left as it is.
             return None
@@ -1290,7 +1351,13 @@ class ContextManager:
         return await self.summarize(prepared, max_tokens)
 
     async def _summarize_region(
-        self, region: Sequence[Row], *, or_drop: bool = True
+        self,
+        region: Sequence[Row],
+        *,
+        or_drop: bool = True,
+        preserve_cache: bool = False,
+        prefix_rows: Sequence[Row] | None = None,
+        summary_entry_ids_out: list[str] | None = None,
     ) -> tuple[str | None, Usage | None, bool, bool]:
         """Ask the model for a checkpoint of ``region`` and say whether it is complete.
 
@@ -1308,11 +1375,25 @@ class ContextManager:
         from nekopower.runtime.model import ContextOverflowError, RequestRefusedError
 
         policy = self.policy
-        # The request must fit the window itself: shrink tool results first,
-        # then drop the oldest messages of the part being condensed.
+        # The request must fit the window itself: when preserve_cache is True and
+        # the full contiguous live prefix (``prefix_rows`` when provided, including
+        # retained/pinned leading user messages, with ephemeral usage notices
+        # excluded) fits ``room`` untouched, send it unpruned so the summary call
+        # reuses the warm provider KV cache; otherwise fall back to shrinking
+        # ``region`` (``replaced``) with tool-result pruning.
         room = policy.window - policy.summary_cap - self.fixed_tokens - 2_000
-        prepared, size = await asyncio.to_thread(_shrink_for_summary, list(region), policy, room)
-        head_truncated = len(prepared) < len(region)
+        prepared, size, prepared_ids = await asyncio.to_thread(
+            _shrink_for_summary_with_ids,
+            list(region),
+            policy,
+            room,
+            preserve_cache=preserve_cache,
+            prefix_rows=list(prefix_rows) if prefix_rows is not None else None,
+        )
+        if not prepared:
+            return None, None, False, False
+        non_usage_region_count = sum(1 for row in region if not _is_usage_notice_row(row))
+        head_truncated = len(prepared) < non_usage_region_count
         if not or_drop and (head_truncated or size > room or _leaves_results_out(prepared)):
             # The oldest messages do not fit into the request, so a summary
             # would stand for a part it was never shown; or what is left
@@ -1324,12 +1405,21 @@ class ContextManager:
             logger.warning("the part to be summed up does not fit one request; the conversation is left as it is")
             return None, None, False, False
 
-        def _handle_cut_short(cut: SummaryCutShort) -> tuple[str | None, Usage | None, bool, bool]:
+        def _record_ids(ids: tuple[str, ...]) -> None:
+            if summary_entry_ids_out is not None:
+                summary_entry_ids_out[:] = ids
+
+        def _handle_cut_short(
+            cut: SummaryCutShort, ids: tuple[str, ...]
+        ) -> tuple[str | None, Usage | None, bool, bool]:
             cleaned = extract_compaction_summary(cut.text)
             if not or_drop or not cleaned:
                 logger.warning("context summary was cut short at its length limit")
+                if or_drop:
+                    _record_ids(ids)
                 return (SUMMARY_FALLBACK if or_drop else None), None, False, head_truncated
             logger.warning("context summary was cut short at its length limit; kept as far as it got")
+            _record_ids(ids)
             return f"{cleaned}\n\n{SUMMARY_CUT_SHORT_NOTE}", None, False, head_truncated
 
         supports_retry_opts = self._summarizer_supports_retry_options()
@@ -1342,15 +1432,18 @@ class ContextManager:
             summary, usage = await self._call_summarizer(prepared, policy.summary_cap)
             cleaned = extract_compaction_summary(summary)
             if cleaned:
+                _record_ids(prepared_ids)
                 return cleaned, usage, not head_truncated, head_truncated
             if or_drop and supports_retry_opts:
                 retry_no_tools = True
             else:
+                if or_drop:
+                    _record_ids(prepared_ids)
                 return (SUMMARY_FALLBACK if or_drop else None), usage, False, head_truncated
         except asyncio.CancelledError:
             raise
         except SummaryCutShort as cut:
-            return _handle_cut_short(cut)
+            return _handle_cut_short(cut, prepared_ids)
         except SummaryUsedToolError as exc:
             if or_drop and supports_retry_opts:
                 logger.warning("context summary called a tool; retrying once without tools: %s", exc)
@@ -1360,6 +1453,7 @@ class ContextManager:
                 return None, None, False, False
             else:
                 logger.warning("context summary failed, dropping the older span instead: %s", exc)
+                _record_ids(prepared_ids)
                 return SUMMARY_FALLBACK, None, False, head_truncated
         except (ContextOverflowError, RequestRefusedError) as exc:
             if not or_drop:
@@ -1371,6 +1465,7 @@ class ContextManager:
                 logger.warning("context summary failed; the conversation is left as it is: %s", exc)
                 return None, None, False, False
             logger.warning("context summary failed, dropping the older span instead: %s", exc)
+            _record_ids(prepared_ids)
             return SUMMARY_FALLBACK, None, False, head_truncated
 
         # Tier 2: retry once with tools disabled when model invoked a tool or returned empty text.
@@ -1384,16 +1479,19 @@ class ContextManager:
                 )
                 cleaned = extract_compaction_summary(summary)
                 if cleaned:
+                    _record_ids(prepared_ids)
                     return cleaned, usage, not head_truncated, head_truncated
+                _record_ids(prepared_ids)
                 return SUMMARY_FALLBACK, usage, False, head_truncated
             except asyncio.CancelledError:
                 raise
             except SummaryCutShort as cut:
-                return _handle_cut_short(cut)
+                return _handle_cut_short(cut, prepared_ids)
             except (ContextOverflowError, RequestRefusedError) as exc:
                 retry_overflow = exc
             except Exception as exc:  # noqa: BLE001 - fall back cleanly
                 logger.warning("no-tools context summary retry failed: %s", exc)
+                _record_ids(prepared_ids)
                 return SUMMARY_FALLBACK, None, False, head_truncated
 
         # Tier 3: summary request itself overflowed; drop oldest slice and retry once.
@@ -1409,6 +1507,7 @@ class ContextManager:
                 while start < len(prepared) - 1 and isinstance(prepared[start], ToolResultMessage):
                     start += 1
                 trimmed = prepared[start:]
+                trimmed_ids = prepared_ids[start:]
                 head_truncated = True
                 logger.warning(
                     "context summary request overflowed (%s); dropping %d oldest messages and retrying once",
@@ -1423,18 +1522,26 @@ class ContextManager:
                     )
                     cleaned = extract_compaction_summary(summary)
                     if cleaned:
+                        _record_ids(trimmed_ids)
                         return cleaned, usage, False, head_truncated
                 except asyncio.CancelledError:
                     raise
                 except SummaryCutShort as cut:
-                    return _handle_cut_short(cut)
+                    return _handle_cut_short(cut, trimmed_ids)
                 except Exception as exc:  # noqa: BLE001 - fall back cleanly
                     logger.warning("trimmed context summary retry failed: %s", exc)
             else:
                 logger.warning("context summary failed, dropping the older span instead: %s", retry_overflow)
+            _record_ids(prepared_ids)
             return SUMMARY_FALLBACK, None, False, head_truncated
 
+        _record_ids(prepared_ids)
         return SUMMARY_FALLBACK, usage, False, head_truncated
+
+
+def _is_usage_notice_row(row: Row) -> bool:
+    """Return True for ephemeral per-run host usage notices that must never enter persistent summaries."""
+    return isinstance(row.message, CustomMessage) and row.message.custom_type == "notice:usage"
 
 
 def _leaves_results_out(messages: Sequence[AgentMessage]) -> bool:
@@ -1450,18 +1557,45 @@ def _leaves_results_out(messages: Sequence[AgentMessage]) -> bool:
     return bool(repair.dropped_orphan_results or repair.dropped_duplicate_results)
 
 
-def _shrink_for_summary(region: list[Row], policy: ContextPolicy, room: int) -> tuple[list[AgentMessage], int]:
-    """Return the messages handed to the summarizer, cut to fit ``room`` tokens, and how long they are.
+def _shrink_for_summary_with_ids(
+    region: list[Row],
+    policy: ContextPolicy,
+    room: int,
+    *,
+    preserve_cache: bool = False,
+    prefix_rows: Sequence[Row] | None = None,
+) -> tuple[list[AgentMessage], int, tuple[str, ...]]:
+    """Return ``(messages, token_size, entry_ids)`` handed to the summarizer, cut to fit ``room`` tokens.
 
     The last message is never left out, whatever its length: the
-    length returned says whether what is handed over fits.
+    length returned says whether what is handed over fits. Ephemeral per-run
+    ``notice:usage`` notices are always excluded so run-scoped budget limits
+    are never persisted into summaries. When ``preserve_cache`` is True and the
+    filtered live prefix (``prefix_rows`` when given, else ``region``) already
+    fits within ``room``, returns those original messages untouched so the
+    summary request reuses the warm provider KV cache instead of busting it via
+    dropped leading pinned rows or tool-result pruning.
     """
+    if preserve_cache:
+        source_prefix = prefix_rows if prefix_rows is not None else region
+        live_prefix = [row for row in source_prefix if not _is_usage_notice_row(row)]
+        if live_prefix:
+            raw_messages = [row.message for row in live_prefix]
+            raw_total = sum(estimate_tokens(message, policy.image_tokens) for message in raw_messages)
+            if raw_total <= room:
+                return raw_messages, raw_total, tuple(row.entry_id for row in live_prefix)
     messages: list[AgentMessage] = []
+    entry_ids: list[str] = []
     for row in region:
+        if _is_usage_notice_row(row):
+            continue
         message = row.message
         if isinstance(message, ToolResultMessage):
             message = prune_result(message, policy) or message
         messages.append(message)
+        entry_ids.append(row.entry_id)
+    if not messages:
+        return [], 0, ()
     sizes = [estimate_tokens(message, policy.image_tokens) for message in messages]
     start = 0
     total = sum(sizes)
@@ -1471,5 +1605,24 @@ def _shrink_for_summary(region: list[Row], policy: ContextPolicy, room: int) -> 
     # Do not open with a tool result whose call was dropped.
     while start < len(messages) - 1 and isinstance(messages[start], ToolResultMessage):
         start += 1
-    return messages[start:], sum(sizes[start:])
+    return messages[start:], sum(sizes[start:]), tuple(entry_ids[start:])
+
+
+def _shrink_for_summary(
+    region: list[Row],
+    policy: ContextPolicy,
+    room: int,
+    *,
+    preserve_cache: bool = False,
+    prefix_rows: Sequence[Row] | None = None,
+) -> tuple[list[AgentMessage], int]:
+    """Return the messages handed to the summarizer, cut to fit ``room`` tokens, and how long they are."""
+    messages, total, _ids = _shrink_for_summary_with_ids(
+        region,
+        policy,
+        room,
+        preserve_cache=preserve_cache,
+        prefix_rows=prefix_rows,
+    )
+    return messages, total
 

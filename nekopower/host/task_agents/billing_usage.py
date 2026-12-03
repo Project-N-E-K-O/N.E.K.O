@@ -1063,6 +1063,62 @@ class BillingUsageMixin:
         except Exception:  # noqa: BLE001 - TTL observation is best effort
             logger.debug("observing prompt-cache TTL usage failed", exc_info=True)
 
+    @staticmethod
+    def _record_token_tracker_usage(
+        event: dict[str, Any],
+        *,
+        model: str,
+        call_type: str,
+    ) -> None:
+        """Forward a runtime usage event into the host ``TokenTracker`` (best-effort, non-fatal)."""
+        try:
+            fresh = max(0, int(event.get("input") or 0))
+            cache_read = max(0, int(event.get("cache_read") or 0))
+            cache_write = max(0, int(event.get("cache_write") or 0))
+            output = max(0, int(event.get("output") or 0))
+            prompt_tokens = fresh + cache_read + cache_write
+            raw_total = int(event.get("total_tokens") or 0)
+            total_tokens = raw_total if raw_total > 0 else (prompt_tokens + output)
+            if prompt_tokens <= 0 and output <= 0 and total_tokens <= 0:
+                return
+            from utils.token_tracker import TokenTracker
+
+            TokenTracker.get_instance().record(
+                model=model or "task_agent",
+                prompt_tokens=prompt_tokens,
+                completion_tokens=output,
+                total_tokens=total_tokens,
+                cached_tokens=cache_read,
+                cache_write_tokens=cache_write,
+                call_type=call_type,
+                source="nekopower",
+                success=True,
+            )
+        except Exception:  # noqa: BLE001 - token observability must never affect runtime execution
+            logger.debug("forwarding task-agent usage to TokenTracker failed", exc_info=True)
+
+    @staticmethod
+    def _record_token_tracker_error(
+        *,
+        model: str,
+        call_type: str,
+    ) -> None:
+        """Forward a failed runtime model request into the host ``TokenTracker`` (best-effort, non-fatal)."""
+        try:
+            from utils.token_tracker import TokenTracker
+
+            TokenTracker.get_instance().record(
+                model=model or "task_agent",
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                call_type=call_type,
+                source="nekopower",
+                success=False,
+            )
+        except Exception:  # noqa: BLE001 - token observability must never affect runtime execution
+            logger.debug("forwarding task-agent model error to TokenTracker failed", exc_info=True)
+
     async def _on_usage(self, session: _Session, event: dict[str, Any]) -> None:
         """Count one model request; a commission whose quota is used up fails.
 
@@ -1075,6 +1131,24 @@ class BillingUsageMixin:
         """
         is_ephemeral = bool(event.get("ephemeral"))
         is_fallback = bool(event.get("fallback"))
+        if event.get("summary"):
+            tracker_call_type = "task_agent_compact"
+        elif is_ephemeral:
+            tracker_call_type = "task_agent_ephemeral"
+        elif is_fallback:
+            tracker_call_type = "task_agent_fallback"
+        else:
+            tracker_call_type = "task_agent"
+        tracker_model = ""
+        if is_fallback:
+            tracker_model = str(getattr(session, "fallback_model", None) or "")
+        if not tracker_model and session.model is not None and len(session.model) >= 2:
+            tracker_model = str(session.model[1] or "")
+        self._record_token_tracker_usage(
+            event,
+            model=tracker_model or "task_agent",
+            call_type=tracker_call_type,
+        )
         if not event.get("summary") and not is_ephemeral and not is_fallback:
             # A copy begins its requests as the session it was copied from
             # does: what a provider keeps of the one is the other's too.

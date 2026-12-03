@@ -1091,6 +1091,19 @@ class ChannelService:
                             tools_called.append(tname)
                     elif ev_type == "model_capability":
                         await _record_model_cap(ev)
+                    elif ev_type == "model_fallback":
+                        record_err = getattr(self._task_agents, "record_dialogue_error", None)
+                        if callable(record_err):
+                            fb_from = str(ev.get("from_model") or getattr(model_cfg, "model", "") or "")
+                            if ev.get("summary"):
+                                record_err(model=fb_from, summary=True)
+                            else:
+                                record_err(model=fb_from)
+                    elif ev_type == "model_error":
+                        record_err = getattr(self._task_agents, "record_dialogue_error", None)
+                        if callable(record_err):
+                            err_model = str(ev.get("model") or getattr(model_cfg, "model", "") or "")
+                            record_err(model=err_model, summary=bool(ev.get("summary")))
                     elif ev_type == "usage":
                         in_tok = int(ev.get("input") or 0)
                         out_tok = int(ev.get("output") or 0)
@@ -1125,9 +1138,12 @@ class ChannelService:
                             context_tokens=int(ctx_tok) if isinstance(ctx_tok, int) and ctx_tok > 0 else None,
                             count_request=not is_summary,
                             base_url=getattr(model_cfg, "base_url", None),
-                            model=getattr(model_cfg, "model", None),
+                            model=str(getattr(model_cfg, "model", "") or ""),
                             request_started_at=req_started_val,
                             prefix_changed=prefix_changed_val,
+                            summary=is_summary,
+                            fallback=bool(ev.get("fallback")),
+                            fallback_model=str(getattr(getattr(model_cfg, "fallback_model", None), "model", "") or ""),
                         )
                         if is_first_counted_usage:
                             first_counted_usage_seen = True
@@ -1153,7 +1169,18 @@ class ChannelService:
                         error_reason = str(ev.get("reason") or ev.get("message") or "rejected")
                         return
                     elif ev_type == "ended":
+                        from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
+
                         ended_reason = str(ev.get("reason") or "completed")
+                        if (
+                            ended_reason == "error"
+                            and ev.get("error") != PROCESS_EXITED_ERROR
+                            and (ev.get("model_error") is True or ev.get("stop_reason") == "error")
+                        ):
+                            record_err = getattr(self._task_agents, "record_dialogue_error", None)
+                            if callable(record_err):
+                                err_model = str(ev.get("error_model") or getattr(model_cfg, "model", "") or "")
+                                record_err(model=err_model)
                         raw_stop_reason = ev.get("stop_reason")
                         ended_stop_reason = str(raw_stop_reason) if isinstance(raw_stop_reason, str) else None
                         raw_ended_text = ev.get("text")
