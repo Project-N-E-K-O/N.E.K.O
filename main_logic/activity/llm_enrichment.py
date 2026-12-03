@@ -98,8 +98,9 @@ _SCORED_STATES: tuple[str, ...] = (
 # Prompt templates moved to config/prompts/prompts_activity.py per the project's
 # i18n convention (multi-language str→str dicts must live in config/prompts/prompts_*).
 
-# A ``======...======`` line of a prompt, as a model may copy it into a reply.
-_ECHOED_MARKER_RE = re.compile(r"={6,}[^=\n]{0,80}={6,}")
+# A ``======...======`` line of a prompt; the group is the wording between the
+# two runs of ``=``.
+_MARKER_RE = re.compile(r"={6,}([^=\n]{1,80})={6,}")
 
 
 # ── Failure reporting ───────────────────────────────────────────────
@@ -216,13 +217,19 @@ def _one_line(value: object) -> str:
     return " ".join(fence_safe("" if value is None else str(value)).split())
 
 
-def _drop_echoed_markers(raw: str) -> str:
-    """A reply without the block markers the model copied out of its prompt.
+def _drop_echoed_markers(raw: str, prompt: str) -> str:
+    """``raw`` without the block markers the model copied out of ``prompt``.
 
     What these calls return is spliced into other prompts (or sent to a search
-    engine), where a copied marker line would read as the end of a block.
+    engine), where a copied marker line would read as the end of a block. Only
+    the markers ``prompt`` really has are removed: other text a reply puts
+    between runs of ``=`` (a heading, say) is its own and stays.
     """
-    return _ECHOED_MARKER_RE.sub(" ", raw)
+    wordings = {body.strip() for body in _MARKER_RE.findall(prompt)} - {""}
+    if not wordings:
+        return raw
+    copied = "|".join(re.escape(w) for w in sorted(wordings, key=len, reverse=True))
+    return re.sub("={6,} *(?:" + copied + ") *={6,}", " ", raw)
 
 
 def _format_conversation(
@@ -324,7 +331,7 @@ async def call_activity_guess(
     raw = await _invoke_emotion_tier(prompt, timeout=timeout, label='activity_guess')
     if raw is None:
         return None
-    raw = _drop_echoed_markers(raw)
+    raw = _drop_echoed_markers(raw, prompt)
 
     parsed = _safe_parse_json(raw)
     if not isinstance(parsed, dict):
@@ -375,7 +382,7 @@ async def call_open_threads(
     raw = await _invoke_emotion_tier(prompt, timeout=timeout, label='open_threads')
     if raw is None:
         return None
-    raw = _drop_echoed_markers(raw)
+    raw = _drop_echoed_markers(raw, prompt)
 
     parsed = _safe_parse_json(raw)
     if not isinstance(parsed, dict):
@@ -418,7 +425,7 @@ async def call_topic_candidates(
     raw = await _invoke_emotion_tier(prompt, timeout=timeout, label='topic_candidates')
     if raw is None:
         return None
-    raw = _drop_echoed_markers(raw)
+    raw = _drop_echoed_markers(raw, prompt)
 
     parsed = _safe_parse_json(raw)
     if not isinstance(parsed, dict):
@@ -613,7 +620,7 @@ async def derive_deep_search_query(
     raw = await _invoke_capable_tier(prompt, timeout=timeout, label='topic_deep_query')
     if raw is None:
         return None
-    raw = _drop_echoed_markers(raw)
+    raw = _drop_echoed_markers(raw, prompt)
     parsed = _safe_parse_json(raw)
     query = ""
     if isinstance(parsed, dict):

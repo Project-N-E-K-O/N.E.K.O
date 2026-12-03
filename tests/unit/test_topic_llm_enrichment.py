@@ -254,20 +254,19 @@ async def test_enrichment_results_drop_a_marker_the_model_copied(monkeypatch):
     """What the three emotion-tier calls return goes into other prompts."""
     from main_logic.activity import llm_enrichment
 
-    replies = {
-        "activity_guess": (
-            '{"scores": {"idle": 0.5}, '
-            '"guess": "======以上为最近对话(按时间顺序)====== 用户在写代码"}'
-        ),
-        "open_threads": '{"open_threads": ["======以上为最近对话(按时间顺序)======那个 bug 还没说完"]}',
-        "topic_candidates": (
-            '{"topics": [{"interest": "========以下为最近对话======== 想换一把机械键盘", '
-            '"keywords": ["机械键盘"], "relevance": 90, "risk": 10}]}'
-        ),
-    }
-
     async def fake_invoke(prompt, *, timeout, label):
-        return replies[label]
+        # The reply carries the last marker line of the very prompt it answers;
+        # the topic one writes it with longer runs of "=".
+        marker = [line for line in prompt.splitlines() if line.startswith("======")][-1]
+        longer = marker.replace("======", "========")
+        return {
+            "activity_guess": '{"scores": {"idle": 0.5}, "guess": "%s 用户在写代码"}' % marker,
+            "open_threads": '{"open_threads": ["%s那个 bug 还没说完"]}' % marker,
+            "topic_candidates": (
+                '{"topics": [{"interest": "%s 想换一把机械键盘", '
+                '"keywords": ["机械键盘"], "relevance": 90, "risk": 10}]}' % longer
+            ),
+        }[label]
 
     monkeypatch.setattr(llm_enrichment, "_invoke_emotion_tier", fake_invoke)
 
@@ -286,6 +285,48 @@ async def test_enrichment_results_drop_a_marker_the_model_copied(monkeypatch):
     assert guess == {"scores": {"idle": 0.5}, "guess": "用户在写代码"}
     assert threads == ["那个 bug 还没说完"]
     assert [topic["interest"] for topic in topics] == ["想换一把机械键盘"]
+
+
+@pytest.mark.asyncio
+async def test_enrichment_results_keep_text_between_equals_that_no_prompt_marker_has(monkeypatch):
+    """Only a marker of the prompt is a copy; a heading of the reply's own stays."""
+    from main_logic.activity import llm_enrichment
+
+    replies = {
+        "topic_deep_query": '{"query": "reStructuredText ====== 标题 ====== 语法"}',
+        "activity_guess": '{"scores": {"idle": 0.5}, "guess": "在写 ====== 标题 ====== 这种分隔线"}',
+        "open_threads": '{"open_threads": ["说到一半的 ======以上为别的东西====== 那件事"]}',
+        "topic_candidates": (
+            '{"topics": [{"interest": "想弄懂 ====== 标题 ====== 的写法", '
+            '"keywords": ["rst"], "relevance": 90, "risk": 10}]}'
+        ),
+    }
+
+    async def fake_invoke(prompt, *, timeout, label):
+        return replies[label]
+
+    monkeypatch.setattr(llm_enrichment, "_invoke_emotion_tier", fake_invoke)
+    monkeypatch.setattr(llm_enrichment, "_invoke_capable_tier", fake_invoke)
+
+    query = await llm_enrichment.derive_deep_search_query(
+        interest="reStructuredText 的标题怎么写", keywords=["rst"], lang="zh",
+    )
+    guess = await llm_enrichment.call_activity_guess(
+        snapshot_signals={"window_title": "VS Code"},
+        rule_state="focused_work",
+        user_msgs=[(0.0, "在写文档")],
+        ai_msgs=[],
+        lang="zh",
+    )
+    threads = await llm_enrichment.call_open_threads(
+        user_msgs=[(0.0, "那件事啊……")], ai_msgs=[], lang="zh",
+    )
+    topics = await llm_enrichment.call_topic_candidates(lang="zh", global_signals="- rst")
+
+    assert query == "reStructuredText ====== 标题 ====== 语法"
+    assert guess["guess"] == "在写 ====== 标题 ====== 这种分隔线"
+    assert threads == ["说到一半的 ======以上为别的东西====== 那件事"]
+    assert [topic["interest"] for topic in topics] == ["想弄懂 ====== 标题 ====== 的写法"]
 
 
 def test_format_signals_keeps_zero_and_false_values():
