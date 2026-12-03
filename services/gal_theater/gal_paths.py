@@ -10,7 +10,6 @@ Every location can be overridden by an environment variable; the router
   NEKO_GAL_UPSTREAM   main app address (default http://127.0.0.1:48911)
   NEKO_GAL_USER_ROOT  main app user storage root (read-only: core_config.json)
   NEKO_GAL_GEN_IMG    generated backgrounds / illustrations / music (served at /static/vn/assets/gen/)
-  NEKO_GAL_CAST_IMG   character reference sheets (served at /static/vn/assets/cast/)
   NEKO_GAL_ACE_*      ACE-Step environment of the music_synth plugin; empty means no scene music
 """
 import os
@@ -30,10 +29,8 @@ NEKO_SRC = _env('NEKO_GAL_NEKO_SRC', os.path.dirname(os.path.dirname(_HERE)))
 UPSTREAM = _env('NEKO_GAL_UPSTREAM', 'http://127.0.0.1:48911')
 # Main app user storage root (read-only); passed in by the router (ConfigManager.app_docs_dir).
 USER_ROOT = _env('NEKO_GAL_USER_ROOT', '')
-# Generated media and character reference sheets are user data; the router mounts
-# these two directories at /static/vn/assets/gen and /static/vn/assets/cast.
+# Generated media is user data; the router mounts this directory at /static/vn/assets/gen.
 GEN_IMG = _env('NEKO_GAL_GEN_IMG', os.path.join(DATA, 'images', 'gen'))
-CAST_IMG = _env('NEKO_GAL_CAST_IMG', os.path.join(DATA, 'images', 'cast'))
 
 # Scene music uses the ACE-Step environment of the music_synth plugin. The router looks
 # the plugin up and passes these in; when it is missing they stay empty and music is off.
@@ -42,6 +39,13 @@ ACE_PLUGIN_DIR = _env('NEKO_GAL_ACE_PLUGIN', '')
 ACE_WORKER = os.path.join(ACE_PLUGIN_DIR, 'workers', 'ace_worker.py') if ACE_PLUGIN_DIR else ''
 ACE_ROOT = _env('NEKO_GAL_ACE_ROOT', '')
 ACE_WORK = _env('NEKO_GAL_ACE_WORK', os.path.join(DATA, 'scene_bgm'))
+
+
+def ensure_main_app_importable():
+    """Put the main app source root on sys.path (the child runs with -I from source)."""
+    import sys
+    if NEKO_SRC and NEKO_SRC not in sys.path:
+        sys.path.insert(0, NEKO_SRC)
 
 
 def use_system_proxy():

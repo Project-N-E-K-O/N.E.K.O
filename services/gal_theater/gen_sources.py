@@ -6,6 +6,8 @@
     api     the image API set under the main app's API settings (only when it is configured)
     upload  no generation (kept as a valid stored value)
   Music:
+    off     default: nothing is composed until the user agrees once (local GPU, about
+            16 GB of commit memory, and up to three scene-card requests to the chat model)
     plugin  compose per scene with the music_synth plugin (only when it is installed)
     upload  no generation (kept as a valid stored value)
     none    no generated music
@@ -15,7 +17,9 @@
 
 The choice is stored in sources.json in the service data directory. Every render /
 compose entry point checks it through source_allows(), so nothing is generated
-behind the user's back.
+behind the user's back. Image availability is resolved exactly like the main app's
+image generation (ConfigManager.get_model_api_config('image')), so "available" here
+and the gate in utils.image_generation agree.
 """
 from __future__ import annotations
 
@@ -23,20 +27,25 @@ import json
 import os
 import threading
 
-import gal_paths
-import gen_scene_media as GSM
+if __package__:
+    from . import gal_paths
+    from . import gen_scene_media as GSM
+else:   # run from source as a script: siblings are top-level modules
+    import gal_paths
+    import gen_scene_media as GSM
 
 PREFS_FILE = os.path.join(gal_paths.DATA, 'sources.json')
-CHOICES = {'image': ('off', 'api', 'upload'), 'music': ('plugin', 'upload', 'none')}
-# Images default to off: scene text and lines go to an external, paid service only after
-# the user agreed once (the curtain asks before its first request; see gal-curtain.js).
-DEFAULTS = {'image': 'off', 'music': 'plugin'}
+CHOICES = {'image': ('off', 'api', 'upload'), 'music': ('off', 'plugin', 'upload', 'none')}
+# Both default to off: scene text and lines go to an external, paid image service, and
+# music uses the local GPU plus chat-model requests, only after the user agreed once
+# (the curtain asks before its first request; see gal-curtain.js).
+DEFAULTS = {'image': 'off', 'music': 'off'}
 MAX_BYTES = {'image': 12 * 1024 * 1024, 'audio': 25 * 1024 * 1024}
 _lock = threading.Lock()
 
 
 class SourcesMixin(object):
-    """Mixin for GenService; uses SceneMediaMixin._image_config."""
+    """Mixin for GenService; uses GenService.config_manager()."""
 
     def _sources_prefs(self):
         try:
@@ -50,22 +59,17 @@ class SourcesMixin(object):
         for k, opts in CHOICES.items():
             if d.get(k) in opts:
                 out[k] = d[k]
-        out['setup_done'] = d.get('setup_done') is True
         return out
 
     def _image_status(self):
+        """Availability of the image API, from the same resolution generate_image uses."""
         try:
-            cfg = self._image_config()
-            from urllib.parse import urlparse
-            return {'available': True, 'model': cfg.get('model'), 'host': urlparse(cfg.get('base') or '').hostname or ''}
-        except Exception as e:  # noqa: BLE001
-            r = str(e)
-            why = {'image_custom_api_disabled': '主程序「API 设置」里关掉了自定义 API',
-                   'image_not_configured': '主程序「API 设置」里还没填图像接口',
-                   'image_config_incomplete': '主程序的图像接口没填完整（地址 / 模型 / 密钥）'}.get(r)
-            if not why and r.startswith('image_provider_unsupported'):
-                why = '主程序选的图像服务这里还不支持（请在 API 设置里选「OpenAI」或「自定义（OpenAI 兼容）」）'
-            return {'available': False, 'reason': r, 'why': why or r}
+            cfg = GSM.resolve_image_settings(self.config_manager())
+        except GSM.ImageUnavailable as e:
+            return {'available': False, 'reason': e.code, 'why': GSM.image_why(e.code)}
+        from urllib.parse import urlparse
+        return {'available': True, 'provider': cfg.get('provider'), 'model': cfg.get('model'),
+                'host': urlparse(cfg.get('base_url') or '').hostname or ''}
 
     @staticmethod
     def _music_status():
@@ -86,7 +90,7 @@ class SourcesMixin(object):
 
     def sources_get(self):
         p = self._sources_prefs()
-        return 200, {'ok': True, 'image': p['image'], 'music': p['music'], 'setup_done': p['setup_done'],
+        return 200, {'ok': True, 'image': p['image'], 'music': p['music'],
                      'status': {'image': self._image_status(), 'music': self._music_status()},
                      'effective': {'image': self.source_allows('image'), 'music': self.source_allows('music')}}
 
@@ -99,8 +103,6 @@ class SourcesMixin(object):
                 if v not in opts:
                     return 400, {'ok': False, 'reason': 'bad_%s' % k}
                 p[k] = v
-        if payload.get('setup_done') is True:
-            p['setup_done'] = True
         with _lock:
             os.makedirs(os.path.dirname(PREFS_FILE), exist_ok=True)
             tmp = PREFS_FILE + '.tmp'

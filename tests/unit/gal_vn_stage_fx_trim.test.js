@@ -1,0 +1,80 @@
+// The trimmed stage effects: vn-director keeps inferEmotion / sceneEnv only, presets.json keeps
+// the filter / particle ids sceneEnv can produce, and vn-stage-fx.js fetches the catalog with the
+// asset version instead of cache:'no-store'.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const projectRoot = path.resolve(__dirname, '..', '..');
+const stageDir = path.join(projectRoot, 'static', 'gal', 'stage');
+const director = require(path.join(stageDir, 'vn-director.js'));
+const presetsText = fs.readFileSync(path.join(stageDir, 'presets.json'), 'utf8');
+const presets = JSON.parse(presetsText);
+const fxSource = fs.readFileSync(path.join(stageDir, 'vn-stage-fx.js'), 'utf8');
+
+test('director exports only what the stage uses', () => {
+    assert.deepEqual(Object.keys(director).sort(), ['inferEmotion', 'sceneEnv']);
+    const env = director.sceneEnv({ setting: '天台', time: '深夜', weather: '雪', mood: '寂寞' });
+    assert.equal(env.why, undefined);
+    assert.equal(env.filter, 'night');
+    assert.equal(env.particles, 'snow');
+});
+
+test('presets cover every filter / particle id sceneEnv can produce', () => {
+    const filters = new Set(presets.categories.filter.map((p) => p.id));
+    const particles = new Set(presets.categories.particles.map((p) => p.id));
+    assert.deepEqual(Object.keys(presets.categories).sort(), ['filter', 'particles']);
+    const settings = ['教室', '天台', '车站屋檐下', '家里', '公园', 'classroom', '屋上', 'bedroom', 'street', ''];
+    const times = ['夜', '黄昏', '早上', 'dusk', 'night', ''];
+    const weathers = ['雨', '大雨', '雪', '樱花', '落叶', '萤火虫', '晴', 'rain', 'snow', ''];
+    const moods = ['回忆', '梦', '紧张', '伤感', '告白', '日常', 'tense', 'date', ''];
+    let n = 0;
+    for (const setting of settings) for (const time of times) for (const weather of weathers) for (const mood of moods) {
+        const env = director.sceneEnv({ setting, time, weather, mood });
+        assert.ok(filters.has(env.filter), 'filter ' + env.filter);
+        assert.ok(particles.has(env.particles), 'particles ' + env.particles);
+        n++;
+    }
+    assert.ok(n > 1000);
+    assert.ok(filters.has('none') && particles.has('none'));
+});
+
+test('stage fx fetches the catalog with the asset version and applies presets', async () => {
+    const fetches = [];
+    const nodes = {};
+    const el = (id) => ({ id, style: { setProperty() {} }, classList: { toggle() {}, add() {}, remove() {} },
+        setAttribute() {}, removeAttribute() {}, getAttribute: () => null,
+        getContext: () => ({ setTransform() {}, clearRect() {} }) });
+    const window = {
+        addEventListener() {}, dispatchEvent() {}, innerWidth: 800, innerHeight: 600, devicePixelRatio: 1,
+    };
+    const context = vm.createContext({
+        window,
+        document: {
+            currentScript: { src: 'http://127.0.0.1/static/gal/stage/vn-stage-fx.js?v=abc123' },
+            getElementById: (id) => nodes[id] || null,
+            createElement: () => el(),
+            body: { appendChild(n) { if (n.id) nodes[n.id] = n; } },
+        },
+        CustomEvent: function CustomEvent() {},
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame() {},
+        fetch(url, opts) { fetches.push({ url, opts }); return Promise.resolve({ ok: true, json: async () => JSON.parse(presetsText) }); },
+    });
+    nodes['live2d-container'] = el('live2d-container');
+    vm.runInContext(fxSource, context);
+    await window.DemoVNStageFX.ready;
+    assert.deepEqual(fetches.map((f) => f.url), ['/static/gal/stage/presets.json?v=abc123']);
+    assert.equal(fetches[0].opts, undefined);
+    const fx = window.DemoVNStageFX;
+    assert.equal(fx.filter('night', 0), true);
+    assert.equal(nodes['live2d-container'].style.filter, 'brightness(0.9) saturate(0.92)');
+    assert.equal(fx.particles('rain', 'back'), true);
+    assert.equal(fx.state().particles, 'rain');
+    assert.equal(fx.filter('horror'), false);
+    assert.equal(fx.state().lastError, 'unknown filter: horror');
+    fx.clear();
+    assert.deepEqual([fx.state().filter, fx.state().particles], ['none', 'none']);
+});

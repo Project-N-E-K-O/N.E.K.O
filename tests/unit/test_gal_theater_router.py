@@ -71,6 +71,77 @@ def test_get_is_forwarded_with_the_service_token_without_origin(client):
     assert fwd['headers'][gtr._TOKEN_HEADER] == gtr._HOST_TOKEN
 
 
+def test_same_origin_page_get_without_origin_is_forwarded(client):
+    # A page's fetch() GET carries Sec-Fetch-Site: same-origin and usually no Origin.
+    c, calls = client
+    r = c.get('/theater-gen/sources', headers={'Sec-Fetch-Site': 'same-origin'})
+    assert r.status_code == 200 and calls['ensure'] == 1
+    [fwd] = calls['forward']
+    # Nothing the page did not send is added: a GET is forwarded without a Content-Type.
+    assert 'Content-Type' not in fwd['headers']
+
+
+@pytest.mark.parametrize('headers', [
+    {'Sec-Fetch-Site': 'cross-site'},
+    {'Sec-Fetch-Site': 'same-site'},                       # another port on localhost
+    {'Origin': 'https://evil.example'},
+    {'Referer': 'https://evil.example/page'},
+    {'Sec-Fetch-Site': 'cross-site', 'Referer': 'http://testserver/'},
+])
+def test_get_from_a_foreign_page_cannot_start_the_service(client, headers):
+    c, calls = client
+    r = c.get('/theater-gen/health', headers=headers)
+    assert r.status_code == 403 and r.json()['reason'] == 'csrf_validation_failed'
+    assert calls['ensure'] == 0 and calls['forward'] == []
+
+
+def test_get_fallback_rule_without_the_shared_helper(client, monkeypatch):
+    import main_routers.local_access as local_access
+
+    def boom(request, **kwargs):
+        raise RuntimeError('unavailable')
+
+    monkeypatch.setattr(local_access, 'validate_local_browser_request', boom)
+    c, calls = client
+    assert c.get('/theater-gen/sources', headers={'Sec-Fetch-Site': 'same-origin'}).status_code == 200
+    assert c.get('/theater-gen/sources', headers={'Sec-Fetch-Site': 'cross-site'}).status_code == 403
+    assert c.get('/theater-gen/sources', headers={'Origin': 'https://evil.example'}).status_code == 403
+    assert len(calls['forward']) == 1
+
+
+def test_page_content_type_is_passed_through(client):
+    c, calls = client
+    r = c.post('/theater-gen/sources', content=b'{}', headers={'Origin': 'http://testserver',
+                                                              'Content-Type': 'text/plain'})
+    assert r.status_code == 200
+    # The service, not the router, decides that text/plain is not JSON.
+    assert calls['forward'][0]['headers']['Content-Type'] == 'text/plain'
+
+
+def test_cast_mount_is_gone(tmp_path, monkeypatch):
+    monkeypatch.setattr(gtr, '_data_root', lambda: tmp_path)
+    app = FastAPI()
+    gtr.register_gal_theater(app)
+    paths = {getattr(route, 'path', '') for route in app.routes}
+    assert '/static/vn/assets/gen' in paths and '/static/vn/assets/cast' not in paths
+
+
+def test_music_python_default_is_platform_aware(tmp_path, monkeypatch):
+    plugin = tmp_path / '.neko-plugin-installations' / 'plugins' / 'music_synth'
+    (plugin / 'workers').mkdir(parents=True)
+    (plugin / 'workers' / 'ace_worker.py').write_text('', encoding='utf-8')
+    (plugin / 'data').mkdir()
+    compute = tmp_path / 'compute'
+    (compute / 'acestep').mkdir(parents=True)
+    rel = ('Scripts', 'python.exe') if gtr.os.name == 'nt' else ('bin', 'python')
+    py = compute / 'envs' / 'ddsp' / rel[0] / rel[1]
+    py.parent.mkdir(parents=True)
+    py.write_text('', encoding='utf-8')
+    (plugin / 'data' / 'config.json').write_text('{"compute_root": "%s"}' % compute.as_posix(), encoding='utf-8')
+    monkeypatch.setattr(gtr, '_user_root', lambda: str(tmp_path))
+    assert gtr._music_synth_env()['NEKO_GAL_ACE_PY'] == str(py)
+
+
 def test_path_traversal_is_refused(client):
     c, calls = client
     r = c.get('/theater-gen/%2e%2e/secret')

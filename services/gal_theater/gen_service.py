@@ -26,46 +26,28 @@ import hmac
 import json
 import os
 import re
-import socket
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-# The service modules import each other as top-level names (gal_paths, gen_sources ...).
-# In a packaged build they live in the compiled ``services.gal_theater`` package, so
-# alias those names before the sibling imports below; from source the directory is
-# simply put on sys.path.
-if '__compiled__' in globals() or getattr(sys, 'frozen', False):
-    import importlib.abc as _iabc
-    import importlib.util as _iutil
-
-    _SIBLINGS = frozenset(('gal_paths', 'gen_image_quality', 'gen_scene_media', 'gen_expr_binding',
-                           'gen_sources'))
-
-    class _SiblingAlias(_iabc.MetaPathFinder, _iabc.Loader):
-        """Resolve a bare sibling name to the compiled services.gal_theater module."""
-
-        def find_spec(self, name, path=None, target=None):
-            return _iutil.spec_from_loader(name, self) if name in _SIBLINGS else None
-
-        def create_module(self, spec):
-            import importlib
-            return importlib.import_module('services.gal_theater.' + spec.name)
-
-        def exec_module(self, module):
-            pass
-
-    sys.meta_path.insert(0, _SiblingAlias())
+# Imported as services.gal_theater.gen_service (packaged launcher, tests) the siblings
+# come from the package; run from source as a script (python -I gen_service.py) they are
+# top-level modules next to this file.
+if __package__:
+    from . import gal_paths
+    from . import gen_scene_media
+    from .gen_expr_binding import ExprBindingMixin
+    from .gen_scene_media import SceneCGMixin, SceneMediaMixin
+    from .gen_sources import SourcesMixin
 else:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-
-import gal_paths  # noqa: E402
-from gen_expr_binding import ExprBindingMixin  # noqa: E402
-from gen_scene_media import SceneCGMixin, SceneMediaMixin  # noqa: E402
-from gen_sources import SourcesMixin  # noqa: E402
+    import gal_paths  # noqa: E402
+    import gen_scene_media  # noqa: E402
+    from gen_expr_binding import ExprBindingMixin  # noqa: E402
+    from gen_scene_media import SceneCGMixin, SceneMediaMixin  # noqa: E402
+    from gen_sources import SourcesMixin  # noqa: E402
 
 BIND_HOST = '127.0.0.1'
 DEFAULT_PORT = 0   # 0 = let the OS pick a free port (written to --port-file)
@@ -95,7 +77,7 @@ def _json_bytes(obj):
 def host_of(base_url):
     """Hostname of base_url only (for /health; never the full URL)."""
     try:
-        return urllib.request.urlparse(str(base_url)).hostname or None
+        return urllib.parse.urlparse(str(base_url)).hostname or None
     except Exception:  # noqa: BLE001
         return None
 
@@ -114,6 +96,7 @@ class GenService(SourcesMixin, SceneMediaMixin, SceneCGMixin, ExprBindingMixin):
         self.upstream = upstream.rstrip('/')
         self.log = logger or (lambda line: None)
         self.lock = threading.RLock()
+        self._cm = None
         self._model_config = None
         # In-memory snapshot of the user's model and names; never written anywhere.
         self._user_profile = None
@@ -125,12 +108,15 @@ class GenService(SourcesMixin, SceneMediaMixin, SceneCGMixin, ExprBindingMixin):
         The API key stays in _model_config (memory only); the profile keeps the model name,
         host and names for /health and illustration prompts.
         """
-        if NEKO_SRC not in sys.path:
-            sys.path.insert(0, NEKO_SRC)
+        with self.lock:   # main() captures in the background while requests may capture lazily
+            return self._capture_user_profile()
+
+    def _capture_user_profile(self):
+        gal_paths.ensure_main_app_importable()
         profile = {'catgirl_name': None, 'player_name': None,
                    'model': None, 'host': None, 'model_configured': False}
         model_config = None
-        cm = self.make_config_manager()
+        cm = self.config_manager()
         try:
             config = cm.get_model_api_config(self.model_slot) or {}
         except Exception:  # noqa: BLE001
@@ -154,17 +140,26 @@ class GenService(SourcesMixin, SceneMediaMixin, SceneCGMixin, ExprBindingMixin):
         return dict(profile)
 
     def authoring_names(self):
-        """Character / player names from the in-memory snapshot."""
+        """Character / player names from the in-memory snapshot ('' when unknown).
+
+        An unknown name stays empty: no placeholder enters cache keys or prompts.
+        """
         profile = self._user_profile or {}
-        return {'catgirl_name': profile.get('catgirl_name') or '角色',
-                'player_name': profile.get('player_name') or '你'}
+        return {'catgirl_name': profile.get('catgirl_name') or '',
+                'player_name': profile.get('player_name') or ''}
 
     def make_config_manager(self):
         """ConfigManager of the main app (replaceable in tests)."""
-        if NEKO_SRC not in sys.path:
-            sys.path.insert(0, NEKO_SRC)
+        gal_paths.ensure_main_app_importable()
         from utils.config_manager import ConfigManager
         return ConfigManager()
+
+    def config_manager(self):
+        """The one ConfigManager this service uses (created on first use)."""
+        with self.lock:
+            if self._cm is None:
+                self._cm = self.make_config_manager()
+            return self._cm
 
     def health(self):
         profile = self._user_profile or {}
@@ -206,63 +201,58 @@ class GenService(SourcesMixin, SceneMediaMixin, SceneCGMixin, ExprBindingMixin):
         raise last_err
 
     def _call_real_model_raw(self, messages, **options):
+        """One request through the repo's chat client (utils.llm_client.create_chat_llm).
+
+        Provider specifics (thinking switches via MODELS_EXTRA_BODY_MAP, the token-limit
+        field via get_token_limit_field, Anthropic endpoints) are resolved there. No SDK
+        retries: 429 is retried by _call_real_model's gate. Errors become
+        RuntimeError('model_http_<status>' / 'model_timeout' / 'model_unreachable' /
+        'model_bad_response'); prompts and keys are never logged.
+        """
         config = self._model_config
         if not config:
             raise RuntimeError('model_not_configured')
-        payload = {
-            'model': config['model'],
-            'messages': [{'role': m.get('role'), 'content': m.get('content')} for m in messages],
-        }
-        if options.get('max_tokens'):
-            payload['max_tokens'] = min(int(options['max_tokens']), self.max_output_tokens)
-        if options.get('response_format'):
-            payload['response_format'] = options['response_format']
-        # Pass thinking={"type": "disabled"} through: otherwise reasoning models spend the
-        # whole output budget on reasoning and the JSON comes back truncated.
-        if isinstance(options.get('thinking'), dict):
-            payload['thinking'] = options['thinking']
-
-        url = config['base_url'].rstrip('/') + '/chat/completions'
-        # Some providers sit behind Cloudflare, which rejects the default Python-urllib UA.
-        headers = {'Content-Type': 'application/json', 'User-Agent': 'NEKO-Theater/1.0'}
-        if config.get('api_key'):
-            headers['Authorization'] = 'Bearer ' + config['api_key']
-        request = urllib.request.Request(url, data=_json_bytes(payload), headers=headers, method='POST')
+        gal_paths.ensure_main_app_importable()
+        from utils.llm_client import create_chat_llm
+        max_tokens = min(int(options.get('max_tokens') or self.max_output_tokens), self.max_output_tokens)
+        payload = [{'role': m.get('role'), 'content': m.get('content')} for m in messages]
+        client = None
         try:
-            with urllib.request.urlopen(request, timeout=180) as resp:
-                body = json.loads(resp.read().decode('utf-8', 'replace'))
-        except urllib.error.HTTPError as e:
-            # Log the provider's error type (never the prompt): a 451 is content moderation.
-            try:
-                kind = (json.loads(e.read().decode('utf-8', 'replace')[:300]).get('error') or {}).get('type')
-            except Exception:  # noqa: BLE001
-                kind = None
-            self.log('model http %s%s' % (e.code, (' (%s)' % kind) if kind else ''))
-            raise RuntimeError('model_http_%s' % e.code)
-        except (TimeoutError, socket.timeout):
-            raise RuntimeError('model_timeout')
-        except urllib.error.URLError as e:
-            if 'timed out' in str(getattr(e, 'reason', '')):
-                raise RuntimeError('model_timeout')
-            raise RuntimeError('model_unreachable')
-        except OSError:
-            raise RuntimeError('model_unreachable')
-        except ValueError:
+            client = create_chat_llm(model=config['model'], base_url=config['base_url'],
+                                     # A keyless endpoint must not inherit a process-wide key.
+                                     api_key=config.get('api_key') or '',
+                                     provider_type=config.get('provider_type'),
+                                     max_completion_tokens=max_tokens, timeout=180, max_retries=0)
+            # Inputs are length-capped at the HTTP entry points (scene text <= 600 chars,
+            # lines <= 120 chars, shot / reason <= 300 chars), and the system prompts are constants.
+            response = client.invoke(payload)  # noqa: LLM_INPUT_BUDGET
+        except Exception as error:  # noqa: BLE001
+            name, status = type(error).__name__, getattr(error, 'status_code', None)
+            if isinstance(status, int):
+                self.log('model http %s (%s)' % (status, name))
+                raise RuntimeError('model_http_%s' % status) from None
+            if isinstance(error, TimeoutError) or 'Timeout' in name:
+                raise RuntimeError('model_timeout') from None
+            if 'Connection' in name or isinstance(error, OSError):
+                raise RuntimeError('model_unreachable') from None
+            self.log('model call failed (%s)' % name)
+            raise RuntimeError('model_bad_response') from None
+        finally:
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        content = getattr(response, 'content', None)
+        if content is not None and not isinstance(content, str):
             raise RuntimeError('model_bad_response')
-
-        # Valid JSON of the wrong shape (e.g. {"choices": [null]}) is a bad response too.
-        choices = (body.get('choices') or []) if isinstance(body, dict) else None
-        if not isinstance(choices, list) or choices and not (
-                isinstance(choices[0], dict) and isinstance(choices[0].get('message') or {}, dict)):
-            raise RuntimeError('model_bad_response')
-        content = (choices[0].get('message') or {}).get('content') if choices else ''
-        usage = body.get('usage') or {}
-        if not isinstance(usage, dict):
-            usage = {}
+        meta = getattr(response, 'response_metadata', None) or {}
+        usage = meta.get('token_usage') if isinstance(meta, dict) else None
+        usage = usage if isinstance(usage, dict) else {}
         reply_usage = {k: usage.get(k) for k in ('prompt_tokens', 'completion_tokens', 'total_tokens')
                        if isinstance(usage.get(k), int)}
-        reply = _Reply(content or '', body.get('model') or config['model'], reply_usage)
-        reply.finish_reason = choices[0].get('finish_reason') if choices else None
+        reply = _Reply(content or '', config['model'], reply_usage)
+        reply.finish_reason = meta.get('finish_reason') if isinstance(meta, dict) else None
         return reply
 
 
@@ -285,7 +275,9 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _authorized(self):
-        if not SERVICE_TOKEN or not hmac.compare_digest(self.headers.get(TOKEN_HEADER, ''), SERVICE_TOKEN):
+        # Compared as bytes: compare_digest raises TypeError on non-ASCII str input.
+        got = (self.headers.get(TOKEN_HEADER) or '').encode('utf-8', 'surrogateescape')
+        if not SERVICE_TOKEN or not hmac.compare_digest(got, SERVICE_TOKEN.encode('utf-8')):
             self._json(403, {'ok': False, 'reason': 'forbidden'})
             return False
         return True
@@ -427,6 +419,7 @@ def main(argv=None):
 
     def _parent_gone(mechanism):
         say('gen_service: main app is gone (%s), exiting' % mechanism)
+        gen_scene_media.kill_children()   # ACE / ffmpeg must not keep the GPU busy
         os._exit(0)   # serve_forever may be mid-request; nothing here needs a graceful flush
     # Armed first, so a main app that dies while we are still starting is noticed too.
     _watch_parent(args.parent_pid, _parent_gone)
@@ -440,25 +433,32 @@ def main(argv=None):
         upstream=args.upstream,
         logger=None if args.quiet else say,
     )
-    try:
-        service.capture_user_profile()
-    except Exception as e:  # noqa: BLE001  - retried lazily on the first model call
-        say('gen_service: model config unavailable (%s)' % type(e).__name__)
-
+    # Bind and publish the port first: the parent waits for the port file, and reading the
+    # user's config (ConfigManager, services.theater) can take long on a cold start.
     server = GenServer((BIND_HOST, args.port), service, log_sink=None if args.quiet else say)
     host, port = server.server_address[:2]
     if args.port_file:
         # Port 0 asks the OS for a free port; the parent reads it from here.
-        with open(args.port_file, 'w', encoding='utf-8') as f:
+        tmp = args.port_file + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
             f.write(str(port))
+        os.replace(tmp, args.port_file)   # never a half-written port
     say('gen_service listening on http://%s:%d  model_calls=%s'
         % (host, port, 'allowed' if args.allow_model_calls else 'blocked'))
+
+    def _capture():
+        try:
+            service.capture_user_profile()
+        except Exception as e:  # noqa: BLE001  - retried lazily on the first model call
+            say('gen_service: model config unavailable (%s)' % type(e).__name__)
+    threading.Thread(target=_capture, name='gal-capture-profile', daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+        gen_scene_media.kill_children()
     return 0
 
 

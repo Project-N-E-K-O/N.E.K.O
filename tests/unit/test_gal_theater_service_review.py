@@ -1,23 +1,15 @@
-"""Generation-service input checks and job bookkeeping (review round 12)."""
+"""Generation-service input checks and job bookkeeping."""
 
-import io
-import json
 import os
+import subprocess
 import sys
 import threading
 import types
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'services' / 'gal_theater'))
-
-import gal_paths  # noqa: E402
-import gen_expr_binding  # noqa: E402
-import gen_image_quality as IQ  # noqa: E402
-import gen_scene_media  # noqa: E402
-import gen_service  # noqa: E402
-import gen_sources  # noqa: E402
+from services.gal_theater import gal_paths, gen_expr_binding, gen_scene_media, gen_service, gen_sources
+from services.gal_theater import gen_image_quality as IQ
 
 
 # ---------------------------------------------------------------- scene media jobs
@@ -74,7 +66,47 @@ def test_wrong_typed_scene_card_falls_back_to_the_local_card(media, monkeypatch)
     monkeypatch.setattr(gen_scene_media, 'time', _NoSleepTime())
     card = media._media_card('放学后的教室')
     assert len(calls) == 3
-    assert card == gen_scene_media.local_card('放学后的教室')
+    # The local card, plus why it was used (shown in the job notes and result.card).
+    assert card == dict(gen_scene_media.local_card('放学后的教室'), fallback='bad_card')
+
+
+def test_failed_model_call_reason_reaches_the_job_notes(media, monkeypatch):
+    def failing(messages, **options):
+        raise RuntimeError('model_http_400')
+
+    monkeypatch.setattr(media, '_call_real_model', failing, raising=False)
+    monkeypatch.setattr(gen_scene_media, 'time', _NoSleepTime())
+    monkeypatch.setattr(media, '_media_save_index', lambda: None)
+    job = {'id': 'md-9', 'key': 'k9', 'text': 'rainy night', 'want': [], 'state': 'queued', 'notes': [],
+           'result': {'key': 'k9', 'text': 'rainy night'}}
+    media._media_run(job)
+    assert job['state'] == 'done'
+    assert job['result']['card']['fallback'] == 'model_http_400'
+    assert any('model_http_400' in note for note in job['notes'])
+
+
+def test_scene_card_prompt_is_english_and_names_the_user_language(media, monkeypatch):
+    seen = []
+
+    def fake_call(messages, **options):
+        seen.append((messages, options))
+        return '{"title": "t", "bg": {"prompt": "a room"}, "bgm": {}}'
+
+    monkeypatch.setattr(media, '_call_real_model', fake_call, raising=False)
+    media._media_card('教室', lang='ja-JP')
+    [(messages, options)] = seen
+    system = messages[0]['content']
+    assert 'Japanese' in system and not any('\u4e00' <= ch <= '\u9fff' for ch in system)
+    # Provider specifics (thinking, response_format) are left to the shared chat client.
+    assert set(options) == {'operation', 'max_tokens'}
+    for text in (gen_scene_media.CARD_SYSTEM, gen_scene_media.CG_SYSTEM):
+        assert 'twin tails' not in text and 'cat ears' not in text and 'boy' not in text
+
+
+@pytest.mark.parametrize('lang, name', [('zh-CN', 'Simplified Chinese'), ('zh_TW', 'Traditional Chinese'),
+                                        ('en-US', 'English'), ('ja', 'Japanese'), ('xx', 'English')])
+def test_language_name(lang, name):
+    assert gen_scene_media.language_name(lang) == name
 
 
 class _NoSleepTime:
@@ -88,7 +120,7 @@ class _NoSleepTime:
 
 
 def test_job_is_done_only_after_the_index_is_saved(media, monkeypatch):
-    monkeypatch.setattr(media, '_media_card', lambda text: {'title': 't', 'bg': {}, 'bgm': {}})
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: {'title': 't', 'bg': {}, 'bgm': {}})
     monkeypatch.setattr(media, '_media_bg', lambda key, card: {'url': '/x.png'})
     seen = {}
 
@@ -107,81 +139,180 @@ def test_job_is_done_only_after_the_index_is_saved(media, monkeypatch):
 
 
 def test_unknown_free_memory_never_counts_as_enough(media, monkeypatch):
-    import ctypes
     # No Windows memory API and no psutil: the amount is unknown, not "plenty".
-    no_windll = types.SimpleNamespace(**{name: getattr(ctypes, name) for name in (
-        'Structure', 'c_ulong', 'c_ulonglong', 'sizeof', 'byref')})
-    monkeypatch.setattr(gen_scene_media, 'ctypes', no_windll)
+    monkeypatch.setattr(gen_scene_media, '_windows_commit_free_gb', lambda: None)
     monkeypatch.setitem(sys.modules, 'psutil', None)
     assert media._commit_free_gb() is None
     with pytest.raises(RuntimeError, match='memory_unknown'):
         media._wait_for_memory()
 
 
-def _card(root, cid, name, files=('turnaround.png',)):
-    d = root / cid
-    d.mkdir(parents=True)
-    (d / 'card.json').write_text(json.dumps({'name': name}), encoding='utf-8')
-    for fn in files:
-        (d / fn).write_bytes(b'png')
-    return d
+def test_windows_memory_api_is_only_used_on_windows(monkeypatch):
+    monkeypatch.setattr(gen_scene_media.sys, 'platform', 'linux')
+    assert gen_scene_media._windows_commit_free_gb() is None
 
 
-def test_heroine_sheet_comes_before_other_named_characters(media, tmp_path, monkeypatch):
-    cast = tmp_path / 'cast'
-    _card(cast, 'a_other', 'Rin')
-    _card(cast, 'b_heroine', 'Yui')
-    monkeypatch.setattr(IQ, 'CAST_DIR', str(cast))
-    monkeypatch.setattr(IQ, 'build_cg_prompt', lambda body, kind, scene, has_ref: ('p', 'mk'))
-    monkeypatch.setattr(media, '_image_config', lambda: (_ for _ in ()).throw(RuntimeError('stop')))
-    job = {'id': 'md-2', 'key': 'cg_1', 'heroine': 'Yui', 'notes': [], 'state': 'card',
-           'result': {'show': '她把信递给 Rin', 'line': '给你'}}
-    with pytest.raises(RuntimeError, match='stop'):
-        media._cg_image(job, 'she hands Rin a letter', 'event', {})
-    assert job['result']['ref_name'] == 'Yui'
+def test_finished_jobs_are_bounded(media, monkeypatch):
+    st = media._media_state()
+    now = 10_000.0
+    for n in range(gen_scene_media.MAX_FINISHED_JOBS + 20):
+        st['jobs']['md-%d' % n] = {'id': 'md-%d' % n, 'key': 'k', 'state': 'done', 'finished_at': now - n}
+    st['jobs']['md-old'] = {'id': 'md-old', 'key': 'k', 'state': 'failed',
+                            'finished_at': now - gen_scene_media.FINISHED_JOB_TTL - 1}
+    st['jobs']['md-run'] = {'id': 'md-run', 'key': 'k', 'state': 'bg'}
+    media._media_prune_jobs(st, now=now)
+    assert 'md-run' in st['jobs'] and 'md-old' not in st['jobs']
+    finished = [j for j in st['jobs'].values() if j['state'] in ('done', 'failed')]
+    assert len(finished) == gen_scene_media.MAX_FINISHED_JOBS
+    assert 'md-0' in st['jobs']   # the newest are kept
 
 
-def test_cast_helpers_refuse_paths_outside_the_cast_dir(tmp_path, monkeypatch):
-    cast = tmp_path / 'cast'
-    _card(cast, 'ok', 'Yui')
-    _card(tmp_path, 'outside', 'X')
-    monkeypatch.setattr(IQ, 'CAST_DIR', str(cast))
-    assert IQ.cast_ref('ok') and IQ.read_card('ok') == {'name': 'Yui'}
-    for bad in ('../outside', '..', os.path.join('..', 'outside'), str(tmp_path / 'outside')):
-        assert IQ.cast_ref(bad) is None and IQ.read_card(bad) is None
+def test_missing_ffmpeg_is_reported_before_the_gpu_run(media, monkeypatch):
+    monkeypatch.setattr(gen_scene_media.shutil, 'which', lambda name: None)
+    monkeypatch.setattr(gen_scene_media, 'run_child', lambda *a, **k: pytest.fail('ACE must not start'))
+    with pytest.raises(RuntimeError, match='ffmpeg_missing'):
+        media._media_bgm('k1', {'bgm': {'prompt': 'p', 'bpm': 80}}, 60)
+
+
+def test_ace_work_files_are_removed_after_a_run(media, tmp_path, monkeypatch):
+    work = tmp_path / 'ace'
+    work.mkdir()
+    monkeypatch.setattr(gen_scene_media, 'ACE_WORK', str(work))
+    monkeypatch.setattr(gen_scene_media.shutil, 'which', lambda name: '/usr/bin/ffmpeg')
+    monkeypatch.setattr(media, '_wait_for_memory', lambda: 99)
+    other = work / 'job_other.json'
+    other.write_text('{}', encoding='utf-8')
+
+    def fake_child(cmd, **kwargs):
+        if cmd[0] == '/usr/bin/ffmpeg':
+            open(cmd[-1], 'wb').close()
+            return 0
+        wav = work / 'bgm_k1_0.wav'
+        wav.write_bytes(b'RIFF')
+        (work / 'result_k1.json').write_text('{"ok": true, "wav": "%s"}' % wav.as_posix(), encoding='utf-8')
+        return 0
+
+    monkeypatch.setattr(gen_scene_media, 'run_child', fake_child)
+    out = media._media_bgm('k1', {'bgm': {'prompt': 'p', 'bpm': 80}}, 60)
+    assert out['url'].endswith('bgm_k1.ogg')
+    assert sorted(p.name for p in work.iterdir()) == ['job_other.json']
+
+
+def test_failed_ace_run_keeps_only_its_log(media, tmp_path, monkeypatch):
+    work = tmp_path / 'ace'
+    work.mkdir()
+    monkeypatch.setattr(gen_scene_media, 'ACE_WORK', str(work))
+    monkeypatch.setattr(gen_scene_media.shutil, 'which', lambda name: '/usr/bin/ffmpeg')
+    monkeypatch.setattr(media, '_wait_for_memory', lambda: 99)
+    monkeypatch.setattr(gen_scene_media, 'run_child', lambda cmd, **k: 3)
+    with pytest.raises(RuntimeError, match='ace_failed_rc3'):
+        media._media_bgm('k1', {'bgm': {'prompt': 'p', 'bpm': 80}}, 60)
+    assert sorted(p.name for p in work.iterdir()) == ['last_failed_log.txt']
+
+
+def test_helper_processes_get_no_console_and_are_killed_with_the_service(monkeypatch):
+    seen = {}
+
+    class _Proc:
+        pid = 4242
+
+        def wait(self, timeout=None):
+            seen['tracked'] = self in gen_scene_media._CHILDREN
+            gen_scene_media.kill_children()
+            return -9
+
+        def kill(self):
+            seen['killed'] = True
+
+    def fake_popen(cmd, **kwargs):
+        seen['flags'] = kwargs.get('creationflags')
+        return _Proc()
+
+    monkeypatch.setattr(gen_scene_media.subprocess, 'Popen', fake_popen)
+    monkeypatch.setitem(sys.modules, 'psutil', None)   # tree lookup unavailable: the child itself is killed
+    assert gen_scene_media.run_child(['ace'], timeout=5) == -9
+    expected = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if sys.platform == 'win32' else 0
+    assert seen == {'flags': expected, 'tracked': True, 'killed': True}
+    assert not gen_scene_media._CHILDREN
+
+
+def test_moods_and_local_cards_understand_other_languages():
+    # Chinese results are unchanged; English / Japanese / Traditional Chinese words now count too.
+    assert IQ.mood_key('放学后的教室') == 'dusk' and IQ.mood_key('下雨的回忆') == 'memory'
+    assert IQ.mood_key('a rainy street') == 'rain' and IQ.mood_key('train station') == 'default'
+    assert IQ.mood_key('思い出の公園') == 'memory' and IQ.mood_key('離別的車站') == 'sad'
+    assert gen_scene_media.local_card('紧张的追逐')['bgm']['key'] == 'D minor'
+    assert gen_scene_media.local_card('a tense chase')['bgm']['key'] == 'D minor'
+    assert gen_scene_media.local_card('別れの駅')['bgm']['key'] == 'A minor'
+    assert gen_scene_media.local_card('a sunny park')['bgm']['key'] == 'C major'
+
+
+def test_unknown_names_do_not_become_placeholders():
+    svc = gen_service.GenService.__new__(gen_service.GenService)
+    svc._user_profile = None
+    assert svc.authoring_names() == {'catgirl_name': '', 'player_name': ''}
 
 
 # ---------------------------------------------------------------- model reply shape
 
-def test_structurally_invalid_model_reply_is_a_bad_response(monkeypatch):
+def _svc_with_client(monkeypatch, behave):
+    """GenService whose chat client (utils.llm_client.create_chat_llm) is faked."""
+    import utils.llm_client as llm
+    built = []
+
+    class _Client:
+        def __init__(self, **kwargs):
+            built.append(kwargs)
+
+        def invoke(self, messages, **overrides):
+            return behave(messages, overrides)
+
+        def close(self):
+            built.append('closed')
+
+    monkeypatch.setattr(llm, 'create_chat_llm', lambda **kwargs: _Client(**kwargs))
     svc = gen_service.GenService.__new__(gen_service.GenService)
-    svc._model_config = {'model': 'm', 'base_url': 'http://model.invalid/v1', 'api_key': ''}
+    svc._model_config = {'model': 'm', 'base_url': 'https://model.invalid/v1', 'api_key': 'k',
+                         'provider_type': 'openai_compatible'}
     svc.max_output_tokens = 100
     svc.log = lambda text: None
+    return svc, built
 
-    class _Resp(io.BytesIO):
-        def __enter__(self):
-            return self
 
-        def __exit__(self, *a):
-            return False
+def test_model_call_goes_through_the_shared_chat_client(monkeypatch):
+    from utils.llm_client import LLMResponse
+    svc, built = _svc_with_client(monkeypatch, lambda m, o: LLMResponse(
+        content='ok', response_metadata={'token_usage': {'total_tokens': 3}, 'finish_reason': 'stop'}))
+    reply = svc._call_real_model_raw([{'role': 'user', 'content': 'hi'}], max_tokens=5000)
+    assert reply.content == 'ok' and reply.finish_reason == 'stop' and reply.usage == {'total_tokens': 3}
+    kwargs = built[0]
+    # Budget capped by the service limit, a timeout, no SDK retries; thinking / token field
+    # names are resolved by create_chat_llm itself.
+    assert kwargs['max_completion_tokens'] == 100 and kwargs['timeout'] == 180 and kwargs['max_retries'] == 0
+    assert 'extra_body' not in kwargs and built[-1] == 'closed'
 
-    import urllib.error
-    import urllib.request
 
-    def answer(body):
-        # Only this module's view of urllib changes; other threads keep the real one.
-        fake_request = types.SimpleNamespace(Request=urllib.request.Request,
-                                             urlopen=lambda req, timeout=None: _Resp(json.dumps(body).encode()))
-        monkeypatch.setattr(gen_service, 'urllib', types.SimpleNamespace(request=fake_request, error=urllib.error))
+def test_provider_errors_become_stable_codes(monkeypatch):
+    class RateLimitError(Exception):
+        status_code = 429
 
-    for body in ({'choices': [None]}, {'choices': [{'message': 'x'}]}, {'choices': 'x'}, [1]):
-        answer(body)
-        with pytest.raises(RuntimeError, match='model_bad_response'):
+    class APITimeoutError(Exception):
+        pass
+
+    class APIConnectionError(Exception):
+        pass
+
+    for exc, code in ((RateLimitError(), 'model_http_429'), (APITimeoutError(), 'model_timeout'),
+                      (APIConnectionError(), 'model_unreachable'), (ValueError('x'), 'model_bad_response')):
+        def boom(m, o, exc=exc):
+            raise exc
+        svc, _ = _svc_with_client(monkeypatch, boom)
+        with pytest.raises(RuntimeError, match=code):
             svc._call_real_model_raw([{'role': 'user', 'content': 'hi'}])
-    answer({'choices': [{'message': {'content': 'ok'}, 'finish_reason': 'stop'}], 'usage': {'total_tokens': 3}})
-    reply = svc._call_real_model_raw([{'role': 'user', 'content': 'hi'}])
-    assert reply.content == 'ok' and reply.finish_reason == 'stop'
+    from utils.llm_client import LLMResponse
+    svc, _ = _svc_with_client(monkeypatch, lambda m, o: LLMResponse(content=['not', 'text']))
+    with pytest.raises(RuntimeError, match='model_bad_response'):
+        svc._call_real_model_raw([{'role': 'user', 'content': 'hi'}])
 
 
 # ---------------------------------------------------------------- system proxy
@@ -220,7 +351,19 @@ def test_sources_file_that_is_not_an_object_uses_defaults(tmp_path, monkeypatch)
     prefs.write_text('[1]', encoding='utf-8')
     monkeypatch.setattr(gen_sources, 'PREFS_FILE', str(prefs))
     out = gen_sources.SourcesMixin()._sources_prefs()
-    assert out == dict(gen_sources.DEFAULTS, setup_done=False)
+    assert out == gen_sources.DEFAULTS == {'image': 'off', 'music': 'off'}
+
+
+def test_music_needs_consent_and_old_setup_flag_is_dropped(tmp_path, monkeypatch):
+    prefs = tmp_path / 'sources.json'
+    prefs.write_text('{"image": "api", "setup_done": true}', encoding='utf-8')
+    monkeypatch.setattr(gen_sources, 'PREFS_FILE', str(prefs))
+    src = gen_sources.SourcesMixin()
+    monkeypatch.setattr(src, '_image_status', lambda: {'available': False}, raising=False)
+    assert src._sources_prefs() == {'image': 'api', 'music': 'off'}
+    status, body = src.sources_put({'music': 'plugin'})
+    assert status == 200 and body['music'] == 'plugin' and 'setup_done' not in body
+    assert src.sources_put({'music': 'loud'})[0] == 400
 
 
 @pytest.fixture

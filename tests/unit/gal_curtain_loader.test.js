@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const projectRoot = path.resolve(__dirname, '..', '..');
 const loaderSource = fs.readFileSync(path.join(projectRoot, 'static', 'gal', 'gal-loader.js'), 'utf8');
 
-function createHarness({ curtainOff = false, pet = false, failOnce = '' } = {}) {
+function createHarness({ curtainOff = false, pet = false, failOnce = '', role = '' } = {}) {
     const added = [];
     const listeners = new Map();
     const channels = [];
@@ -25,7 +25,7 @@ function createHarness({ curtainOff = false, pet = false, failOnce = '' } = {}) 
         },
     };
     const document = {
-        currentScript: { src: '/static/gal/gal-loader.js?v=abc' },
+        currentScript: { src: '/static/gal/gal-loader.js?v=abc', getAttribute: (n) => (n === 'data-gal-role' && role ? role : null) },
         head,
         createElement(tag) { return { tag }; },
     };
@@ -118,4 +118,25 @@ test('a failed script is retried on the next show start; loaded ones are not add
     assert.deepEqual(h.scripts().slice(11), ['/static/gal/gal-curtain.js?v=abc']);
     assert.equal(h.window.nekoGalLoader.loaded(), true);
     assert.deepEqual(Array.from(h.window.nekoGalLoader.drain(), (d) => d.kind), ['line']);
+});
+
+test('chat window (theater side): no channel, and a show loads only the curtain, versioned', async () => {
+    const h = createHarness({ role: 'theater' });
+    await flush();
+    assert.deepEqual(h.channels, [], 'nothing is opened before a show');
+    assert.deepEqual(h.added, []);
+    assert.equal(h.window.nekoGalLoader.role, 'theater');
+    h.stage({ kind: 'end' });
+    await flush();
+    assert.deepEqual(h.added, []);
+    h.stage({ kind: 'snapshot', storyId: 's1' });
+    await flush();
+    assert.deepEqual(h.scripts(), ['/static/gal/gal-curtain.js?v=abc']);
+    assert.equal(h.added.filter((n) => n.tag === 'link').length, 0, 'no staging styles in the chat window');
+    assert.deepEqual(Array.from(h.window.nekoGalLoader.drain(), (d) => d.kind), ['snapshot']);
+});
+
+test('pet window / home page keep listening on the stage channel', () => {
+    const h = createHarness();
+    assert.deepEqual(h.channels.map((c) => c.name), ['neko-gal-curtain']);
 });

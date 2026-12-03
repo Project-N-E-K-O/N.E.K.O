@@ -24,7 +24,10 @@ import tempfile
 import threading
 import time
 
-import gal_paths
+if __package__:
+    from . import gal_paths
+else:   # run from source as a script: siblings are top-level modules
+    import gal_paths
 
 BIND_DIR = os.path.join(gal_paths.DATA, 'expr_bindings')
 KEY_RE = re.compile(r'^mb-[a-z0-9]{6,16}$')

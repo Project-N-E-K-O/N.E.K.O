@@ -647,8 +647,16 @@
     // Desktop: static/gal/gal-mirror.js in the pet window shows this same furball box on
     // her layer while a GAL show runs (no curtain hole, no trail when dragged). While it is
     // alive this window mirrors its view props there and stays hidden; input comes back.
+    // The channel is opened on first use (the first stage message of a show), not at page load.
+    // The pet window's gal-mirror.js only loads after that message, so its 'alive' / 'sync' always
+    // find the channel open.
     var mirrorChan = null, mirrorAliveAt = 0, mirrorHidden = false, mirrorLast = '', mirrorWatch = 0;
-    try { mirrorChan = new BroadcastChannel('neko-gal-mirror'); } catch (_) { mirrorChan = null; }
+    function openMirrorChannel() {
+        if (mirrorChan || typeof BroadcastChannel === 'undefined') return mirrorChan;
+        try { mirrorChan = new BroadcastChannel('neko-gal-mirror'); } catch (_) { mirrorChan = null; }
+        if (mirrorChan) mirrorChan.onmessage = onMirrorMessage;
+        return mirrorChan;
+    }
     function mirrorActive() {
         var c = window.nekoGalCurtain;
         return !!(state.active && mirrorChan && Date.now() - mirrorAliveAt < 3500
@@ -684,7 +692,7 @@
         window.__nekoGalChatHidden = false;
         try { var c = window.nekoChatWindow; if (c && typeof c.show === 'function') c.show(); } catch (_) {}
     }
-    if (mirrorChan) mirrorChan.onmessage = function (ev) {
+    function onMirrorMessage(ev) {
         var m = ev && ev.data || {};
         if (m.t === 'alive') {
             var was = mirrorActive();
@@ -703,7 +711,7 @@
         else if (m.t === 'submit' && m.text) submitFromHost(m.text);
         else if (m.t === 'choice' && m.text) submitSuggestedFromHost(m.text);
         else if (m.t === 'end') runtime.requestEnd();
-    };
+    }
     function render() {
         publishGalChoices();
         var chatHost = host();
@@ -798,7 +806,7 @@
         state.scene = snapshot.scene || null;
         emitStage('snapshot', { storyId: state.storyId, sessionId: state.sessionId, storyTitle: String(snapshot.story_title || state.storyTitle || ''),
                                 scene: state.scene, catgirlName: String(participants.catgirl_name || ''),
-                                resumed: !!(options && options.resumed) });
+                                resumed: !!(options && options.resumed), userLaunch: !!(options && options.userLaunch) });
         state.storyTitle = String(snapshot.story_title || state.storyTitle || state.storyId);
         state.suggestedInputs = Array.isArray(snapshot.suggested_inputs) ? snapshot.suggested_inputs.map(String) : [];
         state.invitationAcceptanceAvailable = snapshot.invitation_acceptance_available === true;
@@ -926,14 +934,21 @@
         render();
         return true;
     }
-    // GAL 幕布（static/gal/gal-curtain.js）：剧场演出时在她身后铺背景 / 插图 / 特写。
-    // 只发事件、不等回复；没加载幕布时没有任何效果。
-    // 桌面版剧场跑在独立聊天窗口里、她在桌宠窗口里：同源 BroadcastChannel 把事件也送过去。
+    // GAL curtain (static/gal/gal-curtain.js): backdrop / illustrations / cut-ins behind her
+    // during a show. Fire-and-forget events; without the curtain loaded they have no effect.
+    // On desktop the theater runs in its own chat window and she is in the pet window: a
+    // same-origin BroadcastChannel carries the events there too. Both GAL channels are opened
+    // by the first stage message, so a window that never runs a show opens neither.
     var stageChannel = null;
-    try { stageChannel = new BroadcastChannel('neko-gal-curtain'); } catch (_) { stageChannel = null; }
-    if (stageChannel) stageChannel.addEventListener('message', function (ev) { galStageMessage(ev && ev.data); });
+    function openStageChannel() {
+        if (stageChannel || typeof BroadcastChannel === 'undefined') return stageChannel;
+        try { stageChannel = new BroadcastChannel('neko-gal-curtain'); } catch (_) { stageChannel = null; }
+        if (stageChannel) stageChannel.addEventListener('message', function (ev) { galStageMessage(ev && ev.data); });
+        return stageChannel;
+    }
     window.addEventListener('neko:gal-stage-input', function (ev) { galStageMessage(ev && ev.detail); });
     function emitStage(kind, detail) {
+        openStageChannel(); openMirrorChannel();
         var payload = Object.assign({ kind: kind }, detail || {});
         try { window.dispatchEvent(new CustomEvent('neko:theater-stage', { detail: payload })); } catch (_) {}
         if (stageChannel) { try { stageChannel.postMessage(payload); } catch (_) {} }
@@ -1131,7 +1146,8 @@
         var nextSessionId = String(message.session_id);
         if (!isCurrentLaunch(launchToken, nextStoryId, nextSessionId)) return false;
         state.tokenUsage = message.token_usage || null;
-        applySnapshot(snapshot, { resumed: message.launch_action === 'continue' });
+        // userLaunch: the player started / continued this show from the selector just now.
+        applySnapshot(snapshot, { resumed: message.launch_action === 'continue', userLaunch: true });
         state.history = buildCommittedHistory(snapshot);
         if (snapshot.end_receipt_id) state.pendingEnd = {
             story_id: state.storyId, session_id: state.sessionId, revision: state.revision,

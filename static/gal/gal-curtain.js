@@ -60,10 +60,18 @@
       'box-shadow:0 18px 50px rgba(0,0,0,.45);border:2px solid rgba(255,255,255,.75);opacity:0;transform:translateY(-8px) scale(.98);transition:all .5s ease;}',
       '#neko-gal-curtain .ngc-cut.show{opacity:1;transform:none;}',
       // Top-right ✕ ends the show (the desktop shell treats .neko-dialog elements as clickable).
-      '#neko-gal-curtain-x{position:fixed;right:22px;top:22px;z-index:2147483000;width:40px;height:40px;border-radius:50%;display:none;',
+      '#neko-gal-curtain-x,#neko-gal-sources-btn{position:fixed;right:22px;top:22px;z-index:2147483000;width:40px;height:40px;border-radius:50%;display:none;',
       'align-items:center;justify-content:center;font:600 18px/1 system-ui,sans-serif;color:#fff;cursor:pointer;pointer-events:auto;',
       'background:rgba(18,18,22,.55);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.22);user-select:none;}',
-      'body.neko-gal-curtain-on #neko-gal-curtain-x{display:flex;}',
+      'body.neko-gal-curtain-on #neko-gal-curtain-x,body.neko-gal-curtain-on #neko-gal-sources-btn{display:flex;}',
+      // Next to the close button: a small panel to switch picture / music generation during a show.
+      '#neko-gal-sources-btn{right:72px;font-size:17px;}',
+      '#neko-gal-sources{position:fixed;right:22px;top:72px;z-index:2147483000;display:none;min-width:230px;padding:8px 14px;border-radius:12px;',
+      'background:rgba(18,18,22,.84);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.22);color:#fff;font:14px/1.4 system-ui,sans-serif;pointer-events:auto;}',
+      'body.neko-gal-curtain-on #neko-gal-sources.show{display:block;}',
+      '#neko-gal-sources label{display:flex;align-items:center;gap:8px;padding:6px 0;cursor:pointer;}',
+      '#neko-gal-sources label.off{opacity:.55;cursor:default;}',
+      '#neko-gal-sources small{margin-left:auto;opacity:.75;}',
       // During the show her floating buttons, lock and return button are hidden and unclickable
       // (she herself can still be dragged and clicked).
       'body.neko-gal-curtain-on [id$="-floating-buttons"],body.neko-gal-curtain-on [id$="-lock-icon"],',
@@ -104,6 +112,15 @@
     x.setAttribute('aria-label', x.title);
     x.addEventListener('click', function (e) { e.stopPropagation(); requestEnd(); });
     document.body.appendChild(x);
+    var g = document.createElement('button');
+    g.type = 'button';
+    g.id = 'neko-gal-sources-btn'; g.className = 'neko-dialog'; g.textContent = '\u2699'; g.title = tr('theater.galSourcesButton', 'Pictures and music');
+    g.setAttribute('aria-label', g.title);
+    g.addEventListener('click', function (e) { e.stopPropagation(); toggleSourcesPanel(); });
+    document.body.appendChild(g);
+    srcPanel = div('neko-dialog'); srcPanel.id = 'neko-gal-sources';
+    srcPanel.addEventListener('click', function (e) { e.stopPropagation(); });
+    document.body.appendChild(srcPanel);
     // neko-dialog-overlay: the desktop shell then lets the whole pet window take clicks
     // while it is shown (otherwise clicks on the scene fall through to the desktop).
     var adv = div('neko-dialog-overlay'); adv.id = 'neko-gal-advance';
@@ -121,7 +138,7 @@
     choicesEl.className = 'neko-dialog';   // the desktop shell treats it as clickable
     document.body.appendChild(choicesEl);
   }
-  var choicesEl = null;
+  var choicesEl = null, srcPanel = null;
   function tapHer(x, y) {
     var m = global.live2dManager, model = m && (m.currentModel || (m.getCurrentModel && m.getCurrentModel()));
     if (!model || typeof model.hitTest !== 'function') return false;
@@ -269,8 +286,28 @@
       if (k < 1) setTimeout(step, 30); else if (done) done();
     })();
   }
+  // Which avatar the app shows (same rule as app-audio-playback.js): the visible container first,
+  // then lanlan_config. Only a Live2D model steps behind a full-screen illustration
+  // (body.neko-gal-cg-full hides #live2d-container) and is staged by gal-stage.js; a VRM / MMD /
+  // PNGTuber avatar would cover the illustration, so it gets corner close-ups and no staging,
+  // while backdrops and music work as usual.
+  function shown(id) {
+    var el = document.getElementById(id);
+    return !!(el && el.style && el.style.display !== 'none' && !(el.classList && el.classList.contains('hidden')));
+  }
+  function avatarKind() {
+    if (shown('vrm-container')) return 'vrm';
+    if (shown('mmd-container')) return 'mmd';
+    if (shown('pngtuber-container')) return 'pngtuber';
+    var cfg = global.lanlan_config || {};
+    var mt = String(cfg.model_type || '').toLowerCase(), sub = String(cfg.live3d_sub_type || '').toLowerCase();
+    if (mt === 'pngtuber') return 'pngtuber';
+    if (mt === 'live3d' && (sub === 'vrm' || sub === 'mmd')) return sub;
+    if (mt === 'vrm' || mt === 'mmd') return mt;
+    return 'live2d';
+  }
   function showCg(kind, url) {
-    if (kind === 'cutin' || kind === 'item') {
+    if (kind === 'cutin' || kind === 'item' || avatarKind() !== 'live2d') {
       cutEl.style.backgroundImage = 'url("' + url + '")';
       cutEl.classList.add('show');
     } else {
@@ -307,29 +344,87 @@
   }
   function canGenImage() { return !!(S.sources && S.sources.effective && S.sources.effective.image); }
   function canGenMusic() { return !!(S.sources && S.sources.effective && S.sources.effective.music); }
-  // Image generation is off until the user agrees once: it sends scene text and lines to the
-  // image service filled in under API settings, which may charge. Asked at most once per page,
-  // only when such a service is configured; the answer is stored server-side (sources.json).
+  // Values stored by POST /theater-gen/sources for "on" / "off" of each source.
+  var SRC_ON = { image: 'api', music: 'plugin' }, SRC_OFF = { image: 'off', music: 'off' };
+  // Sources that could run (image API configured / music plugin installed) but are still off.
+  function askable(src) {
+    var st = (src && src.status) || {}, out = [];
+    ['image', 'music'].forEach(function (k) { if (src && src[k] === SRC_OFF[k] && st[k] && st[k].available) out.push(k); });
+    return out;
+  }
+  // Store a choice server-side (sources.json); when a source just became usable, redo the scene.
+  function postSources(body) {
+    return fetch(API + '/sources', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json(); }).then(function (b) {
+        if (!b || !b.ok) return null;
+        var had = { image: canGenImage(), music: canGenMusic() };
+        S.sources = b; sourcesP = Promise.resolve(b);
+        renderSourcesPanel();
+        if (S.active && S.sceneArgs && ((!had.image && canGenImage()) || (!had.music && canGenMusic()))) {
+          var a = S.sceneArgs; S.sceneKey = ''; S.chapter = ''; applyScene(a[0], a[1]);
+        }
+        return b;
+      }).catch(function () { return null; });
+  }
+  // Generation stays off until the user agrees: images send scene text and lines to the image
+  // service filled in under API settings (may charge per image, at most one quality redraw per
+  // picture); scene music runs the music plugin on this computer and asks the chat model for a
+  // short scene description. One dialog per page covers whatever is available and still off;
+  // "Not now" stores nothing (asked again on a later page load), and the panel next to the close
+  // button changes the choice at any time during a show.
   var consentAsked = false;
-  function askImageConsent() {
-    var src = S.sources;
-    if (consentAsked || !src || src.image !== 'off' || !(src.status && src.status.image && src.status.image.available)) return;
+  function askConsent() {
+    var ask = askable(S.sources);
+    if (consentAsked || !ask.length) return;
     consentAsked = true;
     if (typeof global.showConfirm !== 'function') return;   // no dialog available: stay off
-    var msg = tr('theater.galImageConsent',
-      'Draw backgrounds and illustrations for this show? Scene descriptions and lines will be sent to the image service set in API settings, which may charge per image.');
-    Promise.resolve(global.showConfirm(msg, tr('theater.galImageConsentTitle', 'Generate show images'), {
-      okText: tr('theater.galImageConsentYes', 'Generate'), cancelText: tr('theater.galImageConsentNo', 'Not now'), skin: 'theater'
+    var parts = [tr('theater.galMediaConsentIntro', 'This show can make its own pictures and music. Allow it?')];
+    if (ask.indexOf('image') >= 0) parts.push(tr('theater.galImageConsent',
+      '- Backgrounds and illustrations: scene descriptions and lines are sent to the image service set in API settings, which may charge per image. Each picture takes at most two requests (one redraw if the first fails the quality check).'));
+    if (ask.indexOf('music') >= 0) parts.push(tr('theater.galMusicConsent',
+      '- Scene music: composed on this computer by the music plugin (it uses the GPU and a lot of memory for a few minutes per track). Your chat model first writes a short description of the scene (up to 3 calls per scene).'));
+    parts.push(tr('theater.galMediaConsentLater', 'You can change this at any time during a show with the \u2699 button next to \u2715.'));
+    Promise.resolve(global.showConfirm(parts.join('\n\n'), tr('theater.galMediaConsentTitle', 'Pictures and music for the show'), {
+      okText: tr('theater.galMediaConsentYes', 'Allow'), cancelText: tr('theater.galMediaConsentNo', 'Not now'), skin: 'theater'
     })).then(function (ok) {
       if (!ok) return;
-      return fetch(API + '/sources', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image: 'api' }) })
-        .then(function (r) { return r.json(); }).then(function (b) {
-          if (!b || !b.ok) return;
-          S.sources = b;
-          // Draw this scene now that it is allowed.
-          if (S.active && S.sceneArgs) { var a = S.sceneArgs; S.sceneKey = ''; S.chapter = ''; applyScene(a[0], a[1]); }
-        });
+      var body = {};
+      ask.forEach(function (k) { body[k] = SRC_ON[k]; });
+      return postSources(body);
     }).catch(function () { });
+  }
+  // The settings panel: one switch per source; a source that is not set up is shown disabled.
+  function renderSourcesPanel() {
+    if (!srcPanel) return;
+    srcPanel.innerHTML = '';
+    var src = S.sources || {}, st = src.status || {};
+    [['image', 'theater.galSourcesImages', 'Generate pictures'], ['music', 'theater.galSourcesMusic', 'Generate scene music']].forEach(function (row) {
+      var k = row[0], avail = !!(st[k] && st[k].available);
+      var label = document.createElement('label');
+      var box = document.createElement('input');
+      box.type = 'checkbox'; box.checked = src[k] === SRC_ON[k]; box.disabled = !avail;
+      box.addEventListener('change', function () {
+        var b = {}; b[k] = box.checked ? SRC_ON[k] : SRC_OFF[k];
+        box.disabled = true;
+        postSources(b).then(function (r) { if (!r) renderSourcesPanel(); });   // failed: show the stored state again
+      });
+      var name = document.createElement('span'); name.textContent = tr(row[1], row[2]);
+      label.appendChild(box); label.appendChild(name);
+      if (!avail) {
+        label.className = 'off';
+        var why = document.createElement('small'); why.textContent = tr('theater.galSourcesUnavailable', 'Not set up');
+        label.appendChild(why);
+      }
+      srcPanel.appendChild(label);
+    });
+  }
+  function toggleSourcesPanel(on) {
+    if (!srcPanel) return;
+    var show = on === undefined ? !srcPanel.classList.contains('show') : !!on;
+    srcPanel.classList.toggle('show', show);
+    if (!show) return;
+    renderSourcesPanel();
+    loadSources(true).then(function () { renderSourcesPanel(); });   // re-read: settings may have changed
   }
 
   // ---------------------------------------------------------------- Scene: place / time / weather / mood from text
@@ -460,8 +555,10 @@
     });
     return best;
   }
+  // UI language (zh-CN, en, ja ...): the service writes the scene card's readable fields in it.
+  function uiLang() { try { return String((global.i18next && global.i18next.language) || document.documentElement.lang || ''); } catch (e) { return ''; } }
   function requestMedia(desc, want) {
-    return fetch(API + '/media', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: desc, lines: 6, want: want }) })
+    return fetch(API + '/media', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: desc, lines: 6, want: want, lang: uiLang() }) })
       .then(function (r) { return r.json(); }).then(function (b) {
         if (!b.ok) return null;
         if (b.cached) return b.result;
@@ -504,8 +601,8 @@
       var want = [];
       if (!S.active || S.sceneKey !== desc) return;   // show ended / switched off meanwhile
       if (!b && canGenImage()) want.push('bg');
-      else if (!b) askImageConsent();
       if (!m && canGenMusic()) want.push('bgm');
+      if ((!b && !canGenImage()) || (!m && !canGenMusic())) askConsent();
       if (!want.length) return;
       requestMedia(desc, want).then(function (r) {
         if (!r || !S.active || S.sceneKey !== desc) return;   // ready after the show / scene moved on: drop it
@@ -555,7 +652,7 @@
     }
     S.quiet = (S.quiet || 0) + 1;
     if (S.cgCount >= 8) return;
-    if (!canGenImage()) { askImageConsent(); return; }
+    if (!canGenImage()) { askConsent(); return; }
     var text = line.text || '';
     var act = CG_ACT.test(text), peak = CG_PEAK.test(text), item = !act && line.type === 'narration' && CG_ITEM.test(text);
     var quiet = !act && !peak && !item && line.type === 'narration' && S.quiet >= CG_QUIET_LINES && text.length >= 12;
@@ -568,7 +665,7 @@
     S.cgCount += 1;
     var kind = item ? 'item' : (act ? 'event' : 'memory');
     var before = S.lines.slice(-3, -1).map(function (x) { return x.text; });
-    var body = { heroine: S.heroine || '', scene: S.sceneKey.replace(/地点：|时间：|天气：|氛围：/g, '').replace(/；/g, '，'), before: before, line: text,
+    var body = { lang: uiLang(), heroine: S.heroine || '', scene: S.sceneKey.replace(/地点：|时间：|天气：|氛围：/g, '').replace(/；/g, '，'), before: before, line: text,
                  cg: { kind: kind, show: text.slice(0, 110), because: (before[before.length - 1] || '这一刻').slice(0, 110) } };
     var mine = S.cg = { kind: kind, pending: true };
     S.cgLeft = kind === 'item' ? 2 : 3;
@@ -653,14 +750,19 @@
 
   // ---------------------------------------------------------------- Hooking into the app's theater
   // resumed: a saved show continued / restored after a reload; no opening lines will follow.
-  function start(resumed) {
+  // userLaunch: the player started this show from the selector just now (gal-stage.js may then
+  // call her back if she was sent away).
+  function start(resumed, userLaunch) {
     if (S.active || !enabled()) return;
     ensure();
     S.active = true; S.cgCount = 0; S.cgShown = {}; S.lines = []; S.sceneKey = ''; S.sceneArgs = null; S.bg = ''; S.bgm = ''; S.chapter = ''; S.quiet = CG_QUIET_LINES - 2;
     clearBackdrops();
     root.classList.add('on');
     document.body.classList.add('neko-gal-curtain-on');
-    stageEv('begin', resumed ? { resumed: true } : null);
+    var begin = { live2d: avatarKind() === 'live2d' };
+    if (resumed) begin.resumed = true;
+    if (userLaunch) begin.userLaunch = true;
+    stageEv('begin', begin);
     sourcesP = null;   // every show reads the current settings / service state
     loadSources();
     log('start', S.storyId);
@@ -676,6 +778,7 @@
     // The in-window furball box (gal-mirror.js) and its click area go away with the show.
     try { if (global.nekoGalMirror) global.nekoGalMirror.hide(); } catch (e) { }
     showChoices([]);
+    toggleSourcesPanel(false);
     document.body.classList.remove('neko-gal-waiting');
     remoteShow = false;
     markShowing(false);
@@ -725,8 +828,10 @@
   // The curtain is laid only in the window that shows her (pet window / web home page). The desktop
   // chat window (body.electron-chat-window) also has a #live2d-container and is excluded; there this
   // file only sends the heartbeat and tracks whether narration is hidden.
+  // The chat page loads this file through gal-loader.js with data-gal-role="theater" (/chat and,
+  // on the web, /chat_full): the theater side, never the host.
   var HOST = !!document.getElementById('live2d-container') && !(document.body && document.body.classList.contains('electron-chat-window'))
-             && !/\/chat(\?|$)/.test(global.location.pathname);
+             && !/\/chat(\?|$)/.test(global.location.pathname) && !(global.nekoGalLoader && global.nekoGalLoader.role === 'theater');
 
   function handle(d) {
     if (!HOST) {
@@ -751,7 +856,7 @@
         S.storyId = d.storyId || S.storyId;
         if (d.catgirlName) S.heroine = String(d.catgirlName);
         S.scene = d.scene || S.scene;
-        start(!!d.resumed);
+        start(!!d.resumed, !!d.userLaunch);
         if (!S.active) return;   // curtain switched off: no backdrop work, no generation requests
         if (d.scene && d.scene.summary) applyScene(d.scene.summary, d.scene.chapter);
         if (d.scene && d.scene.terminal) hideCg();
@@ -790,9 +895,21 @@
     requestEnd: function () { requestEnd(); },
     hidesNarration: function () { return S.active && !!S.showing; },
     enabled: enabled,
+    // Switch picture / music generation: { image, music } as true / false (or a stored value such
+    // as 'api' / 'plugin' / 'off'); resolves with the new sources (null on failure).
+    setSources: function (o) {
+      o = o || {};
+      var b = {};
+      ['image', 'music'].forEach(function (k) {
+        if (o[k] === undefined) return;
+        b[k] = typeof o[k] === 'string' ? o[k] : (o[k] ? SRC_ON[k] : SRC_OFF[k]);
+      });
+      return Object.keys(b).length ? postSources(b) : Promise.resolve(S.sources);
+    },
     setEnabled: function (on) { try { localStorage.setItem(KEY_ON, on ? 'on' : 'off'); } catch (e) { } if (!on) stop('disabled'); return enabled(); },
     state: function () { return { active: S.active, storyId: S.storyId, scene: S.sceneKey, bg: S.bg, bgm: S.bgm, cg: S.cg, cgCount: S.cgCount, sources: !!S.sources, lastError: S.lastError }; },
     _debug: { readScene: readScene, describe: describe, classOf: classOf, start: start, stop: stop, applyScene: applyScene, maybeCg: maybeCg,
+              setBg: setBg, askConsent: askConsent, avatarKind: avatarKind, toggleSourcesPanel: toggleSourcesPanel,
               keywords: { act: CG_ACT, item: CG_ITEM, peak: CG_PEAK } }
   };
   // Loaded on demand by gal-loader.js: handle the messages that started the show.

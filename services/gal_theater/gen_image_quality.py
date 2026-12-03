@@ -1,30 +1,18 @@
 # -*- coding: utf-8 -*-
-"""Image quality for the curtain: one art style, mood-based lighting, character references, quality checks.
+"""Image quality for the curtain: one art style, mood-based lighting, quality checks.
 
   (1) STYLE_BASE is shared by every image (clean cel shading, crisp line art, limited palette,
       one soft key light, matte surfaces) plus NEGATIVE; the scene mood picks one STYLE_MOOD set.
   (2) The text model's prompt is slimmed to its core (place, a few props, light) and words that
       push image models towards blur and glare ("highly detailed", "glossy", ...) are dropped.
-  (3) An illustration showing a character with a reference sheet under CAST_DIR/<id>/ is rendered
-      with /images/edits and that sheet as the reference.
-  (4) When the text model gives no illustration prompt, one is built locally.
-  (5) After rendering: sharpness, highlight ratio and colour separation are measured; a failing
+  (3) When the text model gives no illustration prompt, one is built locally.
+  (4) After rendering: sharpness, highlight ratio and colour separation are measured; a failing
       image is re-rendered once in a plainer style and the better of the two is kept.
 """
 from __future__ import annotations
 
-import base64
 import io
-import json
-import os
 import re
-import urllib.error
-import urllib.request
-import uuid
-
-import gal_paths
-
-CAST_DIR = gal_paths.CAST_IMG
 
 STYLE_BASE = ('anime visual novel art, clean cel shading, crisp clean lineart, sharp focus, '
               'limited harmonious color palette with clearly separated color areas, '
@@ -54,31 +42,46 @@ BAD_WORDS = re.compile(r'\b(highly detailed|hyper[- ]?detailed|intricate( detail
                        r'dramatic lighting|neon|wet (floor|ground|pavement)|puddles?)\b,?', re.I)
 
 
+# Mood words per mood, checked in this order. Each list holds Simplified Chinese
+# (the original rules), Traditional Chinese, Japanese and English words. CJK words
+# match as substrings (so Chinese results are unchanged); ASCII words match at a
+# word start, case-insensitively ("rain" matches "rainy" but not "train").
+MOOD_WORDS = (
+    ('memory', ('回忆', '从前', '小时候', '过去', '回憶', '從前', '小時候', '過去', '思い出', '子供の頃',
+                'memory', 'memories', 'flashback', 'childhood', 'long ago', 'nostalg')),
+    ('dream', ('梦', '夢', 'dream')),
+    ('tense', ('紧张', '危机', '恐', '不安', '追', '緊張', '危機', '怖', 'tense', 'danger', 'crisis',
+               'fear', 'scared', 'chase', 'anxious')),
+    ('sad', ('伤感', '悲伤', '难过', '离别', '寂寞', '傷感', '悲傷', '難過', '離別', '悲し', '寂し', '別れ',
+             'sad', 'sorrow', 'farewell', 'lonely', 'grief', 'tears')),
+    ('sweet', ('甜蜜', '告白', '心动', '约会', '心動', '約會', 'デート', 'ときめ', 'sweet', 'confess', 'date',
+               'romantic', 'heartbeat')),
+    ('rain', ('雨', 'rain')),
+    ('night', ('夜', '晚上', '深夜', '23:', '22:', '21:', 'night', 'tonight', 'midnight', 'evening')),
+    ('dusk', ('黄昏', '傍晚', '夕阳', '放学', '夕陽', '放學', '夕方', '夕暮れ', '放課後', 'dusk', 'sunset',
+              'twilight', 'after school')),
+    ('warm', ('温暖', '日常', '午后', '温馨', '溫暖', '午後', '溫馨', '暖か', '穏やか', 'warm', 'cozy', 'everyday',
+              'afternoon')),
+)
+
+
 def mood_key(text):
-    t = str(text or '')
-    if re_any(t, '回忆', '从前', '小时候', '过去'):
-        return 'memory'
-    if re_any(t, '梦'):
-        return 'dream'
-    if re_any(t, '紧张', '危机', '恐', '不安', '追'):
-        return 'tense'
-    if re_any(t, '伤感', '悲伤', '难过', '离别', '寂寞'):
-        return 'sad'
-    if re_any(t, '甜蜜', '告白', '心动', '约会'):
-        return 'sweet'
-    if re_any(t, '雨'):
-        return 'rain'
-    if re_any(t, '夜', '晚上', '深夜', '23:', '22:', '21:'):
-        return 'night'
-    if re_any(t, '黄昏', '傍晚', '夕阳', '放学'):
-        return 'dusk'
-    if re_any(t, '温暖', '日常', '午后', '温馨'):
-        return 'warm'
+    t = str(text or '').lower()
+    for mood, words in MOOD_WORDS:
+        if re_any(t, *words):
+            return mood
     return 'default'
 
 
 def re_any(t, *ws):
-    return any(w in t for w in ws)
+    """True when any word occurs in t (ASCII words only at a word start)."""
+    for w in ws:
+        if w.isascii() and w[:1].isalpha():
+            if re.search(r'\b' + re.escape(w.lower()), t.lower()):
+                return True
+        elif w in t:
+            return True
+    return False
 
 
 def slim(prompt, keep=55):
@@ -98,10 +101,8 @@ def build_bg_prompt(core, scene_text):
             'the right half of the frame kept simple. %s.' % (slim(core), STYLE_MOOD[mk], STYLE_BASE, NEGATIVE)), mk
 
 
-def build_cg_prompt(body, kind, scene_text, has_ref):
+def build_cg_prompt(body, kind, scene_text):
     mk = mood_key(scene_text)
-    who = ('The girl must be exactly the same character as in the reference image (same face, hair, cat ears, '
-           'outfit and colors). ' if has_ref else '')
     framing = {
         'event': 'medium shot, both characters clearly visible, clear body language',
         'item': 'close-up of the object, the object fills most of the frame, simple background',
@@ -109,8 +110,8 @@ def build_cg_prompt(body, kind, scene_text, has_ref):
         'ending': 'one clean key visual, wide framing',
         'cutin': 'extreme close-up of a small detail, tight crop, simple background',
     }.get(kind, 'medium shot')
-    return ('%s%s. %s. %s. %s. The boy (player) only shows hands, shoulder or back, never his face. %s.'
-            % (who, slim(body, 70), framing, STYLE_MOOD[mk], STYLE_BASE, NEGATIVE)), mk
+    return ('%s. %s. %s. %s. The player (the viewpoint character) only shows hands, shoulder or back, '
+            'never the face. %s.' % (slim(body, 70), framing, STYLE_MOOD[mk], STYLE_BASE, NEGATIVE)), mk
 
 
 def local_cg_body(scene, show, kind):
@@ -158,89 +159,3 @@ def better(a, b):
     sa = a.get('sharp', 0) - a.get('highlight', 0) * 300
     sb = b.get('sharp', 0) - b.get('highlight', 0) * 300
     return a if sa >= sb else b
-
-
-# ---------------------------------------------------------------- character references
-def _plain_cid(cid):
-    """True for a bare directory name under CAST_DIR (no separators, no '..')."""
-    return (isinstance(cid, str) and cid not in ('', '.', '..') and os.path.basename(cid) == cid
-            and not any(sep in cid for sep in ('/', '\\')))
-
-
-def cast_ref(cast_id):
-    """Reference sheet of one character (turnaround preferred), or None."""
-    if not _plain_cid(cast_id):
-        return None
-    for fn in ('turnaround.png', 'fullbody.png'):
-        p = os.path.join(CAST_DIR, cast_id, fn)
-        if os.path.exists(p):
-            return p
-    return None
-
-
-def image_edit_call(cfg, prompt, ref_path, size):
-    """OpenAI-compatible /images/edits: render with a character reference image."""
-    with open(ref_path, 'rb') as f:
-        ref = f.read()
-    bnd = uuid.uuid4().hex
-
-    def part(name, val):
-        return ('--%s\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % (bnd, name, val)).encode('utf-8')
-    body = part('model', cfg['model']) + part('prompt', prompt) + part('size', size) + part('n', '1')
-    body += ('--%s\r\nContent-Disposition: form-data; name="image[]"; filename="ref.png"\r\n'
-             'Content-Type: image/png\r\n\r\n' % bnd).encode() + ref + b'\r\n' + ('--%s--\r\n' % bnd).encode()
-    req = urllib.request.Request(cfg['base'] + '/images/edits', data=body, method='POST',
-                                 headers={'Authorization': 'Bearer ' + cfg['key'], 'User-Agent': 'NEKO-Theater/1.0',
-                                          'Content-Type': 'multipart/form-data; boundary=' + bnd})
-    data = None
-    for attempt in range(2):
-        try:
-            with urllib.request.urlopen(req, timeout=300) as r:
-                data = json.loads(r.read().decode('utf-8', 'replace'))
-            break
-        except urllib.error.HTTPError as e:
-            detail = ''
-            try:
-                detail = e.read().decode('utf-8', 'replace')[:200].replace(cfg['key'], '***')
-            except Exception:
-                pass
-            raise RuntimeError('image_http_%s %s' % (e.code, detail))
-        except Exception:   # dropped connection / timeout from the image service: retry once
-            if attempt:
-                raise
-    if data is None:
-        raise RuntimeError('image_no_response')
-    item = (data.get('data') or [None])[0] or {}
-    if item.get('b64_json'):
-        return base64.b64decode(item['b64_json'])
-    if item.get('url'):
-        with urllib.request.urlopen(item['url'], timeout=120) as r2:
-            return r2.read()
-    raise RuntimeError('image_bad_response')
-
-
-def read_card(cid):
-    """card.json of one character reference directory, or None."""
-    if not _plain_cid(cid):
-        return None
-    try:
-        with open(os.path.join(CAST_DIR, cid, 'card.json'), 'r', encoding='utf-8') as f:
-            return json.load(f)
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def ref_for_names(text):
-    """(reference image, name) of the carded character named in the shot / line, or (None, None)."""
-    if not os.path.isdir(CAST_DIR):
-        return None, None
-    t = str(text or '')
-    for cid in sorted(os.listdir(CAST_DIR)):
-        card = read_card(cid) or {}
-        names = [card.get('name')] + list(card.get('aliases') or [])
-        if any(n and n in t for n in names):
-            for fn in ('turnaround.png', 'fullbody.png', 'face.png'):
-                p = os.path.join(CAST_DIR, cid, fn)
-                if os.path.exists(p):
-                    return p, card.get('name') or cid
-    return None, None

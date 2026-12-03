@@ -9,7 +9,7 @@ const stageSource = fs.readFileSync(path.join(projectRoot, 'static', 'gal', 'gal
 
 // The pet window with a fake motion module whose begin() can be held open, so the order of
 // begin / end / begin and late callbacks can be controlled.
-function createStage() {
+function createStage({ goodbye = false } = {}) {
     const calls = [];
     const listeners = {};
     const holds = [];
@@ -22,8 +22,12 @@ function createStage() {
         expression(emo) { calls.push('expr:' + emo); },
         state() { return {}; },
     };
+    // Sent away ("goodbye"): the app's return button calls her back.
+    const manager = { _goodbyeClicked: goodbye };
+    const returnButton = { click() { calls.push('summon'); manager._goodbyeClicked = false; } };
     const window = {
-        document: { getElementById: (id) => (id === 'live2d-container' ? { style: {} } : null) },
+        live2dManager: manager,
+        document: { getElementById: (id) => (id === 'live2d-container' ? { style: {} } : (id === 'live2d-btn-return' ? returnButton : null)) },
         location: { pathname: '/' },
         addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
         setInterval: () => 0,
@@ -98,4 +102,32 @@ test('lines and scenes queued for an ended show are not applied to the next one'
     await flush();
     assert.equal(s.stage.state().visible, false, 'A\'s line did not bring her in during B');
     assert.equal(s.stage.state().env, null, 'A\'s scene did not set B\'s environment');
+});
+
+test('she is called back only for a show the player launched just now', async () => {
+    const launched = createStage({ goodbye: true });
+    launched.send({ kind: 'begin', userLaunch: true });
+    await flush();
+    assert.deepEqual(launched.calls, ['summon', 'begin']);
+    // Restored after a reload (or any start without a launch click): the button is not pressed.
+    const restored = createStage({ goodbye: true });
+    restored.send({ kind: 'begin', resumed: true });
+    await flush();
+    assert.deepEqual(restored.calls, ['begin']);
+});
+
+test('a non-Live2D avatar is not staged; the next Live2D show is', async () => {
+    const s = createStage({ goodbye: true });
+    s.send({ kind: 'begin', live2d: false, userLaunch: true });
+    s.send({ kind: 'scene', scene: { setting: 'room' } });
+    s.send({ kind: 'line', type: 'dialogue', text: 'hello' });
+    s.send({ kind: 'cg', full: true });
+    await flush();
+    assert.deepEqual(s.calls, [], 'no summon, no motion session, no entrance');
+    assert.equal(s.stage.state().off, true);
+    s.send({ kind: 'end' });
+    s.send({ kind: 'begin', live2d: true });
+    await flush();
+    assert.deepEqual(s.calls, ['begin']);
+    assert.equal(s.stage.state().off, false);
 });

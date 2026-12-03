@@ -2,12 +2,18 @@
  * gal-loader.js — loads the GAL curtain only when a show actually starts.
  *
  * The home page / pet window used to load the whole staging stack (about eleven
- * scripts, plus a 7000-line action library and a 3600-line preset catalog fetched
- * with no-store) on every visit, and its timers kept running with no show at all.
+ * scripts plus the action library and the effect presets) on every visit, and its
+ * timers kept running with no show at all. Those JSON files are now fetched by the
+ * stage modules with the same ?v= version as their scripts and normal caching.
  * This file is the only thing the page loads up front. On the first theater stage
  * message (same-page event, or the desktop chat window over BroadcastChannel) it
  * loads the stack in order, then hands that first message to the curtain, which
  * from then on listens for itself. With the curtain switched off nothing is loaded.
+ *
+ * The desktop chat window (where the theater itself runs) includes this file with
+ * data-gal-role="theater": there it opens no channel and, on the first stage message
+ * of its own theater, loads only gal-curtain.js (heartbeat / narration state / end
+ * requests for the pet window); the staging stack is never loaded in that window.
  */
 (function (global) {
   'use strict';
@@ -31,12 +37,18 @@
   // Messages that mean a show is running (a lone 'end' or 'waiting' does not start anything).
   var START_KINDS = { snapshot: 1, performance: 1, line: 1 };
 
-  var version = '';
+  // Every lazily loaded file carries the page's static asset version (the ?v= of this script);
+  // the server folds static/gal/** into that fingerprint (pages_router.py).
+  var version = '', role = '';
   try {
-    var me = document.currentScript && document.currentScript.src;
+    var cur = document.currentScript;
+    var me = cur && cur.src;
     var m = me && /[?&]v=([^&]+)/.exec(me);
     version = m ? m[1] : '';
+    role = (cur && typeof cur.getAttribute === 'function' && cur.getAttribute('data-gal-role')) || '';
   } catch (e) { version = ''; }
+  var THEATER_SIDE = role === 'theater';
+  if (THEATER_SIDE) { STYLES = []; SCRIPTS = ['/static/gal/gal-curtain.js']; }
 
   function enabled() { try { return localStorage.getItem(KEY_ON) !== 'off'; } catch (e) { return true; } }
   function withVersion(url) { return version ? url + '?v=' + encodeURIComponent(version) : url; }
@@ -91,7 +103,8 @@
 
   global.addEventListener('neko:theater-stage', function (ev) { onMessage((ev && ev.detail) || null); });
   var stageChan = null;
-  try {
+  // Theater side: its stage messages are same-window events, so no channel is needed here.
+  if (!THEATER_SIDE) try {
     stageChan = new BroadcastChannel('neko-gal-curtain');
     stageChan.onmessage = function (ev) {
       onMessage((ev && ev.data) || null);
@@ -103,5 +116,5 @@
   // announced itself, and gal-mirror.js is part of the stack loaded above, so the stage
   // messages always start the load first.
 
-  global.nekoGalLoader = { load: load, drain: drain, loaded: function () { return !!global.nekoGalCurtain; } };
+  global.nekoGalLoader = { load: load, drain: drain, role: role, loaded: function () { return !!global.nekoGalCurtain; } };
 })(window);

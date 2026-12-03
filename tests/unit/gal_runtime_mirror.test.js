@@ -15,8 +15,16 @@ test('the hidden chat window has its own watchdog for a silent pet window', () =
 });
 
 test('continued and restored sessions mark their snapshot as resumed; new openings do not', () => {
-    assert.match(runtimeSource, /resumed: !!\(options && options\.resumed\)/);
-    assert.match(runtimeSource, /applySnapshot\(snapshot, \{ resumed: message\.launch_action === 'continue' \}\)/);
+    assert.match(runtimeSource, /resumed: !!\(options && options\.resumed\), userLaunch: !!\(options && options\.userLaunch\)/);
+    // Only a launch from the selector is user-initiated (gal-stage.js may then call her back).
+    assert.match(runtimeSource, /applySnapshot\(snapshot, \{ resumed: message\.launch_action === 'continue', userLaunch: true \}\)/);
     const restore = runtimeSource.slice(runtimeSource.indexOf('async function restorePointer()'));
     assert.match(restore.slice(0, 2000), /applySnapshot\(snapshot, \{ resumed: true \}\)/);
+});
+
+test('the GAL channels are opened by the first stage message, not at page load', () => {
+    // No BroadcastChannel to the curtain / mirror is created at script load.
+    assert.doesNotMatch(runtimeSource, /^ {4}try \{ (?:mirrorChan|stageChannel) = new BroadcastChannel/m);
+    const emit = runtimeSource.slice(runtimeSource.indexOf('function emitStage(kind, detail) {'));
+    assert.match(emit.slice(0, 120), /openStageChannel\(\); openMirrorChannel\(\);/);
 });

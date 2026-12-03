@@ -4,8 +4,9 @@
 Per scene:
   (1) the text model (conversation slot) writes a JSON scene card: an English background
       prompt (environment only) and a music brief (mood / key / BPM / instruments / arc);
-  (2) background: the image model configured under the main app's API settings
-      (OpenAI Images protocol), read from the user's core_config.json, key kept in memory;
+  (2) background: the image model configured under the main app's API settings, called
+      through the main app's utils.image_generation (HTTPS-only config, no automatic
+      retries, OpenAI and DashScope protocols);
   (3) music: the music_synth plugin's ACE-Step worker (instrumental, local GPU);
   (4) files go to GEN_DIR and are served at /static/vn/assets/gen/<name>;
   (5) the same description (normalised and hashed) is never rendered twice.
@@ -16,37 +17,23 @@ picture / music; the show itself is never affected.
 """
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 import threading
 import time
-import ctypes
-import urllib.error
-import urllib.request
 import uuid
 
-import gen_image_quality as IQ
-
-import gal_paths
-
-
-def _as_bool(value, default=False):
-    """Same reading of a config flag as the main app (utils/config_manager/_shared.py)."""
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return bool(value)
-    if isinstance(value, str):
-        lowered = value.strip().lower()
-        if lowered in ('true', '1', 'yes', 'on'):
-            return True
-        if lowered in ('false', '0', 'no', 'off', ''):
-            return False
-    return default
+if __package__:
+    from . import gal_paths
+    from . import gen_image_quality as IQ
+else:   # run from source as a script: siblings are top-level modules
+    import gal_paths
+    import gen_image_quality as IQ
 
 
 def repair_json(text):
@@ -112,36 +99,71 @@ ACE_WORK = gal_paths.ACE_WORK
 BGM_MIN, BGM_MAX, BGM_DEFAULT = 45, 150, 90
 SEC_PER_LINE = 6          # one line (typing + reading + click) takes about 6 s
 IMAGE_SIZE = '1536x1024'  # near 16:9; falls back to 1024x1024 when the provider refuses it
+FALLBACK_SIZE = '1024x1024'
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+# Paid image requests running at once (backgrounds and illustrations together).
+_IMAGE_GATE = threading.BoundedSemaphore(2)
+# Finished jobs kept for polling: at most this many, and none older than this.
+MAX_FINISHED_JOBS = 200
+FINISHED_JOB_TTL = 30 * 60
 
-# System prompt for the scene card.
+# System prompt for the scene card. {language} is the user's language for the
+# human-readable fields; prompts for the generation models stay in English.
 CARD_SYSTEM = (
-    '你是视觉小说的美术与配乐指导。用户给你一句场景描述，你输出一个 JSON 场景卡，'
-    '供两个生成模型使用：背景图模型（只画环境，不画人物）和纯音乐模型。'
-    '角色是一位温柔、偏日常系的黑长发双马尾少女，画面风格是日系视觉小说背景：'
-    '柔和光线、干净线条、细节丰富但不抢戏，画面中右侧留给人物（人物另外叠加）。\n'
-    '只输出 JSON：{\n'
-    '  "title": "场景短名（中文，≤8字）",\n'
-    '  "bg": {\n'
-    '    "summary": "中文一句话：地点 + 时间 + 天气 + 光线",\n'
+    'You are the art and music director of a visual novel. The user gives one scene description; '
+    'reply with a JSON scene card for two generation models: a background image model (environment '
+    'only, never people) and an instrumental music model. The look is a Japanese visual novel '
+    'background: soft light, clean lines, rich but unobtrusive detail, and the right half of the frame '
+    'kept simple because the characters are layered on top separately.\n'
+    'Output JSON only: {{\n'
+    '  "title": "short scene name in {language}, at most 8 words",\n'
+    '  "bg": {{\n'
+    '    "summary": "one sentence in {language}: place + time + weather + light",\n'
     '    "prompt": "English prompt for the background image model. Environment only, NO people, NO characters, '
     'NO text. Include: location, time of day, weather, light direction and color, 2-4 concrete props, '
     'camera eye-level, anime visual novel background art style, soft lighting, high detail, 16:9 wide shot, '
     'leave the right half less busy"\n'
-    '  },\n'
-    '  "bgm": {\n'
-    '    "mood": "中文情绪（≤10字）",\n'
-    '    "key": "例如 D major / A minor",\n'
-    '    "bpm": 60-130 的整数,\n'
-    '    "instruments": ["3-5 个乐器，英文"],\n'
+    '  }},\n'
+    '  "bgm": {{\n'
+    '    "mood": "mood in {language}, at most 4 words",\n'
+    '    "key": "for example D major / A minor",\n'
+    '    "bpm": integer from 60 to 130,\n'
+    '    "instruments": ["3-5 instruments, in English"],\n'
     '    "energy": "low | mid | high",\n'
-    '    "arc": "中文一句话：这段音乐从头到尾的起伏",\n'
+    '    "arc": "one sentence in {language}: how the music rises and falls from start to end",\n'
     '    "prompt": "English prompt for an instrumental music model: genre, mood, instruments, tempo feel, '
     '\'anime visual novel BGM\', \'loopable\', \'no vocals\'"\n'
-    '  }\n'
-    '}\n'
-    '规则：雨天 / 回忆 / 离别偏小调、慢速（60-80）；日常 / 放学偏大调、中速（80-100）；'
-    '紧张 / 追逐偏小调、快速（110-130）、加打击乐；甜蜜 / 告白用钢琴 + 弦乐、中慢速。'
-    '背景里绝不能出现人物、文字、水印。')
+    '  }}\n'
+    '}}\n'
+    'Rules: rain / memories / farewells lean minor and slow (60-80 BPM); everyday life / after school '
+    'leans major and mid tempo (80-100); tension / chases lean minor and fast (110-130) with percussion; '
+    'sweet moments / confessions use piano and strings at a mid-slow tempo. '
+    'The background must never contain people, text or watermarks.')
+
+
+def language_name(lang=None):
+    """English name of the user's language for prompts.
+
+    ``lang`` comes from the page (its UI language); without it the main app's global
+    language is used, and English when neither is known.
+    """
+    try:
+        from config.prompts.prompts_theater import THEATER_INVITE_LANGUAGE_NAMES as names
+    except Exception:  # noqa: BLE001
+        names = {}
+    code = str(lang or '').strip().replace('_', '-')
+    if not code:
+        try:
+            from utils.language_utils import get_global_language_full
+            code = get_global_language_full() or ''
+        except Exception:  # noqa: BLE001
+            code = ''
+    low = code.lower()
+    if low.startswith('zh'):
+        code = 'zh-TW' if any(t in low for t in ('tw', 'hk', 'mo', 'hant')) else 'zh'
+    else:
+        code = low.split('-', 1)[0]
+    return names.get(code) or 'English'
 
 
 def _now():
@@ -154,24 +176,32 @@ def norm_key(text):
 
 
 def local_card(text):
-    """Scene card built locally from mood / weather / time words (same rules as CARD_SYSTEM)."""
+    """Scene card built locally from mood / weather / time words (same rules as CARD_SYSTEM).
+
+    Simplified Chinese words are the original rules; Traditional Chinese, Japanese and
+    English words were added beside them (see IQ.re_any for how they match).
+    """
     t = str(text or '')
 
     def has(*ws):
-        return any(w in t for w in ws)
-    if has('紧张', '危机', '追', '恐'):
+        return IQ.re_any(t, *ws)
+    if has('紧张', '危机', '追', '恐', '緊張', '危機', '怖', 'tense', 'danger', 'chase', 'fear', 'scared'):
         mood, key, bpm, ins = '紧张', 'D minor', 118, ['pulsing strings', 'taiko', 'synth bass', 'piano ostinato']
-    elif has('告白', '甜蜜', '约会', '心动'):
+    elif has('告白', '甜蜜', '约会', '心动', '約會', '心動', 'デート', 'ときめ', 'confess', 'sweet', 'date',
+             'romantic'):
         mood, key, bpm, ins = '甜蜜心动', 'F major', 80, ['piano', 'strings', 'glockenspiel', 'soft pad']
-    elif has('伤感', '悲伤', '离别', '寂寞', '难过'):
+    elif has('伤感', '悲伤', '离别', '寂寞', '难过', '傷感', '悲傷', '離別', '難過', '悲し', '寂し', '別れ',
+             'sad', 'farewell', 'lonely', 'sorrow'):
         mood, key, bpm, ins = '伤感', 'A minor', 66, ['solo piano', 'cello', 'soft strings']
-    elif has('回忆', '从前', '小时候', '梦'):
+    elif has('回忆', '从前', '小时候', '梦', '回憶', '從前', '小時候', '夢', '思い出', 'memory', 'memories',
+             'childhood', 'dream', 'flashback'):
         mood, key, bpm, ins = '怀念', 'E minor', 72, ['music box', 'piano', 'warm pad', 'violin']
-    elif has('雨'):
+    elif has('雨', 'rain'):
         mood, key, bpm, ins = '雨天安静', 'A minor', 70, ['piano', 'cello', 'music box', 'rain-like pad']
-    elif has('夜', '晚上', '月'):
+    elif has('夜', '晚上', '月', 'night', 'tonight', 'moon', 'evening'):
         mood, key, bpm, ins = '夜晚宁静', 'G major', 68, ['electric piano', 'soft strings', 'celesta']
-    elif has('温暖', '温馨', '平淡', '日常', '放学', '安静'):
+    elif has('温暖', '温馨', '平淡', '日常', '放学', '安静', '溫暖', '溫馨', '放學', '安靜', '暖か', '穏やか',
+             '放課後', '静か', 'warm', 'cozy', 'everyday', 'after school', 'quiet', 'calm'):
         mood, key, bpm, ins = '温暖日常', 'D major', 86, ['felt piano', 'acoustic guitar', 'glockenspiel', 'strings pad']
     else:
         mood, key, bpm, ins = '轻松日常', 'C major', 92, ['piano', 'acoustic guitar', 'light percussion', 'strings']
@@ -194,10 +224,214 @@ def bgm_seconds(lines):
     return max(BGM_MIN, min(BGM_MAX, int(round(n * SEC_PER_LINE / 5.0) * 5)))
 
 
+# ---------------------------------------------------------------- image API (main app layer)
+# Error codes of the image layer (utils.image_generation) and of resolve_image_settings,
+# mapped to the short explanation the curtain shows.
+IMAGE_WHY = {
+    'custom_api_disabled': '主程序「API 设置」里关掉了自定义 API',
+    'not_configured': '主程序「API 设置」里还没填图像接口',
+    'missing_api_key': '主程序的图像接口没填完整（密钥）',
+    'invalid_configuration': '主程序的图像接口填写不正确（地址须为 HTTPS / 模型 / 密钥）',
+    'text_to_image_unsupported': '主程序选的图像模型不支持文生图',
+    'config_unavailable': '读不到主程序的 API 设置',
+    'provider_quota_exceeded': '图像服务额度已用完',
+    'provider_access_denied': '图像服务拒绝了密钥（请检查 API 设置）',
+    'provider_rate_limited': '图像服务请求太频繁，稍后再试',
+    'provider_timeout': '图像服务超时（为避免重复计费不会自动重试）',
+    'provider_request_rejected': '图像服务拒绝了这次请求',
+    'provider_unavailable': '图像服务暂时不可用',
+    'provider_network_error': '连不上图像服务',
+    'image_download_failed': '图像服务返回的图片下载失败',
+    'invalid_image_url': '图像服务返回的图片地址不安全，已拒绝',
+    'response_too_large': '图像服务返回的图片太大，已拒绝',
+    'image_not_recognised': '图像服务返回的不是可识别的图片，已丢弃',
+}
+
+
+def image_why(code):
+    """Explanation for an image error code (the code itself when unknown)."""
+    return IMAGE_WHY.get(str(code or ''), str(code or ''))
+
+
+class ImageUnavailable(Exception):
+    """The image API cannot be used; ``code`` is a key of IMAGE_WHY."""
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+def _error_code(error):
+    """Stable code of an image / child-process error (never a provider body or key)."""
+    code = getattr(error, 'code', None)
+    return code if isinstance(code, str) and code else str(error)[:120]
+
+
+def resolve_image_settings(config_manager):
+    """Image config exactly as utils.image_generation.generate_image resolves it.
+
+    Same source (ConfigManager.get_model_api_config('image'): the custom-API switch,
+    HTTPS-only endpoints, per-provider keys) and the same refusals generate_image makes
+    before any request, so the "available" state of /sources and the gate agree.
+    Raises ImageUnavailable; the returned dict holds the key in memory only.
+    """
+    if config_manager is None:
+        raise ImageUnavailable('config_unavailable')
+    gal_paths.ensure_main_app_importable()
+    try:
+        resolved = config_manager.get_model_api_config('image')
+    except ValueError:
+        raise ImageUnavailable('invalid_configuration') from None
+    except Exception:  # noqa: BLE001
+        raise ImageUnavailable('config_unavailable') from None
+    if not isinstance(resolved, dict) or not resolved.get('enabled'):
+        try:
+            from utils.config_manager._shared import _as_bool
+            custom_on = _as_bool(config_manager.get_core_config().get('ENABLE_CUSTOM_API', False))
+        except Exception:  # noqa: BLE001
+            custom_on = True
+        raise ImageUnavailable('not_configured' if custom_on else 'custom_api_disabled')
+    if not resolved.get('api_key'):
+        raise ImageUnavailable('missing_api_key')
+    protocol, model = resolved.get('protocol'), str(resolved.get('model') or '')
+    if protocol not in ('openai', 'dashscope'):
+        raise ImageUnavailable('invalid_configuration')
+    from utils.image_generation.config import supports_text_to_image
+    if not supports_text_to_image(protocol, model):
+        raise ImageUnavailable('text_to_image_unsupported')
+    return resolved
+
+
+def image_kind(raw):
+    """'png' / 'jpg' / 'webp' when the bytes start like that image format, else None."""
+    if not isinstance(raw, (bytes, bytearray)) or len(raw) < 12:
+        return None
+    if raw[:8] == b'\x89PNG\r\n\x1a\n':
+        return 'png'
+    if raw[:3] == b'\xff\xd8\xff':
+        return 'jpg'
+    if raw[:4] == b'RIFF' and raw[8:12] == b'WEBP':
+        return 'webp'
+    return None
+
+
+def render_image(config_manager, prompt, size):
+    """One paid request through utils.image_generation; returns (image bytes, model).
+
+    generate_image never retries (a failed or timed-out request may already be billed)
+    and enforces the main app's config rules. A URL answer is fetched with the main
+    app's read_generated_image (HTTPS only, public addresses only, no redirects, size
+    cap). Bytes that are not a PNG / JPEG / WebP are refused even without Pillow.
+    At most two of these run at once (_IMAGE_GATE).
+    """
+    import asyncio
+    gal_paths.ensure_main_app_importable()
+    from utils.image_generation import ImageGenerationError, ImageRequest, generate_image
+    from utils.image_generation.transport import read_generated_image
+
+    async def _one():
+        result = await generate_image(ImageRequest(prompt[:2000], size), config_manager=config_manager)
+        raw = await read_generated_image(result.image, limit=MAX_IMAGE_BYTES)
+        return raw, result.model
+
+    with _IMAGE_GATE:
+        raw, model = asyncio.run(_one())
+    if image_kind(raw) is None:
+        raise ImageGenerationError('image_not_recognised')
+    return bytes(raw), model
+
+
+def _score(img):
+    """Quality score; bytes Pillow cannot decode are refused rather than stored."""
+    try:
+        return IQ.score_image(img)
+    except Exception:  # noqa: BLE001
+        from utils.image_generation import ImageGenerationError
+        raise ImageGenerationError('image_not_recognised') from None
+
+
+# ---------------------------------------------------------------- child processes (ACE, ffmpeg)
+_CHILDREN = set()
+_CHILDREN_LOCK = threading.Lock()
+
+
+def _kill_tree(proc):
+    """Kill one child and everything it started (a venv python is a launcher with a child)."""
+    try:
+        import psutil
+        kids = psutil.Process(proc.pid).children(recursive=True)
+    except Exception:  # noqa: BLE001
+        kids = []
+    for kid in kids:
+        try:
+            kid.kill()
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        proc.kill()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def kill_children():
+    """Kill every running ACE / ffmpeg process tree (service exit, main app gone)."""
+    with _CHILDREN_LOCK:
+        procs = list(_CHILDREN)
+    for proc in procs:
+        _kill_tree(proc)
+
+
+def run_child(cmd, *, timeout, **kwargs):
+    """Run a helper process without a console window; return its exit code.
+
+    It is tracked so kill_children() can take its whole tree down when the service
+    stops; on timeout the tree is killed and RuntimeError('<name>_timeout') raised.
+    """
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if sys.platform == 'win32' else 0
+    proc = subprocess.Popen(cmd, creationflags=flags, **kwargs)
+    with _CHILDREN_LOCK:
+        _CHILDREN.add(proc)
+    try:
+        try:
+            return proc.wait(timeout)
+        except subprocess.TimeoutExpired:
+            _kill_tree(proc)
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                pass
+            raise RuntimeError('%s_timeout' % os.path.splitext(os.path.basename(str(cmd[0])))[0])
+    finally:
+        with _CHILDREN_LOCK:
+            _CHILDREN.discard(proc)
+
+
+def _windows_commit_free_gb():
+    """Remaining commit charge in GB on Windows, or None elsewhere / when unreadable."""
+    if sys.platform != 'win32':
+        return None
+    import ctypes
+
+    class MS(ctypes.Structure):
+        _fields_ = [('dwLength', ctypes.c_ulong), ('dwMemoryLoad', ctypes.c_ulong),
+                    ('ullTotalPhys', ctypes.c_ulonglong), ('ullAvailPhys', ctypes.c_ulonglong),
+                    ('ullTotalPageFile', ctypes.c_ulonglong), ('ullAvailPageFile', ctypes.c_ulonglong),
+                    ('ullTotalVirtual', ctypes.c_ulonglong), ('ullAvailVirtual', ctypes.c_ulonglong),
+                    ('ullAvailExtendedVirtual', ctypes.c_ulonglong)]
+    m = MS()
+    m.dwLength = ctypes.sizeof(MS)
+    try:
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+            return m.ullAvailPageFile / 1024 ** 3
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 class SceneMediaMixin(object):
     """Background + music jobs.
 
-    Needs from GenService: _call_real_model, allow_model_calls, upstream, root, log,
+    Needs from GenService: _call_real_model, allow_model_calls, log, config_manager,
     _model_config, capture_user_profile, source_allows.
     """
 
@@ -243,9 +477,28 @@ class SceneMediaMixin(object):
                 index.pop(key, None)
             raise
 
+    @staticmethod
+    def _media_prune_jobs(st, now=None):
+        """Drop finished jobs older than FINISHED_JOB_TTL and beyond MAX_FINISHED_JOBS.
+
+        Call with the state lock held. Running jobs are never dropped.
+        """
+        now = time.time() if now is None else now
+        jobs = st['jobs']
+        done = sorted(((j.get('finished_at') or 0, mid) for mid, j in jobs.items()
+                       if j.get('state') in ('done', 'failed')))
+        for i, (finished_at, mid) in enumerate(done):
+            if now - finished_at > FINISHED_JOB_TTL or len(done) - i > MAX_FINISHED_JOBS:
+                jobs.pop(mid, None)
+
+    @staticmethod
+    def _media_finish(job, state):
+        job['finished_at'] = time.time()
+        job['state'] = state
+
     # ------------------------------------------------------------ entry points
     def media_start(self, payload):
-        """POST /theater-gen/media {text, lines?, want: ['bg', 'bgm']}"""
+        """POST /theater-gen/media {text, lines?, want: ['bg', 'bgm'], lang?}"""
         payload = payload or {}
         text = str(payload.get('text') or '').strip()
         if not text:
@@ -283,8 +536,10 @@ class SceneMediaMixin(object):
                 if (j['key'] == key and j['state'] in ('queued', 'card', 'bg', 'bgm')
                         and set(want) <= set(j.get('want') or ())):
                     return 200, {'ok': True, 'cached': False, 'media_id': j['id'], 'key': key}
+            self._media_prune_jobs(st)
             mid = 'md-' + uuid.uuid4().hex[:10]
             job = {'id': mid, 'key': key, 'text': text, 'lines': payload.get('lines'),
+                   'lang': str(payload.get('lang') or '')[:16],
                    'want': want, 'state': 'queued', 'created': _now(), 'notes': [],
                    'result': {'key': key, 'text': text}}
             st['jobs'][mid] = job
@@ -312,8 +567,11 @@ class SceneMediaMixin(object):
         st = self._media_state()
         try:
             job['state'] = 'card'
-            card = self._media_card(job['text'])
+            card = self._media_card(job['text'], job.get('lang'))
             job['result']['card'] = card
+            if card.get('fallback'):
+                # Visible in the job notes and in result.card.fallback.
+                self._media_note(job, '场景卡由本地规则生成（模型：%s）' % card['fallback'])
             self._media_note(job, '场景卡：%s' % card.get('title'))
             if 'bg' in job['want']:
                 job['state'] = 'bg'
@@ -321,9 +579,10 @@ class SceneMediaMixin(object):
                     job['result']['bg'] = self._media_bg(job['key'], card)
                     self._media_note(job, '背景完成')
                 except Exception as e:  # a failed background does not stop the music
-                    job['result']['bg'] = {'error': str(e)[:120]}
+                    code = _error_code(e)
+                    job['result']['bg'] = {'error': code, 'why': image_why(code)}
                     job['result']['bg_failed_at'] = time.time()
-                    self._media_note(job, '背景失败：%s' % str(e)[:80])
+                    self._media_note(job, '背景失败：%s' % image_why(code)[:80])
             if 'bgm' in job['want']:
                 job['state'] = 'bgm'
                 try:
@@ -340,14 +599,14 @@ class SceneMediaMixin(object):
                                if not (isinstance(v, dict) and v.get('error'))})
                 merged['updated'] = _now()
                 self._media_commit_index(job['key'], merged)
-            job['state'] = 'done'   # only once the index that makes it reusable is on disk
+            self._media_finish(job, 'done')   # only once the index that makes it reusable is on disk
         except Exception as e:
-            job['state'] = 'failed'
             job['error'] = str(e)[:160]
+            self._media_finish(job, 'failed')
             self._media_note(job, '失败：%s' % str(e)[:100])
 
     # ------------------------------------------------------------ (1) scene card
-    def _media_card(self, text):
+    def _media_card(self, text, lang=None):
         if self._model_config is None and not getattr(self, '_profile_captured', False):
             self.capture_user_profile()
         if self._model_config is None:
@@ -357,14 +616,14 @@ class SceneMediaMixin(object):
         # Reasoning models spend most of the budget before the answer, so allow the full
         # service output limit rather than a small one.
         card_tokens = max(1600, int(getattr(self, 'max_output_tokens', 8192) or 8192))
-        data = None
+        system = CARD_SYSTEM.format(language=language_name(lang))
+        data, reason = None, 'bad_card'
         for attempt in range(3):
             try:
                 reply = self._call_real_model(
-                    [{'role': 'system', 'content': CARD_SYSTEM},
-                     {'role': 'user', 'content': '场景描述：' + text}],
-                    operation='scene_card', max_tokens=card_tokens,
-                    response_format={'type': 'json_object'}, thinking={'type': 'disabled'})
+                    [{'role': 'system', 'content': system},
+                     {'role': 'user', 'content': 'Scene description: ' + text}],
+                    operation='scene_card', max_tokens=card_tokens)
                 content = getattr(reply, 'content', reply) or ''
                 data, _rep = repair_json(content)
                 # Nested objects are checked here, so a wrong-typed answer is retried and
@@ -373,13 +632,16 @@ class SceneMediaMixin(object):
                         and isinstance(data['bg'].get('prompt'), str) and data['bg']['prompt'].strip()
                         and isinstance(data.get('bgm') or {}, dict)):
                     break
-                data = None
+                data, reason = None, 'bad_card'
             except Exception as e:  # noqa: BLE001
-                self.log('scene_card attempt %d failed: %s' % (attempt + 1, str(e)[:60]))
+                data, reason = None, str(e)[:60] or type(e).__name__
+                self.log('scene_card attempt %d failed: %s' % (attempt + 1, reason))
                 time.sleep(4 if '429' in str(e) else 1)
         if data is None:
-            self.log('scene_card fallback to local card')
-            return local_card(text)
+            self.log('scene_card fallback to local card (%s)' % reason)
+            card = local_card(text)
+            card['fallback'] = reason
+            return card
         bg = data.get('bg') or {}
         bgm = data.get('bgm') or {}
         if not isinstance(bg.get('prompt'), str) or not bg['prompt'].strip():
@@ -397,117 +659,36 @@ class SceneMediaMixin(object):
         return {'title': str(data.get('title') or '')[:16], 'bg': bg, 'bgm': bgm}
 
     # ------------------------------------------------------------ (2) background
-    def _image_config(self):
-        """Read the image model config from the main app (memory only; never saved to disk or logged)."""
-        # /api/config/core_api only returns masked keys, so read config/core_config.json from the
-        # main app's current storage root (reported by /api/storage/location/status).
-        raw = self._read_core_config()
-        # Same gate as the main app (core_config.py: resolve_image_config(enabled=ENABLE_CUSTOM_API)):
-        # with "custom API" switched off the stored image keys must not be used.
-        if not _as_bool(raw.get('enableCustomApi', False)):
-            raise RuntimeError('image_custom_api_disabled')
-        provider = raw.get('imageModelProvider') or ''
-        if provider in ('', 'disabled'):
-            raise RuntimeError('image_not_configured')
-        if provider == 'custom':
-            base, model, key = raw.get('imageModelUrl'), raw.get('imageModelId'), raw.get('imageModelApiKey')
-        elif provider == 'openai':
-            base = 'https://api.openai.com/v1'
-            model = raw.get('imageModelId') or 'gpt-image-2'
-            key = raw.get('assistApiKeyOpenai')
-        else:
-            # Other providers (e.g. DashScope's async protocol) are not implemented; use custom.
-            raise RuntimeError('image_provider_unsupported:%s' % provider)
-        if not (base and model and key):
-            raise RuntimeError('image_config_incomplete')
-        return {'base': base.strip().rstrip('/'), 'model': model.strip(), 'key': key.strip()}
+    def _gen_checked(self, prompt, note=None):
+        """Render, check quality, re-render once in a plainer style; return (img, score, prompt, model).
 
-    def _read_core_config(self):
-        root = None
+        At most two paid requests per image: the first one plus either one 1024x1024
+        request when the provider rejects the wide size, or one plainer redraw when the
+        quality check fails. Timeouts and other errors are never retried.
+        """
+        cm = self.config_manager()
+        size, spare = IMAGE_SIZE, True
         try:
-            req = urllib.request.Request(self.upstream + '/api/storage/location/status',
-                                         headers={'User-Agent': 'NEKO-Theater/1.0'})
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                root = (json.loads(resp.read().decode('utf-8', 'replace')) or {}).get('effective_root')
-        except Exception:
-            root = None
-        candidates = [os.path.join(r, 'config', 'core_config.json') for r in
-                      (root, getattr(self, 'root', None), os.path.join(os.path.expanduser('~'), 'Documents', 'N.E.K.O'))
-                      if r]
-        for path in candidates:
-            if not os.path.exists(path):
-                continue
-            # The first existing file decides: the custom-API switch and the image keys
-            # must come from the same core_config.json (no fallback to another root's keys),
-            # and a file being rewritten / corrupt counts as not configured.
-            try:
-                with open(path, 'r', encoding='utf-8') as f:
-                    raw = json.load(f)
-            except Exception:
-                raise RuntimeError('image_not_configured')
-            if not isinstance(raw, dict):
-                raise RuntimeError('image_not_configured')
-            return raw
-        raise RuntimeError('image_not_configured')
-
-    def _image_call(self, cfg, prompt, size):
-        body = {'model': cfg['model'], 'prompt': prompt, 'n': 1, 'size': size}
-        req = urllib.request.Request(
-            cfg['base'] + '/images/generations', data=json.dumps(body).encode('utf-8'), method='POST',
-            headers={'Content-Type': 'application/json', 'User-Agent': 'NEKO-Theater/1.0',
-                     'Authorization': 'Bearer ' + cfg['key']})
-        try:
-            try:
-                with urllib.request.urlopen(req, timeout=240) as resp:
-                    data = json.loads(resp.read().decode('utf-8', 'replace'))
-            except (urllib.error.URLError, ConnectionError, TimeoutError) as e0:
-                if isinstance(e0, urllib.error.HTTPError):
-                    raise
-                # Dropped connection / timeout from the image service: retry once.
-                with urllib.request.urlopen(req, timeout=240) as resp:
-                    data = json.loads(resp.read().decode('utf-8', 'replace'))
-        except urllib.error.HTTPError as e:
-            detail = ''
-            try:
-                detail = e.read().decode('utf-8', 'replace')[:200]
-            except Exception:
-                pass
-            for s in (cfg['key'],):
-                detail = detail.replace(s, '***')
-            raise RuntimeError('image_http_%s %s' % (e.code, detail))
-        item = (data.get('data') or [None])[0] or {}
-        if item.get('b64_json'):
-            return base64.b64decode(item['b64_json'])
-        if item.get('url'):
-            with urllib.request.urlopen(urllib.request.Request(item['url'], headers={'User-Agent': 'NEKO-Theater/1.0'}),
-                                        timeout=120) as r2:
-                return r2.read()
-        raise RuntimeError('image_bad_response')
-
-    def _gen_checked(self, cfg, prompt, ref=None, note=None):
-        """Render, check quality, re-render once in a plainer style on failure; return (img, score, prompt)."""
-        def call(pr):
-            if ref:
-                return IQ.image_edit_call(cfg, pr, ref, IMAGE_SIZE)
-            try:
-                return self._image_call(cfg, pr, IMAGE_SIZE)
-            except RuntimeError as e:
-                if 'image_http_400' not in str(e):
-                    raise
-                return self._image_call(cfg, pr, '1024x1024')   # provider without wide sizes
-        img = call(prompt)
-        sc = IQ.score_image(img)
-        if sc.get('ok'):
-            return img, sc, prompt
+            img, model = render_image(cm, prompt, size)
+        except Exception as e:  # noqa: BLE001
+            if _error_code(e) != 'provider_request_rejected':
+                raise
+            # Providers without wide sizes reject the request (usually unbilled); this uses
+            # the one extra request, so no quality redraw follows.
+            size, spare = FALLBACK_SIZE, False
+            img, model = render_image(cm, prompt, size)
+        sc = _score(img)
+        if sc.get('ok') or not spare:
+            return img, sc, prompt, model
         if note:
             note('质检不过（%s），换保守画风重画' % sc.get('why'))
         p2 = prompt.replace(IQ.STYLE_BASE, IQ.STYLE_BASE + ', ' + IQ.SAFE_RETRY)
         try:
-            img2 = call(p2)
-        except Exception:
-            return img, sc, prompt
-        sc2 = IQ.score_image(img2)
-        return (img2, sc2, p2) if IQ.better(sc2, sc) is sc2 else (img, sc, prompt)
+            img2, _model = render_image(cm, p2, size)
+            sc2 = _score(img2)
+        except Exception:  # noqa: BLE001
+            return img, sc, prompt, model
+        return (img2, sc2, p2, model) if IQ.better(sc2, sc) is sc2 else (img, sc, prompt, model)
 
     @staticmethod
     def _compact_image(img):
@@ -525,38 +706,35 @@ class SceneMediaMixin(object):
                 return out, 'jpg'
         except Exception:
             pass
-        return img, _img_ext(img)
+        return img, image_kind(img) or 'jpg'
 
-    def _media_bg(self, key, card):
-        cfg = self._image_config()
-        # Keep only the core of the model's prompt; style and exclusions come from IQ.
-        prompt, mk = IQ.build_bg_prompt(card['bg']['prompt'], card['bg'].get('summary') or card.get('title') or '')
-        img, sc, prompt = self._gen_checked(cfg, prompt)
+    def _save_image(self, name_stem, img):
+        """Write a checked image to GEN_DIR; returns (file name, bytes written)."""
         img, ext = self._compact_image(img)
+        if image_kind(img) is None:   # defensive: never store anything but an image
+            from utils.image_generation import ImageGenerationError
+            raise ImageGenerationError('image_not_recognised')
         os.makedirs(GEN_DIR, exist_ok=True)
-        name = 'bg_%s_%s.%s' % (key, uuid.uuid4().hex[:6], ext)   # fresh name: no stale browser cache
+        name = '%s_%s.%s' % (name_stem, uuid.uuid4().hex[:6], ext)   # fresh name: no stale browser cache
         with open(os.path.join(GEN_DIR, name), 'wb') as f:
             f.write(img)
+        return name, len(img)
+
+    def _media_bg(self, key, card):
+        # Keep only the core of the model's prompt; style and exclusions come from IQ.
+        prompt, mk = IQ.build_bg_prompt(card['bg']['prompt'], card['bg'].get('summary') or card.get('title') or '')
+        img, sc, prompt, model = self._gen_checked(prompt)
+        name, size = self._save_image('bg_%s' % key, img)
         return {'url': GEN_URL + name, 'summary': card['bg'].get('summary'), 'prompt': prompt,
-                'model': cfg['model'], 'bytes': len(img), 'style': mk, 'quality': sc}
+                'model': model, 'bytes': size, 'style': mk, 'quality': sc}
 
     # ------------------------------------------------------------ (3) music
     @staticmethod
     def _commit_free_gb():
         """Memory the system can still commit, in GB, or None when it cannot be read. ACE needs about 12 GB."""
-        class MS(ctypes.Structure):
-            _fields_ = [('dwLength', ctypes.c_ulong), ('dwMemoryLoad', ctypes.c_ulong),
-                        ('ullTotalPhys', ctypes.c_ulonglong), ('ullAvailPhys', ctypes.c_ulonglong),
-                        ('ullTotalPageFile', ctypes.c_ulonglong), ('ullAvailPageFile', ctypes.c_ulonglong),
-                        ('ullTotalVirtual', ctypes.c_ulonglong), ('ullAvailVirtual', ctypes.c_ulonglong),
-                        ('ullAvailExtendedVirtual', ctypes.c_ulonglong)]
-        m = MS()
-        m.dwLength = ctypes.sizeof(MS)
-        try:
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
-                return m.ullAvailPageFile / 1024 ** 3   # remaining commit charge
-        except Exception:  # noqa: BLE001
-            pass
+        free = _windows_commit_free_gb()
+        if free is not None:
+            return free
         try:   # elsewhere: available RAM plus free swap
             import psutil
             return (psutil.virtual_memory().available + psutil.swap_memory().free) / 1024 ** 3
@@ -580,7 +758,38 @@ class SceneMediaMixin(object):
             self.log('bgm: %.1f GB free < %.0f GB, waiting for other jobs' % (free, need_gb))
             time.sleep(15)
 
+    @staticmethod
+    def _clean_ace_work(key, keep_log=False):
+        """Remove one run's job / result / output files from ACE_WORK.
+
+        The log of a failed run is kept as last_failed_log.txt (one file, overwritten).
+        """
+        log = os.path.join(ACE_WORK, 'log_%s.txt' % key)
+        if keep_log and os.path.exists(log):
+            try:
+                os.replace(log, os.path.join(ACE_WORK, 'last_failed_log.txt'))
+            except OSError:
+                pass
+        # The worker's own output files start with the job name; never touch GEN_DIR.
+        stem = None if os.path.abspath(ACE_WORK) == os.path.abspath(GEN_DIR) else 'bgm_' + key
+        try:
+            names = os.listdir(ACE_WORK)
+        except OSError:
+            return
+        for name in names:
+            if name in ('job_%s.json' % key, 'result_%s.json' % key, 'log_%s.txt' % key) or (stem and name.startswith(stem)):
+                path = os.path.join(ACE_WORK, name)
+                try:
+                    if os.path.isfile(path):
+                        os.remove(path)
+                except OSError:
+                    pass
+
     def _media_bgm(self, key, card, seconds):
+        ffmpeg = shutil.which('ffmpeg')
+        if not ffmpeg:
+            # Checked before the GPU run: without it the track could not be encoded anyway.
+            raise RuntimeError('ffmpeg_missing (install ffmpeg and put it on PATH)')
         b = card['bgm']
         prompt = ('instrumental, %s, %s, %d BPM, %s, loopable, no vocals' % (
             b['prompt'].strip().rstrip('.'), ', '.join(b.get('instruments') or [])[:200],
@@ -595,29 +804,36 @@ class SceneMediaMixin(object):
                'guidance_scale': 7.0, 'batch_size': 2, 'offload_to_cpu': True, 'offload_dit_to_cpu': False}
         jf = os.path.join(ACE_WORK, 'job_%s.json' % key)
         rf = os.path.join(ACE_WORK, 'result_%s.json' % key)
-        with open(jf, 'w', encoding='utf-8') as f:
-            json.dump(job, f, ensure_ascii=False)
-        env = dict(os.environ, PYTHONIOENCODING='utf-8')
-        with self._media_state()['gpu']:      # one track at a time
-            self._wait_for_memory()
-            with open(os.path.join(ACE_WORK, 'log_%s.txt' % key), 'w', encoding='utf-8') as log:
-                proc = subprocess.run([ACE_PY, ACE_WORKER, jf, rf], stdout=log, stderr=subprocess.STDOUT,
-                                      env=env, cwd=ACE_WORK, timeout=900)
-        if proc.returncode != 0 or not os.path.exists(rf):
-            raise RuntimeError('ace_failed_rc%s' % proc.returncode)
-        with open(rf, 'r', encoding='utf-8') as f:
-            res = json.load(f)
-        wav = res.get('wav')
-        if not (res.get('ok') and wav and os.path.exists(wav)):
-            raise RuntimeError('ace_no_output')
-        # Normalise to -20 LUFS, fade in / out for looping, encode as ogg.
-        os.makedirs(GEN_DIR, exist_ok=True)
-        name = 'bgm_%s.ogg' % key
-        out = os.path.join(GEN_DIR, name)
-        fade_out_at = max(1, int(seconds) - 3)
-        af = 'loudnorm=I=-20:TP=-1.5:LRA=11,afade=t=in:d=1.5,afade=t=out:st=%d:d=3' % fade_out_at
-        subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-i', wav, '-af', af, '-c:a', 'libvorbis',
-                        '-q:a', '5', out], check=True, timeout=180)
+        ok = False
+        try:
+            with open(jf, 'w', encoding='utf-8') as f:
+                json.dump(job, f, ensure_ascii=False)
+            env = dict(os.environ, PYTHONIOENCODING='utf-8')
+            with self._media_state()['gpu']:      # one track at a time
+                self._wait_for_memory()
+                with open(os.path.join(ACE_WORK, 'log_%s.txt' % key), 'w', encoding='utf-8') as log:
+                    rc = run_child([ACE_PY, ACE_WORKER, jf, rf], stdout=log, stderr=subprocess.STDOUT,
+                                   env=env, cwd=ACE_WORK, timeout=900)
+            if rc != 0 or not os.path.exists(rf):
+                raise RuntimeError('ace_failed_rc%s' % rc)
+            with open(rf, 'r', encoding='utf-8') as f:
+                res = json.load(f)
+            wav = res.get('wav')
+            if not (res.get('ok') and wav and os.path.exists(wav)):
+                raise RuntimeError('ace_no_output')
+            # Normalise to -20 LUFS, fade in / out for looping, encode as ogg.
+            os.makedirs(GEN_DIR, exist_ok=True)
+            name = 'bgm_%s.ogg' % key
+            out = os.path.join(GEN_DIR, name)
+            fade_out_at = max(1, int(seconds) - 3)
+            af = 'loudnorm=I=-20:TP=-1.5:LRA=11,afade=t=in:d=1.5,afade=t=out:st=%d:d=3' % fade_out_at
+            rc = run_child([ffmpeg, '-y', '-loglevel', 'error', '-i', wav, '-af', af, '-c:a', 'libvorbis',
+                            '-q:a', '5', out], stdin=subprocess.DEVNULL, timeout=180)
+            if rc != 0:
+                raise RuntimeError('ffmpeg_failed_rc%s' % rc)
+            ok = True
+        finally:
+            self._clean_ace_work(key, keep_log=not ok)
         return {'url': GEN_URL + name, 'seconds': int(seconds), 'mood': b.get('mood'), 'key': b.get('key'),
                 'bpm': b['bpm'], 'instruments': b.get('instruments'), 'energy': b.get('energy'),
                 'arc': b.get('arc'), 'prompt': prompt}
@@ -636,28 +852,22 @@ CG_STYLE = {
     'cutin': 'anime visual novel cut-in close-up, extreme close-up of a small detail, tight crop, '
              'soft focus background',
 }
+# {language} is the user's language for the "check" field.
 CG_SYSTEM = (
-    '你是视觉小说的插图指导。给你：场景、插图前的两句台词、出图那一句台词、编剧写的画面和出图理由。'
-    '把它变成一条英文生图提示词，要求：画面内容必须就是这一句台词正在发生的事，不要加剧情里没有的动作或物品；'
-    '%s玩家（男主）不露正脸，只出现手、背影或肩膀；'
-    '写清楚人物在做什么、位置关系、手里的东西、地点、时间、天气光线。不要文字、不要水印。'
-    '只输出 JSON：{"prompt":"English prompt","check":"中文一句话：这张图对应哪句台词的哪件事"}')
-
-
-def _cg_system(look):
-    # The heroine is the character on stage: use her card's look when there is one,
-    # otherwise describe nothing fixed (never a stand-in demo heroine).
-    return CG_SYSTEM % (('女主外观：%s；' % look) if look else '')
-
-
-def _img_ext(img):
-    if img[:8] == b'\x89PNG\r\n\x1a\n':
-        return 'png'
-    return 'webp' if img[8:12] == b'WEBP' else 'jpg'
+    'You are the illustration director of a visual novel. You get: the scene, the two lines before the '
+    'illustration, the line the illustration belongs to, and the shot and reason the writer gave. Turn '
+    'them into one English prompt for an image model. The picture must show exactly what is happening '
+    'in that line; add no action or object the story does not have. The heroine is the character on '
+    'stage: describe her only through what the lines and the shot say (pose, expression, what she '
+    'holds), never invent her hair, ears, outfit or colors. The player (the viewpoint character) never '
+    'shows the face, only hands, back or shoulders. State what the characters do, where they stand '
+    'relative to each other, what they hold, the place, the time, the weather and the light. No text, '
+    'no watermark. Output JSON only: {{"prompt": "English prompt", "check": "one sentence in {language}: '
+    'which event of which line this picture shows"}}')
 
 
 class SceneCGMixin(object):
-    """POST /theater-gen/cg {heroine?, scene, before: [lines], line, cg: {kind, show, because}} (async, shares the media job table)."""
+    """POST /theater-gen/cg {heroine?, scene, before: [lines], line, cg: {kind, show, because}, lang?} (async, shares the media job table)."""
 
     def cg_start(self, payload):
         payload = payload or {}
@@ -679,6 +889,7 @@ class SceneCGMixin(object):
             return 403, {'ok': False, 'reason': 'source_disabled'}
         before = [str(x)[:120] for x in (payload.get('before') or [])][-2:]
         scene = str(payload.get('scene') or '')[:200]
+        show, because, line = show[:300], because[:300], line[:300]
         key = 'cg_' + norm_key('|'.join([scene, line, kind, show, heroine]))
         st = self._media_state()
         with st['lock']:
@@ -688,23 +899,22 @@ class SceneCGMixin(object):
             for j in st['jobs'].values():
                 if j['key'] == key and j['state'] in ('queued', 'card', 'cg'):
                     return 200, {'ok': True, 'cached': False, 'media_id': j['id'], 'key': key}
+            self._media_prune_jobs(st)
             mid = 'md-' + uuid.uuid4().hex[:10]
             job = {'id': mid, 'key': key, 'state': 'queued', 'created': _now(), 'notes': [],
+                   'lang': str(payload.get('lang') or '')[:16],
                    'result': {'key': key, 'kind': kind, 'show': show, 'because': because, 'line': line}}
             st['jobs'][mid] = job
-        job['heroine'] = heroine
         threading.Thread(target=self._cg_run, args=(job, scene, before, line, kind, show, because),
                          daemon=True).start()
         return 202, {'ok': True, 'cached': False, 'media_id': mid, 'key': key}
 
     def _cg_run(self, job, scene, before, line, kind, show, because):
-        st = self._media_state()
         try:
             job['state'] = 'card'
             # A rate-limited / empty / broken model answer falls back to a local prompt.
             try:
-                data = self._cg_prompt(scene, before, line, kind, show, because,
-                                       look=self._heroine_card(job.get('heroine'))[1])
+                data = self._cg_prompt(scene, before, line, kind, show, because, lang=job.get('lang'))
                 if not str((data or {}).get('prompt') or '').strip():
                     raise ValueError('empty')
             except Exception as e:  # noqa: BLE001
@@ -716,66 +926,40 @@ class SceneCGMixin(object):
                 raise RuntimeError('cg_prompt_empty')
             self._cg_image(job, body, kind, data)
         except Exception as e:
-            job['state'] = 'failed'
-            job['error'] = str(e)[:160]
-            self._media_note(job, '插图失败：%s' % str(e)[:100])
+            code = _error_code(e)
+            job['error'] = code
+            job['why'] = image_why(code)
+            self._media_finish(job, 'failed')
+            self._media_note(job, '插图失败：%s' % image_why(code)[:100])
 
-    def _heroine_card(self, name):
-        """(card id, look) of the character card named like the heroine on stage, or (None, '')."""
-        if not name or not os.path.isdir(IQ.CAST_DIR):
-            return None, ''
-        for cid in sorted(os.listdir(IQ.CAST_DIR)):
-            card = IQ.read_card(cid) or {}
-            if name in [card.get('name')] + list(card.get('aliases') or []):
-                return cid, str(card.get('look') or '')
-        return None, ''
-
-    def _cg_prompt(self, scene, before, line, kind, show, because, look=''):
+    def _cg_prompt(self, scene, before, line, kind, show, because, lang=None):
         if self._model_config is None and not getattr(self, '_profile_captured', False):
             self.capture_user_profile()
-        user = ('场景：%s\n插图前两句：%s\n出图这一句：%s\n类型：%s\n画面：%s\n出图理由：%s'
-                % (scene or '（无）', ' / '.join(before) or '（无）', line, kind, show, because))
+        user = ('Scene: %s\nThe two lines before the illustration: %s\nThe line it belongs to: %s\n'
+                'Kind: %s\nShot: %s\nReason for the illustration: %s'
+                % (scene or '(none)', ' / '.join(before) or '(none)', line, kind, show, because))
         reply = self._call_real_model(
-            [{'role': 'system', 'content': _cg_system(look)}, {'role': 'user', 'content': user}],
-            operation='cg_prompt', max_tokens=4000,   # reasoning models spend much of it first
-            response_format={'type': 'json_object'}, thinking={'type': 'disabled'})
+            [{'role': 'system', 'content': CG_SYSTEM.format(language=language_name(lang))},
+             {'role': 'user', 'content': user}],
+            operation='cg_prompt', max_tokens=4000)   # reasoning models spend much of it first
         return repair_json(getattr(reply, 'content', reply) or '')[0]
 
     def _cg_image(self, job, body, kind, data):
         st = self._media_state()
-        # A character named in the shot is drawn from their reference sheet. With no name but a
-        # person in the shot, use the heroine on stage; a pure prop close-up has no reference.
-        who_text = ' '.join([job['result'].get('show') or '', job['result'].get('line') or '', body])
-        ref = ref_name = None
-        # The heroine on stage comes first: a generic word like "her" must not pick up
-        # another character's sheet just because that character is also mentioned.
-        shows_her = any(w in who_text for w in ('她', 'girl', 'her ', 'hand', 'face', '手', '脸', '耳'))
-        cid, _ = self._heroine_card(job.get('heroine'))
-        if cid and (kind != 'item' or shows_her or job.get('heroine') in who_text):
-            ref, ref_name = IQ.cast_ref(cid), job.get('heroine')
-        if not ref:
-            ref, ref_name = IQ.ref_for_names(who_text)
-        job['result']['ref_name'] = ref_name if ref else None
-        prompt, mk = IQ.build_cg_prompt(body, kind, job.get('scene') or '', bool(ref))
+        prompt, mk = IQ.build_cg_prompt(body, kind, job.get('scene') or '')
         job['result']['body'] = body
         job['result']['prompt'] = prompt
         job['result']['check'] = str(data.get('check') or '')[:120]
         self._media_note(job, '插图提示词：%s' % job['result']['check'])
         job['state'] = 'cg'
-        cfg = self._image_config()
-        img, sc, prompt = self._gen_checked(cfg, prompt, ref=ref, note=lambda t: self._media_note(job, t))
+        img, sc, prompt, model = self._gen_checked(prompt, note=lambda t: self._media_note(job, t))
         job['result']['prompt'] = prompt
         job['result']['quality'] = sc
-        job['result']['ref'] = os.path.basename(ref) if ref else None
-        img, ext = self._compact_image(img)
-        os.makedirs(GEN_DIR, exist_ok=True)
-        name = '%s_%s.%s' % (job['key'], uuid.uuid4().hex[:6], ext)
-        with open(os.path.join(GEN_DIR, name), 'wb') as f:
-            f.write(img)
-        job['result']['cg'] = {'url': GEN_URL + name, 'model': cfg['model'], 'bytes': len(img)}
+        name, size = self._save_image(job['key'], img)
+        job['result']['cg'] = {'url': GEN_URL + name, 'model': model, 'bytes': size}
         with st['lock']:
             entry = dict(job['result'])
             entry['updated'] = _now()
             self._media_commit_index(job['key'], entry)
-        job['state'] = 'done'   # only once the index that makes it reusable is on disk
+        self._media_finish(job, 'done')   # only once the index that makes it reusable is on disk
         self._media_note(job, '插图完成')

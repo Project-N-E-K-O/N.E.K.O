@@ -13,7 +13,7 @@
  *   window.DemoVNActions.play(id, args)   play an action, returns Promise<report>
  *   window.DemoVNActions.list()           copy of the action library array
  *   window.DemoVNActions.lastReport()     fallback/coverage report of the last play
- *   window.DemoVNActions.match(text)      match text to action ids via tags
+ *   window.DemoVNActions.match(text)      match text to action ids via tags (+ ALIASES for other languages)
  *   window.DemoVNActions.stop()           clear the action pose immediately
  *
  * Touches no other files: hooks in via vn-player's `act` hook op and listens to demovnactor:snapshot.
@@ -24,7 +24,17 @@
 
   var ACT_SOURCE = 'demo_actions';
   var ACT_PRIORITY = 40;
-  var LIB_URL = '/static/gal/stage/actions/library.json';
+  // The loader appends ?v=<static asset version> to this script; reuse it for the JSON assets so
+  // the browser caches them normally and fetches fresh copies after an upgrade.
+  var VERSION = (function () {
+    try {
+      var src = document.currentScript && document.currentScript.src;
+      var m = src && /[?&]v=([^&#]+)/.exec(src);
+      return m ? m[1] : '';
+    } catch (e) { return ''; }
+  })();
+  function withVersion(url) { return VERSION ? url + '?v=' + VERSION : url; }
+  var LIB_URL = withVersion('/static/gal/stage/actions/library.json');
 
   // ---------------------------------------------------------------
   // State
@@ -131,11 +141,12 @@
     lib.forEach(function (a) { if (a && a.id) libIndex[a.id] = a; });
     matchIndex = null;     // library changed: rebuild match index and shared-tag set
     sharedTags = null;
+    aliasIndex = null;
   }
 
   function loadLibrary() {
     setLibrary(STUB_LIB);         // stub data first so the page is usable immediately
-    return fetch(LIB_URL, { cache: 'no-store' })
+    return fetch(LIB_URL)
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
         if (data && Array.isArray(data.actions) && data.actions.length) {
@@ -157,8 +168,8 @@
     var key = modelKey();
     if (!key) return Promise.resolve(null);
     // Bundled asset names must be ASCII (macOS codesign): non-ASCII model keys map to a stable hex slug.
-    var url = '/static/gal/stage/actions/bindings/' + bindingFileName(key) + '.json';
-    return fetch(url, { cache: 'no-store' })
+    var url = withVersion('/static/gal/stage/actions/bindings/' + bindingFileName(key) + '.json');
+    return fetch(url)
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
         // The model changed while this request was in flight: drop the stale response
@@ -696,15 +707,14 @@
   }
 
   // ---------------------------------------------------------------
-  // Text -> action matching (same algorithm as services/gal_theater/action_match.py:
-  // weighted coverage length with greedy span claiming).
+  // Text -> action matching: weighted coverage length with greedy span claiming.
   // 'shyly turns away' matches turn_away on both 'shy' and 'turn around' (5 chars),
   // beating shy.basic which only matches 'shy' (2 chars).
   // ---------------------------------------------------------------
   var CATEGORY_WEIGHT = { stage: 5, emo: 4, pose: 4, gest: 3, react: 3, look: 2, idle: 1, expr: 0 };
   var SEG_SPLIT = /[。！？!?；;\n，,]+/;
 
-  // Index and shared-tag set (kept consistent with action_match.py)
+  // Index and shared-tag set
   //   - weight = category weight + id depth * 0.8 (more id segments => more specific)
   //   - no penalty by tag count (an earlier (4 - tag_count) went negative with more than 4 tags)
   var matchIndex = null;
@@ -795,6 +805,125 @@
     return hits;
   }
 
+  // ---------------------------------------------------------------
+  // Other languages: library.json tags are Simplified Chinese only. ALIASES adds English
+  // (whole words, any case, common inflections) and Japanese / Traditional Chinese forms per
+  // action id. The CJK forms only use spellings that cannot occur in Simplified Chinese text
+  // (kana, or traditional characters), so Chinese results are exactly what the tags give.
+  // Alias hits are found separately (longest phrase first) and merged by position.
+  // ---------------------------------------------------------------
+  var HER = '(?:her|his|my|their|your) ';
+  var ALIASES = {
+    'look.nod': { en: 'nod(?:s|ded|ding)?(?: ' + HER + 'head)?', cjk: 'うなず|頷|こくり|コクリ|點頭|點點頭' },
+    'look.nod_eager': { en: 'nod(?:s|ded|ding)? (?:eagerly|vigorously|enthusiastically|repeatedly|quickly)', cjk: '何度もうなず|何度も頷|こくこく|連連點頭|連忙點頭|使勁點頭' },
+    'look.shake': { en: '(?:shak(?:e|es|ing)|shook) (?:' + HER + ')?head', cjk: '首を横に振|首を振|搖頭' },
+    'look.shake_soft': { en: '(?:shak(?:e|es|ing)|shook) (?:' + HER + ')?head (?:gently|slightly|softly)', cjk: '輕輕搖頭|微微搖頭' },
+    'look.tilt': { en: '(?:tilt(?:s|ed|ing)?|cock(?:s|ed|ing)?) (?:' + HER + ')?head|head tilt', cjk: '首をかしげ|首を傾げ|歪頭' },
+    'look.away': { en: '(?:look(?:s|ed|ing)?|glanc(?:e|es|ed|ing)|turn(?:s|ed|ing)? ' + HER + '(?:eyes|gaze)) away|avert(?:s|ed|ing)? ' + HER + '(?:eyes|gaze)',
+                   cjk: '目をそら|目を逸ら|視線をそら|視線を逸ら|視線を外|目をそむけ|移開視線|別開視線|躲閃' },
+    'look.down': { en: 'look(?:s|ed|ing)? down|lower(?:s|ed|ing)? ' + HER + '(?:eyes|gaze)', cjk: 'うつむ|俯い|目を伏せ|下を向|低頭|垂下眼簾' },
+    'look.up': { en: 'look(?:s|ed|ing)? up', cjk: '見上げ|上を向|顔を上げ|抬頭|抬起頭' },
+    'look.at_you': { en: '(?:look(?:s|ed|ing)?|star(?:e|es|ed|ing)|gaz(?:e|es|ed|ing)) at you|meet(?:s|ing)? your (?:eyes|gaze)', cjk: '見つめ|注視|對視|看著你' },
+    'look.side_glance': { en: 'side(?:-| )?(?:glance|eye)|glanc(?:e|es|ed|ing) sideways', cjk: '横目で|ちらっと見|ちらりと見' },
+    'idle.look_around': { en: '(?:look(?:s|ed|ing)?|glanc(?:e|es|ed|ing)) around', cjk: 'きょろきょろ|キョロキョロ|見回|辺りを見|張望' },
+    'look.eye_roll': { en: 'roll(?:s|ed|ing)? ' + HER + 'eyes|eye ?roll', cjk: '白目をむ|呆れた目' },
+    'emo.shy.basic': { en: 'shy(?:ly)?|bashful(?:ly)?', cjk: '照れ|恥ずかし' },
+    'emo.shy.turn_away': { en: '(?:shy(?:ly)? )?turn(?:s|ed|ing)? (?:around|away)', cjk: '轉身|轉過身' },
+    'emo.shy.peek_back': { en: 'peek(?:s|ed|ing)?|sneak(?:s|ed|ing)? a (?:look|glance|peek)', cjk: 'チラ見|ちら見|こっそり見|盗み見|振り返' },
+    'pose.back_turned': { en: 'turn(?:s|ed|ing)? ' + HER + 'back', cjk: '背を向け|後ろを向|背過身' },
+    'gest.wave.right': { en: 'wav(?:e|es|ed|ing)(?: ' + HER + 'hand| goodbye| hello)?', cjk: '手を振|揮手|揮揮手' },
+    'gest.beckon': { en: 'beckon(?:s|ed|ing)?|wav(?:e|es|ed|ing) (?:you|me) over', cjk: '手招き' },
+    'emo.grateful': { en: 'bow(?:s|ed|ing)?(?: (?:deeply|politely|' + HER + 'head))?', cjk: 'お辞儀|おじぎ|頭を下げ' },
+    'emo.happy.soft': { en: 'smil(?:e|es|ed|ing)(?: (?:softly|gently|warmly|faintly))?', cjk: '微笑ん|微笑み|ほほえ|にっこり|にこっ|にこにこ|淺淺一笑' },
+    'emo.happy.beam': { en: 'grin(?:s|ned|ning)?|beam(?:s|ed|ing)?', cjk: '満面の笑み' },
+    'react.giggle_burst': { en: 'laugh(?:s|ed|ing)?|burst(?:s|ing)? (?:out )?laughing', cjk: '笑い出|吹き出|噴き出|笑出聲' },
+    'pose.lean_back_laugh': { en: 'laugh(?:s|ed|ing)? (?:out loud|hard|heartily)', cjk: '大笑い|爆笑し' },
+    'emo.happy.giggle': { en: 'giggl(?:e|es|ed|ing)|snicker(?:s|ed|ing)?', cjk: 'くすくす|クスクス|くすっ|クスッ' },
+    'react.snort': { en: 'chuckl(?:e|es|ed|ing)', cjk: 'ふっと笑|鼻で笑|輕笑' },
+    'emo.tease': { en: 'smirk(?:s|ed|ing)?|mischievous(?:ly)?|teas(?:e|es|ed|ing)', cjk: 'にやり|ニヤリ|にやっ|ニヤッ|にやにや|ニヤニヤ|壞笑' },
+    'react.sigh': { en: 'sigh(?:s|ed|ing)?', cjk: 'ため息|ためいき|嘆氣|嘆了口氣' },
+    'emo.relieved': { en: 'sigh(?:s|ed|ing)? (?:in|with) relief|relieved', cjk: 'ほっと|胸をなで下ろ|胸を撫で下ろ|鬆了口氣' },
+    'pose.arms_crossed': { en: '(?:cross(?:es|ed|ing)?|fold(?:s|ed|ing)?) ' + HER + 'arms|arms (?:crossed|folded)|(?:crossed|folded) arms', cjk: '腕を組|腕組み|雙手抱胸|兩臂交叉|交叉雙臂' },
+    'pose.hands_hips': { en: 'hands on ' + HER + 'hips|arms akimbo', cjk: '腰に手を|雙手叉腰' },
+    'react.blush_sudden': { en: 'blush(?:es|ed|ing)?|flush(?:es|ed|ing)?|turn(?:s|ed|ing)? (?:bright )?red', cjk: '顔を赤ら|顔が赤|頬を染め|赤くな|臉一紅|臉紅' },
+    'gest.cover_mouth': { en: '(?:cover(?:s|ed|ing)?|hid(?:e|es|ing)) ' + HER + 'mouth|hand over ' + HER + 'mouth', cjk: '口を押さえ|口元を押さえ|口に手を|口元に手を|摀嘴' },
+    'emo.embarrassed.cover': { en: '(?:cover(?:s|ed|ing)?|hid(?:e|es|ing)) ' + HER + 'face|face ?palm(?:s|ed)?', cjk: '顔を覆|顔を隠|手で顔を|摀臉' },
+    'gest.clap': { en: 'clap(?:s|ped|ping)?(?: ' + HER + 'hands)?|applaud(?:s|ed|ing)?', cjk: '手を叩|手をたた|パチパチ' },
+    'emo.happy.bounce': { en: 'jump(?:s|ed|ing)?(?: (?:up and down|for joy|happily))?|hop(?:s|ped|ping)?|bounc(?:e|es|ed|ing)', cjk: '跳ね|ぴょん|ピョン' },
+    'react.startle': { en: 'startl(?:e|es|ed|ing)|jump(?:s|ed)? (?:in surprise|back)', cjk: 'びくっ|ビクッ|びっくり|嚇了一跳|嚇一跳' },
+    'react.gasp': { en: 'gasp(?:s|ed|ing)?', cjk: '息をのむ|息を呑|息を飲' },
+    'react.flinch': { en: 'flinch(?:es|ed|ing)?', cjk: 'すくみ|ひるん|怯ん' },
+    'pose.lean_in': { en: '(?:step(?:s|ped|ping)?|mov(?:e|es|ed|ing)|draw(?:s|ing)?|drew|lean(?:s|ed|ing)?|get(?:s|ting)?|come(?:s)?|came) closer|lean(?:s|ed|ing)? (?:in|forward)',
+                      cjk: '近づ|身を乗り出|湊近|湊過來|靠過來' },
+    'pose.lean_back': { en: '(?:step(?:s|ped|ping)?|lean(?:s|ed|ing)?|pull(?:s|ed|ing)?) back|back(?:s|ed|ing)? away', cjk: '後ずさ|あとずさ|一歩下が|身を引|後退|退開' },
+    'pose.spin_away': { en: 'spin(?:s|ning)? (?:around|away)|spun (?:around|away)|whirl(?:s|ed|ing)? around', cjk: 'くるりと|くるっと|猛地轉身' },
+    'gest.think': { en: 'think(?:s|ing)|ponder(?:s|ed|ing)?|hand on ' + HER + 'chin|deep in thought', cjk: '考え込|首をひね|托著腮' },
+    'gest.cheer': { en: 'thumbs? up|fist pump|pump(?:s|ed|ing)? ' + HER + 'fist|cheer(?:s|ed|ing)?', cjk: 'ガッツポーズ|拳を握|親指を立て' },
+    'gest.heart': { en: 'mak(?:e|es|ing) a heart|finger heart|heart (?:sign|gesture|shape)', cjk: 'ハートを作|指ハート' },
+    'gest.shh': { en: 'shh+|finger (?:to|on) ' + HER + 'lips', cjk: '人差し指を口|人差し指を唇|しーっ|シーッ' },
+    'gest.scratch_head': { en: 'scratch(?:es|ed|ing)? (?:' + HER + ')?(?:head|the back of ' + HER + 'head)', cjk: '頭をかい|頭を掻|頭をか|撓頭' },
+    'gest.hand_chest': { en: '(?:hand|hands|clutch(?:es|ed|ing)?|press(?:es|ed|ing)? a hand)(?: (?:on|over|to))? ' + HER + '(?:chest|heart)', cjk: '胸に手を|胸を押さえ' },
+    'gest.point_you': { en: 'point(?:s|ed|ing)? at you', cjk: 'あなたを指差|あなたを指さ' },
+    'gest.point_self': { en: 'point(?:s|ed|ing)? (?:at|to) (?:herself|himself|myself)', cjk: '自分を指差|自分を指さ|指著自己' },
+    'emo.fear.tremble': { en: 'trembl(?:e|es|ed|ing)|shak(?:e|es|ing) with fear', cjk: '震え|ぶるぶる|ガタガタ|發抖|顫抖' },
+    'react.shiver': { en: 'shiver(?:s|ed|ing)?', cjk: '身震い|寒氣' },
+    'react.yawn': { en: 'yawn(?:s|ed|ing)?', cjk: 'あくび' },
+    'react.sneeze': { en: 'sneez(?:e|es|ed|ing)|achoo', cjk: 'くしゃみ|噴嚏' },
+    'react.cough': { en: 'cough(?:s|ed|ing)?|clear(?:s|ed|ing)? ' + HER + 'throat', cjk: '咳払い|咳き込|こほん|コホン' },
+    'react.tongue_out': { en: '(?:stick(?:s|ing)?|stuck) ' + HER + 'tongue out|tongue out', cjk: '舌を出|あっかんべ|吐舌頭' },
+    'emo.sulky': { en: 'pout(?:s|ed|ing)?|sulk(?:s|ed|ing)?', cjk: '頬を膨らま|ふくれ|むくれ|口を尖ら' },
+    'emo.angry.huff': { en: 'hmph|huff(?:s|ed|ing)?', cjk: 'ぷいっ|ぷいと|そっぽを向' },
+    'emo.angry.glare': { en: 'glar(?:e|es|ed|ing)|scowl(?:s|ed|ing)?', cjk: 'にらみ|にらむ|にらん|睨み|睨む|睨ん' },
+    'emo.worried': { en: 'frown(?:s|ed|ing)?|furrow(?:s|ed|ing)? ' + HER + 'brows?', cjk: '眉をひそめ|眉を寄せ|顔をしかめ|皺眉' },
+    'emo.sad.tearful': { en: 'tear(?:s|ed|ing)? up|teary|tearful(?:ly)?|eyes (?:well|welling) up|wip(?:e|es|ed|ing) (?:away )?' + HER + 'tears', cjk: '涙ぐ|涙を拭|目を潤ま|眼淚' },
+    'emo.sad.sob': { en: 'sob(?:s|bed|bing)?|cr(?:y|ies|ied|ying)', cjk: '泣き出|すすり泣|しくしく|泣いて|泣く' },
+    'emo.sad.downcast': { en: 'downcast|(?:hang(?:s|ing)?|hung) ' + HER + 'head|slump(?:s|ed|ing)? ' + HER + 'shoulders', cjk: 'しょんぼり|肩を落と|垂頭喪氣' },
+    'pose.shrink': { en: 'shrink(?:s|ing)? back|shrank back|cower(?:s|ed|ing)?|hunch(?:es|ed|ing)? ' + HER + 'shoulders', cjk: '縮こま|身をすくめ|縮起來' },
+    'pose.chest_out': { en: 'puff(?:s|ed|ing)? (?:out )?' + HER + 'chest|chest out|proudly', cjk: '胸を張|ドヤ顔' },
+    'idle.fidget': { en: 'fidget(?:s|ed|ing)?|twiddl(?:e|es|ed|ing)', cjk: 'そわそわ|ソワソワ' },
+    'emo.shy.fidget': { en: 'squirm(?:s|ed|ing)?', cjk: 'もじもじ|モジモジ' },
+    'idle.stretch': { en: 'stretch(?:es|ed|ing)?', cjk: '伸びをす|伸びをし|背伸び|伸懶腰' },
+    'idle.breath_deep': { en: '(?:take|takes|took|taking) a deep breath|deep breath', cjk: '深く息を|深呼吸し' },
+    'idle.doze': { en: 'doz(?:e|es|ed|ing)(?: off)?|nod(?:s|ded|ding)? off', cjk: 'うとうと|ウトウト|居眠り' }
+  };
+
+  // English alternatives match whole words only ("nod" but not "node"), any case.
+  function enWords(words) { return '(?<![a-z])(?:' + words + ')(?![a-z])'; }
+  var aliasIndex = null;
+  function buildAliasIndex() {
+    aliasIndex = [];
+    Object.keys(ALIASES).forEach(function (id) {
+      var a = ALIASES[id];
+      if (!libIndex[id]) return;   // only actions the loaded library has
+      var w = (CATEGORY_WEIGHT[libIndex[id].category] || 0) + ((String(id).split('.').length - 2) * 0.8);
+      if (a.en) aliasIndex.push({ re: new RegExp(enWords(a.en), 'gi'), id: id, w: w });
+      if (a.cjk) aliasIndex.push({ re: new RegExp(a.cjk, 'g'), id: id, w: w });
+    });
+  }
+  // Longest phrase wins its text ("nods off" -> doze, not nod); ties go to the more specific action.
+  function matchAliases(seg) {
+    if (!aliasIndex) buildAliasIndex();
+    var spans = [];
+    aliasIndex.forEach(function (rec) {
+      var m;
+      rec.re.lastIndex = 0;
+      while ((m = rec.re.exec(seg)) !== null) {
+        if (!m[0]) { rec.re.lastIndex += 1; continue; }
+        spans.push({ id: rec.id, tag: m[0], at: m.index, end: m.index + m[0].length, w: rec.w });
+      }
+    });
+    if (!spans.length) return [];
+    spans.sort(function (x, y) { return ((y.end - y.at) - (x.end - x.at)) || (y.w - x.w) || (x.at - y.at); });
+    var taken = [], hits = [];
+    spans.forEach(function (sp) {
+      for (var i = sp.at; i < sp.end; i++) { if (taken[i]) return; }
+      for (var j = sp.at; j < sp.end; j++) taken[j] = true;
+      hits.push({ id: sp.id, tag: sp.tag, at: sp.at, score: (sp.end - sp.at) * (1 + sp.w * 0.25), alias: true });
+    });
+    hits.sort(function (x, y) { return x.at - y.at; });
+    return hits;
+  }
+
   function match(text) {
     if (!text) return [];
     var src = String(text);
@@ -806,7 +935,7 @@
       var off = src.indexOf(seg, pos);
       if (off < 0) off = pos;
       pos = off + seg.length;
-      matchSegment(seg).forEach(function (h) { h.at += off; chosen.push(h); });
+      matchSegment(seg).concat(matchAliases(seg)).forEach(function (h) { h.at += off; chosen.push(h); });
     });
     var seen = {}, out = [];
     chosen.sort(function (x, y) { return x.at - y.at; });

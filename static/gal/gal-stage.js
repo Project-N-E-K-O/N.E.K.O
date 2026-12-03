@@ -4,13 +4,13 @@
  * Reuses the staging modules ported from the standalone theater player (static/gal/stage/):
  *   DemoVNMotion (enter / exit / shot size / expression), DemoVNStaging (16 entrance styles),
  *   DemoVNActions (action library), DemoVNDirector (emotion inference / scene environment),
- *   DemoVNStageFX (weather particles / filters / transitions), DemoVNExprAdapt (cross-model expressions).
+ *   DemoVNStageFX (weather particles / colour filters), DemoVNExprAdapt (cross-model expressions).
  * Rules:
  *   - scene change: she exits, the backdrop changes, and on the first line she enters with an
  *     entrance picked from the scene mood;
  *   - each line sets an expression from its emotion; bracketed actions are matched against the
  *     action library (whole-body / two-person actions a Live2D model cannot do are left to the CG);
- *   - ending: exit + transition.
+ *   - ending: she returns to her place; filters and particles are cleared.
  * The model is the main app's desktop character (window.live2dManager's current model).
  * When the show ends, DemoVNMotion.end() restores the stage transform: she returns to her
  * place on the desktop and mouse tracking resumes.
@@ -46,9 +46,14 @@
   // If she was sent away (the main app does this after a long idle), call her back before the
   // show through the app's own return button, exactly like a user click (the app restores session
   // state, toolbar and lock itself). Otherwise the whole show would be backdrop without her.
+  // Product decision (the owner asked for "bring her out before a show"): this happens only for
+  // a show the player launched from the selector just now (begin carries userLaunch, set by
+  // app-theater-runtime.js completeLaunch). Starting a show is the player asking for her, so the
+  // launch click is the consent; a show restored after a reload or resumed by any other path
+  // never presses the button.
   function summon() {
     var m = global.live2dManager;
-    if (!m || !m._goodbyeClicked) return Promise.resolve(false);
+    if (!S.userLaunch || !m || !m._goodbyeClicked) return Promise.resolve(false);
     var btn = document.getElementById('live2d-btn-return');
     if (btn) { try { btn.click(); } catch (e) { } }
     return new Promise(function (res) {
@@ -139,7 +144,7 @@
   function end() {
     if (!S.began) return;
     showGen += 1;
-    S.began = false; S.visible = false; S.lastEmo = null; S.env = null; beginP = null;
+    S.began = false; S.visible = false; S.lastEmo = null; S.env = null; S.userLaunch = false; beginP = null;
     hideForCg(false);
     safe(function () { FX().particles('none'); FX().filter('none', 0); });
     safe(function () { A().stop(); });
@@ -177,7 +182,16 @@
     var d = (ev && ev.detail) || {};
     // A resumed show (saved show continued, or restored after a reload) replays no lines,
     // so nothing would bring her in: enter right after begin().
-    if (d.kind === 'begin') { if (d.resumed) whenBegun(function () { enterIfNeeded(S.lastEmo || 'neutral'); }); else begin(); }
+    if (d.kind === 'begin') {
+      // VRM / MMD / PNGTuber avatar (gal-curtain.js sends live2d: false): the staging modules
+      // only drive a Live2D model, so this show is not staged at all (no summon, no entrances,
+      // expressions or effects); the curtain still lays backdrops and music.
+      S.off = d.live2d === false;
+      if (S.off) { end(); return; }
+      S.userLaunch = !!d.userLaunch;
+      if (d.resumed) whenBegun(function () { enterIfNeeded(S.lastEmo || 'neutral'); }); else begin();
+    }
+    else if (S.off) { if (d.kind === 'end') S.off = false; }
     else if (d.kind === 'scene') whenBegun(function () { scene(d.scene || {}); });
     else if (d.kind === 'line') whenBegun(function () { line(d.type, d.text); });
     else if (d.kind === 'cg') hideForCg(!!d.full);
@@ -185,7 +199,7 @@
   });
 
   global.nekoGalStage = {
-    state: function () { return { fixes: S.fixes || 0, began: S.began, visible: S.visible, lastEmo: S.lastEmo, env: S.env && { setting: S.env.setting, filter: S.env.filter, particles: S.env.particles }, motion: safe(function () { return M().state(); }, null) }; },
+    state: function () { return { fixes: S.fixes || 0, off: !!S.off, began: S.began, visible: S.visible, lastEmo: S.lastEmo, env: S.env && { setting: S.env.setting, filter: S.env.filter, particles: S.env.particles }, motion: safe(function () { return M().state(); }, null) }; },
     _debug: { begin: begin, line: line, scene: scene, end: end }
   };
 })(window);
