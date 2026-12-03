@@ -928,5 +928,71 @@ def test_intent_leak_labels_include_clarification_intros_and_hooks_preserve_long
     assert old_t.endswith("Mondays.") and new_t.endswith("Fridays.") and old_t != new_t
 
 
+def test_reopen_preserves_cooldown_when_sidecar_write_fails(tmp_path, monkeypatch):
+    import memory.persona.corrections as corr_mod
+
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {
+            "facts": [
+                {"id": "m1", "text": "平时不喝咖啡"},
+                {"id": "m2", "text": "养了一只蓝猫"},
+            ],
+        },
+    })
+    _write_corrections(tmp_path, _NAME, [
+        {
+            "correction_id": "clr_fail_a",
+            "entity": "master",
+            "old_text": "平时不喝咖啡",
+            "new_text": "最近每天喝美式",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": None,
+        },
+        {
+            "correction_id": "clr_fail_b",
+            "entity": "master",
+            "old_text": "养了一只蓝猫",
+            "new_text": "养了一只橘猫",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0 + 60,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": None,
+        },
+    ])
+
+    real_atomic_write = corr_mod.atomic_write_json
+
+    def failing_sidecar_write(path, data, **kwargs):
+        if str(path).endswith("clarification_state.json"):
+            raise OSError("disk full on sidecar")
+        return real_atomic_write(path, data, **kwargs)
+
+    monkeypatch.setattr(corr_mod, "atomic_write_json", failing_sidecar_write)
+
+    cooldown = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * _HOUR
+    # Both surfaced write and reopen write fail on the sidecar.
+    assert asyncio.run(
+        pm.amark_clarification_surfaced(_NAME, ["clr_fail_a"], now=_T0 + 120)
+    ) == ["clr_fail_a"]
+    asyncio.run(pm._aqueue_correction(_NAME, "平时不喝咖啡", "最近每天喝美式", "master"))
+
+    # Reopened row preserves clarification_last_surfaced_at on disk as fallback.
+    rows = _read_corrections(tmp_path, _NAME)
+    reopened = next(r for r in rows if r["correction_id"] == "clr_fail_a")
+    assert reopened.get("clarification_reopened") is True
+    assert reopened.get("clarification_last_surfaced_at") == _T0 + 120
+
+    # Same instance AND a fresh PersonaManager (simulating restart) both honor 24h cooldown.
+    assert pm.get_due_clarification(_NAME, now=_T0 + 180) is None
+    fresh_pm = _make_pm(tmp_path)
+    assert fresh_pm.get_due_clarification(_NAME, now=_T0 + 180) is None
+    assert fresh_pm.get_due_clarification(_NAME, now=_T0 + 120 + cooldown - 60) is None
+    assert fresh_pm.get_due_clarification(_NAME, now=_T0 + 120 + cooldown + 60)["id"] == "clr_fail_b"
+
+
+
 
 
