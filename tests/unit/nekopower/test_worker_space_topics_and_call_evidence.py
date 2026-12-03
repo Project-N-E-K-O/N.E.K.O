@@ -1293,6 +1293,68 @@ async def test_session_topics_lru_refreshes_on_read() -> None:
     assert "s-cold" not in mgr._session_topics
 
 
+@pytest.mark.asyncio
+async def test_family_promotion_moves_review_only_stray_topics_without_lessons(tmp_path: Path):
+    """list_stray_topics and family promotion include stray topics that only contain reviews/*.md."""
+    from nekopower.host.families import Families
+    from nekopower.host.ledger import Ledger
+    from nekopower.host.paths import HostPaths
+
+    host_paths = HostPaths(tmp_path)
+    ledger = Ledger(host_paths.ledger_db())
+    await ledger.open()
+    try:
+        space = TaskAgentSpace(host_paths.space)
+        sess = await ledger.create_session(
+            lanlan_name="Lan",
+            name="Review Only Worker",
+            kind="single",
+            project=DEFAULT_PROJECT,
+        )
+        comm_gen, _ = await ledger.create(
+            lanlan_name="Lan",
+            title="General review only",
+            dispatch_text="general task",
+            user_text="general",
+            source="dispatch",
+            route="task_agent",
+            project=DEFAULT_PROJECT,
+            session_id=sess.id,
+        )
+        comm_named, _ = await ledger.create(
+            lanlan_name="Lan",
+            title="Named review only",
+            dispatch_text="named task",
+            user_text="named",
+            source="dispatch",
+            route="task_agent",
+            project=DEFAULT_PROJECT,
+            session_id=sess.id,
+        )
+        await space.write_review(DEFAULT_PROJECT, comm_gen, "General review without lessons.")
+        await space.write_review(stray_scope("audit-only"), comm_named, "Named topic review without lessons.")
+
+        # Both topics have no MEMORY.md and no memory/*.md, yet must be enumerated by list_stray_topics.
+        listed_slugs = [slug for slug, _summary, _mtime in await space.list_stray_topics()]
+        assert DEFAULT_STRAY_TOPIC in listed_slugs
+        assert "audit-only" in listed_slugs
+
+        families = Families(ledger, space=space, paths=host_paths)
+        formed = await families._form_family((sess.id,))
+        assert formed is not None
+        project, adopted_ids = formed
+        assert adopted_ids == [sess.id]
+
+        # Both commission reviews moved into the new project's reviews/ and the emptied named stray dir was pruned.
+        project_reviews = await space.list_reviews(project.name)
+        assert {r.commission_id for r in project_reviews} == {comm_gen.id, comm_named.id}
+        assert await space.list_reviews(DEFAULT_PROJECT) == []
+        assert await space.list_reviews(stray_scope("audit-only")) == []
+        assert not host_paths.space().stray_dir("audit-only").exists()
+    finally:
+        await ledger.close()
+
+
 
 
 

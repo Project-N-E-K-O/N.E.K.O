@@ -1408,3 +1408,43 @@ async def test_stray_topics_are_discoverable_and_editable_via_console_without_po
     )
     assert bad_stray.status_code == 400 and bad_stray.json()["detail"]["code"] == "bad_name"
 
+
+async def test_default_stray_scope_allows_creating_entries_before_strays_general_exists(console):
+    """Upgraded installs with only legacy projects/_daily can still create entries in _daily / stray:_general."""
+    from nekopower.host.paths import DEFAULT_PROJECT, DEFAULT_STRAY_TOPIC
+
+    client, host, _ = console
+    space_paths = host.space._paths()
+    legacy_daily_dir = space_paths.projects_dir() / DEFAULT_PROJECT
+    legacy_daily_dir.mkdir(parents=True, exist_ok=True)
+    stray_general_dir = space_paths.stray_dir(DEFAULT_STRAY_TOPIC)
+    assert not stray_general_dir.exists()
+
+    # Creating an entry via legacy `_daily` alias initializes `strays/_general` on demand.
+    via_daily = await client.post(
+        "/console/space/entries",
+        headers=HEADERS,
+        json={"project": DEFAULT_PROJECT, "title": "Legacy default note", "content": "Created after upgrade."},
+    )
+    assert via_daily.status_code == 200 and via_daily.json()["entry"]["id"] == "legacy-default-note"
+    assert (stray_general_dir / "memory" / "legacy-default-note.md").is_file()
+
+    # Creating another entry via canonical `stray:_general` also succeeds and lists under stray-topics.
+    via_canonical = await client.post(
+        "/console/space/entries",
+        headers=HEADERS,
+        json={"project": "stray:_general", "title": "Canonical general note", "content": "Also stored in _general."},
+    )
+    assert via_canonical.status_code == 200 and via_canonical.json()["entry"]["id"] == "canonical-general-note"
+    topics_resp = (await client.get("/console/space/stray-topics", headers=HEADERS)).json()
+    assert [item["scope"] for item in topics_resp["topics"]] == ["stray:_general"]
+    assert topics_resp["topics"][0]["entries"] == 2
+
+    # Nonexistent named stray topics still fail with 404 no_project.
+    missing_named = await client.post(
+        "/console/space/entries",
+        headers=HEADERS,
+        json={"project": "stray:missing-topic", "title": "Nope", "content": "Rejected."},
+    )
+    assert missing_named.status_code == 404 and missing_named.json()["detail"]["code"] == "no_project"
+

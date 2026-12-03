@@ -340,10 +340,23 @@ class ProjectsMixin:
         def work() -> list[tuple[str, str, float]]:
             rows: list[tuple[str, str, float]] = []
             for topic in self._active_stray_topics():
+                scope = stray_scope(topic)
                 summary, newest = self._stray_topic_summary(topic)
-                if not summary:
+                has_reviews = False
+                rev_dir = self._paths().reviews_dir(scope)
+                try:
+                    for item in rev_dir.iterdir():
+                        if item.suffix == ".md" and item.is_file():
+                            has_reviews = True
+                            try:
+                                newest = max(newest, item.stat().st_mtime)
+                            except OSError:
+                                pass
+                except OSError:
+                    has_reviews = False
+                if not summary and not has_reviews:
                     # Include topics that have active/pending markdown files even if index is empty.
-                    mem_dir = self._paths().memory_dir(stray_scope(topic))
+                    mem_dir = self._paths().memory_dir(scope)
                     try:
                         has_md = any(p.suffix == ".md" and p.is_file() for p in mem_dir.iterdir())
                     except OSError:

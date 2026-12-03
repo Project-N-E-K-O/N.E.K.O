@@ -643,6 +643,12 @@ def build_console_router(
         if project is None:
             return
         if allow_stray and _is_stray_scope(project):
+            from nekopower.host.paths import DEFAULT_STRAY_TOPIC, parse_stray_topic
+
+            if parse_stray_topic(project) == DEFAULT_STRAY_TOPIC:
+                # Built-in default stray scope (`stray:_general` / legacy `_daily`) can be initialized on demand,
+                # including upgraded installs that only had legacy `projects/_daily`.
+                return
             if not await space_call(host.space.has_stray_topic(project)):
                 raise _refuse(404, "no_project")
             return
