@@ -268,6 +268,67 @@ PINNED_COMMITMENT_DUE_LEAD_HOURS = 12
 """A dated commitment's mention cooldown ends at the latest this long before
 it is due, so having mentioned a promise never keeps it from being kept."""
 
+# ── Shared cross-character user profile (memory/user_profile.py) ────────
+# Derived, rebuildable global user profile stored at ``memory/_user_profile.json``
+# (intentionally NOT in ``MANAGED_MEMORY_FILENAMES`` so mixed-version cloudsave
+# clients never reject sync snapshots). Aggregates strictly private-chat user
+# evidence across opted-in characters via lightweight dialectic synthesis.
+USER_PROFILE_FILENAME = "_user_profile.json"
+"""Filename under ``memory_dir`` for the derived cross-character user profile."""
+
+USER_PROFILE_INCREMENTAL_INTERVAL_HOURS = 24
+"""Minimum hours between incremental dialectic profile updates."""
+
+USER_PROFILE_WEEKLY_INTERVAL_DAYS = 7
+"""Minimum days between weekly deep dialectic calibrations (thinking on)."""
+
+USER_PROFILE_COLD_START_MIN_EVIDENCE = 4
+"""Minimum distinct private-chat user-side evidence entries required before
+synthesizing dialectic inferences (prevents over-extrapolation on cold start)."""
+
+USER_PROFILE_MAX_IDENTITY_TRAITS = 10
+USER_PROFILE_MAX_INTERESTS = 12
+USER_PROFILE_MAX_STYLE_RULES = 8
+USER_PROFILE_MAX_ACTIVE_CONCERNS = 6
+
+USER_PROFILE_CONCERN_MIN_TTL_DAYS = 7
+USER_PROFILE_CONCERN_DEFAULT_TTL_DAYS = 21
+USER_PROFILE_CONCERN_MAX_TTL_DAYS = 30
+"""Allowed TTL bounds (days) for short-term ``active_concerns`` entries."""
+
+USER_PROFILE_RHYTHM_MIN_SAMPLES = 10
+"""Minimum user-utterance timestamp samples required before surfacing an
+activity-rhythm summary in proactive prompts."""
+
+USER_PROFILE_ITEM_TEXT_MAX_TOKENS = 40
+"""Per-item text cap enforced when normalizing synthesized profile entries."""
+
+USER_PROFILE_SYNTHESIS_CURRENT_MAX_TOKENS = 1200
+"""Token budget for the serialized existing profile fed into synthesis."""
+
+USER_PROFILE_SYNTHESIS_EVIDENCE_MAX_TOKENS = 2400
+"""Token budget for private-chat user evidence fed into dialectic synthesis."""
+
+USER_PROFILE_INCREMENTAL_MAX_OUTPUT_TOKENS = 4096
+"""Output token budget for the incremental dialectic synthesis call.
+
+Matches ``LLM_OUTPUT_GUARD_MAX_TOKENS`` so heavy first-time corpora and
+reasoning models that bill thinking tokens against ``max_completion_tokens``
+do not truncate mid-JSON-array and loop daily failures.
+"""
+
+USER_PROFILE_IDLE_CHECK_INTERVAL_SECONDS = 600
+"""Minimum interval (seconds) between idle-loop user-profile disk scans."""
+
+USER_PROFILE_DIALOG_RENDER_MAX_TOKENS = 250
+"""Token budget for the main-dialog ``/new_dialog`` user profile slice."""
+
+USER_PROFILE_PROACTIVE_P1_RENDER_MAX_TOKENS = 200
+"""Token budget for the proactive Phase 1 (interests/fatigue) profile slice."""
+
+USER_PROFILE_PROACTIVE_P2_RENDER_MAX_TOKENS = 200
+"""Token budget for the proactive Phase 2 / Messenger Cat rhythm slice."""
+
 # ── Overall cap for scoped (group) L10 core memory ──────────────────────────
 # Per-subject budgets stop competition but not total growth: rendering five
 # subjects costs 5 × 4000 = 20k, consuming most context with core memory alone.

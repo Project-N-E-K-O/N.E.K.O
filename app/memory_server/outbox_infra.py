@@ -24,6 +24,7 @@ stale; tests monkeypatch it on this module.
 """
 
 import asyncio
+from contextvars import ContextVar
 import os
 from typing import Awaitable, Callable
 
@@ -38,6 +39,17 @@ from ._shared import logger
 # op_type -> async handler(name: str, payload: dict) -> None. Handlers must be idempotent.
 OutboxHandler = Callable[[str, dict], Awaitable[None]]
 _OUTBOX_HANDLERS: dict[str, OutboxHandler] = {}
+
+# Current durable outbox op_id bound per asyncio task so idempotent side effects
+# can deduplicate replays without altering the OutboxHandler(name, payload) signature.
+_CURRENT_OUTBOX_OP_ID: ContextVar[str | None] = ContextVar(
+    "_current_outbox_op_id", default=None,
+)
+
+
+def get_current_outbox_op_id() -> str | None:
+    """Return the active durable outbox op_id inside an outbox handler, if any."""
+    return _CURRENT_OUTBOX_OP_ID.get()
 
 # Startup replay fan-out concurrency limit prevents outbox floods after 24-hour downtime from overwhelming LLM backends.
 _REPLAY_CONCURRENCY = 2
@@ -105,7 +117,11 @@ async def _run_outbox_op(name: str, op: dict, sem: asyncio.Semaphore | None = No
         acquired = True
     try:
         try:
-            await handler(name, payload)
+            op_token = _CURRENT_OUTBOX_OP_ID.set(str(op_id) if op_id else None)
+            try:
+                await handler(name, payload)
+            finally:
+                _CURRENT_OUTBOX_OP_ID.reset(op_token)
         except Exception as e:
             try:
                 await runtime.outbox.aappend_attempt(name, op_id)

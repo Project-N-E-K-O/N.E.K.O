@@ -25,6 +25,7 @@ are picked up; cross-loop gating and scheduling constants live in ``gates``.
 import asyncio
 import functools
 import os
+import time
 from datetime import datetime, timedelta
 
 from config import (
@@ -766,8 +767,77 @@ async def _periodic_idle_maintenance_loop():
 
                 except Exception as e:
                     logger.debug(f"[IdleMaint] {name}: 处理失败，跳过: {e}")
+
+            # -- Task 5: Shared cross-character user profile dialectic maintenance --
+            # Runs inline on the idle loop (no extra background task spawn):
+            # 0-LLM fast path when cooldown has not elapsed or private-chat
+            # user evidence fingerprint is unchanged. Re-check powerful_memory
+            # here so toggling it off during earlier character steps blocks new
+            # profile synthesis calls immediately.
+            if await gates._ais_powerful_memory_enabled() and gates._is_idle():
+                try:
+                    await _maintain_shared_user_profile()
+                except Exception as e:
+                    logger.warning(
+                        f"[IdleMaint] 共享用户画像维护失败: {type(e).__name__}"
+                    )
         finally:
             await asyncio.sleep(IDLE_CHECK_INTERVAL)
+
+
+_last_user_profile_idle_check_mono: float | None = None
+
+
+async def _ais_user_profile_write_fenced() -> bool:
+    """Return True when cloudsave maintenance/bootstrap write fence blocks persistence."""
+    if runtime._memory_storage_blocked_after_init:
+        return True
+    from utils import cloudsave_runtime
+
+    try:
+        return bool(
+            await asyncio.to_thread(
+                cloudsave_runtime.is_write_fence_active, runtime._config_manager,
+            )
+        )
+    except Exception as exc:
+        logger.debug(f"[IdleMaint] 读取写入围栏失败，跳过用户画像维护: {exc}")
+        return True
+
+
+async def _maintain_shared_user_profile() -> None:
+    """Run watermark-gated incremental and weekly calibration for the shared user profile."""
+    global _last_user_profile_idle_check_mono
+    from config import USER_PROFILE_IDLE_CHECK_INTERVAL_SECONDS
+
+    store = getattr(runtime, "user_profile_store", None)
+    if store is None:
+        return
+    if not await gates._ais_powerful_memory_enabled():
+        return
+    if await _ais_user_profile_write_fenced():
+        return
+    if not gates._is_idle():
+        return
+    now_mono = time.monotonic()
+    if (
+        _last_user_profile_idle_check_mono is not None
+        and now_mono - _last_user_profile_idle_check_mono
+        < USER_PROFILE_IDLE_CHECK_INTERVAL_SECONDS
+    ):
+        return
+    _last_user_profile_idle_check_mono = now_mono
+
+    async def _can_start_model_call() -> bool:
+        if not await gates._ais_powerful_memory_enabled():
+            return False
+        if await _ais_user_profile_write_fenced():
+            return False
+        return bool(gates._is_idle())
+
+    await store.amaintain_incremental(should_call_model=_can_start_model_call)
+    if await _can_start_model_call():
+        await store.amaintain_weekly(should_call_model=_can_start_model_call)
 
 
 # ── memory-evidence-rfc §5: one-shot migration ──────────────────────

@@ -290,6 +290,7 @@ async def _run_post_turn_signals_after_locale_reservation(
     admission_order: int | None,
     locale_only: bool = False,
     conversation_at: datetime | None = None,
+    activity_op_id: str | None = None,
 ):
     locale_order = await _wait_for_character_prompt_locale_order(
         lanlan_name,
@@ -302,6 +303,7 @@ async def _run_post_turn_signals_after_locale_reservation(
         locale_order=locale_order,
         locale_only=locale_only,
         conversation_at=conversation_at,
+        activity_op_id=activity_op_id,
     )
 
 
@@ -355,6 +357,28 @@ async def _record_pinned_mentions(
     await store.arecord_mentions(lanlan_name, ai_response, now=now)
 
 
+async def _record_user_profile_activity(
+    lanlan_name: str,
+    *,
+    conversation_at: datetime | None = None,
+    op_id: str | None = None,
+) -> None:
+    """Record one private-chat user utterance timestamp into the 0-LLM rhythm buckets."""
+    store = getattr(runtime, "user_profile_store", None)
+    if store is None:
+        return
+    at_ts = None
+    if conversation_at is not None:
+        try:
+            at_ts = min(conversation_at.timestamp(), time.time())
+        except (OSError, OverflowError, ValueError):
+            at_ts = None
+    try:
+        await store.arecord_user_activity(lanlan_name, at=at_ts, op_id=op_id)
+    except Exception as exc:
+        logger.debug(f"[MemoryServer] user_profile 活跃节律更新失败: {type(exc).__name__}")
+
+
 @_with_language_context
 async def _run_post_turn_signals(
     messages: list,
@@ -364,6 +388,7 @@ async def _run_post_turn_signals(
     locale_order: int | None = None,
     locale_only: bool = False,
     conversation_at: datetime | None = None,
+    activity_op_id: str | None = None,
 ):
     """Background async: per-turn signals at every turn end. Failures are skipped silently.
 
@@ -412,6 +437,11 @@ async def _run_post_turn_signals(
             # Best-effort counter bump; a failure here only delays the next
             # signal-extraction cycle — not worth interrupting conversation flow.
             logger.debug(f"[MemoryServer] signal-check turn counter 更新失败: {e}")
+        await _record_user_profile_activity(
+            lanlan_name,
+            conversation_at=conversation_at,
+            op_id=activity_op_id,
+        )
 
     # Strong-memory switch gates this turn's evidence-related paths (promote/negative-keyword/
     # corrections). check_feedback still runs; proactive-chat responses are a core channel.
@@ -630,6 +660,9 @@ async def _outbox_post_turn_signals_handler(lanlan_name: str, payload: dict) -> 
     # carry no such information and are extracted as "now", as before.
     turn_time = _payload_turn_time(payload)
     dated = {'conversation_at': turn_time} if turn_time is not None else {}
+    op_id = outbox_infra.get_current_outbox_op_id()
+    if op_id:
+        dated['activity_op_id'] = op_id
     if payload.get('locale_order_deferred'):
         kwargs = {
             'language': language,
