@@ -686,13 +686,17 @@ class ChannelService:
         channel_lock_key = f"{clean_name}\0{clean_channel}\0{clean_key}"
         lock = self._lock_for(channel_lock_key)
         if lock.locked():
-            busy_deadline = min(deadline, time.monotonic() + _STATUS_CLEANUP_TIMEOUT_SECONDS)
+            cap_deadline = time.monotonic() + _STATUS_CLEANUP_TIMEOUT_SECONDS
+            bounded_by_caller = deadline <= cap_deadline
+            busy_deadline = deadline if bounded_by_caller else cap_deadline
             try:
                 existing_busy = await _await_with_deadline(
                     self._ledger.get_channel_binding(clean_name, clean_channel, clean_key), busy_deadline
                 )
             except asyncio.TimeoutError:
-                if time.monotonic() >= deadline:
+                # On Windows, asyncio timers can fire up to one clock tick (~15.6ms) before
+                # time.monotonic() reaches deadline, so trust the binding bound directly.
+                if bounded_by_caller or time.monotonic() >= deadline:
                     return DialogueTurnResult(ok=False, fallback=True, reason="timeout")
                 existing_busy = None
             return DialogueTurnResult(
