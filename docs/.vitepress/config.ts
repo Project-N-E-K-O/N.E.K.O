@@ -343,7 +343,7 @@ function pluginsSidebar(lang: 'en' | 'zh-CN' | 'ja') {
       toml: 'Plugin Config (plugin.toml)',
       entries: 'Entries & Parameters', router: 'Router (Code Splitting)',
       sdk: 'Plugin Capabilities & SDK Reference', push: 'Message Delivery', migration: 'v0.9 Migration', dec: 'Decorators & Lifecycle', ex: 'Examples', adv: 'Adapters & Concurrency',
-      hosted: 'Hosted UI', tool: 'LLM Tool Calling', best: 'Best Practices',
+      hosted: 'Hosted UI', themePackages: 'Theme packages', tool: 'LLM Tool Calling', best: 'Best Practices',
     },
     'zh-CN': {
       group: '插件开发', overview: '概览',
@@ -352,7 +352,7 @@ function pluginsSidebar(lang: 'en' | 'zh-CN' | 'ja') {
       toml: '插件配置 (plugin.toml)',
       entries: '入口与参数', router: 'Router（代码拆分）',
       sdk: '插件能力与 SDK 参考', push: '消息推送与结果投递', migration: 'v0.9 迁移', dec: '装饰器与生命周期', ex: '示例', adv: 'Adapter 与并发编程',
-      hosted: 'Hosted UI', tool: 'LLM Tool Calling', best: '最佳实践',
+      hosted: 'Hosted UI', themePackages: '主题包（英文）', tool: 'LLM Tool Calling', best: '最佳实践',
     },
     ja: {
       group: 'プラグイン開発', overview: '概要',
@@ -361,7 +361,7 @@ function pluginsSidebar(lang: 'en' | 'zh-CN' | 'ja') {
       toml: 'プラグイン設定 (plugin.toml)',
       entries: 'エントリーとパラメータ', router: 'Router（コード分割）',
       sdk: 'プラグイン機能と SDK リファレンス', push: 'メッセージ配信', migration: 'v0.9 移行', dec: 'デコレーターとライフサイクル', ex: 'サンプル', adv: 'Adapter と並行処理',
-      hosted: 'Hosted UI', tool: 'LLM ツール呼び出し', best: 'ベストプラクティス',
+      hosted: 'Hosted UI', themePackages: 'テーマパック', tool: 'LLM ツール呼び出し', best: 'ベストプラクティス',
     },
   }[lang]
   const p = lang === 'en' ? '' : `/${lang}`
@@ -389,6 +389,7 @@ function pluginsSidebar(lang: 'en' | 'zh-CN' | 'ja') {
         { text: t.dec, link: `${p}/plugins/decorators` },
         { text: t.tool, link: `${p}/plugins/tool-calling` },
         ...(lang === 'ja' ? [] : [{ text: t.hosted, link: `${p}/plugins/hosted-ui` }]),
+        { text: t.themePackages, link: lang === 'ja' ? '/ja/plugins/theme-packages' : '/plugins/theme-packages' },
         ...(lang === 'ja' ? [] : [{ text: lang === 'zh-CN' ? 'HTML 聊天卡片' : 'HTML Chat Cards', link: `${p}/plugins/chat-cards` }]),
         { text: t.ex, link: `${p}/plugins/examples` },
         { text: t.adv, link: `${p}/plugins/advanced` },
