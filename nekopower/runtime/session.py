@@ -726,6 +726,7 @@ class TaskAgentSession(SessionInbox):
         self._time_context_injected_at = 0.0
         self._last_request_started_at: float | None = None
         self._last_sent_prefix_sig: tuple[str, str, str, str] | None = None
+        self._last_withdrawn_sig: tuple[str, ...] = ()
         self._last_request_prefix_changed = False
         self._pending_taken_flush = False
         self._diag_head: tuple[str, tuple[AgentTool, ...], int] | None = None
@@ -2632,6 +2633,7 @@ class TaskAgentSession(SessionInbox):
                 return
         retried = False
         clamped_output = False
+        refit_for_restored_notes = False
         request_max_output: int | None = None
         # What the session was managed for before a window was assumed for
         # a retry (after a refusal that did not say it was about length),
@@ -2733,6 +2735,23 @@ class TaskAgentSession(SessionInbox):
                 history, withdrawn_sig = await self._project_withdrawn_space_notes(
                     _provider_context(self.harness.message_list)
                 )
+                prev_withdrawn_sig = self._last_withdrawn_sig
+                if withdrawn_sig != prev_withdrawn_sig:
+                    self._last_withdrawn_sig = withdrawn_sig
+                    self.context.invalidate()
+                    sent = await self.context.measure(history)
+                    if (
+                        prev_withdrawn_sig
+                        and not refit_for_restored_notes
+                        and sent > self.context.policy.threshold
+                    ):
+                        refit_for_restored_notes = True
+                        try:
+                            await self._fit(force=False)
+                        except _SummaryQuotaSkipped:
+                            if not await self._fits_hard_window():
+                                await self._fit_required(force=False)
+                        continue
                 # Held back until output follows, so a request that is retried after
                 # an overflow does not announce two responses.
                 held: AssistantStartEvent | None = None
@@ -5021,6 +5040,8 @@ class TaskAgentSession(SessionInbox):
             self._schedule_task_clear(epoch)
         self._last_sent_prefix_sig = None
         self._last_request_prefix_changed = False
+        if self._last_withdrawn_sig:
+            self.context.invalidate()
         self.plan.clear()
         self._reply_language_hint = None
         if not self._goal_of_this_start:

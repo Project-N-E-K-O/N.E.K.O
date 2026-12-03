@@ -642,6 +642,7 @@ class IdleCompactMixin:
                             kind == "ended"
                             and event.get("reason") == "error"
                             and event.get("error") != PROCESS_EXITED_ERROR
+                            and (event.get("model_error") is True or event.get("stop_reason") == "error")
                         ):
                             self._record_token_tracker_error(
                                 model=compact_model_name or "task_agent",
@@ -884,6 +885,7 @@ class IdleCompactMixin:
                         kind == "ended"
                         and event.get("reason") == "error"
                         and event.get("error") != PROCESS_EXITED_ERROR
+                        and (event.get("model_error") is True or event.get("stop_reason") == "error")
                     ):
                         self._record_token_tracker_error(
                             model=model_name or "task_agent",
@@ -1143,6 +1145,7 @@ class IdleCompactMixin:
                             kind == "ended"
                             and event.get("reason") == "error"
                             and event.get("error") != PROCESS_EXITED_ERROR
+                            and (event.get("model_error") is True or event.get("stop_reason") == "error")
                         ):
                             self._record_token_tracker_error(
                                 model=compact_model_name or "task_agent",

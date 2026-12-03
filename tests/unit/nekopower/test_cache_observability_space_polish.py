@@ -1173,6 +1173,16 @@ async def test_withdrawal_covers_legacy_multiparagraph_reread_anchor_and_sidecar
             session.prompt("Follow up after restore.")
             await recorder.wait_ended(start=start_idx)
         assert inv_calls[0] >= 1
+
+        # Cross-commission check: if a note is withdrawn and _leave_behind() clears _last_sent_prefix_sig,
+        # _last_withdrawn_sig stays preserved and context.invalidate() fires on _leave_behind().
+        deleted_note.unlink()
+        session._last_withdrawn_sig = (str(deleted_note),)
+        inv_calls[0] = 0
+        with patch.object(ContextManager, "invalidate", counted_invalidate):
+            session._leave_behind()
+        assert inv_calls[0] >= 1
+        assert session._last_withdrawn_sig == (str(deleted_note),)
     finally:
         await session.close()
 
