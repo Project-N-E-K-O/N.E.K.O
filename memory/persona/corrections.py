@@ -2014,10 +2014,14 @@ class CorrectionsMixin:
             if not already_applied and action == 'needs_confirm':
                 live_old = _find_live_entry(old_text)
                 old_retired = _is_blocked_by_retirement(old_text)
-                old_is_protected = (
-                    live_old is not None
-                    and isinstance(live_old[1], dict)
-                    and bool(live_old[1].get('protected'))
+                old_stripped = str(old_text or '').strip()
+                old_is_protected = any(
+                    isinstance(e, dict)
+                    and str(e.get('text') or '').strip() == old_stripped
+                    and _entry_in_scope(e)
+                    and not is_permanently_suppressed(e)
+                    and bool(e.get('protected'))
+                    for e in section_facts
                 )
                 can_clarify = (
                     item_subject is None

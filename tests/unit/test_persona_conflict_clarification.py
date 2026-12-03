@@ -994,11 +994,11 @@ def test_intent_leak_labels_include_clarification_intros_and_hooks_preserve_long
 
 
 def test_reopen_preserves_cooldown_when_sidecar_write_fails(tmp_path, monkeypatch):
-    import time as _time
     import memory.persona.corrections as corr_mod
+    from tests.fake_clock import patch_module_clock
 
     pm = _make_pm(tmp_path)
-    t0 = _time.time() - 600.0
+    patch_module_clock(monkeypatch, corr_mod, time=lambda: _T0 + 150.0)
     _write_persona(tmp_path, _NAME, {
         "master": {
             "facts": [
@@ -1014,7 +1014,7 @@ def test_reopen_preserves_cooldown_when_sidecar_write_fails(tmp_path, monkeypatc
             "old_text": "平时不喝咖啡",
             "new_text": "最近每天喝美式",
             "status": "needs_confirm",
-            "clarification_marked_at": t0,
+            "clarification_marked_at": _T0,
             "clarification_ask_count": 0,
             "clarification_last_surfaced_at": None,
         },
@@ -1024,7 +1024,7 @@ def test_reopen_preserves_cooldown_when_sidecar_write_fails(tmp_path, monkeypatc
             "old_text": "养了一只蓝猫",
             "new_text": "养了一只橘猫",
             "status": "needs_confirm",
-            "clarification_marked_at": t0 + 60,
+            "clarification_marked_at": _T0 + 60,
             "clarification_ask_count": 0,
             "clarification_last_surfaced_at": None,
         },
@@ -1042,7 +1042,7 @@ def test_reopen_preserves_cooldown_when_sidecar_write_fails(tmp_path, monkeypatc
     cooldown = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * _HOUR
     # Both surfaced write and reopen write fail on the sidecar.
     assert asyncio.run(
-        pm.amark_clarification_surfaced(_NAME, ["clr_fail_a"], now=t0 + 120)
+        pm.amark_clarification_surfaced(_NAME, ["clr_fail_a"], now=_T0 + 120)
     ) == ["clr_fail_a"]
     asyncio.run(pm._aqueue_correction(_NAME, "平时不喝咖啡", "最近每天喝美式", "master"))
 
@@ -1050,14 +1050,14 @@ def test_reopen_preserves_cooldown_when_sidecar_write_fails(tmp_path, monkeypatc
     rows = _read_corrections(tmp_path, _NAME)
     reopened = next(r for r in rows if r["correction_id"] == "clr_fail_a")
     assert reopened.get("clarification_reopened") is True
-    assert reopened.get("clarification_last_surfaced_at") == t0 + 120
+    assert reopened.get("clarification_last_surfaced_at") == _T0 + 120
 
     # Same instance AND a fresh PersonaManager (simulating restart) both honor 24h cooldown.
-    assert pm.get_due_clarification(_NAME, now=t0 + 180) is None
+    assert pm.get_due_clarification(_NAME, now=_T0 + 180) is None
     fresh_pm = _make_pm(tmp_path)
-    assert fresh_pm.get_due_clarification(_NAME, now=t0 + 180) is None
-    assert fresh_pm.get_due_clarification(_NAME, now=t0 + 120 + cooldown - 60) is None
-    assert fresh_pm.get_due_clarification(_NAME, now=t0 + 120 + cooldown + 60)["id"] == "clr_fail_b"
+    assert fresh_pm.get_due_clarification(_NAME, now=_T0 + 180) is None
+    assert fresh_pm.get_due_clarification(_NAME, now=_T0 + 120 + cooldown - 60) is None
+    assert fresh_pm.get_due_clarification(_NAME, now=_T0 + 120 + cooldown + 60)["id"] == "clr_fail_b"
 
 
 def test_pass_cooldown_does_not_burn_ask_count_and_delivery_counts_idempotently(tmp_path):
@@ -2717,13 +2717,21 @@ def test_clarification_edge_guards_protected_non_dict_empty_subject_case_and_par
     queue items must be skipped safely; empty subject strings must be rejected;
     settled markers must preserve meaningful case; partial clarification ack
     must return False; and event-window changes must not be masked."""
-    import time as _time
+    import memory.persona.corrections as corr_mod
     from app.memory_server import routes as mem_routes
+    from tests.fake_clock import patch_module_clock
 
     pm = _make_pm(tmp_path)
-    # 1. Protected old fact cannot enter needs_confirm, and newly-protected old fact is skipped on selection.
+    # 1. Protected old fact cannot enter needs_confirm (even when an unprotected
+    #    duplicate precedes it), and reopened needs_confirm must not delete the
+    #    protected duplicate via keep_new.
     _write_persona(tmp_path, _NAME, {
-        "master": {"facts": [{"id": "p1", "text": "对花生严重过敏", "protected": True}]},
+        "master": {
+            "facts": [
+                {"id": "u1", "text": "对花生严重过敏"},
+                {"id": "p1", "text": "对花生严重过敏", "protected": True},
+            ],
+        },
     })
     asyncio.run(pm._aqueue_correction(_NAME, "对花生严重过敏", "偶尔吃一点花生", "master"))
     rows = _read_corrections(tmp_path, _NAME)
@@ -2731,6 +2739,21 @@ def test_clarification_edge_guards_protected_non_dict_empty_subject_case_and_par
         _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
     )) == 1
     assert _read_corrections(tmp_path, _NAME) == []
+
+    reopened_protected_row = [{
+        "correction_id": "clr_reopen_dup_prot",
+        "entity": "master",
+        "old_text": "对花生严重过敏",
+        "new_text": "偶尔吃一点花生",
+        "clarification_reopened": True,
+    }]
+    _write_corrections(tmp_path, _NAME, reopened_protected_row)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, reopened_protected_row, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+    facts_after = _read_persona(tmp_path, _NAME)["master"]["facts"]
+    assert any(f.get("id") == "p1" and f.get("protected") is True for f in facts_after)
+    assert not any(f.get("text") == "偶尔吃一点花生" for f in facts_after)
 
     # 2. Non-dict element in queue + empty subject_id="" row must not crash or surface.
     _write_persona(tmp_path, _NAME, {
@@ -2745,7 +2768,7 @@ def test_clarification_edge_guards_protected_non_dict_empty_subject_case_and_par
             "old_text": "住在北京",
             "new_text": "住在成都",
             "status": "needs_confirm",
-            "clarification_marked_at": _time.time(),
+            "clarification_marked_at": _T0,
         },
         {
             "correction_id": "good_row",
@@ -2753,17 +2776,17 @@ def test_clarification_edge_guards_protected_non_dict_empty_subject_case_and_par
             "old_text": "住在北京",
             "new_text": "住在上海",
             "status": "needs_confirm",
-            "clarification_marked_at": _time.time(),
+            "clarification_marked_at": _T0,
         },
     ])
-    picked = pm.get_due_clarification(_NAME)
+    picked = pm.get_due_clarification(_NAME, now=_T0 + 60.0)
     assert picked is not None and picked["id"] == "good_row"
 
     # Once the old fact becomes protected by character-card sync, get_due_clarification skips it.
     _write_persona(tmp_path, _NAME, {
         "master": {"facts": [{"id": "m1", "text": "住在北京", "protected": True}]},
     })
-    assert pm.get_due_clarification(_NAME) is None
+    assert pm.get_due_clarification(_NAME, now=_T0 + 60.0) is None
 
     # 3. Settled marker preserves meaningful case differences ('US' vs 'us').
     _write_persona(tmp_path, _NAME, {
@@ -2840,10 +2863,10 @@ def test_clarification_edge_guards_protected_non_dict_empty_subject_case_and_par
 
     # 6. Reopening ignores future-skewed (> now + 60s) timestamps in prior_surfaced
     #    in both async and sync paths, preserving the valid past cooldown timestamp.
-    import memory.persona.corrections as corr_mod
-
-    valid_ts = _time.time() - 300.0
-    future_ts = _time.time() + 7200.0
+    fixed_now = _T0 + 600.0
+    valid_ts = fixed_now - 300.0
+    future_ts = fixed_now + 7200.0
+    patch_module_clock(monkeypatch, corr_mod, time=lambda: fixed_now)
     for use_sync in (False, True):
         state_path = tmp_path / _NAME / "clarification_state.json"
         if state_path.exists():
