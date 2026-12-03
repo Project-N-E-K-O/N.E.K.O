@@ -952,8 +952,12 @@ class ExperienceStore:
                 if (isinstance(held, list) and len(held) == 2 and held[0] == order[0]
                         and isinstance(held[1], int) and held[1] > order[1]):
                     return "stale", str(card.get("id") or "")
-            start = event_start_at or event_end_at or stamp
-            end = event_end_at or event_start_at or stamp
+            if source == SOURCE_LEGACY_CLEANUP:
+                start = event_start_at or event_end_at or None
+                end = event_end_at or event_start_at or None
+            else:
+                start = event_start_at or event_end_at or stamp
+                end = event_end_at or event_start_at or stamp
             created = False
             if card is None:
                 # Only among the cards no channel owns: a card of another key

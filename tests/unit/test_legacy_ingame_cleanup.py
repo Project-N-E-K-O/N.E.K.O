@@ -342,6 +342,7 @@ def test_dedupe_card_fields_drops_overlapping_user_reaction_and_200_overflow_evi
             summary=f"Watched video {idx}.",
             now=base + timedelta(minutes=idx),
         )
+    card_dt = (base + timedelta(minutes=experiences.EXPERIENCE_MAX_ACTIVE + 10)).isoformat()
     store.upsert_keyed(
         NAME,
         "legacy:星海工坊",
@@ -350,6 +351,8 @@ def test_dedupe_card_fields_drops_overlapping_user_reaction_and_200_overflow_evi
         title="星海工坊",
         status="completed",
         summary="Consolidated gameplay summary.",
+        event_start_at=card_dt,
+        event_end_at=card_dt,
         event_time_approximate=True,
         now=base + timedelta(minutes=experiences.EXPERIENCE_MAX_ACTIVE + 10),
     )
@@ -2383,6 +2386,8 @@ def test_split_clauses_handles_nul_bytes_and_extract_ignores_game_words_inside_q
         _fact("m1", 'I watched "Before the Game Was Over".', created=day_quoted),
         _fact("m2", "我看了电影《鱿鱼游戏》。", created=day_quoted),
         _fact("m_novel", "在《三体》里读到黑暗森林法则", created=day_quoted),
+        _fact("m_scifi", "在《星际穿越》里主角穿过了虫洞", created=day_quoted),
+        _fact("m_boss", 'I watched the movie "Titanic" with my boss.', created=day_quoted),
         _fact("m3", "在游戏里击败了地下城 Boss", created=day_quoted),
     ]
     raw_movie = [
@@ -2390,7 +2395,9 @@ def test_split_clauses_handles_nul_bytes_and_extract_ignores_game_words_inside_q
         {"index": 1, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
         {"index": 2, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
         {"index": 3, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
-        {"index": 4, "action": "archive_cold", "title": "Terraria", "title_source": "same_day_context", "unknown_title": False},
+        {"index": 4, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
+        {"index": 5, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
+        {"index": 6, "action": "archive_cold", "title": "Terraria", "title_source": "same_day_context", "unknown_title": False},
     ]
     out_movie = legacy_ingame_cleanup.validate_batch_decisions(batch_movie, raw_movie)
     assert out_movie is not None
@@ -2458,7 +2465,8 @@ def test_upsert_keyed_enforces_legacy_capacity_atomically_under_store_lock(tmp_p
     def _delayed_concurrent_write(char_name: str, state: dict, *, create_dir: bool = True):
         if any(c.get("upsert_key") == "watch:vid-concurrent" for c in state.get("experiences") or ()):
             entered.set()
-            release.wait(timeout=5.0)
+            if not release.wait(timeout=5.0):
+                raise TimeoutError("timed out waiting for legacy thread to reach store lock")
         return orig_write(char_name, state, create_dir=create_dir)
 
     monkeypatch.setattr(store, "_write", _delayed_concurrent_write)
@@ -2756,3 +2764,210 @@ async def test_backfill_resynthesizes_without_evicted_legacy_card_summary(env):
     assert len(legacy_cards) == 1
     assert legacy_cards[0]["summary"] == "在《星海工坊》建成太空电梯。"
     assert "2020年遗忘神殿开荒" not in legacy_cards[0]["summary"]
+
+
+# ── Regression tests for Codex (REV 6176662139) ──────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "revoke_stage",
+    [
+        "memory_legacy_ingame_judge",
+        "memory_legacy_ingame_alias",
+        "memory_legacy_ingame_card_merge",
+    ],
+)
+async def test_run_aborts_without_writes_when_organizer_revoked_during_model_awaits(
+    env, monkeypatch, revoke_stage: str,
+):
+    from memory import cold_store, organizer
+
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    env.facts._facts[NAME] = [
+        _fact("f1", "旅人在《星海工坊》铸造了铁镐", created=old_ts),
+        _fact("f2", "旅人在 Starlight Craft 建好了熔炉", created=old_ts),
+    ]
+    await env.facts.asave_facts(NAME)
+
+    owned = {"allowed": True}
+    monkeypatch.setattr(organizer, "allowed", lambda *_a, **_kw: owned["allowed"])
+    seen_calls: list[str] = []
+
+    def _model_revoking_organizer(_prompt: str, ct: str, _kw):
+        seen_calls.append(ct)
+        if ct == revoke_stage:
+            owned["allowed"] = False
+        if ct == "memory_legacy_ingame_judge":
+            return [
+                {"index": 0, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False},
+                {"index": 1, "action": "archive_cold", "title": "Starlight Craft", "title_source": "explicit", "unknown_title": False},
+            ]
+        if ct == "memory_legacy_ingame_alias":
+            return {"groups": [{"canonical": "星海工坊", "aliases": ["星海工坊", "Starlight Craft"]}]}
+        return {"summary": "在《星海工坊》铸镐建炉。", "progress": "", "outcome": "", "user_reaction": ""}
+
+    env.facts._allm_call_with_retries = _FakeModel(_model_revoking_organizer)
+    res = await env.runner.run(NAME)
+    assert res is None
+    assert revoke_stage in seen_calls
+
+    if revoke_stage == "memory_legacy_ingame_alias":
+        assert "memory_legacy_ingame_card_merge" not in seen_calls
+
+    marker = legacy_ingame_cleanup.read_marker(env.directory)
+    assert marker is not None
+    expected_stage = "deciding" if revoke_stage == "memory_legacy_ingame_judge" else "applying"
+    assert marker["stage"] == expected_stage
+    if expected_stage == "deciding":
+        assert marker["decisions"] == {}
+        assert marker["judgedIds"] == []
+    assert env.experiences.load_cards(NAME) == []
+    assert [r["id"] for r in await env.facts.aload_facts(NAME)] == ["f1", "f2"]
+    assert cold_store.read_full(str(env.directory)) == []
+
+
+def test_undated_legacy_card_uses_open_slot_without_displacing_dated_user_cards(tmp_path, monkeypatch):
+    monkeypatch.setattr(experiences, "assert_cloudsave_writable", lambda *a, **kw: None)
+    store = experiences.ExperienceStore(SimpleNamespace(memory_dir=str(tmp_path)))
+    base = datetime(2020, 1, 1, 10, 0, 0)
+    for idx in range(experiences.EXPERIENCE_MAX_ACTIVE):
+        store.upsert_keyed(
+            NAME,
+            f"watch:vid-{idx}",
+            kind="video",
+            source="watch_together",
+            title=f"Video {idx}",
+            status="completed",
+            summary=f"Watched video {idx}.",
+            now=base + timedelta(minutes=idx),
+        )
+
+    # Full roster of dated 2020 user cards must reject undated legacy backfill in 2026.
+    assert store.upsert_keyed(
+        NAME,
+        "legacy:无日期作品",
+        kind="game",
+        source=experiences.SOURCE_LEGACY_CLEANUP,
+        title="无日期作品",
+        status="completed",
+        summary="缺少日期的旧游戏记录。",
+        event_start_at=None,
+        event_end_at=None,
+        event_time_approximate=True,
+        now=datetime(2026, 6, 1, 10, 0, 0),
+    ) == ("capacity_full", "")
+
+    # Remove 1 user card so there is an open slot -> undated legacy card is admitted
+    # with event_start_at=None / event_end_at=None and yields first when next user card arrives.
+    store.remove(NAME, keys=("watch:vid-0",))
+    status, _cid = store.upsert_keyed(
+        NAME,
+        "legacy:无日期作品",
+        kind="game",
+        source=experiences.SOURCE_LEGACY_CLEANUP,
+        title="无日期作品",
+        status="completed",
+        summary="缺少日期的旧游戏记录。",
+        event_start_at=None,
+        event_end_at=None,
+        event_time_approximate=True,
+        now=datetime(2026, 6, 1, 10, 0, 0),
+    )
+    assert status == "created"
+    stored_legacy = [c for c in store.load_cards(NAME) if c.get("upsert_key") == "legacy:无日期作品"]
+    assert len(stored_legacy) == 1
+    assert stored_legacy[0]["event_start_at"] is None and stored_legacy[0]["event_end_at"] is None
+
+    store.upsert_keyed(
+        NAME,
+        "watch:vid-new",
+        kind="video",
+        source="watch_together",
+        title="New Video",
+        status="completed",
+        summary="Watched new video.",
+        now=datetime(2021, 1, 1, 10, 0, 0),
+    )
+    active_keys = {c["upsert_key"] for c in store.load_cards(NAME)}
+    assert len(active_keys) == experiences.EXPERIENCE_MAX_ACTIVE
+    assert "legacy:无日期作品" not in active_keys
+    assert "watch:vid-new" in active_keys
+
+
+@pytest.mark.asyncio
+async def test_missing_existing_retry_revalidates_before_sending_to_model(env):
+    env.experiences.upsert_keyed(
+        NAME,
+        "legacy:星海工坊",
+        kind="game",
+        source=experiences.SOURCE_LEGACY_CLEANUP,
+        title="星海工坊",
+        status="completed",
+        summary="2020年遗忘神殿开荒。",
+        event_start_at="2020-01-01T10:00:00",
+        event_end_at="2020-01-01T12:00:00",
+        event_time_approximate=True,
+        now=datetime(2026, 2, 1, 10, 0, 0),
+    )
+    base_2022 = datetime(2022, 6, 1, 10, 0, 0)
+    for idx in range(experiences.EXPERIENCE_MAX_ACTIVE - 1):
+        env.experiences.upsert_keyed(
+            NAME,
+            f"watch:vid-{idx}",
+            kind="video",
+            source="watch_together",
+            title=f"Video {idx}",
+            status="completed",
+            summary=f"Watched video {idx}.",
+            now=base_2022 + timedelta(minutes=idx),
+        )
+
+    env.facts._facts[NAME] = [
+        _fact("f_keep", "旅人在《星海工坊》建成太空电梯", created="2025-03-01T10:00:00"),
+        _fact("f_forget", "旅人在《星海工坊》刷出黄金遗物", created="2025-03-01T11:00:00"),
+    ]
+    await env.facts.asave_facts(NAME)
+
+    merge_prompts: list[str] = []
+    orig_upsert = env.experiences.aupsert_keyed
+
+    async def _wrapped_upsert(*args, **kwargs):
+        res = await orig_upsert(*args, **kwargs)
+        if res[0] == "missing_existing":
+            # Simulate a forget arriving before retry synthesis runs: `f_forget` is gone.
+            env.facts._facts[NAME] = [r for r in env.facts._facts[NAME] if r["id"] != "f_forget"]
+            await env.facts.asave_facts(NAME)
+        return res
+
+    env.experiences.aupsert_keyed = _wrapped_upsert
+
+    def _model(prompt: str, ct: str, _kw):
+        if ct == "memory_legacy_ingame_judge":
+            return [
+                {"index": 0, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False},
+                {"index": 1, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False},
+            ]
+        merge_prompts.append(prompt)
+        if len(merge_prompts) == 1:
+            env.experiences.upsert_keyed(
+                NAME,
+                "watch:vid-evictor",
+                kind="video",
+                source="watch_together",
+                title="Evictor Video",
+                status="completed",
+                summary="Watched evictor video.",
+                now=base_2022 + timedelta(days=1),
+            )
+            return {"summary": "2020年开荒。", "progress": "", "outcome": "", "user_reaction": ""}
+        return {"summary": "2025年建成太空电梯。", "progress": "", "outcome": "", "user_reaction": ""}
+
+    env.facts._allm_call_with_retries = _FakeModel(_model)
+    done = await env.runner.run(NAME)
+    assert done is not None and done["stage"] == "done"
+    assert len(merge_prompts) == 2
+    assert "刷出黄金遗物" in merge_prompts[0]
+    assert "刷出黄金遗物" not in merge_prompts[1]
+    assert "2020年遗忘神殿开荒" not in merge_prompts[1]
+    assert "建成太空电梯" in merge_prompts[1]

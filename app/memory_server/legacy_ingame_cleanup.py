@@ -1327,15 +1327,18 @@ async def _run_deciding_stage(
                 not marker
                 or marker.get("version") != legacy_ingame_cleanup.VERSION
                 or marker.get("stage") != "deciding"
-                or not organizer.allowed(name)
             ):
                 return True
+            if not organizer.allowed(name):
+                return False
             if not still_idle():
                 return False
 
             active = await runtime.fact_store.aload_facts(name)
             archive = await asyncio.to_thread(_read_archive, name)
             cold_stubs = await asyncio.to_thread(cold_store.status, str(directory))
+            if not organizer.allowed(name):
+                return False
             if _reconcile_restored_copies(marker, active, archive, cold_stubs):
                 await asyncio.to_thread(_save_marker, directory, marker)
                 _CLEAN_SIGNATURES.pop(name, None)
@@ -1368,6 +1371,7 @@ async def _run_deciding_stage(
                 not marker
                 or marker.get("version") != legacy_ingame_cleanup.VERSION
                 or marker.get("stage") != "deciding"
+                or not organizer.allowed(name)
             ):
                 return False
             decisions = marker.setdefault("decisions", {})
@@ -1527,6 +1531,8 @@ async def _prepare_applying_state_locked(
     active = await runtime.fact_store.aload_facts(name)
     archive = await asyncio.to_thread(_read_archive, name)
     cold_stubs = await asyncio.to_thread(cold_store.status, str(directory))
+    if not organizer.allowed(name):
+        return False, [], [], {}, [], {}
 
     mutated = False
     archived_list: list = marker.setdefault("archived", [])
@@ -1692,12 +1698,13 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
 
         for canon_title, group_rows in sorted(grouped_rows.items()):
             current_rows = list(group_rows)
+            retry_revalidate = False
             while current_rows:
                 async with _get_cleanup_alock(name):
                     if _current_restore_epoch(name) != run_epoch:
                         return None
                     marker = await asyncio.to_thread(legacy_ingame_cleanup.read_marker, directory)
-                    if not marker or marker.get("stage") != "applying":
+                    if not marker or marker.get("stage") != "applying" or not organizer.allowed(name):
                         return None
                     if not still_idle():
                         await asyncio.to_thread(_save_marker, directory, marker)
@@ -1706,6 +1713,24 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
 
                             queue_capture_after_extraction(name)
                         return None
+                    if retry_revalidate:
+                        retry_revalidate = False
+                        rechecked = await _revalidate_group_rows_locked(
+                            name, directory, current_rows, expected_fps,
+                        )
+                        if not organizer.allowed(name):
+                            return None
+                        if len(rechecked) != len(current_rows):
+                            decisions = marker.setdefault("decisions", {})
+                            kept_ids = {r["id"] for r in rechecked}
+                            for row in current_rows:
+                                if row["id"] not in kept_ids:
+                                    decisions.pop(row["id"], None)
+                            _CLEAN_SIGNATURES.pop(name, None)
+                            await asyncio.to_thread(_save_marker, directory, marker)
+                        current_rows = rechecked
+                        if not current_rows:
+                            break
                     key = existing_key_by_title.get(canon_title) or legacy_ingame_cleanup.legacy_experience_key(
                         canon_title,
                     )
@@ -1721,7 +1746,7 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
                     if _current_restore_epoch(name) != run_epoch:
                         return None
                     marker = await asyncio.to_thread(legacy_ingame_cleanup.read_marker, directory)
-                    if not marker or marker.get("stage") != "applying":
+                    if not marker or marker.get("stage") != "applying" or not organizer.allowed(name):
                         return None
                     if not still_idle():
                         await asyncio.to_thread(_save_marker, directory, marker)
@@ -1771,6 +1796,9 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
                             continue
                         break
 
+                    if not organizer.allowed(name):
+                        return None
+
                     if not still_idle():
                         await asyncio.to_thread(_save_marker, directory, marker)
                         if mutated_this_run:
@@ -1800,8 +1828,9 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
                     )
                     if card_status == "missing_existing":
                         # Target legacy card was evicted during synthesis; drop stale
-                        # snapshot and re-synthesize strictly from current facts.
+                        # snapshot and revalidate inputs before re-synthesizing.
                         existing_by_key.pop(key, None)
+                        retry_revalidate = True
                         resynth = True
                         continue
                     if card_status == "capacity_full":
@@ -1856,7 +1885,7 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
             if _current_restore_epoch(name) != run_epoch:
                 return None
             marker = await asyncio.to_thread(legacy_ingame_cleanup.read_marker, directory)
-            if not marker or marker.get("stage") != "applying":
+            if not marker or marker.get("stage") != "applying" or not organizer.allowed(name):
                 return None
             if any_retryable_failed:
                 if mutated_this_run:
@@ -1869,7 +1898,7 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
         if _current_restore_epoch(name) != run_epoch:
             return None
         marker = await asyncio.to_thread(legacy_ingame_cleanup.read_marker, directory)
-        if not marker or marker.get("version") != legacy_ingame_cleanup.VERSION:
+        if not marker or marker.get("version") != legacy_ingame_cleanup.VERSION or not organizer.allowed(name):
             return None
 
         # Terminal failure on remaining unmerged groups preserves raw facts intact rather than stalling forever.

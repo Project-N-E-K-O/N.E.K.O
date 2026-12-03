@@ -91,25 +91,28 @@ _CLAUSE_SPLIT_RE = re.compile(
 )
 _GAME_CONTEXT_CUE_RE = re.compile(
     r"(?:游戏|遊戲|在玩|玩[了到过過着著起]|玩(?=\s*\x1a)|好玩|爱玩|愛玩|想玩|通关|通關|开黑|開黑|联机|聯機|"
-    r"打[了过過]?[一两兩几幾]?[把局盘盤场場]|打[怪本团團]|刷[本图圖怪]|"
+    r"打[了过過]?[一两兩几幾]?[把局盘盤场場]|打[怪本团團]|打\s*boss|boss\s*[战戰]|刷[本图圖怪]|"
+    r"击败|擊敗|抓[了过過]?(?:蝴蝶|虫|蟲|鱼|魚|宠|寵|宝可梦|寶可夢)|捕[虫蟲]|钓[了过過]?[鱼魚]|"
+    r"种[了过過]?(?:菜|田|花|树|樹)|浇水|澆水|建[了造]?[房塔屋城桥橋]|盖[了过過]?房|蓋[了过過]?房|"
     r"抽[了过過到]?[卡池]|抽到|稀有卡|卡组|卡組|卡牌|氪金|課金|充[值値]|"
-    r"排位|段位|天梯|上分|匹配|掉[线線]|重[登连連]|成就|速通|全收集|模组|模組|赛季|賽季|开荒|開荒|挖[矿礦]|合成|装[备備]|关[卡卡]|關卡|"
+    r"排位|段位|天梯|上分|匹配|掉[线線]|重[登连連]|成就|速通|全收集|模组|模組|赛季|賽季|开荒|開荒|挖[矿礦]|采[矿礦]|合成|装[备備]|关[卡卡]|關卡|"
     r"手游|手遊|端游|端遊|网游|網遊|副本|存档|存檔|开档|開檔|Steam|Switch|PS[45]|Xbox|"
     r"\b(?:play(?:ing|ed)?|beat(?:en)?|finish(?:ed|ing)?|grind(?:ing)?|stream(?:ing)?|game|gaming|minigame|"
-    r"gacha|pull(?:ed|ing)?|deck|ranked|ladder|raid(?:ed|ing)?|boss|dungeon|quest|loot|craft(?:ed|ing)?|"
+    r"gacha|ranked|ladder|raid(?:ed|ing)?|dungeon|quest|loot|craft(?:ed|ing)?|"
+    r"boss\s*(?:fight|battle|rush|raid)|(?:final|mini|raid|world|dungeon)\s+boss|beat(?:en)?\s+(?:the\s+)?boss|"
     r"speedrun|achievement|dlc|co-?op|multiplayer|singleplayer|rpg|mmo|fps|moba)\b|"
     r"ゲーム|遊ん|プレイ|ガチャ|クリア|게임|플레이|가챠|과금|클리어|игр|juego|jugando|jogo|jogando)",
     re.I,
 )
 _NON_GAME_MEDIA_CUE_RE = re.compile(
-    r"(?:看[到见見了过過着著完]?|追[了过過着著完]?|读[到了过過着著完]?|讀[到了过過着著完]?|听[到了过過着著完]?|聽[到了过過着著完]?|"
-    r"写[了过過着著]?|寫[了过過着著]?|描写|描寫|讲述|講述|提到|记载|記載|"
-    r"电影|電影|电视剧|電視劇|剧集|劇集|番剧|番劇|动漫|動漫|动画|動畫|小说|小說|书[里裡中]|書[里裡中]|"
-    r"漫画|漫畫|纪录片|紀錄片|综艺|綜藝|专辑|專輯|原著|"
-    r"\b(?:watch(?:ed|ing)?|read(?:ing)?|movie|film|cinema|series|episode|anime|manga|novel|book|comic|documentary|album|song|podcast)\b)",
+    r"(?:(?:看|追|读|讀|听|聽)[了过過着著完]?[^，,。！？!?;；]{0,6}"
+    r"(?:电影|電影|电视剧|電視劇|剧|劇|番|动漫|動漫|动画|動畫|小说|小說|书|書|漫画|漫畫|纪录片|紀錄片|综艺|綜藝|专辑|專輯|歌|曲|播客)|"
+    r"(?:电影|電影|电视剧|電視劇|番剧|番劇|动漫|動漫|小说|小說|漫画|漫畫|纪录片|紀錄片|专辑|專輯|原著)|"
+    r"(?:读[到了过過着著完]|讀[到了过過着著完])|"
+    r"\b(?:watch(?:ed|ing)?|read(?:ing)?)\s+(?:(?:a|an|the)\s+)?(?:(?:movie|film|show|series|episode|anime|documentary|book|novel|manga|comic)\b|\x1a)|"
+    r"\b(?:movie|film|cinema|tv\s+show|series|episode|anime|manga|novel|book|comic|documentary|album|song|podcast)\b)",
     re.I,
 )
-_IN_WORK_EXPERIENCE_RE = re.compile(r"在\s*\x1a\s*[里裡中]")
 _EN_UNQUOTED_PLAY_TITLE_RE = re.compile(
     r"\b(?:play(?:ing|ed)?|beat(?:en)?|finish(?:ed|ing)?|grind(?:ing)?|stream(?:ing)?|into)\s+"
     r"(?:the\s+game\s+)?"
@@ -519,10 +522,10 @@ def _extract_keep_row_game_titles(row: dict, item: dict) -> list[str]:
     if text:
         for clause in _split_clauses_outside_quotes(text):
             unquoted_clause = _QUOTED_TITLE_RE.sub(" \x1a ", clause.replace("\x1a", " "))
-            has_game_cue = bool(_GAME_CONTEXT_CUE_RE.search(unquoted_clause))
-            if not has_game_cue:
-                if _NON_GAME_MEDIA_CUE_RE.search(unquoted_clause) or not _IN_WORK_EXPERIENCE_RE.search(unquoted_clause):
-                    continue
+            if _NON_GAME_MEDIA_CUE_RE.search(unquoted_clause):
+                continue
+            if not _GAME_CONTEXT_CUE_RE.search(unquoted_clause):
+                continue
             clause_quotes: list[str] = []
             for groups in _QUOTED_TITLE_RE.findall(clause):
                 raw_quote = next((part for part in groups if part), "")
