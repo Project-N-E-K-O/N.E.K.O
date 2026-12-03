@@ -1564,3 +1564,40 @@ async def test_a_plugin_whose_id_another_installed_plugin_runs_under_is_not_touc
         await _do(setup, tool, plugin_id="weather_now", **extra)
     assert setup.asker.asked == []
     assert [call[0] for call in setup.bench.calls] == ["list"]
+
+
+def test_a_cut_precheck_report_keeps_its_stages_before_long_environment_issues(monkeypatch, tmp_path, capsys):
+    # plugin_check keeps the start of the report; the git hints can be long, the gate results are what matter.
+    from nekopower.host.plugin_dev import _cut
+    from plugin.neko_plugin_cli import cli as neko_plugin_cli
+    from plugin.neko_plugin_cli.commands import precheck_cmd
+
+    plugin_dir = tmp_path / "weather_now"
+    plugin_dir.mkdir()
+    (plugin_dir / "plugin.toml").write_text(
+        '[plugin]\nid = "weather_now"\nname = "Weather"\nversion = "0.0.1"\ntype = "plugin"\n'
+        'entry = "plugin.plugins.weather_now:WeatherPlugin"\n',
+        encoding="utf-8",
+    )
+    hint = "git 工作区有未提交的改动 / uncommitted changes / コミットされていない変更があります。" * 4
+    monkeypatch.setattr(
+        precheck_cmd, "_diagnose_repository", lambda *_a, **_k: [("warning", f"{n}: {hint}") for n in range(60)]
+    )
+    outputs = {"lint": "All checks passed!", "sync": "synced 2 packages", "check": "release check passed: tests 3/3"}
+
+    def fake_run(argv, **kwargs):
+        # Each stage is a ``python -m plugin.neko_plugin_cli.cli <command> ...`` child.
+        command = argv[argv.index("plugin.neko_plugin_cli.cli") + 1]
+        return types.SimpleNamespace(returncode=0, stdout=outputs[command], stderr="")
+
+    monkeypatch.setattr(precheck_cmd.subprocess, "run", fake_run)
+    monkeypatch.delenv("NEKO_PLUGIN_UV", raising=False)
+    assert neko_plugin_cli.main(["precheck", str(plugin_dir), "--json"]) == 0
+    # As the workbench route hands it on: the last stdout line, parsed, and dumped again by plugin_check.
+    report = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    text = json.dumps(report, ensure_ascii=False)
+    cut = _cut(text)
+    assert len(cut) < len(text), "the environment issues should be long enough to be cut"
+    assert '"passed": true' in cut
+    assert json.dumps(report["stages"], ensure_ascii=False) in cut
+    assert [stage["name"] for stage in report["stages"]] == ["lint", "sync", "release-check"]
