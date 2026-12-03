@@ -5,10 +5,11 @@
       <p>{{ t('power.space.subtitle') }}</p>
     </header>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" />
+    <el-alert v-if="strayError" :title="strayError" type="warning" :closable="false" show-icon class="block" data-testid="stray-error" />
 
     <div class="layout">
       <nav v-loading="loading" class="scopes" :aria-label="t('power.space.title')">
-        <button class="scope" :class="{ on: !selected && !selectedStray && !archivedHome }" data-scope="" @click="choose(null)">
+        <button class="scope" :class="{ on: !selected && !selectedStray && !strayUnresolved && !archivedHome }" data-scope="" @click="choose(null)">
           <span class="name">{{ t('power.space.global') }}</span>
           <small>{{ t('power.space.globalHint') }}</small>
         </button>
@@ -110,7 +111,7 @@
           </el-button>
         </div>
 
-        <el-tabs v-model="tab">
+        <el-tabs v-if="!strayUnresolved" v-model="tab">
           <el-tab-pane v-if="!isArchived && !selectedStray" :label="t('power.space.familiars.tab')" name="familiars" lazy>
             <FamiliarsPane
               :project="selected ? selected.name : null" :selected-id="familiarId" :settled="projectSettled"
@@ -162,6 +163,7 @@ const strayTopics = ref<SpaceStrayTopic[]>([])
 const projectsRead = ref(false)
 const loading = ref(false)
 const error = ref('')
+const strayError = ref('')
 const changing = ref(false)
 const workdir = ref('')
 const workdirError = ref('')
@@ -186,6 +188,11 @@ const selectedStray = computed<SpaceStrayTopic | null>(() => {
   if (!raw || year) return null
   const wanted = raw === '_daily' ? 'stray:_general' : raw
   return strayTopics.value.find(item => item.scope === wanted) ?? null
+})
+const strayUnresolved = computed(() => {
+  const raw = typeof route.query.project === 'string' ? route.query.project : ''
+  const year = typeof route.query.year === 'string' ? route.query.year : ''
+  return !year && (raw === '_daily' || raw.startsWith('stray:')) && !selectedStray.value
 })
 const isArchived = computed(() => !!selected.value?.archive_year)
 // Whether it is known where the familiar the address names belongs. An address that names no
@@ -264,9 +271,16 @@ async function load() {
   loading.value = true
   try {
     const loadStrays = async (): Promise<{ topics: SpaceStrayTopic[] }> => {
+      if (typeof listStrayTopics !== 'function') {
+        strayError.value = ''
+        return { topics: [] }
+      }
       try {
-        return typeof listStrayTopics === 'function' ? await listStrayTopics() : { topics: [] }
-      } catch {
+        const res = await listStrayTopics()
+        strayError.value = ''
+        return res
+      } catch (failure) {
+        strayError.value = describeConsoleError(failure, t, te)
         return { topics: [] }
       }
     }

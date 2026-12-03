@@ -1379,6 +1379,21 @@ async def test_stray_topics_are_discoverable_and_editable_via_console_without_po
         )
         assert deleted.status_code == 200 and deleted.json() == {"success": True}
 
+    # Legacy _daily alias is also refused for AGENTS.md rules writes.
+    daily_rules_refused = await client.put(
+        "/console/space/rules", headers=HEADERS, json={"project": "_daily", "text": "forbidden"}
+    )
+    assert daily_rules_refused.status_code == 400 and daily_rules_refused.json()["detail"]["code"] == "space_refused"
+
+    # A stray topic with 0 remaining entries and 0 reviews but a removed-title history in notes.json
+    # must still list cleanly without raising (regression for _notes vs _read_notes).
+    await host.space.delete_entry("added-from-console", stray_scope("python"))
+    await host.space.delete_review(c_py.id)
+    after_empty = (await client.get("/console/space/stray-topics", headers=HEADERS)).json()
+    assert after_empty["success"] is True
+    py_row = next((item for item in after_empty["topics"] if item["scope"] == "stray:python"), None)
+    assert py_row is not None and py_row["entries"] == 0 and py_row["reviews"] == 0
+
     # Nonexistent stray topic is still rejected with 404 no_project; unsafe slug fails 400 bad_name.
     missing_stray = await client.post(
         "/console/space/entries",

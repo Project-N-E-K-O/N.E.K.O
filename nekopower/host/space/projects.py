@@ -401,7 +401,10 @@ class ProjectsMixin:
                     review_count = 0
                 has_removed = False
                 if entry_count == 0 and review_count == 0:
-                    notes_data = self._read_notes(paths.notes_file(scope))
+                    try:
+                        notes_data = self._notes(paths.notes_file(scope))
+                    except OSError:
+                        notes_data = {}
                     removed = notes_data.get("removed")
                     has_removed = isinstance(removed, list) and len(removed) > 0
                 if not summary and entry_count == 0 and review_count == 0 and not has_removed:

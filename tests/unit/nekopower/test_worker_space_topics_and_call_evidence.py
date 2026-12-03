@@ -940,6 +940,11 @@ async def test_coderabbit_round2_space_and_call_audit_regressions(
     assert len(pend_activated.evidence) == 1
     assert pend_activated.evidence_kind == EVIDENCE_KIND_CALL_AUDIT and pend_activated.call_verified_at != ""
     monkeypatch.undo()
+    # Even if the unconfirmed file path is missing on disk, a call-audit entry stays ACTIVE inside its 60d TTL.
+    pending_ev_file.unlink()
+    await space.check_evidence()
+    pend_within_ttl = await space.read_entry("pending-untold-file", stray_scope("pend-t"))
+    assert pend_within_ttl is not None and pend_within_ttl.status == ENTRY_ACTIVE
     clock.now += SPACE_CALL_AUDIT_TTL_SECONDS + 2 * 86400
     await space.check_evidence()
     pend_expired = await space.read_entry("pending-untold-file", stray_scope("pend-t"))

@@ -1019,7 +1019,8 @@ async def test_dialogue_reopen_detects_prefix_change_and_storage_relocates_proje
         assert recorded_prefix_flags == [False, False, False, False, True, False]
 
         # Data-root relocation: active project referencing old data root's workspaces/_default/tasks/<slug>
-        # must still protect the relocated directory under the current data root from auto-reap.
+        # must still protect the relocated directory under the current data root from auto-reap,
+        # while a same-age unreferenced control directory IS actually deleted by reap_work_dirs().
         relocated_dir = host.paths.ad_hoc_work_dir("cid-reloc", "Keep me", created_at=clock.now)
         relocated_dir.mkdir(parents=True, exist_ok=True)
         keep_file = relocated_dir / "artifact.txt"
@@ -1027,6 +1028,13 @@ async def test_dialogue_reopen_detects_prefix_change_and_storage_relocates_proje
         old_mtime = clock.now - 90 * 86400
         os.utime(keep_file, (old_mtime, old_mtime))
         os.utime(relocated_dir, (old_mtime, old_mtime))
+
+        control_dir = host.paths.ad_hoc_work_dir("cid-reap", "Drop me", created_at=clock.now)
+        control_dir.mkdir(parents=True, exist_ok=True)
+        control_file = control_dir / "old.txt"
+        control_file.write_text("disposable\n", encoding="utf-8")
+        os.utime(control_file, (old_mtime, old_mtime))
+        os.utime(control_dir, (old_mtime, old_mtime))
 
         old_root_path = str(
             Path("Z:/migrated_old_root/nekopower/workspaces/_default/tasks") / relocated_dir.name
@@ -1042,8 +1050,39 @@ async def test_dialogue_reopen_detects_prefix_change_and_storage_relocates_proje
         assert ad_hoc_item["referenced_by_project"] is True
         assert ad_hoc_item["can_clean"] is False
 
+        # Two upkeep intervals are required for _confirmed_cutoff() to arm and execute deletion.
         await host.storage.reap_work_dirs(clock.now, await host.space.read_state())
+        clock.now += SPACE_UPKEEP_INTERVAL_SECONDS + 10.0
+        await host.storage.reap_work_dirs(clock.now, await host.space.read_state())
+        assert not control_dir.exists(), "same-age unreferenced ad-hoc dir must be reaped to prove deletion ran"
         assert keep_file.is_file(), "relocated project prior_workdirs reference must protect ad-hoc dir from reaping"
+
+        # If a dialogue turn fails before ledger_marked_running (after claim_dialogue_turn),
+        # releasing the claim must still re-schedule idle compaction when no compaction is running.
+        rescheduled: list[str] = []
+        orig_schedule = host.task_agents.schedule_dialogue_idle_compact
+
+        async def _track_schedule(sid: str, **kwargs: Any) -> None:
+            rescheduled.append(sid)
+            await orig_schedule(sid, **kwargs)
+
+        monkeypatch.setattr(host.task_agents, "schedule_dialogue_idle_compact", _track_schedule)
+        orig_update_sess = host.ledger.update_session
+
+        async def _fail_running(sid: str, **fields: Any) -> Any:
+            if fields.get("status") == "running":
+                raise OSError("transient sqlite busy")
+            return await orig_update_sess(sid, **fields)
+
+        monkeypatch.setattr(host.ledger, "update_session", _fail_running)
+        failed_res = await host.channels.run_dialogue_turn(
+            lanlan_name="Xiao8",
+            prompt_text="fail before running",
+            system_context="Context version B (changed)",
+            timeout_seconds=10.0,
+        )
+        assert failed_res.ok is False
+        assert rescheduled, "failed turn before ledger_marked_running must re-schedule idle compaction"
     finally:
         await host.shutdown()
 

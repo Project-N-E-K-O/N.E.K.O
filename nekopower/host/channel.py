@@ -916,6 +916,7 @@ class ChannelService:
         token_issued = False
         listener_registered = False
         turn_claimed = False
+        compaction_still_running = False
         turn_idle_stops: int | None = None
         event_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         runtime: Any = None
@@ -956,6 +957,7 @@ class ChannelService:
             if callable(stop_compacting):
                 free_now = await _await_with_deadline(stop_compacting(session.id), deadline)
                 if not free_now:
+                    compaction_still_running = True
                     return DialogueTurnResult(
                         ok=False, fallback=True, session_id=session.id, reason="session_busy"
                     )
@@ -1107,18 +1109,11 @@ class ChannelService:
                             else None
                         )
                         prefix_changed_val = bool(ev.get("prefix_changed"))
-                        if not is_summary and not first_counted_usage_seen:
-                            first_counted_usage_seen = True
+                        is_first_counted_usage = not is_summary and not first_counted_usage_seen
+                        if is_first_counted_usage:
                             prev_sig = self._last_dialogue_prefix_sig.get(session.id)
                             if prev_sig is not None and prev_sig != turn_prefix_sig:
                                 prefix_changed_val = True
-                            self._last_dialogue_prefix_sig.pop(session.id, None)
-                            self._last_dialogue_prefix_sig[session.id] = turn_prefix_sig
-                            while len(self._last_dialogue_prefix_sig) > 64:
-                                oldest_sid = next(iter(self._last_dialogue_prefix_sig))
-                                if oldest_sid == session.id:
-                                    break
-                                self._last_dialogue_prefix_sig.pop(oldest_sid, None)
                         still_ok = await self._task_agents.record_dialogue_usage(
                             session.id,
                             free=is_free,
@@ -1134,6 +1129,15 @@ class ChannelService:
                             request_started_at=req_started_val,
                             prefix_changed=prefix_changed_val,
                         )
+                        if is_first_counted_usage:
+                            first_counted_usage_seen = True
+                            self._last_dialogue_prefix_sig.pop(session.id, None)
+                            self._last_dialogue_prefix_sig[session.id] = turn_prefix_sig
+                            while len(self._last_dialogue_prefix_sig) > 64:
+                                oldest_sid = next(iter(self._last_dialogue_prefix_sig))
+                                if oldest_sid == session.id:
+                                    break
+                                self._last_dialogue_prefix_sig.pop(oldest_sid, None)
                         if not still_ok:
                             quota_exhausted = True
                             budget_state["quota_exhausted"] = True
@@ -1246,6 +1250,23 @@ class ChannelService:
                     release_turn = getattr(self._task_agents, "release_dialogue_turn", None)
                     if callable(release_turn):
                         release_turn(session.id)
+                    schedule_idle = getattr(self._task_agents, "schedule_dialogue_idle_compact", None)
+                    if (
+                        callable(schedule_idle)
+                        and not compaction_still_running
+                        and not self._closing
+                        and not self._closed
+                    ):
+                        try:
+                            if turn_idle_stops is not None:
+                                try:
+                                    await schedule_idle(session.id, stops=turn_idle_stops)
+                                except TypeError:
+                                    await schedule_idle(session.id)
+                            else:
+                                await schedule_idle(session.id)
+                        except Exception:  # noqa: BLE001 - best-effort idle timer scheduling
+                            pass
 
         if quota_exhausted or bool(budget_state.get("quota_exhausted")):
             return DialogueTurnResult(

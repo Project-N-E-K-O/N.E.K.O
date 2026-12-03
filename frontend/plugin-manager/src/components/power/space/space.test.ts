@@ -483,5 +483,14 @@ describe('the familiar space page', () => {
     await mount(FamiliarSpace)
     expect(byTest('space-stray-topic')?.textContent).toContain(words.space.strayGeneral)
     expect(api.listEntries).toHaveBeenLastCalledWith({ project: 'stray:_general' })
+
+    // When listStrayTopics fails, show a warning alert and do NOT fall back to global NotesPane for stray:* URLs.
+    cleanup?.()
+    api.listEntries.mockClear()
+    api.listStrayTopics.mockRejectedValueOnce(refusal('agent_unreachable'))
+    route.query = { project: 'stray:python' }
+    await mount(FamiliarSpace)
+    expect(byTest('stray-error')?.textContent).toContain(words.errors.agent_unreachable)
+    expect(api.listEntries).not.toHaveBeenCalled()
   })
 })

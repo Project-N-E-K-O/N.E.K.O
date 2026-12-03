@@ -4011,7 +4011,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 ):
                     if self._is_call_audit_past_ttl(document, now_ts, call_audit_oldest, SPACE_CALL_AUDIT_TTL_SECONDS):
                         expired_calls.append((scope, path.stem))
-                        continue
+                    continue
                 if not evidence or not _listed(document, "texts"):
                     continue
                 apart = _outside_in(document)
