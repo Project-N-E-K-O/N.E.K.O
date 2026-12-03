@@ -2062,6 +2062,75 @@ def test_promotion_merge_rechecks_clarification_under_write_lock_and_scoped_miss
     assert [e["text"] for e in _read_persona(tmp_path, _NAME)["master"]["facts"]] == ["住在北京"]
 
 
+def test_actively_reopened_clarification_resolved_keep_old_persists_settlement_marker(tmp_path):
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "住在北京"}]},
+    })
+    ref_v1 = {
+        "id": "ref_active_reopen",
+        "entity": "master",
+        "text": "住在上海",
+        "user_fact_reinforce_count": 1,
+        "user_confirm_count": 1,
+        "confirmed_at": "2026-11-01T10:00:00",
+    }
+    # 1. Queue and park as active needs_confirm (NO TTL pruning, NO clarification_state.json yet).
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_active_reopen",
+        new_initial_evidence=ref_v1,
+    ))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+    assert not os.path.exists(os.path.join(str(tmp_path), _NAME, "clarification_state.json"))
+
+    # 2. Fresh confirmation reopens the active row in place; arbitration chooses keep_old.
+    ref_v2 = {**ref_v1, "user_confirm_count": 2}
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_active_reopen",
+        new_initial_evidence=ref_v2,
+    ))
+    reopened = _read_corrections(tmp_path, _NAME)
+    assert len(reopened) == 1 and reopened[0].get("clarification_reopened") is True
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, reopened, {0}, [{"index": 0, "action": "keep_old"}],
+    )) == 1
+    assert _read_corrections(tmp_path, _NAME) == []
+
+    # 3. Retrying the EXACT SAME ref_v2 MUST stay paused / skipped (must NOT restart clarification!).
+    assert pm.has_pending_clarification_for_source(
+        _NAME, source="reflection", source_id="ref_active_reopen", initial_evidence=ref_v2,
+    ) is True
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_active_reopen",
+        new_initial_evidence=ref_v2,
+    ))
+    assert _read_corrections(tmp_path, _NAME) == []
+
+    # 4. Newer confirmation (count=3) still reopens cleanly.
+    ref_v3 = {**ref_v1, "user_confirm_count": 3}
+    assert pm.has_pending_clarification_for_source(
+        _NAME, source="reflection", source_id="ref_active_reopen", initial_evidence=ref_v3,
+    ) is False
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_active_reopen",
+        new_initial_evidence=ref_v3,
+    ))
+    reopened_v3 = _read_corrections(tmp_path, _NAME)
+    assert len(reopened_v3) == 1 and reopened_v3[0].get("clarification_reopened") is True
+
+
+
 
 
 

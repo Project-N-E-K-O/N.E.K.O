@@ -2353,6 +2353,8 @@ class CorrectionsMixin:
                     self._sync_reopened_settled_markers_sync,
                     name,
                     consumed_reopened,
+                    persona,
+                    ts=time.time(),
                 )
                 if not synced_reopened:
                     # Do not delete consumed reopened rows before their advanced
@@ -2991,40 +2993,66 @@ class CorrectionsMixin:
         self,
         name: str,
         reopened_rows: list[dict],
+        persona: dict | None = None,
+        *,
+        ts: float | None = None,
     ) -> bool:
         """Ensure settled sidecar markers reflect all watermarks from consumed reopened rows.
 
-        Returns True when no settled marker required an update or the sidecar
-        write succeeded; False on write failure so callers retain the reopened
-        row for a clean retry instead of dropping unpersisted watermarks.
+        Updates any pre-existing settled marker AND creates a new marker when an
+        actively reopened clarification row (never pruned by TTL yet) is consumed
+        while its underlying conflict remains live in ``persona`` (for example,
+        ``keep_old``). Returns True when no settled marker required persistence
+        or the sidecar write succeeded; False on write failure so callers retain
+        the reopened row for a clean retry instead of dropping unpersisted
+        watermarks.
         """
         path = self._clarification_state_path_readonly(name)
-        if not path or not os.path.exists(path):
+        if not path:
             return True
         state = self._read_clarification_state_dict(name)
-        settled = state.get('settled_sources')
-        if not isinstance(settled, dict) or not settled:
-            return True
+        raw_settled = state.get('settled_sources')
+        settled: dict = dict(raw_settled) if isinstance(raw_settled, dict) else {}
+        now_ts = float(ts if ts is not None else time.time())
         changed = False
         for row in reopened_rows:
             if not isinstance(row, dict):
+                continue
+            row_tokens = _row_seen_evidence_tokens(row)
+            row_wms = row.get('seen_source_watermarks')
+            has_watermarks = isinstance(row_wms, dict) and bool(row_wms)
+            if not row_tokens and not has_watermarks:
                 continue
             entity = str(row.get('entity') or '').strip()
             scope = row.get('scope')
             old_text = str(row.get('old_text') or '').strip()
             new_text = str(row.get('new_text') or '').strip()
+            if not entity or not old_text or not new_text:
+                continue
             marker_key = f"{entity}|{scope or ''}|{old_text.casefold()}|{new_text.casefold()}"
             marker = settled.get(marker_key)
             if not isinstance(marker, dict):
-                continue
-            row_tokens = _row_seen_evidence_tokens(row)
+                if not _is_legacy_private_clarification_row(row):
+                    continue
+                if persona is None or not self._clarification_conflict_still_live(row, persona):
+                    continue
+                marker = {
+                    'entity': entity,
+                    'scope': scope,
+                    'old_text': old_text,
+                    'new_text': new_text,
+                    'seen_evidence_tokens': [],
+                    'seen_source_watermarks': {},
+                    'settled_at': now_ts,
+                }
+                settled[marker_key] = marker
+                changed = True
             prev_tokens = _row_seen_evidence_tokens(marker)
             merged_tokens = list(dict.fromkeys(prev_tokens + row_tokens))
             if merged_tokens != prev_tokens:
                 marker['seen_evidence_tokens'] = merged_tokens
                 changed = True
-            row_wms = row.get('seen_source_watermarks')
-            if isinstance(row_wms, dict) and row_wms:
+            if has_watermarks:
                 marker_wms = marker.get('seen_source_watermarks')
                 if not isinstance(marker_wms, dict):
                     marker_wms = {}
@@ -3048,6 +3076,7 @@ class CorrectionsMixin:
                         changed = True
         if not changed:
             return True
+        state['settled_sources'] = settled
         try:
             assert_cloudsave_writable(
                 self._config_manager,
