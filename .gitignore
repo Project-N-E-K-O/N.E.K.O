@@ -199,6 +199,8 @@ tests/reports/
 # nekobox 运行数据目录（每次运行的隔离数据根、运行记录、本机 key 文件、自定义打分表）
 # 代码目录 tests/nekobox/ 入库, 数据目录 tests/nekobox_data/ 全部忽略
 tests/nekobox_data/
+# 改名前的数据目录: 代码已经不用它, 但各人本机可能还留着 (里面有本机 key 文件), 继续忽略以免误提交
+tests/testbench_data/
 latest_report.json
 sendText.js
 tmp/
