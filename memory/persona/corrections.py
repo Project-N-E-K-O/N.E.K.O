@@ -145,7 +145,30 @@ def _clarification_marker_key(
     new_text: str,
     event_fields: dict | None = None,
 ) -> str:
-    """Build a whitespace-, case-, and event-window-normalized settled-clarification sidecar key."""
+    """Build an unambiguous, whitespace-/case-/event-window-normalized sidecar key."""
+    parts: list[str] = [
+        str(entity or '').strip(),
+        str(scope or '').strip(),
+        str(old_text or '').strip().casefold(),
+        str(new_text or '').strip().casefold(),
+    ]
+    if isinstance(event_fields, dict):
+        when_raw = str(event_fields.get('new_event_when_raw') or '').strip()
+        start_at = str(event_fields.get('new_event_start_at') or '').strip()
+        end_at = str(event_fields.get('new_event_end_at') or '').strip()
+        if when_raw or start_at or end_at:
+            parts.extend([when_raw, start_at, end_at])
+    return json.dumps(parts, ensure_ascii=False, separators=(',', ':'))
+
+
+def _legacy_clarification_marker_key(
+    entity: str,
+    scope: str | None,
+    old_text: str,
+    new_text: str,
+    event_fields: dict | None = None,
+) -> str:
+    """Legacy pipe-delimited sidecar key format for backwards-compatible lookups."""
     base = (
         f"{str(entity or '').strip()}|{str(scope or '').strip()}"
         f"|{str(old_text or '').strip().casefold()}"
@@ -159,6 +182,56 @@ def _clarification_marker_key(
     if not (when_raw or start_at or end_at):
         return base
     return f"{base}|w={when_raw}|s={start_at}|e={end_at}"
+
+
+def _marker_matches_conflict(
+    marker: dict,
+    entity: str,
+    scope: str | None,
+    old_text: str,
+    new_text: str,
+    event_fields: dict | None = None,
+) -> bool:
+    """Verify stored marker fields match the exact conflict to prevent legacy delimiter collisions."""
+    if str(marker.get('entity') or '').strip() != str(entity or '').strip():
+        return False
+    if str(marker.get('scope') or '').strip() != str(scope or '').strip():
+        return False
+    if str(marker.get('old_text') or '').strip().casefold() != str(old_text or '').strip().casefold():
+        return False
+    if str(marker.get('new_text') or '').strip().casefold() != str(new_text or '').strip().casefold():
+        return False
+    ev = event_fields if isinstance(event_fields, dict) else {}
+    for ev_key in ('new_event_when_raw', 'new_event_start_at', 'new_event_end_at'):
+        if str(marker.get(ev_key) or '').strip() != str(ev.get(ev_key) or '').strip():
+            return False
+    return True
+
+
+def _find_settled_marker(
+    settled: dict,
+    entity: str,
+    scope: str | None,
+    old_text: str,
+    new_text: str,
+    event_fields: dict | None = None,
+) -> tuple[str, dict | None]:
+    """Return ``(matched_or_canonical_key, marker_or_None)`` supporting verified legacy pipe keys."""
+    canon_key = _clarification_marker_key(
+        entity, scope, old_text, new_text, event_fields=event_fields,
+    )
+    marker = settled.get(canon_key)
+    if isinstance(marker, dict):
+        return canon_key, marker
+    legacy_key = _legacy_clarification_marker_key(
+        entity, scope, old_text, new_text, event_fields=event_fields,
+    )
+    legacy_marker = settled.get(legacy_key)
+    if isinstance(legacy_marker, dict) and _marker_matches_conflict(
+        legacy_marker, entity, scope, old_text, new_text, event_fields=event_fields,
+    ):
+        return legacy_key, legacy_marker
+    return canon_key, None
 
 
 def _live_private_section_state(
@@ -1701,10 +1774,11 @@ class CorrectionsMixin:
                 return isinstance(entry, dict) and entry_matches_subject(entry, _subj)
 
             if preference is not None:
+                old_stripped = str(old_text or '').strip()
                 current_old_entries = [
                     entry for entry in section_facts
                     if isinstance(entry, dict)
-                    and entry.get('text', '') == old_text
+                    and str(entry.get('text') or '').strip() == old_stripped
                     and _entry_in_scope(entry)
                     and not is_permanently_suppressed(entry)
                 ]
@@ -2792,10 +2866,11 @@ class CorrectionsMixin:
                     pass
                 elif action == "keep_both":
                     text_to_add = final_text or new_text
-                    if text_to_add and not any(
+                    target_add = str(text_to_add or "").strip()
+                    if target_add and not any(
                         _matches_scope(e)
                         and not is_permanently_suppressed(e)
-                        and (e.get("text") if isinstance(e, dict) else str(e)) == text_to_add
+                        and (str(e.get("text") or "") if isinstance(e, dict) else str(e)).strip() == target_add
                         for e in section_facts
                     ):
                         section_facts.append(_make_entry(text_to_add))
@@ -2807,16 +2882,18 @@ class CorrectionsMixin:
                     )
                     if not replacement_text:
                         raise ValueError("Resolved text cannot be empty")
+                    old_stripped = str(old_text or "").strip()
+                    rep_stripped = str(replacement_text or "").strip()
                     replaced = False
                     for idx, existing in enumerate(section_facts):
                         if not _matches_scope(existing) or is_permanently_suppressed(existing):
                             continue
                         et = (
-                            existing.get("text", "")
+                            str(existing.get("text") or "")
                             if isinstance(existing, dict)
                             else str(existing)
-                        )
-                        if et == old_text and not (
+                        ).strip()
+                        if et == old_stripped and not (
                             isinstance(existing, dict) and existing.get("protected")
                         ):
                             if isinstance(existing, dict):
@@ -2849,7 +2926,7 @@ class CorrectionsMixin:
                     if not replaced and not any(
                         _matches_scope(e)
                         and not is_permanently_suppressed(e)
-                        and (e.get("text") if isinstance(e, dict) else str(e)) == replacement_text
+                        and (str(e.get("text") or "") if isinstance(e, dict) else str(e)).strip() == rep_stripped
                         for e in section_facts
                     ):
                         section_facts.append(_make_entry(replacement_text))
@@ -3014,7 +3091,7 @@ class CorrectionsMixin:
             with open(path, encoding='utf-8') as f:
                 data = json.load(f)
             return data if isinstance(data, dict) else {}
-        except (json.JSONDecodeError, OSError):
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
             return {}
 
     def _read_clarification_state_dict_strict(self, name: str) -> dict | None:
@@ -3028,7 +3105,7 @@ class CorrectionsMixin:
             with open(path, encoding='utf-8') as f:
                 data = json.load(f)
             return data if isinstance(data, dict) else None
-        except (json.JSONDecodeError, OSError):
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
             return None
 
     def _check_settled_clarification_source(
@@ -3058,10 +3135,9 @@ class CorrectionsMixin:
         settled = state.get('settled_sources')
         if not isinstance(settled, dict) or not settled:
             return 'normal'
-        marker_key = _clarification_marker_key(
-            entity, scope, old_text, new_text, event_fields=event_fields,
+        _, marker = _find_settled_marker(
+            settled, entity, scope, old_text, new_text, event_fields=event_fields,
         )
-        marker = settled.get(marker_key)
         if not isinstance(marker, dict):
             return 'normal'
         if not self._row_tracks_source_key(marker, source_key):
@@ -3099,10 +3175,9 @@ class CorrectionsMixin:
         settled = state.get('settled_sources')
         if not isinstance(settled, dict):
             return
-        marker_key = _clarification_marker_key(
-            entity, scope, old_text, new_text, event_fields=event_fields,
+        _, marker = _find_settled_marker(
+            settled, entity, scope, old_text, new_text, event_fields=event_fields,
         )
-        marker = settled.get(marker_key)
         if not isinstance(marker, dict):
             return
         if not _record_seen_positive_evidence(marker, source, source_id, initial_evidence):
@@ -3162,10 +3237,9 @@ class CorrectionsMixin:
             new_text = str(row.get('new_text') or '').strip()
             if not entity or not old_text or not new_text:
                 continue
-            marker_key = _clarification_marker_key(
-                entity, scope, old_text, new_text, event_fields=row,
+            marker_key, marker = _find_settled_marker(
+                settled, entity, scope, old_text, new_text, event_fields=row,
             )
-            marker = settled.get(marker_key)
             if not isinstance(marker, dict):
                 if not _is_legacy_private_clarification_row(row):
                     continue
@@ -3296,7 +3370,14 @@ class CorrectionsMixin:
                 if isinstance(v, dict) and self._clarification_conflict_still_live(v, persona)
             }
         for marker_key, incoming in candidates:
-            prev = settled_map.get(marker_key)
+            matched_key, prev = _find_settled_marker(
+                settled_map,
+                incoming['entity'],
+                incoming['scope'],
+                incoming['old_text'],
+                incoming['new_text'],
+                event_fields=incoming,
+            )
             if isinstance(prev, dict):
                 merged_tokens = list(dict.fromkeys(
                     _row_seen_evidence_tokens(prev) + incoming['seen_evidence_tokens']
@@ -3322,6 +3403,8 @@ class CorrectionsMixin:
                     merged_wm[canon_sk] = _merge_watermark_dict(old_wm, wm)
                 incoming['seen_evidence_tokens'] = merged_tokens
                 incoming['seen_source_watermarks'] = merged_wm
+                if matched_key != marker_key:
+                    settled_map.pop(matched_key, None)
             settled_map[marker_key] = incoming
         state['settled_sources'] = settled_map
         try:
@@ -3470,7 +3553,7 @@ class CorrectionsMixin:
                     data = json.load(f)
                 if isinstance(data, dict):
                     disk_ts = _parse_clarification_ts(data.get('last_surfaced_at'))
-            except (json.JSONDecodeError, OSError):
+            except (json.JSONDecodeError, OSError, UnicodeDecodeError):
                 disk_ts = None
         max_valid = (float(now) if now is not None else time.time()) + 60.0
         valid_candidates = [

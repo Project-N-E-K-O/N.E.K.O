@@ -1948,19 +1948,16 @@ def test_reopened_row_retained_when_settled_sidecar_write_fails_until_recovery(
     assert pm.has_pending_clarification_for_source(
         _NAME, source="reflection", source_id="ref_retry_wm", initial_evidence=ref_v2,
     ) is True
-    llm_called = []
-    monkeypatch.setattr(
-        "utils.llm_client.create_chat_llm_async",
-        lambda *a, **kw: llm_called.append(True),
-    )
+    llm_spy = AsyncMock(side_effect=AssertionError("LLM must not be invoked for pending_settle_sync"))
+    monkeypatch.setattr("memory.thinking_llm.ainvoke_thinking", llm_spy)
     assert asyncio.run(pm.resolve_corrections(_NAME)) == 0
-    assert llm_called == []
+    llm_spy.assert_not_awaited()
     assert len(_read_corrections(tmp_path, _NAME)) == 1  # Still failed sidecar; not dead-lettered!
 
     # Once sidecar writes recover, resolve_corrections flushes pending_settle_sync with 0 LLM calls.
     fail_sidecar[0] = False
     assert asyncio.run(pm.resolve_corrections(_NAME)) == 0
-    assert llm_called == []
+    llm_spy.assert_not_awaited()
     assert _read_corrections(tmp_path, _NAME) == []
 
     # Now same count=2 is skipped, while newer count=3 reopens cleanly with clarification_reopened=True.
@@ -2652,6 +2649,64 @@ def test_reopening_pending_settle_sync_mints_fresh_correction_id_for_keep_new(
     )) == 1
     assert _read_corrections(tmp_path, _NAME) == []
     assert [f["text"] for f in _read_persona(tmp_path, _NAME)["master"]["facts"]] == ["住在上海"]
+
+
+def test_sidecar_invalid_utf8_and_pipe_delimiter_and_manual_keep_new_whitespace(tmp_path):
+    """Invalid UTF-8 sidecar bytes must fail closed without raising; pipe
+    characters in conflict texts must not collide in settled_sources; manual
+    keep_new must replace whitespace-padded old persona facts cleanly."""
+    pm = _make_pm(tmp_path)
+    state_path = os.path.join(str(tmp_path), _NAME, "clarification_state.json")
+    os.makedirs(os.path.dirname(state_path), exist_ok=True)
+    raw_bad = b"\xff\xfe\xfd"
+    with open(state_path, "wb") as f:
+        f.write(raw_bad)
+    assert pm._read_clarification_state_dict(_NAME) == {}
+    assert pm._read_clarification_state_dict_strict(_NAME) is None
+    assert pm._write_clarification_last_surfaced_at_sync(_NAME, 1_700_000_000.0, now=1_700_000_010.0) is False
+    with open(state_path, "rb") as f:
+        assert f.read() == raw_bad
+    os.remove(state_path)
+
+    # Pipe delimiter ambiguity check: (old='A|B', new='C') vs (old='A', new='B|C').
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "A|B"}, {"id": "m2", "text": "A"}]},
+    })
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "A|B", "C", "master",
+        new_source="external_import",
+        new_source_id="markdown:fusion:master:fp1",
+    ))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+    assert asyncio.run(pm.aresolve_correction_manual(_NAME, 0, "keep_old"))["action"] == "keep_old"
+
+    # Second distinct conflict (old='A', new='B|C') from same external import must NOT be skipped!
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "A", "B|C", "master",
+        new_source="external_import",
+        new_source_id="markdown:fusion:master:fp1",
+    ))
+    queued_second = _read_corrections(tmp_path, _NAME)
+    assert len(queued_second) == 1
+    assert queued_second[0]["old_text"] == "A" and queued_second[0]["new_text"] == "B|C"
+
+    # Manual keep_new replaces whitespace-padded old fact rather than duplicating.
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m3", "text": "住在北京 "}]},
+    })
+    _write_corrections(tmp_path, _NAME, [])
+    pm2 = _make_pm(tmp_path)
+    asyncio.run(pm2._aqueue_correction(_NAME, "住在北京", "住在上海", "master"))
+    rows_ws = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm2._apply_correction_results(
+        _NAME, rows_ws, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+    assert asyncio.run(pm2.aresolve_correction_manual(_NAME, 0, "keep_new"))["action"] == "keep_new"
+    assert [f["text"] for f in _read_persona(tmp_path, _NAME)["master"]["facts"]] == ["住在上海"]
+
 
 
 

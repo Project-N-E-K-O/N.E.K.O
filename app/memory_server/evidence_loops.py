@@ -721,9 +721,9 @@ async def _periodic_idle_maintenance_loop():
                     # while strong memory is disabled (time-driven aadd_fact also runs this check),
                     # but batch LLM review is expensive, so do not consume the queue while disabled.
                     # The queue accumulates until the user re-enables strong memory.
+                    if not gates._is_idle():
+                        break
                     if powerful_enabled:
-                        if not gates._is_idle():
-                            break
                         try:
                             from memory.persona.corrections import (
                                 is_clarification_pending,
@@ -753,6 +753,18 @@ async def _periodic_idle_maintenance_loop():
                                     await pruner(name)
                         except Exception as e:
                             logger.warning(f"[IdleMaint] {name}: persona 矛盾审视失败: {e}")
+                    else:
+                        # Settled/expired clarification pruning and pending_settle_sync
+                        # sidecar flushes are 0-LLM local maintenance and should still
+                        # converge while strong memory is toggled off.
+                        try:
+                            pruner = getattr(
+                                runtime.persona_manager, "aprune_settled_clarifications", None,
+                            )
+                            if pruner is not None:
+                                await pruner(name)
+                        except Exception as e:
+                            logger.debug(f"[IdleMaint] {name}: 0-LLM 澄清清理跳过: {e}")
 
                     # -- Task 3: Memory consolidation review. --
                     # Phase C: centralize all gates in maybe_spawn_review; IdleMaint
