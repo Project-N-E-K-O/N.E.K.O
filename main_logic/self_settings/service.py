@@ -3354,19 +3354,19 @@ async def handle_self_settings_action(
 
     if is_noop and not (spec.key == "character.voice_id" and voice_valid is False):
         if not (callable(abort_if_stale) and abort_if_stale()):
+            if via != "turn_check":
+                # An authoritative no-op set still confirms the user's latest explicit intent,
+                # so bump generation BEFORE awaiting card withdrawal to fence earlier turn checks.
+                bump_settings_write_generation(
+                    lanlan_name,
+                    scope=str(state.get("target_scope") or spec.scope),
+                )
             await _withdraw_pending_cards_for_slot(
                 lanlan_name,
                 spec.key,
                 websocket=websocket,
                 session_manager=session_manager,
             )
-            if via != "turn_check":
-                # An authoritative no-op set still confirms the user's latest explicit intent,
-                # so bump generation to fence out any earlier in-flight turn-check promise.
-                bump_settings_write_generation(
-                    lanlan_name,
-                    scope=str(state.get("target_scope") or spec.scope),
-                )
         label = setting_human_label(spec.key, norm_lang)
         summary = _format_value_display(spec, state.get("value"), norm_lang)
         return {

@@ -2400,9 +2400,10 @@ class TaskBrain:
         generation: int,
         looked_up_status: bool,
         result: TurnCheck,
+        created_at: float | None = None,
     ) -> TurnCheck:
         """Execute the external-task branch for ``unable``, ``claimed_done``, or ``promised``."""
-        from config.nekopower_settings import TURN_CHECK_ENABLED
+        from config.nekopower_settings import SELF_SETTINGS_TURN_CHECK_TTL_SECONDS, TURN_CHECK_ENABLED
         from config.prompts.prompts_nekopower_brain import TURN_CHECK_TEXTS
 
         words = _texts(TURN_CHECK_TEXTS, lang)
@@ -2413,6 +2414,15 @@ class TaskBrain:
             if not TURN_CHECK_ENABLED or not self._is_enabled():
                 result.skipped = "disabled"
                 return result
+            if generation != self._dispatch_generation:
+                result.skipped = "stopped"
+                return result
+            if (
+                created_at is not None
+                and self._ledger._clock() - float(created_at) > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS
+            ):
+                result.skipped = "expired"
+                return result
             if probe_res.kind == "new":
                 await self._reporter.turn_notice(lanlan_name, reason="can_do", text=words["can_do"].format(task=task))
                 result.action = "corrected"
@@ -2420,6 +2430,15 @@ class TaskBrain:
             record_state = await self._match_record_status(lanlan_name, f"{task} {user_text}")
             if not TURN_CHECK_ENABLED or not self._is_enabled():
                 result.skipped = "disabled"
+                return result
+            if generation != self._dispatch_generation:
+                result.skipped = "stopped"
+                return result
+            if (
+                created_at is not None
+                and self._ledger._clock() - float(created_at) > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS
+            ):
+                result.skipped = "expired"
                 return result
             if record_state != "done":
                 reason = "looked_up" if looked_up_status else (record_state or "no_record")
@@ -2746,6 +2765,7 @@ class TaskBrain:
             generation=effective_gen,
             looked_up_status=bool(looked_up_status),
             result=result,
+            created_at=created_at,
         )
         logger.info(
             "[TurnCheckRoute] path=external_fallback lanlan=%s verdict=%s "

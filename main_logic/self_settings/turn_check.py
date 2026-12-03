@@ -430,6 +430,7 @@ async def handle_self_settings_turn_check(
     fallback_publisher: Callable[..., Awaitable[bool]] | None = None,
     clock: Callable[[], float] = time.time,
     initial_write_generation: int | None = None,
+    bind_live_conversation_if_missing: bool = True,
 ) -> SelfSettingsTurnCheckOutcome:
     """Execute one self-settings turn check with full staleness and fallback safety."""
     norm_lang = normalize_self_settings_lang(lang)
@@ -470,8 +471,9 @@ async def handle_self_settings_turn_check(
 
     resolve_mgr = session_manager_getter or _default_session_manager_getter
     mgr = resolve_mgr(lanlan_name)
-    effective_conversation_id = str(conversation_id or "").strip() or (
-        get_live_conversation_id(mgr) or ""
+    explicit_cid = str(conversation_id or "").strip()
+    effective_conversation_id = explicit_cid or (
+        (get_live_conversation_id(mgr) or "") if bind_live_conversation_if_missing else ""
     )
     if mgr is None or not _is_same_live_conversation(
         lanlan_name,
@@ -948,20 +950,20 @@ async def handle_self_settings_turn_check(
                             )
                             if val_ok and not _setting_value_matches(spec, current_val, coerced):
                                 recent_matched = False
-                if recent_matched:
-                    outcome = SelfSettingsTurnCheckOutcome(
-                        verdict=verdict,
-                        action="",
-                        reason="recent_ledger_match",
-                        setting_key=spec.key,
-                        model_calls=calls,
-                    )
-                elif _abort_if_stale():
+                if _abort_if_stale():
                     outcome = SelfSettingsTurnCheckOutcome(
                         verdict=verdict,
                         reason="stale",
                         setting_key=spec.key,
                         aborted_stale=True,
+                        model_calls=calls,
+                    )
+                elif recent_matched:
+                    outcome = SelfSettingsTurnCheckOutcome(
+                        verdict=verdict,
+                        action="",
+                        reason="recent_ledger_match",
+                        setting_key=spec.key,
                         model_calls=calls,
                     )
                 else:
@@ -1093,6 +1095,10 @@ async def run_local_self_settings_turn_check(
 
     norm_lang = normalize_self_settings_lang(lang)
     started_at = float(clock())
+    resolve_mgr = session_manager_getter or _default_session_manager_getter
+    start_cid = str(conversation_id or "").strip() or (
+        get_live_conversation_id(resolve_mgr(lanlan_name)) or ""
+    )
     has_initial_gen = (
         isinstance(initial_write_generation, int)
         and not isinstance(initial_write_generation, bool)
@@ -1162,7 +1168,7 @@ async def run_local_self_settings_turn_check(
         reply_text=bounded_reply,
         lang=norm_lang,
         event_id=uuid.uuid4().hex,
-        conversation_id=conversation_id,
+        conversation_id=start_cid,
         source_message_ref=source_message_ref,
         dispatch_generation=0,
         looked_up_status=False,
@@ -1177,6 +1183,7 @@ async def run_local_self_settings_turn_check(
         config_manager=config_manager,
         clock=clock,
         initial_write_generation=gen0,
+        bind_live_conversation_if_missing=False,
     )
     outcome.model_calls += verdict.model_calls
     return outcome

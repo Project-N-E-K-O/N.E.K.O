@@ -2136,3 +2136,100 @@ async def test_r4_5_external_turn_check_action_skips_notice_if_disabled_during_p
     assert res_claimed.skipped == "disabled"
     assert res_claimed.action == ""
     assert await outbox(host, "turn_notice") == []
+
+
+async def test_r5_4_external_turn_check_action_skips_if_stopped_or_expired_during_probe_or_match(
+    server, hosts, tmp_path, monkeypatch
+):
+    _weather(server)
+    now = [2000.0]
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    monkeypatch.setattr(host.ledger, "_clock", lambda: now[0])
+
+    # 1. unable: stopped during probe -> skipped="stopped", 0 turn_notice.
+    orig_probe = host.brain._decision.probe
+
+    async def _stop_during_probe(*args: Any, **kwargs: Any):
+        res = await orig_probe(*args, **kwargs)
+        host.brain._dispatch_generation += 1
+        return res
+
+    with monkeypatch.context() as patch:
+        patch.setattr(host.brain._decision, "probe", _stop_during_probe)
+        res_unable_stop = await host.complete_external_turn_check(
+            lanlan_name="Lan",
+            verdict="unable",
+            task="查上海天气",
+            user_text="帮我查上海天气",
+            lang="zh",
+            dispatch_generation=host.brain._dispatch_generation,
+            created_at=now[0],
+        )
+    assert res_unable_stop.skipped == "stopped"
+    assert res_unable_stop.action == ""
+    assert await outbox(host, "turn_notice") == []
+
+    # 2. unable: expired (>60s) during probe -> skipped="expired", 0 turn_notice.
+    async def _expire_during_probe(*args: Any, **kwargs: Any):
+        res = await orig_probe(*args, **kwargs)
+        now[0] += 65.0
+        return res
+
+    with monkeypatch.context() as patch:
+        patch.setattr(host.brain._decision, "probe", _expire_during_probe)
+        res_unable_exp = await host.complete_external_turn_check(
+            lanlan_name="Lan",
+            verdict="unable",
+            task="查上海天气",
+            user_text="帮我查上海天气",
+            lang="zh",
+            dispatch_generation=host.brain._dispatch_generation,
+            created_at=now[0],
+        )
+    assert res_unable_exp.skipped == "expired"
+    assert res_unable_exp.action == ""
+    assert await outbox(host, "turn_notice") == []
+
+    # 3. claimed_done: stopped during _match_record_status -> skipped="stopped", 0 turn_notice.
+    orig_match = host.brain._match_record_status
+
+    async def _stop_during_match(*args: Any, **kwargs: Any):
+        status = await orig_match(*args, **kwargs)
+        host.brain._dispatch_generation += 1
+        return status
+
+    with monkeypatch.context() as patch:
+        patch.setattr(host.brain, "_match_record_status", _stop_during_match)
+        res_claimed_stop = await host.complete_external_turn_check(
+            lanlan_name="Lan",
+            verdict="claimed_done",
+            task="查上海天气",
+            user_text="帮我查上海天气",
+            lang="zh",
+            dispatch_generation=host.brain._dispatch_generation,
+            created_at=now[0],
+        )
+    assert res_claimed_stop.skipped == "stopped"
+    assert res_claimed_stop.action == ""
+    assert await outbox(host, "turn_notice") == []
+
+    # 4. claimed_done: expired (>60s) during _match_record_status -> skipped="expired", 0 turn_notice.
+    async def _expire_during_match(*args: Any, **kwargs: Any):
+        status = await orig_match(*args, **kwargs)
+        now[0] += 65.0
+        return status
+
+    with monkeypatch.context() as patch:
+        patch.setattr(host.brain, "_match_record_status", _expire_during_match)
+        res_claimed_exp = await host.complete_external_turn_check(
+            lanlan_name="Lan",
+            verdict="claimed_done",
+            task="查上海天气",
+            user_text="帮我查上海天气",
+            lang="zh",
+            dispatch_generation=host.brain._dispatch_generation,
+            created_at=now[0],
+        )
+    assert res_claimed_exp.skipped == "expired"
+    assert res_claimed_exp.action == ""
+    assert await outbox(host, "turn_notice") == []
