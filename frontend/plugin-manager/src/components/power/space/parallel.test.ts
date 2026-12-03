@@ -21,7 +21,7 @@ import TranscriptPane from './TranscriptPane.vue'
 import TreeActions from './TreeActions.vue'
 
 const api = vi.hoisted(() => ({
-  listProjects: vi.fn(), listStrayTopics: vi.fn(async () => ({ topics: [] })), setProjectWorkdir: vi.fn(), pickDirectory: vi.fn(), readRules: vi.fn(), writeRules: vi.fn(),
+  listProjects: vi.fn(), listStrayTopics: vi.fn(async () => ({ topics: [] as unknown[] })), setProjectWorkdir: vi.fn(), pickDirectory: vi.fn(), readRules: vi.fn(), writeRules: vi.fn(),
   getProjectBoard: vi.fn(), writeCard: vi.fn(), tellCommission: vi.fn(), answerCommission: vi.fn(), stopCommission: vi.fn(),
   // Nobody is shelved, and nothing is on record, unless a test says so.
   getLibrary: vi.fn(async () => ({ familiars: [], total: 0 })), getResume: vi.fn(async () => null),

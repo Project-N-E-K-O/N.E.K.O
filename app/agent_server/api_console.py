@@ -624,13 +624,29 @@ def build_console_router(
                 raise _refuse(400, "bad_name")
         return project, archive_year
 
-    async def there(host: Any, project: str | None) -> None:
-        """Refuse to write for a project that is not there (or is archived).
+    def _is_stray_scope(project: str | None) -> bool:
+        if project is None:
+            return False
+        from nekopower.host.paths import is_stray_scope
+
+        try:
+            return is_stray_scope(project)
+        except ValueError:
+            raise _refuse(400, "bad_name") from None
+
+    async def there(host: Any, project: str | None, *, allow_stray: bool = False) -> None:
+        """Refuse to write for a project (or stray topic when ``allow_stray``) that is not there.
 
         Writing would make its directory: a project nobody began, which
         then stands in the way of the archived one of its name.
         """
-        if project is not None and await space_call(host.space.get_project(project)) is None:
+        if project is None:
+            return
+        if allow_stray and _is_stray_scope(project):
+            if not await space_call(host.space.has_stray_topic(project)):
+                raise _refuse(404, "no_project")
+            return
+        if await space_call(host.space.get_project(project)) is None:
             raise _refuse(404, "no_project")
 
     async def space_call(work: Awaitable[Any]) -> Any:
@@ -736,11 +752,9 @@ def build_console_router(
     @router.put("/space/rules")
     async def write_rules(payload: dict[str, Any]) -> dict[str, Any]:
         """Write the rules as the user gave them."""
-        from nekopower.host.paths import is_stray_scope
-
         payload = payload or {}
         project, _ = scope(payload.get("project"))
-        if payload.get("archive_year") is not None or (project is not None and is_stray_scope(project)):
+        if payload.get("archive_year") is not None or _is_stray_scope(project):
             # Archived projects are read-only and stray topics do not have per-topic AGENTS.md rules.
             raise _refuse(400, "space_refused")
         text = text_of(payload, "text", required=True)
@@ -779,7 +793,7 @@ def build_console_router(
         if not title.strip():
             raise _refuse(400, "bad_text", field="title")
         host = await get_host()
-        await there(host, project)
+        await there(host, project, allow_stray=True)
         entry, _new = await space_call(host.space.file_entry(
             project, title=title, content=content, kind=kind, description=text_of(payload, "description") or "",
         ))
@@ -794,7 +808,7 @@ def build_console_router(
         if not raw_path.strip():
             raise _refuse(400, "bad_text", field="path")
         host = await get_host()
-        await there(host, project)
+        await there(host, project, allow_stray=True)
         result = await space_call(
             host.import_space_guides(raw_path.strip(), project=project)
         )

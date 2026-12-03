@@ -36,6 +36,7 @@ from nekopower.host.paths import (
     is_stray_scope,
     normalize_topic_match_text,
     normalize_topic_slug,
+    parse_stray_topic,
     safe_segment,
     stray_scope,
 )
@@ -352,6 +353,20 @@ class ProjectsMixin:
                 rows.append((topic, summary, newest))
             rows.sort(key=lambda item: (item[2], item[0]), reverse=True)
             return rows
+
+        return await self._read(work)
+
+    async def has_stray_topic(self, scope: str) -> bool:
+        """Return whether an active stray topic directory exists on disk for ``scope``."""
+        topic = parse_stray_topic(scope)
+        if topic is None:
+            return False
+        safe_segment(topic, "topic")
+        if normalize_topic_slug(topic) != topic:
+            return False
+
+        def work() -> bool:
+            return self._paths().stray_dir(topic).is_dir()
 
         return await self._read(work)
 

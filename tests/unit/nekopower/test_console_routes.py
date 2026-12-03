@@ -1366,8 +1366,30 @@ async def test_stray_topics_are_discoverable_and_editable_via_console_without_po
         )
         assert rules_refused.status_code == 400 and rules_refused.json()["detail"]["code"] == "space_refused"
 
+        # Creating a new user-authored note in an existing stray topic succeeds.
+        created = await client.post(
+            "/console/space/entries",
+            headers=HEADERS,
+            json={"project": scope_name, "title": "Added from console", "content": f"Manual note for {scope_name}."},
+        )
+        assert created.status_code == 200 and created.json()["entry"]["id"] == "added-from-console"
+
         deleted = await client.delete(
             f"/console/space/entries/{entry_id}", headers=HEADERS, params={"project": scope_name}
         )
         assert deleted.status_code == 200 and deleted.json() == {"success": True}
+
+    # Nonexistent stray topic is still rejected with 404 no_project; unsafe slug fails 400 bad_name.
+    missing_stray = await client.post(
+        "/console/space/entries",
+        headers=HEADERS,
+        json={"project": "stray:does-not-exist", "title": "Nope", "content": "Should not create dir."},
+    )
+    assert missing_stray.status_code == 404 and missing_stray.json()["detail"]["code"] == "no_project"
+    bad_stray = await client.post(
+        "/console/space/entries",
+        headers=HEADERS,
+        json={"project": "stray:../escape", "title": "Nope", "content": "Unsafe."},
+    )
+    assert bad_stray.status_code == 400 and bad_stray.json()["detail"]["code"] == "bad_name"
 
