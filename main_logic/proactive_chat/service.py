@@ -423,11 +423,26 @@ def _offered_commitment_ids(commitment: dict[str, Any] | None) -> list[Any]:
     return []
 
 
+def _offered_clarification_ids(clarification: dict[str, Any] | None) -> list[Any]:
+    """The id of a conflict clarification when the cue renders it, else ``[]``.
+
+    Like commitments, a conflict clarification has its own character-wide offer
+    cooldown and never counts as use of the reminiscence channel.
+    """
+    from main_logic.topic.hooks import clarification_cue_texts
+
+    old_text, new_text = clarification_cue_texts(clarification)
+    if old_text and new_text and isinstance(clarification, dict) and clarification.get("id"):
+        return [clarification["id"]]
+    return []
+
+
 def _render_followup_topic_hooks(
     proactive_lang: str,
     followup_topics: list[dict[str, Any]],
     *,
     commitment: dict[str, Any] | None = None,
+    clarification: dict[str, Any] | None = None,
 ) -> tuple[str, list[Any]]:
     """Render follow-up topic hooks and return the surfaced reflection ids.
 
@@ -440,12 +455,18 @@ def _render_followup_topic_hooks(
     and decision rules can arbitrate them separately from old reminiscence.
 
     ``commitment`` (from /followup_topics: a promise that comes due soon)
-    renders first. Its id is not a reflection id: see _offered_commitment_ids.
+    renders first, followed by optional ``clarification`` (an uncertain
+    private-chat conflict). Neither id is a reflection id: see
+    _offered_commitment_ids and _offered_clarification_ids.
     """
     from main_logic.topic.common import clean_text
     from main_logic.topic.hooks import build_topic_hook_prompt
 
-    if not followup_topics and not _offered_commitment_ids(commitment):
+    if (
+        not followup_topics
+        and not _offered_commitment_ids(commitment)
+        and not _offered_clarification_ids(clarification)
+    ):
         return "", []
 
     rendered_followup_topics = followup_topics[:3]
@@ -453,6 +474,7 @@ def _render_followup_topic_hooks(
         proactive_lang,
         followup_topics=rendered_followup_topics,
         commitment=commitment,
+        clarification=clarification,
     )
     if not prompt:
         return "", []
@@ -476,26 +498,37 @@ def _drop_reminiscence_cues(
     proactive_lang: str,
     commitment: dict[str, Any] | None,
     commitment_ids: list[Any],
+    *,
+    clarification: dict[str, Any] | None = None,
+    clarification_ids: list[Any] | None = None,
 ) -> tuple[str, list[Any], list[Any]]:
     """The memory cues left once the reminiscence channel is suppressed.
 
-    Old reflections go. A promise coming due is not reminiscence: it stays
-    (its own offer cooldown keeps it from repeating), but only if it was
-    offered (``commitment_ids``) and still renders. Returns ``(prompt,
+    Old reflections go. A promise coming due and an optional conflict
+    clarification are not reminiscence: they stay (each has its own offer
+    cooldown), but only if offered and still rendering. Returns ``(prompt,
     surfaced reflection ids, offered commitment ids)``.
     """
-    if not commitment_ids:
+    keep_commitment = commitment if commitment_ids else None
+    keep_clarification = clarification if clarification_ids else None
+    if keep_commitment is None and keep_clarification is None:
         return "", [], []
     try:
         prompt, reflection_ids = _render_followup_topic_hooks(
-            proactive_lang, [], commitment=commitment,
+            proactive_lang,
+            [],
+            commitment=keep_commitment,
+            clarification=keep_clarification,
         )
     except Exception as err:
-        logger.debug(f"[{lanlan_name}] commitment cue build failed: {err}")
+        logger.debug(f"[{lanlan_name}] non-reminiscence cue build failed: {err}")
         return "", [], []
     if not prompt:
         return "", [], []
-    return prompt, reflection_ids, list(commitment_ids)
+    kept_commitment_ids = (
+        list(commitment_ids) if _offered_commitment_ids(keep_commitment) else []
+    )
+    return prompt, reflection_ids, kept_commitment_ids
 
 
 def _command_language_candidates(
@@ -1806,7 +1839,9 @@ async def handle_proactive_chat(
         followup_topics_prompt = ""
         _followup_topics = []
         _due_commitment = None  # A promise coming due, offered ahead of the reflections.
+        _due_clarification = None  # At most one uncertain conflict for casual clarification.
         _surfaced_commitment_ids = []  # Its id once the cue renders it; not a reflection.
+        _surfaced_clarification_ids = []  # Its id once the cue renders it; not a reflection.
         _surfaced_reflection_ids = []  # Track pending reflections mentioned this turn.
         _allow_reminiscence = (
             activity_snapshot is None
@@ -1837,7 +1872,8 @@ async def handle_proactive_chat(
                     _topics_payload = _topics_resp.json()
                     _followup_topics = _topics_payload.get("topics", [])
                     _due_commitment = _topics_payload.get("commitment")
-                    if _followup_topics or _due_commitment:
+                    _due_clarification = _topics_payload.get("clarification")
+                    if _followup_topics or _due_commitment or _due_clarification:
                         try:
                             (
                                 followup_topics_prompt,
@@ -1846,10 +1882,14 @@ async def handle_proactive_chat(
                                 topic_hook_lang,
                                 _followup_topics,
                                 commitment=_due_commitment,
+                                clarification=_due_clarification,
                             )
                             if followup_topics_prompt:
                                 _surfaced_commitment_ids = _offered_commitment_ids(
                                     _due_commitment
+                                )
+                                _surfaced_clarification_ids = _offered_clarification_ids(
+                                    _due_clarification
                                 )
                         except Exception as _followup_prompt_err:
                             logger.debug(
@@ -1858,6 +1898,7 @@ async def handle_proactive_chat(
                         print(
                             f"[{lanlan_name}] 回调话题候选: {len(_followup_topics)} 条"
                             f"{'，另有 1 条快到期的承诺' if _due_commitment else ''}"
+                            f"{'，另有 1 条待确认记忆线索' if _due_clarification else ''}"
                         )
             except Exception as e:
                 logger.debug(f"[{lanlan_name}] 回调话题获取失败（不影响主流程）: {e}")
@@ -2049,7 +2090,17 @@ async def handle_proactive_chat(
                     _surfaced_reflection_ids,
                     _surfaced_commitment_ids,
                 ) = _drop_reminiscence_cues(
-                    lanlan_name, topic_hook_lang, _due_commitment, _surfaced_commitment_ids,
+                    lanlan_name,
+                    topic_hook_lang,
+                    _due_commitment,
+                    _surfaced_commitment_ids,
+                    clarification=_due_clarification,
+                    clarification_ids=_surfaced_clarification_ids,
+                )
+                _surfaced_clarification_ids = (
+                    _offered_clarification_ids(_due_clarification)
+                    if followup_topics_prompt and _surfaced_clarification_ids
+                    else []
                 )
 
 
@@ -2900,7 +2951,10 @@ async def handle_proactive_chat(
         # after generation, so nothing is awaited between the last consent
         # check and the send.
         commitment_offer = CommitmentOffer(
-            lanlan_name, _surfaced_commitment_ids, memory_server_port=MEMORY_SERVER_PORT,
+            lanlan_name,
+            _surfaced_commitment_ids,
+            clarification_ids=_surfaced_clarification_ids,
+            memory_server_port=MEMORY_SERVER_PORT,
         )
         guarded_output = await _run_phase2_generation(
             on_model_reply=commitment_offer.mark_model_replied,
@@ -3024,6 +3078,10 @@ async def handle_proactive_chat(
             has_unfinished_thread=_has_unfinished_thread,
             surfaced_reflection_ids=_surfaced_reflection_ids,
             surfaced_commitment_ids=commitment_offer.unrecorded_ids,
+            # Committed delivery always counts the ask attempt (default
+            # clarification_count_ask=True); CommitmentOffer.record_if_offered
+            # only started cooldown so [PASS] turns never burn ask attempts.
+            surfaced_clarification_ids=_surfaced_clarification_ids,
             selected_web_link=selected_web_link,
             selected_web_topic_key=selected_web_topic_key,
             web_parsed=web_parsed,

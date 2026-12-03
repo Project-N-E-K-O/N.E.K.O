@@ -5379,6 +5379,7 @@ trust 仅使用 high/medium/low 粗粒度档位；只把它当作来源线索，
 - keep_new: 新观察完全取代旧记忆
 - keep_old: 旧记忆更准确
 - keep_both: 两者不矛盾，只是话题相似
+- needs_confirm: 新旧说法明确矛盾且可信度相当、无法靠现有信息安全判定哪条更准或合并时，暂不覆盖，留待日后自然向对方顺口确认（务必保守，只在真正拿不准的实质矛盾时使用；话题相似选 keep_both，明确更正选 keep_new）
 
 写 merge 后的 text 时，除非原有两条都这么说，否则不要用「总是／从不／每次／一定」这类绝对的说法。
 
@@ -5397,6 +5398,7 @@ trust 僅使用 high/medium/low 粗粒度檔位；只把它當作來源線索，
 - keep_new: 新觀察完全取代舊記憶
 - keep_old: 舊記憶更準確
 - keep_both: 兩者不矛盾，只是話題相似
+- needs_confirm: 新舊說法明確矛盾且可信度相當、無法靠現有資訊安全判定哪條更準或合併時，暫不覆蓋，留待日後自然向對方順口確認（務必保守，只在真正拿不準的實質矛盾時使用；話題相似選 keep_both，明確更正選 keep_new）
 
 寫 merge 後的 text 時，除非原有兩條都這麼說，否則不要用「總是／從不／每次／一定」這類絕對的說法。
 
@@ -5415,6 +5417,7 @@ For each pair, determine:
 - keep_new: the new observation completely replaces the old memory
 - keep_old: the old memory is more accurate
 - keep_both: they do not contradict — the topics are merely similar
+- needs_confirm: both claims genuinely contradict with comparable reliability and cannot be safely resolved or merged yet — leave the existing memory unchanged so it can be casually clarified later (use sparingly, only for real ambiguity; pick keep_both for similar topics and keep_new for clear updates)
 
 When writing merged text, do not use absolute words such as "always / never / every time / definitely" unless both entries say so.
 
@@ -5433,6 +5436,7 @@ trust は high/medium/low の粗い区分のみです。情報源の手掛かり
 - keep_new: 新しい観察が古い記憶を完全に置き換える
 - keep_old: 古い記憶の方が正確
 - keep_both: 矛盾していない、トピックが類似しているだけ
+- needs_confirm: 新旧の内容が明確に矛盾し信頼度も同等で安全に判定・統合できないため、上書きせず後で相手にさりげなく確認する（慎重に使い、本当に判断がつかない実質的な矛盾のみに限定。話題が近いだけなら keep_both、明確な更新なら keep_new）
 
 merge 後のテキストでは、元の両方がそう述べていない限り「いつも／決して／毎回／必ず」のような断定的な言い方を使わないでください。
 
@@ -5451,6 +5455,7 @@ trust는 high/medium/low의 거친 등급만 사용합니다. 출처 단서로�
 - keep_new: 새로운 관찰이 오래된 기억을 완전히 대체
 - keep_old: 오래된 기억이 더 정확
 - keep_both: 모순되지 않음, 주제가 유사할 뿐
+- needs_confirm: 두 내용이 뚜렷하게 모순되고 신뢰도도 비슷해 안전하게 판정하거나 합치기 어려우므로 덮어쓰지 않고 나중에 상대에게 자연스럽게 확인함(보수적으로 사용하며 정말 애매한 핵심 모순에만 선택; 주제가 비슷하면 keep_both, 분명한 수정이면 keep_new)
 
 merge된 text를 작성할 때 원래 두 항목이 모두 그렇게 말하지 않는 한 "항상/절대/매번/반드시" 같은 단정적인 표현을 쓰지 마세요.
 
@@ -5469,6 +5474,7 @@ Trust задаётся только грубыми уровнями high/medium/
 - keep_new: новое наблюдение полностью заменяет старое воспоминание
 - keep_old: старое воспоминание точнее
 - keep_both: они не противоречат друг другу, темы просто похожи
+- needs_confirm: оба утверждения явно противоречат друг другу при сопоставимой надёжности и пока нельзя безопасно выбрать или объединить их — оставьте прежнюю запись без перезаписи, чтобы позже мягко уточнить в разговоре (используйте осторожно и только при реальной неясности; для похожих тем выбирайте keep_both, для явного обновления — keep_new)
 
 При написании объединённого text не используйте абсолютные слова вроде «всегда / никогда / каждый раз / обязательно», если обе исходные записи так не утверждают.
 
@@ -5487,6 +5493,7 @@ Para cada par, decide:
 - keep_new: la nueva observación reemplaza por completo a la memoria antigua
 - keep_old: la memoria antigua es más precisa
 - keep_both: no se contradicen; los temas solo son parecidos
+- needs_confirm: ambas afirmaciones se contradicen claramente con fiabilidad similar y no es seguro decidir ni fusionarlas aún; conserva la memoria existente para aclararlo con naturalidad más adelante (úsalo con moderación y solo ante dudas reales; elige keep_both si solo son temas parecidos y keep_new si es una actualización clara)
 
 Al redactar el text combinado, no uses palabras absolutas como "siempre / nunca / cada vez / sin duda" salvo que ambas entradas lo digan.
 
@@ -5505,6 +5512,7 @@ Para cada par, decida:
 - keep_new: a nova observação substitui completamente a memória antiga
 - keep_old: a memória antiga é mais precisa
 - keep_both: não há contradição; os temas são apenas parecidos
+- needs_confirm: as duas informações se contradizem claramente com confiabilidade parecida e ainda não é seguro decidir nem fundir; mantenha a memória atual para confirmar de forma leve depois (use com cautela, apenas quando houver dúvida real; escolha keep_both para temas parecidos e keep_new para uma atualização clara)
 
 Ao redigir o text combinado, não use palavras absolutas como "sempre / nunca / toda vez / com certeza" a menos que ambas as entradas digam isso.
 

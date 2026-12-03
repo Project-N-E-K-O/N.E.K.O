@@ -280,7 +280,15 @@ class ExternalFusionMixin:
                     continue
                 if code == self.FACT_QUEUED_CORRECTION:
                     # Already under the lock → use the _locked version; let the LLM decide, rather than rendering two opposing statements together.
-                    await self._aqueue_correction_locked(name, old_text, item["text"], entity)
+                    # Stamp external_import provenance keyed by batch fingerprint so re-importing the exact same file does not reopen a waiting clarification row.
+                    await self._aqueue_correction_locked(
+                        name,
+                        old_text,
+                        item["text"],
+                        entity,
+                        new_source="external_import",
+                        new_source_id=f"{source_id}:{fingerprint}",
+                    )
                     continue
                 survivors.append(item)
             if not survivors:

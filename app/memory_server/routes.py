@@ -130,9 +130,11 @@ class PromptLocalePreferenceRequest(BaseModel):
 
 class RecordSurfacedRequest(BaseModel):
     commitment_ids: list[str] = Field(default_factory=list)
+    clarification_ids: list[str] = Field(default_factory=list)
+    clarification_count_ask: bool = True
     reflection_ids: list[str] = Field(default_factory=list)
 
-    @field_validator("commitment_ids", "reflection_ids", mode="before")
+    @field_validator("commitment_ids", "clarification_ids", "reflection_ids", mode="before")
     @classmethod
     def _none_to_empty_list(cls, value: object) -> object:
         return [] if value is None else value
@@ -654,12 +656,62 @@ async def _record_surfaced_commitments(lanlan_name: str, pinned_ids: list[str]) 
     return bool(written)
 
 
+async def _due_clarification_topic(lanlan_name: str) -> dict | None:
+    """At most one private-chat ``needs_confirm`` conflict for proactive chat; None if none."""
+    pm = runtime.persona_manager
+    if pm is None:
+        return None
+    getter = getattr(pm, "aget_due_clarification", None)
+    if getter is None:
+        return None
+    try:
+        return await getter(lanlan_name)
+    except Exception as e:
+        logger.debug(f"[ReflectAPI] {lanlan_name}: 冲突澄清读取失败: {type(e).__name__}")
+        return None
+
+
+async def _record_surfaced_clarifications(
+    lanlan_name: str,
+    clarification_ids: list[str],
+    *,
+    count_ask: bool = True,
+) -> bool:
+    """Record offered or delivered conflict clarifications and update cooldown."""
+    pm = runtime.persona_manager
+    if pm is None or not clarification_ids:
+        return False
+    requested = {
+        str(cid).strip() for cid in clarification_ids
+        if isinstance(cid, str) and cid.strip()
+    }
+    if not requested:
+        return False
+    marker = getattr(pm, "amark_clarification_surfaced", None)
+    if marker is None:
+        return False
+    try:
+        written = await marker(lanlan_name, clarification_ids, count_ask=count_ask)
+    except Exception as e:
+        logger.debug(f"[ReflectAPI] {lanlan_name}: 冲突澄清 surfaced 记录失败: {type(e).__name__}")
+        return False
+    if isinstance(written, (list, tuple, set, frozenset)):
+        confirmed = {
+            str(cid).strip() for cid in written
+            if isinstance(cid, str) and cid.strip()
+        }
+        return requested.issubset(confirmed)
+    return bool(written)
+
+
 @app.get("/followup_topics/{lanlan_name}")
 async def api_followup_topics(lanlan_name: str):
     """Get follow-up topic candidates (does not mark them surfaced; the caller must call /record_surfaced afterwards).
 
     ``commitment`` is the open promise due soonest, offered ahead of the
-    reflection topics; its id comes back through /record_surfaced like theirs.
+    reflection topics; ``clarification`` is at most one uncertain private-chat
+    persona conflict that may be clarified casually. Both ids come back through
+    /record_surfaced like reflection ids.
     """
     lanlan_name = validate_lanlan_name(lanlan_name)
     try:
@@ -667,7 +719,11 @@ async def api_followup_topics(lanlan_name: str):
     except Exception as e:
         logger.debug(f"[ReflectAPI] {lanlan_name}: get_followup_topics 失败: {e}")
         topics = []
-    return {"topics": topics, "commitment": await _due_commitment_topic(lanlan_name)}
+    return {
+        "topics": topics,
+        "commitment": await _due_commitment_topic(lanlan_name),
+        "clarification": await _due_clarification_topic(lanlan_name),
+    }
 
 
 @app.get("/user_profile/{lanlan_name}")
@@ -723,8 +779,10 @@ async def api_record_surfaced(request: Request, lanlan_name: str):
 
     ``commitment_ids`` (the promise from /followup_topics, when it was
     offered) start that promise's own offer cooldown in the pinned section;
-    ``commitments_recorded`` tells the caller whether that write landed, so
-    a failed one is retried with the delivery record.
+    ``clarification_ids`` record offered conflict clarifications and start the
+    character-wide clarification cooldown. ``commitments_recorded`` and
+    ``clarifications_recorded`` tell the caller whether each write landed so a
+    failed one is retried with the delivery record.
     """
     lanlan_name = validate_lanlan_name(lanlan_name)
     try:
@@ -742,6 +800,13 @@ async def api_record_surfaced(request: Request, lanlan_name: str):
     if commitment_ids:
         result["commitments_recorded"] = await _record_surfaced_commitments(
             lanlan_name, commitment_ids,
+        )
+    clarification_ids = payload.clarification_ids
+    if clarification_ids:
+        result["clarifications_recorded"] = await _record_surfaced_clarifications(
+            lanlan_name,
+            clarification_ids,
+            count_ask=payload.clarification_count_ask,
         )
     reflection_ids = payload.reflection_ids
     if not reflection_ids:
