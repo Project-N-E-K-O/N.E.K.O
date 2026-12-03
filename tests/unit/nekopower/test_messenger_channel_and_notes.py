@@ -668,6 +668,7 @@ async def test_external_channel_e2e_quarantine_pairing_tools_diff_and_outbox(
         first_id = pulled["items"][0]["outbox_id"]
         second_id = pulled["items"][1]["outbox_id"]
         third_id = pulled["items"][2]["outbox_id"]
+        third_token = pulled["items"][2]["attempt_token"]
 
         # Wrong plugin cannot ack.
         assert (await adapter.ack_outbound("other-plugin", {"outbox_id": first_id, "status": "delivered"}))["ok"] is False
@@ -683,7 +684,10 @@ async def test_external_channel_e2e_quarantine_pairing_tools_diff_and_outbox(
         assert ack2["ok"] is True and ack2["status"] == "unknown_delivery"
 
         # Failed -> exponential backoff pushes next_attempt_at into future.
-        ack3 = await adapter.ack_outbound("qq-bridge", {"outbox_id": third_id, "status": "failed", "error": "timeout"})
+        ack3 = await adapter.ack_outbound(
+            "qq-bridge",
+            {"outbox_id": third_id, "status": "failed", "attempt_token": third_token, "error": "timeout"},
+        )
         assert ack3["ok"] is True and ack3["status"] == "pending" and ack3["attempts"] == 1
         pulled_now = await adapter.pull_outbound("qq-bridge", {"limit": 20})
         pulled_ids = {item["outbox_id"] for item in pulled_now["items"]}
@@ -2978,6 +2982,151 @@ async def test_round7_coderabbit_hardening(
         finally:
             adapter._live_owner_status = orig_live_owner  # type: ignore[method-assign]
         assert pulled_ttl["items"] == []
+    finally:
+        await adapter.shutdown()
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_round8_coderabbit_recovery_atomic_outbox_and_ack_token(
+    tmp_path: Path, isolated_trust_pool: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Round-8 fixes: normalized retired_hides, recovery retry on transient DB error, atomic outbox+dispatch_pending clear, push-exception isolation, and strict tokenless failed-ACK rejection."""
+    from nekopower.host.service import NekoPowerHost
+
+    del isolated_trust_pool
+    await trust_store.adeclare_platform_identity_scope(
+        "qq", channel="napcat", actor_scope="global", conversation_scope="global", asserted_by="test"
+    )
+
+    # 1. Normalized multiline note text is also checked against retired_hides.
+    subj = MemorySubject.create("group_chat", "qq:grp_retire_nl")
+    pm = PersonaManager()
+    monkeypatch.setattr(
+        pm,
+        "retired_persona_hides",
+        lambda _p: (lambda entry: str(entry.get("text") or "") == "likes coffee"),
+    )
+    raw_note = {
+        "text": "likes\ncoffee",
+        "source": "messenger_note",
+        "messenger_note": True,
+        "created_at": "2026-12-03T12:00:00",
+        **subj.as_entry_fields(),
+    }
+    prep = pm._prepare_render(
+        {},
+        pending_reflections=[],
+        confirmed_reflections=[],
+        subjects=[subj],
+        include_legacy_private=False,
+        scoped_notes=[raw_note],
+    )
+    assert prep.scoped_notes == ()
+
+    # 2. Startup recovery retries on transient failure and marks complete only after success.
+    host_root = tmp_path / "host_r8"
+    clock = _Clock(1_960_000_000.0)
+    host = NekoPowerHost(root=host_root)
+    bridge = _InMemoryScopedBridge()
+    channels = _FakeChannelService(host.ledger)
+
+    async def _flaky_pusher(_plugin_id: str, _item: dict[str, Any]) -> bool:
+        raise RuntimeError("transport_down")
+
+    adapter = ExternalChannelAdapter(
+        ledger=host.ledger,
+        paths=host.paths,
+        channels=channels,  # type: ignore[arg-type]
+        memory_bridge=bridge,  # type: ignore[arg-type]
+        downlink_pusher=_flaky_pusher,
+        debounce_seconds=0.0,
+        clock=clock,
+        default_lanlan_provider=lambda: "Xiao8",
+    )
+    try:
+        await adapter.bind_plugin_platform("qq-bridge", "qq")
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="grp_r8", chat_type="group",
+            lanlan_name="Xiao8", authorized=True, respond_mode="always",
+        )
+        attempts_seen = 0
+        orig_recover = adapter.recover_pending_inbound
+
+        async def _flaky_recover() -> int:
+            nonlocal attempts_seen
+            attempts_seen += 1
+            if attempts_seen == 1:
+                raise RuntimeError("sqlite_locked")
+            return await orig_recover()
+
+        adapter.recover_pending_inbound = _flaky_recover  # type: ignore[method-assign]
+        try:
+            adapter.kick_recovery(retry_base_delay=0.0)
+            await adapter.drain_pending_dispatches()
+        finally:
+            adapter.recover_pending_inbound = orig_recover  # type: ignore[method-assign]
+        assert attempts_seen == 2
+        assert adapter._recovery_completed is True
+
+        # 3. Enqueue atomically clears dispatch_pending even if downlink push raises,
+        #    so restart recovery never replays already-replied M1.
+        accepted = await adapter.handle_inbound(
+            "qq-bridge",
+            {
+                "platform": "qq",
+                "chat_type": "group",
+                "external_chat_id": "grp_r8",
+                "sender_id": "u_r8",
+                "external_message_id": "m_r8_1",
+                "text": "hello atomic outbox",
+                "mentioned": True,
+            },
+        )
+        assert accepted["accepted"] is True
+        await adapter.drain_pending_dispatches()
+        assert await adapter.recover_pending_inbound() == 0
+        pulled = await adapter.pull_outbound("qq-bridge", {"limit": 10})
+        assert len(pulled["items"]) == 1
+        oid = pulled["items"][0]["outbox_id"]
+        tok1 = pulled["items"][0]["attempt_token"]
+
+        # 4. Tokenless failed ACK while an active lease exists MUST NOT consume the lease or bump attempts.
+        no_tok = await adapter.ack_outbound("qq-bridge", {"outbox_id": oid, "status": "failed", "error": "late"})
+        assert no_tok["deduped"] is True and no_tok["changed"] is False and no_tok["attempts"] == 0
+        # Real token still works cleanly.
+        real_fail = await adapter.ack_outbound(
+            "qq-bridge", {"outbox_id": oid, "status": "failed", "attempt_token": tok1, "error": "net"}
+        )
+        assert real_fail["changed"] is True and real_fail["attempts"] == 1
+
+        # 5. Transient failure before outbox commit preserves dispatch_pending=1 for recovery.
+        orig_enqueue = adapter.enqueue_outbound
+
+        async def _boom_enqueue(**_kwargs: Any) -> dict[str, Any]:
+            raise RuntimeError("transient_ledger_error")
+
+        adapter.enqueue_outbound = _boom_enqueue  # type: ignore[method-assign]
+        try:
+            res_fail = await adapter.handle_inbound(
+                "qq-bridge",
+                {
+                    "platform": "qq",
+                    "chat_type": "group",
+                    "external_chat_id": "grp_r8",
+                    "sender_id": "u_r8",
+                    "external_message_id": "m_r8_2",
+                    "text": "survive enqueue error",
+                    "mentioned": True,
+                },
+            )
+            assert res_fail["accepted"] is True
+            await adapter.drain_pending_dispatches()
+        finally:
+            adapter.enqueue_outbound = orig_enqueue  # type: ignore[method-assign]
+        assert await adapter.recover_pending_inbound() == 1
+        await adapter.drain_pending_dispatches()
+        assert await adapter.recover_pending_inbound() == 0
     finally:
         await adapter.shutdown()
         await host.shutdown()

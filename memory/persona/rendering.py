@@ -1684,14 +1684,20 @@ class RenderingMixin:
                     or note_text in suppressed_text_set
                 ):
                     continue
+                oldest_at = note_entry.get('source_facts_oldest_at') or note_entry.get('created_at')
+                normalized_note = {**note_entry, 'text': note_text}
                 if retired_hides({
                     **note_entry,
-                    'source_facts_oldest_at': (
-                        note_entry.get('source_facts_oldest_at') or note_entry.get('created_at')
-                    ),
-                }):
+                    'source_facts_oldest_at': oldest_at,
+                }) or (
+                    note_text != raw_note_text
+                    and retired_hides({
+                        **normalized_note,
+                        'source_facts_oldest_at': oldest_at,
+                    })
+                ):
                     continue
-                filtered_notes.append({**note_entry, 'text': note_text})
+                filtered_notes.append(normalized_note)
         return _RenderPrep(
             persona_view=persona_view,
             protected_entries=protected_entries,

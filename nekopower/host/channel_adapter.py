@@ -463,24 +463,58 @@ class ExternalChannelAdapter:
         self._scheduled_msg_ids: set[int] = set()
         self._channel_runners: dict[str, asyncio.Task[Any]] = {}
         self._dispatch_tasks: set[asyncio.Task[Any]] = set()
-        self._recovery_kicked: bool = False
+        self._recovery_completed: bool = False
+        self._recovery_task: asyncio.Task[Any] | None = None
         self._inflight_inbound: int = 0
         self._inbound_idle = asyncio.Event()
         self._inbound_idle.set()
         self._closed = False
 
-    def kick_recovery(self) -> None:
-        """Schedule one-shot startup replay of any accepted inbound messages left pending before restart."""
-        if self._closed or self._recovery_kicked:
+    def kick_recovery(self, *, retry_base_delay: float = 0.5) -> None:
+        """Schedule startup replay of accepted inbound messages left pending before restart.
+
+        Retries with exponential backoff on transient ledger errors, marks recovery
+        complete only after a successful query, and cancels cleanly on ``shutdown()``.
+        """
+        if self._closed or self._recovery_completed:
+            return
+        if self._recovery_task is not None and not self._recovery_task.done():
             return
         try:
             asyncio.get_running_loop()
         except RuntimeError:
             return
-        self._recovery_kicked = True
-        task = asyncio.create_task(self.recover_pending_inbound())
+        task = asyncio.create_task(self._run_startup_recovery(base_delay=retry_base_delay))
+        self._recovery_task = task
         self._dispatch_tasks.add(task)
-        task.add_done_callback(self._dispatch_tasks.discard)
+        task.add_done_callback(self._on_recovery_task_done)
+
+    def _on_recovery_task_done(self, task: asyncio.Task[Any]) -> None:
+        self._dispatch_tasks.discard(task)
+        if self._recovery_task is task:
+            self._recovery_task = None
+
+    async def _run_startup_recovery(self, *, max_attempts: int = 5, base_delay: float = 0.5) -> None:
+        for attempt in range(max_attempts):
+            if self._closed or self._recovery_completed:
+                return
+            try:
+                await self.recover_pending_inbound()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - retry transient startup ledger failures
+                logger.warning(
+                    "[Messenger] startup inbound recovery attempt %d failed (exc_type=%s)",
+                    attempt + 1,
+                    type(exc).__name__,
+                )
+                if self._closed or attempt + 1 >= max_attempts:
+                    return
+                delay = min(8.0, max(0.0, float(base_delay)) * (2 ** attempt))
+                if delay > 0:
+                    await asyncio.sleep(delay)
+            else:
+                return
 
     async def recover_pending_inbound(self) -> int:
         """Reload and re-schedule any accepted inbound messages whose batch did not finish before shutdown."""
@@ -508,7 +542,10 @@ class ExternalChannelAdapter:
             return [dict(r) for r in rows]
 
         rows = await self._ledger.run(load_pending)
-        if self._closed or not rows:
+        if self._closed:
+            return 0
+        self._recovery_completed = True
+        if not rows:
             return 0
         recovered = 0
         for r in rows:
@@ -565,6 +602,7 @@ class ExternalChannelAdapter:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._dispatch_tasks.clear()
+        self._recovery_task = None
 
     # ------------------------------------------------------------------
     # Plugin <-> Platform 1:1 bindings
@@ -1630,8 +1668,12 @@ class ExternalChannelAdapter:
                         channel_slug,
                         type(exc).__name__,
                     )
-                    if not self._closed:
-                        await self._mark_batch_dispatched(batch)
+                    # Preserve dispatch_pending=1 when dispatch/enqueue fails before committing
+                    # so transient ledger errors remain recoverable on retry or restart.
+                    for it in batch:
+                        raw_id = it.get("id")
+                        if isinstance(raw_id, int):
+                            self._scheduled_msg_ids.discard(raw_id)
                 else:
                     shutting_down = self._closed or (
                         outcome is not None and not outcome.ok and outcome.reason == "host_shutting_down"
@@ -2173,6 +2215,7 @@ class ExternalChannelAdapter:
                 # drop the stale-character reply instead of delivering it under the new policy.
                 return result
             semantic_key = f"reply:{channel_slug}:{last['event_id']}"
+            batch_msg_ids = [int(item["id"]) for item in batch if isinstance(item.get("id"), int)]
             await self.enqueue_outbound(
                 channel_slug=channel_slug,
                 plugin_id=plugin_id,
@@ -2183,6 +2226,7 @@ class ExternalChannelAdapter:
                 text=result.text,
                 reply_to_message_id=str(last.get("external_message_id") or ""),
                 semantic_key=semantic_key,
+                mark_dispatched_ids=batch_msg_ids,
             )
         return result
 
@@ -2202,6 +2246,7 @@ class ExternalChannelAdapter:
         semantic_key: str,
         chat_type: str = "group",
         peer_sender_id: str = "",
+        mark_dispatched_ids: Sequence[int] = (),
     ) -> dict[str, Any]:
         """Validate via ``OutboundGuard``, atomically check auth, lease & store in ``channel_outbox``, and push."""
         guard = check_outbound_guard(text)
@@ -2209,6 +2254,7 @@ class ExternalChannelAdapter:
             return {"queued": False, "reason": guard.reason}
         clean_type = str(chat_type or "group").strip().lower()
         effective_peer = str(peer_sender_id or "").strip()
+        dispatched_ids = [int(mid) for mid in mark_dispatched_ids if isinstance(mid, int)]
         dm_owner_allowed = (
             await self._is_live_owner(platform, effective_peer)
             if (clean_type == "dm" and effective_peer)
@@ -2229,10 +2275,19 @@ class ExternalChannelAdapter:
         payload_json = json.dumps(payload, ensure_ascii=False)
 
         def insert_outbox(conn: sqlite3.Connection) -> tuple[int, bool, bool]:
+            def _clear_pending() -> None:
+                if dispatched_ids:
+                    placeholders = ",".join("?" for _ in dispatched_ids)
+                    conn.execute(
+                        f"UPDATE channel_messages SET dispatch_pending = 0 WHERE id IN ({placeholders})",
+                        tuple(dispatched_ids),
+                    )
+
             existing = conn.execute(
                 "SELECT id FROM channel_outbox WHERE semantic_key = ?", (semantic_key,)
             ).fetchone()
             if existing is not None:
+                _clear_pending()
                 return int(existing["id"]), True, True
             # Atomically re-check plugin binding and channel policy inside the insert transaction.
             brow = conn.execute(
@@ -2279,15 +2334,28 @@ class ExternalChannelAdapter:
                 "VALUES (?, ?, ?, ?, ?, 'out', 'assistant', '', ?, 'T0', 0, 0, ?)",
                 (channel_slug, plugin_id, platform, external_chat_id, f"out:{semantic_key}", guard.text, now),
             )
+            # Atomically clear dispatch_pending in the same transaction as outbox persistence
+            # so a crash/shutdown after enqueue can never replay an already-replied message.
+            _clear_pending()
             return int(cur.lastrowid), False, True
 
         outbox_id, deduped, authorized = await self._ledger.run(insert_outbox)
         if not authorized:
             return {"queued": False, "reason": "channel_revoked"}
+        for mid in dispatched_ids:
+            self._scheduled_msg_ids.discard(mid)
         wire_item = {"outbox_id": outbox_id, "attempt_token": initial_lease_token, **payload}
         pushed = False
         if not deduped and self._downlink_pusher is not None:
-            pushed = await self._downlink_pusher(plugin_id, wire_item)
+            try:
+                pushed = bool(await self._downlink_pusher(plugin_id, wire_item))
+            except Exception as exc:  # noqa: BLE001 - push transport failure never invalidates persisted outbox
+                logger.warning(
+                    "[Messenger] downlink push failed after outbox persist for %s (exc_type=%s)",
+                    plugin_id,
+                    type(exc).__name__,
+                )
+                pushed = False
             if not pushed:
                 # Push did not go out: release ONLY this push's initial lease via CAS so a late
                 # push failure can never clobber a newer Pull lease taken after expiry.
@@ -2298,7 +2366,14 @@ class ExternalChannelAdapter:
                         (self._clock(), outbox_id, initial_next_attempt, initial_lease_token),
                     )
 
-                await self._ledger.run(release_lease)
+                try:
+                    await self._ledger.run(release_lease)
+                except Exception as exc:  # noqa: BLE001 - lease expiry guarantees Pull fallback
+                    logger.warning(
+                        "[Messenger] releasing failed push lease errored for outbox %d (exc_type=%s)",
+                        outbox_id,
+                        type(exc).__name__,
+                    )
         return {
             "queued": True,
             "outbox_id": outbox_id,
@@ -2554,9 +2629,9 @@ class ExternalChannelAdapter:
             if current_status == "failed":
                 return {"ok": True, "status": "failed", "attempts": int(row["attempts"]), "changed": False}
             active_token = str(row["lease_token"] or "")
-            if not active_token or (attempt_token and active_token != attempt_token):
-                # Duplicate or stale failure ACK for an already-consumed/superseded delivery attempt:
-                # never double-increment attempts or reset backoff.
+            if not active_token or not attempt_token or active_token != attempt_token:
+                # Missing, duplicate, or stale attempt_token for a failed ACK:
+                # never consume an active delivery lease or double-increment attempts.
                 return {
                     "ok": True,
                     "status": current_status,
