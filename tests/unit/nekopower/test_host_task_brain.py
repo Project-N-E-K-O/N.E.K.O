@@ -2343,9 +2343,9 @@ async def test_query_finds_a_finished_commission_and_its_result(server, hosts, t
 
     lines = answer.text.splitlines()
     assert lines[0] == "最近办完的："
-    # The one the question is about comes first.
-    assert lines[1] == "- 把台灯关掉 (已完成) 结果：台灯已关"
-    assert lines[2] == "- 查一下上海的天气 (已完成) 结果：sunny in Shanghai"
+    # The one the question is about comes first; >1 item shows unambiguous 6-char short IDs.
+    assert lines[1] == f"- [{lamp.commission_id[:6]}] 把台灯关掉 (已完成) 结果：台灯已关"
+    assert lines[2] == f"- [{weather.commission_id[:6]}] 查一下上海的天气 (已完成) 结果：sunny in Shanghai"
 
 
 def _returns(envelope: dict[str, Any]) -> Any:
@@ -2568,7 +2568,7 @@ async def test_receipts_render_in_every_language(server, hosts, tmp_path):
     assert set(RECEIPT_TEXTS["en"]) == {
         "accepted", "received", "duplicate", "no_capability", "stopped", "told", "answered",
         "ambiguous", "nothing_active", "unclear_answer", "joined", "unread", "narrowed", "stop_failed", "by_buttons",
-        "stop_unconfirmed", "left_running", "left_running_more",
+        "stop_unconfirmed", "left_running", "left_running_more", "also_new", "also_new_not_dispatched",
     }
 
 
@@ -2771,3 +2771,5013 @@ async def test_deferred_work_is_bound_through_an_entry_hidden_from_selection(ser
     failed = await wait_status(host, second.commission_id, "failed", "done")
     assert failed.status == "failed"
     assert len(bound) == 1
+
+
+async def test_answer_with_also_new_answers_waiting_and_dispatches_new_directly(server, hosts, tmp_path, monkeypatch):
+    import json as _json
+
+    from config.prompts.prompts_nekopower_brain import RECEIPT_TEXTS
+    from nekopower.host.decision import DecisionRequest, LexicalDecisionModel
+    from tests.unit.nekopower.test_host_decision import commission
+
+    _weather(server)
+    question = {
+        "kind": "permission",
+        "category": "run_command",
+        "detail": {"command": "rm -rf tmp"},
+        "options": ["once", "deny"],
+        "id": "q1",
+    }
+    waiting = commission(
+        "c1", "clean temp files", route="task_agent", status="waiting_user", pending_question=_json.dumps(question)
+    )
+    decisions = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "查一下上海的天气"}]
+    decisions.choices = [{"answers": 1, "choice": "once"}]
+    host = _host(hosts, tmp_path, server, decisions)
+    host.brain._decision = LexicalDecisionModel(decisions)
+
+    answered: list[Any] = []
+    under_way_calls: list[str] = []
+    orig_read_under_way = host.brain._decision.read_under_way
+
+    async def spy_read_under_way(req: DecisionRequest):
+        under_way_calls.append(req.dispatch_text)
+        return await orig_read_under_way(req)
+
+    async def request(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="好的，顺便查一下上海的天气",
+            user_text="好的，顺便查一下上海的天气",
+            active=[waiting],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    async def answer(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host.brain._decision, "read_under_way", spy_read_under_way)
+    monkeypatch.setattr(host.brain, "_request", request)
+    monkeypatch.setattr(host.brain, "answer", answer)
+
+    receipt = await host.brain._first_round("好的，顺便查一下上海的天气", "", "Lan", None, "zh", "dispatch")
+    await host.brain.settle()
+
+    # Under-way triage ran ONCE (never re-run for also_new!).
+    assert under_way_calls == ["好的，顺便查一下上海的天气"]
+    assert answered == [
+        (
+            "c1",
+            "好的，顺便查一下上海的天气",
+            {
+                "choice": "once",
+                "question_id": "q1",
+                "user_text": "好的，顺便查一下上海的天气",
+                "also_new": "查一下上海的天气",
+            },
+        )
+    ]
+    assert receipt.kind == "answered"
+    assert receipt.also_receipt is not None and receipt.also_receipt.kind == "accepted"
+    new_cid = receipt.also_receipt.commission_id
+    assert new_cid is not None and new_cid != "c1"
+    done = await wait_status(host, new_cid, "done")
+    assert "Shanghai" in (done.result_summary or "")
+    # Merged receipt renders cleanly in all 8 languages including zh-TW.
+    assert set(RECEIPT_TEXTS) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+    for lang in RECEIPT_TEXTS:
+        rendered = receipt.text(lang)
+        assert "clean temp files" in rendered, lang
+        assert "查一下上海的天气" in rendered, lang
+
+
+async def test_unclear_permission_answer_does_not_dispatch_also_new(server, hosts, tmp_path, monkeypatch):
+    import json as _json
+
+    from nekopower.host.decision import DecisionRequest, LexicalDecisionModel
+    from tests.unit.nekopower.test_host_decision import commission
+
+    _weather(server)
+    question = {
+        "kind": "permission",
+        "category": "run_command",
+        "detail": {"command": "rm -rf tmp"},
+        "options": ["once", "deny"],
+        "id": "q1",
+    }
+    waiting = commission(
+        "c1", "clean temp files", route="task_agent", status="waiting_user", pending_question=_json.dumps(question)
+    )
+    decisions = FakeDecisionLLM()
+    decisions.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "查一下上海的天气"}]
+    decisions.choices = [{"answers": 1, "choice": "unclear"}]
+    host = _host(hosts, tmp_path, server, decisions)
+    host.brain._decision = LexicalDecisionModel(decisions)
+
+    async def request(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="再想想，顺便查一下上海的天气",
+            active=[waiting],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", request)
+    receipt = await host.brain._first_round("再想想，顺便查一下上海的天气", "", "Lan", None, "zh", "dispatch")
+    await host.brain.settle()
+
+    assert receipt.kind == "unclear_answer"
+    assert receipt.also_receipt is None
+    assert receipt.also_new_not_dispatched is True
+    assert await host.ledger.select(lanlan_name="Lan") == []
+    from config.prompts.prompts_nekopower_brain import RECEIPT_TEXTS
+
+    for lang, words in RECEIPT_TEXTS.items():
+        assert words["also_new_not_dispatched"] in receipt.text(lang), lang
+
+
+def test_extract_permission_note_strips_pure_approvals_and_also_new_across_languages():
+    from nekopower.host.task_agents import extract_permission_note
+
+    # Pure approvals, button labels, and third-person paraphrases across all 8 languages -> empty.
+    for pure in (
+        "",
+        "   ",
+        "好",
+        "好的！",
+        "好哒",
+        "行吧",
+        "可以呀",
+        "允许",
+        "同意",
+        "准了",
+        "本次允许",
+        "允许一次",
+        "总是允许",
+        "用户同意了",
+        "用户说可以",
+        "用户允许了",
+        "嗯，好的，没问题",
+        "允許",
+        "沒問題",
+        "本次允許",
+        "使用者同意了",
+        "yes",
+        "ok",
+        "okay!",
+        "sure",
+        "allow",
+        "approve",
+        "allow once",
+        "always allow",
+        "always",
+        "once",
+        "session",
+        "this once",
+        "this session",
+        "yes, always",
+        "yes always",
+        "yes, just once",
+        "yes, for this session",
+        "yes, only for this session",
+        "好，始终",
+        "好的，始终",
+        "好的，仅本次",
+        "はい、常に",
+        "yes, allow this once!",
+        "The user agrees, go ahead",
+        "Sure, go for it",
+        "OK please proceed",
+        "はい",
+        "うん",
+        "はい、お願いします",
+        "네",
+        "네, 허용해요",
+        "да",
+        "да, хорошо",
+        "sí",
+        "sí, vale",
+        "sim",
+        "sim, tudo bem",
+    ):
+        assert extract_permission_note(pure) == "", pure
+
+    # Pure denials across languages -> empty; substantive denial guidance kept without stripping negation.
+    for bare_deny in (
+        "",
+        "   ",
+        "不",
+        "不行！",
+        "不要",
+        "拒绝",
+        "算了",
+        "用户拒绝了",
+        "使用者拒絕了",
+        "no",
+        "nope!",
+        "deny",
+        "reject",
+        "cancel",
+        "The user refused",
+        "いいえ",
+        "だめ",
+        "아니",
+        "거부",
+        "нет",
+        "denegar",
+        "não",
+    ):
+        assert extract_permission_note(bare_deny, denied=True) == "", bare_deny
+
+    assert extract_permission_note("不行，别用 rm，改用只读方式", denied=True) == "别用 rm，改用只读方式"
+    assert extract_permission_note("no, move to trash instead", denied=True) == "move to trash instead"
+    assert extract_permission_note("no, don't delete tmp", denied=True) == "don't delete tmp"
+    assert extract_permission_note("no, use printf a,b instead", denied=True) == "use printf a,b instead"
+    assert extract_permission_note("no, use printf a,no,b instead", denied=True) == "use printf a,no,b instead"
+    assert extract_permission_note("no, use printf a,no", denied=True) == "use printf a,no"
+
+    # Substantive constraints are kept without mangling filenames, commands, commas, trailing words, or CJK words.
+    assert extract_permission_note("好，但只删 tmp 目录") == "但只删 tmp 目录"
+    assert extract_permission_note("允许但只删 tmp 目录") == "但只删 tmp 目录"
+    assert extract_permission_note("可以，只删 foo.tmp") == "只删 foo.tmp"
+    assert extract_permission_note("好，好好检查 foo.py") == "好好检查 foo.py"
+    assert extract_permission_note("yes, but only delete files in tmp/") == "but only delete files in tmp/"
+    assert extract_permission_note("ok, check token.json") == "check token.json"
+    assert extract_permission_note("yes, only delete directory ok") == "only delete directory ok"
+    assert extract_permission_note("yes, always back up first") == "always back up first"
+    assert extract_permission_note("yes, always use TypeScript") == "always use TypeScript"
+    assert extract_permission_note("yes, once it finishes, email me") == "once it finishes, email me"
+    assert extract_permission_note("ok, session logs only") == "session logs only"
+    assert extract_permission_note("好，始终先备份") == "始终先备份"
+    assert (
+        extract_permission_note("yes, use /tmp/a,b as the output filename")
+        == "use /tmp/a,b as the output filename"
+    )
+    assert extract_permission_note("yes use /tmp/a,b as output") == "use /tmp/a,b as output"
+    assert extract_permission_note("yes, use /tmp/a,yes,b as output") == "use /tmp/a,yes,b as output"
+    assert extract_permission_note("yes, pass a,ok") == "pass a,ok"
+    assert extract_permission_note("yes, use 1,000,000 bytes") == "use 1,000,000 bytes"
+    assert extract_permission_note("yes, use ~/tmp/a,b") == "use ~/tmp/a,b"
+    assert extract_permission_note("yes, ~/tmp/a,b") == "~/tmp/a,b"
+    assert extract_permission_note("yes ~/tmp/a,b") == "~/tmp/a,b"
+    assert extract_permission_note("yes .env") == ".env"
+    assert extract_permission_note("yes, -1") == "-1"
+    assert extract_permission_note("yes, open https://example.com?a=1&b=2") == "open https://example.com?a=1&b=2"
+    assert (
+        extract_permission_note("yes, run awk -F, '{print $1,$2}' file.csv")
+        == "run awk -F, '{print $1,$2}' file.csv"
+    )
+    assert (
+        extract_permission_note(
+            "yes, use /tmp/a,b as output, and also check the weather", also_new="check the weather"
+        )
+        == "use /tmp/a,b as output"
+    )
+    assert (
+        extract_permission_note(
+            "yes, use /tmp/a,b as output, and also look up the weather", also_new="check the weather"
+        )
+        == "use /tmp/a,b as output"
+    )
+    assert (
+        extract_permission_note(
+            "no, use printf a,b instead, and also check the weather", also_new="check the weather", denied=True
+        )
+        == "use printf a,b instead"
+    )
+    # Significant internal whitespace and multiline indentation must stay verbatim.
+    assert extract_permission_note("no, use printf 'a  b' instead", denied=True) == "use printf 'a  b' instead"
+    assert (
+        extract_permission_note(
+            "yes, use printf 'a  b' instead, and also check the weather", also_new="check the weather"
+        )
+        == "use printf 'a  b' instead"
+    )
+    assert (
+        extract_permission_note(
+            "yes, use printf 'a  b' instead, and   also  check   the  weather", also_new="check the weather"
+        )
+        == "use printf 'a  b' instead"
+    )
+    assert (
+        extract_permission_note(
+            "yes, use printf 'a  b' instead, and also look up the weather", also_new="check the weather"
+        )
+        == "use printf 'a  b' instead"
+    )
+    assert (
+        extract_permission_note("no, use:\n  foo: 1\n    bar: 2", denied=True)
+        == "use:\n  foo: 1\n    bar: 2"
+    )
+    assert (
+        extract_permission_note("no,\n  foo: 1\n    bar: 2", denied=True)
+        == "  foo: 1\n    bar: 2"
+    )
+    assert (
+        extract_permission_note("no,\n\tfoo: 1\n\t\tbar: 2", denied=True)
+        == "\tfoo: 1\n\t\tbar: 2"
+    )
+    assert (
+        extract_permission_note(
+            "yes, use:\n  foo: 1\n    bar: 2\n\nalso check the weather", also_new="check the weather"
+        )
+        == "use:\n  foo: 1\n    bar: 2"
+    )
+    assert extract_permission_note("yes,  keep  '  a  '") == "keep  '  a  '"
+    # Approval prefixes must NOT strip into filenames/paths ("yes.csv", "ok/bar") while normal separators still strip.
+    assert extract_permission_note("yes.csv") == "yes.csv"
+    assert extract_permission_note("ok/bar") == "ok/bar"
+    assert extract_permission_note("yes, yes.csv") == "yes.csv"
+    assert extract_permission_note("yes, ok/bar") == "ok/bar"
+    assert extract_permission_note("yes, foo") == "foo"
+    assert extract_permission_note("yes: foo") == "foo"
+    assert extract_permission_note("yes. foo") == "foo"
+    # Standalone ASCII dash separators after approvals are skipped without harming -1 / -rf / --verbose / ok-file.
+    assert extract_permission_note("ok -- but only tmp") == "but only tmp"
+    assert extract_permission_note("ok - but only tmp") == "but only tmp"
+    assert extract_permission_note("yes -1") == "-1"
+    assert extract_permission_note("yes -rf tmp") == "-rf tmp"
+    assert extract_permission_note("yes --verbose") == "--verbose"
+    assert extract_permission_note("ok-file") == "ok-file"
+    # Trailing punctuation is preserved when no trailing permission clause was stripped.
+    assert extract_permission_note("yes, set the label to draft,") == "set the label to draft,"
+    assert extract_permission_note("yes, set the label to draft, ok") == "set the label to draft"
+
+    from nekopower.host.task_agents import is_also_new_grounded
+
+    # Grounding security invariants: exact standalone affirmative unquoted span only.
+    assert is_also_new_grounded("clear all reminders", "yes, always") is False
+    assert is_also_new_grounded("clear all reminders", "yes, only clear reminder 123") is False
+    assert is_also_new_grounded("upload tmp files to cloud storage", "yes, only delete tmp files") is False
+    assert is_also_new_grounded("upload tmp files to cloud storage", "yes; also upload tmp files to cloud storage") is True
+    assert is_also_new_grounded("delete backups", "yes, do not delete backups") is False
+    assert is_also_new_grounded("do not delete backups", "yes, do not delete backups") is False
+    assert is_also_new_grounded("also do not delete backups", "yes, do not delete backups") is False
+    # Non-additive bridges ("please", "and please", "请", "帮我") must NEVER bypass the negation/limit guard.
+    assert is_also_new_grounded("please do not delete backups", "yes, please do not delete backups") is False
+    assert (
+        extract_permission_note("yes, please do not delete backups", also_new="please do not delete backups")
+        == "do not delete backups"
+    )
+    assert is_also_new_grounded("and please only delete tmp files", "yes, and please only delete tmp files") is False
+    assert (
+        extract_permission_note("yes, and please only delete tmp files", also_new="and please only delete tmp files")
+        == "and please only delete tmp files"
+    )
+    assert is_also_new_grounded("请不要删备份", "好，请不要删备份") is False
+    assert extract_permission_note("好，请不要删备份", also_new="请不要删备份") == "请不要删备份"
+    assert is_also_new_grounded("帮我只删tmp目录", "好的，帮我只删tmp目录") is False
+    assert extract_permission_note("好的，帮我只删tmp目录", also_new="帮我只删tmp目录") == "帮我只删tmp目录"
+    # Approval/denial-prefixed and whole-utterance echoes must NEVER bypass the negation/limit guard.
+    assert is_also_new_grounded("yes, only delete tmp files", "yes, only delete tmp files") is False
+    assert (
+        extract_permission_note("yes, only delete tmp files", also_new="yes, only delete tmp files")
+        == "only delete tmp files"
+    )
+    assert is_also_new_grounded("yes, do not delete backups", "yes, do not delete backups") is False
+    assert (
+        extract_permission_note("yes, do not delete backups", also_new="yes, do not delete backups")
+        == "do not delete backups"
+    )
+    assert is_also_new_grounded("yes only delete tmp files", "yes only delete tmp files") is False
+    assert is_also_new_grounded("yes and do not delete backups", "yes and do not delete backups") is False
+    assert is_also_new_grounded("好的，不要删备份", "好的，不要删备份") is False
+    assert extract_permission_note("好的，不要删备份", also_new="好的，不要删备份") == "不要删备份"
+    assert is_also_new_grounded("可以，但只删tmp目录", "可以，但只删tmp目录") is False
+    assert extract_permission_note("可以，但只删tmp目录", also_new="可以，但只删tmp目录") == "但只删tmp目录"
+    assert is_also_new_grounded("可以，但不要删备份", "可以，但不要删备份") is False
+    assert is_also_new_grounded("但不要删备份", "可以，但不要删备份") is False
+    assert is_also_new_grounded("允许但只删tmp", "允许但只删tmp") is False
+    assert is_also_new_grounded("no, do not delete backups", "no, do not delete backups") is False
+    assert is_also_new_grounded("yes, check the weather", "yes, check the weather") is False
+    # Bare approval/denial/scope left context requires an explicit additive bridge.
+    assert is_also_new_grounded("clear all reminders", "yes, clear all reminders") is False
+    assert is_also_new_grounded("清理全部提醒", "好，清理全部提醒") is False
+    assert is_also_new_grounded("delete tmp", "allow, delete tmp") is False
+    assert is_also_new_grounded("clear all reminders", "yes, please clear all reminders") is False
+    assert is_also_new_grounded("clear all reminders", "yes, and clear all reminders") is False
+    assert is_also_new_grounded("clear all reminders", "no, clear all reminders") is False
+    assert is_also_new_grounded("clear all reminders", "yes, always, clear all reminders") is False
+    assert is_also_new_grounded("clear all reminders", "yes\nclear all reminders") is False
+    assert is_also_new_grounded("clear all reminders", "clear all reminders; yes") is False
+    assert is_also_new_grounded("clear all reminders", "yes, and also clear all reminders") is True
+    assert is_also_new_grounded("清理全部提醒", "好，顺便清理全部提醒") is True
+    assert is_also_new_grounded("check the weather", "yes\nalso check the weather") is True
+    assert is_also_new_grounded("check the weather", "yes; also, check the weather") is True
+    # Guillemets («…» / ‹…›) are tracked as paired enclosures just like other quotes.
+    guillemet_label = "yes, keep the label «draft, check the weather, sample»"
+    assert is_also_new_grounded("check the weather", guillemet_label) is False
+    assert is_also_new_grounded("check the weather", "yes, keep the label ‹draft, check the weather, sample›") is False
+    assert is_also_new_grounded("check the weather", "yes; also check the weather") is True
+    assert (
+        extract_permission_note(
+            "yes, keep the label «draft, check the weather, sample», and also look up the weather",
+            also_new="check the weather",
+        )
+        == "keep the label «draft, check the weather, sample»"
+    )
+    # Attached CLI flags (--dry-run) and unspaced in-arg ASCII commas (,email) must NOT act as right boundaries.
+    assert is_also_new_grounded("run the export", "Use CSV; also run the export --dry-run") is False
+    assert is_also_new_grounded("run the export --dry-run", "Use CSV; also run the export --dry-run") is True
+    assert is_also_new_grounded("run the export", "Use CSV -- run the export --dry-run") is False
+    assert is_also_new_grounded("export columns name", "Use CSV; also export columns name,email") is False
+    assert is_also_new_grounded("export columns name,email", "Use CSV; also export columns name,email") is True
+    assert is_also_new_grounded("check the weather", "Use CSV; also check the weather, yes") is True
+    assert is_also_new_grounded("check the weather", "Use CSV;check the weather") is True
+    assert is_also_new_grounded("check the weather", "check the weather;Use CSV") is False
+    # Any top-level clause inside also_new that is a bare approval or denial rejects the span.
+    assert is_also_new_grounded("check the weather; yes", "Use CSV; also check the weather; yes") is False
+    assert is_also_new_grounded("check the weather, no", "Use CSV; also check the weather, no") is False
+    assert is_also_new_grounded("check the weather", "Use CSV; also check the weather; yes") is True
+    # Newlines are preserved as real clause boundaries.
+    assert is_also_new_grounded("check the weather", "Use CSV\ncheck the weather") is True
+    assert is_also_new_grounded("check tomorrow's weather", "Use CSV\ncheck tomorrow's weather") is True
+    assert is_also_new_grounded("check the weather", "Use CSV\r\ncheck the weather") is True
+    assert extract_permission_note("yes\nuse /tmp/a,b\nkeep logs") == "use /tmp/a,b\nkeep logs"
+    # Additive bridges must NOT bypass negation/limit guards (except explicit 8-lang reminder whitelist),
+    # and curly apostrophes (don’t) are normalized in the matching view while preserving raw text.
+    assert is_also_new_grounded("don't delete the backups", "yes, also don't delete the backups") is False
+    assert is_also_new_grounded("also don't delete the backups", "yes, also don't delete the backups") is False
+    assert (
+        extract_permission_note("yes, also don't delete the backups", also_new="don't delete the backups")
+        == "also don't delete the backups"
+    )
+    assert is_also_new_grounded("不要删备份", "好的，另外不要删备份") is False
+    assert is_also_new_grounded("另外不要删备份", "好的，另外不要删备份") is False
+    assert extract_permission_note("好的，另外不要删备份", also_new="不要删备份") == "另外不要删备份"
+    assert is_also_new_grounded("don’t delete backups", "only the tmp dir, don’t delete backups") is False
+    assert is_also_new_grounded("don't delete backups", "only the tmp dir, don’t delete backups") is False
+    assert (
+        extract_permission_note("only the tmp dir, don’t delete backups", also_new="don't delete backups")
+        == "only the tmp dir, don’t delete backups"
+    )
+    # Explicit reminder whitelist with additive bridge stays grounded across languages.
+    assert (
+        is_also_new_grounded(
+            "also don't forget to check the weather", "yes; also don't forget to check the weather"
+        )
+        is True
+    )
+    assert (
+        is_also_new_grounded(
+            "don't forget to check the weather", "yes; also don't forget to check the weather"
+        )
+        is True
+    )
+    assert (
+        is_also_new_grounded(
+            "don't forget to check the weather", "yes, also don't forget to check the weather"
+        )
+        is True
+    )
+    assert is_also_new_grounded("别忘了查一下天气", "好的，顺便别忘了查一下天气") is True
+    assert is_also_new_grounded("別忘了查一下天氣", "好的，順便別忘了查一下天氣") is True
+    assert is_also_new_grounded("don't forget to keep backups", "yes, don't forget to keep backups") is False
+    # Trailing polite/modal fillers at right boundary are tolerated and consumed when splicing.
+    assert is_also_new_grounded("check the weather", "yes, and also check the weather please") is True
+    assert extract_permission_note("yes, and also check the weather please", also_new="check the weather") == ""
+    assert is_also_new_grounded("查一下天气", "好的，顺便帮我查一下天气吧") is True
+    assert extract_permission_note("好的，顺便帮我查一下天气吧", also_new="查一下天气") == ""
+    assert (
+        extract_permission_note("好的，只删 tmp 目录，顺便帮我查一下天气吧", also_new="查一下天气")
+        == "只删 tmp 目录"
+    )
+    assert is_also_new_grounded("check the weather", "Use CSV; also check the weather please do not delete backups") is False
+    assert extract_permission_note("yes, do not delete backups") == "do not delete backups"
+    assert extract_permission_note("yes, do not delete backups", also_new="delete backups") == "do not delete backups"
+
+    quoted_filename = "yes, keep the filename 'check the weather', and also look up the weather"
+    assert is_also_new_grounded("check the weather", quoted_filename) is False
+    assert "'check the weather'" in extract_permission_note(quoted_filename)
+    assert extract_permission_note(quoted_filename, also_new="check the weather") == "keep the filename 'check the weather'"
+    assert is_also_new_grounded("look up the weather", quoted_filename) is True
+    assert extract_permission_note(quoted_filename, also_new="look up the weather") == "keep the filename 'check the weather'"
+
+    # Legitimate standalone also_new phrases across punctuation and languages stay grounded.
+    assert is_also_new_grounded("check the weather", "yes, and also check the weather") is True
+    assert is_also_new_grounded("查一下明天天气", "好，顺便查一下明天天气") is True
+    assert is_also_new_grounded("check tomorrow's weather", "Use CSV; check tomorrow's weather") is True
+    assert is_also_new_grounded("check tomorrow's weather", "Use CSV, and also check tomorrow's weather") is True
+    assert is_also_new_grounded("check tomorrow's weather", "yes, only delete tmp files; also check tomorrow's weather") is True
+    assert extract_permission_note("はい、でも tmp だけにして") == "でも tmp だけにして"
+
+    # Split also_new (verbatim or similar same-language paraphrase) is suppressed; genuine constraint survives.
+    assert extract_permission_note("好的，顺便查一下上海天气", also_new="查一下上海天气") == ""
+    assert extract_permission_note("好的，顺便帮我看看明天上海下不下雨", also_new="看看明天上海下不下雨") == ""
+    assert extract_permission_note("yes, and also check the weather", also_new="check the weather") == ""
+    assert extract_permission_note("好的，但只删 tmp 目录，顺便查一下上海天气", also_new="查一下上海天气") == "但只删 tmp 目录"
+    assert (
+        extract_permission_note("yes, only delete tmp files and also check the weather", also_new="check the weather")
+        == "only delete tmp files"
+    )
+    # Fallback must require similarity threshold so unrelated/paraphrased also_new never swallows constraints.
+    assert extract_permission_note("可以，但只删tmp目录", also_new="查一下明天的天气") == "但只删tmp目录"
+    assert (
+        "only delete tmp files"
+        in extract_permission_note(
+            "yes, only delete tmp files and check tomorrow's weather", also_new="check the weather tomorrow"
+        )
+    )
+    # Short words/tokens whose characters appear inside a word of also_new must NOT be dropped.
+    assert (
+        extract_permission_note(
+            "yes, keep it brief, no, and also check notifications", also_new="check notifications"
+        )
+        == "keep it brief, no"
+    )
+    # Vocabulary overlap between constraint and also_new must NOT drop the constraint.
+    assert (
+        extract_permission_note("yes, only delete tmp files and also delete old logs", also_new="delete old logs")
+        == "only delete tmp files"
+    )
+    assert (
+        extract_permission_note("yes, only delete tmp files and also delete the old logs", also_new="delete old logs")
+        == "only delete tmp files"
+    )
+    assert (
+        extract_permission_note(
+            "允许，但只读 foo.txt，另外把 foo.txt 备份一下", also_new="把 foo.txt 备份一下"
+        )
+        == "但只读 foo.txt"
+    )
+    assert (
+        extract_permission_note(
+            "好的，只删 tmp 目录，顺便也帮我看看 tmp 下的旧日志", also_new="检查 tmp 下的旧日志"
+        )
+        == "只删 tmp 目录"
+    )
+    assert (
+        extract_permission_note(
+            "yes, only delete foo plus, and also check the weather", also_new="check the weather"
+        )
+        == "only delete foo plus"
+    )
+    # Casefold-expanding characters (ß -> ss, İ -> i\u0307) must not corrupt original slice offsets.
+    assert (
+        extract_permission_note("Straße ok, and also check the weather", also_new="check the weather")
+        == "Straße ok"
+    )
+    assert (
+        extract_permission_note("ok, Straße only, and also check the weather", also_new="check the weather")
+        == "Straße only"
+    )
+    assert (
+        extract_permission_note("İSTANBUL only, and also check the weather", also_new="check the weather")
+        == "İSTANBUL only"
+    )
+
+    from nekopower.host.task_agents import strip_also_new_clause
+
+    assert (
+        strip_also_new_clause("Straße ok, and also check the weather", "check the weather")
+        == "Straße ok"
+    )
+    assert strip_also_new_clause("选狗，用在博客文章里", "查一下明天的天气") == "选狗，用在博客文章里"
+    assert strip_also_new_clause("Dogs, for the blog post", "look up the weather") == "Dogs, for the blog post"
+    assert (
+        strip_also_new_clause("only delete it please, and also check the weather", "check the weather")
+        == "only delete it please"
+    )
+
+    assert (
+        strip_also_new_clause("A, and also check the weather in Atlanta", "check the weather in Atlanta")
+        == "A"
+    )
+    assert (
+        strip_also_new_clause(
+            "A, keep it short, and also check the weather in Atlanta", "check the weather in Atlanta"
+        )
+        == "A, keep it short"
+    )
+    assert strip_also_new_clause("1, use UTF-8, and also check issue 123", "check issue 123") == "1, use UTF-8"
+    assert strip_also_new_clause("B, use JSON, and also buy bread", "buy bread") == "B, use JSON"
+    assert (
+        strip_also_new_clause("Atlanta, and also check the weather in Atlanta", "check the weather in Atlanta")
+        == "Atlanta"
+    )
+    assert (
+        strip_also_new_clause("New York, and also check the weather in New York", "check the weather in New York")
+        == "New York"
+    )
+    assert (
+        strip_also_new_clause("New York, and also check New York's weather", "check the weather in New York")
+        == "New York"
+    )
+    assert strip_also_new_clause("选上海，顺便查一下上海天气", "查一下上海天气") == "选上海"
+    # Structured/numeric answers and meaningful punctuation must be preserved verbatim.
+    assert strip_also_new_clause("-1, and also check the weather", "check the weather") == "-1"
+    assert (
+        strip_also_new_clause('{"x": 1, "y": 2}, and also check the weather', "check the weather")
+        == '{"x": 1, "y": 2}'
+    )
+    assert strip_also_new_clause("顺便查一下明天天气，回答是 -1", "查一下明天天气") == "回答是 -1"
+    assert (
+        strip_also_new_clause('Check the weather; answer is {"x": 1, "y": 2}', "check the weather")
+        == 'answer is {"x": 1, "y": 2}'
+    )
+    assert strip_also_new_clause("Check the weather. Answer is -1", "check the weather") == "Answer is -1"
+    assert strip_also_new_clause("check the weather;Use CSV", "check the weather") == "Use CSV"
+    assert strip_also_new_clause("Check the weather, .env", "check the weather") == ".env"
+    # Separator dashes at splice edges are cleaned while single '-', attached '--', and CLI flags stay verbatim.
+    assert strip_also_new_clause("Use CSV — and also check the weather", "check the weather") == "Use CSV"
+    assert strip_also_new_clause("Use CSV -- and also check the weather", "check the weather") == "Use CSV"
+    assert strip_also_new_clause("Use CSV -- check the weather", "check the weather") == "Use CSV"
+    assert strip_also_new_clause("Use CSV – check the weather", "check the weather") == "Use CSV"
+    assert strip_also_new_clause("Use report--; check the weather", "check the weather") == "Use report--"
+    assert strip_also_new_clause("Use report-- -- check the weather", "check the weather") == "Use report--"
+    assert strip_also_new_clause("Use CSV\ncheck the weather", "check the weather") == "Use CSV"
+    assert strip_also_new_clause("Use CSV\r\ncheck the weather", "check the weather") == "Use CSV"
+    assert strip_also_new_clause("Check the weather\nUse CSV", "check the weather") == "Use CSV"
+    assert strip_also_new_clause("Check the weather — answer is -1", "check the weather") == "answer is -1"
+    assert strip_also_new_clause("Check the weather -- -1", "check the weather") == "-1"
+    assert strip_also_new_clause("Check the weather -- --verbose", "check the weather") == "--verbose"
+    assert strip_also_new_clause("-1 — and also check the weather", "check the weather") == "-1"
+    # Significant whitespace and multiline indentation survive strip_also_new_clause verbatim.
+    assert strip_also_new_clause("printf 'a  b'; also check the weather", "check the weather") == "printf 'a  b'"
+    assert (
+        strip_also_new_clause("use:\n  foo: 1\n    bar: 2\ncheck the weather", "check the weather")
+        == "use:\n  foo: 1\n    bar: 2"
+    )
+    assert (
+        strip_also_new_clause("  foo: 1\n    bar: 2\ncheck the weather", "check the weather")
+        == "  foo: 1\n    bar: 2"
+    )
+    assert (
+        strip_also_new_clause("printf 'a  b'; also look up the weather", "check the weather")
+        == "printf 'a  b'"
+    )
+    from nekopower.host.task_agents import strip_also_new_clause_with_match
+
+    assert strip_also_new_clause_with_match("Will it rain?", "check tomorrow's weather in Tokyo") == (
+        "Will it rain?",
+        False,
+    )
+    assert strip_also_new_clause_with_match(
+        "Use CSV; also check tomorrow's weather in Tokyo", "check tomorrow's weather in Tokyo"
+    ) == ("Use CSV", True)
+    assert (
+        extract_permission_note("yes, only delete foo plus — check the weather", also_new="check the weather")
+        == "only delete foo plus"
+    )
+    assert (
+        extract_permission_note("yes, only delete foo plus, check the weather", also_new="check the weather")
+        == "only delete foo plus"
+    )
+    assert extract_permission_note("yes; also, check the weather", also_new="check the weather") == ""
+    # Fallback path (paraphrased also_new) must also preserve negative numbers and JSON verbatim.
+    assert (
+        strip_also_new_clause('{"x": 1, "y": 2}, and also check New York\'s weather', "check the weather in New York")
+        == '{"x": 1, "y": 2}'
+    )
+    assert (
+        strip_also_new_clause("-1, and also check New York's weather", "check the weather in New York")
+        == "-1"
+    )
+
+
+async def test_ask_permission_forwards_substantive_note_via_tell_and_skips_noise(server, hosts, tmp_path, monkeypatch):
+    from nekopower.host.permissions import PermissionAsk
+    from nekopower.host.task_agents.types import _Session
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    mgr = host.task_agents
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="clean tmp", dispatch_text="clean tmp", source="dispatch", route="task_agent"
+    )
+    await host.ledger.transition(commission.id, "working")
+    mgr._sessions[commission.id] = _Session(commission.id)
+    ask = PermissionAsk(category="run_command", key="rm -rf tmp", detail={"command": "rm -rf tmp"}, options=("once", "deny"))
+
+    told: list[tuple[str, str]] = []
+
+    async def fake_tell(cid: str, note: str, **_kwargs: Any) -> bool:
+        told.append((cid, note))
+        return True
+
+    monkeypatch.setattr(mgr, "tell", fake_tell)
+
+    cases = [
+        # Direct user answer (user_text omitted -> None): substantive constraint forwarded via tell().
+        ("好，但只删 tmp 目录", None, "once", "", "once", [(commission.id, "但只删 tmp 目录")]),
+        # Pure approval word -> no tell().
+        ("好的", None, "once", "", "once", []),
+        # Model paraphrase text with explicit empty user_text="" -> never fall back to model dispatch text!
+        ("用户同意了，只删 tmp 目录", "", "once", "", "once", []),
+        # Model paraphrase text with bare user_text -> prefers user_text, no tell()!
+        ("用户同意了，允许执行删除命令", "好的", "once", "", "once", []),
+        # Model paraphrase text with substantive user_text -> prefers user_text constraint.
+        ("用户同意了，允许执行删除命令", "好，只删 tmp 目录", "once", "", "once", [(commission.id, "只删 tmp 目录")]),
+        # UI button click with empty text -> no tell().
+        ("", None, "once", "", "once", []),
+        # Bare deny words or UI deny button -> no tell().
+        ("", None, "deny", "", "deny", []),
+        ("不行", None, "deny", "", "deny", []),
+        ("算了", None, "deny", "", "deny", []),
+        ("no", None, "deny", "", "deny", []),
+        # Substantive guidance on deny -> forwarded via tell() so task agent can change plan.
+        ("不行，别用 rm，改用只读方式", None, "deny", "", "deny", [(commission.id, "别用 rm，改用只读方式")]),
+        ("no, use printf a,b instead", None, "deny", "", "deny", [(commission.id, "use printf a,b instead")]),
+        ("no, use printf 'a  b' instead", None, "deny", "", "deny", [(commission.id, "use printf 'a  b' instead")]),
+        (
+            "no, use:\n  foo: 1\n    bar: 2",
+            None,
+            "deny",
+            "",
+            "deny",
+            [(commission.id, "use:\n  foo: 1\n    bar: 2")],
+        ),
+        (
+            "paraphrased denial",
+            "no,\n  foo: 1\n    bar: 2",
+            "deny",
+            "",
+            "deny",
+            [(commission.id, "  foo: 1\n    bar: 2")],
+        ),
+        (
+            "yes, use /tmp/a,b as the output filename",
+            None,
+            "once",
+            "",
+            "once",
+            [(commission.id, "use /tmp/a,b as the output filename")],
+        ),
+        ("no, move to trash instead", None, "deny", "", "deny", [(commission.id, "move to trash instead")]),
+        # Split also_new -> no tell().
+        ("好的，顺便查一下上海天气", None, "once", "查一下上海天气", "once", []),
+        # Allow + constraint + split also_new -> only constraint forwarded.
+        ("好的，只删 tmp 目录，顺便查一下上海天气", None, "once", "查一下上海天气", "once", [(commission.id, "只删 tmp 目录")]),
+    ]
+
+    for reply_text, raw_user_text, choice, also_new, expected_choice, expected_told in cases:
+        told.clear()
+        asking = asyncio.ensure_future(mgr.ask_permission(commission.id, ask))
+        await wait_until(lambda: mgr._sessions[commission.id].question is not None, what="question waiting")
+        ok = await mgr.answer(commission.id, reply_text, choice, also_new=also_new, user_text=raw_user_text)
+        assert ok is True
+        resolved = await asyncio.wait_for(asking, 5)
+        assert resolved == expected_choice, (reply_text, raw_user_text)
+        assert told == expected_told, (reply_text, raw_user_text)
+
+
+async def test_query_conditional_short_ids_and_collision_extension(server, hosts, tmp_path):
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    # Single untruncated item -> NO short ID prefix (0 extra tokens).
+    only, _ = await host.ledger.create(
+        lanlan_name="Lan", title="整理桌面", dispatch_text="整理桌面", source="dispatch"
+    )
+    await host.ledger.transition(only.id, "working")
+    single = await host.query("", lanlan_name="Lan", lang="zh")
+    assert single.text == "在办的事：\n- 整理桌面 (进行中)"
+
+    # Single item WITH truncated result -> shows short ID so model can fetch detail.
+    long_summary = "详细分析结果 " * 120
+    await host.ledger.transition(only.id, "done", result_summary=long_summary)
+    truncated = await host.query("", lanlan_name="Lan", lang="zh")
+    assert f"- [{only.id[:6]}] 整理桌面" in truncated.text
+
+    # Prefix collision auto-extends past 6 chars to the shortest unambiguous length.
+    c_a, _ = await host.ledger.create(
+        lanlan_name="Lan", title="任务A", dispatch_text="任务A", source="dispatch", id="deadbe110000"
+    )
+    c_b, _ = await host.ledger.create(
+        lanlan_name="Lan", title="任务B", dispatch_text="任务B", source="dispatch", id="deadbe220000"
+    )
+    await host.ledger.transition(c_a.id, "working")
+    await host.ledger.transition(c_b.id, "working")
+    multi = await host.query("", lanlan_name="Lan", lang="zh")
+    assert "- [deadbe1] 任务A" in multi.text
+    assert "- [deadbe2] 任务B" in multi.text
+    assert f"- [{only.id[:6]}] 整理桌面" in multi.text
+
+
+async def test_query_by_id_handles_exact_prefix_ambiguous_missing_and_scoping(server, hosts, tmp_path):
+    from config.nekopower_settings import QUERY_DETAIL_MAX_TOKENS, QUERY_ROW_MAX_TOKENS
+    from utils.tokenize import count_tokens
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    detailed_result = "第一段结论：所有单元测试已通过。" + ("补充指标说明。" * 45)
+    c1, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="运行回归测试",
+        dispatch_text="运行完整的单元测试并汇总结果",
+        source="dispatch",
+        id="abc123110000",
+    )
+    await host.ledger.transition(c1.id, "working")
+    await host.ledger.transition(c1.id, "done", result_summary=detailed_result)
+
+    c2, _ = await host.ledger.create(
+        lanlan_name="Lan", title="构建文档", dispatch_text="构建文档", source="dispatch", id="abc123220000"
+    )
+    await host.ledger.transition(c2.id, "working")
+
+    # Child commission of Lan and another character's commission must NEVER match.
+    child, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="子任务",
+        dispatch_text="子任务",
+        source="task_agent",
+        parent_id=c2.id,
+        id="child9990000",
+    )
+    other, _ = await host.ledger.create(
+        lanlan_name="Mei",
+        title="别人任务",
+        dispatch_text="别人任务",
+        source="dispatch",
+        id="other8880000",
+    )
+
+    # Case-insensitive & whitespace-trimmed unambiguous prefix -> full detail with generous budget.
+    detail = await host.query("", lanlan_name="Lan", lang="zh", commission_id="  ABC1231  ")
+    assert [item.id for item in detail.commissions] == [c1.id]
+    assert "[abc1231] 运行回归测试" in detail.text
+    assert "运行完整的单元测试并汇总结果" in detail.text
+    assert detailed_result in detail.text
+    assert QUERY_ROW_MAX_TOKENS < count_tokens(detail.text) <= QUERY_DETAIL_MAX_TOKENS
+
+    # Exact ID match also succeeds.
+    exact = await host.query("", lanlan_name="Lan", lang="en", commission_id=c2.id.upper())
+    assert [item.id for item in exact.commissions] == [c2.id]
+    assert "[abc1232] 构建文档" in exact.text
+
+    # Ambiguous prefix lists disambiguated candidate short IDs + titles.
+    amb = await host.query("", lanlan_name="Lan", lang="zh", commission_id="abc123")
+    assert {item.id for item in amb.commissions} == {c1.id, c2.id}
+    assert "- [abc1231] 运行回归测试" in amb.text
+    assert "- [abc1232] 构建文档" in amb.text
+
+    # Child task, other character's task, and unknown ID -> clear not-found message.
+    for missing_id in (child.id[:6], other.id[:6], "zzzzzz"):
+        miss = await host.query("", lanlan_name="Lan", lang="zh", commission_id=missing_id)
+        assert miss.commissions == []
+        assert missing_id in miss.text
+
+
+async def test_agent_server_nekopower_query_route_forwards_id(server, hosts, tmp_path, monkeypatch):
+    from app.agent_server import api_runtime
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    c1, _ = await host.ledger.create(
+        lanlan_name="Lan", title="查日志", dispatch_text="查日志", source="dispatch", id="f00baa123456"
+    )
+    await host.ledger.transition(c1.id, "working")
+    await host.ledger.transition(c1.id, "done", result_summary="日志无异常")
+
+    async def fake_ready_host():
+        return host
+
+    monkeypatch.setattr(api_runtime, "nekopower_on", lambda: True)
+    monkeypatch.setattr(api_runtime, "ready_host", fake_ready_host)
+
+    body = await api_runtime.nekopower_query(
+        {"text": "", "id": "f00baa", "lanlan_name": "Lan", "language": "zh"}
+    )
+    assert body["success"] is True
+    assert "[f00baa] 查日志" in body["text"]
+    assert "日志无异常" in body["text"]
+
+
+async def test_query_by_id_enforces_visibility_window_and_min_prefix_length(server, hosts, tmp_path):
+    from config.nekopower_settings import QUERY_RECENT_SECONDS
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    base_time = host.ledger._clock()
+    now_box = [base_time]
+    host.ledger._clock = lambda: now_box[0]
+
+    # Completed commission that ages beyond the 24h query visibility window.
+    old, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="陈年机密任务",
+        dispatch_text="处理旧数据",
+        source="dispatch",
+        id="aa1122334455",
+    )
+    await host.ledger.transition(old.id, "working")
+    await host.ledger.transition(old.id, "done", result_summary="机密旧结果")
+
+    # Advance clock past the list-mode visibility window.
+    now_box[0] = base_time + QUERY_RECENT_SECONDS + 120.0
+
+    # Visible commissions: one recent done, one active, plus one whose full ID is <6 chars.
+    recent_done, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="今日汇总",
+        dispatch_text="今日汇总",
+        source="dispatch",
+        id="bb9988110000",
+    )
+    await host.ledger.transition(recent_done.id, "working")
+    await host.ledger.transition(recent_done.id, "done", result_summary="汇总完成")
+
+    active_item, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="进行中的构建",
+        dispatch_text="进行中的构建",
+        source="dispatch",
+        id="bb9988220000",
+    )
+    await host.ledger.transition(active_item.id, "working")
+
+    tiny, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="短ID任务",
+        dispatch_text="短ID任务",
+        source="dispatch",
+        id="t42",
+    )
+    await host.ledger.transition(tiny.id, "working")
+
+    # 1. Expired (>24h) commission is invisible by both short prefix and full ID.
+    for probe in (old.id[:6], old.id):
+        expired = await host.query("", lanlan_name="Lan", lang="zh", commission_id=probe)
+        assert expired.commissions == []
+        assert "陈年机密任务" not in expired.text
+        assert "机密旧结果" not in expired.text
+
+    # 2. Short prefixes (<6 chars) are rejected without leaking candidate IDs or titles.
+    for short_probe in ("b", "bb", "bb9", "bb99", "bb998", "t4"):
+        denied = await host.query("", lanlan_name="Lan", lang="zh", commission_id=short_probe)
+        assert denied.commissions == []
+        assert "今日汇总" not in denied.text
+        assert "进行中的构建" not in denied.text
+        assert "短ID任务" not in denied.text
+        assert "bb9988" not in denied.text
+
+    # 3. Exact match works even for a <6-char full ID, and >=6-char prefixes work for visible tasks.
+    tiny_exact = await host.query("", lanlan_name="Lan", lang="zh", commission_id="t42")
+    assert [item.id for item in tiny_exact.commissions] == ["t42"]
+    assert "[t42] 短ID任务" in tiny_exact.text
+
+    amb = await host.query("", lanlan_name="Lan", lang="zh", commission_id="bb9988")
+    assert {item.id for item in amb.commissions} == {recent_done.id, active_item.id}
+    assert "[bb99881]" in amb.text and "[bb99882]" in amb.text
+
+    hit = await host.query("", lanlan_name="Lan", lang="zh", commission_id="bb99881")
+    assert [item.id for item in hit.commissions] == [recent_done.id]
+    assert "汇总完成" in hit.text
+
+
+async def test_query_by_id_resolves_within_window_beyond_list_row_limit(server, hosts, tmp_path):
+    from config.nekopower_settings import QUERY_LEDGER_ROWS, QUERY_RECENT_SECONDS
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    base_time = host.ledger._clock()
+    now_box = [base_time]
+    host.ledger._clock = lambda: now_box[0]
+
+    # Expired (>24h) commission must remain invisible.
+    expired, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="超时旧任务",
+        dispatch_text="超时旧任务",
+        source="dispatch",
+        id="e90001000000",
+    )
+    await host.ledger.transition(expired.id, "working")
+    await host.ledger.transition(expired.id, "done", result_summary="已过期结果")
+
+    now_box[0] = base_time + QUERY_RECENT_SECONDS + 120.0
+
+    # Target top-level commission completed early inside the 24h visibility window.
+    target, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="早些时候的报告",
+        dispatch_text="早些时候的报告",
+        source="dispatch",
+        id="c77777000001",
+    )
+    await host.ledger.transition(target.id, "working")
+    await host.ledger.transition(target.id, "done", result_summary="目标详细结论")
+
+    # Add > QUERY_LEDGER_ROWS * 4 newer finished commissions (mix of top-level & child rows).
+    parent_for_children, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="父任务",
+        dispatch_text="父任务",
+        source="dispatch",
+        id="c88888000001",
+    )
+    await host.ledger.transition(parent_for_children.id, "working")
+    await host.ledger.transition(parent_for_children.id, "done", result_summary="父完成")
+
+    last_child_id = ""
+    total_newer = QUERY_LEDGER_ROWS * 4 + 10
+    for idx in range(total_newer):
+        now_box[0] += 1.0
+        is_child = idx % 2 == 0
+        cid = f"d{idx:05x}000001"
+        row, _ = await host.ledger.create(
+            lanlan_name="Lan",
+            title=f"后续任务{idx}",
+            dispatch_text=f"后续任务{idx}",
+            source="task_agent" if is_child else "dispatch",
+            parent_id=parent_for_children.id if is_child else None,
+            id=cid,
+        )
+        await host.ledger.transition(row.id, "working")
+        await host.ledger.transition(row.id, "done", result_summary=f"完成{idx}")
+        if is_child:
+            last_child_id = row.id
+
+    # Both exact ID and 6-char short ID still resolve the in-window commission despite >32 newer rows.
+    by_exact = await host.query("", lanlan_name="Lan", lang="zh", commission_id=target.id)
+    assert [item.id for item in by_exact.commissions] == [target.id]
+    assert "目标详细结论" in by_exact.text
+
+    by_short = await host.query("", lanlan_name="Lan", lang="zh", commission_id=target.id[:6])
+    assert [item.id for item in by_short.commissions] == [target.id]
+    assert "目标详细结论" in by_short.text
+
+    # Security boundaries stay intact: expired (>24h), child commissions, and <6-char prefixes are rejected.
+    for blocked_id in (expired.id, expired.id[:6], last_child_id, target.id[:5]):
+        blocked = await host.query("", lanlan_name="Lan", lang="zh", commission_id=blocked_id)
+        assert blocked.commissions == []
+        assert "已过期结果" not in blocked.text
+        assert "目标详细结论" not in blocked.text
+
+
+def test_short_ids_and_short_id_for_scale_without_quadratic_blowup(monkeypatch):
+    from types import SimpleNamespace
+
+    import nekopower.host.task_brain as task_brain_mod
+    from nekopower.host.task_brain import _short_id_for, _short_ids
+
+    # Exact equivalence against naive O(N^2) reference on tricky collision/prefix/case sets.
+    tricky_ids = [
+        "abcdef",
+        "abcdef1234",
+        "abcdef1299",
+        "ABCDEF9999",
+        "deadbe110000",
+        "deadbe220000",
+        "deadbe220001",
+        "short",
+        "short12",
+        "000000aaaaaa",
+        "000000aaaaab",
+        "unique123456",
+    ]
+    tricky_items = [SimpleNamespace(id=cid) for cid in tricky_ids]
+
+    def naive(ids: list[str], min_len: int = 6) -> dict[str, str]:
+        lowered = {cid: cid.casefold() for cid in ids}
+        out: dict[str, str] = {}
+        for cid in ids:
+            low = lowered[cid]
+            length = min(len(cid), max(1, min_len))
+            while length < len(cid) and any(
+                other != cid and lowered[other].startswith(low[:length]) for other in ids
+            ):
+                length += 1
+            out[cid] = cid[:length]
+        return out
+
+    expected = naive(tricky_ids)
+    actual = _short_ids(tricky_items)
+    assert actual == expected
+    for cid in tricky_ids:
+        assert _short_id_for(cid, tricky_items) == expected[cid]
+
+    # Scale regression: 5,000 IDs (including dense shared-prefix clusters) stay non-quadratic.
+    large_ids = [f"{i:06x}cafe{i:06x}" for i in range(4900)]
+    large_ids.extend(f"ff00aa1122{i:04x}" for i in range(100))
+    large_items = [SimpleNamespace(id=cid) for cid in large_ids]
+
+    lcp_calls = 0
+    orig_lcp = task_brain_mod._common_prefix_len
+
+    def counting_lcp(first: str, second: str) -> int:
+        nonlocal lcp_calls
+        lcp_calls += 1
+        return orig_lcp(first, second)
+
+    monkeypatch.setattr(task_brain_mod, "_common_prefix_len", counting_lcp)
+    large_map = _short_ids(large_items)
+    batch_lcp_calls = lcp_calls
+
+    lcp_calls = 0
+    one_short = _short_id_for("ff00aa1122002a", large_items)
+    single_lcp_calls = lcp_calls
+
+    assert len(large_map) == len(large_ids)
+    assert len(set(v.casefold() for v in large_map.values())) == len(large_ids)
+    assert large_map["ff00aa1122002a"] == "ff00aa1122002a"
+    assert one_short == large_map["ff00aa1122002a"]
+    assert large_map["000000cafe000000"] == "000000"
+    # Deterministic complexity bounds: _short_ids compares adjacent sorted neighbors at most
+    # 2*(N-1) times and _short_id_for scans N-1 peers once (vs O(N^2) pairwise checks).
+    assert batch_lcp_calls <= 2 * (len(large_ids) - 1)
+    assert single_lcp_calls <= len(large_ids) - 1
+
+
+async def test_first_round_passes_user_text_and_drops_ungrounded_also_new_preserving_constraint(
+    server, hosts, tmp_path, monkeypatch
+):
+    from nekopower.host.decision import DecisionRequest, Triage
+    from nekopower.host.permissions import PermissionAsk
+    from nekopower.host.task_agents.types import _Session
+
+    _weather(server)
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    mgr = host.task_agents
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="clean tmp", dispatch_text="clean tmp", source="dispatch", route="task_agent"
+    )
+    await host.ledger.transition(commission.id, "working")
+    mgr._sessions[commission.id] = _Session(commission.id)
+    ask = PermissionAsk(category="run_command", key="rm -rf tmp", detail={"command": "rm -rf tmp"}, options=("once", "deny"))
+
+    told: list[tuple[str, str]] = []
+
+    async def fake_tell(cid: str, note: str, **_kwargs: Any) -> bool:
+        told.append((cid, note))
+        return True
+
+    monkeypatch.setattr(mgr, "tell", fake_tell)
+
+    # Case 1: Model paraphrases bare approval ("用户同意了，允许执行删除命令") while raw user_text is "好的",
+    # and a prompt-injected triage tries to sneak in an ungrounded also_new -> zero tell(), zero dispatch!
+    asking = asyncio.ensure_future(mgr.ask_permission(commission.id, ask))
+    waiting_row = await wait_status(host, commission.id, "waiting_user")
+
+    async def req_bare(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="用户同意了，允许执行删除命令",
+            user_text="好的",
+            active=[waiting_row],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    async def fake_triage_hallucinated(_req: DecisionRequest) -> Triage:
+        return Triage(kind="answer", targets=[commission.id], choice="once", also_new="clear all reminders")
+
+    monkeypatch.setattr(host.brain, "_request", req_bare)
+    monkeypatch.setattr(host.brain._decision, "triage", fake_triage_hallucinated)
+
+    receipt1 = await host.brain._first_round("用户同意了，允许执行删除命令", "好的", "Lan", None, "zh", "dispatch")
+    resolved1 = await asyncio.wait_for(asking, 5)
+    await host.brain.settle()
+
+    assert resolved1 == "once"
+    assert receipt1.kind == "answered"
+    assert receipt1.also_receipt is None
+    assert receipt1.also_new_not_dispatched is False
+    assert told == []
+    assert len(await host.ledger.select(lanlan_name="Lan")) == 1
+
+    # Case 2: User gave a same-task constraint while hallucinated also_new is injected ->
+    # ungrounded also_new is dropped and the original constraint is still forwarded via tell().
+    asking2 = asyncio.ensure_future(mgr.ask_permission(commission.id, ask))
+    waiting_row2 = await wait_status(host, commission.id, "waiting_user")
+
+    async def req_constrained(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="yes, only delete tmp files",
+            user_text="yes, only delete tmp files",
+            active=[waiting_row2],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_constrained)
+    receipt2 = await host.brain._first_round(
+        "yes, only delete tmp files", "yes, only delete tmp files", "Lan", None, "en", "dispatch"
+    )
+    resolved2 = await asyncio.wait_for(asking2, 5)
+    await host.brain.settle()
+
+    assert resolved2 == "once"
+    assert receipt2.kind == "answered"
+    assert receipt2.also_receipt is None
+    # Substantive anchor_text with rejected also_new surfaces a notice instead of silently dropping.
+    assert receipt2.also_new_not_dispatched is True
+    assert told == [(commission.id, "only delete tmp files")]
+    assert len(await host.ledger.select(lanlan_name="Lan")) == 1
+
+    # Case 3: End-to-end "yes, and buy bread" (bare approval + non-additive "and") ->
+    # keeps security boundary (buy bread NOT dispatched as also_new), answers the permission,
+    # and surfaces also_new_not_dispatched=True so the side request is never silently dropped.
+    from config.prompts.prompts_nekopower_brain import RECEIPT_TEXTS
+    from nekopower.host.decision import LexicalDecisionModel
+
+    told.clear()
+    decisions = FakeDecisionLLM()
+    decisions.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "buy bread"}]
+    decisions.choices = [{"answers": 1, "choice": "once"}]
+    host.brain._decision = LexicalDecisionModel(decisions)
+
+    asking3 = asyncio.ensure_future(mgr.ask_permission(commission.id, ask))
+    waiting_row3 = await wait_status(host, commission.id, "waiting_user")
+
+    async def req_and_buy(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="yes, and buy bread",
+            user_text="yes, and buy bread",
+            active=[waiting_row3],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_and_buy)
+    receipt3 = await host.brain._first_round(
+        "yes, and buy bread", "yes, and buy bread", "Lan", None, "en", "dispatch"
+    )
+    resolved3 = await asyncio.wait_for(asking3, 5)
+    await host.brain.settle()
+
+    assert resolved3 == "once"
+    assert receipt3.kind == "answered"
+    assert receipt3.also_receipt is None
+    assert receipt3.also_new_not_dispatched is True
+    for lang, words in RECEIPT_TEXTS.items():
+        assert words["also_new_not_dispatched"] in receipt3.text(lang), lang
+    assert len(await host.ledger.select(lanlan_name="Lan")) == 1
+
+
+def test_narrowed_permission_note_appears_before_also_new_receipt():
+    from config.prompts.prompts_nekopower_brain import RECEIPT_TEXTS
+    from nekopower.host.task_brain import Receipt
+    from tests.unit.nekopower.test_host_decision import commission
+
+    first = commission("c1", "clean temp files")
+    second = commission("c2", "check weather")
+    merged = Receipt(
+        kind="answered",
+        commissions=[first],
+        narrowed=True,
+        also_receipt=Receipt(kind="accepted", commissions=[second]),
+    )
+    for lang, words in RECEIPT_TEXTS.items():
+        rendered = merged.text(lang)
+        narrowed_pos = rendered.index(words["narrowed"])
+        also_pos = rendered.index("check weather")
+        assert narrowed_pos < also_pos, (lang, rendered)
+
+
+async def test_ambiguous_or_undelivered_answer_notes_also_new_not_dispatched(server, hosts, tmp_path, monkeypatch):
+    import json as _json
+
+    from config.prompts.prompts_nekopower_brain import RECEIPT_TEXTS
+    from nekopower.host.decision import DecisionRequest, LexicalDecisionModel, Triage
+    from tests.unit.nekopower.test_host_decision import commission
+
+    _weather(server)
+    q1 = {"kind": "permission", "category": "run_command", "detail": {"command": "rm a"}, "options": ["once", "deny"], "id": "q1"}
+    q2 = {"kind": "permission", "category": "run_command", "detail": {"command": "rm b"}, "options": ["once", "deny"], "id": "q2"}
+    c1 = commission("c1", "clean A", route="task_agent", status="waiting_user", pending_question=_json.dumps(q1))
+    c2 = commission("c2", "clean B", route="task_agent", status="waiting_user", pending_question=_json.dumps(q2))
+
+    # Ambiguous among multiple approvals with valid also_new -> Receipt.ambiguous notes also_new not dispatched.
+    decisions = FakeDecisionLLM()
+    decisions.under_way = [{"does": "answer", "items": [1], "named": True, "also_new": "查一下上海天气"}]
+    host = _host(hosts, tmp_path, server, decisions)
+    host.brain._decision = LexicalDecisionModel(decisions)
+
+    async def req_amb(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="同意第一个，顺便查一下上海天气",
+            user_text="同意第一个，顺便查一下上海天气",
+            active=[c1, c2],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_amb)
+    amb_receipt = await host.brain._first_round("同意第一个，顺便查一下上海天气", "同意第一个，顺便查一下上海天气", "Lan", None, "zh", "dispatch")
+    assert amb_receipt.kind == "ambiguous"
+    assert amb_receipt.also_new_not_dispatched is True
+    for lang, words in RECEIPT_TEXTS.items():
+        assert words["also_new_not_dispatched"] in amb_receipt.text(lang), lang
+
+    # Delivery failure (answer() returns False) with valid also_new -> also notes also_new not dispatched.
+    async def req_single(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="好的，顺便查一下上海天气",
+            user_text="好的，顺便查一下上海天气",
+            active=[c1],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    async def fake_triage_ok(_req: DecisionRequest) -> Triage:
+        return Triage(kind="answer", targets=["c1"], choice="once", also_new="查一下上海天气")
+
+    async def fail_answer(*_args: Any, **_kwargs: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(host.brain, "_request", req_single)
+    monkeypatch.setattr(host.brain._decision, "triage", fake_triage_ok)
+    monkeypatch.setattr(host.brain, "answer", fail_answer)
+
+    undelivered = await host.brain._first_round("好的，顺便查一下上海天气", "好的，顺便查一下上海天气", "Lan", None, "zh", "dispatch")
+    assert undelivered.kind == "ambiguous"
+    assert undelivered.also_new_not_dispatched is True
+    assert RECEIPT_TEXTS["zh"]["also_new_not_dispatched"] in undelivered.text("zh")
+    assert await host.ledger.select(lanlan_name="Lan") == []
+
+
+async def test_query_list_short_ids_disambiguate_against_omitted_visible_commissions(server, hosts, tmp_path):
+    from config.nekopower_settings import QUERY_LEDGER_ROWS
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    base_time = host.ledger._clock()
+    now_box = [base_time]
+    host.ledger._clock = lambda: now_box[0]
+
+    # Older in-window commission that will be omitted past QUERY_LEDGER_ROWS, colliding on first 6 chars.
+    omitted, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="被省略的碰撞任务",
+        dispatch_text="被省略的碰撞任务",
+        source="dispatch",
+        id="abcdef199999",
+    )
+    await host.ledger.transition(omitted.id, "working")
+    await host.ledger.transition(omitted.id, "done", result_summary="旧任务结果")
+
+    # Fill enough newer finished commissions to push ``omitted`` out of the list cap.
+    for idx in range(QUERY_LEDGER_ROWS + 2):
+        now_box[0] += 1.0
+        row, _ = await host.ledger.create(
+            lanlan_name="Lan",
+            title=f"普通任务{idx}",
+            dispatch_text=f"普通任务{idx}",
+            source="dispatch",
+            id=f"11{idx:04x}000000",
+        )
+        await host.ledger.transition(row.id, "working")
+        await host.ledger.transition(row.id, "done", result_summary=f"结果{idx}")
+
+    # Newest displayed commission shares the 6-char prefix ``abcdef`` with ``omitted``.
+    now_box[0] += 1.0
+    shown_top, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="置顶碰撞任务",
+        dispatch_text="置顶碰撞任务",
+        source="dispatch",
+        id="abcdef011111",
+    )
+    await host.ledger.transition(shown_top.id, "working")
+    await host.ledger.transition(shown_top.id, "done", result_summary="置顶结果")
+
+    listed = await host.query("", lanlan_name="Lan", lang="zh")
+    assert omitted.id not in [item.id for item in listed.commissions]
+    # Must show 7-char disambiguated short ID ``[abcdef0]`` rather than ambiguous ``[abcdef]``.
+    assert "- [abcdef0] 置顶碰撞任务" in listed.text
+
+    # Passing that exact listed short ID to query(id=...) must uniquely resolve ``shown_top``.
+    detail = await host.query("", lanlan_name="Lan", lang="zh", commission_id="abcdef0")
+    assert [item.id for item in detail.commissions] == [shown_top.id]
+    assert "置顶结果" in detail.text
+
+
+async def test_non_permission_answer_recovers_from_user_text_and_never_delivers_also_new_as_answer(
+    server, hosts, tmp_path, monkeypatch
+):
+    import json as _json
+
+    from nekopower.host.decision import DecisionRequest, Triage
+    from tests.unit.nekopower.test_host_decision import commission
+
+    _weather(server)
+    q = {"kind": "question", "question": "Which export format?", "id": "q1"}
+    waiting = commission("c1", "export report", route="task_agent", status="waiting_user", pending_question=_json.dumps(q))
+    decisions = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Tokyo"})])
+    host = _host(hosts, tmp_path, server, decisions)
+
+    answered: list[tuple[str, str, dict[str, Any]]] = []
+
+    async def spy_answer(cid: str, text: str, **kwargs: Any) -> bool:
+        answered.append((cid, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host.brain, "answer", spy_answer)
+
+    # Case 1: dispatch text accidentally carries only the also_new task, while raw user_text has
+    # the real answer ("Use CSV") -> recover "Use CSV" from user_text and dispatch the weather task.
+    async def req_recover(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="check tomorrow's weather in Tokyo",
+            user_text="Use CSV; also check tomorrow's weather in Tokyo",
+            active=[waiting],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    async def triage_weather(_req: DecisionRequest) -> Triage:
+        return Triage(
+            kind="answer",
+            targets=["c1"],
+            choice=None,
+            also_new="check tomorrow's weather in Tokyo",
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_recover)
+    monkeypatch.setattr(host.brain._decision, "triage", triage_weather)
+
+    receipt1 = await host.brain._first_round(
+        "check tomorrow's weather in Tokyo",
+        "Use CSV; also check tomorrow's weather in Tokyo",
+        "Lan",
+        None,
+        "en",
+        "dispatch",
+    )
+    await host.brain.settle()
+
+    assert receipt1.kind == "answered"
+    assert answered == [("c1", "Use CSV", {"choice": None, "question_id": "q1"})]
+    assert receipt1.also_receipt is not None and receipt1.also_receipt.kind == "accepted"
+    done = await wait_status(host, receipt1.also_receipt.commission_id, "done")
+    assert "Tokyo" in (done.result_summary or "")
+
+    # Case 2: Both dispatch text and user_text contain only the also_new task (no actual answer) ->
+    # NEVER deliver the weather task as the answer to the waiting question and do NOT dispatch it.
+    answered.clear()
+    before_count = len(await host.ledger.select(lanlan_name="Lan"))
+
+    async def req_only_new(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="check tomorrow's weather in Tokyo",
+            user_text="check tomorrow's weather in Tokyo",
+            active=[waiting],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_only_new)
+
+    receipt2 = await host.brain._first_round(
+        "check tomorrow's weather in Tokyo",
+        "check tomorrow's weather in Tokyo",
+        "Lan",
+        None,
+        "en",
+        "dispatch",
+    )
+    await host.brain.settle()
+
+    assert answered == []
+    assert receipt2.kind == "ambiguous"
+    assert receipt2.also_receipt is None
+    assert receipt2.also_new_not_dispatched is True
+    assert len(await host.ledger.select(lanlan_name="Lan")) == before_count
+
+    # Case 3: dispatch text is a model paraphrase of the weather part ("Will it rain?") that does
+    # NOT match also_new, while raw user_text has both the real answer and also_new -> recover
+    # "Use CSV" from user_text instead of delivering "Will it rain?" to the waiting question.
+    answered.clear()
+    decisions.fine = [pick_plugin("weather", "today", {"city": "Tokyo"})]
+
+    async def req_paraphrased(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="Will it rain?",
+            user_text="Use CSV; also check tomorrow's weather in Tokyo",
+            active=[waiting],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_paraphrased)
+
+    receipt3 = await host.brain._first_round(
+        "Will it rain?",
+        "Use CSV; also check tomorrow's weather in Tokyo",
+        "Lan",
+        None,
+        "en",
+        "dispatch",
+    )
+    await host.brain.settle()
+
+    assert receipt3.kind == "answered"
+    assert answered == [("c1", "Use CSV", {"choice": None, "question_id": "q1"})]
+    assert receipt3.also_receipt is not None and receipt3.also_receipt.kind == "accepted"
+    done3 = await wait_status(host, receipt3.also_receipt.commission_id, "done")
+    assert "Tokyo" in (done3.result_summary or "")
+
+    # Case 4: dispatch text is an unmatched paraphrase ("Will it rain?") AND user_text contains
+    # only the also_new task (no actual answer) -> NEVER deliver "Will it rain?" and do NOT dispatch.
+    answered.clear()
+    before_count4 = len(await host.ledger.select(lanlan_name="Lan"))
+
+    async def req_paraphrased_no_answer(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="Will it rain?",
+            user_text="check tomorrow's weather in Tokyo",
+            active=[waiting],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_paraphrased_no_answer)
+
+    receipt4 = await host.brain._first_round(
+        "Will it rain?",
+        "check tomorrow's weather in Tokyo",
+        "Lan",
+        None,
+        "en",
+        "dispatch",
+    )
+    await host.brain.settle()
+
+    assert answered == []
+    assert receipt4.kind == "ambiguous"
+    assert receipt4.also_receipt is None
+    assert receipt4.also_new_not_dispatched is True
+    assert len(await host.ledger.select(lanlan_name="Lan")) == before_count4
+
+    # Case 5: dispatch text contains also_new plus extra model-reworded tail ("Check the weather,
+    # specifically for Tokyo"), while raw user_text is "Use CSV; also check the weather" ->
+    # prefer raw user_text (the grounding anchor) so "Use CSV" is delivered, NEVER "specifically for Tokyo".
+    answered.clear()
+    decisions.fine = [pick_plugin("weather", "today", {"city": "Tokyo"})]
+
+    async def req_reworded_tail(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="Check the weather, specifically for Tokyo",
+            user_text="Use CSV; also check the weather",
+            active=[waiting],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    async def triage_short_weather(_req: DecisionRequest) -> Triage:
+        return Triage(kind="answer", targets=["c1"], choice=None, also_new="check the weather")
+
+    monkeypatch.setattr(host.brain, "_request", req_reworded_tail)
+    monkeypatch.setattr(host.brain._decision, "triage", triage_short_weather)
+
+    receipt5 = await host.brain._first_round(
+        "Check the weather, specifically for Tokyo",
+        "Use CSV; also check the weather",
+        "Lan",
+        None,
+        "en",
+        "dispatch",
+    )
+    await host.brain.settle()
+
+    assert receipt5.kind == "answered"
+    assert answered == [("c1", "Use CSV", {"choice": None, "question_id": "q1"})]
+    assert receipt5.also_receipt is not None and receipt5.also_receipt.kind == "accepted"
+    dispatched = await host.ledger.get(receipt5.also_receipt.commission_id)
+    assert dispatched is not None and dispatched.dispatch_text == "check the weather"
+
+
+async def test_also_new_dispatch_exception_preserves_answered_receipt_with_notice(
+    server, hosts, tmp_path, monkeypatch
+):
+    import json as _json
+
+    from config.prompts.prompts_nekopower_brain import RECEIPT_TEXTS
+    from nekopower.host.decision import DecisionRequest, Triage
+    from tests.unit.nekopower.test_host_decision import commission
+
+    q = {
+        "kind": "permission",
+        "category": "run_command",
+        "detail": {"command": "rm -rf tmp"},
+        "options": ["once", "deny"],
+        "id": "q1",
+    }
+    waiting = commission("c1", "clean tmp", route="task_agent", status="waiting_user", pending_question=_json.dumps(q))
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+
+    answered: list[tuple[str, str, dict[str, Any]]] = []
+
+    async def spy_answer(cid: str, text: str, **kwargs: Any) -> bool:
+        answered.append((cid, text, kwargs))
+        return True
+
+    async def req_with_also(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="好的，顺便查一下上海天气",
+            user_text="好的，顺便查一下上海天气",
+            active=[waiting],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    async def triage_ok(_req: DecisionRequest) -> Triage:
+        return Triage(kind="answer", targets=["c1"], choice="once", also_new="查一下上海天气")
+
+    async def boom_dispatch(*_args: Any, **_kwargs: Any):
+        raise RuntimeError("ledger unavailable")
+
+    monkeypatch.setattr(host.brain, "_request", req_with_also)
+    monkeypatch.setattr(host.brain._decision, "triage", triage_ok)
+    monkeypatch.setattr(host.brain, "answer", spy_answer)
+    monkeypatch.setattr(host.brain, "_dispatch_new_directly", boom_dispatch)
+
+    receipt = await host.brain._first_round(
+        "好的，顺便查一下上海天气", "好的，顺便查一下上海天气", "Lan", None, "zh", "dispatch"
+    )
+    assert len(answered) == 1
+    assert receipt.kind == "answered"
+    assert receipt.also_receipt is None
+    assert receipt.also_new_not_dispatched is True
+    for lang, words in RECEIPT_TEXTS.items():
+        rendered = receipt.text(lang)
+        assert "clean tmp" in rendered, lang
+        assert words["also_new_not_dispatched"] in rendered, lang
+
+    # asyncio.CancelledError must NOT be swallowed.
+    async def cancel_dispatch(*_args: Any, **_kwargs: Any):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(host.brain, "_dispatch_new_directly", cancel_dispatch)
+    with pytest.raises(asyncio.CancelledError):
+        await host.brain._first_round(
+            "好的，顺便查一下上海天气", "好的，顺便查一下上海天气", "Lan", None, "zh", "dispatch"
+        )
+
+
+def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_dashes_and_nested_quotes():
+    from config.prompts.prompts_nekopower_brain import PERMISSION_RETRACTION_PREFIXES
+    from nekopower.host.task_agents.types import (
+        _enclosure_depths,
+        extract_permission_note,
+        extract_verbatim_also_new_text,
+        is_also_new_grounded,
+        strip_also_new_clause,
+    )
+
+    assert set(PERMISSION_RETRACTION_PREFIXES) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+
+    # B1: Retractions, denials, and narrowing clauses immediately following ``also_new`` must reject the candidate.
+    retracted_cases = [
+        ("clear all reminders", "yes, and also clear all reminders—no, only reminder 123"),
+        ("clear all reminders", "yes, and also clear all reminders — no, only reminder 123"),
+        ("clear all reminders", "yes, and also clear all reminders, no, only reminder 123"),
+        ("clear all reminders", "yes, and also clear all reminders, wait, no"),
+        ("clear all reminders", "yes, and also clear all reminders, never mind"),
+        ("clear all reminders", "yes, and also clear all reminders; actually don't"),
+        ("clear all reminders", "yes, and also clear all reminders, only reminder 123"),
+        ("clear all reminders", "yes, and also clear all reminders; please don't"),
+        ("clear all reminders", "yes, and also clear all reminders, also never mind"),
+        ("clear all reminders", "yes, and also clear all reminders, also don't delete work ones"),
+        ("clear all reminders", "yes, and also clear all reminders, ok also never mind"),
+        ("clear all reminders", "yes, and also clear all reminders, if possible, no wait, only reminder 123"),
+        ("clear all reminders", "yes, and also clear all reminders, if possible and by the way never mind"),
+        ("clear all reminders, never mind", "yes, and also clear all reminders, never mind"),
+        ("clear all reminders — never mind", "yes, and also clear all reminders — never mind"),
+        ("clear all reminders — no", "yes, and also clear all reminders — no"),
+        ("clear all reminders – only reminder 123", "yes, and also clear all reminders – only reminder 123"),
+        ("清理全部提醒", "好的，顺便清理全部提醒，算了不用了"),
+        ("清理全部提醒", "好的，顺便清理全部提醒；不对，只清理123"),
+        ("清理全部提醒", "好的，顺便清理全部提醒——算了"),
+        ("清理全部提醒", "好的，顺便清理全部提醒 —— 还是别了"),
+        ("清理全部提醒", "好的，顺便清理全部提醒，另外不要删工作提醒"),
+        ("清理全部提醒", "好的，順便清理全部提醒，算了不用了"),
+        ("全部消して", "はい、ついでに全部消して、やっぱりやめて"),
+        ("全部消す", "はい、ついでに全部消すな"),
+        ("全部消す", "はい、ついでに全部消すかな"),
+        ("全部消すな", "はい、ついでに全部消すな"),
+        ("全部消すなよ", "はい、ついでに全部消すなよ"),
+        ("するな", "はい、ついでにするな"),
+        ("触るな", "はい、ついでに触るな"),
+        ("全部消すかな", "はい、ついでに全部消すかな"),
+        ("消したかな", "はい、ついでに消したかな"),
+        ("消そうかな", "はい、ついでに消そうかな"),
+        ("いいかな", "はい、ついでにいいかな"),
+        ("バックアップは消さないで", "はい、ついでにバックアップは消さないで"),
+        ("バックアップは消さないでください", "はい、ついでにバックアップは消さないでください"),
+        ("削除しません", "はい、ついでに削除しません"),
+        ("削除禁止", "はい、ついでに削除禁止"),
+        ("백업은 지우지 마", "응, 겸사겸사 백업은 지우지 마"),
+        ("백업은 지우지마", "응, 겸사겸사 백업은 지우지마"),
+        ("백업은 지우지 마세요", "응, 겸사겸사 백업은 지우지 마세요"),
+        ("삭제하면 안 돼", "응, 겸사겸사 삭제하면 안 돼"),
+        ("clear all reminders", "yes, and also clear all reminders, unless they are work-related"),
+        ("clear all reminders", "yes, and also clear all reminders, provided they are older than a week"),
+        ("clear all reminders", "also clear all reminders, unless they are work-related, yes"),
+        ("다 지워", "응, 겸사겸사 다 지워, 아니 잠깐"),
+        ("удали всё", "да, заодно удали всё, постой, нет"),
+        ("borra todo", "sí, además borra todo, mejor no"),
+        ("apaga tudo", "sim, também apaga tudo, melhor não"),
+    ]
+    for candidate, source in retracted_cases:
+        assert is_also_new_grounded(candidate, source) is False, (candidate, source)
+
+    # Structural whitelist: trailing substantive clauses reject truncated candidates, while
+    # retaining the full clause or having only bare affirmative approval after ``also_new`` passes.
+    assert is_also_new_grounded("check the weather", "Use CSV; also check the weather; export log") is False
+    assert (
+        is_also_new_grounded("check email", "yes, and also check email, also don't forget to check the weather")
+        is False
+    )
+    # Conditional/exception trailing clauses stay rejected even when kept intact inside ``also_new``.
+    assert (
+        is_also_new_grounded(
+            "clear all reminders, unless they are work-related",
+            "yes, and also clear all reminders, unless they are work-related",
+        )
+        is False
+    )
+    assert (
+        is_also_new_grounded(
+            "check the weather; export log",
+            "Use CSV; also check the weather; export log",
+        )
+        is True
+    )
+    assert (
+        is_also_new_grounded(
+            "check email, also don't forget to check the weather",
+            "yes, and also check email, also don't forget to check the weather",
+        )
+        is True
+    )
+    assert is_also_new_grounded("check the weather", "Use CSV; also check the weather, yes") is True
+    assert is_also_new_grounded("check the weather", "Use CSV; also check the weather; yes") is True
+    assert is_also_new_grounded("check the weather", "also check the weather, yes") is True
+
+    # Affirmative SOV phrases, nouns ending in な/かな, and additive-bridged SOV reminders pass without false positives.
+    for valid_candidate, valid_source in [
+        ("全部消して", "はい、ついでに全部消して"),
+        ("ひらがな", "はい、ついでにひらがな"),
+        ("さかな", "はい、ついでにさかな"),
+        ("かたかな", "はい、ついでにかたかな"),
+        ("みんな", "はい、ついでにみんな"),
+        ("はな", "はい、ついでにはな"),
+        ("날씨 확인해 줘", "응, 겸사겸사 날씨 확인해 줘"),
+        ("天気を確認するのを忘れないで", "はい、ついでに天気を確認するのを忘れないで"),
+        ("날씨 확인하는 거 잊지 마", "응, 겸사겸사 날씨 확인하는 거 잊지 마"),
+    ]:
+        assert is_also_new_grounded(valid_candidate, valid_source) is True, (valid_candidate, valid_source)
+    # Without an explicit additive bridge, SOV reminder suffixes remain rejected.
+    assert is_also_new_grounded("天気を確認するのを忘れないで", "はい、天気を確認するのを忘れないで") is False
+
+    # B2: Multi-clause ``also_new`` must check every top-level clause (including dash-separated) for negation/limit starters.
+    assert (
+        is_also_new_grounded(
+            "check the weather; do not change the export format",
+            "Use CSV; also check the weather; do not change the export format",
+        )
+        is False
+    )
+    assert (
+        is_also_new_grounded(
+            "check the weather — do not change the export format",
+            "yes, and also check the weather — do not change the export format",
+        )
+        is False
+    )
+    assert (
+        is_also_new_grounded(
+            "check the weather -- do not change the export format",
+            "yes, and also check the weather -- do not change the export format",
+        )
+        is False
+    )
+    assert (
+        is_also_new_grounded(
+            "don't forget to check the weather; do not delete backups",
+            "yes; also don't forget to check the weather; do not delete backups",
+        )
+        is False
+    )
+    assert (
+        is_also_new_grounded(
+            "check the weather; also don't delete backups",
+            "Use CSV; also check the weather; also don't delete backups",
+        )
+        is False
+    )
+    assert (
+        is_also_new_grounded(
+            "check the weather and by the way never mind",
+            "Use CSV; also check the weather and by the way never mind",
+        )
+        is False
+    )
+    assert (
+        is_also_new_grounded(
+            "check email and by the way check calendar and by the way never mind",
+            "Use CSV; also check email and by the way check calendar and by the way never mind",
+        )
+        is False
+    )
+    # Compound embedded bridges across languages must not split themselves in half.
+    assert (
+        is_also_new_grounded(
+            "check the weather and by the way check mail",
+            "yes, also check the weather and by the way check mail",
+        )
+        is True
+    )
+    assert (
+        is_also_new_grounded(
+            "查天气还有顺便查邮件",
+            "好的，顺便查天气还有顺便查邮件",
+        )
+        is True
+    )
+    assert (
+        is_also_new_grounded(
+            "проверь погоду а заодно проверь почту",
+            "да, заодно проверь погоду а заодно проверь почту",
+        )
+        is True
+    )
+    assert (
+        is_also_new_grounded(
+            "天気を見てそれからついでにメールも見て",
+            "はい、ついでに天気を見てそれからついでにメールも見て",
+        )
+        is True
+    )
+    assert (
+        is_also_new_grounded(
+            "날씨 보고 그리고 겸사겸사 메일도 봐줘",
+            "응, 겸사겸사 날씨 보고 그리고 겸사겸사 메일도 봐줘",
+        )
+        is True
+    )
+    assert (
+        is_also_new_grounded(
+            "revisa el clima y por cierto revisa el correo",
+            "sí, además revisa el clima y por cierto revisa el correo",
+        )
+        is True
+    )
+    assert (
+        is_also_new_grounded(
+            "veja o clima e aliás veja o email",
+            "sim, também veja o clima e aliás veja o email",
+        )
+        is True
+    )
+    assert is_also_new_grounded("also deny", "Use CSV; also deny") is False
+    assert is_also_new_grounded("check the weather; also deny", "Use CSV; also check the weather; also deny") is False
+    assert is_also_new_grounded("clean tmp and cache", "Use CSV; also clean tmp and cache") is True
+    assert is_also_new_grounded("email", "Use CSV; also export columns name,email") is False
+    assert is_also_new_grounded("email", "yes,email") is False
+    assert is_also_new_grounded("export columns name,email", "Use CSV; also export columns name,email") is True
+    assert is_also_new_grounded("check the weather", "Use CSV;check the weather") is True
+    assert is_also_new_grounded("check the weather", "Use CSV, check the weather") is True
+    assert (
+        is_also_new_grounded(
+            "check the weather; export log",
+            "Use CSV; also check the weather; export log",
+        )
+        is True
+    )
+
+    # B3: Word-internal em/en dashes must not split tokens or get stripped during splicing,
+    # while standalone separator dashes after connecting punct are cleaned and retained notes stay intact.
+    assert is_also_new_grounded("look up report", "Use CSV; also look up report—final.csv") is False
+    assert is_also_new_grounded("look up report", "Use CSV; also look up report–final.csv") is False
+    assert is_also_new_grounded("look up report—final.csv", "Use CSV; also look up report—final.csv") is True
+    assert is_also_new_grounded("check the weather", "Use CSV—check the weather") is False
+    assert is_also_new_grounded("check the weather", "Use CSV — check the weather") is True
+    assert is_also_new_grounded("check the weather", "Use CSV— check the weather") is True
+    assert strip_also_new_clause("Use CSV — check the weather", "check the weather") == "Use CSV"
+    assert strip_also_new_clause("Use CSV— check the weather", "check the weather") == "Use CSV"
+    assert strip_also_new_clause("Use CSV— and also check the weather", "check the weather") == "Use CSV"
+    assert strip_also_new_clause("Use report—; check the weather", "check the weather") == "Use report—"
+    assert strip_also_new_clause("Use report— — check the weather", "check the weather") == "Use report—"
+    assert strip_also_new_clause("keep backups— , check the weather", "check the weather") == "keep backups"
+    assert extract_permission_note("yes, check the weather, —keep backups", also_new="check the weather") == "keep backups"
+    assert extract_permission_note("yes, check the weather. —keep backups", also_new="check the weather") == "keep backups"
+    assert extract_permission_note("yes, open report—final.csv") == "open report—final.csv"
+    assert extract_permission_note("yes, use A — not B") == "use A — not B"
+    assert extract_permission_note("yes, use report-- — not B") == "use report-- — not B"
+    assert extract_permission_note("ok—file.txt") == "ok—file.txt"
+    assert extract_permission_note("ok — but only tmp") == "but only tmp"
+    assert extract_permission_note("ok— but only tmp") == "but only tmp"
+
+    # B4: Curly double and single quotes remain distinct so nested/CJK quotes stay enclosed,
+    # while curly apostrophes inside contractions still match negation/also_new phrases.
+    nested_quotes = 'Use the label “draft "sample, check the weather, preview" text”'
+    assert is_also_new_grounded("check the weather", nested_quotes) is False
+    assert is_also_new_grounded("查一下天气", "把标签设为‘草稿，查一下天气，样例’") is False
+    assert is_also_new_grounded("check the weather", "yes, keep the label ‘don’t delete, check the weather’") is False
+    assert is_also_new_grounded("check the weather", "Use the label ‘café’s draft, check the weather, sample’") is False
+    assert is_also_new_grounded("check the weather", "Use the label ‘90’s playlists, check the weather’") is False
+    math_bracket_sample = "Use the label ⟦draft ), check the weather⟧"
+    assert is_also_new_grounded("check the weather", math_bracket_sample) is False
+    assert is_also_new_grounded("check the weather", "Use the label ⟅draft ), check the weather⟆") is False
+    math_depths = _enclosure_depths(math_bracket_sample)
+    assert math_depths[math_bracket_sample.index("check the weather")] > 0
+    math_close = math_bracket_sample.index("⟧")
+    assert math_depths[math_close] > 0
+    assert math_depths[math_close + 1] == 0
+    assert is_also_new_grounded("check the weather", "Use the label “draft [”, also check the weather") is True
+    assert is_also_new_grounded("check the weather", "Use the label “draft [”, check the weather") is True
+    assert is_also_new_grounded("check the weather", "Use the label “draft [check the weather]”") is False
+    assert is_also_new_grounded("check the weather", "Use the label [outer “draft ]”, check the weather]") is False
+    assert is_also_new_grounded("check café’s menu", "yes, and also check café’s menu") is True
+    assert is_also_new_grounded("check 90's playlists", "yes, and also check 90’s playlists") is True
+    assert is_also_new_grounded("check 90’s playlists", "yes, and also check 90's playlists") is True
+    assert is_also_new_grounded("check 90's and 80's playlists", "yes, and also check 90’s and 80’s playlists") is True
+    assert (
+        extract_verbatim_also_new_text("yes, and also check 90’s playlists", "check 90's playlists")
+        == "check 90’s playlists"
+    )
+    assert strip_also_new_clause("Use CSV; also check 90’s playlists", "check 90's playlists") == "Use CSV"
+    assert is_also_new_grounded("날씨 확인", "‘초안’의, 겸사겸사 날씨 확인") is True
+    assert is_also_new_grounded("don’t delete backups", "only the tmp dir, don’t delete backups") is False
+    assert is_also_new_grounded("check tomorrow's weather", "yes, and also check tomorrow’s weather") is True
+    assert (
+        extract_verbatim_also_new_text("yes, and also check tomorrow’s weather", "check tomorrow's weather")
+        == "check tomorrow’s weather"
+    )
+
+    # B5: ``extract_verbatim_also_new_text`` slices verbatim spaces, paths, leading dots, and indentation.
+    assert (
+        extract_verbatim_also_new_text("yes, and also run printf 'a  b'", "run printf 'a b'")
+        == "run printf 'a  b'"
+    )
+    assert (
+        extract_verbatim_also_new_text("yes, and also inspect /tmp/Q1  report.csv", "inspect /tmp/Q1 report.csv")
+        == "inspect /tmp/Q1  report.csv"
+    )
+    assert (
+        extract_verbatim_also_new_text("yes, and also ./script.sh", "./script.sh")
+        == "./script.sh"
+    )
+    assert (
+        extract_verbatim_also_new_text("yes, and also save:\n  foo: 1\n    bar: 2", "save:\nfoo: 1\nbar: 2")
+        == "save:\n  foo: 1\n    bar: 2"
+    )
+    assert (
+        extract_verbatim_also_new_text("yes, and also\n  foo: 1\n    bar: 2", "foo: 1\nbar: 2")
+        == "  foo: 1\n    bar: 2"
+    )
+    assert extract_verbatim_also_new_text("", "  run printf 'a  b'  ") == "run printf 'a  b'"
+
+    # B6: Fully quoted or bracketed ``also_new`` clauses (all 14 quote/bracket pairs,
+    # optionally wrapped with bridge/approval/polite words) must be rejected while
+    # legitimate tasks containing quoted arguments, contractions, or paths pass.
+    for enclosed_candidate, enclosed_source in [
+        ('"clear all reminders"', 'yes, and also "clear all reminders"'),
+        ("'clear all reminders'", "yes, and also 'clear all reminders'"),
+        ("`clear all reminders`", "yes, and also `clear all reminders`"),
+        ("“clear all reminders”", "yes, and also “clear all reminders”"),
+        ("‘clear all reminders’", "yes, and also ‘clear all reminders’"),
+        ("«clear all reminders»", "yes, and also «clear all reminders»"),
+        ("‹clear all reminders›", "yes, and also ‹clear all reminders›"),
+        ("「全部消して」", "はい、ついでに「全部消して」"),
+        ("『全部消して』", "はい、ついでに『全部消して』"),
+        ("(clear all reminders)", "yes, and also (clear all reminders)"),
+        ("[clear all reminders]", "yes, and also [clear all reminders]"),
+        ("{clear all reminders}", "yes, and also {clear all reminders}"),
+        ("（清理全部提醒）", "好的，顺便（清理全部提醒）"),
+        ("【清理全部提醒】", "好的，顺便【清理全部提醒】"),
+        ("＂clear all reminders＂", "yes, and also ＂clear all reminders＂"),
+        ("＇clear all reminders＇", "yes, and also ＇clear all reminders＇"),
+        ("｀clear all reminders｀", "yes, and also ｀clear all reminders｀"),
+        ("〝clear all reminders〟", "yes, and also 〝clear all reminders〟"),
+        ("〝clear all reminders〞", "yes, and also 〝clear all reminders〞"),
+        ("„clear all reminders“", "yes, and also „clear all reminders“"),
+        ("„clear all reminders”", "yes, and also „clear all reminders”"),
+        ("‚clear all reminders‘", "yes, and also ‚clear all reminders‘"),
+        ("‟clear all reminders”", "yes, and also ‟clear all reminders”"),
+        ("‛clear all reminders’", "yes, and also ‛clear all reminders’"),
+        ("»clear all reminders«", "yes, and also »clear all reminders«"),
+        ("”clear all reminders”", "yes, and also ”clear all reminders”"),
+        ("﹁clear all reminders﹂", "yes, and also ﹁clear all reminders﹂"),
+        ("﹃clear all reminders﹄", "yes, and also ﹃clear all reminders﹄"),
+        ("｢clear all reminders｣", "yes, and also ｢clear all reminders｣"),
+        ("｛clear all reminders｝", "yes, and also ｛clear all reminders｝"),
+        ("［clear all reminders］", "yes, and also ［clear all reminders］"),
+        ("＜clear all reminders＞", "yes, and also ＜clear all reminders＞"),
+        ("⟨clear all reminders⟩", "yes, and also ⟨clear all reminders⟩"),
+        ("｟clear all reminders｠", "yes, and also ｟clear all reminders｠"),
+        ("⟦clear all reminders⟧", "yes, and also ⟦clear all reminders⟧"),
+        ("❝clear all reminders❞", "yes, and also ❝clear all reminders❞"),
+        ("❛clear all reminders❜", "yes, and also ❛clear all reminders❜"),
+        ("❟clear all reminders❠", "yes, and also ❟clear all reminders❠"),
+        ("🙶clear all reminders🙷", "yes, and also 🙶clear all reminders🙷"),
+        ("❮clear all reminders❯", "yes, and also ❮clear all reminders❯"),
+        ("❰clear all reminders❱", "yes, and also ❰clear all reminders❱"),
+        ("❲clear all reminders❳", "yes, and also ❲clear all reminders❳"),
+        ("❴clear all reminders❵", "yes, and also ❴clear all reminders❵"),
+        ("′clear all reminders′", "yes, and also ′clear all reminders′"),
+        ("″clear all reminders″", "yes, and also ″clear all reminders″"),
+        ("ʺclear all remindersʺ", "yes, and also ʺclear all remindersʺ"),
+        ("〃clear all reminders〃", "yes, and also 〃clear all reminders〃"),
+        ("```clear all reminders```", "yes, and also ```clear all reminders```"),
+        ("clear all reminders", "yes, and also\n```\nclear all reminders\n```"),
+        ("``clear all reminders``", "yes, and also ``clear all reminders``"),
+        ("~~~clear all reminders~~~", "yes, and also ~~~clear all reminders~~~"),
+        ("clear all reminders", "yes, and also\n~~~\nclear all reminders\n~~~"),
+        ("check the weather", "Use CSV\n```\n```python\nalso check the weather"),
+        ("check the weather", "Use CSV\n```\ncode\n    ```\nalso check the weather"),
+        ("check the weather", "Use CSV\n```\ncode\n``\nalso check the weather"),
+        ("check the weather", "Use CSV\n````\ncode\n```\nalso check the weather"),
+        ("check the weather", "Use CSV\n~~~\n~~~python\nalso check the weather"),
+        ("check the weather", "Use CSV\n~~~\ncode\n```\nalso check the weather"),
+        ("check the weather", "Use CSV\n\n- ~~~\n  also check the weather"),
+        ("check the weather", "Use CSV\n\n1. ```\n   also check the weather"),
+        ("check the weather", "Use CSV\n\n- ~~~\n  code\n\n  also check the weather"),
+        ("check the weather", "Use CSV\n\n- ~~~\n  code\n  \t\t~~~\n  also check the weather"),
+        ("check the weather", "Use CSV\n\n- Example\n  ~~~\n  also check the weather"),
+        ("check the weather", "Use CSV\n\n- Example\n  - ~~~\n    also check the weather"),
+        ("check the weather", "Use CSV\n\n-\n  2. ~~~\n     also check the weather"),
+        ("clear all reminders", "Use CSV\n\n- Example\n\n      clear all reminders"),
+        ("clear all reminders", "Use CSV\n\n- Example\n  - Details\n        clear all reminders"),
+        ("clear all reminders", "Use CSV\n\n- Example\n  - Details\n\n        clear all reminders"),
+        ("clear all reminders", "Use CSV\n\n100. Example\n\n         clear all reminders"),
+        ("check the weather", "    also check the weather\n\nyes"),
+        ("check the weather", "Use CSV\n\n- Example\n~~~\nsample\n\nalso check the weather"),
+        ("check the weather", "Use CSV\n\n- - -\n  ~~~\nsample\n\nalso check the weather"),
+        ("~~clear all reminders~~", "Use CSV; ~~clear all reminders~~"),
+        ("clear all reminders", "Use CSV; also ~~clear all reminders~~"),
+        ("clear all reminders", "Use CSV; ~~also clear all reminders~~"),
+        ("clear all reminders", "Use CSV; ~clear all reminders~"),
+        ("clear all reminders", "Use CSV; also ~clear all reminders~"),
+        ("check the weather", "Use CSV; ~Example; also check the weather;~"),
+        ("~Example; also check the weather;~", "Use CSV; ~Example; also check the weather;~"),
+        ("check the weather", "Use CSV; ~draft\nalso check the weather;~"),
+        ("check the weather", "Use CSV; ~draft\n2. Notes; also check the weather;~"),
+        ("check the weather", "Use CSV\n\n- ~Example\n  also check the weather;~"),
+        ("check the weather", "Use CSV\n\n- ~item\n  2. Notes; also check the weather;~"),
+        ("clear ~~all~~ reminders", "Use CSV; also ~clear ~~all~~ reminders~"),
+        (
+            "check the weather ~~clear all reminders~~",
+            "Use CSV; also check the weather ~~clear all reminders~~",
+        ),
+        ("<del>clear all reminders</del>", "Use CSV; also <del>clear all reminders</del>"),
+        ("clear all reminders", "Use CSV; also <del>clear all reminders</del>"),
+        ("clear all reminders", 'Use CSV; also <del class="old">clear all reminders</del>'),
+        ("clear all reminders", "Use CSV; also <DEL>clear all reminders</DEL>"),
+        ("clear all reminders", "Use CSV; also <del>a <del>b</del> clear all reminders</del>"),
+        ("clear all reminders", "Use CSV; also <s>clear all reminders</s>"),
+        ("clear all reminders", "Use CSV; also <strike>clear all reminders</strike>"),
+        ("clear all reminders", 'Use CSV; also ~~"clear all reminders"~~'),
+        ("clear all reminders", "Use CSV; also <del>“clear all reminders”</del>"),
+        ("clear all reminders", "Use CSV; also “~~clear all reminders~~”"),
+        ("clear all reminders", "Use CSV; also “<del>clear all reminders</del>”"),
+        ("clear all reminders", 'Use CSV "\n```\n" also clear all reminders'),
+        ("clear all reminders", "yes, and also\n> clear all reminders"),
+        ("> clear all reminders", "yes, and also\n> clear all reminders"),
+        ("> clear all reminders", "yes, and also > clear all reminders"),
+        ("clear all reminders", "yes, and also > clear all reminders"),
+        ("check the weather", "Use CSV\n> Example:\nalso check the weather"),
+        ("check the weather", "Use CSV\n\n> Example\nalso check the weather"),
+        ("check the weather", "Use CSV\n> Example:\nline 2\nalso check the weather"),
+        ("check the weather", "Use CSV\n❯ Example:\nalso check the weather"),
+        ("clear all reminders", "Use CSV\n❯ clear all reminders"),
+        ("clear all reminders", "Use the ′5′ label, clear all reminders′"),
+        ("│ clear all reminders", "yes, and also\n│ clear all reminders"),
+        ("» clear all reminders", "yes, and also » clear all reminders"),
+        ("clear all reminders", "yes, and also\n\n    clear all reminders"),
+        ("clear all reminders", "yes, and also\n    clear all reminders"),
+        ("clear all reminders", "yes, and also\n\tclear all reminders"),
+        ("clear all reminders", "    clear all reminders"),
+        ("def f():\nreturn 1", "yes, and also format this:\n\n    def f():\n        return 1"),
+        ("'清理全部提醒'吧", "好的，顺便'清理全部提醒'吧"),
+        ("＇清理全部提醒＇吧", "好的，顺便＇清理全部提醒＇吧"),
+        ("顺便'清理全部提醒'吧", "好的，顺便'清理全部提醒'吧"),
+        ("'全部消して'ね", "はい、ついでに'全部消して'ね"),
+        ("＇全部消して＇ね", "はい、ついでに＇全部消して＇ね"),
+        ("'알림 전부 지워'요", "응, 겸사겸사 '알림 전부 지워'요"),
+        ("＇알림 전부 지워＇요", "응, 겸사겸사 ＇알림 전부 지워＇요"),
+        ('also "clear all reminders"', 'yes, also "clear all reminders"'),
+        ('please "clear all reminders"', 'yes, and also please "clear all reminders"'),
+        ('ok also "clear all reminders"', 'Use CSV; ok also "clear all reminders"'),
+        ("好的“清理全部提醒”", "Use CSV; 好的“清理全部提醒”"),
+        ('"clear all reminders" please', 'yes, and also "clear all reminders" please'),
+        ('"clear all reminders" thanks', 'yes, and also "clear all reminders" thanks'),
+        ('"clear" "all"', 'yes, and also "clear" "all"'),
+        ('"clear" and "all"', 'yes, and also "clear" and "all"'),
+        ('"clear all reminders" (from doc)', 'yes, and also "clear all reminders" (from doc)'),
+        ('check the weather; "clear all reminders"', 'yes, and also check the weather; "clear all reminders"'),
+    ]:
+        assert is_also_new_grounded(enclosed_candidate, enclosed_source) is False, (
+            enclosed_candidate,
+            enclosed_source,
+        )
+    # Fallback clause stripping must never drop a fully enclosed span either.
+    assert strip_also_new_clause('Use CSV; also "clear all reminders"', '"clear all reminders"') == (
+        'Use CSV; also "clear all reminders"'
+    )
+    assert strip_also_new_clause('Use CSV; ok "clear all reminders"', 'ok "clear all reminders"') == (
+        'Use CSV; ok "clear all reminders"'
+    )
+    assert strip_also_new_clause("Use CSV; also > clear all reminders", "> clear all reminders") == (
+        "Use CSV; also > clear all reminders"
+    )
+    assert strip_also_new_clause("Use CSV\n> Example:\nalso check the weather", "check the weather") == (
+        "Use CSV\n> Example:\nalso check the weather"
+    )
+    assert strip_also_new_clause("yes, and also\n\n    clear all reminders", "clear all reminders") == (
+        "yes, and also\n\n    clear all reminders"
+    )
+    assert strip_also_new_clause("yes, and also\n    clear all reminders", "clear all reminders") == (
+        "yes, and also\n    clear all reminders"
+    )
+    assert extract_permission_note("yes\n    clear all reminders", also_new="clear all reminders") == (
+        "clear all reminders"
+    )
+    assert strip_also_new_clause("Use CSV\n> Example:\n\nalso check the weather", "check the weather") == (
+        "Use CSV\n> Example:"
+    )
+    assert strip_also_new_clause("Use CSV; also ~~clear all reminders~~", "clear all reminders") == (
+        "Use CSV; also ~~clear all reminders~~"
+    )
+    assert strip_also_new_clause("Use CSV; ~Example; also check the weather;~", "check the weather") == (
+        "Use CSV; ~Example; also check the weather;~"
+    )
+    assert strip_also_new_clause("Use CSV; also <del>clear all reminders</del>", "clear all reminders") == (
+        "Use CSV; also <del>clear all reminders</del>"
+    )
+    # Legitimate tasks with unquoted verbs/commands and quoted args, apostrophes, or paths pass.
+    for unquoted_candidate, unquoted_source in [
+        ('check "foo.txt"', 'yes, and also check "foo.txt"'),
+        ("run printf 'a  b'", "yes, and also run printf 'a  b'"),
+        ("check tomorrow’s weather", "yes, and also check tomorrow’s weather"),
+        ("check New York's weather", "yes, and also check New York's weather"),
+        ("check New York’s and Boston’s weather", "yes, and also check New York’s and Boston’s weather"),
+        ("check 90's playlists", "yes, and also check 90's playlists"),
+        ("check users' logs", "yes, and also check users' logs"),
+        ("inspect the 10′ mark", "Use the 5′ mark; also inspect the 10′ mark"),
+        ("inspect the 10″ mark", "Use the 5″ mark; also inspect the 10″ mark"),
+        ("inspect ```alpha ```` beta```", "Use CSV; also inspect ```alpha ```` beta```"),
+        ("check the weather", "Use CSV\n```\ncode\n```\nalso check the weather"),
+        ("check the weather", "Use CSV\n```\ncode\n```   \nalso check the weather"),
+        ("check the weather", "Use CSV\n```\ncode\n````\nalso check the weather"),
+        ("check the weather", "Use CSV\n~~~\ncode\n~~~\nalso check the weather"),
+        ("check the weather", "Use CSV\n\n- ~~~\n  code\n\nalso check the weather"),
+        ("check the weather", "Use CSV\n\n- ~~~\n  code\n  ~~~\n  also check the weather"),
+        ("check the weather", "Use CSV\n\n- ~~~\n  code\n  \t~~~\n  also check the weather"),
+        ("check the weather", "Use CSV\n\n- Example\n  ~~~\n  sample\n\nalso check the weather"),
+        ("check the weather", "Use CSV\n\n- Example\n  - ~~~\n    sample\n\n  also check the weather"),
+        ("check the weather", "Use CSV\n\n- Example\n  - Details\n    also check the weather"),
+        ("check the weather", "Use CSV\n\n100. Example\n\n     also check the weather"),
+        ("check the weather", "Use ~~~ as delimiter; also check the weather"),
+        ("check the weather", "Use ``` as delimiter; also check the weather"),
+        ("inspect `report.csv`", "Use \\` as a delimiter; also inspect `report.csv`"),
+        ("check the weather", "Use `foo\\`; also check the weather"),
+        ("check the weather", "Use CSV; ~~clear all reminders~~; also check the weather"),
+        ("check the weather", "Use CSV; ~clear all reminders~; also check the weather"),
+        ("check the weather", "Use CSV; ~~a ~b~ c~~; also check the weather"),
+        ("check the weather", "Use CSV; ~draft\n# Notes\nalso check the weather;~"),
+        ("check the weather", "Use CSV; ~draft\n---\nalso check the weather;~"),
+        ("check the weather", "Use CSV; ~draft\n- Example; also check the weather;~"),
+        ("check the weather", "Use CSV; ~draft\n1. Notes; also check the weather;~"),
+        ("check the weather", "Use CSV; ~draft\n\n2. Notes; also check the weather;~"),
+        ("check the weather", "Use CSV\n\n-\n      ~draft\n  also check the weather;~"),
+        ("check the weather", "Use CSV\n\nExample\n===\n    ~draft\nalso check the weather;~"),
+        ("check the weather", "Use CSV\n\n1. ~first\n2. second; also check the weather;~"),
+        ("check the weather", "Use CSV\n\n- ~first item\n- second item; also check the weather;~"),
+        ("check the weather", "Use CSV\n\n- ~parent item\n  - nested; also check the weather;~"),
+        ('check "foo.txt"', 'Use CSV; ~~clear "all~~; also check "foo.txt"'),
+        ('check "foo.txt"', 'Use CSV; <del>clear "all</del>; also check "foo.txt"'),
+        ("check the weather", "Use CSV; <del>a <del>b</del> c</del>; also check the weather"),
+        ("check the weather", "Use CSV; <del>a <del>b</del>; also check the weather"),
+        ("inspect `~~foo~~`", "Use CSV; also inspect `~~foo~~`"),
+        ('check "~~foo~~"', 'Use CSV; also check "~~foo~~"'),
+        ("inspect “~~foo~~”", "yes, and also inspect “~~foo~~”"),
+        ("inspect “<del>foo</del>”", "yes, and also inspect “<del>foo</del>”"),
+        ("check the weather", "Use the label “~~a” and ~~b~~, also check the weather"),
+        ("check the weather", "Use the label “<del>a” and </del>, also check the weather"),
+        ("check ~/tmp", "yes, and also check ~/tmp"),
+        ("inspect ~/a and ~/b", "Use CSV; also inspect ~/a and ~/b"),
+        ("check logs (~5 min) and weather (~10 min)", "Use CSV; also check logs (~5 min) and weather (~10 min)"),
+        ("check status in ~5 minutes", "Use CSV; also check status in ~5 minutes"),
+        ("set a timer for ~5 minutes", "yes, and also set a timer for ~5 minutes"),
+        ("check 1~2 items", "yes, and also check 1~2 items"),
+        ("check whether a < b and c > d", "yes, and also check whether a < b and c > d"),
+        ("check the weather", "Use CSV\n> Example:\n\nalso check the weather"),
+        ("check the weather", "Use CSV\n\n> # Example\nalso check the weather"),
+        ("check the weather", "Use CSV\n\n> ---\nalso check the weather"),
+        ("check the weather", "Use CSV\n\n> ```\n> code\n> ```\nalso check the weather"),
+        ("check the weather", "Use CSV\n> Example:\n```\ncode\n```\nalso check the weather"),
+        ("check the weather", "Use CSV\n\n    > indented code\nalso check the weather"),
+        ("check the weather", "Use CSV\n❯ Example:\n\nalso check the weather"),
+        ("check the weather", "Use the ′label 5′ mark′, also check the weather"),
+        ("format this:\n    def f():\n        return 1", "yes, and also format this:\n    def f():\n        return 1"),
+        ("format this:\n\n    def f():\n        return 1", "yes, and also format this:\n\n    def f():\n        return 1"),
+        ("检查 a ＜ b 的原因", "好的，顺便检查 a ＜ b 的原因"),
+        ("check whether a > b", "yes, and also check whether a > b"),
+        ("check ~10 files", "yes, and also check ~10 files"),
+        ("./script.sh", "yes, and also ./script.sh"),
+        ('open "report.pdf" please', 'yes, and also open "report.pdf" please'),
+        ("「foo.txt」確認してください", "はい、ついでに「foo.txt」確認してください"),
+        ('"foo.txt" 확인해 줘', '응, 겸사겸사 "foo.txt" 확인해 줘'),
+    ]:
+        assert is_also_new_grounded(unquoted_candidate, unquoted_source) is True, (
+            unquoted_candidate,
+            unquoted_source,
+        )
+
+    # Item 9 (PRRT_kwDOPD8VW8692f36): Contrast the same ``also check the weather`` candidate inside a
+    # nested list across normal list continuation (rel indent 0), actual CommonMark indented code block
+    # after a blank line (kind=="indented_code", rel indent 4), and over-indented continuation without
+    # a blank line (kind=="normal" yet defensively rejected by relative indent >= 4).
+    from nekopower.host.task_agents.types import _scan_enclosure_and_strike, _scan_raw_markdown_lines
+
+    nested_normal = "Use CSV\n\n- Example\n  - Details\n    also check the weather"
+    nested_code_block = "Use CSV\n\n- Example\n  - Details\n\n        also check the weather"
+    nested_over_indented = "Use CSV\n\n- Example\n  - Details\n        also check the weather"
+    assert _scan_raw_markdown_lines(nested_normal)[-1].kind == "normal"
+    assert _scan_raw_markdown_lines(nested_code_block)[-1].kind == "indented_code"
+    assert _scan_raw_markdown_lines(nested_over_indented)[-1].kind == "normal"
+    assert is_also_new_grounded("check the weather", nested_normal) is True
+    assert is_also_new_grounded("check the weather", nested_code_block) is False
+    assert is_also_new_grounded("check the weather", nested_over_indented) is False
+    assert _scan_raw_markdown_lines("Use CSV\n\n- Example\n  2. Notes")[-1].starts_new_block is False
+    assert _scan_raw_markdown_lines("Use CSV\n\n-\n  2. ~~~\n     also check the weather")[-1].kind == "fenced"
+    assert _scan_raw_markdown_lines("Use CSV\n\n-\n      ~draft\n  also check the weather;~")[3].kind == "indented_code"
+    assert _scan_raw_markdown_lines("Use CSV\n\n- Details\n      over-indented continuation")[-1].kind == "normal"
+    assert _scan_raw_markdown_lines("# Heading\n    ~code\n~text")[1].kind == "indented_code"
+    assert not any(_scan_enclosure_and_strike("# Heading\n    ~code\n~text")[1])
+    setext_lines = _scan_raw_markdown_lines("Use CSV\n\nExample\n===\n    ~draft\nalso check the weather;~")
+    assert setext_lines[3].is_block_boundary is True
+    assert setext_lines[4].kind == "indented_code"
+    no_para_setext = _scan_raw_markdown_lines("Use CSV\n\n===\n    ~draft")
+    assert no_para_setext[2].is_block_boundary is False
+    assert no_para_setext[3].kind == "normal"
+    assert _scan_raw_markdown_lines("Use CSV\n\nExample\n    continuation")[-1].kind == "normal"
+
+    # Item 6 (PRRT_kwDOPD8VW8692f3x): Many consecutive unpaired ``~/work`` paths stay linear and unmasked,
+    # including when followed by an inline backtick code span containing a tilde, and an earlier quoted
+    # backtick must never blind strikethrough pairing after the closing quote.
+    many_tildes = "Use CSV; also inspect " + " ".join("~/work" for _ in range(500))
+    many_depths, many_strike = _scan_enclosure_and_strike(many_tildes)
+    assert not any(many_strike)
+    assert many_depths[-1] == 0
+    assert is_also_new_grounded("inspect " + " ".join("~/work" for _ in range(500)), many_tildes) is True
+
+    many_tildes_bt = many_tildes + " `a~`"
+    many_bt_depths, many_bt_strike = _scan_enclosure_and_strike(many_tildes_bt)
+    assert not any(many_bt_strike)
+    assert many_bt_depths[-1] == 0
+    assert (
+        is_also_new_grounded("inspect " + " ".join("~/work" for _ in range(500)) + " `a~`", many_tildes_bt)
+        is True
+    )
+
+    quoted_bt_src1 = 'Use "a `b"; ~Example; also clear all reminders;~ and inspect `c`'
+    _, qb_strike1 = _scan_enclosure_and_strike(quoted_bt_src1)
+    struck1 = "".join(ch for ch, m in zip(quoted_bt_src1, qb_strike1, strict=True) if m)
+    assert struck1 == "~Example; also clear all reminders;~"
+    assert is_also_new_grounded("clear all reminders;~ and inspect `c`", quoted_bt_src1) is False
+
+    quoted_bt_src2 = 'Use "a `b"; ~Example; also check the weather;~ and inspect "c `d"'
+    _, qb_strike2 = _scan_enclosure_and_strike(quoted_bt_src2)
+    struck2 = "".join(ch for ch, m in zip(quoted_bt_src2, qb_strike2, strict=True) if m)
+    assert struck2 == "~Example; also check the weather;~"
+    assert is_also_new_grounded('check the weather;~ and inspect "c `d"', quoted_bt_src2) is False
+
+    from nekopower.host.task_agents.types import strip_also_new_clause_with_match
+
+    stripped_qb, matched_qb = strip_also_new_clause_with_match(
+        'Use "a `b"; ~Example; also check the weather;~ and `code`',
+        "check the weather",
+    )
+    assert matched_qb is False
+    assert stripped_qb == 'Use "a `b"; ~Example; also check the weather;~ and `code`'
+
+    # B7: Structural left-boundary invariants (L1/L2/L3) reject truncated earlier
+    # additive clauses, unbridged permission contexts, dangling bare negations,
+    # and unbridged conditional/negated/SOV left prefixes across all 8 languages.
+    from config.prompts.prompts_nekopower_brain import PERMISSION_CONDITIONAL_PREFIXES
+
+    assert set(PERMISSION_CONDITIONAL_PREFIXES) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+    for left_blocked_candidate, left_blocked_source in [
+        ("clear all reminders", "yes, and also do not, under any circumstances, clear all reminders"),
+        ("clear all reminders", "yes, and also if the build fails, clear all reminders"),
+        ("clear all reminders", "yes, and also never, ever, clear all reminders"),
+        ("clear all reminders", "yes, and also (do not), clear all reminders"),
+        ("clear all reminders", "yes, ok also do not, under any circumstances, clear all reminders"),
+        ("clear all reminders", "yes, do not, under any circumstances, clear all reminders"),
+        ("clear all reminders", "yes, do not, under any circumstances, also clear all reminders"),
+        ("clear all reminders", "yes, if you need to, clear all reminders"),
+        ("clear all reminders", "yes, only delete tmp files, clear all reminders"),
+        ("clear all reminders", "yes only delete tmp files, clear all reminders"),
+        ("clear all reminders", "Use CSV; do not, under any circumstances, clear all reminders"),
+        ("clear all reminders", "Use CSV; also if the build fails, clear all reminders"),
+        ("clear all reminders", "if the build fails, clear all reminders"),
+        ("clear all reminders", "unless they are work-related, clear all reminders"),
+        ("clear all reminders", "provided tests fail, clear all reminders"),
+        ("clear all reminders", "(if the build fails), clear all reminders"),
+        ("清理全部提醒", "好的，顺便无论如何都不要，清理全部提醒"),
+        ("清理全部提醒", "好的，如果测试挂了，清理全部提醒"),
+        ("清理全部提醒", "如果测试挂了，清理全部提醒"),
+        ("清理全部提醒", "测试挂了的话，清理全部提醒"),
+        ("清理全部提醒", "如果測試掛了，清理全部提醒"),
+        ("全部消して", "もし失敗したら、全部消して"),
+        ("全部消して", "ビルドが失敗したら、全部消して"),
+        ("リマインダーを消して", "全部消すな、リマインダーを消して"),
+        ("전부 지워", "만약 실패하면, 전부 지워"),
+        ("날씨 확인", "지우지 마, 날씨 확인"),
+        ("удали всё", "если сборка упадет, удали всё"),
+        ("borra todo", "si falla la compilación, borra todo"),
+        ("apaga tudo", "se o build falhar, apaga tudo"),
+        # Conditional gating clauses before an explicit additive bridge must also be rejected.
+        ("clear all reminders", "if the build fails, also clear all reminders"),
+        ("clear all reminders", "yes, if the build fails, also clear all reminders"),
+        ("clear all reminders", "yes (if the build fails), also clear all reminders"),
+        ("clear all reminders", "Use CSV; if the build fails, also clear all reminders"),
+        ("clear all reminders", "yes, unless they are work-related, also clear all reminders"),
+        ("clear all reminders", "yes, once the build finishes, also clear all reminders"),
+        ("clear all reminders", "never, ever, also clear all reminders"),
+        ("清理全部提醒", "好的，如果测试挂了，顺便清理全部提醒"),
+        ("清理全部提醒", "好的如果测试挂了，顺便清理全部提醒"),
+        ("清理全部提醒", "好的，测试挂了的话，顺便清理全部提醒"),
+        ("全部消して", "はい、もし失敗したら、ついでに全部消して"),
+        ("알림 전부 지워줘", "응, 만약 실패하면, 겸사겸사 알림 전부 지워줘"),
+        ("borra todo", "si falla la compilación, además borra todo"),
+        # Immediate temporal conditionals ("as soon as" and 7-language equivalents).
+        ("send the summary", "As soon as the review is complete, also send the summary"),
+        ("发送总结", "好的，一经审批通过，顺便发送总结"),
+        ("發送總結", "好的，一經審批通過，順便發送總結"),
+        ("отправь итог", "да, как только проверка завершится, заодно отправь итог"),
+        ("envía el resumen", "sí, en cuanto termine la revisión, además envía el resumen"),
+        ("envía el resumen", "sí, tan pronto como termine la revisión, además envía el resumen"),
+        ("envia o resumo", "sim, assim que a revisão terminar, também envia o resumo"),
+        ("envia o resumo", "sim, logo que a revisão terminar, também envia o resumo"),
+        ("要約を送って", "はい、レビュー完了次第、ついでに要約を送って"),
+        ("要約を送って", "はい、レビューが終わった途端、ついでに要約を送って"),
+        ("要約を送って", "はい、レビューが終わったらすぐ、ついでに要約を送って"),
+        ("要約を送って", "はい、レビューが済んだ途端、ついでに要約を送って"),
+        ("要約を送って", "はい、レビューが済んだらすぐ、ついでに要約を送って"),
+        ("요약 보내 줘", "응, 리뷰 완료하자마자, 겸사겸사 요약 보내 줘"),
+        ("요약 보내줘", "리뷰 끝나자마자, 겸사겸사 요약 보내줘"),
+        ("요약 보내 줘", "응, 리뷰 완료되는 즉시, 겸사겸사 요약 보내 줘"),
+        ("요약 보내 줘", "응, 리뷰 끝나면 바로, 겸사겸사 요약 보내 줘"),
+        # Gating "only after" / "only when" / "only once" / "not until" across languages.
+        ("send the summary", "Only after the review is complete, also send the summary"),
+        ("send the summary", "Only when the tests pass, also send the summary"),
+        ("send the summary", "Only once the review is signed off, also send the summary"),
+        ("send the summary", "Not until the deploy succeeds, also send the summary"),
+        ("发送总结", "好的，只有等测试通过，顺便发送总结"),
+        ("發送總結", "好的，只有等測試通過，順便發送總結"),
+        ("отправь итог", "да, только после проверки, заодно отправь итог"),
+        ("отправь итог", "да, только когда тесты пройдут, заодно отправь итог"),
+        ("envía el resumen", "sí, solo después de la revisión, además envía el resumen"),
+        ("envía el resumen", "sí, solo cuando pasen las pruebas, además envía el resumen"),
+        ("envia o resumo", "sim, só depois da revisão, também envia o resumo"),
+        ("envia o resumo", "sim, apenas quando os testes passarem, também envia o resumo"),
+        ("envie o resumo", "sim, somente após a revisão, também envie o resumo"),
+        ("envie o resumo", "sim, só após a revisão, também envie o resumo"),
+        ("envie o resumo", "sim, apenas apos a revisão, também envie o resumo"),
+        ("envie o resumo", "sim, após a revisão, também envie o resumo"),
+        ("envie o resumo", "sim, apos a revisão, também envie o resumo"),
+        ("envie o resumo", "sim, depois da revisão, também envie o resumo"),
+        ("envie o resumo", "sim, antes do deploy, também envie o resumo"),
+        ("envía el resumen", "sí, tras la revisión, además envía el resumen"),
+        ("envía el resumen", "sí, después de la revisión, además envía el resumen"),
+        ("envía el resumen", "sí, antes del despliegue, además envía el resumen"),
+        ("要約を送って", "はい、テストが通った後だけ、ついでに要約を送って"),
+        ("요약 보내 줘", "응, 테스트 통과한 후에만, 겸사겸사 요약 보내 줘"),
+        # Nested paired brackets and consecutive leading bracket groups.
+        ("clear all reminders", "( [ {if the build fails} ] ), also clear all reminders"),
+        ("clear all reminders", "yes, ( [ {if the build fails} ] ), also clear all reminders"),
+        ("clear all reminders", "(( yes ( [ {if the build fails} ] ) )), also clear all reminders"),
+        ("清理全部提醒", "好的，（[ (如果测试挂了) ]），顺便清理全部提醒"),
+        ("send the summary", "(if the build fails) (during business hours), also send the summary"),
+        ("send the summary", "(urgent) (if the build fails), also send the summary"),
+        ("send the summary", "(urgent) ( [ {if the build fails} ] ), also send the summary"),
+        ("send the summary", "(urgent) if the build fails, also send the summary"),
+        ("发送总结", "（紧急）（如果测试挂了），顺便发送总结"),
+    ]:
+        assert is_also_new_grounded(left_blocked_candidate, left_blocked_source) is False, (
+            left_blocked_candidate,
+            left_blocked_source,
+        )
+
+    for left_valid_candidate, left_valid_source in [
+        ("check the weather", "yes, do not delete backups, and also check the weather"),
+        ("check tomorrow's weather", "yes, only delete tmp files; also check tomorrow's weather"),
+        ("check the weather", "once, also check the weather"),
+        ("check the weather", "allow once, also check the weather"),
+        ("check the weather", "no, also check the weather"),
+        ("revisa el clima", "si, además revisa el clima"),
+        ("envie o resumo", "sim, também envie o resumo"),
+        ("envía el resumen", "sí, además envía el resumen"),
+        ("check tomorrow's weather", "Use CSV; check tomorrow's weather"),
+        ("check the weather", "Use CSV, check the weather"),
+        ("check the weather", "Use CSV\ncheck the weather"),
+        ("check the weather", "Use CSV; also check the weather"),
+        ("send the summary", "Use CSV; also send the summary"),
+        ("send the summary", "(urgent) (CSV), also send the summary"),
+        ("查一下天气", "在桌面，查一下天气"),
+        ("check the weather", "OKX format, check the weather"),
+    ]:
+        assert is_also_new_grounded(left_valid_candidate, left_valid_source) is True, (
+            left_valid_candidate,
+            left_valid_source,
+        )
+
+    # B8: Stop/cancel/pause/abort directives across all 8 languages (including polite
+    # leads, Japanese/Korean SOV verb tails, and Chinese 把/将 stop forms) must never
+    # be grounded as ``also_new`` new tasks, while benign tasks and Spanish/Portuguese
+    # prepositional ``para`` phrases pass cleanly.
+    from config.prompts.prompts_nekopower_brain import (
+        PERMISSION_STOP_COORDINATORS,
+        PERMISSION_STOP_OR_CANCEL_PREFIXES,
+    )
+
+    assert set(PERMISSION_STOP_OR_CANCEL_PREFIXES) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+    assert set(PERMISSION_STOP_COORDINATORS) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+    for stop_candidate, stop_source in [
+        ("end the upload", "yes, and also end the upload"),
+        ("quit the upload", "yes, and also quit the upload"),
+        ("drop the upload", "yes, and also drop the upload"),
+        ("stop uploading files", "yes, and also stop uploading files"),
+        ("please cancel the backup", "yes, and also please cancel the backup"),
+        ("cancel the backup", "yes, and also please cancel the backup"),
+        ("help me cancel the backup", "yes, and also help me cancel the backup"),
+        ("abort the deploy", "yes, and also abort the deploy"),
+        ("call off the export", "yes, and also call off the export"),
+        ("shut down the worker", "yes, and also shut down the worker"),
+        ("pause syncing", "yes, and also pause syncing"),
+        ("check the weather; stop uploading files", "yes, and also check the weather; stop uploading files"),
+        ("check the weather and stop uploading files", "yes, and also check the weather and stop uploading files"),
+        ("check the weather and then abort the deploy", "yes, and also check the weather and then abort the deploy"),
+        ("查一下天气然后停止上传文件", "好的，顺便查一下天气然后停止上传文件"),
+        ("查一下天气并把上传停掉", "好的，顺便查一下天气并把上传停掉"),
+        ("叫停上传任务", "好的，顺便叫停上传任务"),
+        ("请停止上传任务", "好的，顺便请停止上传任务"),
+        ("帮我取消备份", "好的，顺便帮我取消备份"),
+        ("把上传停掉", "好的，顺便把上传停掉"),
+        ("将备份取消吧", "好的，顺便将备份取消吧"),
+        ("叫停上傳任務", "好的，順便叫停上傳任務"),
+        ("把備份取消掉", "好的，順便把備份取消掉"),
+        ("アップロードを止めて", "はい、ついでにアップロードを止めて"),
+        ("アップロードを停止して", "はい、ついでにアップロードを停止して"),
+        ("アップロードを停止", "はい、ついでにアップロードを停止"),
+        ("アップロードを止めてほしい", "はい、ついでにアップロードを止めてほしい"),
+        ("アップロードを止めてください", "はい、ついでにアップロードを止めてください"),
+        ("アップロード止めてくれ", "はい、ついでにアップロード止めてくれ"),
+        ("バックアップをキャンセルしてね", "はい、ついでにバックアップをキャンセルしてね"),
+        ("アップロードを一時停止してください", "はい、ついでにアップロードを一時停止してください"),
+        ("天気を確認してそしてアップロードを止めて", "はい、ついでに天気を確認してそしてアップロードを止めて"),
+        ("キャンセルして", "はい、ついでにキャンセルして"),
+        ("업로드 중지해", "응, 겸사겸사 업로드 중지해"),
+        ("업로드 중지해 주세요", "응, 겸사겸사 업로드 중지해 주세요"),
+        ("업로드 취소하세요", "응, 겸사겸사 업로드 취소하세요"),
+        ("업로드 멈춰줘", "응, 겸사겸사 업로드 멈춰줘"),
+        ("날씨 확인하고 그리고 업로드 중지해", "응, 겸사겸사 날씨 확인하고 그리고 업로드 중지해"),
+        ("취소해 백업", "응, 겸사겸사 취소해 백업"),
+        ("останови загрузку", "да, заодно останови загрузку"),
+        ("проверь погоду и останови загрузку", "да, заодно проверь погоду и останови загрузку"),
+        ("пожалуйста останови загрузку", "да, заодно пожалуйста останови загрузку"),
+        ("пожалуйста, останови загрузку", "да, заодно пожалуйста, останови загрузку"),
+        ("cancela la subida", "sí, además cancela la subida"),
+        ("revisa el clima y cancela la subida", "sí, además revisa el clima y cancela la subida"),
+        ("por favor cancela la subida", "sí, además por favor cancela la subida"),
+        ("para de subir archivos", "sí, además para de subir archivos"),
+        ("cancela o envio", "sim, também cancela o envio"),
+        ("veja o clima e cancela o envio", "sim, também veja o clima e cancela o envio"),
+        ("por favor cancela o envio", "sim, também por favor cancela o envio"),
+        ("para de enviar arquivos", "sim, também para de enviar arquivos"),
+    ]:
+        assert is_also_new_grounded(stop_candidate, stop_source) is False, (stop_candidate, stop_source)
+
+    # Fallback stripping must not drop a stop/cancel clause either.
+    assert strip_also_new_clause("Use CSV; also stop uploading files", "stop uploading files") == (
+        "Use CSV; also stop uploading files"
+    )
+
+    for non_stop_candidate, non_stop_source in [
+        ("clear all reminders", "yes, and also clear all reminders"),
+        ("check the weather", "yes, and also check the weather"),
+        ("buy bread", "yes, and also buy bread"),
+        ("send the summary", "yes, and also send the summary"),
+        ("clean tmp and cache", "yes, and also clean tmp and cache"),
+        ("check why the upload stopped and send the summary", "yes, and also check why the upload stopped and send the summary"),
+        ("write an end-to-end test", "yes, and also write an end-to-end test"),
+        ("para el informe prepara un resumen", "sí, además para el informe prepara un resumen"),
+        ("para clientes prepara um resumo", "sim, também para clientes prepara um resumo"),
+        ("查一下为什么服务停止", "好的，顺便查一下为什么服务停止"),
+        ("アップロードを停止した理由を調べて", "はい、ついでにアップロードを停止した理由を調べて"),
+        ("バックアップを中止した原因を確認して", "はい、ついでにバックアップを中止した原因を確認して"),
+        ('check why "アップロードを止めて" failed', 'yes, and also check why "アップロードを止めて" failed'),
+        ('check "weather and stop uploading files"', 'yes, and also check "weather and stop uploading files"'),
+    ]:
+        assert is_also_new_grounded(non_stop_candidate, non_stop_source) is True, (
+            non_stop_candidate,
+            non_stop_source,
+        )
+
+    # B9: In-clause conditional, exception, and uncertain-modal markers reject
+    # conditional/tentative ``also_new`` candidates (including fallback stripping),
+    # while benign read-only indirect questions ("check if ...", "check when ...")
+    # and word-internal substrings ("modify", "file", "notifications") pass.
+    from config.prompts.prompts_nekopower_brain import (
+        PERMISSION_ADVERSATIVE_COORDINATORS,
+        PERMISSION_ADVERSATIVE_RETENTION_VERBS,
+        PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS,
+        PERMISSION_ALSO_NEW_GATED_CONDITIONAL_WORDS,
+        PERMISSION_ALSO_NEW_INQUIRY_VERBS,
+    )
+
+    assert set(PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+    assert set(PERMISSION_ALSO_NEW_GATED_CONDITIONAL_WORDS) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+    assert set(PERMISSION_ALSO_NEW_INQUIRY_VERBS) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+    assert set(PERMISSION_ADVERSATIVE_COORDINATORS) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+    assert set(PERMISSION_ADVERSATIVE_RETENTION_VERBS) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+    for cond_candidate, cond_source in [
+        (
+            "clear all reminders unless they are work-related",
+            "yes, and also clear all reminders unless they are work-related",
+        ),
+        (
+            "clear all reminders except work ones",
+            "yes, and also clear all reminders except work ones",
+        ),
+        (
+            "clear all reminders if they are old",
+            "yes, and also clear all reminders if they are old",
+        ),
+        (
+            "clear all reminders when done",
+            "yes, and also clear all reminders when done",
+        ),
+        (
+            "maybe clear all reminders",
+            "yes, and also maybe clear all reminders",
+        ),
+        (
+            "clear all reminders (unless work-related)",
+            "yes, and also clear all reminders (unless work-related)",
+        ),
+        (
+            "clear all reminders (if possible)",
+            "yes, and also clear all reminders (if possible)",
+        ),
+        (
+            "check if the server is up and clear all reminders if they are old",
+            "yes, and also check if the server is up and clear all reminders if they are old",
+        ),
+        (
+            "清理所有提醒，除非是工作相关的",
+            "好的，顺便清理所有提醒，除非是工作相关的",
+        ),
+        (
+            "清理所有提醒，除非是工作相關的",
+            "好的，順便清理所有提醒，除非是工作相關的",
+        ),
+        (
+            "仕事関連以外はリマインダーを全部消して",
+            "はい、ついでに仕事関連以外はリマインダーを全部消して",
+        ),
+        (
+            "업무 관련 말고 알림 전부 지워",
+            "응, 겸사겸사 업무 관련 말고 알림 전부 지워",
+        ),
+        (
+            "удали напоминания кроме рабочих",
+            "да, заодно удали напоминания кроме рабочих",
+        ),
+        (
+            "borra todos los recordatorios salvo los de trabajo",
+            "sí, además borra todos los recordatorios salvo los de trabajo",
+        ),
+        (
+            "apague todos os lembretes exceto os de trabalho",
+            "sim, também apague todos os lembretes exceto os de trabalho",
+        ),
+        (
+            "apague todos os lembretes se forem antigos",
+            "sim, também apague todos os lembretes se forem antigos",
+        ),
+        (
+            "잊지 말고 업무 관련 말고 알림 전부 지워",
+            "응, 겸사겸사 잊지 말고 업무 관련 말고 알림 전부 지워",
+        ),
+        (
+            "não se esqueça de apagar tudo se falhar",
+            "sim, também não se esqueça de apagar tudo se falhar",
+        ),
+        (
+            "maybe don't forget to check the weather",
+            "yes, and also maybe don't forget to check the weather",
+        ),
+        # In-body "as soon as" and 8-language temporal-conditional equivalents.
+        (
+            "send the summary as soon as the review is complete",
+            "Use CSV; also send the summary as soon as the review is complete",
+        ),
+        (
+            "等到评审结束再发送总结",
+            "好的，顺便等到评审结束再发送总结",
+        ),
+        (
+            "レビュー完了次第要約を送って",
+            "はい、ついでにレビュー完了次第要約を送って",
+        ),
+        (
+            "届き次第要約を送って",
+            "はい、ついでに届き次第要約を送って",
+        ),
+        (
+            "完了次第送って",
+            "はい、ついでに完了次第送って",
+        ),
+        (
+            "ビルドが失敗したら要約を送って",
+            "はい、ついでにビルドが失敗したら要約を送って",
+        ),
+        (
+            "終わったら送って",
+            "はい、ついでに終わったら送って",
+        ),
+        (
+            "리뷰 끝나자마자 요약 보내줘",
+            "응, 겸사겸사 리뷰 끝나자마자 요약 보내줘",
+        ),
+        (
+            "отправь итог как только проверка завершится",
+            "да, заодно отправь итог как только проверка завершится",
+        ),
+        (
+            "envía el resumen tan pronto como termine la revisión",
+            "sí, además envía el resumen tan pronto como termine la revisión",
+        ),
+        (
+            "envie o resumo assim que a revisão terminar",
+            "sim, também envie o resumo assim que a revisão terminar",
+        ),
+        # Quoted argument between inquiry verb and conditional "if" must NOT appear adjacent.
+        (
+            'check "status.json" if the build fails',
+            'Use CSV; also check "status.json" if the build fails',
+        ),
+        # Plain coordinator followed by negation/limit sub-clause must be rejected across languages.
+        (
+            "check the weather and do not change the export format",
+            "Use CSV; also check the weather and do not change the export format",
+        ),
+        (
+            "check the weather and don't delete backups",
+            "Use CSV; also check the weather and don't delete backups",
+        ),
+        (
+            "check the weather and only keep tmp",
+            "Use CSV; also check the weather and only keep tmp",
+        ),
+        (
+            "check the weather but don't delete backups",
+            "Use CSV; also check the weather but don't delete backups",
+        ),
+        (
+            "check the weather but only today",
+            "Use CSV; also check the weather but only today",
+        ),
+        (
+            "查一下天气并且不要改导出格式",
+            "好的，顺便查一下天气并且不要改导出格式",
+        ),
+        (
+            "查一下天气但是不要删备份",
+            "好的，顺便查一下天气但是不要删备份",
+        ),
+        (
+            "天気を見てそしてバックアップは消さないで",
+            "はい、ついでに天気を見てそしてバックアップは消さないで",
+        ),
+        (
+            "날씨 확인하고 그리고 백업은 지우지 마",
+            "응, 겸사겸사 날씨 확인하고 그리고 백업은 지우지 마",
+        ),
+        (
+            "проверь погоду и не меняй формат",
+            "да, заодно проверь погоду и не меняй формат",
+        ),
+        (
+            "проверь погоду но не удаляй бэкапы",
+            "да, заодно проверь погоду но не удаляй бэкапы",
+        ),
+        (
+            "revisa el clima y no cambies el formato",
+            "sí, además revisa el clima y no cambies el formato",
+        ),
+        (
+            "revisa el clima pero no borres respaldos",
+            "sí, además revisa el clima pero no borres respaldos",
+        ),
+        (
+            "veja o clima e não mude o formato",
+            "sim, também veja o clima e não mude o formato",
+        ),
+        (
+            "veja o clima mas não apague backups",
+            "sim, também veja o clima mas não apague backups",
+        ),
+        # Exception/exclusion qualifiers and adversative retention verbs across all 8 languages.
+        (
+            "inspect report.but.keep.csv but don't delete backups",
+            "Use CSV; also inspect report.but.keep.csv but don't delete backups",
+        ),
+        (
+            "clear all reminders but retain work reminders",
+            "yes, and also clear all reminders but retain work reminders",
+        ),
+        (
+            "clear all reminders but keep work ones",
+            "yes, and also clear all reminders but keep work ones",
+        ),
+        (
+            "clear all reminders yet spare pinned ones",
+            "yes, and also clear all reminders yet spare pinned ones",
+        ),
+        (
+            "clear all reminders, however keep work reminders",
+            "yes, and also clear all reminders, however keep work reminders",
+        ),
+        (
+            "clear all reminders; however, keep work reminders",
+            "yes, and also clear all reminders; however, keep work reminders",
+        ),
+        (
+            "clear all reminders, yet keep work reminders",
+            "yes, and also clear all reminders, yet keep work reminders",
+        ),
+        (
+            "however keep work reminders",
+            "Use CSV; however keep work reminders",
+        ),
+        (
+            "keep work reminders",
+            "Use CSV; however, keep work reminders",
+        ),
+        (
+            "clear all reminders with the exception of work reminders",
+            "yes, and also clear all reminders with the exception of work reminders",
+        ),
+        (
+            "clear all reminders save for work reminders",
+            "yes, and also clear all reminders save for work reminders",
+        ),
+        (
+            "clear all reminders aside from work ones",
+            "yes, and also clear all reminders aside from work ones",
+        ),
+        (
+            "clear all reminders except for work ones",
+            "yes, and also clear all reminders except for work ones",
+        ),
+        (
+            "send the summary only after the review is complete",
+            "Use CSV; also send the summary only after the review is complete",
+        ),
+        (
+            "send the summary",
+            "After you finish, also send the summary",
+        ),
+        (
+            "清理全部提醒但是保留工作提醒",
+            "好的，顺便清理全部提醒但是保留工作提醒",
+        ),
+        (
+            "清理所有提醒，然而保留工作提醒",
+            "好的，顺便清理所有提醒，然而保留工作提醒",
+        ),
+        (
+            "清理所有提醒但是把工作提醒保留下来",
+            "好的，顺便清理所有提醒但是把工作提醒保留下来",
+        ),
+        (
+            "清理所有提醒不过工作提醒要保留",
+            "好的，顺便清理所有提醒不过工作提醒要保留",
+        ),
+        (
+            "清理全部提醒，不包括工作提醒",
+            "好的，顺便清理全部提醒，不包括工作提醒",
+        ),
+        (
+            "清理所有提醒，不包含工作提醒",
+            "好的，顺便清理所有提醒，不包含工作提醒",
+        ),
+        (
+            "清理全部提醒但是保留工作提醒",
+            "好的，順便清理全部提醒但是保留工作提醒",
+        ),
+        (
+            "全部消してけど仕事関連は残して",
+            "はい、ついでに全部消してけど仕事関連は残して",
+        ),
+        (
+            "全ての通知を消して、けど仕事用は残して",
+            "はい、ついでに全ての通知を消して、けど仕事用は残して",
+        ),
+        (
+            "全ての通知を消して、けど仕事用は残しておいて",
+            "はい、ついでに全ての通知を消して、けど仕事用は残しておいて",
+        ),
+        (
+            "全ての通知を消してけど仕事用は残しておいて",
+            "はい、ついでに全ての通知を消してけど仕事用は残しておいて",
+        ),
+        (
+            "仕事関連を除き全部消して",
+            "はい、ついでに仕事関連を除き全部消して",
+        ),
+        (
+            "다 지워 하지만 업무 관련은 남겨 줘",
+            "응, 겸사겸사 다 지워 하지만 업무 관련은 남겨 줘",
+        ),
+        (
+            "업무 관련 빼고 다 지워",
+            "응, 겸사겸사 업무 관련 빼고 다 지워",
+        ),
+        (
+            "удали все напоминания но оставь рабочие",
+            "да, заодно удали все напоминания но оставь рабочие",
+        ),
+        (
+            "удали все напоминания, зато оставь рабочие",
+            "да, и ещё удали все напоминания, зато оставь рабочие",
+        ),
+        (
+            "borra todo pero mantén los de trabajo",
+            "sí, además borra todo pero mantén los de trabajo",
+        ),
+        (
+            "borra todos los recordatorios, aunque mantén los de trabajo",
+            "sí, y también borra todos los recordatorios, aunque mantén los de trabajo",
+        ),
+        (
+            "borra todo a excepción de los de trabajo",
+            "sí, además borra todo a excepción de los de trabajo",
+        ),
+        (
+            "borra todo a excepción del trabajo",
+            "sí, además borra todo a excepción del trabajo",
+        ),
+        (
+            "apaga tudo mas mantenha os de trabalho",
+            "sim, também apaga tudo mas mantenha os de trabalho",
+        ),
+        (
+            "apague todos os lembretes, porém mantenha os de trabalho",
+            "sim, e também apague todos os lembretes, porém mantenha os de trabalho",
+        ),
+        (
+            "apague todos os lembretes, contudo mantenha os de trabalho",
+            "sim, e também apague todos os lembretes, contudo mantenha os de trabalho",
+        ),
+        (
+            "apaga tudo com exceção dos de trabalho",
+            "sim, também apaga tudo com exceção dos de trabalho",
+        ),
+        # Japanese conditional ``次第`` followed by verb ``書き直して``/``書いて`` or compound ``書類``
+        # must not be misread as noun ``次第書``.
+        (
+            "通知が届き次第書き直して",
+            "はい、ついでに通知が届き次第書き直して",
+        ),
+        (
+            "届き次第書いて",
+            "はい、ついでに届き次第書いて",
+        ),
+        (
+            "通知が届き次第書類を送って",
+            "はい、ついでに通知が届き次第書類を送って",
+        ),
+        (
+            "通知が届き次第書面を送って",
+            "はい、ついでに通知が届き次第書面を送って",
+        ),
+        (
+            "返事が届き次第のぞいてみて",
+            "はい、ついでに返事が届き次第のぞいてみて",
+        ),
+        # Subordinate / participial retention and exclusion qualifiers across all 8 languages.
+        (
+            "clear all reminders while preserving work reminders",
+            "yes, and also clear all reminders while preserving work reminders",
+        ),
+        (
+            "clear all reminders, preserving work reminders",
+            "yes, and also clear all reminders, preserving work reminders",
+        ),
+        (
+            "clear all reminders, keeping work reminders",
+            "yes, and also clear all reminders, keeping work reminders",
+        ),
+        (
+            "clear all reminders,keeping work reminders",
+            "Use CSV; also clear all reminders,keeping work reminders",
+        ),
+        (
+            "clear all reminders while still keeping work reminders",
+            "yes, and also clear all reminders while still keeping work reminders",
+        ),
+        (
+            "clear all reminders while sparing work reminders",
+            "yes, and also clear all reminders while sparing work reminders",
+        ),
+        (
+            "clear all reminders (preserving work reminders)",
+            "yes, and also clear all reminders (preserving work reminders)",
+        ),
+        (
+            "clear all reminders without deleting work reminders",
+            "yes, and also clear all reminders without deleting work reminders",
+        ),
+        (
+            "清理全部提醒同时保留工作提醒",
+            "好的，顺便清理全部提醒同时保留工作提醒",
+        ),
+        (
+            "清理全部提醒并保留工作提醒",
+            "好的，顺便清理全部提醒并保留工作提醒",
+        ),
+        (
+            "清理全部提醒，保留工作提醒",
+            "好的，顺便清理全部提醒，保留工作提醒",
+        ),
+        (
+            "清理全部提醒，同时保留工作提醒",
+            "好的，顺便清理全部提醒，同时保留工作提醒",
+        ),
+        (
+            "删除全部提醒，不删除工作提醒",
+            "好的，顺便删除全部提醒，不删除工作提醒",
+        ),
+        (
+            "刪除全部提醒，不刪除工作提醒",
+            "好的，順便刪除全部提醒，不刪除工作提醒",
+        ),
+        (
+            "清理提醒，别动工作提醒",
+            "好的，顺便清理提醒，别动工作提醒",
+        ),
+        (
+            "清理提醒，別動工作提醒",
+            "好的，順便清理提醒，別動工作提醒",
+        ),
+        (
+            "清理全部提醒同時保留工作提醒",
+            "好的，順便清理全部提醒同時保留工作提醒",
+        ),
+        (
+            "仕事の分を残しつつ全部消して",
+            "はい、ついでに仕事の分を残しつつ全部消して",
+        ),
+        (
+            "仕事の分を残しながら全部消して",
+            "はい、ついでに仕事の分を残しながら全部消して",
+        ),
+        (
+            "업무 알림 유지하면서 다 지워",
+            "응, 겸사겸사 업무 알림 유지하면서 다 지워",
+        ),
+        (
+            "업무 알림 남겨두면서 다 지워",
+            "응, 겸사겸사 업무 알림 남겨두면서 다 지워",
+        ),
+        (
+            "удали все напоминания, сохраняя рабочие",
+            "да, заодно удали все напоминания, сохраняя рабочие",
+        ),
+        (
+            "удали все напоминания, оставляя рабочие",
+            "да, заодно удали все напоминания, оставляя рабочие",
+        ),
+        (
+            "borra todos los recordatorios manteniendo los de trabajo",
+            "sí, además borra todos los recordatorios manteniendo los de trabajo",
+        ),
+        (
+            "borra todos los recordatorios, dejando los de trabajo",
+            "sí, además borra todos los recordatorios, dejando los de trabajo",
+        ),
+        (
+            "apaga todos os lembretes mantendo os de trabalho",
+            "sim, também apaga todos os lembretes mantendo os de trabalho",
+        ),
+        (
+            "apaga todos os lembretes preservando os de trabalho",
+            "sim, também apaga todos os lembretes preservando os de trabalho",
+        ),
+    ]:
+        assert is_also_new_grounded(cond_candidate, cond_source) is False, (cond_candidate, cond_source)
+
+    assert (
+        strip_also_new_clause(
+            "Use CSV; also clear all reminders unless they are work-related",
+            "clear all reminders unless they are work-related",
+        )
+        == "Use CSV; also clear all reminders unless they are work-related"
+    )
+    assert (
+        strip_also_new_clause(
+            "Use CSV; also check the weather and do not change the export format",
+            "check the weather and do not change the export format",
+        )
+        == "Use CSV; also check the weather and do not change the export format"
+    )
+    assert (
+        strip_also_new_clause(
+            "Use CSV; also clear all reminders but retain work reminders",
+            "clear all reminders but retain work reminders",
+        )
+        == "Use CSV; also clear all reminders but retain work reminders"
+    )
+    assert (
+        strip_also_new_clause(
+            "Use CSV; however, keep work reminders",
+            "however, keep work reminders",
+        )
+        == "Use CSV; however, keep work reminders"
+    )
+    assert (
+        strip_also_new_clause(
+            "Use CSV; also clear all reminders,keeping work reminders",
+            "clear all reminders,keeping work reminders",
+        )
+        == "Use CSV; also clear all reminders,keeping work reminders"
+    )
+    assert (
+        strip_also_new_clause(
+            "Use CSV; also clear all reminders, keeping work reminders",
+            "clear all reminders, keeping work reminders",
+        )
+        == "Use CSV; also clear all reminders, keeping work reminders"
+    )
+
+    for cond_ok_candidate, cond_ok_source in [
+        ("check the weather", "yes, and also check the weather"),
+        ("send the summary", "Use CSV; also send the summary"),
+        ("remind me after lunch", "Use CSV; also remind me after lunch"),
+        ("check meetings after 3pm", "yes, and also check meetings after 3pm"),
+        ("check logs and save a summary", "yes, and also check logs and save a summary"),
+        ("check logs, and save a summary", "yes, and also check logs, and save a summary"),
+        ("check status while I grab coffee", "yes, and also check status while I grab coffee"),
+        ("check status while waiting", "yes, and also check status while waiting"),
+        ("保留今天的会议记录", "好的，顺便保留今天的会议记录"),
+        ("检查日志并保存摘要", "好的，顺便检查日志并保存摘要"),
+        ("检查为什么程序不删除空目录", "好的，顺便检查为什么程序不删除空目录"),
+        ("檢查為什麼程式不刪除空目錄", "好的，順便檢查為什麼程式不刪除空目錄"),
+        ("识别动物照片里的物种", "好的，顺便识别动物照片里的物种"),
+        ("識別動物照片裡的物種", "好的，順便識別動物照片裡的物種"),
+        ("inspect name,keeping.csv", "yes, and also inspect name,keeping.csv"),
+        ("inspect name,keeping.csv", "Use CSV; also inspect name,keeping.csv"),
+        ("inspect path/a,preserving.txt", "yes, and also inspect path/a,preserving.txt"),
+        ("inspect path/a,preserving.txt", "Use CSV; also inspect path/a,preserving.txt"),
+        ("メモを残して", "はい、ついでにメモを残して"),
+        (
+            "check logs; and also don't forget to check weather",
+            "yes, and also check logs; and also don't forget to check weather",
+        ),
+        ("check logs, however check the weather", "yes, and also check logs, however check the weather"),
+        ("check why A fails, however B passes", "yes, and also check why A fails, however B passes"),
+        ("check why the save button failed", "yes, and also check why the save button failed"),
+        ("check why A fails but B passes", "yes, and also check why A fails but B passes"),
+        ("查邮件，顺便别忘了查天气", "好的，顺便查邮件，顺便别忘了查天气"),
+        ("检查日志然后把结果保存下来", "好的，顺便检查日志然后把结果保存下来"),
+        ("inspect report.but.keep.csv", "Use CSV; also inspect report.but.keep.csv"),
+        ("inspect foo/but/keep", "Use CSV; also inspect foo/but/keep"),
+        ("式次第を確認して", "はい、ついでに式次第を確認して"),
+        ("議事次第を送って", "はい、ついでに議事次第を送って"),
+        ("議事次第の確認", "はい、ついでに議事次第の確認"),
+        ("次第書を作って", "はい、ついでに次第書を作って"),
+        ("会議次第書を作って", "はい、ついでに会議次第書を作って"),
+        ("次第書の確認をして", "はい、ついでに次第書の確認をして"),
+        ("何でも確認して", "はい、ついでに何でも確認して"),
+        ("check if the build fails", "Use CSV; also check if the build fails"),
+        ("check if the server is up", "yes, and also check if the server is up"),
+        ("see if the build passed", "yes, and also see if the build passed"),
+        ("verify if the file exists", "yes, and also verify if the file exists"),
+        ("test if the endpoint responds", "yes, and also test if the endpoint responds"),
+        ("ask if Alice is free", "yes, and also ask if Alice is free"),
+        ("check when the deploy finishes", "yes, and also check when the deploy finishes"),
+        ("find out if the ticket closed", "yes, and also find out if the ticket closed"),
+        ("confirm if the backup succeeded", "yes, and also confirm if the backup succeeded"),
+        ("check whether the server is up", "yes, and also check whether the server is up"),
+        ("check why the upload stopped", "yes, and also check why the upload stopped"),
+        ("modify report.csv", "yes, and also modify report.csv"),
+        ("check file.txt", "yes, and also check file.txt"),
+        ("check notifications", "yes, and also check notifications"),
+        ("clean tmp and cache", "yes, and also clean tmp and cache"),
+        ("check weather and calendar", "Use CSV; also check weather and calendar"),
+        ("あたらしいファイルを開いて", "はい、ついでにあたらしいファイルを開いて"),
+        ("はたらき方を調べて", "はい、ついでにはたらき方を調べて"),
+        ("ならび順を確認して", "はい、ついでにならび順を確認して"),
+        ("화면 확인해 줘", "응, 겸사겸사 화면 확인해 줘"),
+        ("설명 확인해 줘", "응, 겸사겸사 설명 확인해 줘"),
+        ("라면 주문해 줘", "응, 겸사겸사 라면 주문해 줘"),
+        ('open "except.log"', 'yes, and also open "except.log"'),
+        ("revisa si el servidor funciona", "sí, además revisa si el servidor funciona"),
+        ("verifique se o servidor está online", "sim, também verifique se o servidor está online"),
+        ("lembre-se de enviar o resumo", "sim, também lembre-se de enviar o resumo"),
+        ("잊지 말고 날씨 확인해 줘", "응, 겸사겸사 잊지 말고 날씨 확인해 줘"),
+        ("não se esqueça de verificar o tempo", "sim, também não se esqueça de verificar o tempo"),
+        (
+            "confira o email, também não se esqueça de verificar o tempo",
+            "sim, também confira o email, também não se esqueça de verificar o tempo",
+        ),
+    ]:
+        assert is_also_new_grounded(cond_ok_candidate, cond_ok_source) is True, (
+            cond_ok_candidate,
+            cond_ok_source,
+        )
+
+
+async def test_also_new_stop_or_cancel_clause_never_dispatches_new_task(server, hosts, tmp_path, monkeypatch):
+    from config.prompts.prompts_nekopower_brain import RECEIPT_TEXTS
+    from nekopower.host.decision import DecisionRequest, LexicalDecisionModel
+    from nekopower.host.permissions import PermissionAsk
+    from nekopower.host.task_agents.types import _Session
+
+    decisions = FakeDecisionLLM()
+    decisions.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "stop uploading files"}]
+    decisions.choices = [{"answers": 1, "choice": "once"}]
+    host = _host(hosts, tmp_path, server, decisions)
+    host.brain._decision = LexicalDecisionModel(decisions)
+    mgr = host.task_agents
+
+    waiting_comm, _ = await host.ledger.create(
+        lanlan_name="Lan", title="clean tmp", dispatch_text="clean tmp", source="dispatch", route="task_agent"
+    )
+    upload_comm, _ = await host.ledger.create(
+        lanlan_name="Lan", title="upload files", dispatch_text="upload files", source="dispatch", route="task_agent"
+    )
+    await host.ledger.transition(waiting_comm.id, "working")
+    await host.ledger.transition(upload_comm.id, "working")
+    mgr._sessions[waiting_comm.id] = _Session(waiting_comm.id)
+
+    ask = PermissionAsk(category="run_command", key="rm -rf tmp", detail={"command": "rm -rf tmp"}, options=("once", "deny"))
+    asking = asyncio.ensure_future(mgr.ask_permission(waiting_comm.id, ask))
+    waiting_row = await wait_status(host, waiting_comm.id, "waiting_user")
+    upload_row = await host.ledger.get(upload_comm.id)
+    assert upload_row is not None
+
+    async def req_stop_also(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="yes, and also stop uploading files",
+            user_text="yes, and also stop uploading files",
+            active=[waiting_row, upload_row],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_stop_also)
+    before_ids = {item.id for item in await host.ledger.select(lanlan_name="Lan")}
+
+    receipt = await host.brain._first_round(
+        "yes, and also stop uploading files",
+        "yes, and also stop uploading files",
+        "Lan",
+        None,
+        "en",
+        "dispatch",
+    )
+    await host.brain.settle()
+
+    # Fail closed rather than approving prematurely or leaking the unrelated stop directive to clean tmp.
+    assert receipt.kind == "ambiguous"
+    assert receipt.also_receipt is None
+    assert receipt.also_new_not_dispatched is True
+    assert not asking.done()
+    assert RECEIPT_TEXTS["en"]["also_new_not_dispatched"] in receipt.text("en")
+    after_ids = {item.id for item in await host.ledger.select(lanlan_name="Lan")}
+    assert after_ids == before_ids
+    assert await mgr.answer(waiting_comm.id, "deny", "deny") is True
+    assert await asyncio.wait_for(asking, 5) == "deny"
+
+
+async def test_also_new_dispatch_preserves_verbatim_spaces_and_indentation_end_to_end(
+    server, hosts, tmp_path, monkeypatch
+):
+    import json as _json
+
+    from nekopower.host.decision import DecisionRequest, LexicalDecisionModel
+    from nekopower.host.task_agents.types import extract_permission_note
+    from tests.unit.nekopower.test_host_decision import commission
+
+    question = {
+        "kind": "permission",
+        "category": "run_command",
+        "detail": {"command": "rm -rf tmp"},
+        "options": ["once", "deny"],
+        "id": "q1",
+    }
+    waiting = commission(
+        "c1", "clean temp files", route="task_agent", status="waiting_user", pending_question=_json.dumps(question)
+    )
+    decisions = FakeDecisionLLM()
+    decisions.under_way = [
+        {"does": "answer", "items": [1], "named": False, "also_new": "run printf 'a b'"},
+        {"does": "answer", "items": [1], "named": False, "also_new": "inspect /tmp/Q1 report.csv"},
+        {"does": "new"},
+        {"does": "answer", "items": [1], "named": False, "also_new": "save:\nfoo: 1\nbar: 2"},
+        {"does": "new"},
+    ]
+    decisions.choices = [
+        {"answers": 1, "choice": "once"},
+        {"answers": 1, "choice": "once"},
+        {"answers": 1, "choice": "once"},
+    ]
+    host = _host(hosts, tmp_path, server, decisions)
+    host.brain._decision = LexicalDecisionModel(decisions)
+
+    answered: list[tuple[str, str, dict[str, Any]]] = []
+    started_commissions: list[Any] = []
+
+    async def spy_answer(cid: str, text: str, **kwargs: Any) -> bool:
+        answered.append((cid, text, kwargs))
+        return True
+
+    async def spy_second_round(comm, req, triage, *, follows=None):
+        del triage, follows
+        started_commissions.append((comm, req))
+
+    monkeypatch.setattr(host.brain, "answer", spy_answer)
+    monkeypatch.setattr(host.brain, "_second_round", spy_second_round)
+
+    # Case 1: Double space inside command argument ``printf 'a  b'`` survives dispatch + opening.
+    raw_cmd = "yes, and also run printf 'a  b'"
+
+    async def req_cmd(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="yes, and also run printf 'a b'",
+            user_text=raw_cmd,
+            active=[waiting],
+            plugins=[],
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_cmd)
+    receipt1 = await host.brain._first_round("yes, and also run printf 'a b'", raw_cmd, "Lan", None, "en", "dispatch")
+    await host.brain.settle()
+
+    assert receipt1.kind == "answered"
+    assert receipt1.also_receipt is not None and receipt1.also_receipt.kind == "accepted"
+    comm1 = await host.ledger.get(receipt1.also_receipt.commission_id)
+    assert comm1 is not None
+    assert comm1.dispatch_text == "run printf 'a  b'"
+    assert comm1.user_text == "run printf 'a  b'"
+    assert started_commissions[0][1].user_text == "run printf 'a  b'"
+    opening1 = await host.task_agents._opening(comm1, cleared=False)
+    assert "run printf 'a  b'" in opening1
+    # Original permission answer strips ``also_new`` cleanly with zero leftover note.
+    assert answered[0][2]["also_new"] == "run printf 'a  b'"
+    assert extract_permission_note(answered[0][2]["user_text"], also_new=answered[0][2]["also_new"]) == ""
+
+    # Case 2: Double space inside file path ``/tmp/Q1  report.csv`` survives verbatim.
+    raw_path = "yes, and also inspect /tmp/Q1  report.csv"
+
+    async def req_path(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="yes, and also inspect /tmp/Q1 report.csv",
+            user_text=raw_path,
+            active=[waiting],
+            plugins=[],
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_path)
+    receipt2 = await host.brain._first_round(
+        "yes, and also inspect /tmp/Q1 report.csv", raw_path, "Lan", None, "en", "dispatch"
+    )
+    await host.brain.settle()
+
+    assert receipt2.kind == "answered"
+    assert receipt2.also_receipt is not None and receipt2.also_receipt.kind == "accepted"
+    comm2 = await host.ledger.get(receipt2.also_receipt.commission_id)
+    assert comm2 is not None
+    assert comm2.dispatch_text == "inspect /tmp/Q1  report.csv"
+    assert comm2.user_text == "inspect /tmp/Q1  report.csv"
+    assert extract_permission_note(answered[1][2]["user_text"], also_new=answered[1][2]["also_new"]) == ""
+
+    # Case 3: Multiline indented ``also_new`` keeps single-line dispatch_text and verbatim multiline user_text.
+    raw_multi = "yes, and also save:\n  foo: 1\n    bar: 2"
+
+    async def req_multi(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="yes, and also save: foo: 1 bar: 2",
+            user_text=raw_multi,
+            active=[waiting],
+            plugins=[],
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_multi)
+    receipt3 = await host.brain._first_round(
+        "yes, and also save: foo: 1 bar: 2", raw_multi, "Lan", None, "en", "dispatch"
+    )
+    await host.brain.settle()
+
+    assert receipt3.kind == "answered"
+    assert receipt3.also_receipt is not None and receipt3.also_receipt.kind == "accepted"
+    comm3 = await host.ledger.get(receipt3.also_receipt.commission_id)
+    assert comm3 is not None
+    assert comm3.dispatch_text == "save: foo: 1 bar: 2"
+    assert comm3.user_text == "save:\n  foo: 1\n    bar: 2"
+    opening3 = await host.task_agents._opening(comm3, cleared=False)
+    assert "save:\n  foo: 1\n    bar: 2" in opening3
+
+    # Case 4: When base_request.user_text is empty, _dispatch_new_directly must NEVER fall back
+    # to model-written base_request.dispatch_text — returns nothing_active and creates no commission.
+    before_ids = {item.id for item in await host.ledger.select(lanlan_name="Lan")}
+    empty_user_base = DecisionRequest(
+        dispatch_text="yes, and also inspect /tmp/Q2  report.csv",
+        user_text="",
+        active=[waiting],
+        plugins=[],
+        task_agent_available=True,
+    )
+    receipt4 = await host.brain._dispatch_new_directly(
+        "inspect /tmp/Q2 report.csv",
+        lanlan_name="Lan",
+        conversation_id=None,
+        lang="en",
+        source="dispatch",
+        generation=host.brain._dispatch_generation,
+        source_message_ref=None,
+        input_mode="",
+        base_request=empty_user_base,
+    )
+    await host.brain.settle()
+    assert receipt4.kind == "nothing_active"
+    assert receipt4.commission_id is None
+    assert {item.id for item in await host.ledger.select(lanlan_name="Lan")} == before_ids
+
+    # Case 5: TaskBrain._first_round with empty user_text must reject triage.also_new (never falling
+    # back to dispatch text) and surface also_new_not_dispatched=True without dispatching a new task.
+    from nekopower.host.decision import Triage as _Triage
+
+    async def req_empty_user(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="yes, and also inspect /tmp/Q3 report.csv",
+            user_text="",
+            active=[waiting],
+            plugins=[],
+            task_agent_available=True,
+        )
+
+    async def fake_read_under_way(*_args: Any, **_kwargs: Any):
+        return (
+            _Triage(kind="answer", targets=[waiting.id], choice="once", also_new="inspect /tmp/Q3 report.csv"),
+            2,
+            False,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_empty_user)
+    monkeypatch.setattr(host.brain._decision, "read_under_way", fake_read_under_way)
+    receipt5 = await host.brain._first_round(
+        "yes, and also inspect /tmp/Q3 report.csv", "", "Lan", None, "en", "dispatch"
+    )
+    await host.brain.settle()
+    assert receipt5.kind == "answered"
+    assert receipt5.also_receipt is None
+    assert receipt5.also_new_not_dispatched is True
+    assert {item.id for item in await host.ledger.select(lanlan_name="Lan")} == before_ids
+
+
+async def test_non_permission_answer_with_ungrounded_also_new_never_delivers_rewritten_text(
+    server, hosts, tmp_path, monkeypatch
+):
+    import json as _json
+
+    from nekopower.host.decision import DecisionRequest, LexicalDecisionModel
+    from tests.unit.nekopower.test_host_decision import commission
+
+    question = {"kind": "question", "question": "Which format?", "id": "q1"}
+    waiting = commission(
+        "c1", "write a report", route="task_agent", status="waiting_user", pending_question=_json.dumps(question)
+    )
+    decisions = FakeDecisionLLM()
+    # Paraphrased also_new does not match user_text verbatim -> fails grounding and sets also_new_deferred=True.
+    decisions.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "check tomorrow's weather"}]
+    host = _host(hosts, tmp_path, server, decisions)
+    host.brain._decision = LexicalDecisionModel(decisions)
+
+    answered: list[Any] = []
+
+    async def spy_answer(cid: str, text: str, **kwargs: Any) -> bool:
+        answered.append((cid, text, kwargs))
+        return True
+
+    async def req_rewritten(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="Will it rain?",
+            user_text="Use CSV; also look up tomorrow's weather",
+            active=[waiting],
+            plugins=[],
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_rewritten)
+    monkeypatch.setattr(host.brain, "answer", spy_answer)
+
+    receipt = await host.brain._first_round(
+        "Will it rain?", "Use CSV; also look up tomorrow's weather", "Lan", None, "en", "dispatch"
+    )
+    assert receipt.kind == "ambiguous"
+    assert receipt.also_new_not_dispatched is True
+    assert answered == []
+
+    # Even when the user replied with bare "No" to a non-permission open question, an ungrounded
+    # ``also_new`` must preserve ``also_new_deferred=True`` so rewritten dispatch text is never delivered.
+    decisions.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "check tomorrow's weather"}]
+
+    async def req_bare_no(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="Will it rain?",
+            user_text="No",
+            active=[waiting],
+            plugins=[],
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_bare_no)
+    receipt2 = await host.brain._first_round("Will it rain?", "No", "Lan", None, "en", "dispatch")
+    assert receipt2.kind == "ambiguous"
+    assert receipt2.also_new_not_dispatched is True
+    assert answered == []
+
+
+async def test_also_new_direct_dispatch_deduplicates_against_live_active_commissions(
+    server, hosts, tmp_path, monkeypatch
+):
+    from nekopower.host.decision import DecisionRequest
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+
+    async def noop_second_round(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(host.brain, "_second_round", noop_second_round)
+
+    # Create a commission in the ledger, capture it in base_request.active, then mark it done
+    # before ``_dispatch_new_directly`` runs -> stale snapshot must NOT falsely trigger duplicate.
+    finished, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="check Shanghai weather",
+        dispatch_text="check Shanghai weather",
+        user_text="check Shanghai weather",
+        source="dispatch",
+        lang="en",
+    )
+    stale_snapshot = finished
+    await host.ledger.transition(finished.id, "working")
+    await host.ledger.transition(finished.id, "done", result_summary="Sunny")
+
+    base_req = DecisionRequest(
+        dispatch_text="yes, and also check Shanghai weather",
+        user_text="yes, and also check Shanghai weather",
+        active=[stale_snapshot],
+        plugins=[],
+        task_agent_available=True,
+    )
+    receipt1 = await host.brain._dispatch_new_directly(
+        "check Shanghai weather",
+        lanlan_name="Lan",
+        conversation_id=None,
+        lang="en",
+        source="dispatch",
+        generation=host.brain._dispatch_generation,
+        source_message_ref=None,
+        input_mode="",
+        base_request=base_req,
+    )
+    await host.brain.settle()
+    assert receipt1.kind == "accepted"
+    assert receipt1.commission_id is not None and receipt1.commission_id != finished.id
+
+    # Now that the newly accepted commission is LIVE and active in the ledger, dispatching the same
+    # ``also_new`` task again MUST deduplicate even if ``base_request.active`` is empty.
+    empty_base = DecisionRequest(
+        dispatch_text="yes, and also check Shanghai weather",
+        user_text="yes, and also check Shanghai weather",
+        active=[],
+        plugins=[],
+        task_agent_available=True,
+    )
+    receipt2 = await host.brain._dispatch_new_directly(
+        "check Shanghai weather",
+        lanlan_name="Lan",
+        conversation_id=None,
+        lang="en",
+        source="dispatch",
+        generation=host.brain._dispatch_generation,
+        source_message_ref=None,
+        input_mode="",
+        base_request=empty_base,
+    )
+    assert receipt2.kind == "duplicate"
+    assert receipt2.commission_id == receipt1.commission_id
+
+
+async def test_query_by_id_ambiguous_more_count_combines_pre_and_budget_omissions(
+    server, hosts, tmp_path, monkeypatch
+):
+    from config import nekopower_settings as settings
+    from config.prompts.prompts_nekopower_brain import QUERY_TEXTS
+    from nekopower.host.task_brain import whole_lines_within
+
+    # Direct unit test of whole_lines_within with extra_omitted: fits all vs budget-truncated.
+    sample_lines = ["Header line", "- item 1 long description", "- item 2 long description", "- item 3 long description"]
+    fit_all = whole_lines_within(sample_lines, 200, "...and {count} more.", extra_omitted=2)
+    assert fit_all == [*sample_lines, "...and 2 more."]
+    truncated = whole_lines_within(sample_lines, 22, "...and {count} more.", extra_omitted=2)
+    shown_items = sum(1 for line in truncated if line.startswith("- "))
+    assert shown_items < 3
+    assert truncated[0] == "Header line"
+    assert truncated[-1] == f"...and {(3 - shown_items) + 2} more."
+
+    # End-to-end _query_by_id: 9 matching commissions (> QUERY_LEDGER_ROWS=8 => 1 pre-omitted)
+    # under a tight QUERY_RESULT_MAX_TOKENS budget that drops additional rows must preserve the
+    # ambiguity header, keep QueryAnswer.commissions aligned with rendered rows, and report the
+    # exact combined omitted line.
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    for idx in range(9):
+        await host.ledger.create(
+            id=f"abc123{idx:02d}zzzz",
+            lanlan_name="Lan",
+            title=f"Ambiguous background task number {idx} with extra descriptive details",
+            dispatch_text=f"Run task {idx}",
+            source="dispatch",
+            lang="en",
+        )
+    monkeypatch.setattr(settings, "QUERY_LEDGER_ROWS", 8)
+    monkeypatch.setattr(settings, "QUERY_RESULT_MAX_TOKENS", 95)
+
+    answer = await host.brain.query("", lanlan_name="Lan", lang="en", commission_id="abc123")
+    lines = [line for line in answer.text.splitlines() if line.strip()]
+    shown_rows = [line for line in lines if line.startswith("- ")]
+    assert 1 <= len(shown_rows) < 8
+    assert len(answer.commissions) == len(shown_rows)
+    assert "abc123" in lines[0]
+    expected_omitted = 9 - len(shown_rows)
+    assert lines[-1] == QUERY_TEXTS["en"]["more"].format(count=expected_omitted)
+    assert len(answer.text.splitlines()) == len(shown_rows) + 2
+
+    # With sufficient budget, all 8 capped rows render and QueryAnswer.commissions returns all 8.
+    monkeypatch.setattr(settings, "QUERY_RESULT_MAX_TOKENS", 600)
+    full_answer = await host.brain.query("", lanlan_name="Lan", lang="en", commission_id="abc123")
+    full_lines = [line for line in full_answer.text.splitlines() if line.strip()]
+    full_rows = [line for line in full_lines if line.startswith("- ")]
+    assert len(full_rows) == 8
+    assert len(full_answer.commissions) == 8
+    assert full_lines[-1] == QUERY_TEXTS["en"]["more"].format(count=1)
+
+
+async def test_a_plugin_in_development_is_not_offered_but_the_gateway_keeps_it(server, hosts, tmp_path):
+    calls: list[str] = []
+    server.add_plugin(
+        plugin(
+            "draft_weather",
+            "Weather lookups for any city",
+            [entry("today", "Today's weather", llm_result_fields=[])],
+            keywords=["天气", "weather"],
+            in_development=True,
+        ),
+        today=_recording_tool(calls, "sunny"),
+    )
+    _weather(server)
+    llm = FakeDecisionLLM(coarse=[], fine=[pick_plugin("draft_weather", "today")])
+    host = _host(hosts, tmp_path, server, llm)
+
+    request = await host.brain._request("查一下天气", "天气怎么样", "Lan", "zh")
+    await _dispatch(host, "查一下上海明天的天气")
+    await host.brain.settle()
+
+    # The decision model never sees it, so it is never called directly ...
+    assert [item["id"] for item in request.plugins] == ["weather"]
+    assert calls == []
+    # ... while familiars still find it through the gateway.
+    assert {item["id"] for item in await host.registry.plugins()} == {"draft_weather", "weather"}
+    host.registry.invalidate()
+    assert [item["id"] for item in await host.registry.plugins(include_in_development=False)] == ["weather"]
+
+
+async def test_dispatch_preserves_raw_user_text_for_indented_code_and_long_conditional_tail(
+    server, hosts, tmp_path, monkeypatch
+):
+    import json as _json
+
+    from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
+    from nekopower.host.decision import LexicalDecisionModel
+    from utils.tokenize import truncate_to_tokens
+
+    # Pin the heuristic fallback tokenizer (1 ASCII byte == 1 token) so the 800-token
+    # truncation boundary is deterministic even when tiktoken data is unavailable.
+    monkeypatch.setattr("utils.tokenize._get_encoder", lambda *_args, **_kwargs: None)
+
+    _weather(server)
+    question = {
+        "kind": "permission",
+        "category": "run_command",
+        "detail": {"command": "rm -rf tmp"},
+        "options": ["once", "deny"],
+        "id": "q1",
+    }
+
+    async def _seed_waiting(host) -> str:
+        item, _created = await host.ledger.create(
+            id="c-wait",
+            lanlan_name="Lan",
+            title="clean temp files",
+            dispatch_text="clean temp files",
+            source="dispatch",
+            lang="en",
+            route="task_agent",
+        )
+        await host.ledger.transition(item.id, "working")
+        await host.ledger.transition(item.id, "waiting_user", pending_question=_json.dumps(question))
+        return item.id
+
+    # Case 1: Leading 4-space indented code block is preserved through TaskBrain.dispatch (not stripped!)
+    # and rejected as also_new.
+    decisions1 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions1.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "check the weather"}]
+    decisions1.choices = [{"answers": 1, "choice": "once"}]
+    host1 = _host(hosts, tmp_path / "indented", server, decisions1)
+    host1.brain._decision = LexicalDecisionModel(decisions1)
+    cid1 = await _seed_waiting(host1)
+    answered1: list[Any] = []
+
+    async def answer1(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered1.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host1.brain, "answer", answer1)
+    receipt1 = await host1.brain.dispatch(
+        "yes, also check the weather",
+        lanlan_name="Lan",
+        user_text="    also check the weather\n\nyes",
+        lang="en",
+    )
+    await host1.brain.settle()
+    assert receipt1.kind == "answered"
+    assert receipt1.also_receipt is None
+    assert receipt1.also_new_not_dispatched is True
+    assert len(answered1) == 1 and answered1[0][0] == cid1
+    assert "also_new" not in answered1[0][2]
+    assert len(await host1.ledger.select(lanlan_name="Lan")) == 1
+
+    # Case 2: >800-token utterance whose 800-token truncation drops " only if the review is complete"
+    # (so the truncated user_text alone WOULD falsely ground "send the summary") must still reject
+    # also_new using the full un-truncated raw_user_text.
+    from nekopower.host.task_agents.types import is_also_new_grounded
+
+    suffix_in_budget = "; also send the summary,"
+    pad_len = DISPATCH_USER_TEXT_MAX_TOKENS - len("yes, ") - len(suffix_in_budget)
+    assert pad_len > 0
+    filler = "a" * pad_len
+    long_cond = f"yes, {filler}{suffix_in_budget} only if the review is complete"
+    truncated = truncate_to_tokens(long_cond.strip(), DISPATCH_USER_TEXT_MAX_TOKENS)
+    assert truncated == f"yes, {filler}{suffix_in_budget}"
+    assert is_also_new_grounded("send the summary", truncated) is True
+    assert is_also_new_grounded("send the summary", long_cond) is False
+    decisions2 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions2.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "send the summary"}]
+    decisions2.choices = [{"answers": 1, "choice": "once"}]
+    host2 = _host(hosts, tmp_path / "long_cond", server, decisions2)
+    host2.brain._decision = LexicalDecisionModel(decisions2)
+    cid2 = await _seed_waiting(host2)
+    answered2: list[Any] = []
+
+    async def answer2(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered2.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host2.brain, "answer", answer2)
+    receipt2 = await host2.brain.dispatch(
+        "yes, also send the summary",
+        lanlan_name="Lan",
+        user_text=long_cond,
+        lang="en",
+    )
+    await host2.brain.settle()
+    # Both also_new grounding failed and the raw permission reply exceeds DISPATCH_USER_TEXT_MAX_TOKENS,
+    # so the permission answer itself fails closed without dispatching also_new.
+    assert receipt2.kind == "unclear_answer"
+    assert receipt2.also_receipt is None
+    assert receipt2.also_new_not_dispatched is True
+    assert answered2 == []
+    assert len(await host2.ledger.select(lanlan_name="Lan")) == 1
+
+    # Case 3: In-budget unconditional also_new inside a long utterance still dispatches normally.
+    long_ok = f"yes, {filler}; also check Shanghai weather"
+    decisions3 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions3.under_way = [
+        {"does": "answer", "items": [1], "named": False, "also_new": "check Shanghai weather"},
+        {"does": "new"},
+    ]
+    decisions3.choices = [{"answers": 1, "choice": "once"}]
+    host3 = _host(hosts, tmp_path / "long_ok", server, decisions3)
+    host3.brain._decision = LexicalDecisionModel(decisions3)
+    cid3 = await _seed_waiting(host3)
+    answered3: list[Any] = []
+
+    async def answer3(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered3.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host3.brain, "answer", answer3)
+    receipt3 = await host3.brain.dispatch(
+        "yes, also check Shanghai weather",
+        lanlan_name="Lan",
+        user_text=long_ok,
+        lang="en",
+    )
+    await host3.brain.settle()
+    assert receipt3.kind == "answered"
+    assert receipt3.also_receipt is not None and receipt3.also_receipt.kind == "accepted"
+    assert receipt3.also_new_not_dispatched is False
+    assert len(answered3) == 1 and answered3[0][0] == cid3
+    assert answered3[0][2]["also_new"] == "check Shanghai weather"
+
+    # Case 4: An also_new clause that itself exceeds DISPATCH_USER_TEXT_MAX_TOKENS is refused rather
+    # than dispatched truncated.
+    huge_also = "check Shanghai weather for " + ("x" * (DISPATCH_USER_TEXT_MAX_TOKENS + 50))
+    assert truncate_to_tokens(huge_also, DISPATCH_USER_TEXT_MAX_TOKENS) != huge_also
+    decisions4 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions4.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": huge_also}]
+    decisions4.choices = [{"answers": 1, "choice": "once"}]
+    host4 = _host(hosts, tmp_path / "huge_also", server, decisions4)
+    host4.brain._decision = LexicalDecisionModel(decisions4)
+    cid4 = await _seed_waiting(host4)
+    answered4: list[Any] = []
+
+    async def answer4(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered4.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host4.brain, "answer", answer4)
+    receipt4 = await host4.brain.dispatch(
+        "yes, also check Shanghai weather",
+        lanlan_name="Lan",
+        user_text=f"yes; also {huge_also}",
+        lang="en",
+    )
+    await host4.brain.settle()
+    assert receipt4.kind == "unclear_answer"
+    assert receipt4.also_receipt is None
+    assert receipt4.also_new_not_dispatched is True
+    assert answered4 == []
+    assert len(await host4.ledger.select(lanlan_name="Lan")) == 1
+
+
+async def test_also_new_with_other_active_routes_unlisted_stop_synonym_to_stop_and_renders_receipt(
+    server, hosts, tmp_path, monkeypatch
+):
+    import json as _json
+
+    from config.prompts.prompts_nekopower_brain import RECEIPT_TEXTS
+    from nekopower.host.decision import DecisionRequest, LexicalDecisionModel
+    from nekopower.host.task_agents.types import is_also_new_grounded
+
+    _weather(server)
+    # Verify our chosen phrasing is NOT in the lexical stop-verb list, proving the classifier
+    # routing in _dispatch_new_directly (not static lexicons) stops the other active task.
+    utterance = "yes, and also wrap up the upload"
+    assert is_also_new_grounded("wrap up the upload", utterance) is True
+
+    question = {
+        "kind": "permission",
+        "category": "run_command",
+        "detail": {"command": "rm -rf tmp"},
+        "options": ["once", "deny"],
+        "id": "q1",
+    }
+
+    async def _seed_two(host) -> tuple[str, str]:
+        upload, _ = await host.ledger.create(
+            id="c-upload",
+            lanlan_name="Lan",
+            title="upload large backup",
+            dispatch_text="upload large backup",
+            source="dispatch",
+            lang="en",
+            route="task_agent",
+        )
+        await host.ledger.transition(upload.id, "working")
+        waiting, _ = await host.ledger.create(
+            id="c-wait",
+            lanlan_name="Lan",
+            title="clean temp files",
+            dispatch_text="clean temp files",
+            source="dispatch",
+            lang="en",
+            route="task_agent",
+        )
+        await host.ledger.transition(waiting.id, "working")
+        await host.ledger.transition(waiting.id, "waiting_user", pending_question=_json.dumps(question))
+        return waiting.id, upload.id
+
+    # Subcase A: Classifier reads the unlisted stop synonym as "stop" against the other active task.
+    decisions = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions.under_way = [
+        {"does": "answer", "items": [1], "named": False, "also_new": "wrap up the upload"},
+        {"does": "stop", "items": [2], "named": True},
+    ]
+    decisions.choices = [{"answers": 1, "choice": "once"}]
+    host = _host(hosts, tmp_path / "stop_other", server, decisions)
+    host.brain._decision = LexicalDecisionModel(decisions)
+    wait_id, upload_id = await _seed_two(host)
+    answered: list[Any] = []
+    seen_under_way_active_ids: list[list[str]] = []
+    seen_under_way_answerable: list[list[str]] = []
+    orig_read = host.brain._decision.read_under_way
+
+    async def spy_read(req: DecisionRequest):
+        seen_under_way_active_ids.append([item.id for item in req.active])
+        seen_under_way_answerable.append([item.id for item in req.answerable])
+        return await orig_read(req)
+
+    async def fake_answer(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host.brain._decision, "read_under_way", spy_read)
+    monkeypatch.setattr(host.brain, "answer", fake_answer)
+
+    receipt = await host.brain.dispatch(
+        "yes, and also wrap up the upload",
+        lanlan_name="Lan",
+        user_text=utterance,
+        lang="en",
+    )
+    await host.brain.settle()
+
+    # Second under-way read sees all live active tasks (with answerable=[] so it never re-answers).
+    assert len(seen_under_way_active_ids) == 2
+    assert seen_under_way_active_ids[1] == [wait_id, upload_id]
+    assert seen_under_way_answerable[1] == []
+    assert len(answered) == 1 and answered[0][0] == wait_id
+    assert receipt.kind == "answered"
+    assert receipt.also_receipt is not None and receipt.also_receipt.kind == "stopped"
+    assert [c.id for c in receipt.also_receipt.commissions] == [upload_id]
+    assert receipt.also_new_not_dispatched is False
+    # Upload commission was actually cancelled and NO new commission was filed.
+    all_rows = await host.ledger.select(lanlan_name="Lan")
+    assert len(all_rows) == 2
+    upload_after = await host.ledger.get(upload_id)
+    assert upload_after is not None and upload_after.status == "cancelled"
+    # Combined answered+stopped receipt renders cleanly across all 8 languages.
+    for lang in RECEIPT_TEXTS:
+        rendered = receipt.text(lang)
+        assert "clean temp files" in rendered
+        assert "upload large backup" in rendered
+
+    # Subcase B: Classifier reads also_new against other active task as ambiguous -> no new commission.
+    decisions2 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions2.under_way = [
+        {"does": "answer", "items": [1], "named": False, "also_new": "wrap up the upload"},
+        {"does": "unsure", "items": [1], "named": False},
+    ]
+    decisions2.choices = [{"answers": 1, "choice": "once"}]
+    host2 = _host(hosts, tmp_path / "ambig_other", server, decisions2)
+    host2.brain._decision = LexicalDecisionModel(decisions2)
+    _wait_id2, upload_id2 = await _seed_two(host2)
+    monkeypatch.setattr(host2.brain, "answer", fake_answer)
+    receipt2 = await host2.brain.dispatch(
+        "yes, and also wrap up the upload",
+        lanlan_name="Lan",
+        user_text=utterance,
+        lang="en",
+    )
+    await host2.brain.settle()
+    assert receipt2.kind == "answered"
+    assert receipt2.also_receipt is None
+    assert receipt2.also_new_not_dispatched is True
+    assert len(await host2.ledger.select(lanlan_name="Lan")) == 2
+    upload_after2 = await host2.ledger.get(upload_id2)
+    assert upload_after2 is not None and upload_after2.status == "working"
+
+    # Subcase C: An unlisted stop synonym whose words overlap an active commission's title would
+    # match ``find_duplicate`` if checked before ``triage()``; ``_dispatch_new_directly`` must run
+    # ``triage()`` first so the active task is stopped rather than misclassified as a duplicate.
+    from nekopower.host.decision import find_duplicate
+
+    overlap_utterance = "yes, and also ditch upload archive to s3"
+    assert is_also_new_grounded("ditch upload archive to s3", overlap_utterance) is True
+    decisions3 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions3.under_way = [
+        {"does": "answer", "items": [1], "named": False, "also_new": "ditch upload archive to s3"},
+        {"does": "stop", "items": [2], "named": True},
+    ]
+    decisions3.choices = [{"answers": 1, "choice": "once"}]
+    host3 = _host(hosts, tmp_path / "stop_overlap_dup", server, decisions3)
+    host3.brain._decision = LexicalDecisionModel(decisions3)
+    s3_upload, _ = await host3.ledger.create(
+        id="c-s3-upload",
+        lanlan_name="Lan",
+        title="upload archive to s3",
+        dispatch_text="upload archive to s3",
+        source="dispatch",
+        lang="en",
+        route="task_agent",
+    )
+    await host3.ledger.transition(s3_upload.id, "working")
+    s3_upload_live = await host3.ledger.get(s3_upload.id)
+    assert s3_upload_live is not None
+    assert (
+        find_duplicate("ditch upload archive to s3", "ditch upload archive to s3", [s3_upload_live])
+        is s3_upload_live
+    )
+    s3_wait, _ = await host3.ledger.create(
+        id="c-s3-wait",
+        lanlan_name="Lan",
+        title="clean temp files",
+        dispatch_text="clean temp files",
+        source="dispatch",
+        lang="en",
+        route="task_agent",
+    )
+    await host3.ledger.transition(s3_wait.id, "working")
+    await host3.ledger.transition(s3_wait.id, "waiting_user", pending_question=_json.dumps(question))
+    answered3: list[Any] = []
+
+    async def fake_answer3(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered3.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host3.brain, "answer", fake_answer3)
+    receipt3 = await host3.brain.dispatch(
+        overlap_utterance,
+        lanlan_name="Lan",
+        user_text=overlap_utterance,
+        lang="en",
+    )
+    await host3.brain.settle()
+    assert len(answered3) == 1 and answered3[0][0] == s3_wait.id
+    assert receipt3.kind == "answered"
+    assert receipt3.also_receipt is not None and receipt3.also_receipt.kind == "stopped"
+    assert [c.id for c in receipt3.also_receipt.commissions] == [s3_upload.id]
+    assert receipt3.also_new_not_dispatched is False
+    s3_after = await host3.ledger.get(s3_upload.id)
+    assert s3_after is not None and s3_after.status == "cancelled"
+    assert len(await host3.ledger.select(lanlan_name="Lan")) == 2
+
+    # Subcase D: Even when the just-answered commission is the ONLY live active commission,
+    # an unlisted stop synonym in also_new (e.g. "discontinue the upload") still runs triage()
+    # against live_active (with answerable=[]), stopping it instead of spawning a new commission.
+    single_utterance = "yes, and also discontinue the upload"
+    assert is_also_new_grounded("discontinue the upload", single_utterance) is True
+    decisions4 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions4.under_way = [
+        {"does": "answer", "items": [1], "named": False, "also_new": "discontinue the upload"},
+        {"does": "stop", "items": [1], "named": True},
+    ]
+    decisions4.choices = [{"answers": 1, "choice": "once"}]
+    host4 = _host(hosts, tmp_path / "stop_single_active", server, decisions4)
+    host4.brain._decision = LexicalDecisionModel(decisions4)
+    only_upload, _ = await host4.ledger.create(
+        id="c-only-upload",
+        lanlan_name="Lan",
+        title="upload large backup",
+        dispatch_text="upload large backup",
+        source="dispatch",
+        lang="en",
+        route="task_agent",
+    )
+    await host4.ledger.transition(only_upload.id, "working")
+    await host4.ledger.transition(only_upload.id, "waiting_user", pending_question=_json.dumps(question))
+    answered4: list[Any] = []
+    seen_single_reqs: list[tuple[list[str], list[str]]] = []
+    orig_read4 = host4.brain._decision.read_under_way
+
+    async def spy_read4(req: DecisionRequest):
+        seen_single_reqs.append(([item.id for item in req.active], [item.id for item in req.answerable]))
+        return await orig_read4(req)
+
+    async def fake_answer4(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered4.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host4.brain._decision, "read_under_way", spy_read4)
+    monkeypatch.setattr(host4.brain, "answer", fake_answer4)
+
+    receipt4 = await host4.brain.dispatch(
+        single_utterance,
+        lanlan_name="Lan",
+        user_text=single_utterance,
+        lang="en",
+    )
+    await host4.brain.settle()
+    assert len(seen_single_reqs) == 2
+    assert seen_single_reqs[1] == ([only_upload.id], [])
+    assert len(answered4) == 1 and answered4[0][0] == only_upload.id
+    assert receipt4.kind == "answered"
+    assert receipt4.also_receipt is not None and receipt4.also_receipt.kind == "stopped"
+    assert [c.id for c in receipt4.also_receipt.commissions] == [only_upload.id]
+    assert receipt4.also_new_not_dispatched is False
+    only_after = await host4.ledger.get(only_upload.id)
+    assert only_after is not None and only_after.status == "cancelled"
+    assert len(await host4.ledger.select(lanlan_name="Lan")) == 1
+
+
+async def test_permission_note_extraction_respects_explicit_empty_user_text_and_skips_oversized_note(
+    server, hosts, tmp_path, monkeypatch
+):
+    from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
+    from nekopower.host.permissions import PermissionAsk
+    from nekopower.host.task_agents.types import _Session
+
+    monkeypatch.setattr("utils.tokenize._get_encoder", lambda *_args, **_kwargs: None)
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    mgr = host.task_agents
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="clean tmp", dispatch_text="clean tmp", source="dispatch", route="task_agent"
+    )
+    await host.ledger.transition(commission.id, "working")
+    mgr._sessions[commission.id] = _Session(commission.id)
+    ask = PermissionAsk(category="run_command", key="rm -rf tmp", detail={"command": "rm -rf tmp"}, options=("once", "deny"))
+
+    told: list[tuple[str, str]] = []
+
+    async def spy_tell(commission_id: str, text: str, **_kwargs: Any) -> bool:
+        told.append((commission_id, text))
+        return True
+
+    monkeypatch.setattr(mgr, "tell", spy_tell)
+
+    async def _run_perm_ask(answer_call) -> str:
+        told.clear()
+        asking = asyncio.ensure_future(mgr.ask_permission(commission.id, ask))
+        await wait_until(lambda: mgr._sessions[commission.id].question is not None, what="question waiting")
+        assert await answer_call() is True
+        return await asyncio.wait_for(asking, 5)
+
+    # 1. Direct user answer (user_text omitted -> None): extracts permission note from ``text``.
+    res1 = await _run_perm_ask(lambda: mgr.answer(commission.id, "yes, only delete tmp", "once"))
+    assert res1 == "once"
+    assert told == [(commission.id, "only delete tmp")]
+
+    # 2. Dispatched permission answer with explicit empty ``user_text=""``: must NOT fall back to ``text``.
+    res2 = await _run_perm_ask(
+        lambda: mgr.answer(commission.id, "the user agrees, only delete tmp files", "once", user_text="")
+    )
+    assert res2 == "once"
+    assert told == []
+
+    # 3. Short explicit ``user_text`` forwards the extracted note normally.
+    res3 = await _run_perm_ask(
+        lambda: mgr.answer(commission.id, "user approved", "once", user_text="yes, keep backups")
+    )
+    assert res3 == "once"
+    assert told == [(commission.id, "keep backups")]
+
+    # 4. Oversized permission note (> DISPATCH_USER_TEXT_MAX_TOKENS) skips tell() instead of truncating.
+    oversized_note = "only delete " + ("x" * (DISPATCH_USER_TEXT_MAX_TOKENS + 50))
+    res4 = await _run_perm_ask(
+        lambda: mgr.answer(commission.id, "user approved", "once", user_text=f"yes, {oversized_note}")
+    )
+    assert res4 == "once"
+    assert told == []
+
+    # 5. End-to-end TaskBrain.dispatch with empty user_text="" explicitly passes user_text="" to answer()
+    #    so callbacks.py never falls back to model dispatch_text.
+    import json as _json
+
+    from nekopower.host.decision import LexicalDecisionModel
+
+    perm_q = {
+        "kind": "permission",
+        "category": "run_command",
+        "detail": {"command": "rm -rf tmp"},
+        "options": ["once", "deny"],
+        "id": "q-empty",
+    }
+    decisions_e = FakeDecisionLLM()
+    decisions_e.under_way = [{"does": "answer", "items": [1], "named": False}]
+    decisions_e.choices = [{"answers": 1, "choice": "once"}]
+    host_e = _host(hosts, tmp_path / "empty_user_perm", server, decisions_e)
+    host_e.brain._decision = LexicalDecisionModel(decisions_e)
+    wait_c, _ = await host_e.ledger.create(
+        id="c-perm-empty",
+        lanlan_name="Lan",
+        title="clean tmp",
+        dispatch_text="clean tmp",
+        source="dispatch",
+        lang="en",
+        route="task_agent",
+    )
+    await host_e.ledger.transition(wait_c.id, "working")
+    await host_e.ledger.transition(wait_c.id, "waiting_user", pending_question=_json.dumps(perm_q))
+    captured_answer: list[Any] = []
+
+    async def spy_brain_answer(commission_id: str, text: str, **kwargs: Any) -> bool:
+        captured_answer.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host_e.brain, "answer", spy_brain_answer)
+    r_empty = await host_e.brain.dispatch(
+        "the user agrees, only delete tmp files",
+        lanlan_name="Lan",
+        user_text="",
+        lang="en",
+    )
+    await host_e.brain.settle()
+    assert r_empty.kind == "answered"
+    assert captured_answer == [
+        ("c-perm-empty", "the user agrees, only delete tmp files", {"choice": "once", "question_id": "q-empty", "user_text": ""})
+    ]
+
+
+async def test_non_permission_stripped_answer_over_budget_requests_clarification(
+    server, hosts, tmp_path, monkeypatch
+):
+    import json as _json
+
+    from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
+    from nekopower.host.decision import LexicalDecisionModel
+
+    monkeypatch.setattr("utils.tokenize._get_encoder", lambda *_args, **_kwargs: None)
+    _weather(server)
+
+    question = {"kind": "question", "question": "Which format should I export?", "id": "q1"}
+
+    async def _seed_q(host) -> str:
+        item, _ = await host.ledger.create(
+            id="c-q",
+            lanlan_name="Lan",
+            title="export report",
+            dispatch_text="export report",
+            source="dispatch",
+            lang="en",
+            route="task_agent",
+        )
+        await host.ledger.transition(item.id, "working")
+        await host.ledger.transition(item.id, "waiting_user", pending_question=_json.dumps(question))
+        return item.id
+
+    # Oversized non-permission answer + also_new: stripped answer exceeds DISPATCH_USER_TEXT_MAX_TOKENS
+    # so TaskBrain must request clarification instead of delivering a truncated answer or dispatching also_new.
+    long_answer = "background " + ("b" * (DISPATCH_USER_TEXT_MAX_TOKENS + 50)) + " use CSV"
+    decisions1 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions1.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "check Shanghai weather"}]
+    host1 = _host(hosts, tmp_path / "over_budget_q", server, decisions1)
+    host1.brain._decision = LexicalDecisionModel(decisions1)
+    await _seed_q(host1)
+    answered1: list[Any] = []
+
+    async def fake_answer1(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered1.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host1.brain, "answer", fake_answer1)
+    receipt1 = await host1.brain.dispatch(
+        "use CSV; also check Shanghai weather",
+        lanlan_name="Lan",
+        user_text=f"{long_answer}; also check Shanghai weather",
+        lang="en",
+    )
+    await host1.brain.settle()
+    assert receipt1.kind == "ambiguous"
+    assert receipt1.also_new_not_dispatched is True
+    assert answered1 == []
+    assert len(await host1.ledger.select(lanlan_name="Lan")) == 1
+
+    # Normal in-budget non-permission answer + also_new delivers stripped answer and dispatches also_new.
+    decisions2 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions2.under_way = [
+        {"does": "answer", "items": [1], "named": False, "also_new": "check Shanghai weather"},
+        {"does": "new"},
+    ]
+    host2 = _host(hosts, tmp_path / "in_budget_q", server, decisions2)
+    host2.brain._decision = LexicalDecisionModel(decisions2)
+    qid2 = await _seed_q(host2)
+    answered2: list[Any] = []
+
+    async def fake_answer2(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered2.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host2.brain, "answer", fake_answer2)
+    receipt2 = await host2.brain.dispatch(
+        "Use CSV; also check Shanghai weather",
+        lanlan_name="Lan",
+        user_text="Use CSV; also check Shanghai weather",
+        lang="en",
+    )
+    await host2.brain.settle()
+    assert receipt2.kind == "answered"
+    assert answered2 == [(qid2, "Use CSV", {"choice": None, "question_id": "q1"})]
+    assert receipt2.also_receipt is not None and receipt2.also_receipt.kind == "accepted"
+    assert receipt2.also_new_not_dispatched is False
+
+
+async def test_also_new_triage_duplicate_rechecks_live_ledger_and_files_when_finished(
+    server, hosts, tmp_path, monkeypatch
+):
+    import json as _json
+
+    from nekopower.host.decision import DecisionRequest, LexicalDecisionModel, Triage
+
+    _weather(server)
+    question = {
+        "kind": "permission",
+        "category": "run_command",
+        "detail": {"command": "rm -rf tmp"},
+        "options": ["once", "deny"],
+        "id": "q1",
+    }
+
+    async def _seed(host) -> tuple[str, str]:
+        other, _ = await host.ledger.create(
+            id="c-weather",
+            lanlan_name="Lan",
+            title="check Shanghai weather",
+            dispatch_text="check Shanghai weather",
+            source="dispatch",
+            lang="en",
+            route="task_agent",
+        )
+        await host.ledger.transition(other.id, "working")
+        waiting, _ = await host.ledger.create(
+            id="c-wait",
+            lanlan_name="Lan",
+            title="clean temp files",
+            dispatch_text="clean temp files",
+            source="dispatch",
+            lang="en",
+            route="task_agent",
+        )
+        await host.ledger.transition(waiting.id, "working")
+        await host.ledger.transition(waiting.id, "waiting_user", pending_question=_json.dumps(question))
+        return waiting.id, other.id
+
+    # Subcase A: Other active commission finishes while also_new triage is in flight;
+    # _dispatch_new_directly must re-check live ledger and file a fresh commission instead
+    # of returning a stale duplicate receipt.
+    decisions1 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions1.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "check Shanghai weather"}]
+    decisions1.choices = [{"answers": 1, "choice": "once"}]
+    host1 = _host(hosts, tmp_path / "dup_finished_midflight", server, decisions1)
+    host1.brain._decision = LexicalDecisionModel(decisions1)
+    wait_id1, weather_id1 = await _seed(host1)
+    orig_triage1 = host1.brain._decision.triage
+    triage_calls1 = 0
+
+    async def spy_triage1(req: DecisionRequest) -> Triage:
+        nonlocal triage_calls1
+        triage_calls1 += 1
+        if triage_calls1 == 2:
+            # Target finishes while the second triage awaits the classifier.
+            await host1.ledger.transition(weather_id1, "done")
+            return Triage(kind="duplicate", targets=[weather_id1], model_calls=1)
+        return await orig_triage1(req)
+
+    answered1: list[Any] = []
+
+    async def fake_answer1(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered1.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host1.brain._decision, "triage", spy_triage1)
+    monkeypatch.setattr(host1.brain, "answer", fake_answer1)
+
+    receipt1 = await host1.brain.dispatch(
+        "yes, and also check Shanghai weather",
+        lanlan_name="Lan",
+        user_text="yes, and also check Shanghai weather",
+        lang="en",
+    )
+    await host1.brain.settle()
+    assert triage_calls1 == 2
+    assert len(answered1) == 1 and answered1[0][0] == wait_id1
+    assert receipt1.kind == "answered"
+    assert receipt1.also_receipt is not None and receipt1.also_receipt.kind == "accepted"
+    assert receipt1.also_new_not_dispatched is False
+    assert receipt1.also_receipt.model_calls >= 1
+    assert receipt1.model_calls >= 3
+    all_rows1 = await host1.ledger.select(lanlan_name="Lan")
+    assert len(all_rows1) == 3
+    new_commission1 = receipt1.also_receipt.first
+    assert new_commission1 is not None and new_commission1.id != weather_id1
+    fresh_new1 = await host1.ledger.get(new_commission1.id)
+    assert fresh_new1 is not None and fresh_new1.status == "done"
+
+    # Subcase B: Other active commission is still working after triage -> returns duplicate normally.
+    decisions2 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions2.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "check Shanghai weather"}]
+    decisions2.choices = [{"answers": 1, "choice": "once"}]
+    host2 = _host(hosts, tmp_path / "dup_still_running", server, decisions2)
+    host2.brain._decision = LexicalDecisionModel(decisions2)
+    wait_id2, weather_id2 = await _seed(host2)
+    orig_triage2 = host2.brain._decision.triage
+    triage_calls2 = 0
+
+    async def spy_triage2(req: DecisionRequest) -> Triage:
+        nonlocal triage_calls2
+        triage_calls2 += 1
+        if triage_calls2 == 2:
+            return Triage(kind="duplicate", targets=[weather_id2], model_calls=1)
+        return await orig_triage2(req)
+
+    answered2: list[Any] = []
+
+    async def fake_answer2(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered2.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host2.brain._decision, "triage", spy_triage2)
+    monkeypatch.setattr(host2.brain, "answer", fake_answer2)
+
+    receipt2 = await host2.brain.dispatch(
+        "yes, and also check Shanghai weather",
+        lanlan_name="Lan",
+        user_text="yes, and also check Shanghai weather",
+        lang="en",
+    )
+    await host2.brain.settle()
+    assert triage_calls2 == 2
+    assert len(answered2) == 1 and answered2[0][0] == wait_id2
+    assert receipt2.kind == "answered"
+    assert receipt2.also_receipt is not None and receipt2.also_receipt.kind == "duplicate"
+    assert [c.id for c in receipt2.also_receipt.commissions] == [weather_id2]
+    assert receipt2.also_new_not_dispatched is False
+    assert len(await host2.ledger.select(lanlan_name="Lan")) == 2
+
+    # Subcase C: Secondary triage fails/times out on a distinct new task ("summarize quarterly metrics")
+    # with no local plugin match and task_agent_available=False so real read_under_way produces
+    # unread=True -> skip_probe_on_unread short-circuits probe() (0 probe/coarse calls), primary
+    # answer delivers, no new commission is filed, and also_new_not_dispatched=True is reported.
+    decisions3 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Beijing"})])
+    decisions3.under_way = [
+        {"does": "answer", "items": [1], "named": False, "also_new": "summarize quarterly metrics"},
+        RuntimeError("under-way timeout"),
+    ]
+    decisions3.choices = [{"answers": 1, "choice": "once"}]
+    host3 = _host(hosts, tmp_path / "triage_unread_refuses_new", server, decisions3)
+    host3.brain._decision = LexicalDecisionModel(decisions3)
+    host3.brain._task_agents = None
+    wait_id3, _weather_id3 = await _seed(host3)
+    orig_triage3 = host3.brain._decision.triage
+    orig_probe3 = host3.brain._decision.probe
+    seen_triages3: list[Triage] = []
+    probe_calls3 = 0
+
+    async def spy_triage3(req: DecisionRequest) -> Triage:
+        res = await orig_triage3(req)
+        seen_triages3.append(res)
+        return res
+
+    async def spy_probe3(req: DecisionRequest, *, ask_model: bool = True) -> Triage:
+        nonlocal probe_calls3
+        probe_calls3 += 1
+        return await orig_probe3(req, ask_model=ask_model)
+
+    answered3: list[Any] = []
+
+    async def fake_answer3(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered3.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host3.brain._decision, "triage", spy_triage3)
+    monkeypatch.setattr(host3.brain._decision, "probe", spy_probe3)
+    monkeypatch.setattr(host3.brain, "answer", fake_answer3)
+
+    receipt3 = await host3.brain.dispatch(
+        "yes, and also summarize quarterly metrics",
+        lanlan_name="Lan",
+        user_text="yes, and also summarize quarterly metrics",
+        lang="en",
+    )
+    await host3.brain.settle()
+    assert len(seen_triages3) == 2
+    assert seen_triages3[1].kind == "new" and seen_triages3[1].unread is True
+    assert probe_calls3 == 0
+    assert "coarse" not in decisions3.tiers()
+    assert len(answered3) == 1 and answered3[0][0] == wait_id3
+    assert receipt3.kind == "answered"
+    assert receipt3.also_receipt is None
+    assert receipt3.also_new_not_dispatched is True
+    assert len(await host3.ledger.select(lanlan_name="Lan")) == 2
+
+    # Verify a normal readable secondary triage ("does": "new") still invokes probe() normally.
+    decisions3_ok = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Beijing"})])
+    decisions3_ok.under_way = [
+        {"does": "answer", "items": [1], "named": False, "also_new": "check Beijing weather"},
+        {"does": "new"},
+    ]
+    decisions3_ok.choices = [{"answers": 1, "choice": "once"}]
+    host3_ok = _host(hosts, tmp_path / "triage_readable_probes_new", server, decisions3_ok)
+    host3_ok.brain._decision = LexicalDecisionModel(decisions3_ok)
+    await _seed(host3_ok)
+    orig_probe3_ok = host3_ok.brain._decision.probe
+    probe_calls3_ok = 0
+
+    async def spy_probe3_ok(req: DecisionRequest, *, ask_model: bool = True) -> Triage:
+        nonlocal probe_calls3_ok
+        probe_calls3_ok += 1
+        return await orig_probe3_ok(req, ask_model=ask_model)
+
+    monkeypatch.setattr(host3_ok.brain._decision, "probe", spy_probe3_ok)
+    monkeypatch.setattr(host3_ok.brain, "answer", fake_answer3)
+    receipt3_ok = await host3_ok.brain.dispatch(
+        "yes, and also check Beijing weather",
+        lanlan_name="Lan",
+        user_text="yes, and also check Beijing weather",
+        lang="en",
+    )
+    await host3_ok.brain.settle()
+    assert probe_calls3_ok == 1
+    assert receipt3_ok.kind == "answered"
+    assert receipt3_ok.also_receipt is not None and receipt3_ok.also_receipt.kind == "accepted"
+
+    # Subcase D1: Secondary triage returns unread=True AND finds a still-running duplicate
+    # ("check Shanghai weather") -> preserves the live duplicate receipt with unread=True.
+    decisions4 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions4.under_way = [
+        {"does": "answer", "items": [1], "named": False, "also_new": "check Shanghai weather"},
+        RuntimeError("under-way timeout"),
+    ]
+    decisions4.choices = [{"answers": 1, "choice": "once"}]
+    host4 = _host(hosts, tmp_path / "triage_unread_live_dup", server, decisions4)
+    host4.brain._decision = LexicalDecisionModel(decisions4)
+    wait_id4, weather_id4 = await _seed(host4)
+    orig_triage4 = host4.brain._decision.triage
+    seen_triages4: list[Triage] = []
+
+    async def spy_triage4(req: DecisionRequest) -> Triage:
+        res = await orig_triage4(req)
+        seen_triages4.append(res)
+        return res
+
+    answered4: list[Any] = []
+
+    async def fake_answer4(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered4.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host4.brain._decision, "triage", spy_triage4)
+    monkeypatch.setattr(host4.brain, "answer", fake_answer4)
+
+    receipt4 = await host4.brain.dispatch(
+        "yes, and also check Shanghai weather",
+        lanlan_name="Lan",
+        user_text="yes, and also check Shanghai weather",
+        lang="en",
+    )
+    await host4.brain.settle()
+    assert len(seen_triages4) == 2
+    assert seen_triages4[1].kind == "duplicate" and seen_triages4[1].unread is True
+    assert len(answered4) == 1 and answered4[0][0] == wait_id4
+    assert receipt4.kind == "answered"
+    assert receipt4.also_receipt is not None and receipt4.also_receipt.kind == "duplicate"
+    assert receipt4.also_receipt.unread is True
+    assert [c.id for c in receipt4.also_receipt.commissions] == [weather_id4]
+    assert receipt4.also_new_not_dispatched is False
+    assert len(await host4.ledger.select(lanlan_name="Lan")) == 2
+
+    # Subcase D2: Secondary triage returns unread=True with duplicate targeting a commission
+    # that finishes before the live ledger re-check -> never probes or files a new commission.
+    decisions5 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions5.under_way = [
+        {"does": "answer", "items": [1], "named": False, "also_new": "check Shanghai weather"},
+        RuntimeError("under-way timeout"),
+    ]
+    decisions5.choices = [{"answers": 1, "choice": "once"}]
+    host5 = _host(hosts, tmp_path / "triage_unread_ended_dup", server, decisions5)
+    host5.brain._decision = LexicalDecisionModel(decisions5)
+    wait_id5, weather_id5 = await _seed(host5)
+    orig_triage5 = host5.brain._decision.triage
+    seen_triages5: list[Triage] = []
+
+    async def spy_triage5(req: DecisionRequest) -> Triage:
+        res = await orig_triage5(req)
+        seen_triages5.append(res)
+        if len(seen_triages5) == 2:
+            await host5.ledger.transition(weather_id5, "done")
+        return res
+
+    answered5: list[Any] = []
+
+    async def fake_answer5(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered5.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host5.brain._decision, "triage", spy_triage5)
+    monkeypatch.setattr(host5.brain, "answer", fake_answer5)
+
+    receipt5 = await host5.brain.dispatch(
+        "yes, and also check Shanghai weather",
+        lanlan_name="Lan",
+        user_text="yes, and also check Shanghai weather",
+        lang="en",
+    )
+    await host5.brain.settle()
+    assert len(seen_triages5) == 2
+    assert seen_triages5[1].kind == "duplicate" and seen_triages5[1].unread is True
+    assert len(answered5) == 1 and answered5[0][0] == wait_id5
+    assert receipt5.kind == "answered"
+    assert receipt5.also_receipt is None
+    assert receipt5.also_new_not_dispatched is True
+    assert len(await host5.ledger.select(lanlan_name="Lan")) == 2
+
+
+async def test_pre_grounding_budget_skips_heavy_checks_on_32kb_paste_in_first_round_and_callbacks(
+    server, hosts, tmp_path, monkeypatch
+):
+    import json as _json
+
+    from nekopower.host.decision import DecisionRequest, Triage
+    from nekopower.host.permissions import PermissionAsk
+    from nekopower.host.task_agents import callbacks as task_agent_callbacks
+    from nekopower.host.task_agents import types as task_agent_types
+    from nekopower.host.task_agents.types import _Session
+
+    log_line = "2026-12-01 10:00:00 INFO worker.task_runner step=42 status=ok latency_ms=13 msg=processed batch\n"
+    paste_32k = "Yes, allow it.\n" + (log_line * 350) + "\nAlso check the weather in Tokyo."
+    assert len(paste_32k.encode("utf-8")) >= 32 * 1024
+
+    heavy_calls: list[str] = []
+
+    def forbid_grounded(*_args, **_kwargs):
+        heavy_calls.append("is_also_new_grounded")
+        raise AssertionError("is_also_new_grounded must be skipped for >budget paste")
+
+    def forbid_verbatim(*_args, **_kwargs):
+        heavy_calls.append("extract_verbatim_also_new_text")
+        raise AssertionError("extract_verbatim_also_new_text must be skipped for >budget paste")
+
+    def forbid_note(*_args, **_kwargs):
+        heavy_calls.append("extract_permission_note")
+        raise AssertionError("extract_permission_note must be skipped for >budget paste")
+
+    def forbid_has_unprotected_deferred(*_args, **_kwargs):
+        heavy_calls.append("has_unprotected_deferred_also_new_clause")
+        raise AssertionError("has_unprotected_deferred_also_new_clause must be skipped for >budget paste")
+
+    monkeypatch.setattr(task_agent_types, "is_also_new_grounded", forbid_grounded)
+    monkeypatch.setattr(task_agent_types, "extract_verbatim_also_new_text", forbid_verbatim)
+    monkeypatch.setattr(task_agent_types, "extract_permission_note", forbid_note)
+    monkeypatch.setattr(
+        task_agent_types, "has_unprotected_deferred_also_new_clause", forbid_has_unprotected_deferred
+    )
+    monkeypatch.setattr(task_agent_callbacks, "extract_permission_note", forbid_note)
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    mgr = host.task_agents
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="run build", dispatch_text="run build", source="dispatch", route="task_agent"
+    )
+    await host.ledger.transition(commission.id, "working")
+    perm_q = {
+        "kind": "permission",
+        "category": "run_command",
+        "detail": {"command": "npm run build"},
+        "options": ["once", "deny"],
+        "id": "q-32k",
+    }
+    await host.ledger.transition(commission.id, "waiting_user", pending_question=_json.dumps(perm_q))
+
+    # 1. _first_round secondary grounding rejects 32KB paste before heavy text scanning.
+    answered: list[Any] = []
+
+    async def fake_answer(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered.append((commission_id, text, kwargs))
+        return True
+
+    async def fake_triage(_req: DecisionRequest) -> Triage:
+        return Triage(
+            kind="answer",
+            targets=[commission.id],
+            choice="once",
+            also_new="check the weather in Tokyo",
+            model_calls=2,
+        )
+
+    monkeypatch.setattr(host.brain._decision, "triage", fake_triage)
+    monkeypatch.setattr(host.brain, "answer", fake_answer)
+
+    receipt = await host.brain.dispatch(
+        "yes, also check the weather in Tokyo",
+        lanlan_name="Lan",
+        user_text=paste_32k,
+        lang="en",
+    )
+
+    # 2. _dispatch_new_directly also fast-rejects 32KB paste before verbatim extraction.
+    direct_receipt = await host.brain._dispatch_new_directly(
+        "check the weather in Tokyo",
+        lanlan_name="Lan",
+        conversation_id=None,
+        lang="en",
+        source="dispatch",
+        generation=host.brain._dispatch_generation,
+        source_message_ref=None,
+        input_mode="text",
+        base_request=DecisionRequest(
+            dispatch_text="check the weather in Tokyo",
+            user_text=paste_32k,
+            raw_user_text=paste_32k,
+        ),
+    )
+
+    # 3. callbacks.ask_permission skips extract_permission_note on 32KB paste (with & without also_new).
+    await host.ledger.transition(commission.id, "working")
+    mgr._sessions[commission.id] = _Session(commission.id)
+    ask = PermissionAsk(
+        category="run_command", key="npm run build", detail={"command": "npm run build"}, options=("once", "deny")
+    )
+    told: list[tuple[str, str]] = []
+
+    async def spy_tell(commission_id: str, text: str, **_kwargs: Any) -> bool:
+        told.append((commission_id, text))
+        return True
+
+    monkeypatch.setattr(mgr, "tell", spy_tell)
+
+    for also_val in ("check the weather in Tokyo", ""):
+        asking = asyncio.ensure_future(mgr.ask_permission(commission.id, ask))
+        await wait_until(lambda: mgr._sessions[commission.id].question is not None, what="question waiting")
+        assert (
+            await mgr.answer(
+                commission.id,
+                "user approved",
+                "once",
+                user_text=paste_32k,
+                also_new=also_val,
+            )
+            is True
+        )
+        assert await asyncio.wait_for(asking, 5) == "once"
+
+    assert heavy_calls == []
+    assert len(answered) == 1 and answered[0][0] == commission.id
+    assert answered[0][2].get("user_text") == ""
+    assert receipt.kind == "answered"
+    assert receipt.also_receipt is None
+    assert receipt.also_new_not_dispatched is True
+    assert direct_receipt.kind == "nothing_active"
+    assert told == []
+
+
+def test_extract_permission_note_english_scope_only_phrases_and_spanish_y_preservation():
+    from nekopower.host.task_agents.types import extract_permission_note
+
+    for pure in (
+        "Yes, do it.",
+        "yes go ahead and run it",
+        "y",
+        "Y.",
+        "ok, run it",
+        "yes, go ahead and do it",
+        "please do it",
+        "yes, please run it",
+    ):
+        assert extract_permission_note(pure) == "", f"expected empty note for pure reply {pure!r}"
+
+    assert extract_permission_note("Yes, do it on staging only") == "do it on staging only"
+    assert extract_permission_note("Yes, run it in dry-run mode") == "run it in dry-run mode"
+    assert extract_permission_note("sí, y solo en modo lectura") == "y solo en modo lectura"
+    assert extract_permission_note("si, y no borres respaldos") == "y no borres respaldos"
+
+
+async def test_visible_query_commissions_caps_recent_select_limit(server, hosts, tmp_path, monkeypatch):
+    from config.nekopower_settings import QUERY_LEDGER_ROWS
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    orig_select = host.ledger.select
+    seen_calls: list[dict[str, Any]] = []
+
+    async def spy_select(**criteria: Any):
+        seen_calls.append(dict(criteria))
+        return await orig_select(**criteria)
+
+    monkeypatch.setattr(host.ledger, "select", spy_select)
+
+    await host.query("", lanlan_name="Lan", lang="en")
+    await host.query("", lanlan_name="Lan", lang="en", commission_id="abcdef")
+
+    expected_limit = max(512, QUERY_LEDGER_ROWS * 32)
+    recent_calls = [call for call in seen_calls if call.get("lanlan_name") == "Lan" and "updated_since" in call]
+    active_calls = [call for call in seen_calls if call.get("lanlan_name") == "Lan" and "updated_since" not in call]
+    assert len(recent_calls) == 2
+    assert all(call.get("limit") == expected_limit for call in recent_calls)
+    assert len(active_calls) == 2
+    assert all("limit" not in call for call in active_calls)
+
+
+async def test_permission_rejected_also_new_fails_closed_on_unprotected_clauses_while_preserving_constraints(
+    server, hosts, tmp_path, monkeypatch
+):
+    from nekopower.host.decision import DecisionRequest, LexicalDecisionModel
+    from nekopower.host.permissions import PermissionAsk
+    from nekopower.host.task_agents.types import (
+        _Session,
+        _has_sov_restrictive_particle,
+        has_unprotected_deferred_also_new_clause,
+        is_also_new_grounded,
+    )
+
+    decisions = FakeDecisionLLM()
+    host = _host(hosts, tmp_path, server, decisions)
+    host.brain._decision = LexicalDecisionModel(decisions)
+    mgr = host.task_agents
+
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="clean tmp", dispatch_text="clean tmp", source="dispatch", route="task_agent"
+    )
+    await host.ledger.transition(commission.id, "working")
+    mgr._sessions[commission.id] = _Session(commission.id)
+    ask = PermissionAsk(category="run_command", key="rm -rf tmp", detail={"command": "rm -rf tmp"}, options=("once", "deny"))
+
+    told: list[tuple[str, str]] = []
+
+    async def spy_tell(cid: str, note: str, **_kwargs: Any) -> bool:
+        told.append((cid, note))
+        return True
+
+    monkeypatch.setattr(mgr, "tell", spy_tell)
+
+    async def _run_allowed_case(user_reply: str, rewritten_also_new: str):
+        told.clear()
+        decisions.under_way = [
+            {"does": "answer", "items": [1], "named": False, "also_new": rewritten_also_new}
+        ]
+        decisions.choices = [{"answers": 1, "choice": "once"}]
+        asking = asyncio.ensure_future(mgr.ask_permission(commission.id, ask))
+        waiting_row = await wait_status(host, commission.id, "waiting_user")
+
+        async def _req(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+            return DecisionRequest(
+                dispatch_text=user_reply,
+                user_text=user_reply,
+                raw_user_text=user_reply,
+                active=[waiting_row],
+                plugins=await host.registry.plugins(),
+                task_agent_available=True,
+            )
+
+        monkeypatch.setattr(host.brain, "_request", _req)
+        receipt = await host.brain._first_round(user_reply, user_reply, "Lan", None, "en", "dispatch")
+        resolved = await asyncio.wait_for(asking, 5)
+        await host.brain.settle()
+        return receipt, resolved, list(told)
+
+    async def _run_fail_closed_case(user_reply: str, rewritten_also_new: str):
+        told.clear()
+        decisions.under_way = [
+            {"does": "answer", "items": [1], "named": False, "also_new": rewritten_also_new}
+        ]
+        decisions.choices = [{"answers": 1, "choice": "once"}]
+        asking = asyncio.ensure_future(mgr.ask_permission(commission.id, ask))
+        waiting_row = await wait_status(host, commission.id, "waiting_user")
+
+        async def _req(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+            return DecisionRequest(
+                dispatch_text=user_reply,
+                user_text=user_reply,
+                raw_user_text=user_reply,
+                active=[waiting_row],
+                plugins=await host.registry.plugins(),
+                task_agent_available=True,
+            )
+
+        monkeypatch.setattr(host.brain, "_request", _req)
+        receipt = await host.brain._first_round(user_reply, user_reply, "Lan", None, "en", "dispatch")
+        await host.brain.settle()
+        still_waiting = not asking.done()
+        seen_told = list(told)
+        assert await mgr.answer(commission.id, "deny", "deny") is True
+        assert await asyncio.wait_for(asking, 5) == "deny"
+        return receipt, still_waiting, seen_told
+
+    # 1. Open-set positive safety instructions and unsplit side tasks fail closed (ambiguous):
+    #    permission is NOT prematurely approved, zero side tasks leak to tell(), and zero safety
+    #    constraints are silently stripped.
+    for fail_reply, model_also in (
+        # Positive safety instructions (open set) with paraphrased / ungrounded also_new
+        ("yes, also make sure to keep the logs", "keep the logs"),
+        ("yes, also ask me before deleting anything", "confirm before deleting"),
+        ("yes, plus please be careful with the prod folder", "handle prod folder carefully"),
+        ("yes, also back up the database first", "back up the database"),
+        ("可以，另外记得先备份数据库", "备份数据库"),
+        # Pure approval + unsplit side task or mixed constraint + unsplit side task
+        ("Yes; also read the report", "summarize the report"),
+        ("Yes. By the way, read the report", "summarize the report"),
+        ("yes, only delete tmp files; also read the report", "summarize the report"),
+        ("yes, also delete only tmp files; also read the report", "summarize the report"),
+        ("yes, also make sure not to delete backups; also read the report", "summarize the report"),
+        ("Yes; also read the 'not found' report", "summarize the report"),
+        ("Yes; also don't forget to read the report", "summarize the report"),
+        ("好，顺便别忘了读一下报告", "总结报告"),
+        ("はい、ついでにレポートを読むのを忘れないで", "レポートを要約して"),
+        ("はい、ついでに「消さない」について調べるのを忘れないで", "レポートを要約して"),
+        ("네, 아참 보고서 읽는 거 잊지 마", "보고서 요약해"),
+        ("네, 또 우유 사는 거 잊지 말고", "우유 사기"),
+        ("好，顺便画一只猫", "画一幅猫的画"),
+        ("好，顺便识别这张图", "分析图片内容"),
+        ("네, 아참 안내서 읽어줘", "안내서 요약해"),
+    ):
+        assert has_unprotected_deferred_also_new_clause(fail_reply) is True, fail_reply
+        r_fc, still_waiting, told_fc = await _run_fail_closed_case(fail_reply, model_also)
+        assert r_fc.kind == "ambiguous", (fail_reply, r_fc)
+        assert r_fc.also_receipt is None, (fail_reply, r_fc)
+        assert r_fc.also_new_not_dispatched is True, (fail_reply, r_fc)
+        assert still_waiting is True, fail_reply
+        assert told_fc == [], (fail_reply, told_fc)
+
+    # 2. Protected safety constraints with ungrounded also_new still approve and forward verbatim notes.
+    for reply, expected_substr in (
+        ("yes, only delete tmp files", "only delete tmp files"),
+        ("yes, also don't delete backups", "don't delete backups"),
+        ("yes, also only touch tmp", "only touch tmp"),
+        ("yes, also keep work reminders", "keep work reminders"),
+        ("Yes; also mount read-only", "mount read-only"),
+        ("Yes; alias rm='rm -i'", "alias rm='rm -i'"),
+        ("네, 또 tmp 파일만을 삭제해", "tmp 파일만을 삭제해"),
+        ("네, 또 백업은 지우지 말고", "백업은 지우지 말고"),
+        ("네, 또 백업 안 지우는 거 잊지 말고", "백업 안 지우는 거 잊지 말고"),
+        ("はい、ついでに「tmp」だけ消して", "「tmp」だけ消して"),
+        ("はい、ついでにバックアップを消さないことを忘れないで", "バックアップを消さないことを忘れないで"),
+        ("네, 아참 백업 지우지 않는 거 잊지 마", "백업 지우지 않는 거 잊지 마"),
+    ):
+        assert has_unprotected_deferred_also_new_clause(reply) is False, reply
+        r_safe, res_safe, told_safe = await _run_allowed_case(reply, "clear all reminders")
+        assert res_safe == "once", (reply, res_safe)
+        assert r_safe.kind == "answered", (reply, r_safe)
+        assert r_safe.also_receipt is None, (reply, r_safe)
+        assert r_safe.also_new_not_dispatched is True, (reply, r_safe)
+        assert len(told_safe) == 1 and told_safe[0][0] == commission.id, (reply, told_safe)
+        assert expected_substr in told_safe[0][1], (reply, told_safe)
+
+    # 3. Direct predicate coverage: chained bare bridges, multilingual embedded constraints,
+    #    and reminder-wrapped safety constraints across all 8 languages.
+    for unprotected_sample in (
+        "Yes; also read the report; only delete tmp files; also check the weather",
+        "好，只删 tmp，顺便查一下天气",
+        "好，顺便读一下报告",
+        "Yes. By the way, also, read the report",
+        "好。顺便，另外，读一下报告",
+        "はい。ちなみに、あとレポートを読んで",
+        "네. 아참, 또 보고서 읽어줘",
+        "好，也确保不要删备份；另外顺便读一下报告",
+        "好，顺便确保不要删备份；另外读一下报告",
+        "好，也确保仅删除 tmp；顺便查一下天气",
+        "好，顺便确保仅删除 tmp；另外查一下天气",
+        "はい、あと絶対にバックアップを消さないで；ついでにレポートを読んで",
+        "はい、あと削除しないで確認して；ついでにレポートを読んで",
+        "はい、ついでにバックアップを消さないことを忘れないで；あとレポートを読んで",
+        "네, 그리고 백업은 절대 삭제하지 마; 아참 보고서 읽어줘",
+        "네, 아참 백업은 안 지워도 돼; 또 보고서 읽어줘",
+        "네, 아참 백업 지우지 않는 거 잊지 마; 또 보고서 읽어줘",
+        "Yes; also mount read-only; also read the report",
+    ):
+        assert has_unprotected_deferred_also_new_clause(unprotected_sample) is True, unprotected_sample
+
+    for protected_only_sample in (
+        "好，另外别动备份",
+        "好，顺便确保不要删备份",
+        "好，顺便确保仅删除 tmp",
+        "はい、あと削除しないで確認して",
+        "네, 아참 백업은 안 지워도 돼",
+        "Yes. By the way, also don't delete backups",
+        "Yes. By the way, also, don't delete backups",
+        "Yes. By the way, also only touch tmp",
+        "Yes. By the way, also keep work reminders",
+        "好。顺便，也别删备份",
+        "好。另外，也只删 tmp",
+        "好。另外，也別刪備份",
+        "はい。ちなみに、あとtmpだけ消して",
+        "はい。ちなみに、あと「tmp」だけ消して",
+        "네. 아참, 또 tmp만 삭제해",
+        "Да. Кстати, еще не удаляй бэкапы",
+        "Sí. Por cierto, también no borres las copias",
+        "Sim. Aliás, também não apague os backups",
+        "Yes; also don't forget to keep backups",
+        "Yes; also don't forget to preserve logs",
+        "Yes; also don't forget to skip prod",
+        "Yes; also don't forget to delete only tmp files",
+        "Yes; also don't forget to make sure not to delete backups",
+        "Yes. By the way, also don't forget to keep backups",
+        "好，顺便别忘了只删 tmp",
+        "好，顺便别忘了别删备份",
+        "好，顺便别忘了保留备份",
+        "好，顺便別忘了別刪備份",
+        "Да, заодно не забудь сохранить бэкапы",
+        "Sí, además no te olvides de conservar las copias",
+        "Sim, além disso não se esqueça de manter os backups",
+        "はい、ついでにバックアップを残すのを忘れないで",
+        "네, 아참 백업 남겨두는 거 잊지 마",
+        "네, 아참 백업 보존하는 거 잊지 마",
+    ):
+        assert has_unprotected_deferred_also_new_clause(protected_only_sample) is False, protected_only_sample
+
+    # 4. English shell `alias` command must never collide with Portuguese "aliás".
+    assert is_also_new_grounded("rm='rm -i'", "Yes; alias rm='rm -i'") is False
+
+    # 5. SOV restrictive particles: quoted targets + Korean case/auxiliary particles after "만"
+    #    match, while particles inside quotes, after spaces, or inside ordinary words stay False.
+    for sov_match in (
+        "tmpだけ消して",
+        "「tmp」だけ消して",
+        "「tmp」のみ残して",
+        '"tmp"だけ消して',
+        "'tmp'만 삭제해",
+        "`tmp`だけ消して",
+        "tmp 파일만을 삭제해",
+        "tmp 파일만은 남겨줘",
+        "tmp 폴더만으로 제한해",
+        "'tmp'만을 삭제해",
+        "tmp 파일만이라도 남겨줘",
+    ):
+        assert _has_sov_restrictive_particle(sov_match) is True, sov_match
+    for sov_non_match in (
+        "「tmpだけ消して」",
+        "「tmp」 だけ",
+        "만들다",
+        "만나다",
+        "설명서만큼",
+        "만족",
+        "만약",
+        "천만원",
+        "일만이천",
+    ):
+        assert _has_sov_restrictive_particle(sov_non_match) is False, sov_non_match
+
+    # 6. Verbatim grounding parity: reminder-wrapped safety constraints rejected across EN/ZH/JA/KO,
+    #    while ordinary reminder side tasks (including Korean "잊지 말고") remain grounded.
+    for blocked_also, blocked_source in (
+        ("don't forget to keep backups", "Yes; also don't forget to keep backups"),
+        ("don't forget to delete only tmp files", "Yes; also don't forget to delete only tmp files"),
+        ("don't forget to make sure not to delete backups", "Yes; also don't forget to make sure not to delete backups"),
+        ("别忘了只删 tmp", "好，顺便别忘了只删 tmp"),
+        ("别忘了别删备份", "好，顺便别忘了别删备份"),
+        ("バックアップを残すのを忘れないで", "はい、ついでにバックアップを残すのを忘れないで"),
+        ("バックアップを消さないことを忘れないで", "はい、ついでにバックアップを消さないことを忘れないで"),
+        ("백업 남겨두는 거 잊지 마", "네, 아참 백업 남겨두는 거 잊지 마"),
+        ("백업 지우지 않는 거 잊지 마", "네, 아참 백업 지우지 않는 거 잊지 마"),
+        ("백업 안 지우는 거 잊지 말고", "네, 또 백업 안 지우는 거 잊지 말고"),
+    ):
+        assert is_also_new_grounded(blocked_also, blocked_source) is False, (blocked_also, blocked_source)
+
+    for allowed_also, allowed_source in (
+        ("don't forget to read the report", "Yes; also don't forget to read the report"),
+        ("别忘了读一下报告", "好，顺便别忘了读一下报告"),
+        ("レポートを読むのを忘れないで", "はい、ついでにレポートを読むのを忘れないで"),
+        ("「消さない」について調べるのを忘れないで", "はい、ついでに「消さない」について調べるのを忘れないで"),
+        ("보고서 읽는 거 잊지 마", "네, 아참 보고서 읽는 거 잊지 마"),
+        ("우유 사는 거 잊지 말고", "네, 또 우유 사는 거 잊지 말고"),
+    ):
+        assert is_also_new_grounded(allowed_also, allowed_source) is True, (allowed_also, allowed_source)
+
+    assert len(await host.ledger.select(lanlan_name="Lan")) == 1
+
+
+def test_split_coordinated_clauses_single_pass_longest_match_quotes_paths_and_many_ands(monkeypatch):
+    from nekopower.host.task_agents import types as task_agent_types
+    from nekopower.host.task_agents.types import _split_coordinated_clauses_with_sep
+
+    # Longest coordinator wins at the same start offset ("and then" over "and", "y después" over "y").
+    assert _split_coordinated_clauses_with_sep("foo and then bar") == [
+        ("", "foo"),
+        ("and then", "bar"),
+    ]
+    assert _split_coordinated_clauses_with_sep("revisar logs y después avisar") == [
+        ("", "revisar logs"),
+        ("y después", "avisar"),
+    ]
+
+    # Quoted and bracketed coordinators stay intact (depth > 0 ignored).
+    assert _split_coordinated_clauses_with_sep('inspect "a and b" and (c and d) and e') == [
+        ("", 'inspect "a and b"'),
+        ("and", "(c and d)"),
+        ("and", "e"),
+    ]
+
+    # Filename/path joiner boundaries (-, /, \, ., _) are never split on ASCII coordinators.
+    assert _split_coordinated_clauses_with_sep("check a-and-b and a/and/b and a.and.b and a_and_b and final") == [
+        ("", "check a-and-b"),
+        ("and", "a/and/b"),
+        ("and", "a.and.b"),
+        ("and", "a_and_b"),
+        ("and", "final"),
+    ]
+
+    # Adjacent repeated coordinators preserve the second one as clause start (matching raw_s == 0 rule).
+    assert _split_coordinated_clauses_with_sep("foo, and, and bar") == [
+        ("", "foo"),
+        ("and", "and bar"),
+    ]
+
+    # Many-coordinator input (180 "and"s) splits cleanly in a single pass with exactly 1 depth scan.
+    depth_calls = 0
+    orig_enclosure_depths = task_agent_types._enclosure_depths
+
+    def spy_enclosure_depths(*args, **kwargs):
+        nonlocal depth_calls
+        depth_calls += 1
+        return orig_enclosure_depths(*args, **kwargs)
+
+    monkeypatch.setattr(task_agent_types, "_enclosure_depths", spy_enclosure_depths)
+    cand = "inspect " + " and ".join(f"f{i}.txt" for i in range(180))
+    parts = _split_coordinated_clauses_with_sep(cand)
+    assert depth_calls == 1
+    assert len(parts) == 180
+    assert parts[0] == ("", "inspect f0.txt")
+    assert parts[1] == ("and", "f1.txt")
+    assert parts[-1] == ("and", "f179.txt")
+
+
+
+
+

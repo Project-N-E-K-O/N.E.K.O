@@ -33,6 +33,7 @@ const api = vi.hoisted(() => ({
   pickProjectDirectory: vi.fn(),
   openProjectDirectory: vi.fn(),
   updatePluginProjectMetadata: vi.fn(),
+  setPluginProjectDevelopment: vi.fn(),
   precheckPluginProject: vi.fn(),
   getPluginProjectPublishStatus: vi.fn(),
   getPluginProjectPublishTask: vi.fn(),
@@ -66,6 +67,7 @@ vi.mock('@/api/pluginProjects', async (importOriginal) => ({
   pickProjectDirectory: api.pickProjectDirectory,
   openProjectDirectory: api.openProjectDirectory,
   updatePluginProjectMetadata: api.updatePluginProjectMetadata,
+  setPluginProjectDevelopment: api.setPluginProjectDevelopment,
   precheckPluginProject: api.precheckPluginProject,
   getPluginProjectPublishStatus: api.getPluginProjectPublishStatus,
   getPluginProjectPublishTask: api.getPluginProjectPublishTask,
@@ -146,6 +148,10 @@ const listed: AuthoringProject = {
   loaded: true,
   running: false,
   problem: null,
+  familiar_project: null,
+  familiar_workdir: null,
+  binding: null,
+  in_development: false,
 }
 /** A project whose local and remote state passes every publish gate, without a release. */
 function publishStatus(overrides: {
@@ -517,6 +523,153 @@ describe('authoring workbench backed by the server project list', () => {
     expect(panel.textContent).toContain(listed.source_dir)
     expect(panel.textContent).toContain(listed.entry)
     expect(api.listPluginProjects).toHaveBeenCalledOnce()
+  })
+
+  it('marks a familiar project on its card and opens it in the familiar space', async () => {
+    api.listPluginProjects.mockResolvedValue([
+      { ...listed, familiar_project: 'weather', familiar_workdir: 'C:/dev/weather', binding: 'valid', in_development: true },
+      { ...listed, project_id: 'p2', source_dir: 'G:/By/hand' },
+    ])
+    const container = await mount()
+    const [familiar, byHand] = [...container.querySelectorAll('.authoring-project-card')]
+    expect(familiar!.textContent).toContain(en.familiarAuthored)
+    expect(familiar!.textContent).toContain(en.inDevelopment)
+    expect(familiar!.textContent).not.toContain(en.bindingInvalid)
+    expect(byHand!.textContent).not.toContain(en.familiarAuthored)
+    expect(byHand!.textContent).not.toContain(en.inDevelopment)
+    ;(familiar!.querySelector('[data-testid="authoring-familiar-tag"]') as HTMLElement).click()
+    await flush()
+    // The tag opens the familiar project, not the workbench project under it.
+    expect(api.push).toHaveBeenCalledTimes(1)
+    expect(api.push).toHaveBeenCalledWith({ path: '/familiars/space', query: { project: 'weather' } })
+  })
+
+  it('says when the folder no longer matches its familiar project', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([
+      { ...listed, familiar_project: 'weather', familiar_workdir: 'C:/dev/weather', binding: 'invalid' },
+    ])
+    const container = await mount()
+    const alert = container.querySelector('[data-testid="authoring-binding-invalid"]')
+    expect(alert!.textContent).toContain(en.bindingInvalidHint.replace('{project}', 'weather'))
+    const row = container.querySelector('.authoring-details-panel')!
+    expect(row.textContent).toContain('weather')
+    expect(row.textContent).toContain(en.bindingInvalid)
+    ;(row.querySelector('[data-testid="authoring-familiar-tag"]') as HTMLElement).click()
+    await flush()
+    expect(api.push).toHaveBeenCalledWith({ path: '/familiars/space', query: { project: 'weather' } })
+  })
+
+  it('turns the development state on and shows the reloaded project', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true }])
+    api.setPluginProjectDevelopment.mockResolvedValue({
+      ...listed,
+      running: true,
+      in_development: true,
+    })
+    const container = await mount()
+    expect(container.querySelector('[data-testid="authoring-binding-invalid"]')).toBeNull()
+    const toggle = container.querySelector(
+      '[data-testid="authoring-in-development-switch"]'
+    ) as HTMLElement
+    expect(toggle.classList.contains('is-checked')).toBe(false)
+    toggle.click()
+    await settle()
+    expect(api.setPluginProjectDevelopment).toHaveBeenCalledWith('p1', true)
+    expect(toggle.classList.contains('is-checked')).toBe(true)
+    expect(document.body.textContent).toContain(en.inDevelopmentReloaded)
+  })
+
+  it('keeps the saved state and warns when the plugin did not come back after switching', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true, in_development: true }])
+    api.setPluginProjectDevelopment.mockResolvedValue({
+      ...listed,
+      running: false,
+      in_development: false,
+    })
+    const container = await mount()
+    const toggle = container.querySelector(
+      '[data-testid="authoring-in-development-switch"]'
+    ) as HTMLElement
+    expect(toggle.classList.contains('is-checked')).toBe(true)
+    toggle.click()
+    await settle()
+    expect(api.setPluginProjectDevelopment).toHaveBeenCalledWith('p1', false)
+    expect(toggle.classList.contains('is-checked')).toBe(false)
+    expect(document.body.textContent).toContain(en.inDevelopmentReloadFailed)
+  })
+
+  it('picks the notice from whether the plugin runs now, not from the listed state', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: false }])
+    const container = await mount()
+    // Started elsewhere after the list was read.
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true }])
+    api.setPluginProjectDevelopment.mockResolvedValue({
+      ...listed,
+      running: true,
+      in_development: true,
+    })
+    const toggle = container.querySelector(
+      '[data-testid="authoring-in-development-switch"]'
+    ) as HTMLElement
+    toggle.click()
+    await settle()
+    expect(api.setPluginProjectDevelopment).toHaveBeenCalledWith('p1', true)
+    expect(document.body.textContent).toContain(en.inDevelopmentReloaded)
+  })
+
+  it('says saved when the state was already switched elsewhere', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true }])
+    const container = await mount()
+    // Switched on elsewhere after the list was read: nothing changes, nothing reloads.
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true, in_development: true }])
+    api.setPluginProjectDevelopment.mockResolvedValue({
+      ...listed,
+      running: true,
+      in_development: true,
+    })
+    ;(container.querySelector('[data-testid="authoring-in-development-switch"]') as HTMLElement).click()
+    await settle()
+    expect(api.setPluginProjectDevelopment).toHaveBeenCalledWith('p1', true)
+    expect(document.body.textContent).toContain(en.saved)
+    expect(document.body.textContent).not.toContain(en.inDevelopmentReloaded)
+  })
+
+  it('reports a stopped plugin even when the state read before looked unchanged', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true }])
+    const container = await mount()
+    // Read as already on, switched off elsewhere before the PUT, which turns it
+    // on again and leaves the plugin stopped.
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true, in_development: true }])
+    api.setPluginProjectDevelopment.mockResolvedValue({
+      ...listed,
+      running: false,
+      in_development: true,
+    })
+    ;(container.querySelector('[data-testid="authoring-in-development-switch"]') as HTMLElement).click()
+    await settle()
+    expect(document.body.textContent).toContain(en.inDevelopmentReloadFailed)
+  })
+
+  it('reports a failed reload of a plugin started after the list was read', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: false }])
+    const container = await mount()
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true }])
+    api.setPluginProjectDevelopment.mockResolvedValue({
+      ...listed,
+      running: false,
+      in_development: true,
+    })
+    ;(container.querySelector('[data-testid="authoring-in-development-switch"]') as HTMLElement).click()
+    await settle()
+    expect(api.setPluginProjectDevelopment).toHaveBeenCalledWith('p1', true)
+    expect(document.body.textContent).toContain(en.inDevelopmentReloadFailed)
   })
 
   it('reads the publish status only when its tab opens and lists the steps', async () => {

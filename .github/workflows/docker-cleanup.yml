@@ -53,7 +53,7 @@ jobs:
         # 触发 GHCR 连带删子 digest 后，第二个已消失 digest 的 404 不被 catch，
         # 直接 ##[error]Package not found 把 job 挂掉（每周稳定复现）。v1.2.1 的
         # "tolerate every 404 on package version delete" 修掉这条路径。
-        uses: dataaxiom/ghcr-cleanup-action@f092b48ba3b604b2a83690dc4b2bbb3392e1045f # v1.2.1
+        uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           owner: project-n-e-k-o

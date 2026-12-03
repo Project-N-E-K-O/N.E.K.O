@@ -49,6 +49,11 @@ from utils.file_utils import (
     read_json_async,
     robust_json_loads,
 )
+from utils.tokenize import (
+    count_tokens,
+    take_lines_within_token_budget,
+    truncate_to_tokens,
+)
 
 
 
@@ -59,6 +64,109 @@ from ._shared import (
 _VALID_CORRECTION_ACTIONS = frozenset({
     'merge', 'keep_new', 'keep_old', 'keep_both',
 })
+
+
+def _format_correction_pair_line(
+    index: int,
+    item: dict,
+    old_text: str,
+    new_text: str,
+    old_label: str,
+    new_label: str,
+) -> str:
+    """Format a single correction pair line for the arbitration prompt."""
+    return (
+        f"[{index}] {old_label}: {old_text} | "
+        f"{new_label}: {new_text} | old trust="
+        f"{_correction_prompt_trust_band(item, 'old')} | new trust="
+        f"{_correction_prompt_trust_band(item, 'new')}"
+    )
+
+
+def _pack_correction_pair_lines(
+    pairs: list[tuple[int, dict]],
+    *,
+    old_label: str,
+    new_label: str,
+    max_tokens: int,
+) -> tuple[list[tuple[int, dict]], list[str], set[int]]:
+    """Pack full-text correction pairs into ``max_tokens`` without per-side capping.
+
+    Normal pairs are sent completely untruncated so tail differences stay
+    visible; tail pairs beyond ``max_tokens`` remain queued for the next batch.
+    Only when the very first single pair alone exceeds ``max_tokens`` is it
+    truncated to fit, and its global index is recorded in ``truncated_indices``
+    so the apply phase refuses lossy ``keep_old`` / ``merge`` verdicts.
+    """
+    if not pairs:
+        return [], [], set()
+
+    first_idx, first_item = pairs[0]
+    first_old = str(first_item['old_text'])
+    first_new = str(first_item['new_text'])
+    first_line = _format_correction_pair_line(
+        first_idx, first_item, first_old, first_new, old_label, new_label,
+    )
+    if count_tokens(first_line) > max_tokens:
+        wrapper_overhead = count_tokens(
+            _format_correction_pair_line(
+                first_idx, first_item, "", "", old_label, new_label,
+            )
+        )
+        available = max(2, max_tokens - wrapper_overhead)
+        old_tokens = count_tokens(first_old)
+        new_tokens = count_tokens(first_new)
+        half = available // 2
+        if old_tokens <= half:
+            old_budget = old_tokens
+            new_budget = max(1, available - old_budget)
+        elif new_tokens <= available - half:
+            new_budget = new_tokens
+            old_budget = max(1, available - new_budget)
+        else:
+            old_budget = max(1, half)
+            new_budget = max(1, available - old_budget)
+        capped_old = truncate_to_tokens(first_old, old_budget)
+        capped_new = truncate_to_tokens(first_new, new_budget)
+        fallback_line = _format_correction_pair_line(
+            first_idx, first_item, capped_old, capped_new, old_label, new_label,
+        )
+        while count_tokens(fallback_line) > max_tokens and (
+            old_budget > 1 or new_budget > 1
+        ):
+            over = count_tokens(fallback_line) - max_tokens
+            step = max(1, (over + 1) // 2)
+            if old_budget >= new_budget and old_budget > 1:
+                old_budget = max(1, old_budget - step)
+            elif new_budget > 1:
+                new_budget = max(1, new_budget - step)
+            else:
+                break
+            capped_old = truncate_to_tokens(first_old, old_budget)
+            capped_new = truncate_to_tokens(first_new, new_budget)
+            fallback_line = _format_correction_pair_line(
+                first_idx, first_item, capped_old, capped_new, old_label, new_label,
+            )
+        return [pairs[0]], [fallback_line], {first_idx}
+
+    pair_lines = [first_line]
+    for i, item in pairs[1:]:
+        pair_lines.append(
+            _format_correction_pair_line(
+                i,
+                item,
+                str(item['old_text']),
+                str(item['new_text']),
+                old_label,
+                new_label,
+            )
+        )
+    kept_lines, dropped_count = take_lines_within_token_budget(
+        pair_lines, max_tokens,
+    )
+    if dropped_count:
+        pairs = pairs[:len(kept_lines)]
+    return pairs, kept_lines, set()
 
 
 def _has_applied_cid(entry_obj: object, target_cid: str) -> bool:
@@ -636,8 +744,10 @@ class CorrectionsMixin:
             # that was not in this batch's prompt (e.g. hallucinating an index from a future batch); without this guard, it would wrongly modify
             # corrections that were not reviewed and consume queue data
             # incorrectly.
-            allowed_indices = {i for i, _ in pairs}
-
+            from config import (
+                MEMORY_LLM_HARD_TIMEOUT_SECONDS,
+                PERSONA_MERGE_POOL_MAX_TOKENS,
+            )
             from config.prompts.prompts_memory import (
                 get_persona_correction_pair_labels,
             )
@@ -649,13 +759,17 @@ class CorrectionsMixin:
             old_label, new_label = get_persona_correction_pair_labels(
                 prompt_language
             )
-            batch_text = "\n".join(
-                f"[{i}] {old_label}: {item['old_text']} | "
-                f"{new_label}: {item['new_text']} | old trust="
-                f"{_correction_prompt_trust_band(item, 'old')} | new trust="
-                f"{_correction_prompt_trust_band(item, 'new')}"
-                for i, item in pairs
+            pairs, kept_lines, truncated_indices = await asyncio.to_thread(
+                _pack_correction_pair_lines,
+                pairs,
+                old_label=old_label,
+                new_label=new_label,
+                max_tokens=PERSONA_MERGE_POOL_MAX_TOKENS,
             )
+            allowed_indices = {i for i, _ in pairs}
+            from utils.prompt_fence import fence_safe
+
+            batch_text = fence_safe("\n".join(kept_lines))
             prompt = get_persona_correction_prompt(prompt_language).format(
                 pairs=batch_text,
                 count=len(pairs),
@@ -675,8 +789,7 @@ class CorrectionsMixin:
                 # aapply_signal。
                 # There is no business retry here; one attempt is terminal. Explicitly enable thinking; budget and fallback are in
                 # memory.thinking_llm。
-                from config import MEMORY_LLM_HARD_TIMEOUT_SECONDS
-                resp, _ = await ainvoke_thinking(  # noqa: LLM_INPUT_BUDGET  # correction prompt built from PERSONA_MERGE_POOL_MAX_TOKENS-capped entity pool.
+                resp, _ = await ainvoke_thinking(
                     api_config, prompt,
                     timeout=MEMORY_LLM_HARD_TIMEOUT_SECONDS,
                     call_label=f"{name} memory_correction",
@@ -706,6 +819,7 @@ class CorrectionsMixin:
                 name, corrections, allowed_indices, results,
                 refresh_pending=True,
                 stale_prompt_indices=stale_prompt_indices,
+                truncated_indices=truncated_indices,
             )
             # Symmetric with fact_dedup: the LLM returned a list, but ``_apply_correction_results_locked``
             # consumed no corrections (all invalid indexes / all unknown actions),
@@ -741,6 +855,7 @@ class CorrectionsMixin:
         *,
         refresh_pending: bool = False,
         stale_prompt_indices: set[int] | None = None,
+        truncated_indices: set[int] | None = None,
     ) -> int:
         """The post-LLM apply phase of resolve_corrections. Runs inside the data lock."""
         async with self._get_alock(name):
@@ -753,6 +868,7 @@ class CorrectionsMixin:
                 name, persona, corrections, allowed_indices, results,
                 fresh_corrections=fresh_corrections,
                 stale_prompt_indices=stale_prompt_indices,
+                truncated_indices=truncated_indices,
             )
 
     async def _apply_correction_results_locked(
@@ -765,6 +881,7 @@ class CorrectionsMixin:
         *,
         fresh_corrections: list[dict] | None = None,
         stale_prompt_indices: set[int] | None = None,
+        truncated_indices: set[int] | None = None,
     ) -> int:
         """Apply implementation for when the data lock is already held."""
         resolved = 0
@@ -945,6 +1062,7 @@ class CorrectionsMixin:
                 MemoryScopeError,
                 MemorySubject,
                 entry_matches_subject,
+                is_legacy_private_entry,
                 subject_from_entry,
             )
 
@@ -968,7 +1086,9 @@ class CorrectionsMixin:
 
             def _entry_in_scope(entry, _subj=item_subject) -> bool:
                 if _subj is None:
-                    return True
+                    if isinstance(entry, dict):
+                        return is_legacy_private_entry(entry)
+                    return isinstance(entry, str)
                 return isinstance(entry, dict) and entry_matches_subject(entry, _subj)
 
             if preference is not None:
@@ -1013,6 +1133,16 @@ class CorrectionsMixin:
                         f"new_speaker={new_speaker_id} action={action!r}->{forced}"
                     )
                 action = forced
+            if (
+                truncated_indices
+                and idx in truncated_indices
+                and action != 'keep_both'
+            ):
+                logger.warning(
+                    f"[Persona] {name}: 截断矛盾条目的 {action!r} 决策降级为 'keep_both' "
+                    f"(index={idx}, entity={entity})，保留完整新旧原文且避免阻塞队列"
+                )
+                action = 'keep_both'
             if action == 'merge':
                 if not isinstance(merged_text, str) or not merged_text.strip():
                     continue
@@ -1362,92 +1492,124 @@ class CorrectionsMixin:
                             _stamp_applied_cid(new_entry, item_cid)
                             section_facts.append(new_entry)
             elif action == 'keep_new':
-                old_entries = [
-                    e for e in section_facts
+                old_matches = [
+                    (j, e) for j, e in enumerate(section_facts)
                     if (e.get('text', '') if isinstance(e, dict) else str(e)) == old_text
                     and _entry_in_scope(e)
                     and not is_permanently_suppressed(e)
                 ]
+                old_entries = [e for _, e in old_matches]
                 inherited_cids: list[str] = []
                 for old_entry in old_entries:
                     for cid in _applied_cids(old_entry):
                         if cid not in inherited_cids:
                             inherited_cids.append(cid)
-                section_facts[:] = [
-                    e for e in section_facts
-                    if (e.get('text', '') if isinstance(e, dict) else str(e)) != old_text
-                    or not _entry_in_scope(e)
-                    or is_permanently_suppressed(e)
-                ]
-                live_new_match = _find_live_entry(new_text)
-                if live_new_match is None:
-                    replacement = _stamped_new_entry(new_text)
-                    from config import PERSONA_VERSION_HISTORY_MAX as _VH_MAX
-                    if preference == 'new':
-                        prior_history = (
-                            list(old_entries[0].get('version_history') or [])
-                            if old_entries and isinstance(old_entries[0], dict)
-                            else []
-                        )
-                        replacement['version_history'] = (
-                            prior_history
-                            + list(replacement.get('version_history') or [])
-                            + [
-                                _history_snapshot(
-                                    old_text, 'old', 'trust_superseded',
-                                )
-                                for _ in old_entries[:1]
-                            ]
-                        )[-_VH_MAX:]
-                    _stamp_applied_cid(
-                        replacement,
-                        item_cid,
-                        inherited=inherited_cids,
-                    )
-                    section_facts.append(replacement)
-                    target_entry = replacement
+                has_other_live_new = (
+                    new_text != old_text and _find_live_entry(new_text) is not None
+                )
+                if not has_other_live_new and _is_blocked_by_retirement(new_text):
+                    # Replacement wording is blocked by permanent suppression:
+                    # retain old_entries in place instead of deleting them, and
+                    # stamp item_cid / inherited_cids so replay dedup stays intact
+                    # (aligned with the merge branch above).
+                    if old_matches:
+                        first_idx, retained = old_matches[0]
+                        prev_retained_id = id(retained)
+                        if not isinstance(retained, dict):
+                            retained = self._normalize_entry_for_section(
+                                persona, entity, retained,
+                            )
+                            if item_subject is not None:
+                                retained.update(item_subject.as_entry_fields())
+                            retained = self._normalize_entry(retained)
+                            if isinstance(retained, dict):
+                                _ensure_entry_id(retained)
+                            section_facts[first_idx] = retained
+                            _redirect_replaced_entries(
+                                {prev_retained_id}, retained,
+                            )
+                        if isinstance(retained, dict):
+                            _stamp_applied_cid(
+                                retained,
+                                item_cid,
+                                inherited=inherited_cids,
+                            )
                 else:
-                    existing_idx, existing = live_new_match
-                    if not isinstance(existing, dict):
-                        existing = self._normalize_entry_for_section(
-                            persona, entity, existing,
-                        )
-                        if item_subject is not None:
-                            existing.update(item_subject.as_entry_fields())
-                    if old_entries and preference == 'new':
+                    section_facts[:] = [
+                        e for e in section_facts
+                        if (e.get('text', '') if isinstance(e, dict) else str(e)) != old_text
+                        or not _entry_in_scope(e)
+                        or is_permanently_suppressed(e)
+                    ]
+                    live_new_match = _find_live_entry(new_text)
+                    if live_new_match is None:
+                        replacement = _stamped_new_entry(new_text)
                         from config import PERSONA_VERSION_HISTORY_MAX as _VH_MAX
-                        prior_history = (
-                            list(old_entries[0].get('version_history') or [])
-                            if isinstance(old_entries[0], dict)
-                            else []
+                        if preference == 'new':
+                            prior_history = (
+                                list(old_entries[0].get('version_history') or [])
+                                if old_entries and isinstance(old_entries[0], dict)
+                                else []
+                            )
+                            replacement['version_history'] = (
+                                prior_history
+                                + list(replacement.get('version_history') or [])
+                                + [
+                                    _history_snapshot(
+                                        old_text, 'old', 'trust_superseded',
+                                    )
+                                    for _ in old_entries[:1]
+                                ]
+                            )[-_VH_MAX:]
+                        _stamp_applied_cid(
+                            replacement,
+                            item_cid,
+                            inherited=inherited_cids,
                         )
-                        existing['version_history'] = (
-                            list(existing.get('version_history') or [])
-                            + prior_history
-                            + [
-                                _history_snapshot(
-                                    old_text, 'old', 'trust_superseded',
-                                )
-                            ]
-                        )[-_VH_MAX:]
-                    target_entry = _fold_into_live_entry(
-                        existing_idx,
-                        existing,
-                        include_old_source=False,
-                        inherited_cids=inherited_cids,
-                    )
-                redirected_ids = {id(e) for e in old_entries}
-                if live_new_match is not None:
-                    redirected_ids.add(id(live_new_match[1]))
-                _redirect_replaced_entries(redirected_ids, target_entry)
-                if (
-                    old_entries
-                    and new_text != old_text
-                    and isinstance(target_entry, dict)
-                ):
-                    replaced_old_entries[
-                        (entity, item_scope_key, old_text)
-                    ] = target_entry
+                        section_facts.append(replacement)
+                        target_entry = replacement
+                    else:
+                        existing_idx, existing = live_new_match
+                        if not isinstance(existing, dict):
+                            existing = self._normalize_entry_for_section(
+                                persona, entity, existing,
+                            )
+                            if item_subject is not None:
+                                existing.update(item_subject.as_entry_fields())
+                        if old_entries and preference == 'new':
+                            from config import PERSONA_VERSION_HISTORY_MAX as _VH_MAX
+                            prior_history = (
+                                list(old_entries[0].get('version_history') or [])
+                                if isinstance(old_entries[0], dict)
+                                else []
+                            )
+                            existing['version_history'] = (
+                                list(existing.get('version_history') or [])
+                                + prior_history
+                                + [
+                                    _history_snapshot(
+                                        old_text, 'old', 'trust_superseded',
+                                    )
+                                ]
+                            )[-_VH_MAX:]
+                        target_entry = _fold_into_live_entry(
+                            existing_idx,
+                            existing,
+                            include_old_source=False,
+                            inherited_cids=inherited_cids,
+                        )
+                    redirected_ids = {id(e) for e in old_entries}
+                    if live_new_match is not None:
+                        redirected_ids.add(id(live_new_match[1]))
+                    _redirect_replaced_entries(redirected_ids, target_entry)
+                    if (
+                        old_entries
+                        and new_text != old_text
+                        and isinstance(target_entry, dict)
+                    ):
+                        replaced_old_entries[
+                            (entity, item_scope_key, old_text)
+                        ] = target_entry
             elif action == 'keep_old':
                 # When trust arbitration selects the old observation, the new observation must not silently disappear: embed it in the winner's
                 # version_history, preserving full text, speaker, and trust so it can be manually restored.
@@ -1691,6 +1853,7 @@ class CorrectionsMixin:
             MemoryScopeError,
             MemorySubject,
             entry_matches_subject,
+            is_legacy_private_entry,
             subject_from_entry,
         )
 
@@ -1789,7 +1952,9 @@ class CorrectionsMixin:
 
                 def _matches_scope(entry_obj: object) -> bool:
                     if item_subject is None:
-                        return not (isinstance(entry_obj, dict) and subject_from_entry(entry_obj) is not None)
+                        if isinstance(entry_obj, dict):
+                            return is_legacy_private_entry(entry_obj)
+                        return isinstance(entry_obj, str)
                     return isinstance(entry_obj, dict) and entry_matches_subject(entry_obj, item_subject)
 
                 _SPEAKER_PROVENANCE_KEYS = (
@@ -1884,12 +2049,18 @@ class CorrectionsMixin:
                     )
                 )
 
+                # Unlike automated batch resolution, manual UI resolution
+                # (keep_both / keep_new / merge) intentionally does not apply
+                # _is_blocked_by_retirement so an explicit user decision can
+                # override an automated introspection retirement while leaving
+                # existing tombstones untouched.
                 if action == "keep_old" or already_applied:
                     pass
                 elif action == "keep_both":
                     text_to_add = final_text or new_text
                     if text_to_add and not any(
                         _matches_scope(e)
+                        and not is_permanently_suppressed(e)
                         and (e.get("text") if isinstance(e, dict) else str(e)) == text_to_add
                         for e in section_facts
                     ):
@@ -1904,7 +2075,7 @@ class CorrectionsMixin:
                         raise ValueError("Resolved text cannot be empty")
                     replaced = False
                     for idx, existing in enumerate(section_facts):
-                        if not _matches_scope(existing):
+                        if not _matches_scope(existing) or is_permanently_suppressed(existing):
                             continue
                         et = (
                             existing.get("text", "")
@@ -1943,6 +2114,7 @@ class CorrectionsMixin:
                             break
                     if not replaced and not any(
                         _matches_scope(e)
+                        and not is_permanently_suppressed(e)
                         and (e.get("text") if isinstance(e, dict) else str(e)) == replacement_text
                         for e in section_facts
                     ):

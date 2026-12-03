@@ -2,6 +2,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CARD_MAKER_JS = PROJECT_ROOT / "static" / "js" / "card_maker.js"
@@ -38,6 +40,7 @@ MODEL_MANAGER_PART_NAMES = (
     "page-controller.js",
     "background-model-drag.js",
     "window-lifecycle.js",
+    "pngtuber-downloads.js",
 )
 
 
@@ -643,3 +646,71 @@ def test_card_maker_japanese_sticker_variant_translation_is_consistent():
     payload = json.loads((LOCALE_DIR / "ja.json").read_text(encoding="utf-8"))
 
     assert payload["cardExport"]["switchStickerVariant"] == "形態を切り替え"
+
+
+def test_card_companion_empty_reply_uses_frontend_i18n_without_polluting_chat_history():
+    import shutil
+
+    from tests.node_harness import run_node_script
+
+    node_path = shutil.which("node")
+    if node_path is None:
+        pytest.skip("node is required to run card-companion behavioral contract")
+    companion_path = (CHARACTER_CARD_MANAGER_JS_DIR / "card-companion.js").as_posix()
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync({json.dumps(companion_path)}, 'utf8');
+const appended = [];
+const applied = [];
+const sandbox = {{
+  window: {{
+    t(key) {{
+      if (key === 'character.aiCompanionEmptyReply') return 'Translated empty reply';
+      return key;
+    }},
+  }},
+  console,
+  Promise,
+  Array,
+  Object,
+  String,
+  Set,
+}};
+vm.createContext(sandbox);
+vm.runInContext(src, sandbox, {{ filename: 'card-companion.js' }});
+sandbox._companionSetBusy = () => {{}};
+sandbox._companionAppendTyping = () => ({{ remove() {{}} }});
+sandbox._companionEnsureLiveForm = () => true;
+sandbox._cardAssistCollectCurrentFormData = () => ({{}});
+sandbox._cardAssistCollectFieldKeys = () => [];
+sandbox._companionAppendAssistant = (_state, text) => appended.push(text);
+sandbox._companionAppendSystem = (_state, text) => applied.push(text);
+sandbox._companionAppendError = (_state, err) => {{ throw err; }};
+sandbox._companionApplyActions = (_state, actions) => (actions.length ? 'applied:' + actions.length : '');
+sandbox._companionRefreshFormSnapshot = () => {{}};
+sandbox._companionTryAutoSave = async () => {{}};
+
+(async () => {{
+  const state1 = {{ closed: false, isNew: false, form: {{ dataset: {{}} }}, devCatName: 'YUI', chatHistory: [{{ role: 'user', content: 'hi' }}] }};
+  sandbox._cardAssistFetch = async () => ({{ success: true, reply: '', actions: [], warning: 'llm_empty_reply' }});
+  await sandbox._companionRunChat(state1);
+
+  const state2 = {{ closed: false, isNew: false, form: {{ dataset: {{}} }}, devCatName: 'YUI', chatHistory: [{{ role: 'user', content: 'edit' }}] }};
+  sandbox._cardAssistFetch = async () => ({{ success: true, reply: '', actions: [{{ type: 'refine_field', field_key: 'Nickname', value: 'Mimi' }}] }});
+  await sandbox._companionRunChat(state2);
+
+  process.stdout.write(JSON.stringify({{
+    appended,
+    applied,
+    history1Len: state1.chatHistory.length,
+    history2Len: state2.chatHistory.length,
+  }}));
+}})().catch((err) => {{ console.error(err); process.exit(1); }});
+"""
+    proc = run_node_script(node_path, script, rerun_safe=True, capture_output=True, check=True, timeout=30)
+    data = json.loads(proc.stdout)
+    assert data["appended"] == ["Translated empty reply"]
+    assert data["applied"] == ["applied:1"]
+    assert data["history1Len"] == 1
+    assert data["history2Len"] == 1

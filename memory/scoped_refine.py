@@ -111,6 +111,7 @@ except ImportError:
 from memory._embeddings.ranking import cosine_clusters, run_clusters_off_loop
 from memory._reflection.schema import normalize_reflection, refine_reflection_id
 from memory.introspection import is_permanently_suppressed
+from memory.refine import parse_refine_json
 from memory.scopes import MemorySubject, entry_matches_subject, subject_from_entry
 from memory.temporal import explicit_event_window, to_naive_local
 from utils.language_utils import language_context
@@ -592,13 +593,17 @@ class ScopedLiteRefineEngine:
         from config.prompts.prompts_memory import get_scoped_memory_refine_prompt
         from utils.llm_client import create_chat_llm_async
 
+        from utils.prompt_fence import fence_safe, render_prompt_template
+
         prompt_locale = _detect_scoped_refine_prompt_language(
             "\n".join(str(entry.get("text") or "") for entry in cluster)
         )
-        prompt = (
-            get_scoped_memory_refine_prompt(prompt_locale)
-            .replace('{CLUSTER}', cluster_text)
-            .replace('{COUNT}', str(len(cluster)))
+        prompt = render_prompt_template(
+            get_scoped_memory_refine_prompt(prompt_locale),
+            {
+                'CLUSTER': fence_safe(cluster_text),
+                'COUNT': str(len(cluster)),
+            },
         )
 
         # Lite-pipeline cost contract: its purpose requires lower cost than the full engine.
@@ -622,19 +627,20 @@ class ScopedLiteRefineEngine:
         finally:
             await llm.aclose()
 
-        raw = (resp.content or "").strip()
-        if raw.startswith("```"):
-            raw = raw.replace("```json", "").replace("```", "").strip()
+        content = resp.content
+        raw = (content if isinstance(content, str) else str(content or "")).strip()
         if not raw:
             logger.warning(
                 f"[ScopedRefine] LLM 返回空 (cluster_hash={cluster_hash})"
             )
             return False
         try:
-            actions = json.loads(raw)
+            actions = parse_refine_json(raw)
         except json.JSONDecodeError as e:
+            raw_digest = hashlib.sha1(raw.encode("utf-8", errors="replace")).hexdigest()[:12]
             logger.warning(
-                f"[ScopedRefine] LLM JSON 解析失败 (cluster_hash={cluster_hash}): {e}"
+                f"[ScopedRefine] LLM JSON 解析失败 (cluster_hash={cluster_hash}): "
+                f"{type(e).__name__}; len={len(raw)}; sha1={raw_digest}"
             )
             return False
         if not isinstance(actions, list):

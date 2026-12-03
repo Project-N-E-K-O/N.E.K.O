@@ -473,8 +473,18 @@ describe('PrivacyOverview: recent records', () => {
     expect(uses[0]!.querySelector('[data-test="recent-time"]')!.textContent).toContain('–')
   })
 
+  it('counts the uses a call summary stands for, not the records', async () => {
+    const [newer, older] = minutes('weather', '2026-11-28T06:30:00Z', 2)
+    serve(overview(), { memory: detail({ recent: [{ ...newer!, count: 10 }, { ...older!, count: 5 }] }) })
+    const root = await mount()
+    const uses = qa(root, 'recent-use')
+    expect(uses).toHaveLength(1)
+    expect(uses[0]!.dataset.count).toBe('15')
+    expect(uses[0]!.textContent).toContain('pluginConsent.privacy.recent.times {"n":15}')
+  })
+
   it('words the merged count as a lower bound in every language', () => {
-    // A record can stand for several uses, so the count of records is only a floor.
+    // The same kind of use is recorded at most once a minute, so even the summed count is only a floor.
     const floor: Record<string, string> = {
       'zh-CN': '至少', 'zh-TW': '至少', 'en-US': 'at least', ja: '少なくとも',
       ko: '최소', ru: 'не менее', es: 'al menos', pt: 'pelo menos',

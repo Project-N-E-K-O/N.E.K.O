@@ -73,7 +73,7 @@ async def get_slot(slot_id: str, _: str = require_admin):
 
 def _resolve_probe(slot_id: str) -> ResolvedModelCall:
     from plugin.server.infrastructure.host_model_slots import resolve_host_slot
-    from plugin.server.routes.model_gateway import make_free_quota_hook
+    from plugin.server.routes.model_gateway import make_free_quota_hook, make_free_token_usage_hook
 
     config = service.store.read()
     slot = resolve_host_slot(service._slot(config, slot_id)).model_copy(deep=True)
@@ -84,6 +84,7 @@ def _resolve_probe(slot_id: str) -> ResolvedModelCall:
         # A probe sends a real request with the resolved credentials; free-tier
         # probes consume the same shared allowance as ordinary calls.
         before_attempt=make_free_quota_hook(PROBE_IDENTITY, PROBE_USAGE),
+        after_attempt=make_free_token_usage_hook(PROBE_IDENTITY, PROBE_USAGE),
     )
 
 

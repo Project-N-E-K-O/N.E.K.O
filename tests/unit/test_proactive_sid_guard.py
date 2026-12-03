@@ -1040,10 +1040,12 @@ async def _finish_with_engagement_during_publish(engaged: bool) -> LLMSessionMan
 async def test_a_proactive_turn_end_carries_whether_its_turn_acted():
     mgr = await _finish_with_engagement_during_publish(engaged=False)
 
+    expected_record_id = mgr._chat_original_turns["s_proactive"]["recordId"]
     assert mgr.sync_message_queue.get_nowait() == {
         "type": "system",
         "data": "turn end",
         "acted_through_tools": True,
+        "chat_original_id": expected_record_id,
     }
     assert mgr._turn_acted_through_tools is False
 
@@ -1054,7 +1056,12 @@ async def test_a_proactive_turn_end_after_the_user_began_a_turn_does_not_have_th
     # would be dispatched again. The callback kind ends it without a check.
     mgr = await _finish_with_engagement_during_publish(engaged=True)
 
-    assert mgr.sync_message_queue.get_nowait() == {"type": "system", "data": "turn end agent_callback"}
+    expected_record_id = mgr._chat_original_turns["s_proactive"]["recordId"]
+    assert mgr.sync_message_queue.get_nowait() == {
+        "type": "system",
+        "data": "turn end agent_callback",
+        "chat_original_id": expected_record_id,
+    }
     # The new turn's marks are left for its own turn end.
     assert mgr._turn_acted_through_tools is True
 

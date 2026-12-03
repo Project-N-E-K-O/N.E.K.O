@@ -143,7 +143,7 @@ def test_offered_tools_depend_on_platform_images_and_host() -> None:
     # What is needed only now and then is no tool of a session: one line of more_tools for its group.
     by_name = {tool.name: tool for tool in full}
     assert [line.split(":")[0] for line in by_name["more_tools"].description.split("\n")[1:]] == [
-        "- sessions", "- agents", "- goal", "- staff", "- tasks",
+        "- sessions", "- agents", "- goal", "- staff", "- tasks", "- plugins",
     ]
     lone = {tool.name: tool for tool in minimal}["more_tools"].description
     assert [line.split(":")[0] for line in lone.split("\n")[1:]] == ["- goal", "- tasks"]
@@ -171,6 +171,7 @@ def test_tool_definitions_are_exactly_those_in_config() -> None:
     from config.prompts.prompts_nekopower_space import (
         NOTE_LESSON_FORGET_PARAMETER,
         NOTE_LESSON_SUPERSEDES_PARAMETER,
+        NOTE_LESSON_TOPIC_PARAMETER,
     )
     from config.prompts.prompts_nekopower_tools import (
         REPORT_ARTIFACTS_PARAMETER,
@@ -200,6 +201,7 @@ def test_tool_definitions_are_exactly_those_in_config() -> None:
             **plain_note["parameters"],
             "properties": {
                 **plain_note["parameters"]["properties"],
+                "topic": NOTE_LESSON_TOPIC_PARAMETER,
                 "supersedes": NOTE_LESSON_SUPERSEDES_PARAMETER,
                 "forget": NOTE_LESSON_FORGET_PARAMETER,
             },

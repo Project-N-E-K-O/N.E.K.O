@@ -210,11 +210,12 @@ class _FakeLayer:
     async def ensure(self, *, timeout, progress):
         # The real one runs prepare_tool_runtime() on a thread of its own.
         return await asyncio.to_thread(
-            self.prepare, cancel=threading.Event(), deadline=time.monotonic() + timeout, progress=progress,
+            self.prepare, cancel=threading.Event(), deadline=time.monotonic() + timeout,
+            timeout=timeout, progress=progress,
         )
 
-    def prepare(self, *, cancel, deadline, progress):
-        self.runtime_calls.append({"cancel": cancel, "deadline": deadline})
+    def prepare(self, *, cancel, deadline, timeout, progress):
+        self.runtime_calls.append({"cancel": cancel, "deadline": deadline, "timeout": timeout})
         progress(ProgressEvent("downloading_uv", 10, 100))
         event = self.before_return  # read once: _held() may clear it meanwhile
         if event is not None:
@@ -374,6 +375,24 @@ async def test_running_out_of_the_budget_is_a_timeout_with_a_reason(monkeypatch,
     assert status.error  # never an empty reason
     # Each step gets what is left of one budget shared with uv / Python.
     assert 0 < layer.commands[0][1]["timeout"] <= 1800.0
+
+
+async def test_remaining_budget_never_exceeds_configured_budget_by_float_ulp(monkeypatch, tmp_path):
+    """(t + 1800.0) - t rounds up by +1 ULP at values like t=2000.3."""
+    from tests.fake_clock import patch_module_clock
+
+    t = 2000.3
+    assert (t + 1800.0) - t > 1800.0
+    patch_module_clock(monkeypatch, tools, monotonic=lambda: t)
+    _packaged(monkeypatch, "missing")
+    _resources(monkeypatch, tmp_path / "resources")
+    layer = _FakeLayer(monkeypatch, tmp_path)
+
+    await tools.start_tool_environment_preparation()
+    await tools._preparation_task
+    assert tools.tool_environment_status().state == "ready"
+    assert layer.runtime_calls[0]["timeout"] <= 1800.0
+    assert all(0 < kwargs["timeout"] <= 1800.0 for _argv, kwargs in layer.commands)
 
 
 async def test_an_unexpected_preparation_error_is_reported_as_internal(monkeypatch, tmp_path):

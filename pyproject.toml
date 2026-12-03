@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling", "setuptools<70"]
+requires = ["hatchling", "setuptools<85"]
 build-backend = "hatchling.build"
 
 [project]
@@ -20,7 +20,7 @@ dependencies = [
   "numpy~=1.26.4",
   "websocket-client>=1.8,<1.10",
   "jinja2",
-  "dashscope==1.27.7",
+  "dashscope==1.27.8",
   "python-multipart",
   # Image-decoder security floor (13.0.0 fixes the 12.x CVE batch).
   "pillow>=13.0.0,<14",
@@ -160,7 +160,6 @@ packages = [
   # Includes services.knowledge; legacy corpora remain excluded below.
   "services",
   "steamworks",
-  "theme_studio",
   "utils",
 ]
 exclude = [
@@ -196,7 +195,6 @@ include = [
   # Includes services.knowledge; legacy corpora remain excluded below.
   "services",
   "steamworks",
-  "theme_studio",
   "utils",
   "static",
   "templates",

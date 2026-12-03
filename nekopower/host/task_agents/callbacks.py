@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -52,6 +53,8 @@ from .types import (
     _may_be_a_record,
     answer_words,
     build_answers,
+    extract_permission_note,
+    within_grounding_budget,
 )
 
 
@@ -308,7 +311,51 @@ class CallbacksMixin:
         choice = answer.get("choice")
         # Anything that is not one of the four answers is a refusal. An
         # approval wider than the question offered is narrowed by the gate.
-        return choice if choice in CHOICES else "deny"
+        resolved = choice if choice in CHOICES else "deny"
+        if direct is None:
+            # Prefer the user's raw utterance over the main dialogue model's
+            # paraphrased dispatch text so bare third-person paraphrases
+            # ("the user agrees, allow running the delete command") do not
+            # spuriously trigger ``tell()``.
+            #
+            # For approvals (``resolved != "deny"``), this tool call intentionally
+            # proceeds as approved and any substantive extra constraint is queued
+            # via ``tell()`` as follow-up steering for subsequent steps (replies
+            # asking to abort this call and use a different approach instead are
+            # classified as ``deny`` by ``_read_choice``). For denials
+            # (``resolved == "deny"``), any substantive reason or alternative
+            # direction (after stripping bare denial phrases) is also forwarded
+            # via ``tell()`` so the task agent knows how to adjust its plan.
+            from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
+
+            note_source = (
+                str(answer.get("user_text") or "")
+                if "user_text" in answer
+                else str(answer.get("text") or "")
+            )
+            also_new_val = str(answer.get("also_new") or "")
+            note_budget = (
+                DISPATCH_USER_TEXT_MAX_TOKENS * 2 + 64
+                if also_new_val.strip()
+                else DISPATCH_USER_TEXT_MAX_TOKENS + 64
+            )
+            note = (
+                extract_permission_note(
+                    note_source,
+                    also_new=also_new_val,
+                    denied=(resolved == "deny"),
+                )
+                if note_source.strip() and within_grounding_budget(note_source, note_budget)
+                else ""
+            )
+            if note and within_grounding_budget(note, DISPATCH_USER_TEXT_MAX_TOKENS):
+                try:
+                    await self.tell(commission_id, note)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - the permission decision itself already stands
+                    logger.warning("passing permission note to commission %s failed", commission_id, exc_info=True)
+        return resolved
 
     # -- host callbacks ---------------------------------------------------
 
@@ -703,21 +750,21 @@ class CallbacksMixin:
                     # Not a call that goes through, as the call itself is answered.
                     pass
         if payload.get("tool") == "more_tools" and session_id in self._sessions:
-            # A change to who works on a project that it proposes (the group ``staff``): the
-            # user is asked now, and the call is answered by what they said. Nothing else
-            # that is reached through ``more_tools`` waits for the user.
+            # A change to who works on a project that it proposes (the group ``staff``), or
+            # starting a plugin its project writes (the group ``plugins``): the user is asked
+            # now, and the call is answered by what they said. Nothing else that is reached
+            # through ``more_tools`` waits for the user before it is carried out.
             from nekopower.runtime.tools.host_tools import on_demand_tools
 
             commission = await self._ledger.get(session_id)
             arguments = payload.get("arguments")
             wanted = arguments if isinstance(arguments, dict) else {}
-            if (
-                commission is not None
-                and commission.session_id
-                and on_demand_tools().get(str(wanted.get("tool") or "").strip()) == "staff"
-            ):
+            group = on_demand_tools().get(str(wanted.get("tool") or "").strip())
+            if commission is not None and commission.session_id and group in ("staff", "plugins"):
+                # (Of the group ``plugins``, starting a plugin asks the user: ``PluginDesk``.)
+                ahead = self._cb_staff if group == "staff" else self._cb_plugins
                 try:
-                    await self._cb_staff(
+                    await ahead(
                         commission.session_id,
                         {"tool": wanted.get("tool"), "arguments": wanted.get("arguments")},
                         ahead=True,
@@ -817,50 +864,132 @@ class CallbacksMixin:
                 logger.warning("noting what the user answered a copy failed", exc_info=True)
         return answers
 
+    @staticmethod
+    def _read_trusted_plan_copy_sync(plan_path: str, session_dir: str | None) -> str | None:
+        """Read ``plan_path`` off disk when it is a trusted regular file, or return None.
+
+        Rejects symlinks/reparse escapes and, when ``session_dir`` is provided,
+        requires the resolved file to stay strictly inside ``session_dir``.
+        """
+        raw_path = str(plan_path or "").strip()
+        if not raw_path:
+            return None
+        candidate = Path(raw_path)
+        try:
+            if os.path.islink(candidate):
+                return None
+            expected_dir = os.path.realpath(candidate.parent)
+            expected = os.path.normcase(os.path.join(expected_dir, candidate.name))
+            actual = os.path.realpath(candidate)
+            if os.path.normcase(actual) != expected:
+                return None
+            resolved = Path(actual)
+            if session_dir:
+                root = Path(os.path.realpath(session_dir))
+                if not resolved.is_relative_to(root):
+                    return None
+            if not resolved.is_file():
+                return None
+            content = resolved.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        return content if content.strip() else None
+
     async def _cb_plan_approval(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Surface an interactive plan for user approval via the existing waiting_user channel (MULTI-08)."""
-        from config.prompts._locale import normalize_prompt_locale
-        from config.prompts.prompts_nekopower_brain import PLAN_APPROVAL_TEXTS
-        from config.prompts.prompts_sys import _loc
+        from config.prompts.prompts_nekopower_brain import (
+            PLAN_APPROVAL_FALLBACK_EN,
+            PLAN_APPROVAL_INPUT_SYNONYMS,
+        )
+        from nekopower.host.commission_archive import extract_plan_step_count
 
         commission_id = self._at_work_in(session_id)
         commission = await self._ledger.get(commission_id)
-        lang = normalize_prompt_locale(commission.lang if commission is not None and commission.lang else "en")
-        texts = _loc(PLAN_APPROVAL_TEXTS, lang)
+        texts = PLAN_APPROVAL_FALLBACK_EN
 
         plan_path = str(payload.get("plan_path") or "")
         plan_text = str(payload.get("plan_text") or "")
         plan_body = plan_text.strip()
-        summary = str(payload.get("summary") or "").strip()
-        # Security: never let an agent-supplied summary hide the digest-bound plan text
-        # from approval prompts (especially on text-only or non-plan-aware surfaces).
-        if summary and plan_body:
-            prompt_text = f"{summary}\n\n{plan_body}"
-        elif plan_body:
-            prompt_text = plan_body
-        elif summary:
-            prompt_text = summary
-        else:
+        session_dir = str(commission.session_dir or "").strip() if commission is not None else ""
+        disk_plan_on_submit = await asyncio.to_thread(
+            self._read_trusted_plan_copy_sync, plan_path, session_dir or None
+        )
+        submitted_plan_copy = disk_plan_on_submit if disk_plan_on_submit is not None else plan_body
+        step_count = extract_plan_step_count(submitted_plan_copy)
+        plan_steps: int | None = step_count if step_count > 0 else None
+        host_title = str(commission.title or "").strip() if commission is not None else ""
+        header_key = "agent.ask.planApproval.header"
+        # Security & spoken-delivery policy (owner 4.1):
+        # Never use the agent-supplied ``summary`` in approval prompts (keeps
+        # agent-authored text from steering approval decisions), and never dump
+        # raw ``plan_text`` into spoken/LLM narration. Build the prompt solely
+        # from the host-owned commission title plus a deterministic rule-based
+        # step count (or title alone when steps cannot be counted); full
+        # ``plan_text`` stays on the structured card and in commission_archives.
+        if host_title and plan_steps is not None:
+            question_key = "agent.ask.planApproval.titleWithSteps"
+            question_params: dict[str, Any] = {"title": host_title, "steps": plan_steps}
+            prompt_text = texts["title_with_steps"].format(title=host_title, steps=plan_steps)
+        elif host_title:
+            question_key = "agent.ask.planApproval.titleOnly"
+            question_params = {"title": host_title}
+            prompt_text = texts["title_only"].format(title=host_title)
+        elif plan_steps is not None:
+            question_key = "agent.ask.planApproval.stepsOnly"
+            question_params = {"steps": plan_steps}
+            prompt_text = texts["steps_only"].format(steps=plan_steps)
+        elif plan_path:
+            question_key = "agent.ask.planApproval.fallbackQuestion"
+            question_params = {"path": plan_path}
             prompt_text = texts["fallback_question"].format(path=plan_path)
+        else:
+            question_key = header_key
+            question_params = {}
+            prompt_text = texts["header"]
+        plan_output_hint = (
+            "The full plan.md is displayed in the chat approval card and commission detail view; "
+            "mention only the task title and step count verbally and do not read raw plan text aloud."
+        )
+        if submitted_plan_copy and hasattr(self._ledger, "save_commission_plan_copy"):
+            try:
+                await self._ledger.save_commission_plan_copy(
+                    commission_id,
+                    submitted_plan_copy,
+                    approved_at=None,
+                )
+            except Exception:  # noqa: BLE001 - archive persistence must not block approval
+                logger.warning("saving submitted plan copy failed for %s", commission_id, exc_info=True)
         questions = [
             {
                 "id": "plan_decision",
                 "header": texts["header"],
+                "header_key": header_key,
                 "question": prompt_text,
+                "question_key": question_key,
+                "question_params": question_params,
                 "options": [
                     {
+                        "value": "approve_keep",
                         "label": texts["approve_keep_label"],
+                        "label_key": "agent.ask.planApproval.approveKeepLabel",
                         "description": texts["approve_keep_desc"],
+                        "description_key": "agent.ask.planApproval.approveKeepDesc",
                         "role": "approve",
                     },
                     {
+                        "value": "approve_clear",
                         "label": texts["approve_clear_label"],
+                        "label_key": "agent.ask.planApproval.approveClearLabel",
                         "description": texts["approve_clear_desc"],
+                        "description_key": "agent.ask.planApproval.approveClearDesc",
                         "role": "approve",
                     },
                     {
+                        "value": "revise",
                         "label": texts["revise_label"],
+                        "label_key": "agent.ask.planApproval.reviseLabel",
                         "description": texts["revise_desc"],
+                        "description_key": "agent.ask.planApproval.reviseDesc",
                         "role": "revise",
                     },
                 ],
@@ -871,76 +1000,76 @@ class CallbacksMixin:
             {
                 "kind": "questions",
                 "plan_approval": True,
-                "questions": questions,
+                "plan_title": host_title,
                 "plan_path": plan_path,
-                "plan_text": plan_text,
-                "plan_summary": summary,
+                "plan_text": submitted_plan_copy,
+                "plan_steps": plan_steps,
+                "header": texts["header"],
+                "header_key": header_key,
+                "question": prompt_text,
+                "question_key": question_key,
+                "question_params": question_params,
+                "questions": questions,
+                "output_hint": plan_output_hint,
             },
         )
         text = str(answer.get("text") or "").strip()
         choice = str(answer.get("choice") or "").strip().lower()
         selected_map = answer.get("selected") if isinstance(answer.get("selected"), dict) else {}
-        q0_labels = selected_map.get("0")
-        selected_labels = {
-            str(label).strip().lower()
-            for label in (q0_labels if isinstance(q0_labels, list) else ())
-            if str(label).strip()
+        q0_values = selected_map.get("0")
+        selected_tokens = {
+            str(item).strip().lower()
+            for item in (q0_values if isinstance(q0_values, list) else ())
+            if str(item).strip()
         }
-        # Fail-closed: only lift the plan write lock on an explicit structured
-        # approval option (in any supported UI language) or an exact,
-        # unambiguous affirmative reply. Negated or conditional free-text
-        # replies (e.g. "don't approve") stay in revise.
-        localized_keep = {entry["approve_keep_label"].strip().lower() for entry in PLAN_APPROVAL_TEXTS.values()}
-        localized_clear = {entry["approve_clear_label"].strip().lower() for entry in PLAN_APPROVAL_TEXTS.values()}
-        localized_revise = {entry["revise_label"].strip().lower() for entry in PLAN_APPROVAL_TEXTS.values()}
-        exact_approve_keep = frozenset(
-            {
-                "approve",
-                "approved",
-                "approve and keep context",
-                "approve and keep context (recommended)",
-                "lgtm",
-                "yes",
-                "ok",
-                "同意",
-                "批准",
-                "通过",
-                "通過",
-                *localized_keep,
-            }
-        )
-        exact_approve_clear = frozenset(
-            {
-                "approve and clear exploration context",
-                "approve and clear",
-                "approve clear",
-                "同意并清空上下文",
-                "批准并清空上下文",
-                "同意並清空上下文",
-                "批准並清空上下文",
-                *localized_clear,
-            }
-        )
+        # Fail-closed: only lift the plan write lock on an explicit stable
+        # choice ID (``approve_keep`` / ``approve_clear``), its single-language
+        # English fallback label, or an exact, unambiguous affirmative oral reply
+        # (including localized option labels across all 8 locales).
+        # Negated or conditional free-text replies (e.g. "don't approve") stay in revise.
+        keep_en = texts["approve_keep_label"].strip().lower()
+        clear_en = texts["approve_clear_label"].strip().lower()
+        revise_en = texts["revise_label"].strip().lower()
+        all_keep_synonyms = {
+            syn.strip().lower()
+            for bucket in PLAN_APPROVAL_INPUT_SYNONYMS.values()
+            for syn in bucket.get("approve_keep", ())
+            if syn.strip()
+        }
+        all_clear_synonyms = {
+            syn.strip().lower()
+            for bucket in PLAN_APPROVAL_INPUT_SYNONYMS.values()
+            for syn in bucket.get("approve_clear", ())
+            if syn.strip()
+        }
+        all_revise_synonyms = {
+            syn.strip().lower()
+            for bucket in PLAN_APPROVAL_INPUT_SYNONYMS.values()
+            for syn in bucket.get("revise", ())
+            if syn.strip()
+        }
+        exact_approve_keep = frozenset({"approve_keep", keep_en, *all_keep_synonyms})
+        exact_approve_clear = frozenset({"approve_clear", clear_en, *all_clear_synonyms})
         choice_decision: str | None = None
         if choice == "approve_clear":
             choice_decision = "approve_clear"
-        elif choice == "approve":
+        elif choice in ("approve", "approve_keep"):
             choice_decision = "approve"
         elif choice in ("revise", "reject", "deny"):
             choice_decision = "revise"
 
         selected_decision: str | None = None
-        if selected_labels:
-            keep_labels = {"approve and keep context", "approve and keep context (recommended)", *localized_keep}
-            clear_labels = {"approve and clear exploration context", *localized_clear}
-            revise_labels = {"request revisions", *localized_revise}
-            if selected_labels & revise_labels:
+        if selected_tokens:
+            keep_tokens = {"approve_keep", "approve", keep_en, *all_keep_synonyms}
+            clear_tokens = {"approve_clear", clear_en, *all_clear_synonyms}
+            revise_tokens = {"revise", "reject", "deny", revise_en, *all_revise_synonyms}
+            if selected_tokens & revise_tokens:
                 selected_decision = "revise"
-            elif (selected_labels & clear_labels) and (selected_labels & keep_labels):
+            elif (selected_tokens & clear_tokens) and (selected_tokens & keep_tokens):
                 selected_decision = "revise"
-            elif selected_labels & clear_labels:
+            elif selected_tokens & clear_tokens:
                 selected_decision = "approve_clear"
-            elif selected_labels & keep_labels:
+            elif selected_tokens & keep_tokens:
                 selected_decision = "approve"
             else:
                 selected_decision = "revise"
@@ -964,6 +1093,24 @@ class CallbacksMixin:
                 decision = "approve"
             else:
                 decision = "revise"
+        if decision in ("approve", "approve_clear") and hasattr(self._ledger, "save_commission_plan_copy"):
+            # Re-read plan.md from disk (matching plan.py:258) so edits made by
+            # the user while reviewing are persisted in the approved snapshot.
+            # When disk re-read returns None/empty, plan.py refuses to lift the
+            # write lock — never fall back to submitted_plan_copy or stamp
+            # approved=True so archive state stays consistent with runtime.
+            disk_plan_on_approve = await asyncio.to_thread(
+                self._read_trusted_plan_copy_sync, plan_path, session_dir or None
+            )
+            if disk_plan_on_approve:
+                try:
+                    await self._ledger.save_commission_plan_copy(
+                        commission_id,
+                        disk_plan_on_approve,
+                        approved=True,
+                    )
+                except Exception:  # noqa: BLE001 - archive persistence must not break approval
+                    logger.warning("saving approved plan copy failed for %s", commission_id, exc_info=True)
         return {"decision": decision, "feedback": text}
 
     async def _cb_goal_evaluate(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -981,6 +1128,7 @@ class CallbacksMixin:
         from config.prompts.prompts_nekopower import GOAL_EVALUATOR_SYSTEM_PROMPT
         from utils.config_manager import get_config_manager
         from utils.llm_client import HumanMessage, SystemMessage, create_chat_llm_async
+        from utils.token_tracker import llm_call_context
         from utils.tokenize import count_tokens, truncate_head_tail_tokens
 
         del session_id
@@ -1027,12 +1175,13 @@ class CallbacksMixin:
                     provider_type=api_cfg.get("provider_type"),
                     streaming=False,
                 )
-                response = await llm.ainvoke(
-                    [
-                        SystemMessage(content=GOAL_EVALUATOR_SYSTEM_PROMPT),
-                        HumanMessage(content=bounded_user),
-                    ]
-                )
+                with llm_call_context("task_agent_goal_evaluate"):
+                    response = await llm.ainvoke(
+                        [
+                            SystemMessage(content=GOAL_EVALUATOR_SYSTEM_PROMPT),
+                            HumanMessage(content=bounded_user),
+                        ]
+                    )
             text = str(getattr(response, "content", "") or "").strip()
             if text.startswith("```"):
                 lines = [ln for ln in text.splitlines() if not ln.strip().startswith("```")]
@@ -1280,6 +1429,41 @@ class CallbacksMixin:
         result["workspace_brief_unavailable"] = False
         return result
 
+    async def _find_eligible_call_evidence(self, commission_id: str) -> tuple[str, str, float] | None:
+        """Return the newest eligible completed ``(kind, target, completed_at)`` from ``host_calls``."""
+        from nekopower.host.space.evidence import ELIGIBLE_CALL_AUDIT_KINDS, is_eligible_call_audit
+
+        eligible_kinds = tuple(sorted(ELIGIBLE_CALL_AUDIT_KINDS))
+        placeholders = ", ".join("?" for _ in eligible_kinds)
+
+        def query(db: Any) -> tuple[str, str, float] | None:
+            rows = db.execute(
+                f"SELECT kind, target, status, ended_at, started_at FROM host_calls "
+                f"WHERE commission_id = ? AND status = 'completed' "
+                f"AND lower(trim(kind)) IN ({placeholders}) "
+                f"AND substr(lower(trim(target)), 1, 23) != 'builtin:keyboard_mouse:' "
+                f"AND lower(trim(target)) NOT LIKE 'host:enable:%' "
+                f"ORDER BY COALESCE(ended_at, started_at) DESC, seq DESC LIMIT 32",
+                (commission_id, *eligible_kinds),
+            ).fetchall()
+            for row in rows:
+                if is_eligible_call_audit(row["kind"], row["target"], row["status"]):
+                    completed_at = row["ended_at"] if row["ended_at"] is not None else row["started_at"]
+                    if completed_at is None:
+                        continue
+                    return str(row["kind"]), str(row["target"]), float(completed_at)
+            return None
+
+        run_fn = getattr(self._ledger, "run", None)
+        if not callable(run_fn):
+            return None
+        try:
+            return await run_fn(query)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - best-effort call-audit lookup
+            return None
+
     async def _cb_note_lesson(
         self, session_id: str, payload: dict[str, Any], action: _SessionAction | None = None,
     ) -> dict[str, Any] | None:
@@ -1323,6 +1507,17 @@ class CallbacksMixin:
         tainted = tainted or self._is_externally_tainted(commission)
         if action is not None:
             action.require()
+        call_ev: tuple[str, str, float] | None = None
+        if not tainted and not payload.get("evidence"):
+            call_ev = await self._find_eligible_call_evidence(commission.id)
+        if action is not None:
+            action.require()
+        session_topic = self._get_session_topic(commission.session_id or session_id)
+        raw_topic = payload.get("topic")
+        if isinstance(raw_topic, str) and raw_topic.strip() and (commission.session_id or session_id):
+            from nekopower.host.paths import normalize_topic_slug
+
+            self._remember_session_topic(commission.session_id or session_id, normalize_topic_slug(raw_topic))
         if self._lessons is self._space and self._space is not None:
             message = await self._space.submit(
                 commission,
@@ -1330,6 +1525,8 @@ class CallbacksMixin:
                 external_tainted=tainted,
                 before_write=action.require if action is not None else None,
                 check_tainted=lambda: self._is_externally_tainted(commission),
+                call_evidence=call_ev,
+                default_topic=session_topic,
             )
         else:
             message = await self._lessons.submit(commission, payload)

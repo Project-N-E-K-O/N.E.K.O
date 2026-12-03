@@ -9,6 +9,7 @@ never start automatically and they are imported from their own directory.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -190,3 +191,67 @@ def project_source_dir(meta: object) -> Path | None:
         return None
     raw = meta.get("source_dir")
     return Path(raw) if isinstance(raw, str) and raw else None
+
+
+def development_project_ids() -> dict[str, bool] | None:
+    """Development state of every workbench project by ID; None when unknown.
+
+    In development, a project's plugin is kept away from the task brain, the
+    main dialogue and automatic hot reload (familiars still call it through
+    the gateway). The state lives in the workbench store, read on every call
+    so a change applies without a registry refresh. None means the store
+    cannot be read: callers then treat every project plugin as in
+    development, the side that keeps an unfinished plugin out of reach.
+    """
+    from plugin.server.domain.errors import ServerDomainError
+    from plugin.server.infrastructure import authoring_project_store as store
+
+    try:
+        records = store.list_records()
+    except ServerDomainError:
+        return None
+    return {record.project_id: record.in_development for record in records}
+
+
+def _below_plugin_dev(source_dir: Path) -> bool:
+    """Whether ``source_dir`` lies below the directory familiars write plugins to.
+
+    Undecidable paths count as below it, again the side that keeps an
+    unfinished plugin out of reach.
+    """
+    from utils.config_manager import get_plugin_dev_directory
+
+    try:
+        return source_dir.resolve().is_relative_to(get_plugin_dev_directory().resolve())
+    except Exception:  # noqa: BLE001 - any failure to decide is the safe default
+        return True
+
+
+def meta_in_development(meta: object, development: Mapping[str, bool] | None) -> bool:
+    """Whether a registry entry is a workbench project plugin in development.
+
+    A project plugin without a record of its own (the store file is gone, or
+    no longer lists it) defaults to in development when its source lies in
+    ``plugin_dev``; any other project plugin without a record does not.
+    """
+    source_dir = project_source_dir(meta)
+    if source_dir is None:
+        return False
+    if development is None:
+        return True
+    project_id = meta.get("project_id")  # type: ignore[union-attr]
+    if isinstance(project_id, str) and project_id in development:
+        return development[project_id]
+    return _below_plugin_dev(source_dir)
+
+
+def plugin_in_development(plugin_id: str) -> bool:
+    """Whether the registered plugin ``plugin_id`` comes from a project in development."""
+    from plugin.core.state import state
+
+    with state.acquire_plugins_read_lock():
+        meta = state.plugins.get(plugin_id)
+        meta = dict(meta) if isinstance(meta, dict) else None
+    if project_source_dir(meta) is None:
+        return False
+    return meta_in_development(meta, development_project_ids())

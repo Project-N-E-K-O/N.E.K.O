@@ -3847,6 +3847,73 @@ test('host-staged reveal never leaves the reported visible bounds plus overshoot
     assert.ok(maxRight <= limitRight, `overshoot ${maxRight} must stay within ${limitRight}`);
 });
 
+for (const side of ['left', 'right']) {
+    test(`host-staged bottom-${side} peek reports the model over the taskbar`, async () => {
+        const virtualBounds = { x: -1000, y: 0, width: 1000, height: 800 };
+        const workArea = { ...virtualBounds, height: 720 };
+        const harness = createHarness({
+            innerWidth: 360,
+            innerHeight: 340,
+            platform: 'win32',
+            currentDisplay: { bounds: virtualBounds, workArea },
+            physicalCropState: { enabled: true, virtualBounds },
+            interactionActive: true,
+            reducedMotion: true
+        });
+        const manager = new harness.Live2DManager();
+        const model = createRotatingModel({
+            x: side === 'left' ? 0 : virtualBounds.width,
+            y: workArea.height - 182,
+            height: 300,
+            scaleX: side === 'left' ? 1 : -1
+        });
+        manager.getHeadScreenAnchor = () => model.transformPoint(150, 110);
+        const calls = installPeekHostStage(harness, () => Promise.resolve(true));
+
+        assert.equal(await manager._tryApplyLive2DPeek(model), true);
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0].edge, `bottom-${side}`);
+        const head = manager.getHeadScreenAnchor();
+        assert.ok(head.y >= workArea.height - 64 && head.y <= workArea.height - 36);
+        assert.ok(model.getBounds().bottom > virtualBounds.height);
+        assert.equal(calls[0].visibleBounds.bottom, virtualBounds.height);
+        assert.equal(manager.getLive2DPeekHostStageInfo().visibleBounds.bottom, virtualBounds.height);
+    });
+
+    test(`host-staged ${side} peek covers the slide across a side taskbar`, async () => {
+        const bounds = { x: 0, y: 0, width: 1000, height: 800 };
+        const isLeft = side === 'left';
+        const workArea = { ...bounds, x: isLeft ? 160 : 0, width: 840 };
+        const harness = createHarness({ currentDisplay: { bounds, workArea }, reducedMotion: true });
+        const manager = new harness.Live2DManager();
+        const model = createRotatingModel({
+            x: isLeft ? workArea.x : workArea.width,
+            y: 280,
+            width: 30,
+            height: 60,
+            scaleX: isLeft ? 1 : -1
+        });
+        const preparing = createDeferred();
+        const hostReady = createDeferred();
+        const calls = installPeekHostStage(harness, () => {
+            preparing.resolve();
+            return hostReady.promise;
+        });
+        const entering = manager._tryApplyLive2DPeek(model);
+        await Promise.race([preparing.promise, entering]);
+        assert.equal(calls.length, 1);
+        const hidden = model.getBounds();
+        assert.ok(isLeft ? hidden.right < 0 : hidden.left > bounds.width);
+        hostReady.resolve(true);
+        assert.equal(await entering, true);
+        assert.equal(calls[0].edge, side);
+        const settled = model.getBounds();
+        assert.ok(isLeft ? settled.left > 0 : settled.right < bounds.width);
+        const reported = calls[0].visibleBounds;
+        assert.equal(isLeft ? reported.left : reported.right, isLeft ? 0 : bounds.width);
+    });
+}
+
 test('host-staged peek stays hidden in stealth mode without an interaction', async () => {
     const harness = createHarness({ interactionActive: false, stealthModeEnabled: true });
     const manager = new harness.Live2DManager();

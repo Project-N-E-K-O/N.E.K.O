@@ -244,8 +244,8 @@ describe('NekoPower console gaps UI', () => {
     expect(api.getRoleModels).toHaveBeenCalledWith('Demo')
   })
 
-  it('ColonyFigure renders custom inline SVG for all 6 familiar roles plus shadow', async () => {
-    for (const avatar of ['boss', 'general', 'worker', 'scout', 'planner', 'inspector', 'shadow']) {
+  it('ColonyFigure renders custom inline SVG for all 7 familiar roles plus shadow', async () => {
+    for (const avatar of ['boss', 'general', 'worker', 'scout', 'planner', 'inspector', 'messenger', 'shadow']) {
       const root = mountComp(ColonyFigure, { avatar, look: 'working', leader: avatar === 'boss' })
       await flush()
       expect(root.querySelector(`svg.cat-svg`)).toBeTruthy()

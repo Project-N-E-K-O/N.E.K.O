@@ -143,16 +143,16 @@ def _lesson(
 
 
 def _memory(root: Path, project: str | None = DEFAULT_PROJECT) -> Path:
-    return (root if project is None else root / "projects" / project) / "memory"
+    return SpacePaths(root).memory_dir(project)
 
 
 def _index(root: Path, project: str | None = DEFAULT_PROJECT) -> str:
-    path = (root if project is None else root / "projects" / project) / "MEMORY.md"
+    path = SpacePaths(root).index(project)
     return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
 def _notes(root: Path, project: str | None = DEFAULT_PROJECT) -> dict[str, Any]:
-    path = (root if project is None else root / "projects" / project) / "notes.json"
+    path = SpacePaths(root).notes_file(project)
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"removed": []}
 
 
@@ -291,7 +291,7 @@ async def _until(condition: Any, seconds: float = 30.0) -> None:
 
 def _removed(root: Path, records: list[dict[str, Any]], project: str = DEFAULT_PROJECT) -> None:
     """Write what the user removed from a project, as it may be found."""
-    path = root / "projects" / project / "notes.json"
+    path = SpacePaths(root).notes_file(project)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"version": 1, "removed": records}), encoding="utf-8")
 
@@ -306,7 +306,7 @@ async def test_a_verified_note_takes_effect_and_says_what_is_known_of_it(space, 
         _commission(workdir), _lesson("Entry point", "The app starts in src/app.py.", "verified", ["src/app.py"])
     )
 
-    assert reply == "kept in project _daily as entry-point.md"
+    assert reply == "kept in topic _general as entry-point.md"
     head = _head(_memory(root) / "entry-point.md")
     assert head["confidence"] == "verified" and head["seen"] == "1" and head["seen_by"] == "c1"
     assert json.loads(head["evidence"]) == [(workdir / "src" / "app.py").as_posix()]
@@ -325,7 +325,7 @@ async def test_a_verified_note_takes_effect_and_says_what_is_known_of_it(space, 
 async def test_a_verified_note_needs_no_file(space, root, workdir):
     reply = await space.submit(_commission(workdir), _lesson("Camera drive", "It is E: here.", "verified"))
 
-    assert reply == "kept in project _daily as camera-drive.md"
+    assert reply == "kept in topic _general as camera-drive.md"
     head = _head(_memory(root) / "camera-drive.md")
     assert head["confidence"] == "verified" and "evidence" not in head
 
@@ -379,7 +379,7 @@ async def test_an_observed_note_takes_effect_only_with_a_file_that_exists(space,
         _lesson("Tests", "They are run with pytest.", "observed", ["tests/conftest.py"]),
     )
 
-    assert with_file == "kept in project _daily as entry-point.md"
+    assert with_file == "kept in topic _general as entry-point.md"
     assert without == _held("settings", NO_FILE)
     assert missing == _held("tests", NO_FILE) + " Not counted as evidence: tests/conftest.py (not found)."
     assert [(entry.id, entry.status) for entry in await space.list_entries(DEFAULT_PROJECT)] == [
@@ -397,7 +397,7 @@ async def test_one_file_that_exists_is_enough_and_the_others_are_named(space, ro
         _lesson("Entry point", "The app starts in app.py.", "observed", ["src/app.py", "src/gone.py"]),
     )
 
-    assert reply == "kept in project _daily as entry-point.md. Not counted as evidence: src/gone.py (not found)."
+    assert reply == "kept in topic _general as entry-point.md. Not counted as evidence: src/gone.py (not found)."
     assert json.loads(_head(_memory(root) / "entry-point.md")["evidence"]) == [(workdir / "src" / "app.py").as_posix()]
 
 
@@ -780,7 +780,7 @@ async def test_the_same_words_filed_again_add_nothing_and_are_counted(space, roo
     )
 
     # Under another title, in other spacing and case: the same note, in the entry it is in.
-    assert again == "already in photo-dates.md in project _daily; nothing was added"
+    assert again == "already in photo-dates.md in topic _general; nothing was added"
     assert [entry.id for entry in await space.list_entries(DEFAULT_PROJECT)] == ["photo-dates"]
     text = (_memory(root) / "photo-dates.md").read_text(encoding="utf-8")
     assert text.endswith("---\n\nUse the EXIF date, not the file date.\n") and "exif" not in text
@@ -814,7 +814,7 @@ async def test_a_comparison_the_other_way_round_is_another_note(space, root, wor
     )
 
     # Not what is there already: it says the opposite, and is added.
-    assert other == "added to python-version.md in project _daily"
+    assert other == "added to python-version.md in topic _general"
     text = (_memory(root) / "python-version.md").read_text(encoding="utf-8")
     assert "Python >= 3.10." in text and "Python <= 3.10." in text
 
@@ -825,7 +825,7 @@ async def test_a_note_that_waits_takes_effect_when_another_commission_files_the_
     second = await space.submit(_commission(workdir, id="c2"), _lesson("Camera drive", "it is probably e here"))
 
     assert first == _held("camera-drive")
-    assert second == "kept in project _daily as camera-drive.md"
+    assert second == "kept in topic _general as camera-drive.md"
     # The file it waited in is the entry: it no longer says it is pending, and has its line.
     head = _head(_memory(root) / "camera-drive.md")
     assert "status" not in head and "notice" not in head
@@ -861,7 +861,7 @@ async def test_as_many_commissions_as_are_asked_for_must_have_seen_it(space, roo
         for name in ("c1", "c2", "c3")
     ]
 
-    assert replies == [_held("camera-drive"), _held("camera-drive"), "kept in project _daily as camera-drive.md"]
+    assert replies == [_held("camera-drive"), _held("camera-drive"), "kept in topic _general as camera-drive.md"]
     head = _head(_memory(root) / "camera-drive.md")
     assert (head["seen"], head["seen_by"], head["sources"]) == ("3", "c1, c2, c3", "c1, c2, c3")
 
@@ -875,7 +875,7 @@ async def test_the_same_title_in_other_words_is_the_same_note(space, root, workd
     )
 
     # Two commissions found the same thing and wrote it each in its own words: both are kept, in one entry.
-    assert second == "kept in project _daily as windows-paths.md"
+    assert second == "kept in topic _general as windows-paths.md"
     text = (_memory(root) / "windows-paths.md").read_text(encoding="utf-8")
     assert text.index("Long paths fail in the copy step.") < text.index("## 2027-01-16") < text.index("needs the long path prefix")
     head = _head(_memory(root) / "windows-paths.md")
@@ -917,7 +917,7 @@ async def test_what_went_in_stays_as_it_should_be_when_the_next_step_of_taking_a
     monkeypatch.setattr(TaskAgentSpace, "_file_entry", filing)
     again = await space.submit(other, _lesson("windows paths", "The copy step needs the long path prefix."))
 
-    assert again == "added to windows-paths.md in project _daily"
+    assert again == "added to windows-paths.md in topic _general"
     head = _head(_memory(root) / "windows-paths.md")
     assert (head["seen"], head["seen_by"], head["sources"]) == ("2", "c1, c2", "c1, c2")
     assert space._added_by == {"c1": 2, "c2": 1}
@@ -938,7 +938,7 @@ async def test_a_note_that_waited_takes_effect_with_everyone_who_has_seen_it_in_
 
     reply = await space.submit(_commission(workdir, id="c3"), _lesson("camera drive", "it is probably e here"))
 
-    assert reply == "kept in project _daily as camera-drive.md"
+    assert reply == "kept in topic _general as camera-drive.md"
     # One write: no step after which the entry would say less than is known of it. And it says what was filed first.
     assert steps == ["it is probably e here"]
     said = (_memory(root) / "camera-drive.md").read_text(encoding="utf-8")
@@ -972,7 +972,7 @@ async def test_an_addition_to_an_entry_by_its_title_counts_the_commission(space,
     # commission's is the second sighting, and with it the guess that waited under the same title goes
     # into the entry too: one title is one entry.
     assert own == _held("photo-dates-2")
-    assert other == "added to photo-dates.md in project _daily"
+    assert other == "added to photo-dates.md in topic _general"
     text = (_memory(root) / "photo-dates.md").read_text(encoding="utf-8")
     assert text.index("Use the EXIF date.") < text.index("Videos may have none.") < text.index("Scans have none either.")
     assert _head(_memory(root) / "photo-dates.md")["seen"] == "2"
@@ -988,7 +988,7 @@ async def test_a_note_filed_again_with_a_file_that_exists_takes_effect(space, ro
     )
 
     assert first == _held("entry-point", NO_FILE) + " Not counted as evidence: app.py (not found)."
-    assert again == "kept in project _daily as entry-point.md"
+    assert again == "kept in topic _general as entry-point.md"
     assert _pending(root) == [] and "(memory/entry-point.md)" in _index(root)
     head = _head(_memory(root) / "entry-point.md")
     assert (head["seen"], head["seen_by"], head["confidence"]) == ("1", "c1", "observed")
@@ -1002,7 +1002,7 @@ async def test_what_was_said_of_a_note_that_waits_counts_with_what_is_said_later
         _commission(workdir), _lesson("Entry point", "The app starts in app.py.", "inferred", ["src/app.py"])
     )
 
-    assert again == "kept in project _daily as entry-point.md"
+    assert again == "kept in topic _general as entry-point.md"
     head = _head(_memory(root) / "entry-point.md")
     assert head["confidence"] == "observed"
     assert json.loads(head["evidence"]) == [(workdir / "src" / "app.py").as_posix()]
@@ -1015,7 +1015,7 @@ async def test_a_file_named_while_a_note_waited_speaks_for_it_when_it_is_said_to
     # Said more strongly now, with no file named: the one that was named while it waited is still there.
     again = await space.submit(_commission(workdir), _lesson("Entry point", "The app starts in app.py.", "observed"))
 
-    assert first == _held("entry-point") and again == "kept in project _daily as entry-point.md"
+    assert first == _held("entry-point") and again == "kept in topic _general as entry-point.md"
     head = _head(_memory(root) / "entry-point.md")
     assert head["confidence"] == "observed"
     assert json.loads(head["evidence"]) == [(workdir / "src" / "app.py").as_posix()]
@@ -1045,7 +1045,7 @@ async def test_a_note_that_waits_uses_its_place_once_however_often_it_is_filed(s
     # Filed once more with a file that exists, as it was told it could: it takes effect, and that is no second place.
     kept = await space.submit(commission, _lesson("Entry point", "The app starts in app.py.", "observed", ["src/app.py"]))
 
-    assert kept == "kept in project _daily as entry-point.md"
+    assert kept == "kept in topic _general as entry-point.md"
     assert space._added_by == {"c1": 1} and _pending(root) == []
     # Two more of its own are still its to add.
     assert (await space.submit(commission, _lesson("Second", "Another note.", "verified"))).startswith("kept in ")
@@ -1069,7 +1069,7 @@ async def test_a_note_of_its_own_that_waits_is_judged_again_though_the_commissio
     by_agent = await space.submit(_commission(workdir, id="c1-a", parent_id="c1"), _lesson("Guess 0", "Guess number 0."))
     new = await space.submit(commission, _lesson("Guess 9", "Guess number 9."))
 
-    assert checked == "kept in project _daily as guess-1.md"
+    assert checked == "kept in topic _general as guess-1.md"
     assert (again, by_agent) == (_held("guess-2"), _held("guess-0"))
     assert new.startswith(f"not kept: this commission has added {SPACE_LESSONS_PER_COMMISSION} notes already")
     assert space._added_by == {"c1": SPACE_LESSONS_PER_COMMISSION} and space._adding == {}
@@ -1091,7 +1091,7 @@ async def test_a_note_that_no_longer_waits_is_not_let_past_the_places_of_its_com
     assert waiting.startswith("not kept: this commission has added 1 notes already")
     assert kept.startswith("not kept: this commission has added 1 notes already")
     # What is there already uses no place, as ever.
-    assert there == "already in first.md in project _daily; nothing was added"
+    assert there == "already in first.md in topic _general; nothing was added"
     assert space._added_by == {"c1": 1} and space._adding == {}
     assert _pending(root) == [] and [entry.id for entry in await space.list_entries(DEFAULT_PROJECT)] == ["first"]
 
@@ -1193,7 +1193,7 @@ async def test_bringing_back_what_is_there_uses_no_place(space, root, workdir):
 
     reply = await space.submit(_commission(workdir, id="c2"), _lesson("Entry point", "The app starts in app.py.", "verified"))
 
-    assert reply == "already in entry-point.md in project _daily; nothing was added. It had expired and is in effect again."
+    assert reply == "already in entry-point.md in topic _general; nothing was added. It had expired and is in effect again."
     # Its text was there: the commission that checked it put nothing on file, and has all its places still.
     assert space._added_by == {"c1": 1}
     assert _head(_memory(root) / "entry-point.md")["seen"] == "2"
@@ -1250,7 +1250,7 @@ async def test_an_entry_the_user_wrote_is_given_nothing_but_the_text(space, root
         _commission(workdir), _lesson("Stack", "The entry point is src/app.py.", "observed", ["src/app.py"])
     )
 
-    assert reply == "added to stack.md in project _daily"
+    assert reply == "added to stack.md in topic _general"
     head = _head(directory / "stack.md")
     # Who filed into it is noted, as before; what is known of the note is not written into what the user wrote.
     assert set(head) == {"name", "description", "updated", "sources"}
@@ -1331,7 +1331,7 @@ async def test_the_files_of_the_project_count_as_well_as_those_of_the_commission
 
 
 async def test_what_was_removed_that_cannot_be_read_keeps_no_note_from_being_kept(space, root, workdir):
-    notes = root / "projects" / DEFAULT_PROJECT / "notes.json"
+    notes = root / "strays" / "_general" / "notes.json"
     notes.parent.mkdir(parents=True)
     notes.write_text("{ not json", encoding="utf-8")
 
@@ -1340,7 +1340,7 @@ async def test_what_was_removed_that_cannot_be_read_keeps_no_note_from_being_kep
 
     # What the user removed cannot be told, so nothing is taken for removed: one note is an entry, the
     # other waits in a file of its own. The record is left as it was.
-    assert kept == "kept in project _daily as camera-drive.md"
+    assert kept == "kept in topic _general as camera-drive.md"
     assert waiting == _held("backups")
     assert notes.read_text(encoding="utf-8") == "{ not json"
     assert space._added_by == {"c1": 2}
@@ -1348,7 +1348,7 @@ async def test_what_was_removed_that_cannot_be_read_keeps_no_note_from_being_kep
 
 @pytest.mark.parametrize("text", ['["a list"]', '{"removed": "no list"}', '{"version": 1, "removed": 3}', "{ not json"])
 async def test_a_record_of_what_was_removed_that_is_not_what_the_host_writes_is_left_as_it_is(space, root, workdir, text):
-    notes = root / "projects" / DEFAULT_PROJECT / "notes.json"
+    notes = root / "strays" / "_general" / "notes.json"
     notes.parent.mkdir(parents=True)
     notes.write_text(text, encoding="utf-8")
     await space.submit(_commission(workdir), _lesson("Backups", "Copied first.", "verified"))
@@ -1361,7 +1361,7 @@ async def test_a_record_of_what_was_removed_that_is_not_what_the_host_writes_is_
 
 
 async def test_what_else_is_in_the_record_of_what_was_removed_stays(space, root, workdir):
-    notes = root / "projects" / DEFAULT_PROJECT / "notes.json"
+    notes = root / "strays" / "_general" / "notes.json"
     notes.parent.mkdir(parents=True)
     # A line of the user's, and a list an earlier build of this kept there.
     notes.write_text('{"comment": "mine", "held": [{"title": "Old"}], "removed": []}', encoding="utf-8")
@@ -1407,7 +1407,7 @@ async def test_what_the_user_removed_is_not_kept_again(space, root, workdir, eve
     another = await space.submit(_commission(workdir, id="c4"), _lesson("Backups", "Copied first.", "verified"))
 
     assert same_text == same_title == REMOVED
-    assert another == "kept in project _daily as backups.md"
+    assert another == "kept in topic _general as backups.md"
     assert [entry.id for entry in await space.list_entries(DEFAULT_PROJECT)] == ["backups"]
     reasons = [(payload["kept"], payload.get("reason")) for _id, _kind, payload in events.rows[-3:]]
     assert reasons == [(False, "removed"), (False, "removed"), (True, None)]
@@ -1588,7 +1588,7 @@ async def test_a_note_that_waits_with_a_text_the_user_removed_does_not_take_effe
     # Another commission files under that title: what waits under it is confirmed, but for the removed text.
     reply = await space.submit(_commission(workdir, id="c2"), _lesson("Camera drive", "It is F: on this machine.", "verified"))
 
-    assert reply == "kept in project _daily as camera-drive.md"
+    assert reply == "kept in topic _general as camera-drive.md"
     said = (_memory(root) / "camera-drive.md").read_text(encoding="utf-8")
     assert "It may also be G:." in said and "It is F: on this machine." in said
     assert "It is probably E: here." not in said
@@ -1632,12 +1632,12 @@ async def test_what_is_filed_from_the_console_is_kept_whatever_was_removed(space
 
 async def test_removing_what_is_not_there_remembers_nothing(space, root):
     assert not await space.delete_entry("nothing", DEFAULT_PROJECT)
-    assert not (root / "projects" / DEFAULT_PROJECT / "notes.json").exists()
+    assert not (root / "strays" / "_general" / "notes.json").exists()
 
 
 async def test_an_entry_is_removed_though_that_cannot_be_put_on_record(space, root, workdir):
     await space.submit(_commission(workdir), _lesson("Camera drive", "It is E: here.", "verified"))
-    notes = root / "projects" / DEFAULT_PROJECT / "notes.json"
+    notes = root / "strays" / "_general" / "notes.json"
     notes.write_text("{ not json", encoding="utf-8")
 
     assert await space.delete_entry("camera-drive", DEFAULT_PROJECT)
@@ -1916,7 +1916,7 @@ async def test_an_expired_entry_that_kept_a_line_loses_it_though_its_files_canno
     assert await space.check_evidence() == {"expired": 2, "restored": 0, "dropped": 0}
     # One of them was to come back, could not be written, and could not be read to tell what it said: its
     # line stayed. Here it is put back by hand, which comes to the same.
-    index = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
+    index = root / "strays" / "_general" / "MEMORY.md"
     index.write_text("- [Entry point](memory/entry-point.md) — The app starts in app.py." + chr(10), encoding="utf-8")
     # The disk its files are on is away from now on.
     monkeypatch.setattr(module, "_gone", lambda evidence, *rest: None)
@@ -2073,7 +2073,7 @@ async def test_an_entry_is_changed_only_while_it_is_as_it_was_read_before_its_fi
     assert not await space._write(space._set_standing, _looked_at(_memory(root) / "camera-drive.md"), True)
     assert "status" not in _head(_memory(root) / "camera-drive.md")
     # Nor is one that is in effect brought back: its line, which the user took out, is not put in again.
-    index = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
+    index = root / "strays" / "_general" / "MEMORY.md"
     kept = index.read_text(encoding="utf-8")
     index.write_text("", encoding="utf-8")
     assert not await space._write(space._set_standing, _looked_at(path), False)
@@ -2147,7 +2147,7 @@ async def test_an_entry_that_rests_on_nothing_and_one_the_user_wrote_do_not_expi
     # Written by hand, with files named as the host would: it is the user's, and is left alone.
     by_hand = '---\nname: Stack\nevidence: ["/nowhere/at/all.py"]\n---\n\nIt uses Flask.\n'
     (directory / "stack.md").write_text(by_hand, encoding="utf-8")
-    index = root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
+    index = root / "strays" / "_general" / "MEMORY.md"
     index.write_text(index.read_text(encoding="utf-8") + "- [Stack](memory/stack.md) — mine\n", encoding="utf-8")
 
     assert await space.check_evidence() == {"expired": 0, "restored": 0, "dropped": 0}
@@ -2170,7 +2170,7 @@ async def test_a_note_filed_into_an_entry_that_expired_brings_it_back(space, roo
 
     # A guess of the commission that filed it does not bring it back; a note that takes effect does, and
     # the guess, which another commission has now filed under the title of, goes into the entry with it.
-    assert again == "added to entry-point.md in project _daily. It had expired and is in effect again."
+    assert again == "added to entry-point.md in topic _general. It had expired and is in effect again."
     head = _head(_memory(root) / "entry-point.md")
     assert "status" not in head and "expired" not in head and head["seen"] == "2"
     said = (_memory(root) / "entry-point.md").read_text(encoding="utf-8")
@@ -2195,7 +2195,7 @@ async def test_the_same_text_filed_again_brings_an_expired_entry_back_only_when_
     strong = await space.submit(_commission(workdir), _lesson("Entry point", "The app starts in app.py.", "verified"))
 
     assert weak == _held("entry-point-2", NO_FILE) + " Not counted as evidence: src/app.py (not found)."
-    assert strong == "already in entry-point.md in project _daily; nothing was added. It had expired and is in effect again."
+    assert strong == "already in entry-point.md in topic _general; nothing was added. It had expired and is in effect again."
     head = _head(_memory(root) / "entry-point.md")
     assert "status" not in head and "evidence" not in head and head["confidence"] == "verified"
     # What waited beside it is the entry's own text: the two are one entry, and one file.
@@ -2322,7 +2322,7 @@ async def test_an_entry_that_expired_is_not_added_to_by_a_note_that_is_only_abou
     )
 
     # While it was in effect this would have been added to it; what it says rested on a file that is gone.
-    assert reply == "kept in project _daily as npm-install-fails-on-windows.md"
+    assert reply == "kept in topic _general as npm-install-fails-on-windows.md"
     assert _head(_memory(root) / "pip-install-fails-on-windows.md")["status"] == "expired"
 
 
@@ -2935,7 +2935,7 @@ async def test_a_text_that_was_taken_out_while_its_note_was_judged_is_added_agai
     reply = await space.submit(_commission(workdir, id="c2"), _lesson("Camera drive", "It is E: here.", "verified"))
 
     # Not "already in": the entry did not have it any more, and has it again.
-    assert reply == "added to camera-drive.md in project _daily"
+    assert reply == "added to camera-drive.md in topic _general"
     assert "Something else." in path.read_text(encoding="utf-8") and "It is E: here." in path.read_text(encoding="utf-8")
     assert events.rows[-1][2]["added"] is True
     # What was put on file used a place of the commission that put it there.
@@ -3009,7 +3009,7 @@ async def test_such_a_text_of_an_entry_that_expired_is_added_again_and_uses_a_pl
 
     reply = await space.submit(_commission(workdir, id="c2"), _lesson("Entry point", "The app starts in app.py.", "verified"))
 
-    assert reply == "added to entry-point.md in project _daily. It had expired and is in effect again."
+    assert reply == "added to entry-point.md in topic _general. It had expired and is in effect again."
     assert space._added_by == {"c1": 1, "c2": 1}
 
 
@@ -3284,7 +3284,7 @@ async def test_a_record_of_a_title_alone_or_of_a_text_alone_still_keeps_an_entry
     assert await space.refile_entries("c1", DEFAULT_PROJECT, "Budget app") == ["backups", "checked"]
     # And one names a text and no title.
     filed = await space.submit(_commission(workdir, id="c5"), _lesson("Backups again", "They are on the NAS.", "verified"))
-    assert filed == "kept in project _daily as backups-again.md"
+    assert filed == "kept in topic _general as backups-again.md"
     record["removed"] = [{"marks": [_digest("They are on the NAS.")], "title": "", "at": "2027-01-15"}]
     notes.write_text(json.dumps(record), encoding="utf-8")
     assert await space.refile_entries("c5", DEFAULT_PROJECT, "Budget app") == []
@@ -3350,7 +3350,7 @@ async def test_a_note_whose_text_is_in_an_entry_still_confirms_what_waits_under_
 
     # Its own text is there already and uses no place. Another commission has now filed under the title of
     # the guess, so the guess waits no longer: it is an entry, where it waited and under its own title.
-    assert reply == "already in card-reader.md in project _daily; nothing was added"
+    assert reply == "already in card-reader.md in topic _general; nothing was added"
     assert _pending(root) == [] and _in_effect(root) == ["camera-drive", "card-reader"]
     guess = _head(_memory(root) / "camera-drive.md")
     assert "status" not in guess and (guess["seen"], guess["seen_by"], guess["sources"]) == ("2", "c1, c3", "c1")
@@ -3368,7 +3368,7 @@ async def test_a_text_of_ones_own_that_is_in_an_entry_is_not_judged_again(space,
     # Filed again by the same commission as a guess: it is in effect already, and does not begin to wait.
     reply = await space.submit(_commission(workdir), _lesson("Camera drive", "It is E: here.", "inferred"))
 
-    assert reply == "already in camera-drive.md in project _daily; nothing was added"
+    assert reply == "already in camera-drive.md in topic _general; nothing was added"
     assert _pending(root) == [] and _head(_memory(root) / "camera-drive.md")["confidence"] == "verified"
 
 
@@ -3385,7 +3385,7 @@ async def test_a_task_agent_confirms_a_guess_it_came_upon_by_filing_it_under_its
         _commission(workdir, id="c2"), _lesson("camera drive", "Checked with the card in: the camera is drive E.", "verified")
     )
 
-    assert reply == "kept in project _daily as camera-drive.md"
+    assert reply == "kept in topic _general as camera-drive.md"
     head = _head(_memory(root) / "camera-drive.md")
     assert "status" not in head and "notice" not in head
     assert (head["confidence"], head["seen"], head["seen_by"], head["sources"]) == ("verified", "2", "c1, c2", "c1, c2")
@@ -3404,7 +3404,7 @@ async def test_the_commission_that_guessed_confirms_its_own_guess_the_same_way(s
 
     reply = await space.submit(commission, _lesson("Camera drive", "It is E: looked at in the file manager.", "verified"))
 
-    assert reply == "kept in project _daily as camera-drive.md"
+    assert reply == "kept in topic _general as camera-drive.md"
     head = _head(_memory(root) / "camera-drive.md")
     assert "status" not in head and (head["confidence"], head["seen"], head["seen_by"]) == ("verified", "1", "c1")
     assert _pending(root) == [] and _in_effect(root) == ["camera-drive"]
@@ -3417,12 +3417,12 @@ async def test_what_is_only_observed_does_not_take_a_guess_of_its_own_commission
     # Seen to happen, with a file: in effect by itself. Nobody checked the guess, and nobody else has seen it.
     seen = await space.submit(commission, _lesson("Entry point", "The app starts in app.py.", "observed", ["src/app.py"]))
 
-    assert seen == "kept in project _daily as entry-point-2.md"
+    assert seen == "kept in topic _general as entry-point-2.md"
     assert [held["id"] for held in _pending(root)] == ["entry-point"] and _in_effect(root) == ["entry-point-2"]
     assert "It probably starts in main.py." not in (_memory(root) / "entry-point-2.md").read_text(encoding="utf-8")
     # Another commission files under that title: the guess goes into the entry of that title. One title is one entry.
     other = await space.submit(_commission(workdir, id="c2"), _lesson("Entry point", "It is started by run.cmd."))
-    assert other == "added to entry-point-2.md in project _daily"
+    assert other == "added to entry-point-2.md in topic _general"
     said = (_memory(root) / "entry-point-2.md").read_text(encoding="utf-8")
     assert said.index("The app starts in app.py.") < said.index("It probably starts in main.py.") < said.index("It is started by run.cmd.")
     assert [path.name for path in _memory(root).iterdir()] == ["entry-point-2.md"]
@@ -3440,7 +3440,7 @@ async def test_a_pending_entry_the_user_rewords_stays_pending_and_gets_no_line(s
     assert _index(root) == "" and [held["title"] for held in _pending(root)] == ["Camera drive letter"]
     # It is confirmed under the title it has now, and listed as the user worded it.
     reply = await space.submit(_commission(workdir, id="c2"), _lesson("Camera drive letter", "Checked: it is E.", "verified"))
-    assert reply == "kept in project _daily as camera-drive.md"
+    assert reply == "kept in topic _general as camera-drive.md"
     assert "- [Camera drive letter](memory/camera-drive.md) — where the camera shows up" in _index(root)
 
 
@@ -3663,7 +3663,7 @@ async def test_a_file_outside_the_working_directory_counts_only_while_task_agent
     setting.allowed = True
     allowed = await open_space.submit(_commission(workdir), lesson)
 
-    assert allowed == "kept in project _daily as camera-drive.md"
+    assert allowed == "kept in topic _general as camera-drive.md"
     head = _head(_memory(root) / "camera-drive.md")
     assert json.loads(head["evidence"]) == json.loads(head["evidence_outside"]) == [_where(outside)]
     (entry,) = await open_space.list_entries(DEFAULT_PROJECT)
@@ -3904,7 +3904,7 @@ async def test_a_guess_whose_text_is_in_an_entry_by_now_goes_into_that_entry(spa
 
     # The text is in effect, so there is nothing to judge, and nothing of it waits any longer: the guess
     # is that entry, with everyone who has seen it.
-    assert reply == "already in camera-drive.md in project _daily; nothing was added"
+    assert reply == "already in camera-drive.md in topic _general; nothing was added"
     assert _pending(root) == [] and _in_effect(root) == ["camera-drive"]
     head = _head(_memory(root) / "camera-drive.md")
     assert (head["seen_by"], head["sources"]) == ("c1, c2", "c1, c2")
@@ -3978,7 +3978,7 @@ async def test_a_pending_entry_saved_while_it_is_put_into_an_entry_stays(space, 
     # Another commission files under that title: the guess goes into the entry of that title.
     reply = await space.submit(_commission(workdir, id="c2"), _lesson("Photo dates", "Scans have none either."))
 
-    assert reply == "added to photo-dates.md in project _daily"
+    assert reply == "added to photo-dates.md in topic _general"
     said = (_memory(root) / "photo-dates.md").read_text(encoding="utf-8")
     assert "Videos may have none." in said and "Checked on two videos so far." not in said
     # What the user saved while that was done is still there, pending as it was.
@@ -4104,14 +4104,14 @@ async def test_a_commission_with_no_place_left_can_file_again_what_is_in_an_entr
     # It checks its guess and files it as verified, as it was told it could; the index is held by another program.
     monkeypatch.setattr(TaskAgentSpace, "_index_add", held)
     kept = await space.submit(commission, _lesson("Camera drive", "It is probably E: here.", "verified"))
-    assert kept.startswith("kept in project _daily as camera-drive.md; the index could not be read or written")
+    assert kept.startswith("kept in topic _general as camera-drive.md; the index could not be read or written")
     assert "status" not in _head(_memory(root) / "camera-drive.md") and _index(root) == ""
 
     # Filed once more when the index can be written: nothing is added, no place is needed, and it gets its line.
     monkeypatch.setattr(TaskAgentSpace, "_index_add", adding)
     again = await space.submit(commission, _lesson("Camera drive", "It is probably E: here.", "verified"))
 
-    assert again == "already in camera-drive.md in project _daily; nothing was added"
+    assert again == "already in camera-drive.md in topic _general; nothing was added"
     assert _index(root).count("(memory/camera-drive.md)") == 1
     assert space._added_by == {"c1": 1} and space._adding == {}
     # A note that would add something is still one too many.
@@ -4124,7 +4124,7 @@ async def test_a_text_that_begins_with_a_dated_heading_keeps_it_when_it_is_put_i
     # Another commission files under that title: the guess goes into the entry, as it was written.
     reply = await space.submit(_commission(workdir, id="c2"), _lesson("Export", "It needs the output folder to exist."))
 
-    assert reply == "added to export.md in project _daily"
+    assert reply == "added to export.md in topic _general"
     said = (_memory(root) / "export.md").read_text(encoding="utf-8")
     assert guess in said and _pending(root) == []
 
@@ -4251,7 +4251,7 @@ async def test_a_pending_entry_the_user_rewrote_is_put_into_an_entry_whole_or_no
     # Another commission files under that title: what waited goes into the entry, as one text.
     reply = await space.submit(_commission(workdir, id="c2"), _lesson("Export", "It needs the output folder."))
 
-    assert reply == "added to export.md in project _daily"
+    assert reply == "added to export.md in topic _general"
     assert said in (_memory(root) / "export.md").read_text(encoding="utf-8") and not waiting.exists()
 
     # One that holds more than a text may be is left pending, as it is; the note itself is filed.
@@ -4261,7 +4261,7 @@ async def test_a_pending_entry_the_user_rewrote_is_put_into_an_entry_whole_or_no
     _rewritten(long, ("gamma " * 900).strip() + ".")
     kept = long.read_text(encoding="utf-8")
     reply = await space.submit(_commission(workdir, id="c3"), _lesson("Backups", "They take an hour."))
-    assert reply == "added to backups.md in project _daily"
+    assert reply == "added to backups.md in topic _general"
     assert long.read_text(encoding="utf-8") == kept and "gamma" not in (_memory(root) / "backups.md").read_text(encoding="utf-8")
 
 
@@ -4320,7 +4320,7 @@ async def test_a_pending_entry_the_user_took_over_before_it_is_read_is_not_put_i
 
     reply = await space.submit(_commission(workdir, id="c2"), _lesson("Photo dates", "Scans have none either."))
 
-    assert reply == "added to photo-dates.md in project _daily"
+    assert reply == "added to photo-dates.md in topic _general"
     assert "Videos may have none." not in (_memory(root) / "photo-dates.md").read_text(encoding="utf-8")
     assert "Videos may have none." in waiting.read_text(encoding="utf-8")
 
@@ -4611,7 +4611,7 @@ async def test_a_pending_entry_given_another_title_before_it_is_read_is_not_put_
 
     reply = await space.submit(_commission(workdir, id="c2"), _lesson("Photo dates", "Scans have none either."))
 
-    assert reply == "added to photo-dates.md in project _daily"
+    assert reply == "added to photo-dates.md in topic _general"
     assert "Videos may have none." not in (_memory(root) / "photo-dates.md").read_text(encoding="utf-8")
     # It waits under its new title.
     assert [(held["id"], held["title"], held["content"]) for held in _pending(root)] == [
@@ -4630,7 +4630,7 @@ async def test_a_pending_entry_that_was_emptied_has_nothing_to_file_and_is_remov
     # Another commission files under its title: the note is kept, and there is nothing of the empty one to add.
     reply = await space.submit(_commission(workdir, id="c2"), _lesson("Photo dates", "Scans have none either."))
 
-    assert reply == "added to photo-dates.md in project _daily" and not waiting.exists()
+    assert reply == "added to photo-dates.md in topic _general" and not waiting.exists()
 
     # Nor is there anything of such an entry to take along with its commission.
     await space.touch_project("Budget app")
@@ -4920,13 +4920,13 @@ async def test_a_note_whose_files_are_on_a_share_that_does_not_answer_is_kept_wi
         # The lock on the space's writes is free again while that question is still out.
         assert module._OUT
         other = space.submit(_commission(workdir, id="c2"), _lesson("Camera drive", "It is E: here.", "verified"))
-        assert await asyncio.wait_for(other, 30) == "kept in project _daily as camera-drive.md"
+        assert await asyncio.wait_for(other, 30) == "kept in topic _general as camera-drive.md"
     finally:
         answered.set()
     await _until(lambda: not module._OUT)
     # Filed again once the share answers, the file is found and the note takes effect.
     reply = await space.submit(_commission(workdir), _lesson("Entry point", "The app starts in app.py.", "observed", ["src/app.py"]))
-    assert reply == "kept in project _daily as entry-point.md"
+    assert reply == "kept in topic _general as entry-point.md"
 
 
 async def test_a_look_nobody_waits_for_any_more_asks_about_no_further_file(space, root, workdir, monkeypatch):
@@ -5003,7 +5003,7 @@ async def test_what_a_note_that_waits_rested_on_is_asked_about_only_so_long_when
         answered.set()
     await _until(lambda: not module._OUT)
     # Once the share answers, the file on record speaks for it.
-    assert await space.submit(_commission(workdir), again) == "kept in project _daily as entry-point.md"
+    assert await space.submit(_commission(workdir), again) == "kept in topic _general as entry-point.md"
 
 
 async def test_what_an_entry_that_expired_rested_on_is_kept_when_nothing_is_told_of_it_as_the_entry_comes_back(space, root, workdir, monkeypatch):
@@ -5039,7 +5039,7 @@ async def test_nothing_is_asked_of_the_file_system_for_a_note_that_names_no_file
 
     # No file is named and none is on record: no thread is started to ask in.
     reply = await space.submit(_commission(workdir), _lesson("Camera drive", "It is E: here.", "verified"))
-    assert reply == "kept in project _daily as camera-drive.md"
+    assert reply == "kept in topic _general as camera-drive.md"
     reply = await space.submit(_commission(workdir), _lesson("Scanner", "It may be on COM3."))
     assert reply.startswith("not in effect yet")
     # Nor when it is filed again and what waits rests on no file.
@@ -5212,7 +5212,7 @@ async def test_the_files_a_note_names_are_looked_for_before_its_write_takes_its_
     reply = await space.submit(
         _commission(workdir), _lesson("Entry point", "The app starts in app.py.", "observed", ["src/app.py"])
     )
-    assert reply == "kept in project _daily as entry-point.md" and held == [False]
+    assert reply == "kept in topic _general as entry-point.md" and held == [False]
     entry, created = await space.propose_entry(
         DEFAULT_PROJECT, title="Readme", content="See README.md.", source="c1", observer="c1", bases=[str(workdir)]
     )
@@ -5384,7 +5384,7 @@ async def test_what_a_pending_entry_rested_on_goes_into_the_entry_with_it_though
         reply = await asyncio.wait_for(
             space.submit(_commission(workdir, id="c2"), _lesson("Photo dates", "Scans have none either.")), 30
         )
-        assert reply == "added to photo-dates.md in project _daily"
+        assert reply == "added to photo-dates.md in topic _general"
     finally:
         answered.set()
     await _until(lambda: not module._OUT)
@@ -5431,7 +5431,7 @@ async def test_a_file_that_was_found_and_is_gone_from_what_is_on_record_only_whe
     assert [held["evidence"] for held in _pending(root)] == [[_where(workdir / "src" / "app.py")]]
     # Filed again once the disk answers, the file on record speaks for it.
     reply = await space.submit(_commission(workdir), _lesson("Entry point", "The app starts in app.py.", "observed"))
-    assert reply == "kept in project _daily as entry-point.md"
+    assert reply == "kept in topic _general as entry-point.md"
 
 
 async def test_a_look_for_the_files_a_note_names_that_is_out_when_the_note_is_stopped_is_counted_as_out(space, root, workdir, monkeypatch):
@@ -5499,7 +5499,7 @@ async def test_a_share_that_does_not_answer_does_not_keep_the_files_elsewhere_fr
             ),
             30,
         )
-        assert reply == "kept in project _daily as entry-point.md"
+        assert reply == "kept in topic _general as entry-point.md"
         # And the share is not asked about again while that question is out. A note that names a file
         # there and one in the working directory is told the first was not looked at, and takes effect by
         # the second.
@@ -5509,7 +5509,7 @@ async def test_a_share_that_does_not_answer_does_not_keep_the_files_elsewhere_fr
             ),
             30,
         )
-        assert reply.startswith("kept in project _daily as phone.md") and "not looked at, the disk does not answer" in reply
+        assert reply.startswith("kept in topic _general as phone.md") and "not looked at, the disk does not answer" in reply
         assert _rests_on(_memory(root) / "phone.md")[0] == (_where(workdir / "README.md"),)
         assert len(module._OUT) == 1
     finally:

@@ -1568,9 +1568,9 @@ async def test_amerge_into_aggregates_evidence_under_lock_against_freshest_targe
     `max(target_locked.rein, reflection.rein)` itself under the lock.
 
     This test simulates the race: persona target starts at rein=1.0,
-    a "concurrent" coroutine bumps it to 5.0, THEN the merge runs
-    with reflection_evidence={'rein': 2.0}. Final entry rein must be
-    max(5.0, 2.0) = 5.0, NOT max(1.0, 2.0) = 2.0.
+    a "concurrent" coroutine bumps it to 2.8 (within EVIDENCE_REINFORCEMENT_CAP),
+    THEN the merge runs with reflection_evidence={'rein': 2.0}. Final entry
+    rein must be max(2.8, 2.0) = 2.8, NOT max(1.0, 2.0) = 2.0.
     """
     _ev, _fs, pm, _re, _cm = _install(str(tmp_path))
     persona = {
@@ -1579,18 +1579,18 @@ async def test_amerge_into_aggregates_evidence_under_lock_against_freshest_targe
     await pm.asave_persona('小天', persona)
 
     # Simulate: a concurrent aapply_signal (or another agent) bumped
-    # the target's rein to 5.0 just before our merge takes the lock.
+    # the target's rein to 2.8 just before our merge takes the lock.
     # In real life this is a separate coroutine; here we just mutate
     # the persisted view + cache to mirror the race outcome.
     bumped = await pm.aget_persona('小天')
-    bumped['master']['facts'][0]['reinforcement'] = 5.0
+    bumped['master']['facts'][0]['reinforcement'] = 2.8
     await pm.asave_persona('小天', bumped)
 
     # Now the merge runs. With the OLD signature the caller would pass
     # `merged_reinforcement=max(1.0, 2.0)=2.0` (stale snapshot) and
-    # the merge would clobber rein from 5.0 → 2.0 — a rollback. With
-    # the new signature, amerge_into computes max(target_locked=5.0,
-    # reflection=2.0)=5.0 inside the lock, preserving the bump.
+    # the merge would clobber rein from 2.8 → 2.0 — a rollback. With
+    # the new signature, amerge_into computes max(target_locked=2.8,
+    # reflection=2.0)=2.8 inside the lock, preserving the bump.
     result = await pm.amerge_into(
         '小天', 'p_001', 'merged text',
         reflection_evidence={'reinforcement': 2.0, 'disputation': 0.0},
@@ -1599,10 +1599,10 @@ async def test_amerge_into_aggregates_evidence_under_lock_against_freshest_targe
     assert result == 'merged'
 
     entry = (await pm.aget_persona('小天'))['master']['facts'][0]
-    assert entry['reinforcement'] == 5.0, (
+    assert entry['reinforcement'] == 2.8, (
         f"merge clobbered the concurrently-bumped rein (round-6 Major "
-        f"#2 regression): expected max(target_locked=5.0, R.rein=2.0)="
-        f"5.0, got {entry['reinforcement']}. The conservative max-rule "
+        f"#2 regression): expected max(target_locked=2.8, R.rein=2.0)="
+        f"2.8, got {entry['reinforcement']}. The conservative max-rule "
         f"must run under the persona lock against the freshest target, "
         f"not a snapshot taken before the lock was acquired."
     )
@@ -1656,7 +1656,7 @@ async def test_apromote_with_merge_passes_reflection_evidence_not_precomputed_ma
     _ev, _fs, pm, re, _cm = _install(str(tmp_path))
 
     persona = {
-        'master': {'facts': [_persona_entry('p_001', 'orig', rein=4.0)]},
+        'master': {'facts': [_persona_entry('p_001', 'orig', rein=2.9)]},
     }
     await pm.asave_persona('小天', persona)
     R = _reflection('ref_contract', 'merge me', rein=2.5, disp=0.0)
@@ -1692,13 +1692,13 @@ async def test_apromote_with_merge_passes_reflection_evidence_not_precomputed_ma
     rev = captured['reflection_evidence']
     assert rev.get('reinforcement') == 2.5, (
         f"reflection_evidence.reinforcement must be the reflection's "
-        f"raw rein (2.5), not max(target=4.0, R=2.5)=4.0; got {rev!r}"
+        f"raw rein (2.5), not max(target=2.9, R=2.5)=2.9; got {rev!r}"
     )
     assert rev.get('disputation') == 0.0
-    # And the on-disk result reflects max(target=4.0, R=2.5)=4.0
-    # (target wins), proving the lock-side compute happened.
+    # And the on-disk result reflects max(target=2.9, R=2.5)=2.9
+    # (target wins, within EVIDENCE_REINFORCEMENT_CAP), proving the lock-side compute happened.
     entry = (await pm.aget_persona('小天'))['master']['facts'][0]
-    assert entry['reinforcement'] == 4.0
+    assert entry['reinforcement'] == 2.9
 
 
 @pytest.mark.asyncio

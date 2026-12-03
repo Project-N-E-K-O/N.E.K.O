@@ -248,7 +248,8 @@ async def test_what_a_project_is_for_is_not_written_for_a_commission_of_no_proje
     commission = await world.finished()
 
     assert (await world.reviews(commission.id))[0]["card"] == ["title", "duty", "summary"]
-    assert (await world.space.get_project(DEFAULT_PROJECT)).description == ""
+    assert await world.space.get_project(DEFAULT_PROJECT) is None
+    assert await world.space.list_projects() == []
 
 
 async def test_a_project_the_review_names_is_described_by_the_review(world):

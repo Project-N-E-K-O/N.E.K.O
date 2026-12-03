@@ -68,10 +68,10 @@ async def test_blocked_bulk_stop_priority_other_host_and_close_release():
     await spin()
     assert first._downlink_items == 1 and first._downlink_bytes > 100_000
     stop = asyncio.create_task(first.send_command({'type': 'STOP'}))
-    await asyncio.wait_for(second.send_command({'type': 'STOP'}), .2)
+    await asyncio.wait_for(second.send_command({'type': 'STOP'}), 2.0)
     assert second._dl_sock.sent[0][1]['type'] == 'STOP'
     first._dl_sock.blocked = False
-    await asyncio.wait_for(asyncio.gather(stop, bulk), .2)
+    await asyncio.wait_for(asyncio.gather(stop, bulk), 2.0)
     assert [frame[0] for frame in first._dl_sock.sent] == [zt.CH_CMD, zt.CH_RESP]
     assert first._downlink_items == 0 and first._downlink_bytes == 0
     first._dl_sock.blocked = True

@@ -1,0 +1,599 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { runtime } = require('./cat_playground_small_move.test.cjs');
+
+const root = process.env.NEKO_TEST_SOURCE_ROOT || path.resolve(__dirname, '../..');
+const deformationSource = fs.readFileSync(
+  path.join(root, 'static/avatar/avatar-ui-buttons/collision-deformation.js'),
+  'utf8',
+);
+
+// Clipping-only regression tests for the CAT1 Playground drag fix.
+//
+// The original engine resolves body-body contact only on animation frames,
+// while a dragged body teleports to the pointer on every pointermove — so a
+// fast drag crossed other bodies with no collision at all, and a step that
+// landed clear of the ball registered no hit whatsoever.
+//
+// The fix sweeps each drag move in fixed-size substeps (16px/step, no step
+// cap) and runs the ORIGINAL collision pass after each substep. Nothing else
+// changed: masses, the mass-ratio yield, restitution, the 220px/s impulse and
+// the per-tick timing are all original, and these tests pin that:
+//   - dragging a heavier or equal-mass body never leaves it overlapping another
+//     body at pointermove end, while a lighter dragged body still yields by mass ratio;
+//   - the contact impulse after a fast swing is the original smack;
+//   - the dragged body still tracks the pointer exactly;
+//   - each body publishes once per pointermove even during contact sweeps;
+//   - sustained pushes do not restart collision deformation on every event or
+//     animation frame, and the first drag hit uses a current timestamp;
+//   - free desktop cats cannot be pushed across a desktop window border.
+
+function overlapOf(context, a, b) {
+  const rectA = context._getNekoIdleCat1PlaygroundBodyCollisionRect(a);
+  const rectB = context._getNekoIdleCat1PlaygroundBodyCollisionRect(b);
+  return {
+    x: Math.min(rectA.right, rectB.right) - Math.max(rectA.left, rectB.left),
+    y: Math.min(rectA.bottom, rectB.bottom) - Math.max(rectA.top, rectB.top),
+  };
+}
+
+function assertNotOverlapping(context, a, b, label) {
+  const overlap = overlapOf(context, a, b);
+  assert.ok(overlap.x <= 0 || overlap.y <= 0,
+    `${label}: bodies still overlap ${JSON.stringify(overlap)}`);
+}
+
+function settleCat(r, left) {
+  r.body.grounded = true;
+  r.context._updateNekoIdleCat1PlaygroundBodyBounds(r.body);
+  r.context._setNekoIdleCat1PlaygroundBodyPosition(r.body, left, r.body.floorY);
+}
+
+function settleYarn(r, left, y = null) {
+  const yarn = r.state.bodies.get('yarn');
+  r.context._updateNekoIdleCat1PlaygroundBodyBounds(yarn);
+  Object.assign(yarn, { vx: 0, vy: 0, angularVelocity: 0, grounded: y === null, dragging: false });
+  r.context._setNekoIdleCat1PlaygroundBodyPosition(yarn, left, y === null ? yarn.floorY : y);
+  return yarn;
+}
+
+function grab(r, body, pointerId = 7) {
+  const event = { type: 'pointerdown', pointerId, button: 0,
+    clientX: body.x + 48, clientY: body.y + 48,
+    stopPropagation() {}, preventDefault() {} };
+  assert.equal(r.context._handleNekoIdleCat1PlaygroundPointerDownForBody(r.button, body, event), true);
+}
+
+function movePointer(r, clientX, clientY, pointerId = 7) {
+  return r.context._handleNekoIdleCat1PlaygroundPointerMove(r.button, {
+    type: 'pointermove', pointerId, clientX, clientY, preventDefault() {},
+  });
+}
+
+test('a pointer event never ends with the dragged cat inside the ball', () => {
+  const r = runtime();
+  settleCat(r, 300);
+  const yarn = settleYarn(r, 600);
+  grab(r, r.body);
+  // One large pointer step that lands the cat rect right on top of the ball.
+  const targetPointerX = yarn.x + 48;
+  const targetPointerY = yarn.y + 48;
+  assert.equal(movePointer(r, targetPointerX, targetPointerY), true);
+  assertNotOverlapping(r.context, r.body, yarn, 'immediately after the move');
+  assert.equal(r.body.x, targetPointerX - 48, 'the cat still follows the pointer exactly');
+  assert.equal(r.body.y, targetPointerY - 48);
+});
+
+test('dragging the cat across the ball stays separated at every pointer step', () => {
+  const r = runtime();
+  settleCat(r, 300);
+  const yarn = settleYarn(r, 600);
+  const yarnStartX = yarn.x;
+  grab(r, r.body);
+  for (let step = 1; step <= 14; step += 1) {
+    movePointer(r, 348 + step * 30, r.body.y + 48);
+    assertNotOverlapping(r.context, r.body, yarn, `pointer step ${step}`);
+    assert.equal(r.body.x, 348 + step * 30 - 48, `pointer step ${step} tracks the pointer`);
+  }
+  assert.ok(r.body.x > yarnStartX + yarn.width / 2, 'the sweep crossed the ball');
+});
+
+test('a dragged ball pressing into the cat is resolved within the pointer event', () => {
+  const r = runtime();
+  settleCat(r, 400);
+  const yarn = settleYarn(r, 600);
+  // Production masses: the light dragged ball must not fling the heavy cat.
+  r.body.mass = 2; r.body.inverseMass = 0.5;
+  yarn.mass = 0.65; yarn.inverseMass = 1 / 0.65;
+  const catStartX = r.body.x;
+  grab(r, yarn);
+  // Press the ball rect onto the cat rect and hold the pointer there.
+  const targetPointerX = r.body.x + 48;
+  const targetPointerY = r.body.y + 48;
+  assert.equal(movePointer(r, targetPointerX, targetPointerY), true);
+  // Original engine behavior with the mass-ratio yield restored: the cat
+  // yields partially per resolve, so a single deep press keeps a bounded
+  // overlap at event end. What must hold: the cat gives way promptly and the
+  // contact impulse stays at the original mass-ratio value.
+  assert.ok(catStartX - r.body.x >= 10,
+    `the pressed cat gives way (catStartX=${catStartX} -> ${r.body.x}, yarnX=${yarn.x})`);
+  assert.ok(r.body.vx < 0 && Math.abs(r.body.vx) <= 36,
+    `the cat receives the original mass-ratio push velocity (vx=${r.body.vx})`);
+});
+
+test('a fast swing keeps the original smack impulse on the ball', () => {
+  const r = runtime();
+  settleCat(r, 300);
+  const yarn = settleYarn(r, 600);
+  grab(r, r.body);
+  // Swing hard through the ball: the sweep makes the contact register with
+  // the ORIGINAL resolver, so the ball receives the original contact impulse
+  // (|vx| = 220 in this fixture). The resolver's own center comparison picks
+  // the direction once the cat's center crosses the ball's - that flip is
+  // original engine behavior and is not asserted here.
+  movePointer(r, 950, r.body.y + 48);
+  assert.ok(Math.abs(yarn.vx) >= 150,
+    `the ball must keep the original smack impulse, got yarn.vx=${yarn.vx}`);
+  assertNotOverlapping(r.context, r.body, yarn, 'no residual overlap after the swing');
+});
+
+test('slow drags track the pointer and stay separated', () => {
+  const r = runtime();
+  settleCat(r, 300);
+  const yarn = settleYarn(r, 600);
+  grab(r, r.body);
+  // Slow drag: many small steps. The cat must track the pointer and the
+  // pair must stay separated exactly as in the fast cases.
+  for (let step = 1; step <= 10; step += 1) {
+    movePointer(r, 348 + step * 10, r.body.y + 48);
+    assert.equal(r.body.x, 348 + step * 10 - 48, `slow step ${step} tracks the pointer`);
+    assertSlightOverlapAllowed(r.context, r.body, yarn, `slow step ${step}`);
+  }
+});
+
+test('a dragged ball pressed up under the cat never lifts it off the floor', () => {
+  const r = runtime();
+  settleCat(r, 400);
+  const floorY = r.body.floorY;
+  const yarn = settleYarn(r, 400, floorY - 200); // same column, above the cat
+  grab(r, yarn);
+  const pointerStartY = yarn.y + 48;
+  let maxLift = 0;
+  for (let i = 1; i <= 12; i += 1) {
+    movePointer(r, 448, pointerStartY + i * 14); // grind the ball down through the cat
+    const lift = floorY - r.body.y;
+    if (lift > maxLift) maxLift = lift;
+    // The original engine tolerates overlap while a ball is ground into a
+    // grounded cat; the user-visible property is that the cat stays grounded
+    // on the floor (never lifted, never towed vertically).
+    assert.equal(r.body.grounded, true, `grind step ${i}: the cat must stay grounded`);
+    assert.ok(Math.abs(r.body.y - r.body.floorY) <= 0.5, `grind step ${i}: the cat must stay on the floor`);
+  }
+  assert.ok(maxLift <= 0.5, `the cat never lifted off the floor (maxLift=${maxLift})`);
+  return r.runFrames(120).then(() => {
+    assert.equal(r.body.grounded, true, 'the cat must end grounded');
+    assert.ok(Math.abs(r.body.y - r.body.floorY) <= 0.5, 'the cat must sit on the floor');
+    assert.ok(yarn.y <= yarn.floorY + 0.5, 'the ball never leaves the floor bounds');
+    assert.ok(yarn.x >= yarn.wallLeft - 0.5 && yarn.x <= yarn.wallRight + 0.5,
+      `the ball must stay inside the viewport (x=${yarn.x})`);
+  });
+});
+
+test('a dragged ball pressing the cat toward a window edge cannot push it through', () => {
+  const r = runtime();
+  // Admit the cat into a desktop window, park it at the window's right
+  // border (the gravity clamp position), settle the ball to its left, then
+  // drag the ball into the cat pressing it toward that border. The cat may
+  // be squeezed against the border but its collision box must never cross it.
+  assert.equal(r.admitWindow({ x: 200, y: 100, width: 900, height: 650 }), true);
+  const bounds = r.window.NekoDesktopWindowGravity.getState().bounds;
+  const yarn = settleYarn(r, 850);
+  settleCat(r, r.body.wallRight);
+  const catAtBorder = r.body.x;
+  grab(r, yarn);
+  const targetPointerX = r.body.x + 48 + 60; // press the ball 60px into the cat
+  const targetPointerY = r.body.y + 48;
+  assert.equal(movePointer(r, targetPointerX, targetPointerY), true);
+  return r.runFrames(240).then(() => {
+    assert.ok(r.body.x <= bounds.right + 0.5,
+      `the cat must not cross the window border (x=${r.body.x.toFixed(1)}, border=${bounds.right})`);
+    assert.equal(yarn.x, targetPointerX - 48, 'the dragged ball stays under the pointer');
+    assert.ok(catAtBorder > bounds.left,
+      `the cat really starts at the border (catAtBorder=${catAtBorder}, catNow=${r.body.x}, bounds.left=${bounds.left})`);
+  });
+});
+
+function assertSlightOverlapAllowed(context, a, b, label) {
+  // A slow drag may sit with one substep of residual overlap for a single
+  // animation frame before the next resolve; anything beyond one substep
+  // (16px) would be a real clipping regression.
+  const overlap = overlapOf(context, a, b);
+  const minAxis = Math.min(overlap.x, overlap.y);
+  assert.ok(overlap.x <= 0 || overlap.y <= 0 || minAxis <= 16,
+    `${label}: overlap exceeds one sweep substep ${JSON.stringify(overlap)}`);
+}
+
+test('a long contact drag publishes each body once per pointermove and keeps the dragged body ungrounded', () => {
+  const r = runtime();
+  settleCat(r, 300);
+  const yarn = settleYarn(r, 420);
+  r.body.mass = 2; r.body.inverseMass = 0.5;
+  yarn.mass = 0.65; yarn.inverseMass = 1 / 0.65;
+  const publishes = new Map();
+  const originalSetPosition = r.context._setNekoIdleCat1PlaygroundBodyPosition;
+  r.context._setNekoIdleCat1PlaygroundBodyPosition = (body, left, top, options) => {
+    publishes.set(body.id, (publishes.get(body.id) || 0) + 1);
+    return originalSetPosition(body, left, top, options);
+  };
+  grab(r, r.body);
+  // Drag the cat 300px along the floor straight through the yarn ball in one pointer event.
+  assert.equal(movePointer(r, r.body.x + 48 + 300, r.body.floorY + 48), true);
+  assert.equal(publishes.get('cat'), 1, 'dragged cat must publish exactly once per pointermove');
+  assert.equal(publishes.get('yarn'), 1, 'pushed yarn must publish exactly once per pointermove');
+  assert.equal(r.body.grounded, false, 'dragged cat swept along the floor must stay ungrounded');
+  assert.equal(r.body.presentationGrounded, false, 'dragged cat presentation must stay ungrounded');
+  assertNotOverlapping(r.context, r.body, yarn, 'cat and yarn stay separated after single-publish sweep');
+});
+
+test('a desktop yarn contact drag sends pair-move bounds only once per pointermove', () => {
+  const r = runtime();
+  settleCat(r, 500);
+  const yarn = settleYarn(r, 340);
+  r.body.mass = 2; r.body.inverseMass = 0.5;
+  yarn.mass = 0.65; yarn.inverseMass = 1 / 0.65;
+  yarn.desktop = true;
+  yarn.screenOffsetX = 0;
+  yarn.screenOffsetY = 0;
+  let pairMoveDispatches = 0;
+  r.context._dispatchNekoIdleDesktopChatPairMoveBounds = () => {
+    pairMoveDispatches += 1;
+  };
+  // Case 1: dragging desktop-yarn across the cat.
+  grab(r, yarn);
+  assert.equal(movePointer(r, yarn.x + 48 + 260, yarn.y + 48), true);
+  assert.equal(pairMoveDispatches, 1, 'dragged desktop yarn must dispatch pair-move bounds once, not per substep');
+  r.context._handleNekoIdleCat1PlaygroundPointerUp(r.button, {
+    type: 'pointerup', pointerId: 7, clientX: yarn.x + 48, clientY: yarn.y + 48, preventDefault() {},
+  });
+  // Case 2: dragging cat across non-dragging desktop-yarn (exercises publish: false on the pushed desktop body).
+  settleCat(r, 300);
+  settleYarn(r, 420);
+  pairMoveDispatches = 0;
+  grab(r, r.body);
+  assert.equal(movePointer(r, r.body.x + 48 + 300, r.body.y + 48), true);
+  assert.equal(pairMoveDispatches, 1, 'pushed desktop yarn must dispatch pair-move bounds once, not per substep');
+});
+
+test('an unadmitted desktop cat pushed toward a sensed window border cannot cross it during or after pointermove', () => {
+  const r = runtime();
+  const windowRect = { x: 500, y: 200, width: 400, height: 700 };
+  r.sample(windowRect);
+  assert.equal(r.window.NekoDesktopWindowGravity.getState().phase, 'idle',
+    'cat must remain unadmitted so the free-desktop border path runs');
+  const insets = r.context._getNekoIdleCat1PlaygroundBodyVisibleInsetsPx(r.body);
+  const rightOffset = r.body.width - insets.right;
+  // Park the unadmitted cat 2px left of the window's left vertical edge.
+  settleCat(r, windowRect.x - rightOffset - 2);
+  r.body.mass = 2; r.body.inverseMass = 0.5;
+  // Place the light yarn to the left of the cat so pushing creates residual
+  // overlap that triggers BOTH substep resolves and the final cascade pass.
+  const yarn = settleYarn(r, r.body.x - 90);
+  yarn.mass = 0.65; yarn.inverseMass = 1 / 0.65;
+  grab(r, yarn);
+  assert.equal(movePointer(r, yarn.x + 48 + 70, yarn.y + 48), true);
+  const rectAfterMove = r.context._getNekoIdleCat1PlaygroundBodyCollisionRect(r.body);
+  assert.ok(rectAfterMove.right <= windowRect.x + 0.5,
+    `unadmitted cat must not cross the window border immediately after pointermove (right=${rectAfterMove.right}, border=${windowRect.x})`);
+  assert.ok(rectAfterMove.right >= windowRect.x - 1,
+    `unadmitted cat was actually pushed up against the window border (right=${rectAfterMove.right}, border=${windowRect.x})`);
+  return r.runFrames(120).then(() => {
+    const rectAfterFrames = r.context._getNekoIdleCat1PlaygroundBodyCollisionRect(r.body);
+    assert.ok(rectAfterFrames.right <= windowRect.x + 0.5,
+      `unadmitted cat must stay outside the window border after RAF frames (right=${rectAfterFrames.right}, border=${windowRect.x})`);
+  });
+});
+
+test('sustained drag pushing yarn triggers collision deformation once across pointermoves and 60Hz frames', async () => {
+  const r = runtime();
+  settleCat(r, 300);
+  const yarn = settleYarn(r, 405);
+  r.body.mass = 2; r.body.inverseMass = 0.5;
+  yarn.mass = 0.65; yarn.inverseMass = 1 / 0.65;
+  yarn.collisionDeformationProfile = { strength: 0.5 };
+  yarn.collisionDeformationElement = yarn.element;
+  let yarnDeformations = 0;
+  r.window.NekoCollisionDeformation.beginCollisionDeformation = (element) => {
+    if (element === yarn.element) yarnDeformations += 1;
+    return true;
+  };
+  grab(r, r.body);
+  let pointerX = r.body.x + 48;
+  const pointerY = r.body.y + 48;
+  // 10 consecutive 8px pointermoves without RAF (high-rate pointer stream).
+  for (let i = 0; i < 10; i += 1) {
+    pointerX += 8;
+    movePointer(r, pointerX, pointerY);
+  }
+  assert.equal(yarnDeformations, 1, 'consecutive pointermoves pushing yarn must trigger deformation once');
+  // 10 interleaved 12px pointermoves + 16ms RAF frames (continuous 60Hz push).
+  for (let i = 0; i < 10; i += 1) {
+    await r.frame(16);
+    pointerX += 12;
+    movePointer(r, pointerX, pointerY);
+  }
+  assert.equal(yarnDeformations, 1, 'interleaved 60Hz push across RAF frames must not restart deformation');
+  // Pull back clearly, let contact expire across RAF frames, then strike again.
+  pointerX -= 160;
+  movePointer(r, pointerX, pointerY);
+  await r.runFrames(64);
+  pointerX = yarn.x - r.body.width + 48 + 30;
+  movePointer(r, pointerX, pointerY);
+  assert.equal(yarnDeformations, 2, 'a fresh hit after separating must trigger deformation again');
+});
+
+test('sustained drag pushing yarn across 2-3 RAF frames per pointermove triggers deformation once', async () => {
+  for (const [framesBetweenMoves, frameMs, stepPx, label] of [
+    [2, 8, 12, '120Hz+ high-refresh 2x8ms gap'],
+    [3, 8, 12, '120Hz+ high-refresh 3x8ms gap'],
+    [3, 16, 18, 'slow pointer stream 3x16ms gap'],
+  ]) {
+    const r = runtime();
+    settleCat(r, 240);
+    const yarn = settleYarn(r, 345);
+    r.body.mass = 2; r.body.inverseMass = 0.5;
+    yarn.mass = 0.65; yarn.inverseMass = 1 / 0.65;
+    yarn.collisionDeformationProfile = { strength: 0.5 };
+    yarn.collisionDeformationElement = yarn.element;
+    let yarnDeformations = 0;
+    r.window.NekoCollisionDeformation.beginCollisionDeformation = (element) => {
+      if (element === yarn.element) yarnDeformations += 1;
+      return true;
+    };
+    grab(r, r.body);
+    let pointerX = r.body.x + 48;
+    const pointerY = r.body.y + 48;
+    for (let i = 0; i < 10; i += 1) {
+      pointerX += stepPx;
+      movePointer(r, pointerX, pointerY);
+      for (let f = 0; f < framesBetweenMoves; f += 1) {
+        await r.frame(frameMs);
+      }
+    }
+    assert.equal(yarnDeformations, 1,
+      `${label}: sustained push across ${framesBetweenMoves}x${frameMs}ms RAF frames must trigger deformation once`);
+  }
+});
+
+test('a single long multi-substep drag push triggers collision deformation once', () => {
+  const r = runtime();
+  settleCat(r, 260);
+  const yarn = settleYarn(r, 400);
+  r.body.mass = 2; r.body.inverseMass = 0.5;
+  yarn.mass = 0.65; yarn.inverseMass = 1 / 0.65;
+  yarn.collisionDeformationProfile = { strength: 0.5 };
+  yarn.collisionDeformationElement = yarn.element;
+  let yarnDeformations = 0;
+  r.window.NekoCollisionDeformation.beginCollisionDeformation = (element) => {
+    if (element === yarn.element) yarnDeformations += 1;
+    return true;
+  };
+  grab(r, r.body);
+  // Single move spanning many 16px substeps: starts clearly separated, contacts
+  // the yarn mid-sweep, and keeps pushing it across multiple subsequent substeps.
+  assert.equal(movePointer(r, r.body.x + 48 + 260, r.body.y + 48), true);
+  assert.equal(yarnDeformations, 1,
+    'a single pointermove pushing the yarn across multiple substeps must trigger deformation once');
+  assertNotOverlapping(r.context, r.body, yarn, 'cat and yarn stay separated after multi-substep push');
+});
+
+test('a held drag clears pending contact once the pushed yarn rebounds off a wall and strikes again', async () => {
+  const r = runtime();
+  settleCat(r, 910);
+  const yarn = settleYarn(r, 1020);
+  r.body.mass = 2; r.body.inverseMass = 0.5;
+  yarn.mass = 0.65; yarn.inverseMass = 1 / 0.65;
+  yarn.collisionDeformationProfile = { strength: 0.5 };
+  yarn.collisionDeformationElement = yarn.element;
+  const catHitDirections = [];
+  let wallHits = 0;
+  r.window.NekoCollisionDeformation.beginCollisionDeformation = (element, payload) => {
+    if (element === yarn.element && payload) {
+      if (payload.direction === 'left') catHitDirections.push(payload.direction);
+      if (payload.direction === 'right') wallHits += 1;
+    }
+    return true;
+  };
+  grab(r, r.body);
+  // Strike the yarn toward the right wall, then hold the cat completely still
+  // without issuing another pointermove or pointerup.
+  assert.equal(movePointer(r, r.body.x + 48 + 40, r.body.y + 48), true);
+  assert.equal(catHitDirections.length, 1, 'initial push triggers left-side yarn deformation');
+  let maxGap = 0;
+  let clearedWhileSeparated = false;
+  for (let i = 0; i < 160 && catHitDirections.length < 2; i += 1) {
+    await r.frame(16);
+    const gap = -overlapOf(r.context, r.body, yarn).x;
+    if (gap > maxGap) maxGap = gap;
+    if (gap > 40 && r.state.pendingDragSweepContacts.size === 0) {
+      clearedWhileSeparated = true;
+    }
+  }
+  assert.ok(wallHits >= 1, 'yarn must reach and rebound off the right wall');
+  assert.ok(maxGap > 50, `yarn must separate clearly before rebounding off the right wall (maxGap=${maxGap.toFixed(1)})`);
+  assert.equal(clearedWhileSeparated, true,
+    'pending drag contact must prune once the pushed yarn separates well past the hysteresis gap');
+  assert.equal(catHitDirections.length, 2,
+    'holding the cat stationary must not swallow deformation when the yarn bounces off the wall and hits the cat again');
+});
+
+test('repeated light taps with sub-24px pullback retrigger collision deformation after a brief pause', async () => {
+  const r = runtime();
+  const yarn = settleYarn(r, r.state.bodies.get('yarn').wallRight);
+  settleCat(r, yarn.x - 120);
+  r.body.mass = 2; r.body.inverseMass = 0.5;
+  yarn.mass = 0.65; yarn.inverseMass = 1 / 0.65;
+  yarn.collisionDeformationProfile = { strength: 0.5 };
+  yarn.collisionDeformationElement = yarn.element;
+  let yarnDeformations = 0;
+  r.window.NekoCollisionDeformation.beginCollisionDeformation = (element, payload) => {
+    if (element === yarn.element && payload && payload.direction === 'left') {
+      yarnDeformations += 1;
+    }
+    return true;
+  };
+  grab(r, r.body);
+  const pointerY = r.body.y + 48;
+  // Enter real dragging state first so drag-art collision insets are active.
+  assert.equal(movePointer(r, r.body.x + 48 - 10, pointerY), true);
+  assert.equal(r.body.dragging, true);
+  const pullbacks = [10, 12, 16, 14];
+  for (let round = 0; round < pullbacks.length; round += 1) {
+    const yarnRect = r.context._getNekoIdleCat1PlaygroundBodyCollisionRect(yarn);
+    const catRect = r.context._getNekoIdleCat1PlaygroundBodyCollisionRect(r.body);
+    const gapToTouch = yarnRect.left - catRect.right;
+    // Tap 4px into the wall-pinned yarn.
+    const tapX = r.body.x + 48 + gapToTouch + 4;
+    assert.equal(movePointer(r, tapX, pointerY), true);
+    assert.equal(yarnDeformations, round + 1,
+      `light tap #${round + 1} must trigger yarn deformation`);
+    // Pull back strictly inside (1px, 24px) from the yarn's current left edge.
+    const yarnRectAfterTap = r.context._getNekoIdleCat1PlaygroundBodyCollisionRect(yarn);
+    const catRectAfterTap = r.context._getNekoIdleCat1PlaygroundBodyCollisionRect(r.body);
+    const pullDelta = (catRectAfterTap.right - yarnRectAfterTap.left) + pullbacks[round];
+    assert.equal(movePointer(r, r.body.x + 48 - pullDelta, pointerY), true);
+    const gapAfterPull = -overlapOf(r.context, r.body, yarn).x;
+    assert.ok(gapAfterPull > 1 && gapAfterPull < 24,
+      `pullback #${round + 1} must stay strictly inside (1px, 24px) (got ${gapAfterPull.toFixed(1)})`);
+    // Pause 4 frames (64ms > 56ms) while separated < 24px.
+    for (let f = 0; f < 4; f += 1) {
+      await r.frame(16);
+    }
+    assert.equal(r.state.pendingDragSweepContacts.size, 0,
+      `pending contact must expire after pausing 4 frames while separated by ${gapAfterPull.toFixed(1)}px`);
+  }
+});
+
+test('non-sweep RAF contact against a held dragged body uses the 1px separation threshold on pointermove', async () => {
+  const r = runtime();
+  settleCat(r, 400);
+  const yarn = settleYarn(r, 600);
+  r.body.mass = 2; r.body.inverseMass = 0.5;
+  yarn.mass = 0.65; yarn.inverseMass = 1 / 0.65;
+  yarn.collisionDeformationProfile = { strength: 0.5 };
+  yarn.collisionDeformationElement = yarn.element;
+  let yarnDeformations = 0;
+  r.window.NekoCollisionDeformation.beginCollisionDeformation = (element, payload) => {
+    if (element === yarn.element && payload && payload.direction === 'left') {
+      yarnDeformations += 1;
+    }
+    return true;
+  };
+  grab(r, r.body);
+  const pointerY = r.body.y + 48;
+  // Cross the drag threshold so the cat is actively dragged and RAF is running.
+  assert.equal(movePointer(r, r.body.x + 48 + 8, pointerY), true);
+  assert.equal(r.body.dragging, true);
+  const catRect = r.context._getNekoIdleCat1PlaygroundBodyCollisionRect(r.body);
+  const yarnRect = r.context._getNekoIdleCat1PlaygroundBodyCollisionRect(yarn);
+  const yarnLeftInset = yarnRect.left - yarn.x;
+  // Place the yarn 6px to the right of the held cat and launch it left into the cat.
+  settleYarn(r, catRect.right - yarnLeftInset + 6);
+  yarn.vx = -220;
+  for (let f = 0; f < 10 && yarnDeformations === 0; f += 1) {
+    await r.frame(16);
+  }
+  assert.equal(yarnDeformations, 1, 'RAF collision with the held cat triggers deformation #1');
+  assert.equal(r.state.pendingDragSweepContacts.size, 0,
+    'RAF-only contact must not be registered in pendingDragSweepContacts');
+  // Immediately (within 16ms < 56ms) pull the cat left by 10px (< 24px) so
+  // separation is > 1px, then strike again right away: deformation must fire.
+  yarn.vx = 0;
+  assert.equal(movePointer(r, r.body.x + 48 - 10, pointerY), true);
+  assert.equal(r.state.bodyCollisionContacts.size, 0,
+    'non-sweep contact must clear immediately once gap exceeds 1px');
+  assert.equal(movePointer(r, r.body.x + 48 + 30, pointerY), true);
+  assert.equal(yarnDeformations, 2,
+    'striking again after a 10px separation from a RAF-only contact must retrigger deformation');
+});
+
+test('first drag impact from settled state stamps deformation with current time so next RAF keeps it active', async () => {
+  const r = runtime();
+  vm.runInContext(deformationSource, r.context, { filename: 'collision-deformation.js' });
+  settleCat(r, 300);
+  const yarn = settleYarn(r, 410);
+  r.body.mass = 2; r.body.inverseMass = 0.5;
+  yarn.mass = 0.65; yarn.inverseMass = 1 / 0.65;
+  yarn.collisionDeformationProfile = { strength: 0.5 };
+  yarn.collisionDeformationElement = yarn.element;
+  // Settled state well past the 160ms deformation window: frame=0 causes
+  // _startNekoIdleCat1PlaygroundPhysics to reset state.lastTickAt = 0.
+  await r.advance(5000);
+  r.state.frame = 0;
+  r.state.lastTickAt = 0;
+  grab(r, r.body);
+  assert.equal(movePointer(r, yarn.x + 48, r.body.y + 48), true);
+  assert.equal(r.window.NekoCollisionDeformation.isCollisionDeformationActive(yarn.element), true,
+    'yarn deformation must start immediately on the first pointer-time hit');
+  await r.frame(16);
+  assert.equal(r.window.NekoCollisionDeformation.isCollisionDeformationActive(yarn.element), true,
+    'yarn deformation must remain active on the next RAF frame instead of expiring from startedAt=0');
+  await r.runFrames(200);
+  assert.equal(r.window.NekoCollisionDeformation.isCollisionDeformationActive(yarn.element), false,
+    'yarn deformation finishes cleanly after its 160ms duration');
+});
+
+test('synchronous release or new session during return-ball-drag-motion skips post-swap resolve and stale publish', () => {
+  const r = runtime();
+  settleCat(r, 300);
+  const yarn = settleYarn(r, 420);
+  let released = false;
+  let yarnPublishesAfterRelease = 0;
+  const originalSetPosition = r.context._setNekoIdleCat1PlaygroundBodyPosition;
+  r.context._setNekoIdleCat1PlaygroundBodyPosition = (body, left, top, options) => {
+    if (released && body.id === 'yarn') yarnPublishesAfterRelease += 1;
+    return originalSetPosition(body, left, top, options);
+  };
+  r.window.addEventListener('neko:return-ball-manual-move', (event) => {
+    if (event.detail && event.detail.reason === 'return-ball-drag-motion' && !released) {
+      released = r.context._releaseNekoIdleCat1PlaygroundDropLifecycle(r.button, 'test-sync-release');
+    }
+  });
+  grab(r, r.body);
+  assert.equal(movePointer(r, yarn.x + 48, r.body.y + 48), true);
+  assert.equal(released, true);
+  assert.equal(r.state.released, true);
+  assert.equal(yarnPublishesAfterRelease, 0, 'disposed yarn must not be published after synchronous release');
+
+  // Case 2: synchronous cancel + new gesture keeps state.bodies populated,
+  // so only the pointerSampleSession guard prevents the suspended outer move
+  // from running post-swap resolve and republishing the old touched yarn.
+  const r2 = runtime();
+  settleCat(r2, 300);
+  const yarn2 = settleYarn(r2, 420);
+  let reentered = false;
+  let outerYarnPublishesAfterReenter = 0;
+  const origSetPos2 = r2.context._setNekoIdleCat1PlaygroundBodyPosition;
+  r2.context._setNekoIdleCat1PlaygroundBodyPosition = (body, left, top, options) => {
+    if (reentered && body.id === 'yarn') outerYarnPublishesAfterReenter += 1;
+    return origSetPos2(body, left, top, options);
+  };
+  r2.window.addEventListener('neko:return-ball-manual-move', (event) => {
+    if (event.detail && event.detail.reason === 'return-ball-drag-motion' && !reentered) {
+      r2.context._handleNekoIdleCat1PlaygroundPointerUp(r2.button, {
+        type: 'pointercancel', pointerId: 7, clientX: r2.body.x + 48, clientY: r2.body.y + 48, preventDefault() {},
+      });
+      grab(r2, r2.body, 9);
+      reentered = true;
+    }
+  });
+  grab(r2, r2.body, 7);
+  assert.equal(movePointer(r2, yarn2.x + 48, r2.body.y + 48, 7), true);
+  assert.equal(reentered, true);
+  assert.equal(outerYarnPublishesAfterReenter, 0,
+    'suspended outer move must not publish touched yarn after a new pointer session starts');
+});
+
+

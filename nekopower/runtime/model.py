@@ -173,6 +173,17 @@ class RequestRefusedError(Exception):
 class ModelRequestError(Exception):
     """A one-shot model request (see ``complete``) failed."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        from_fallback: bool = False,
+        model: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.from_fallback: bool = from_fallback
+        self.model: str | None = model
+
 
 # The statuses a provider refuses a request that is too long with.
 OVERFLOW_STATUSES = (400, 413, 422)
@@ -843,9 +854,39 @@ def usage_from_metadata(metadata: dict[str, Any]) -> Usage:
             return int(value)
         return None
 
+    def details_dict(value: Any) -> dict[str, Any] | None:
+        if isinstance(value, dict):
+            return value
+        if value is not None and hasattr(value, "model_dump"):
+            try:
+                dumped = value.model_dump()
+                if isinstance(dumped, dict):
+                    return dumped
+            except Exception:
+                # Fall through to __dict__ inspection when model_dump fails on custom SDK objects.
+                pass
+        if value is not None and hasattr(value, "__dict__"):
+            dumped = {k: v for k, v in vars(value).items() if not k.startswith("_")}
+            return dumped or None
+        return None
+
     output = number("completion_tokens", "output_tokens")
     cache_write_1h: int | None = None
-    if "input_tokens" in metadata:
+    prompt_details = details_dict(metadata.get("prompt_tokens_details"))
+    input_details = details_dict(metadata.get("input_tokens_details"))
+    has_anthropic_cache = any(
+        metadata.get(k) is not None
+        for k in ("cache_read_input_tokens", "cache_creation_input_tokens", "cache_creation")
+    )
+    has_openai_cache = (
+        prompt_details is not None
+        or input_details is not None
+        or any(
+            metadata.get(k) is not None
+            for k in ("cached_tokens", "prompt_cache_hit_tokens", "cached_content_token_count")
+        )
+    )
+    if metadata.get("input_tokens") is not None and (has_anthropic_cache or not has_openai_cache):
         # Anthropic shape: input excludes the cached portions.
         fresh = number("input_tokens")
         cache_read = number("cache_read_input_tokens")
@@ -858,11 +899,30 @@ def usage_from_metadata(metadata: dict[str, Any]) -> Usage:
         if cache_write <= 0 and (ephemeral_5m is not None or ephemeral_1h is not None):
             cache_write = max(0, (ephemeral_5m or 0) + (ephemeral_1h or 0))
     else:
-        details = metadata.get("prompt_tokens_details")
         cache_read = 0
-        if isinstance(details, dict) and isinstance(details.get("cached_tokens"), int):
-            cache_read = int(details["cached_tokens"])
-        fresh = max(0, number("prompt_tokens") - cache_read)
+        for details in (prompt_details, input_details):
+            if isinstance(details, dict):
+                raw_cached = details.get("cached_tokens")
+                if isinstance(raw_cached, int) and not isinstance(raw_cached, bool) and raw_cached >= 0:
+                    cache_read = raw_cached
+                    break
+        if cache_read == 0:
+            fallback_keys = (
+                ("cached_tokens", "prompt_cache_hit_tokens", "cached_content_token_count")
+                if metadata.get("input_tokens") is not None
+                else (
+                    "cached_tokens",
+                    "prompt_cache_hit_tokens",
+                    "cached_content_token_count",
+                    "cache_read_input_tokens",
+                )
+            )
+            for top_key in fallback_keys:
+                raw_top = metadata.get(top_key)
+                if isinstance(raw_top, int) and not isinstance(raw_top, bool) and raw_top >= 0:
+                    cache_read = raw_top
+                    break
+        fresh = max(0, number("prompt_tokens", "input_tokens") - cache_read)
         cache_write = 0
     reasoning: int | None = None
     completion_details = metadata.get("completion_tokens_details")
@@ -1538,6 +1598,10 @@ class _ResponseBuilder:
                     usage_meta = usage_obj
                 elif hasattr(usage_obj, "model_dump"):
                     usage_meta = usage_obj.model_dump()
+                    extra_usage = getattr(usage_obj, "model_extra", None)
+                    if isinstance(usage_meta, dict) and isinstance(extra_usage, dict):
+                        for k, v in extra_usage.items():
+                            usage_meta.setdefault(k, v)
             events.extend(
                 self.feed(
                     LLMStreamChunk(
@@ -1598,6 +1662,10 @@ class _ResponseBuilder:
                     usage_meta = usage_obj
                 elif hasattr(usage_obj, "model_dump"):
                     usage_meta = usage_obj.model_dump()
+                    extra_usage = getattr(usage_obj, "model_extra", None)
+                    if isinstance(usage_meta, dict) and isinstance(extra_usage, dict):
+                        for k, v in extra_usage.items():
+                            usage_meta.setdefault(k, v)
             events.extend(
                 self.feed(
                     LLMStreamChunk(
@@ -1964,6 +2032,7 @@ class LLMClientProvider:
         strip_images: bool = False,
         tool_choice: str | None = None,
         use_fallback: bool = False,
+        used_fallback_out: list[bool] | None = None,
     ) -> AssistantMessage:
         """Run one request to completion and return the assistant message.
 
@@ -1986,13 +2055,24 @@ class LLMClientProvider:
                 use_fallback=use_fallback,
                 allow_session_compact=False,
                 track_fallback_state=False,
+                used_fallback_out=used_fallback_out,
             )
         ) as events:
             async for event in events:
                 if isinstance(event, AssistantDoneEvent):
                     final = event.message
                 elif isinstance(event, AssistantErrorEvent):
-                    raise ModelRequestError(event.error.error_message or event.reason)
+                    err_model = event.error.model or None
+                    fb_cfg = self._config.fallback_model
+                    from_fb = bool(
+                        (use_fallback and fb_cfg is not None)
+                        or (fb_cfg is not None and err_model == fb_cfg.model and err_model != self._config.model)
+                    )
+                    raise ModelRequestError(
+                        event.error.error_message or event.reason,
+                        from_fallback=from_fb,
+                        model=err_model,
+                    )
         # (A request refused outright raises from the stream itself, as one
         # that is too long does: ``RequestRefusedError``, ``ContextOverflowError``.)
         if final is None:
@@ -2014,6 +2094,7 @@ class LLMClientProvider:
         use_fallback: bool = False,
         allow_session_compact: bool = False,
         track_fallback_state: bool = False,
+        used_fallback_out: list[bool] | None = None,
     ) -> AsyncIterator[AssistantMessageEvent]:
         from config.nekopower_settings import (
             TASK_AGENT_STREAM_IDLE_TIMEOUT_SECONDS,
@@ -2044,6 +2125,8 @@ class LLMClientProvider:
         iterator: Any = None
         pending: asyncio.Future[Any] | None = None
 
+        from utils.token_tracker import suppress_token_tracking
+
         async def _close_stream() -> None:
             nonlocal iterator, pending
             if pending is not None and not pending.done():
@@ -2054,7 +2137,9 @@ class LLMClientProvider:
             iterator = None
             if close is not None:
                 try:
-                    await close()
+                    with suppress_token_tracking():
+                        close_task = asyncio.ensure_future(close())
+                    await close_task
                 except Exception:  # noqa: BLE001 - best effort; the request is over either way
                     logger.debug("closing the model stream failed", exc_info=True)
 
@@ -2086,6 +2171,7 @@ class LLMClientProvider:
                 list[dict[str, Any]] | None,
                 dict[str, Any],
                 float,
+                float,
                 list[str],
                 set[str],
                 bool,
@@ -2104,9 +2190,9 @@ class LLMClientProvider:
                     built_overrides["max_completion_tokens"] = target_max_tokens
                 if skip_cache_write:
                     built_overrides["skip_cache_write"] = True
-                built_first_timeout = (
-                    max(idle_timeout, float(target_config.request_timeout_seconds)) if idle_timeout > 0 else 0.0
-                )
+                req_timeout = float(target_config.request_timeout_seconds)
+                built_first_timeout = req_timeout if idle_timeout > 0 else 0.0
+                built_idle_timeout = min(idle_timeout, req_timeout) if idle_timeout > 0 else 0.0
                 eff_supports_images = (
                     (self._fallback_supports_images if target_used_fallback else self._supports_images)
                     and not strip_images
@@ -2147,6 +2233,7 @@ class LLMClientProvider:
                     built_wire_tools,
                     built_overrides,
                     built_first_timeout,
+                    built_idle_timeout,
                     ordered,
                     carried_set,
                     has_images,
@@ -2159,6 +2246,7 @@ class LLMClientProvider:
                     list[dict[str, Any]],
                     list[dict[str, Any]] | None,
                     dict[str, Any],
+                    float,
                     float,
                     list[str],
                     set[str],
@@ -2177,6 +2265,7 @@ class LLMClientProvider:
                         wire_tools,
                         overrides,
                         first_chunk_timeout,
+                        chunk_idle_timeout,
                         carried_ordered,
                         carried,
                         with_images,
@@ -2190,6 +2279,7 @@ class LLMClientProvider:
                         wire_tools,
                         overrides,
                         first_chunk_timeout,
+                        chunk_idle_timeout,
                         carried_ordered,
                         carried,
                         with_images,
@@ -2240,13 +2330,15 @@ class LLMClientProvider:
                         info.adjusted_max_tokens,
                     )
                     self._notify_model_fallback(info)
-                iterator = client.astream(wire, **overrides).__aiter__()
+                with suppress_token_tracking():
+                    iterator = client.astream(wire, **overrides).__aiter__()
                 try:
                     last_activity = loop.time()
                     received_chunk = False
                     while True:
-                        pending = asyncio.ensure_future(iterator.__anext__())
-                        active_timeout = idle_timeout if received_chunk else first_chunk_timeout
+                        with suppress_token_tracking():
+                            pending = asyncio.ensure_future(iterator.__anext__())
+                        active_timeout = chunk_idle_timeout if received_chunk else first_chunk_timeout
                         while True:
                             done, _waiting = await asyncio.wait({pending}, timeout=_CANCEL_POLL_SECONDS)
                             if done:
@@ -2336,7 +2428,8 @@ class LLMClientProvider:
                                 f"fallback model {active_config.model} blocked: "
                                 "session holds managed content authorized only for the primary model recipient"
                             )
-                        pending = asyncio.ensure_future(client.ainvoke_raw(wire, **overrides))
+                        with suppress_token_tracking():
+                            pending = asyncio.ensure_future(client.ainvoke_raw(wire, **overrides))
                         while True:
                             done, _waiting = await asyncio.wait({pending}, timeout=_CANCEL_POLL_SECONDS)
                             if done:
@@ -2604,6 +2697,8 @@ class LLMClientProvider:
                             await _sleep_cancellable(delay, signal)
                             continue
                     raise
+            if used_fallback_out is not None:
+                used_fallback_out.append(bool(used_fallback))
             finished = builder.finish()
             self.last_dropped_truncated_tools = tuple(builder.dropped_truncated_tools)
             self.last_dropped_unnamed_tool_calls = builder.dropped_unnamed_tool_calls

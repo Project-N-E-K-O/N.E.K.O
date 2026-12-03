@@ -389,10 +389,15 @@ class AcpConnection:
 def _wait(process: "subprocess.Popen[bytes]", seconds: float) -> bool:
     """Blocking: wait for a process; return whether it exited. On POSIX its exit is collected by ``_poll``."""
     if sys.platform == "win32":
-        try:
-            process.wait(seconds)
-        except subprocess.TimeoutExpired:
+        import _winapi
+
+        # The process handle itself, not ``Popen.wait()``: when TerminateProcess
+        # is refused because the process is already being torn down (taskkill
+        # got there first), ``Popen.kill()`` fills in ``returncode`` by itself,
+        # and ``wait()`` then returns at once though the process has not ended.
+        if _winapi.WaitForSingleObject(int(process._handle), max(0, int(seconds * 1000))) != _winapi.WAIT_OBJECT_0:
             return False
+        process.poll()
         return True
     deadline = time.monotonic() + seconds
     delay = 0.005

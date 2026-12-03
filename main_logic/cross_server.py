@@ -101,7 +101,25 @@ def _turn_to_check(messages: list[dict]) -> tuple[str, str, bool, str | None] | 
     return user_text, reply_text, bool(user_message.get("attachments")), source_ref
 
 
-async def _publish_turn_check_with_fallback(lanlan_name: str, trigger: str, messages: list[dict], *, conversation_id: str | None = None, language: str | None = None) -> bool:
+def _snapshot_settings_write_generation(lanlan_name: str | None = None) -> int | None:
+    """Snapshot the monotonic self-settings write generation for staleness fencing."""
+    try:
+        from main_logic.self_settings.service import get_settings_write_generation
+
+        return int(get_settings_write_generation(lanlan_name))
+    except Exception:
+        return None
+
+
+async def _publish_turn_check_with_fallback(
+    lanlan_name: str,
+    trigger: str,
+    messages: list[dict],
+    *,
+    conversation_id: str | None = None,
+    language: str | None = None,
+    settings_write_generation: int | None = None,
+) -> bool:
     """Ask the agent process to check the turn that just ended, via EventBus with ack/retry.
 
     Sent only for a turn the user started and in which she called no tool
@@ -141,6 +159,11 @@ async def _publish_turn_check_with_fallback(lanlan_name: str, trigger: str, mess
                 external_intent = gate_signal_for(lanlan_name, user_text)
             except Exception:
                 external_intent = None
+        resolved_write_gen = (
+            settings_write_generation
+            if isinstance(settings_write_generation, int) and not isinstance(settings_write_generation, bool)
+            else _snapshot_settings_write_generation(lanlan_name)
+        )
         sent = await publish_turn_check_reliably(
             lanlan_name=lanlan_name,
             user_text=user_text,
@@ -151,6 +174,7 @@ async def _publish_turn_check_with_fallback(lanlan_name: str, trigger: str, mess
             external_intent=external_intent,
             language=language,
             **({"source_message_ref": source_ref} if source_ref else {}),
+            **({"settings_write_generation": resolved_write_gen} if resolved_write_gen is not None else {}),
         )
         if sent:
             logger.debug("[%s] turn check forwarded with ack: trigger=%s", lanlan_name, trigger)
@@ -164,6 +188,30 @@ async def _publish_turn_check_with_fallback(lanlan_name: str, trigger: str, mess
         )
         return False
     return False
+
+
+async def _run_local_self_settings_turn_check(
+    lanlan_name: str,
+    *,
+    user_text: str,
+    reply_text: str,
+    conversation_id: str | None = None,
+    language: str | None = None,
+    source_message_ref: str | None = None,
+    initial_write_generation: int | None = None,
+):
+    """Run the NekoPower-OFF in-process self-settings turn check."""
+    from main_logic.self_settings.turn_check import run_local_self_settings_turn_check
+
+    return await run_local_self_settings_turn_check(
+        lanlan_name=lanlan_name,
+        user_text=user_text,
+        reply_text=reply_text,
+        lang=language or "en",
+        conversation_id=conversation_id,
+        source_message_ref=source_message_ref,
+        initial_write_generation=initial_write_generation,
+    )
 
 
 def normalize_text(text):  # Perform basic text preprocessing.
@@ -235,23 +283,51 @@ def merge_unsynced_tail_assistants(chat_history, last_synced_index):
         return 0
 
     first_idx = len(chat_history) - consecutive
-    parts = []
-    for msg in chat_history[first_idx:]:
-        try:
-            text = msg['content'][0]['text']
-            if text:
-                parts.append(text)
-        except (KeyError, IndexError, TypeError):
-            pass
+    tail_items = chat_history[first_idx:]
+    non_empty_items = []
+    for msg in tail_items:
+        text = _extract_chat_item_text(msg)
+        if text:
+            non_empty_items.append((msg, text))
 
-    if not parts:
+    if not non_empty_items:
         return 0
 
-    # Keep only the latest proactive message, discarding older redundancy to avoid persistent-memory growth.
-    merged = {**chat_history[-1], 'content': [{'type': 'text', 'text': parts[-1]}]}
-    removed = consecutive - 1
-    chat_history[first_idx:] = [merged]
-    logger.info(f"[cleanup] 精简了 {consecutive} 条未同步的连续主动搭话消息，仅保留最后一条")
+    def _is_agent_callback_msg(msg: dict) -> bool:
+        meta = msg.get('metadata')
+        return isinstance(meta, dict) and meta.get('proactive_kind') == 'agent_callback'
+
+    has_agent_callback = any(_is_agent_callback_msg(msg) for msg, _ in non_empty_items)
+    if not has_agent_callback:
+        # Keep only the latest idle proactive message, discarding older redundancy to avoid persistent-memory growth.
+        last_msg, last_text = non_empty_items[-1]
+        merged = {**last_msg, 'content': [{'type': 'text', 'text': last_text}]}
+        removed = consecutive - 1
+        chat_history[first_idx:] = [merged]
+        logger.info(f"[cleanup] 精简了 {consecutive} 条未同步的连续主动搭话消息，仅保留最后一条")
+        return removed
+
+    # Preserve distinct plugin/task-agent callback replies (capped to latest 2)
+    # alongside at most the latest 1 plain idle proactive message in chronological
+    # order so an idle proactive comment never wipes out an unsynced report.
+    callback_indices = [
+        idx for idx, (msg, _) in enumerate(non_empty_items) if _is_agent_callback_msg(msg)
+    ][-2:]
+    plain_indices = [
+        idx for idx, (msg, _) in enumerate(non_empty_items) if not _is_agent_callback_msg(msg)
+    ][-1:]
+    keep_indices = sorted(set(callback_indices) | set(plain_indices))
+    retained = [
+        {**non_empty_items[idx][0], 'content': [{'type': 'text', 'text': non_empty_items[idx][1]}]}
+        for idx in keep_indices
+    ]
+    removed = consecutive - len(retained)
+    if removed <= 0:
+        return 0
+    chat_history[first_idx:] = retained
+    logger.info(
+        f"[cleanup] 精简了 {consecutive} 条未同步连续助手消息，保留 {len(retained)} 条"
+    )
     return removed
 
 
@@ -369,7 +445,16 @@ def _new_memory_message_id() -> str:
     return uuid4().hex
 
 
-def _append_user_input_cache_to_history(chat_history: list, text: object, sources: set[str], proof=None) -> bool:
+# Where a line was said, for memory's fact extraction (memory/message_sources.py
+# reads these; the literals are repeated here so this module keeps its imports).
+_LINE_CONTEXT_KEY = "line_context"
+_LINE_CONTEXT_LIVE_VISION = "live_vision"
+_LINE_CONTEXT_SYSTEM_PUSH = "system_push"
+
+
+def _append_user_input_cache_to_history(
+    chat_history: list, text: object, sources: set[str], proof=None, *, live_vision: bool = False,
+) -> bool:
     user_text = str(text or "")
     if not user_text:
         sources.clear()
@@ -381,6 +466,8 @@ def _append_user_input_cache_to_history(chat_history: list, text: object, source
         item["metadata"] = {"sources": normalized_sources}
         if len(normalized_sources) == 1:
             item["source"] = normalized_sources[0]
+    if live_vision:
+        item.setdefault("metadata", {})[_LINE_CONTEXT_KEY] = _LINE_CONTEXT_LIVE_VISION
     if proof:
         item.setdefault("metadata", {})["chat_original_source"] = dict(proof)
     else:
@@ -390,12 +477,74 @@ def _append_user_input_cache_to_history(chat_history: list, text: object, source
     return True
 
 
-def _assistant_history_message(text, proof):
-    """Preserve producer identity in the original archive, outside model context."""
+# A screen or camera frame marks the user lines that arrive within this long
+# after it (the same span main_logic.core uses for a live share).
+_LIVE_FRAME_MARKS_LINES_FOR_SECONDS = 30.0
+
+
+def _live_frame_recent(frame_at: float, now: float) -> bool:
+    """Whether a frame seen at ``frame_at`` still marks a line that arrives at ``now``.
+
+    The frame says what was on screen when it came. A line typed minutes
+    later, after the share ended, has nothing to do with it.
+    """
+    return frame_at > 0.0 and 0.0 <= now - frame_at <= _LIVE_FRAME_MARKS_LINES_FOR_SECONDS
+
+
+def _live_vision_mark_after_turn_end(marked: bool, pending_user_text: str) -> bool:
+    """Whether the "said while sharing" mark outlives the end of a turn.
+
+    A frame seen during a turn does not carry over to the next user line, so
+    the mark normally ends with the turn. A line the user already said and
+    that is still waiting to be written (they spoke while the reply was
+    running) keeps it until it is written: the turn that ended was the
+    previous one, not theirs.
+    """
+    return bool(marked and pending_user_text)
+
+
+def _assistant_history_message(
+    text, proof, *, system_push: bool = False, proactive_kind: str | None = None,
+):
+    """Preserve producer identity in the original archive, outside model context.
+
+    ``system_push``: the reply closes an agent-callback turn, where the
+    character relays something the system handed it (a plugin push, a task
+    result) rather than answering the user.
+    ``proactive_kind``: optional classifier (e.g. ``'agent_callback'``) used
+    by ``merge_unsynced_tail_assistants`` to preserve unread task/plugin
+    callback reports beneath subsequent idle proactive comments.
+    """
     item = {'role': 'assistant', 'content': [{'type': 'text', 'text': text}]}
-    item['metadata'] = ({'chat_original_source': dict(proof)} if proof
-                        else {MEMORY_MESSAGE_ID_KEY: _new_memory_message_id()})
+    metadata = (
+        {'chat_original_source': dict(proof)}
+        if proof
+        else {MEMORY_MESSAGE_ID_KEY: _new_memory_message_id()}
+    )
+    if system_push:
+        metadata[_LINE_CONTEXT_KEY] = _LINE_CONTEXT_SYSTEM_PUSH
+    if proactive_kind:
+        metadata['proactive_kind'] = proactive_kind
+    item['metadata'] = metadata
     return item
+
+
+def _classify_proactive_kind_from_turn_end_msg(message: dict) -> str | None:
+    """Return ``'agent_callback'`` only for turn-end events explicitly tagged
+    by genuine task/plugin callback producers.
+
+    Other proactive paths (greetings, voice proactive nudges, interrupted-reply
+    closes, user-preempted ordinary proactive turns) also reuse
+    ``turn end agent_callback`` to skip bystander checks, so leaving them
+    untagged keeps them from occupying callback report slots during tail merges.
+    """
+    if (
+        isinstance(message, dict)
+        and message.get('data') == 'turn end agent_callback'
+        and message.get('proactive_kind') == 'agent_callback'
+    ):
+        return 'agent_callback'
+    return None
 
 
 def _normalize_pending_user_attachments(pending_user_images: list) -> list[dict]:
@@ -861,6 +1010,9 @@ async def _complete_session_end_memory_barrier(message: dict, lanlan_name: str) 
 
 # How long a stopping connector waits for its queued memory writes (see run_sync_connector).
 MEMORY_LANE_DRAIN_TIMEOUT_S = 1.5
+# Bounded teardown budget for cancelled NekoPower-OFF local turn checks so they never
+# crowd out memory_lane.join() inside the 3 s character-stop budget.
+LOCAL_TURN_CHECK_DRAIN_TIMEOUT_S = 0.25
 # Queued memory writes at which (and at each further multiple of which) a backlog warning is logged.
 MEMORY_LANE_BACKLOG_WARN = 50
 
@@ -875,6 +1027,8 @@ async def run_sync_connector(
     render_language_provider=None,
     monitor_auth_token: str | None = MONITOR_TOKEN or None,
     tool_names_provider=None,
+    agent_enabled_provider=None,
+    conversation_id_provider=None,
 ):
     """Async-native sync connector, running on the caller's main event loop.
 
@@ -931,6 +1085,97 @@ async def run_sync_connector(
             logger.debug("[%s] render language provider failed: %s", lanlan_name, exc)
             return None
         return selected if is_supported_language_code(selected) else None
+
+    def _is_agent_enabled() -> bool:
+        if not callable(agent_enabled_provider):
+            # Default True preserves legacy unit tests that run cross_server without a session manager.
+            return True
+        try:
+            return bool(agent_enabled_provider())
+        except Exception as exc:
+            logger.debug("[%s] agent_enabled provider failed: %s", lanlan_name, exc)
+            return False
+
+    def _current_conversation_id() -> str | None:
+        if not callable(conversation_id_provider):
+            return None
+        try:
+            cid = conversation_id_provider()
+        except Exception as exc:
+            logger.debug("[%s] conversation_id provider failed: %s", lanlan_name, exc)
+            return None
+        return cid.strip() if isinstance(cid, str) and cid.strip() else None
+
+    local_turn_check_task: asyncio.Task[Any] | None = None
+    draining_local_turn_check_tasks: set[asyncio.Task[Any]] = set()
+
+    def _cancel_local_turn_check() -> None:
+        nonlocal local_turn_check_task
+        task, local_turn_check_task = local_turn_check_task, None
+        if task is not None and not task.done():
+            draining_local_turn_check_tasks.add(task)
+            task.cancel()
+
+    def _start_local_self_settings_turn_check(
+        messages: list[dict],
+        *,
+        conversation_id: str | None,
+        language: str | None,
+        settings_write_generation: int | None = None,
+    ) -> bool:
+        nonlocal local_turn_check_task
+        turn = _turn_to_check(messages)
+        if turn is None:
+            return False
+        user_text, reply_text, _has_attachments, source_ref = turn
+        if not user_text.strip():
+            return False
+        from utils.turn_check import looks_like_settings_request
+
+        if not looks_like_settings_request(user_text, reply_text):
+            return False
+        # Only cancel an older in-flight local check when a new settings-like turn supersedes it
+        # so polite chitchat turns ("thanks") never interrupt an in-flight settings check.
+        _cancel_local_turn_check()
+
+        resolved_write_gen = (
+            settings_write_generation
+            if isinstance(settings_write_generation, int) and not isinstance(settings_write_generation, bool)
+            else _snapshot_settings_write_generation(lanlan_name)
+        )
+
+        async def _runner() -> None:
+            try:
+                await _run_local_self_settings_turn_check(
+                    lanlan_name,
+                    user_text=user_text,
+                    reply_text=reply_text,
+                    conversation_id=conversation_id,
+                    language=language,
+                    source_message_ref=source_ref,
+                    initial_write_generation=resolved_write_gen,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("[%s] local self_settings turn check failed: %s", lanlan_name, type(exc).__name__)
+
+        task = asyncio.create_task(_runner(), name=f"LocalSelfSettingsTurnCheck-{lanlan_name}")
+        local_turn_check_task = task
+
+        def _clear_slot(done_task: asyncio.Task[Any]) -> None:
+            nonlocal local_turn_check_task
+            draining_local_turn_check_tasks.discard(done_task)
+            if local_turn_check_task is done_task:
+                local_turn_check_task = None
+            if done_task.cancelled():
+                return
+            exc = done_task.exception()
+            if exc is not None:
+                logger.debug("[%s] local self_settings turn check raised: %s", lanlan_name, type(exc).__name__)
+
+        task.add_done_callback(_clear_slot)
+        return True
 
     def _normalized_reply(text: str) -> str:
         tool_names = None
@@ -1015,6 +1260,11 @@ async def run_sync_connector(
     turn_checked_history_len = 0
     current_turn_start_index = 0
     last_screen = None
+    # A live screen / camera frame arrived, or the transcript said so, since
+    # the last user line was recorded: that line is marked as said while sharing.
+    user_input_live_vision = False
+    # When the last screen / camera frame came in (monotonic; 0.0 = none yet).
+    user_input_live_frame_at = 0.0
     pending_user_images: list = []
     last_synced_index = 0  # Sync only new messages to memory at turn end so memory_browser updates correctly.
     avatar_interaction_memory_cache: dict[str, dict[str, int | str]] = {}
@@ -1254,8 +1504,12 @@ async def run_sync_connector(
                             if current_turn == 'user':  # assistant new message starts
                                 had_user_input_this_turn = bool(user_input_cache)
                                 if user_input_cache:
-                                    _append_user_input_cache_to_history(chat_history, user_input_cache, user_input_sources, user_input_proof)
+                                    _append_user_input_cache_to_history(
+                                        chat_history, user_input_cache, user_input_sources, user_input_proof,
+                                        live_vision=user_input_live_vision,
+                                    )
                                     user_input_cache = ''
+                                user_input_live_vision = False
                                 current_turn = 'assistant'
                                 text_output_request_id = message["data"].get("request_id")
                                 current_turn_start_index = len(chat_history)
@@ -1306,6 +1560,10 @@ async def run_sync_connector(
                                     user_input_sources.add(source_value)
                                 for source_value in _iter_source_values(transcript_metadata.get("sources")):
                                     user_input_sources.add(source_value)
+                            if message["data"].get("live_vision") is True or _live_frame_recent(
+                                user_input_live_frame_at, time.monotonic(),
+                            ):
+                                user_input_live_vision = True
                             if user_input_cache == '':
                                 user_input_proof = message['data'].get('chat_original_source')
                                 await _try_send_json(sync_slot, {'type': 'user_activity'})  # Interrupt frontend audio playback.
@@ -1326,6 +1584,9 @@ async def run_sync_connector(
                         elif input_type in _USER_IMAGE_INPUT_TYPES:
                             if input_type in {"screen", "camera"}:
                                 last_screen = data
+                                # Marks the lines said soon after it, not every
+                                # later line until a reply happens to start.
+                                user_input_live_frame_at = time.monotonic()
                             appended_image = _append_pending_user_image(
                                 pending_user_images,
                                 data,
@@ -1371,8 +1632,12 @@ async def run_sync_connector(
                                 
                                 # First process unfinished user-input buffers, if any.
                                 if user_input_cache:
-                                    _append_user_input_cache_to_history(chat_history, user_input_cache, user_input_sources, user_input_proof)
+                                    _append_user_input_cache_to_history(
+                                        chat_history, user_input_cache, user_input_sources, user_input_proof,
+                                        live_vision=user_input_live_vision,
+                                    )
                                     user_input_cache = ''
+                                user_input_live_vision = False
                                 
                                 # Then process unfinished output buffers, if any.
                                 current_turn = 'user'
@@ -1450,6 +1715,10 @@ async def run_sync_connector(
                                     await _try_send_json(sync_slot, {'type': 'turn end'})
                                     logger.debug("[%s] mirror turn end skipped for ordinary memory/analyzer", lanlan_name)
                                     continue
+                                # Snapshot write generation and conversation_id BEFORE awaiting original_output.finish()
+                                # so concurrent writes or session switches during finish() never misbind the turn.
+                                turn_settings_write_generation = _snapshot_settings_write_generation(lanlan_name)
+                                turn_conversation_id = _current_conversation_id()
                                 # Terminal metadata excludes avatar/tool output before raw persistence.
                                 await original_output.finish(
                                     lanlan_name, message.get('chat_original_id'),
@@ -1459,10 +1728,21 @@ async def run_sync_connector(
                                 text_output_cache = _normalized_reply(text_output_cache)
                                 if len(text_output_cache) > 0:
                                     chat_history.append(
-                                        _assistant_history_message(text_output_cache, text_output_proof))
+                                        _assistant_history_message(
+                                            text_output_cache,
+                                            text_output_proof,
+                                            system_push=is_agent_callback_turn_end,
+                                            proactive_kind=_classify_proactive_kind_from_turn_end_msg(
+                                                message
+                                            ),
+                                        )
+                                    )
                                 text_output_cache = ''
                                 text_output_request_id = None
                                 text_output_proof = None
+                                user_input_live_vision = _live_vision_mark_after_turn_end(
+                                    user_input_live_vision, user_input_cache,
+                                )
                                 # Only kind == 'avatar_interaction' enters isolation; otherwise process as
                                 # proactive / normal.
                                 # Core labels turn-end meta atomically and clears it if user input takes over avatar
@@ -1567,15 +1847,27 @@ async def run_sync_connector(
                                             and not is_agent_callback_turn_end
                                             and not acted_through_tools
                                         ):
-                                            sent = await _publish_turn_check_with_fallback(
-                                                lanlan_name=lanlan_name,
-                                                trigger="turn_end",
-                                                messages=recent,
-                                                conversation_id=uuid.uuid4().hex,
-                                                language=_current_analyze_language(),
-                                            )
-                                            if sent:
-                                                logger.debug(f"[{lanlan_name}] turn check sent (turn_end), messages={len(recent)}")
+                                            if _is_agent_enabled():
+                                                _cancel_local_turn_check()
+                                                sent = await _publish_turn_check_with_fallback(
+                                                    lanlan_name=lanlan_name,
+                                                    trigger="turn_end",
+                                                    messages=recent,
+                                                    conversation_id=turn_conversation_id or uuid.uuid4().hex,
+                                                    language=_current_analyze_language(),
+                                                    settings_write_generation=turn_settings_write_generation,
+                                                )
+                                                if sent:
+                                                    logger.debug(f"[{lanlan_name}] turn check sent (turn_end), messages={len(recent)}")
+                                            else:
+                                                _start_local_self_settings_turn_check(
+                                                    recent,
+                                                    conversation_id=turn_conversation_id,
+                                                    language=_current_analyze_language(),
+                                                    settings_write_generation=turn_settings_write_generation,
+                                                )
+                                        elif acted_through_tools:
+                                            _cancel_local_turn_check()
                                     except asyncio.TimeoutError:
                                         logger.debug(f"[{lanlan_name}] 发送轮次核对请求超时")
                                     except RuntimeError as e:
@@ -1608,12 +1900,18 @@ async def run_sync_connector(
                                 if shutdown_event.is_set():
                                     logger.info(f"[{lanlan_name}] 进程正在关闭，跳过session end处理")
                                     break
+                                session_settings_write_generation = _snapshot_settings_write_generation(lanlan_name)
+                                session_conversation_id = _current_conversation_id()
                                 await original_output.finish(lanlan_name)
                                 
                                 # First process any unfinished user-input buffers.
                                 if user_input_cache:
-                                    _append_user_input_cache_to_history(chat_history, user_input_cache, user_input_sources, user_input_proof)
+                                    _append_user_input_cache_to_history(
+                                        chat_history, user_input_cache, user_input_sources, user_input_proof,
+                                        live_vision=user_input_live_vision,
+                                    )
                                     user_input_cache = ''
+                                user_input_live_vision = False
                                 
                                 # Then process any unfinished output buffers.
                                 current_turn = 'user'
@@ -1660,17 +1958,28 @@ async def run_sync_connector(
                                             # She called a tool that acts in the turn that was cut
                                             # off. Its result was the judgement of that turn; checking
                                             # her words now could dispatch the same task again.
+                                            _cancel_local_turn_check()
                                             logger.debug(f"[{lanlan_name}] turn check skipped (acted through a tool before session end)")
                                         elif recent and has_user and cut_off_mid_turn:
-                                            sent = await _publish_turn_check_with_fallback(
-                                                lanlan_name=lanlan_name,
-                                                trigger="session_end",
-                                                messages=recent,
-                                                conversation_id=uuid.uuid4().hex,
-                                                language=_current_analyze_language(),
-                                            )
-                                            if sent:
-                                                logger.debug(f"[{lanlan_name}] turn check sent (session_end), messages={len(recent)}")
+                                            if _is_agent_enabled():
+                                                _cancel_local_turn_check()
+                                                sent = await _publish_turn_check_with_fallback(
+                                                    lanlan_name=lanlan_name,
+                                                    trigger="session_end",
+                                                    messages=recent,
+                                                    conversation_id=session_conversation_id or uuid.uuid4().hex,
+                                                    language=_current_analyze_language(),
+                                                    settings_write_generation=session_settings_write_generation,
+                                                )
+                                                if sent:
+                                                    logger.debug(f"[{lanlan_name}] turn check sent (session_end), messages={len(recent)}")
+                                            else:
+                                                _start_local_self_settings_turn_check(
+                                                    recent,
+                                                    conversation_id=session_conversation_id,
+                                                    language=_current_analyze_language(),
+                                                    settings_write_generation=session_settings_write_generation,
+                                                )
                                     except asyncio.TimeoutError:
                                         logger.debug(f"[{lanlan_name}] 发送轮次核对请求超时 (session end)")
                                     except RuntimeError as e:
@@ -1750,6 +2059,21 @@ async def run_sync_connector(
     except asyncio.CancelledError:
         raise
     finally:
+        # Cancel any in-flight NekoPower-OFF local turn checks (active and draining) before tearing down.
+        _cancel_local_turn_check()
+        pending_local = [t for t in list(draining_local_turn_check_tasks) if not t.done()]
+        if pending_local:
+            _done_local, still_pending_local = await asyncio.wait(
+                pending_local,
+                timeout=LOCAL_TURN_CHECK_DRAIN_TIMEOUT_S,
+            )
+            if still_pending_local:
+                logger.debug(
+                    "[%s] %d local self_settings turn check task(s) did not finish within %.2fs drain budget",
+                    lanlan_name,
+                    len(still_pending_local),
+                    LOCAL_TURN_CHECK_DRAIN_TIMEOUT_S,
+                )
         # Give queued writes (a session-end settlement, say) a bounded chance to go out. The
         # character stop path waits 3 s for this task, so leave room for the cleanup below; what
         # is still queued after that is dropped, and a pending barrier falls back to its caller's

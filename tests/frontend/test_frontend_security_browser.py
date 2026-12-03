@@ -1,12 +1,26 @@
+import json
+from pathlib import Path
+
 import pytest
 from playwright.sync_api import Page
 
 
+_PLUGIN_MANAGER_LOCK = (
+    Path(__file__).resolve().parents[2]
+    / "frontend"
+    / "plugin-manager"
+    / "package-lock.json"
+)
+
+
 @pytest.mark.frontend
-def test_cookies_login_uses_dompurify_3417_and_blocks_qr_error_xss(
+def test_cookies_login_uses_vendored_dompurify_and_blocks_qr_error_xss(
     mock_page: Page,
     running_server: str,
 ):
+    expected_version = json.loads(_PLUGIN_MANAGER_LOCK.read_text(encoding="utf-8"))[
+        "packages"
+    ]["node_modules/dompurify"]["version"]
     mock_page.route(
         "**/api/auth/get_QR",
         lambda route: route.fulfill(
@@ -29,7 +43,7 @@ def test_cookies_login_uses_dompurify_3417_and_blocks_qr_error_xss(
         })
         """
     )
-    assert purify_result["version"] == "3.4.17"
+    assert purify_result["version"] == expected_version
     assert purify_result["isSupported"] is True
     assert "onerror" not in purify_result["sanitized"]
     assert "<b>ok</b>" in purify_result["sanitized"]

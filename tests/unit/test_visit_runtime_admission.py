@@ -584,6 +584,41 @@ async def test_peer_card_name_installed_as_another_local_card_stays_visible(tmp_
         await teardown(side, wire=wire, clock=clocks[0])
 
 
+async def test_impersonated_peer_and_human_speakers_omit_backend_prompt_headers_from_ui(tmp_path, monkeypatch, clocks):
+    from main_logic.visit.subjects import derive_short_code
+    from main_routers.visit_router.local_context import CharacterContext
+
+    side, rt, wire = await _host_joined(tmp_path, monkeypatch, clocks)
+
+    async def context():
+        return CharacterContext(family_names=("小明",), cards={"Host": "card"})
+
+    side.deps.character_context = context
+    try:
+        await rt.on_transport_state({"state": "connected", "peer_present": True})
+        await rt.on_recv(from_vid=GUEST_VID, cmd=1, payload=_guest_hello(display_name="小明"), nbytes=900)
+        await settle()
+        short_id = derive_short_code(GUEST_UID)
+        invite = side.host.frames_of("visit_invite")
+        assert len(invite) == 1
+        assert invite[0]["peer_name"] == ""
+        assert invite[0]["peer_short_id"] == short_id
+        status, body = await rt.accept(True)
+        assert status == 200 and body == {"ok": True}
+        assert rt.peer is not None
+        assert rt.peer.ui_display == ""
+        assert rt.peer.display.endswith(short_id) and "小明" not in rt.peer.display
+        snap = rt.snapshot()
+        assert snap["peer"]["cat_name"] == ""
+        assert snap["peer"]["short_id"] == short_id
+        assert snap["peer"]["human_label"] is None
+        assert rt.speaker_payload("guest", "cat") == {"side": "guest", "kind": "cat", "name": "", "self": False}
+        assert rt.speaker_payload("host", "human") == {"side": "host", "kind": "human", "name": "", "self": True}
+        assert rt.speaker_payload("guest", "human") == {"side": "guest", "kind": "human", "name": "", "self": False}
+    finally:
+        await teardown(side, wire=wire, clock=clocks[0])
+
+
 @pytest.mark.parametrize("over,expected", [
     ({"visit_id": "ZZZZZZZZZZZZZZZZZZZZZZ"}, "peer_identity_rejected"),
     ({"role": "host"}, "peer_identity_rejected"),
@@ -4925,8 +4960,8 @@ async def test_peer_blocked_while_its_name_is_read_is_not_installed(tmp_path, mo
     side.deps.load_blocklist = blocklist
     real_clean = type(rt)._clean_peer_name
 
-    async def clean_then_block(self, raw, uid):
-        name = await real_clean(self, raw, uid)
+    async def clean_then_block(self, raw):
+        name = await real_clean(self, raw)
         entries.append(BlockEntry(visit_uid=GUEST_UID, display_name_at_block="x", blocked_at=NOW))
         assert await display_socket.end_visits_with_peer(GUEST_UID) == 0      # Hook still cannot find it.
         return name

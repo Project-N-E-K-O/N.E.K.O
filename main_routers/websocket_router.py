@@ -37,6 +37,7 @@ import sys
 import uuid
 import asyncio
 import time
+from contextlib import nullcontext
 
 from utils.conversation_settings_constants import (
     normalize_independent_asr_provider_preference_handshake,
@@ -84,6 +85,64 @@ _VOICE_BINARY_HEADER_BYTES = 8
 # control: the sibling JSON branch below carries the same materialization and
 # is bounded separately (MIC_PCM_FRAME_TOO_LONG in the Core bridge).
 _VOICE_BINARY_MAX_DURATION_MS = 120
+
+
+async def _flush_reviewed_input_activity(websocket, manager, lanlan_name, previous):
+    """Keep only the newest trailing activity, without blocking the receive loop."""
+    try:
+        while previous.get("pending") is not None:
+            remaining = 500 - (time.monotonic() * 1000 - previous.get("sent_at", float("-inf")))
+            if remaining > 0:
+                await asyncio.sleep(remaining / 1000)
+            async with (getattr(manager, "websocket_lock", None) or nullcontext()):
+                timestamp = previous.get("pending")
+                now = time.time() * 1000
+                if (manager.websocket is not websocket or timestamp is None
+                        or not now - 5000 <= timestamp <= now):
+                    previous.pop("pending", None)
+                    return
+                if time.monotonic() * 1000 - previous.get("sent_at", float("-inf")) < 500:
+                    continue
+                previous.pop("pending", None)
+                if timestamp <= previous.get("timestamp", 0):
+                    continue
+                await websocket.send_json({"type": "reviewed_input_activity",
+                                           "lanlan_name": lanlan_name, "timestamp": timestamp})
+                previous.update(timestamp=timestamp, sent_at=time.monotonic() * 1000)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        previous.pop("pending", None)
+        logger.debug("Input activity relay ended before its trailing notification")
+
+
+async def _relay_reviewed_input_activity(websocket, manager, message, lanlan_name, previous):
+    """Echo bounded UI activity on the existing display socket, never into AI input."""
+    timestamp = message.get("timestamp")
+    now = time.time() * 1000
+    if (message.get("lanlan_name") != lanlan_name
+            or type(timestamp) not in (int, float)
+            or not now - 5000 <= timestamp <= now
+            or timestamp <= max(previous.get("timestamp", 0), previous.get("pending", 0))):
+        return
+    async with (getattr(manager, "websocket_lock", None) or nullcontext()):
+        now = time.time() * 1000
+        if manager.websocket is not websocket or not now - 5000 <= timestamp <= now:
+            return
+        # A delayed sender may have won while this message waited for the lock.
+        if timestamp <= max(previous.get("timestamp", 0), previous.get("pending", 0)):
+            return
+        if time.monotonic() * 1000 - previous.get("sent_at", float("-inf")) < 500:
+            previous["pending"] = timestamp
+            task = previous.get("task")
+            if task is None or task.done():
+                previous["task"] = asyncio.create_task(_flush_reviewed_input_activity(websocket, manager, lanlan_name, previous))
+            return
+        previous.pop("pending", None)
+        await websocket.send_json({"type": "reviewed_input_activity",
+                                   "lanlan_name": lanlan_name, "timestamp": timestamp})
+        previous.update(timestamp=timestamp, sent_at=time.monotonic() * 1000)
+
 
 
 def _log_voice_lifecycle_request(message, *, connection_id, is_current):
@@ -711,8 +770,44 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     
     # Set session_manager websocket immediately for proactive chat.
     # Even if cleanup() runs after this, start_session sets websocket again.
-    mgr = session_manager[lanlan_name]
-    mgr.websocket = websocket
+    # Serialize against character_runtime reload swaps (which hold rs.websocket_lock
+    # while replacing rs.session_manager) so a reconnecting socket cannot bind to an
+    # expiring manager and be discarded when the replacement manager is installed.
+    mgr = None
+    while True:
+        candidate = session_manager.get(lanlan_name)
+        if candidate is None:
+            async with _lock:
+                if session_id.get(lanlan_name) == this_session_id:
+                    session_id.pop(lanlan_name, None)
+            await websocket.close()
+            return
+        ws_lock = getattr(candidate, "websocket_lock", None)
+        if ws_lock is None:
+            if session_id.get(lanlan_name) == this_session_id:
+                if getattr(candidate, "_reload_pending", False):
+                    candidate._reload_pending = False
+                candidate.websocket = websocket
+            mgr = candidate
+            break
+        async with ws_lock:
+            current = session_manager.get(lanlan_name)
+            if current is None:
+                async with _lock:
+                    if session_id.get(lanlan_name) == this_session_id:
+                        session_id.pop(lanlan_name, None)
+                await websocket.close()
+                return
+            current_lock = getattr(current, "websocket_lock", None)
+            if current_lock is not None and current_lock is not ws_lock:
+                # Character slot was replaced with a fresh lock; release old lock and retry.
+                continue
+            if session_id.get(lanlan_name) == this_session_id:
+                if getattr(current, "_reload_pending", False):
+                    current._reload_pending = False
+                current.websocket = websocket
+            mgr = current
+            break
     logger.info(f"✅ 已设置 {lanlan_name} 的WebSocket连接")
     await _show_waiting_enable_card(websocket, lanlan_name)
 
@@ -936,6 +1031,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     # finally must read this variable on every path, including BaseException interrupting
     # try-else; SystemExit/KeyboardInterrupt bypass else.
     _ws_disconnect_reason = "unknown"
+    reviewed_input_activity = {}
     try:
         register_chat_avatar_connection(websocket)
         # Count active connections and always decrement in finally. greeting_check uses this to exclude
@@ -1015,6 +1111,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     if _owns_voice_connection():
                         session_manager[lanlan_name].handle_screen_share_stopped()
                     continue
+                if message.get("action") == "reviewed_input_activity":
+                    # UI activity carries no authority and must not close an active recorder.
+                    continue
                 if message.get("action") == "proactive_vision_invalidate":
                     # Every open window runs the switch sync, a superseded
                     # one included. Ending in-flight screen access only takes
@@ -1058,6 +1157,11 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     break
                 continue
             action = message.get("action")
+
+            if action == "reviewed_input_activity":
+                await _relay_reviewed_input_activity(websocket, session_manager[lanlan_name],
+                    message, lanlan_name, reviewed_input_activity)
+                continue
 
             if action == "reply_tail_capabilities":
                 websocket.state.reply_tail_version = 1 if message.get("version") == 1 else 0
@@ -1127,8 +1231,19 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 continue
 
             if action == "start_session":
-                session_manager[lanlan_name].active_session_is_idle = False
-                session_manager[lanlan_name].set_goodbye_silent(False, "start_session")
+                current_mgr = session_manager[lanlan_name]
+                if getattr(current_mgr, "_reload_pending", False):
+                    # A reload_page notice was sent and the manager is waiting for the
+                    # reloaded page to reconnect (which clears _reload_pending under
+                    # websocket_lock before entering this receive loop). Drop start_session
+                    # from the dying socket so it cannot rebind mgr.websocket before unload.
+                    logger.info(
+                        "[%s] start_session dropped: reload_page pending on dying connection",
+                        lanlan_name,
+                    )
+                    continue
+                current_mgr.active_session_is_idle = False
+                current_mgr.set_goodbye_silent(False, "start_session")
                 raw_handshake_override = message.get("independent_asr_enabled")
                 request_handshake_override = (
                     raw_handshake_override
@@ -1206,6 +1321,12 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         # decided; this socket must not start one. Its next
                         # message hits the ownership check above and closes.
                         logger.info("[%s] start_session dropped: connection superseded during route claim", lanlan_name)
+                        continue
+                    if (
+                        lanlan_name not in session_manager
+                        or getattr(session_manager[lanlan_name], "_reload_pending", False)
+                    ):
+                        logger.info("[%s] start_session dropped: reload_page pending after route claim", lanlan_name)
                         continue
                     if claim is RouteClaim.UNSETTLED:
                         # The owner kept changing while deciding: give up and
@@ -1310,6 +1431,13 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                                     )
                                 )
                                 continue
+                        if (
+                            lanlan_name not in session_manager
+                            or session_id.get(lanlan_name) != this_session_id
+                            or getattr(session_manager[lanlan_name], "_reload_pending", False)
+                        ):
+                            logger.info("[%s] start_session dropped: reload_page pending after voice authorization", lanlan_name)
+                            continue
                     # Explicit user start_session (refresh/retry) clears circuit breakers.
                     # Internal recovery bypasses this; breakers clear only on this path.
                     # Avoid clearing while a prior start_session still runs: resetting then makes
@@ -1826,6 +1954,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     finally:
         unregister_chat_avatar_connection(websocket)
         control_cancellation = None
+        activity_task = reviewed_input_activity.get("task")
+        if activity_task is not None:
+            voice_control_tasks.add(activity_task)
         for task in tuple(voice_control_tasks):
             task.cancel()
         if voice_control_tasks:

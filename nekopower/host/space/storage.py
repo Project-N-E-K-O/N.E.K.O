@@ -25,10 +25,19 @@ import json
 import math
 import time
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
-from nekopower.host.paths import DEFAULT_PROJECT, SpacePaths
+from nekopower.host.paths import (
+    DEFAULT_PROJECT,
+    DEFAULT_STRAY_TOPIC,
+    SpacePaths,
+    is_stray_scope,
+    normalize_topic_slug,
+    parse_stray_topic,
+    safe_segment,
+    stray_scope,
+)
 
 from .models import logger, T, _STATE_FILE_VERSION, _WRITE_ATTEMPTS, SpaceError, _NotAsWritten, _WorkdirClearing
 from .markdown import (
@@ -448,6 +457,23 @@ class StorageMixin:
             self._edit_text(index, change)
         return removed[-1] if removed else None
 
+    def _index_remove_many(self, index: Path, targets: Iterable[str]) -> None:
+        """Remove all lines pointing at any of ``targets`` from ``index`` in a single pass."""
+        mark_pairs = [_index_marks(target) for target in targets if target]
+        if not mark_pairs or not index.exists():
+            return
+
+        def change(text: str) -> str:
+            if not text:
+                return text
+            lines = text.split("\n")
+            kept = [item for item in lines if not any(_points_at(item, marks) for marks in mark_pairs)]
+            if len(kept) == len(lines):
+                return text
+            return "\n".join(kept)
+
+        self._edit_text(index, change)
+
     # -- scopes and rules --------------------------------------------------
 
     def _scope(self, project: str | None, archive_year: str | None = None) -> Path:
@@ -536,7 +562,12 @@ class StorageMixin:
 
     @staticmethod
     def _usage_key(project: str | None) -> str:
-        return "" if project is None else project
+        if project is None:
+            return ""
+        topic = parse_stray_topic(project)
+        if topic is not None:
+            return DEFAULT_PROJECT if topic == DEFAULT_STRAY_TOPIC else stray_scope(topic)
+        return project
 
     @staticmethod
     def _usage_in(path: Path, *, strict_io: bool = False) -> dict[str, dict[str, dict[str, Any]]]:
@@ -587,10 +618,14 @@ class StorageMixin:
             for entry_id, item in bucket.items():
                 if not isinstance(entry_id, str) or not isinstance(item, dict):
                     continue
+                prefetches = safe_int(item.get("prefetches"))
+                last_prefetched_at = safe_float(item.get("last_prefetched_at"))
                 cleaned[entry_id] = {
                     "reads": safe_int(item.get("reads")),
                     "last_read_at": safe_float(item.get("last_read_at")),
                     "last_commission_id": str(item.get("last_commission_id") or ""),
+                    **({"prefetches": prefetches} if prefetches > 0 else {}),
+                    **({"last_prefetched_at": last_prefetched_at} if last_prefetched_at > 0.0 else {}),
                     **({"identity": str(item["identity"])} if isinstance(item.get("identity"), str) and item["identity"] else {}),
                 }
             if cleaned:
@@ -620,13 +655,14 @@ class StorageMixin:
     ) -> dict[str, dict[str, Any]]:
         """Return read-activity stats for one layer (global when ``project`` is None). Blocking."""
         tombstones = frozenset(self._usage_tombstone)
-        raw = self._usage_in(self._paths().usage_file()).get(self._usage_key(project), {})
+        tomb_scope = self._usage_key(project)
+        raw = self._usage_in(self._paths().usage_file()).get(tomb_scope, {})
         if not raw:
             return {}
         mem_dir = self._paths().memory_dir(project)
         filtered: dict[str, dict[str, Any]] = {}
         for eid, stats in raw.items():
-            if (project, eid) in tombstones:
+            if (tomb_scope, eid) in tombstones or (project, eid) in tombstones:
                 continue
             expected_id = stats.get("identity")
             if expected_id:
@@ -641,9 +677,10 @@ class StorageMixin:
 
     def _usage_for_entry(self, project: str | None, entry_id: str, raw_text: str) -> dict[str, dict[str, Any]]:
         """Return validated read-activity stats for one already-read entry without scanning the layer. Blocking."""
-        if (project, entry_id) in self._usage_tombstone:
+        tomb_scope = self._usage_key(project)
+        if (tomb_scope, entry_id) in self._usage_tombstone or (project, entry_id) in self._usage_tombstone:
             return {}
-        raw = self._usage_in(self._paths().usage_file()).get(self._usage_key(project), {})
+        raw = self._usage_in(self._paths().usage_file()).get(tomb_scope, {})
         stats = raw.get(entry_id)
         if not stats:
             return {}
@@ -670,21 +707,40 @@ class StorageMixin:
         if (
             len(parts) == 4
             and parts[0] == "projects"
+            and parts[1] != DEFAULT_PROJECT
             and parts[2] == SpacePaths.MEMORY_DIR
             and parts[3].endswith(".md")
         ):
             return parts[1], Path(parts[3]).stem
+        if (
+            len(parts) == 4
+            and parts[0] == "strays"
+            and parts[2] == SpacePaths.MEMORY_DIR
+            and parts[3].endswith(".md")
+        ):
+            try:
+                safe_segment(parts[1], "topic")
+            except ValueError:
+                return None
+            if normalize_topic_slug(parts[1]) != parts[1]:
+                return None
+            return stray_scope(parts[1]), Path(parts[3]).stem
         return None
 
     def _entry_read_identity_from_text(
-        self, project: str | None, entry_id: str, text: str
+        self,
+        project: str | None,
+        entry_id: str,
+        text: str,
+        *,
+        gen: int | None = None,
     ) -> tuple[int, str, str, str]:
         """Derive a stable identity token from an already-read entry text snapshot."""
         doc = _parse_document(text)
         texts_list = _listed(doc, "texts")
         body_id = texts_list[0] if texts_list else _text_mark(text)
-        gen = self._usage_gen.get((project, entry_id), 0)
-        return (gen, str(doc.get("created") or ""), str(doc.get("name") or ""), body_id)
+        effective_gen = self._usage_gen.get((self._usage_key(project), entry_id), 0) if gen is None else gen
+        return (effective_gen, str(doc.get("created") or ""), str(doc.get("name") or ""), body_id)
 
     def _entry_read_identity(self, raw_path: str) -> tuple[int, str, str, str] | None:
         """Return a stable identity token for an existing space entry file, or None if missing. Blocking."""
@@ -734,7 +790,7 @@ class StorageMixin:
             scope_key = self._usage_key(project)
             path = self._paths().usage_file()
             data = self._usage_in(path, strict_io=True)
-            was_tombstoned = (project, entry_id) in self._usage_tombstone
+            was_tombstoned = (scope_key, entry_id) in self._usage_tombstone or (project, entry_id) in self._usage_tombstone
             self._purge_usage_tombstones(data)
             bucket = data.setdefault(scope_key, {})
             prev = {} if was_tombstoned else (bucket.get(entry_id) or {})
@@ -743,12 +799,17 @@ class StorageMixin:
                 prev = {}
             reads = int(prev.get("reads") or 0) + 1
             now = float(self._clock())
-            bucket[entry_id] = {
+            entry_payload: dict[str, Any] = {
                 "reads": reads,
                 "last_read_at": now,
                 "last_commission_id": str(commission_id or ""),
                 "identity": current_tag,
             }
+            if int(prev.get("prefetches") or 0) > 0:
+                entry_payload["prefetches"] = int(prev["prefetches"])
+            if float(prev.get("last_prefetched_at") or 0.0) > 0.0:
+                entry_payload["last_prefetched_at"] = float(prev["last_prefetched_at"])
+            bucket[entry_id] = entry_payload
             path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_json(path, {"version": 1, "entries": data}, ensure_ascii=False, indent=2)
             self._usage_tombstone.clear()
@@ -760,19 +821,90 @@ class StorageMixin:
             logger.debug("recording space entry read failed", exc_info=True)
             return False
 
+    async def record_prefetches(
+        self,
+        raw_paths: Iterable[str],
+        *,
+        expected_tokens: Mapping[str, tuple[int, str, str, str]] | None = None,
+    ) -> int:
+        """Record that overflow entries were delivered via ``prefetch_overflow``, updating ``usage.json`` only.
+
+        Never touches entry ``.md`` files and never inflates ``reads`` (so UI read
+        counters and active-layer read thresholds stay strictly grounded in tool
+        reads), while giving ``expire_unused_entries`` a reliable signal that a
+        prefetched overflow note is actively being used. When ``expected_tokens``
+        is provided, verifies each path under the write lock against the entry
+        identity and deletion generation captured at render time so a newly
+        created note at the same slug never inherits a prior note's prefetch
+        stats. Best-effort.
+        """
+        from utils.file_utils import atomic_write_json
+
+        targets = [str(p) for p in raw_paths if p]
+        if not targets:
+            return 0
+
+        def work() -> int:
+            usage_path = self._paths().usage_file()
+            data = self._usage_in(usage_path, strict_io=True)
+            self._purge_usage_tombstones(data)
+            now = float(self._clock())
+            recorded = 0
+            for raw_path in targets:
+                located = self._resolve_memory_entry_path(raw_path)
+                if located is None:
+                    continue
+                project, entry_id = located
+                raw_text = self._read_text(Path(raw_path))
+                if raw_text is None:
+                    continue
+                expected_token = expected_tokens.get(raw_path) if expected_tokens is not None else None
+                if expected_token is not None:
+                    current_identity = self._entry_read_identity_from_text(project, entry_id, raw_text)
+                    if current_identity != expected_token:
+                        continue
+                current_tag = self._entry_usage_tag(raw_text)
+                scope_key = self._usage_key(project)
+                bucket = data.setdefault(scope_key, {})
+                prev = bucket.get(entry_id) or {}
+                prev_identity = prev.get("identity")
+                if prev_identity and prev_identity != current_tag:
+                    prev = {}
+                bucket[entry_id] = {
+                    "reads": int(prev.get("reads") or 0),
+                    "last_read_at": float(prev.get("last_read_at") or 0.0),
+                    "last_commission_id": str(prev.get("last_commission_id") or ""),
+                    "prefetches": int(prev.get("prefetches") or 0) + 1,
+                    "last_prefetched_at": now,
+                    "identity": current_tag,
+                }
+                recorded += 1
+            if recorded > 0:
+                usage_path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_json(usage_path, {"version": 1, "entries": data}, ensure_ascii=False, indent=2)
+                self._usage_tombstone.clear()
+            return recorded
+
+        try:
+            return await self._write(work)
+        except (OSError, ValueError):
+            logger.debug("recording space entry prefetches failed", exc_info=True)
+            return 0
+
     def _forget_usage(self, project: str | None, entry_id: str) -> None:
         """Remove persisted read-activity stats for a deleted entry id. Blocking, best-effort."""
         from utils.file_utils import atomic_write_json
 
-        self._usage_gen[(project, entry_id)] = self._usage_gen.get((project, entry_id), 0) + 1
+        tomb_key = self._usage_key(project)
+        self._usage_gen[(tomb_key, entry_id)] = self._usage_gen.get((tomb_key, entry_id), 0) + 1
         usage_path = self._paths().usage_file()
         try:
             data = self._usage_in(usage_path, strict_io=True)
         except OSError:
-            self._usage_tombstone.add((project, entry_id))
+            self._usage_tombstone.add((tomb_key, entry_id))
             logger.debug("clearing usage stats for deleted entry %s failed", entry_id, exc_info=True)
             return
-        self._usage_tombstone.add((project, entry_id))
+        self._usage_tombstone.add((tomb_key, entry_id))
         self._purge_usage_tombstones(data)
         try:
             if usage_path.exists():
@@ -780,6 +912,70 @@ class StorageMixin:
             self._usage_tombstone.clear()
         except OSError:
             logger.debug("persisting cleared usage stats for deleted entry %s failed", entry_id, exc_info=True)
+
+    def _migrate_usage(
+        self,
+        source_project: str | None,
+        old_entry_id: str,
+        target_project: str | None,
+        new_entry_id: str,
+        *,
+        moved_text: str | None = None,
+    ) -> None:
+        """Move persisted read and prefetch stats when an entry is refiled to another project. Blocking, best-effort."""
+        from utils.file_utils import atomic_write_json
+
+        src_key = self._usage_key(source_project)
+        target_key = self._usage_key(target_project)
+        if src_key == target_key and old_entry_id == new_entry_id:
+            return
+        self._usage_gen[(src_key, old_entry_id)] = self._usage_gen.get((src_key, old_entry_id), 0) + 1
+        self._usage_gen[(target_key, new_entry_id)] = self._usage_gen.get((target_key, new_entry_id), 0) + 1
+        usage_path = self._paths().usage_file()
+        try:
+            data = self._usage_in(usage_path, strict_io=True)
+        except OSError:
+            self._usage_tombstone.add((src_key, old_entry_id))
+            self._usage_tombstone.add((target_key, new_entry_id))
+            logger.debug("migrating usage stats for moved entry %s failed", old_entry_id, exc_info=True)
+            return
+        self._purge_usage_tombstones(data)
+        target_bucket_existing = data.get(target_key)
+        cleared_target = False
+        if isinstance(target_bucket_existing, dict) and new_entry_id in target_bucket_existing:
+            target_bucket_existing.pop(new_entry_id, None)
+            if not target_bucket_existing:
+                data.pop(target_key, None)
+            cleared_target = True
+        src_bucket = data.get(src_key)
+        old_stats = None
+        removed_source = False
+        if isinstance(src_bucket, dict) and old_entry_id in src_bucket:
+            old_stats = src_bucket.pop(old_entry_id)
+            if not src_bucket:
+                data.pop(src_key, None)
+            removed_source = True
+        if not removed_source and not cleared_target:
+            return
+        migrated = False
+        if isinstance(old_stats, dict):
+            expected_id = old_stats.get("identity")
+            moved_tag = self._entry_usage_tag(moved_text) if moved_text is not None else None
+            if not expected_id or moved_tag is None or expected_id == moved_tag:
+                target_bucket = data.setdefault(target_key, {})
+                target_bucket[new_entry_id] = dict(old_stats)
+                migrated = True
+        try:
+            if migrated or cleared_target or usage_path.exists():
+                usage_path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_json(usage_path, {"version": 1, "entries": data}, ensure_ascii=False, indent=2)
+            self._usage_tombstone.clear()
+        except OSError:
+            if removed_source:
+                self._usage_tombstone.add((source_project, old_entry_id))
+            if cleared_target:
+                self._usage_tombstone.add((target_project, new_entry_id))
+            logger.debug("persisting migrated usage stats for moved entry %s failed", old_entry_id, exc_info=True)
 
     @staticmethod
     def _fingerprint_from_texts(
@@ -834,7 +1030,9 @@ class StorageMixin:
             "index_paths": index_paths,
         }
 
-    async def brief_fingerprint(self, project: str | None, *, rules_only: bool = False) -> dict[str, Any]:
+    async def brief_fingerprint(
+        self, project: str | None, *, topic: str | None = None, rules_only: bool = False
+    ) -> dict[str, Any]:
         """Return lightweight content marks for the rules and indexes shown in ``brief()``.
 
         Missing files yield empty scope marks; transient rules read failures
@@ -843,7 +1041,15 @@ class StorageMixin:
         skipped when ``rules_only`` is True, and transient index read failures
         leave ``index_mark`` as ``None`` so readable rules are unaffected.
         """
-        name = project or DEFAULT_PROJECT
+        if project is None or is_stray_scope(project):
+            resolved_topic = (
+                normalize_topic_slug(topic)
+                if topic
+                else (parse_stray_topic(project) or DEFAULT_STRAY_TOPIC)
+            )
+            name = stray_scope(resolved_topic)
+        else:
+            name = project
 
         def work() -> dict[str, Any]:
             paths = self._paths()

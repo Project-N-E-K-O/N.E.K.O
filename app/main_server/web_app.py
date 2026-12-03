@@ -394,6 +394,7 @@ from main_routers.config_router import router as config_router  # noqa
 from main_routers.emote_template_router import router as emote_template_router  # noqa
 from main_routers.proactive_router import router as proactive_router  # noqa
 from main_routers.proactive_feedback_router import router as proactive_feedback_router  # noqa
+from main_routers.self_settings_router import router as self_settings_router  # noqa
 from main_routers.galgame_router import router as galgame_router  # noqa
 from main_routers.widget_mode_router import router as widget_mode_router  # noqa
 from main_routers.icebreaker_router import router as icebreaker_router  # noqa
@@ -406,6 +407,7 @@ from main_routers.model_market_router import router as model_market_router  # no
 from main_routers.music_router import router as music_router  # noqa
 from main_routers.pages_router import router as pages_router  # noqa
 from main_routers.pngtuber_router import router as pngtuber_router  # noqa
+from main_routers.screenshot_router import router as screenshot_router  # noqa
 from main_routers.public_knowledge_router import router as public_knowledge_router  # noqa
 from main_routers.numeric_theater_router import router as numeric_theater_router  # noqa
 from main_routers.storage_location_router import router as storage_location_router  # noqa
@@ -413,7 +415,7 @@ from main_routers.plugin_card_router import router as plugin_card_router  # noqa
 from main_routers.plugin_media_router import router as plugin_media_router  # noqa
 from main_routers.agent_media_router import router as agent_media_router  # noqa
 from main_routers.system_router import router as system_router  # noqa
-from main_routers.theme_studio_router import router as theme_studio_router  # noqa
+from main_routers.theme_packages_router import router as theme_packages_router  # noqa
 from main_routers.tool_router import router as tool_router  # noqa
 from main_routers.vrm_router import router as vrm_router  # noqa
 from main_routers.vmc_router import router as vmc_router  # noqa
@@ -1061,6 +1063,7 @@ app.include_router(config_router)
 app.include_router(emote_template_router)
 app.include_router(proactive_router)
 app.include_router(proactive_feedback_router)
+app.include_router(self_settings_router)
 app.include_router(characters_router)
 app.include_router(live2d_router)
 app.include_router(vrm_router)
@@ -1087,8 +1090,7 @@ app.include_router(agent_router)
 app.include_router(avatar_drop_router)
 app.include_router(avatar_tool_router)
 app.include_router(system_router)
-# Theme Studio is a first-class app feature (was a plugin with its own port).
-app.include_router(theme_studio_router)
+app.include_router(theme_packages_router)
 app.include_router(tool_router)
 app.include_router(music_router)
 app.include_router(galgame_router)
@@ -1099,6 +1101,7 @@ app.include_router(watch_together_router)
 app.include_router(drawing_guess_router)
 app.include_router(card_assist_router)
 app.include_router(capture_router)
+app.include_router(screenshot_router)
 app.include_router(numeric_theater_router)
 from main_routers.theater_market_router import router as theater_market_router
 app.include_router(theater_market_router)

@@ -226,6 +226,15 @@ describe('mergeUses', () => {
     expect(run!.originKind).toBeNull()
   })
 
+  it('adds up the uses each record stands for, reading a missing or invalid count as 1', () => {
+    const counts = (uses: PrivacyUse[]) => mergeUses(uses).map((run) => run.count)
+    expect(counts([use('2', { count: 10 }), use('1', { count: 5 })])).toEqual([15])
+    expect(counts([use('3', { count: 10 }), use('2'), use('1', { count: 5 })])).toEqual([16])
+    expect(counts([use('1', { count: 10 })])).toEqual([10])
+    expect(counts([use('2'), use('1')])).toEqual([2])
+    expect(counts([use('3', { count: 0 }), use('2', { count: -4 }), use('1', { count: 2.5 })])).toEqual([3])
+  })
+
   it('gives each run its own key', () => {
     const runs = mergeUses([use('1'), use('1', { plugin_id: 'diary' }), use('1')])
     expect(new Set(runs.map((run) => run.key)).size).toBe(3)

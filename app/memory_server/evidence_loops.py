@@ -379,10 +379,19 @@ async def _periodic_rebuttal_loop():
             multiple ticks with bounded LLM prompt size per tick; no messages are lost
             (the cursor advances strictly by processed position).
             """
+            from memory.introspection import is_permanently_suppressed
+
             if not review.is_character_periodic_write_admitted(name):
                 return
             try:
-                confirmed = await runtime.reflection_engine.aget_confirmed_reflections(name)
+                raw_confirmed = await runtime.reflection_engine.aget_confirmed_reflections(name)
+                confirmed = [
+                    r for r in (raw_confirmed or [])
+                    if isinstance(r, dict)
+                    and r.get('id')
+                    and not r.get('protected')
+                    and not is_permanently_suppressed(r)
+                ]
                 if not confirmed:
                     # Advance the cursor even without confirmed reflections: otherwise the first new confirmed
                     # reflection causes all user messages accumulated between cursor and now to reach
@@ -392,6 +401,7 @@ async def _periodic_rebuttal_loop():
                     )
                     _rebuttal_clear_failures(name)
                     return
+                confirmed_by_id = {r['id']: r for r in confirmed}
 
                 start_time = await _resolve_rebuttal_start_time(name, now)
                 rows = await runtime.time_manager.aretrieve_original_by_timeframe(
@@ -514,8 +524,21 @@ async def _periodic_rebuttal_loop():
                 for fb in feedbacks:
                     if isinstance(fb, dict) and fb.get('feedback') == 'denied':
                         rid = fb.get('reflection_id')
-                        if rid:
-                            await runtime.reflection_engine.areject_promotion(name, rid)
+                        target = (
+                            confirmed_by_id.get(rid)
+                            if isinstance(rid, str) and rid else None
+                        )
+                        if (
+                            target is None
+                            or target.get('protected')
+                            or is_permanently_suppressed(target)
+                        ):
+                            logger.debug(
+                                f"[Rebuttal] {name}: 跳过未在白名单或受保护/已压制的反思: {rid!r}"
+                            )
+                            continue
+                        rejected = await runtime.reflection_engine.areject_promotion(name, rid)
+                        if rejected:
                             logger.info(f"[Rebuttal] {name}: confirmed 反思被反驳: {rid}")
             except Exception as e:
                 logger.debug(f"[Rebuttal] {name}: 处理失败，跳过: {e}")
@@ -900,11 +923,10 @@ async def _aone_shot_migration_if_needed(lanlan_name: str) -> None:
 
 
 async def _aone_shot_archive_migration_if_needed(lanlan_name: str) -> None:
-    """Migrate legacy flat ``reflections_archive.json`` → sharded directory.
+    """Migrate legacy flat ``reflections_archive.json`` and ``facts_archive.json`` into sharded dirs.
 
-    Idempotent: a sentinel file inside the new dir guards re-runs.
-    Persona had no flat archive predecessor, so only reflection needs
-    migration here.
+    Idempotent: a sentinel file inside each sharded dir guards re-runs.
+    Persona had no flat archive predecessor.
     """
     try:
         await runtime.reflection_engine.aone_shot_archive_migration(lanlan_name)
@@ -913,6 +935,12 @@ async def _aone_shot_archive_migration_if_needed(lanlan_name: str) -> None:
         # allows the legacy file to remain as fallback if migration fails.
         logger.warning(
             f"[Migration] {lanlan_name}: 旧 reflections_archive 分片迁移失败 (非致命): {e}"
+        )
+    try:
+        await runtime.fact_store.aone_shot_archive_migration(lanlan_name)
+    except Exception as e:
+        logger.warning(
+            f"[Migration] {lanlan_name}: 旧 facts_archive 分片迁移失败 (非致命): {e}"
         )
 
 
@@ -1113,6 +1141,9 @@ async def _periodic_archive_sweep_loop():
     it runs at the INTERVAL cadence).
     """
     from memory.evidence import maybe_mark_sub_zero
+    from memory.introspection import is_permanently_suppressed
+    from memory.reflection import REFLECTION_TERMINAL_STATUSES
+    from memory.scopes import SCOPED_PERSONA_PREFIX, is_legacy_private_entry
     await asyncio.sleep(_INITIAL_DELAY_ARCHIVE)
     while True:
         try:
@@ -1126,9 +1157,14 @@ async def _periodic_archive_sweep_loop():
         now = datetime.now()
 
         async def _sweep_one(name: str):
-            """Scan one character's reflections + persona entries.
+            """Scan one character's legacy-private reflections + persona entries.
 
-            For each non-protected entry:
+            Skips protected, user-pinned, permanently suppressed (tombstones),
+            terminal reflections, and non-legacy-private (scoped / malformed)
+            entries — scoped subjects are archived by age via
+            ``_amaybe_sweep_subject_archive``.
+
+            For each eligible entry:
               1. Snapshot-test `maybe_mark_sub_zero` (mutates a COPY so
                  we don't dirty the cache; the real increment + event
                  happen inside `aincrement_sub_zero` under the per-char
@@ -1156,7 +1192,12 @@ async def _periodic_archive_sweep_loop():
                 for r in refls:
                     if not isinstance(r, dict):
                         continue
-                    if r.get('protected'):
+                    if (
+                        r.get('protected')
+                        or is_permanently_suppressed(r)
+                        or r.get('status') in REFLECTION_TERMINAL_STATUSES
+                        or not is_legacy_private_entry(r)
+                    ):
                         continue
                     rid = r.get('id')
                     if not rid:
@@ -1191,10 +1232,17 @@ async def _periodic_archive_sweep_loop():
                 for entity_key, section in list(persona.items()):
                     if not isinstance(section, dict):
                         continue
+                    if isinstance(entity_key, str) and entity_key.startswith(SCOPED_PERSONA_PREFIX):
+                        continue
                     for entry in section.get('facts', []):
                         if not isinstance(entry, dict):
                             continue
-                        if entry.get('protected') or entry.get('user_pinned'):
+                        if (
+                            entry.get('protected')
+                            or entry.get('user_pinned')
+                            or is_permanently_suppressed(entry)
+                            or not is_legacy_private_entry(entry)
+                        ):
                             continue
                         eid = entry.get('id')
                         if not eid:
@@ -1228,6 +1276,15 @@ async def _periodic_archive_sweep_loop():
 
                 # -- Scoped subjects (time-driven, group-memory series 5/7). --
                 await _amaybe_sweep_subject_archive(name, now)
+
+                # -- Aged unabsorbed weak clues (importance < 5, >30 days old). --
+                if runtime.fact_store is not None:
+                    try:
+                        await runtime.fact_store.aarchive_stale_weak_facts(name)
+                    except Exception as e:
+                        logger.debug(
+                            f"[ArchiveSweep] {name}: 超龄弱线索归档失败: {e}"
+                        )
 
                 # ── Star Map 周级主题缓存刷新（7 天 + corpus_hash 门控，零成本跳过） ──
                 await _amaybe_refresh_star_map_labels(name, now)

@@ -7,7 +7,7 @@ import ElementPlus from 'element-plus'
 import words from '@/i18n/power/en-US'
 import type { BoardAsk, BoardCard } from '@/api/console'
 import AskBox from './AskBox.vue'
-import { SETTLE_MS, answerBody, askQuestions, askShape, describeAnswerError, rememberAsks, saysSomething } from './ask'
+import { SETTLE_MS, answerBody, askFacts, askLines, askQuestions, askShape, askSummary, askWhole, describeAnswerError, rememberAsks, saysSomething } from './ask'
 import AskBubble from './colony/AskBubble.vue'
 import ColonyTerritory from './colony/ColonyTerritory.vue'
 import type { ColonyMember } from './colony/ColonyTerritory.vue'
@@ -22,13 +22,16 @@ vi.mock('@/api/console', () => api)
 
 let cleanup: Array<() => void> = []
 async function flush() { for (let i = 0; i < 8; i++) { await Promise.resolve(); await nextTick() } }
-async function mount(component: Component, props: Record<string, unknown> = {}) {
+async function mount(component: Component, props: Record<string, unknown> = {}, extraPowerMessages?: Record<string, unknown>) {
   const container = document.createElement('div')
   document.body.append(container)
   const state = reactive({ props })
   const app = createApp({ render: () => h(component, state.props) })
   app.use(ElementPlus)
-  app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { power: words } } }))
+  const mergedPower = extraPowerMessages
+    ? { ...words, ask: { ...words.ask, ...(extraPowerMessages.ask as Record<string, unknown> | undefined) } }
+    : words
+  app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { power: mergedPower } } }))
   app.mount(container)
   cleanup.push(() => { app.unmount(); container.remove() })
   await flush()
@@ -543,5 +546,153 @@ describe('where the cards are shown', () => {
     // Where the card is one of a list to choose from, it only opens.
     const plain = await mount(FamiliarCard, { card })
     expect(plain.container.querySelector('[data-testid="familiar-ask"]')).toBeNull()
+  })
+})
+
+describe('structured Plan Approval localization, stable value submission, and wording-based permission compatibility', () => {
+  const planApprovalAsk = (over: Partial<BoardAsk> = {}): BoardAsk => ({
+    id: 'q-plan-1',
+    kind: 'questions',
+    plan_approval: true,
+    plan_title: 'Refactor auth',
+    plan_steps: 3,
+    plan_path: 'plans/auth.md',
+    plan_text: '# Plan\n1. Split module\n2. Wire API\n3. Verify',
+    header: 'Plan Approval',
+    header_key: 'agent.ask.planApproval.header',
+    question: 'Plan Approval: Refactor auth (3 steps)',
+    question_key: 'agent.ask.planApproval.titleWithSteps',
+    question_params: { title: 'Refactor auth', steps: 3 },
+    questions: [{
+      id: 'plan_decision',
+      header: 'Plan Approval',
+      header_key: 'agent.ask.planApproval.header',
+      question: 'Plan Approval: Refactor auth (3 steps)',
+      question_key: 'agent.ask.planApproval.titleWithSteps',
+      question_params: { title: 'Refactor auth', steps: 3 },
+      options: [
+        {
+          value: 'approve_keep',
+          label: 'Approve and keep context (Recommended)',
+          label_key: 'agent.ask.planApproval.approveKeepLabel',
+          description: 'Lift the write lock and keep context.',
+          description_key: 'agent.ask.planApproval.approveKeepDesc',
+          role: 'approve',
+        },
+        {
+          value: 'approve_clear',
+          label: 'Approve and clear exploration context',
+          label_key: 'agent.ask.planApproval.approveClearLabel',
+          description: 'Lift the write lock and clear exploration history.',
+          description_key: 'agent.ask.planApproval.approveClearDesc',
+          role: 'approve',
+        },
+        {
+          value: 'revise',
+          label: 'Request revisions',
+          label_key: 'agent.ask.planApproval.reviseLabel',
+          description: 'Keep plan mode active to revise.',
+          description_key: 'agent.ask.planApproval.reviseDesc',
+          role: 'revise',
+        },
+      ],
+    }],
+    ...over,
+  })
+
+  const planLocale = {
+    ask: {
+      planApproval: {
+        header: '方案审批',
+        titleWithSteps: '方案审批：{title}（共 {steps} 步）',
+        titleOnly: '方案审批：{title}',
+        stepsOnly: '方案审批（共 {steps} 步）',
+        fallbackQuestion: '请审核方案：{path}',
+        approveKeepLabel: '批准并保留上下文（推荐）',
+        approveKeepDesc: '解除写锁并沿用当前上下文。',
+        approveClearLabel: '批准并清空上下文',
+        approveClearDesc: '解除写锁并清空探索上下文。',
+        reviseLabel: '要求修改',
+        reviseDesc: '先修改方案。',
+      },
+    },
+  }
+
+  it('maps agent.ask.planApproval.* to power.ask.planApproval.* in AskBox and AskBubble and submits stable option.value', async () => {
+    const answers: unknown[] = []
+    const { container } = await mount(
+      AskBox,
+      { ask: planApprovalAsk(), busy: '', onAnswer: (given: unknown) => answers.push(given) },
+      planLocale,
+    )
+    expect(container.querySelector('strong')?.textContent).toBe('方案审批')
+    expect(container.querySelector('[data-testid="familiar-asked"]')?.textContent).toBe('方案审批：Refactor auth（共 3 步）')
+    const keepBtn = container.querySelector('[data-option="approve_keep"]') as HTMLButtonElement
+    expect(keepBtn).toBeTruthy()
+    expect(keepBtn.textContent).toContain('批准并保留上下文（推荐）')
+    expect(keepBtn.textContent).toContain('解除写锁并沿用当前上下文。')
+    await press(keepBtn)
+    // Submits stable value `approve_keep`, NOT the localized Chinese label!
+    expect(answers).toEqual([{ selected: { 0: ['approve_keep'] }, text: '' }])
+
+    // AskBubble summary also renders localized planApproval text.
+    const bubble = await mount(
+      AskBubble,
+      { ask: planApprovalAsk(), name: 'Planner', busy: '', error: '' },
+      planLocale,
+    )
+    expect(bubble.container.querySelector('[data-testid="bubble-asked"]')?.textContent).toBe('方案审批：Refactor auth（共 3 步）')
+    expect(bubble.container.querySelector('[data-option]')).toBeNull()
+  })
+
+  it('falls back cleanly to English payload copy when power.ask.planApproval keys are absent and keeps value=revise clickable without plan_text', async () => {
+    const answers: unknown[] = []
+    const noRoleNoPlan = planApprovalAsk({
+      plan_text: '',
+      questions: [{
+        ...(planApprovalAsk().questions![0] as Record<string, unknown>),
+        options: ((planApprovalAsk().questions![0] as { options: Array<Record<string, unknown>> }).options)
+          .map(({ role: _role, ...rest }) => rest),
+      }],
+    })
+    const { container } = await mount(
+      AskBox,
+      { ask: noRoleNoPlan, busy: '', onAnswer: (given: unknown) => answers.push(given) },
+      { ask: { planApproval: undefined } },
+    )
+    expect(container.querySelector('strong')?.textContent).toBe('Plan Approval')
+    expect(container.querySelector('[data-testid="familiar-asked"]')?.textContent).toBe('Plan Approval: Refactor auth (3 steps)')
+    expect((container.querySelector('[data-option="approve_keep"]') as HTMLButtonElement).disabled).toBe(true)
+    expect((container.querySelector('[data-option="approve_clear"]') as HTMLButtonElement).disabled).toBe(true)
+    const reviseBtn = container.querySelector('[data-option="revise"]') as HTMLButtonElement
+    expect(reviseBtn.disabled).toBe(false)
+    await press(reviseBtn)
+    expect(answers).toEqual([{ selected: { 0: ['revise'] }, text: '' }])
+  })
+
+  it('remains 100% compatible with structured page_question() permissions (wording/subject*, no lines)', async () => {
+    const structuredPerm: BoardAsk = {
+      id: 'q-perm-new',
+      kind: 'permission',
+      category: 'run_command',
+      options: ['always', 'session', 'once', 'deny'],
+      wording: 'run_command',
+      subject: 'pytest -q',
+      subject_cut: false,
+      line: 'run the command pytest -q',
+      line_cut: false,
+      detail: { command: 'pytest -q', cwd: 'D:/repo', tool: 'bash' },
+    }
+    const i18n = createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { power: words } } })
+    const tr = (key: string, named?: Record<string, unknown>) => (named ? i18n.global.t(key, named) : i18n.global.t(key))
+    const exists = (key: string) => i18n.global.te(key)
+    expect(askWhole(structuredPerm)).toEqual({ kind: 'command', text: 'pytest -q' })
+    expect(askLines(structuredPerm, tr, exists)[0]).toContain('bash')
+    expect(askSummary(structuredPerm, tr, exists)).toContain('pytest -q')
+    expect(askFacts(structuredPerm, tr, exists).some(f => f.name === 'cwd' && f.value === 'D:/repo')).toBe(true)
+
+    const { container } = await mount(AskBox, { ask: structuredPerm, busy: '' })
+    expect(container.querySelector('[data-testid="ask-whole"]')?.textContent).toBe('pytest -q')
+    expect(container.querySelector('[data-choice="once"]')).toBeTruthy()
   })
 })

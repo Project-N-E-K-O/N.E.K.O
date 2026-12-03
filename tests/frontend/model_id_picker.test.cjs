@@ -29,8 +29,8 @@ const ASSIST_PROVIDERS = {
         agent_model: 'free-agent-model',
     },
     openrouter: {
-        conversation_model: 'google/gemini-2.5-flash',
-        vision_model: 'google/gemini-2.5-flash',
+        conversation_model: 'google/gemini-3.5-flash-lite',
+        vision_model: 'google/gemini-3.5-flash-lite',
         memory_model: 'deepseek/deepseek-v4-flash',
         recognition_model: 'qwen/qwen3.5-9b',
         agent_model: 'google/gemini-3.8-flash',
@@ -303,7 +303,7 @@ test('named and custom slots fall back the same way as the backend snapshot', ()
     assert.equal(context.resolveSlotModelState('agent').defaultModelId, 'mimo-v2.6-flash');
 
     setSlot('conversation', 'custom');
-    assert.equal(context.resolveSlotModelState('conversation').defaultModelId, 'google/gemini-2.5-flash');
+    assert.equal(context.resolveSlotModelState('conversation').defaultModelId, 'google/gemini-3.5-flash-lite');
     setSlot('gameMain', 'custom');
     assert.equal(context.resolveSlotModelState('gameMain').defaultModelId, '');
 });
@@ -313,7 +313,7 @@ test('named slot placeholders require a matching nonempty provider endpoint', ()
     setSlot('conversation', 'openai');
     for (const url of ['', 'https://other.example.test/v1', 'https://openai.example.test/V1']) {
         el('conversationModelUrl').value = url;
-        assert.equal(context.resolveSlotModelState('conversation').defaultModelId, 'google/gemini-2.5-flash');
+        assert.equal(context.resolveSlotModelState('conversation').defaultModelId, 'google/gemini-3.5-flash-lite');
     }
     for (const url of ['https://OPENAI.example.test:443/v1/', 'https://openai.example.test/v1']) {
         el('conversationModelUrl').value = url;
@@ -351,7 +351,7 @@ test('game slots mirror or follow the text slots and ignore their own input in f
 
     setSlot('gameMain', 'follow_assist', 'ignored');
     assert.deepEqual(plain(context.resolveSlotModelState('gameMain')), {
-        defaultModelId: 'google/gemini-2.5-flash', acceptsTypedModelId: false, fixedModelProvider: '',
+        defaultModelId: 'google/gemini-3.5-flash-lite', acceptsTypedModelId: false, fixedModelProvider: '',
     });
 
     setSlot('gameSummary', 'follow_core');
@@ -478,7 +478,7 @@ test('realtime and TTS slots only honor typed model IDs outside follow modes', (
 test('placeholders show the model in use and fall back to the original example', () => {
     const { context, el, setSlot, select } = createPickerContext();
     context.refreshModelIdHints();
-    assert.equal(el('conversationModelId').placeholder, '当前使用：google/gemini-2.5-flash');
+    assert.equal(el('conversationModelId').placeholder, '当前使用：google/gemini-3.5-flash-lite');
     assert.equal(el('omniModelId').placeholder, '当前使用：qwen3.8-omni-flash-realtime');
     assert.equal(el('ttsModelId').placeholder, 'e.g., gpt-3.5-turbo');
 

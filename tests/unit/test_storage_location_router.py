@@ -5207,3 +5207,76 @@ def test_v1_catch_up_leaves_a_ledger_and_its_log_in_the_old_root(tmp_path, new_r
     assert response.status_code == 409, response.json()
     assert {_LEDGER, _LEDGER_LOG} <= set(response.json()["remaining_entries"])
     assert _ledger_files(source_root) == pair
+
+
+def _migrate_self_settings_ledger(tmp_path, *, include_wal: bool, include_shm: bool = False):
+    config_manager = _make_real_config_manager(tmp_path)
+    source_root = tmp_path / "legacy-runtime" / "N.E.K.O"
+    target_root = tmp_path / "target-selected" / "N.E.K.O"
+    (source_root / "config").mkdir(parents=True)
+    (source_root / "config" / "characters.json").write_text("original", encoding="utf-8")
+    (source_root / "self_settings_ledger.db").write_bytes(b"self-ledger")
+    if include_wal:
+        (source_root / "self_settings_ledger.db-wal").write_bytes(b"self-wal")
+    if include_shm:
+        (source_root / "self_settings_ledger.db-shm").write_bytes(b"self-shm")
+    create_pending_storage_migration(
+        config_manager,
+        source_root=source_root,
+        target_root=target_root,
+        selection_source="recommended",
+    )
+    result = run_pending_storage_migration(config_manager)
+    assert result["completed"] is True, result
+    return source_root, target_root
+
+
+@pytest.mark.unit
+def test_retained_cleanup_removes_self_settings_ledger_pair_and_shm_cleanly(tmp_path):
+    """Cleaning a retained root removes -wal before .db and clears regenerable -shm in one pass."""
+    source_root, _target_root = _migrate_self_settings_ledger(
+        tmp_path, include_wal=True, include_shm=True
+    )
+
+    response = _cleanup_request(tmp_path, source_root)
+
+    assert response.status_code == 200, response.json()
+    assert not source_root.exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("case", ["late_wal", "modified_wal", "mid_cleanup_wal"])
+def test_retained_cleanup_keeps_ledger_when_nonempty_wal_remains_or_appears(
+    tmp_path, monkeypatch, case
+):
+    """Cleanup must never delete a retained ledger while a non-empty companion WAL remains."""
+    import main_routers.storage_location_router as router_module
+
+    source_root, _target_root = _migrate_self_settings_ledger(
+        tmp_path, include_wal=(case == "modified_wal")
+    )
+    if case == "late_wal":
+        (source_root / "self_settings_ledger.db-wal").write_bytes(b"restored-after-migration")
+    elif case == "modified_wal":
+        (source_root / "self_settings_ledger.db-wal").write_bytes(b"new-uncheckpointed-commits")
+    elif case == "mid_cleanup_wal":
+        original_snapshot = router_module.snapshot_runtime_entry
+
+        def _snapshot_then_wal_appears(path):
+            snap = original_snapshot(path)
+            if path.name.startswith(".neko-cleanup-self_settings_ledger.db-"):
+                (source_root / "self_settings_ledger.db-wal").write_bytes(b"appeared-during-cleanup")
+            return snap
+
+        monkeypatch.setattr(router_module, "snapshot_runtime_entry", _snapshot_then_wal_appears)
+
+    response = _cleanup_request(tmp_path, source_root)
+
+    assert response.status_code == 409, response.json()
+    assert not (source_root / "config").exists()
+    assert (source_root / "self_settings_ledger.db").read_bytes() == b"self-ledger"
+    assert (source_root / "self_settings_ledger.db-wal").stat().st_size > 0
+    assert {"self_settings_ledger.db", "self_settings_ledger.db-wal"} <= set(
+        response.json()["remaining_entries"]
+    )
+    assert not list(source_root.glob(".neko-cleanup-*"))

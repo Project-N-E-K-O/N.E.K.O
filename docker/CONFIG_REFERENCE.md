@@ -70,7 +70,7 @@
 | 豆包（火山方舟）API Key | `assistApiKeyDoubao` | `NEKO_ASSIST_API_KEY_DOUBAO` | `""` |
 | 其余提供商的 Key | `assistApiKeyQwenIntl`、`assistApiKeyDeepseek`、`assistApiKeyGemini`、`assistApiKeyKimi`、`assistApiKeyKimiCode`、`assistApiKeyMinimax`、`assistApiKeyMinimaxIntl`、`assistApiKeyMimo`、`assistApiKeyMimoTokenPlan`、`assistApiKeyElevenlabs`、`assistApiKeyClaude`、`assistApiKeyOpenrouter`、`assistApiKeyOrcarouter`、`assistApiKeyRequesty`、`assistApiKeyOpper`、`assistApiKeyAtlascloud`、`assistApiKeyDoubaoTts`、`assistApiKeyQwenTokenPlan` | -（在 Web UI 里设置或直接编辑文件） | `""` |
 
-- 百炼 API Host（业务空间专属域名）：`assistWorkspaceHostQwen`（`qwen`）、`assistWorkspaceHostQwenIntl`（`qwen_intl`），默认 `""`，在 Web UI 辅助 API 区填写。决策模型 `decision-model-preview` 的原生接口只挂在 `{业务空间 ID}.{地域}.maas.aliyuncs.com` 这类专属域名上（百炼控制台「业务空间管理」页的「API Host」列），目前只有 `cn-beijing` 和 `ap-southeast-1` 两个地域提供；不填或地域不提供时，决策槽位改用该服务商的普通聊天模型。值可以是完整的 API Host（地域取自 Host），也可以只写业务空间 ID（地域随 API Key 所在的聊天端点）；业务空间 ID 和地域都只能是单个域名标签（字母、数字和 `-`，最长 63 个字符），保存时非法值会被拒绝，手改文件写入的非法值在读取时按未填写处理。旧版本保存的 `assistWorkspaceIdQwen` / `assistWorkspaceIdQwenIntl` 在新字段为空时仍会读取，下次保存时改写成新字段。
+- 百炼 API Host（业务空间专属域名）：`assistWorkspaceHostQwen`（`qwen`）、`assistWorkspaceHostQwenIntl`（`qwen_intl`），默认 `""`，在 Web UI 辅助 API 区填写。决策模型 `decision-model` 的原生接口只挂在 `{业务空间 ID}.{地域}.maas.aliyuncs.com` 这类专属域名上（百炼控制台「业务空间管理」页的「API Host」列），目前只有 `cn-beijing` 和 `ap-southeast-1` 两个地域提供；不填或地域不提供时，决策槽位改用该服务商的普通聊天模型。值可以是完整的 API Host（地域取自 Host），也可以只写业务空间 ID（地域随 API Key 所在的聊天端点）；业务空间 ID 和地域都只能是单个域名标签（字母、数字和 `-`，最长 63 个字符），保存时非法值会被拒绝，手改文件写入的非法值在读取时按未填写处理。旧版本保存的 `assistWorkspaceIdQwen` / `assistWorkspaceIdQwenIntl` 在新字段为空时仍会读取，下次保存时改写成新字段。
 - 提供商和字段的对应关系见 `config/api_providers.json` 的 `api_key_registry`；`assistApiKeyMimoTokenPlan` 是 `useMimoTokenPlan` 为 true 时 MiMo 改用的 Key。
 - 当前 `coreApi` / `assistApi` 对应的 Key 字段留空时，运行时改用 `coreApiKey`（值为 `free-access` 时不回退）；其他提供商的 Key 字段不回退。**只做辅助的提供商**（不在 `core_api_providers` 里的键：`silicon`、`kimi`、`kimi_code`、`deepseek`、`doubao`、`minimax`、`minimax_intl`、`mimo`、`claude`、`openrouter`、`orcarouter`、`requesty`、`opper`、`atlascloud`）不可能是 `coreApi`，`coreApiKey` 必然是别家的 Key，所以它们的 Key 字段即使被选为 `assistApi` 也不回退。ElevenLabs、豆包 TTS 这两个字段同样始终不回退。
 - 只做辅助的提供商，文本和 Agent 请求只使用各自的专用字段（如 `assistApiKeyDeepseek`、`assistApiKeyRequesty`），不会借用主服务商的 `coreApiKey`。Docker 仅设置 `NEKO_CORE_API_KEY` 和 `NEKO_ASSIST_API=<只做辅助的提供商>` 不足以使用它们；除上表 entrypoint 支持的几个环境变量外，请在 Web UI 的密钥簿中填写对应 Key，或在持久化的 `core_config.json` 中设置该字段。它们的文本 Key 也不会写入 CosyVoice 使用的 `AUDIO_API_KEY`，音频凭据保留原有默认值和核心 Key 回退逻辑。
@@ -112,7 +112,7 @@
 
 各用途用哪个模型，由当前选中提供商的 profile 决定：`coreApi` 决定实时语音模型（`get_core_config()` 快照里的 `CORE_MODEL`），`assistApi` 决定对话、记忆整理、情感、视觉和 Agent 模型（`CONVERSATION_MODEL`、`MEMORY_MODEL`、`RECOGNITION_MODEL`、`VISION_MODEL`、`AGENT_MODEL`）。各提供商的 profile 来自 `config/api_providers.json`，来源和回退规则见第 5 节。
 
-- `config/model_defaults.py` 的 `DEFAULT_*` 常量是快照的初始值，会被选中提供商 profile 里的同名项覆盖；内置 profile 都带有上面这些模型项。`assistApi` 填了未知值时会先回退到 `qwen` 再覆盖，`coreApi` 没有这层回退：它不是 `core_api_providers` 的键时（例如拼错），`CORE_URL` / `CORE_MODEL` 会停在默认值（`wss://dashscope.aliyuncs.com/api-ws/v1/realtime`、`qwen3-omni-flash-realtime`）。
+- `config/model_defaults.py` 的 `DEFAULT_*` 常量是快照的初始值，会被选中提供商 profile 里的同名项覆盖；内置 profile 都带有上面这些模型项。`assistApi` 填了未知值时会先回退到 `qwen` 再覆盖，`coreApi` 没有这层回退：它不是 `core_api_providers` 的键时（例如拼错），`CORE_URL` / `CORE_MODEL` 会停在默认值（`wss://dashscope.aliyuncs.com/api-ws/v1/realtime`、`qwen3.8-omni-flash-realtime`）。
 - 没有能单独指定某个模型的环境变量。要给某个用途换模型或提供商，用第 7 节的自定义模型配置。
 
 > 历史上的 `ROUTER_MODEL` / `SEMANTIC_MODEL` / `RERANKER_MODEL` /

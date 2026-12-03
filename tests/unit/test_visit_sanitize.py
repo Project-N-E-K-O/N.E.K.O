@@ -46,6 +46,7 @@ from main_logic.visit.sanitize import (
     redact_outbound,
     redact_outbound_boundary,
     redact_outbound_with_spans,
+    sanitize_display_name,
     sanitize_relay_text,
     strip_control_chars,
     wrap_nonce_envelope,
@@ -186,6 +187,14 @@ def test_display_name_impersonating_own_cat_or_system():
     assert neutralize_display_name("系统", **kw) == "Guest AB12CD"
     assert neutralize_display_name("[]|", **kw) == "Guest AB12CD"
     assert neutralize_display_name(None, **kw) == "Guest AB12CD"
+
+
+def test_sanitize_display_name_returns_none_when_empty_or_impersonating():
+    assert sanitize_display_name("小雪", protected_names=["小雪"]) is None
+    assert sanitize_display_name("SYSTEM", protected_names=["小雪"]) is None
+    assert sanitize_display_name("[]|", protected_names=["小雪"]) is None
+    assert sanitize_display_name(None, protected_names=["小雪"]) is None
+    assert sanitize_display_name("  Mimi  ", protected_names=["小雪"]) == "Mimi"
 
 
 def test_display_name_kept_when_not_impersonating():

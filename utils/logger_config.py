@@ -44,10 +44,12 @@ For exe-packaged applications, supporting:
 ╚══════════════════════════════════════════════════════════════════════════╝
 """
 import os
+import re
 import stat
 import sys
 import logging
 import threading
+import urllib.parse
 from collections.abc import Mapping
 from logging.handlers import RotatingFileHandler as _StdlibRotatingFileHandler
 from pathlib import Path
@@ -836,6 +838,41 @@ def setup_logging(app_name=None, service_name=None, log_level=None, silent=False
 # Unified rate-limiting log filter.
 # =============================================================================
 
+# A single quote is a legal URL path character, so it must not end the match:
+# stopping there would leave the query (and any token in it) unredacted.
+_HTTP_REQUEST_URL_RE = re.compile(r'https?://[^\s"<>]+', re.IGNORECASE)
+
+
+def _redact_httpx_url(raw_url: object) -> str:
+    """Strip userinfo and redact all query parameter values from a logged URL."""
+    url_str = str(raw_url)
+    if "@" not in url_str and "?" not in url_str and "#" not in url_str:
+        return url_str
+    try:
+        parts = urllib.parse.urlsplit(url_str)
+    except ValueError:
+        return "<redacted-url>"
+    netloc = parts.netloc
+    if "@" in netloc:
+        _, host_part = netloc.rsplit("@", 1)
+        netloc = f"***@{host_part}"
+    query = parts.query
+    if query:
+        redacted_segments = []
+        for segment in query.split("&"):
+            if not segment:
+                redacted_segments.append("")
+            elif "=" in segment:
+                key, _ = segment.split("=", 1)
+                redacted_segments.append(f"{key}=***")
+            else:
+                # A valueless segment may itself be a bare token (e.g. ?SECRET).
+                redacted_segments.append("***")
+        query = "&".join(redacted_segments)
+    fragment = "***" if parts.fragment else ""
+    return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, query, fragment))
+
+
 class RateLimitedEndpointFilter(logging.Filter):
     """
     Unified rate-limited log filter
@@ -862,7 +899,8 @@ class RateLimitedEndpointFilter(logging.Filter):
                  rate_limited_endpoints: list = None,
                  rate_limit_interval: float = None,
                  rate_limit_message: str = None,
-                 suppressed_on_success_endpoints: list = None):
+                 suppressed_on_success_endpoints: list = None,
+                 redact_request_urls: bool = False):
         """
         Initialize the filter
 
@@ -874,6 +912,10 @@ class RateLimitedEndpointFilter(logging.Filter):
             suppressed_on_success_endpoints: endpoints whose logs are hidden only
                 when the record's status code is 2xx; other statuses, or records
                 without a readable status code, are still shown
+            redact_request_urls: when True, strip userinfo and redact query values
+                from ``HTTP Request:`` records before they are emitted (applied
+                after endpoint matching so query-bearing suppression patterns keep
+                working)
         """
         super().__init__()
         self.suppressed_endpoints = suppressed_endpoints or []
@@ -881,6 +923,7 @@ class RateLimitedEndpointFilter(logging.Filter):
         self.rate_limited_endpoints = rate_limited_endpoints or []
         self.rate_limit_interval = rate_limit_interval or self.DEFAULT_RATE_LIMIT_INTERVAL
         self.rate_limit_message = rate_limit_message or f"(此日志每{int(self.rate_limit_interval)}秒显示一次)"
+        self.redact_request_urls = bool(redact_request_urls)
         
         # Track each endpoint's previous log time.
         self._last_log_times = {}
@@ -896,6 +939,8 @@ class RateLimitedEndpointFilter(logging.Filter):
         
         # Always display WARNING and ERROR logs.
         if record.levelno > logging.INFO:
+            if self.redact_request_urls:
+                self._redact_request_url(record)
             return True
         
         msg = record.getMessage()
@@ -918,13 +963,31 @@ class RateLimitedEndpointFilter(logging.Filter):
                 last_time = self._last_log_times.get(endpoint, 0)
                 if current_time - last_time >= self.rate_limit_interval:
                     self._last_log_times[endpoint] = current_time
+                    if self.redact_request_urls:
+                        self._redact_request_url(record)
                     # Add a rate-limit notice.
                     record.msg = f"{record.msg} {self.rate_limit_message}"
                     return True
                 else:
                     return False
         
+        if self.redact_request_urls:
+            self._redact_request_url(record)
         return True
+
+    @staticmethod
+    def _redact_request_url(record: logging.LogRecord) -> None:
+        """Redact userinfo and query values from httpx ``HTTP Request:`` records."""
+        msg = record.msg
+        if not isinstance(msg, str) or not msg.startswith("HTTP Request:"):
+            return
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 2:
+            record.args = (args[0], _redact_httpx_url(args[1]), *args[2:])
+        elif not args:
+            record.msg = _HTTP_REQUEST_URL_RE.sub(
+                lambda match: _redact_httpx_url(match.group(0)), msg
+            )
 
     @staticmethod
     def _is_success_status(record: logging.LogRecord) -> bool:
@@ -1030,8 +1093,8 @@ MAIN_SERVER_SUPPRESSED_ENDPOINTS = [
     "/api/agent/computer_use/availability",
     "/api/agent/mcp/availability",
     "/api/steam/update-playtime",
-    # Theme Studio loader polls the palette every 1.5 s from every window.
-    "/api/theme_studio/theme.json",
+    # Active appearance renderers poll the current palette from each window.
+    "/api/appearance/theme.json",
     # OAuth callbacks carry short-lived code/state in the query string.  The
     # route handles them, but the raw request target must never reach access logs.
     "/oauth/callback",
@@ -1129,7 +1192,8 @@ def create_httpx_filter() -> RateLimitedEndpointFilter:
         suppressed_endpoints=HTTPX_SUPPRESSED_PATTERNS,
         suppressed_on_success_endpoints=HTTPX_SUPPRESSED_ON_SUCCESS_PATTERNS,
         rate_limited_endpoints=HTTPX_RATE_LIMITED_PATTERNS,
-        rate_limit_interval=15.0
+        rate_limit_interval=15.0,
+        redact_request_urls=True,
     )
 
 

@@ -13,13 +13,18 @@ from config import nekopower_settings
 from config.prompts.prompts_nekopower_builtin import BUILTIN_GROUP_GUIDANCE
 from nekopower.builtin.provider import BuiltinToolProvider
 from nekopower.dsh import profile
-from nekopower.dsh.driver import DshRuntime, _Session
-from nekopower.dsh.host_tools import ON_ANSWERED
+from nekopower.dsh.driver import DshRuntime, _numbers_of, _Session
 from nekopower.runtime.protocol import GatewaySpec, ModelConfig
 from nekopower.runtime.tools.gateway import GatewayClient, GatewayError
 from tests.unit.nekopower.fake_openai_server import FakeOpenAIServer, sse_finish, sse_text, sse_tool_call, sse_usage
 from tests.unit.nekopower.fakes import Recorder, make_spec
 from tests.unit.nekopower.host_fakes import make_host
+
+
+def _accept_queued(runtime: DshRuntime, session: _Session) -> None:
+    texts, session.queue = session.queue, []
+    session.taken = max([session.taken, *_numbers_of(texts)])
+    runtime._accept_device_inputs(session, texts, session.device_browser_context, session.device_browser_track)
 
 
 async def test_device_refresh_does_not_consume_a_new_identical_instruction_or_rewind_epoch(tmp_path, monkeypatch):
@@ -44,13 +49,13 @@ async def test_device_refresh_does_not_consume_a_new_identical_instruction_or_re
 
     monkeypatch.setattr(GatewayClient, "list_tools", list_tools)
     runtime._queue(session, "Open the browser", human=True)
-    await runtime._take_input(session, 0)
+    _accept_queued(runtime, session)
     async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
         first = tasks.create_task(runtime._device_view("process", "dsh", 2, True))
         await entered.wait()
         runtime._queue(session, "Open the browser", human=True)
         runtime._queue(session, "Take a desktop screenshot", human=True)
-        await runtime._take_input(session, 0)
+        _accept_queued(runtime, session)
         stale = tasks.create_task(runtime._device_view("process", "dsh", 1, True))
         release.set()
     assert first.result() == stale.result() == ["browser_navigate_page"]
@@ -64,7 +69,7 @@ async def test_device_refresh_does_not_consume_a_new_identical_instruction_or_re
     assert session.device_intents == {"keyboard_mouse": 3}
     session.device_completed_input = 3
     runtime._queue(session, "Open the browser", human=True)
-    await runtime._take_input(session, 0)
+    _accept_queued(runtime, session)
     runtime._on_local_reply(session.id)
     await runtime._device_view("process", "dsh", 6, True, shown=("keyboard_mouse", "browser"), same_turn=True)
     # A local closing reply settles no new input and preserves the older real receipt.
@@ -74,36 +79,14 @@ async def test_device_refresh_does_not_consume_a_new_identical_instruction_or_re
     assert session.device_intents == {}
 
 
-async def test_device_input_from_wait_activates_only_when_its_answer_is_delivered(tmp_path):
-    runtime = DshRuntime(Recorder(), launch=lambda: pytest.fail("No dsh process is required"))
-    session = _Session(make_spec(tmp_path, gateway=GatewaySpec(url="http://127.0.0.1", token="fixture")),
-                       asyncio.get_running_loop().create_future())
-    session.process = SimpleNamespace(native_device_schemas=True)
-    session.run = asyncio.current_task()
-    session.in_turn = True
-    runtime._sessions[session.id] = session
-    runtime._queue(session, "Open the browser", human=True)
-    callbacks = []
-    context = ON_ANSWERED.set(callbacks)
-    try:
-        for delivered in (False, True):
-            assert await runtime._take_input(session, 0) == ["Open the browser"]
-            assert session.device_intents == {}
-            callbacks.pop()(delivered)
-        assert session.device_intents == {"browser": 1}
-    finally:
-        ON_ANSWERED.reset(context)
-
-
-@pytest.mark.parametrize("late", [False, True], ids=["in_order", "previous_turn_late"])
 @pytest.mark.parametrize(("opening_browser", "older", "newer", "pending"), [
     (True, "Open the browser", "Take a desktop screenshot", {"browser": 1, "keyboard_mouse": 2}),
     (True, "Click OK", "Take a desktop screenshot", {"browser": 1, "keyboard_mouse": 2}),
     (True, "Switch to Notepad", "Continue.", {}),
     (False, "Open the browser", "Switch to Notepad", {"browser": 1}),
 ])
-async def test_wait_receipts_keep_each_inputs_tools_and_the_latest_click_target(
-    tmp_path, late, opening_browser, older, newer, pending,
+async def test_turn_inputs_keep_each_inputs_tools_and_the_latest_click_target(
+    tmp_path, opening_browser, older, newer, pending,
 ):
     runtime = DshRuntime(Recorder(), launch=lambda: pytest.fail("No dsh process is required"))
     gateway = GatewaySpec(url="http://127.0.0.1", token="fixture", opening_browser_context=opening_browser)
@@ -112,29 +95,16 @@ async def test_wait_receipts_keep_each_inputs_tools_and_the_latest_click_target(
     session.run = asyncio.current_task()
     session.in_turn = True
     runtime._sessions[session.id] = session
-    callbacks = []
-    context = ON_ANSWERED.set(callbacks)
-    try:
-        runtime._queue(session, older, human=True)
-        assert await runtime._take_input(session, 0) == [older]
-        earlier = callbacks.pop()
-        if not late:
-            earlier(True)
-        runtime._answers_known(session)
-        session.turns += 1
-        session.runs += 1
-        runtime._queue(session, newer, human=True)
-        assert await runtime._take_input(session, 0) == [newer]
-        callbacks.pop()(True)
-        if late:
-            earlier(True)
-        assert session.device_intents == pending
-        runtime._queue(session, "Click OK", human=True)
-        assert await runtime._take_input(session, 0) == ["Click OK"]
-        callbacks.pop()(True)
-        assert session.device_intents == {**pending, "keyboard_mouse": 3}
-    finally:
-        ON_ANSWERED.reset(context)
+    runtime._queue(session, older, human=True)
+    _accept_queued(runtime, session)
+    session.turns += 1
+    session.runs += 1
+    runtime._queue(session, newer, human=True)
+    _accept_queued(runtime, session)
+    assert session.device_intents == pending
+    runtime._queue(session, "Click OK", human=True)
+    _accept_queued(runtime, session)
+    assert session.device_intents == {**pending, "keyboard_mouse": 3}
 
 
 async def test_compaction_is_reported_once_only_after_the_live_commission_refreshes(tmp_path, monkeypatch):

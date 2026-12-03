@@ -114,6 +114,7 @@ nekopower/task_agent_space
 plugins
 plugin_shared
 plugins.lock.json
+Pictures
 live2d
 vrm
 mmd
@@ -127,6 +128,8 @@ theater
 jukebox
 watch_together
 theme_studio
+self_settings_ledger.db
+self_settings_ledger.db-wal
 character_cards
 card_faces
 runtimes

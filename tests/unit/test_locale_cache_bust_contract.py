@@ -66,11 +66,62 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        # Both sides of the #4318 main merge shipped their own version; keep every one of them.
+        "2026-12-03-gal-curtain-consent",
+        "2026-12-03-i18n-boundary-cleanup-main-merge",
+        "2026-12-03-i18n-boundary-cleanup",
+        "2026-12-03-theme-packages-self-settings-merge",
+        "2026-12-03-theme-package-quad-surface-merge",
+        "2026-12-03-self-settings-ui-main-merge",
+        "2026-12-03-messenger-quad-surface-merge",
+        "2026-12-03-self-settings-ui",
+        "2026-12-02-messenger-cat-role",
+        "2026-12-03-theme-package-preview",
+        "2026-12-02-quad-surface-hud-ball-chat",
+        "2026-12-03-theme-package-settings",
+        "2026-12-02-theme-package-effects",
+        "2026-12-02-theme-package-compatibility",
+        "2026-12-02-private-appearance-shared-experience-merge",
+        "2026-12-02-theme-packages",
+        "2026-12-02-private-appearance-chat-preview-merge",
+        "2026-12-02-shared-experience-copy-main-merge",
+        "2026-12-02-shared-experience-copy",
+        "2026-12-02-chat-message-preview-privacy-merge",
+        "2026-12-01-private-appearance-screenshot-merge",
+        "2026-12-01-appearance-sdk",
+        "2026-12-01-chat-message-preview-quota-merge",
+        "2026-12-01-screenshot-save-privacy-settings",
+        "2026-12-01-screenshot-local-save",
+        "2026-12-01-asr-slot-main-merge",
+        "2026-12-01-chat-message-preview-main-merge",
+        "2026-12-01-theme-studio-device-motion",
+        "2026-12-01-theme-studio-panel-layout",
+        "2026-12-01-theme-studio-panel-v2",
+        "2026-12-01-theme-studio-picker",
+        "2026-12-01-merge-free-agent-quota-pngtuber",
+        "2026-12-01-merge-free-agent-quota-i18n",
+        "2026-12-01-pngtuber-frontend-ui-copy-merge",
+        "2026-11-30-asr-slot-main-merge",
+        "2026-11-30-chat-message-preview-merge",
+        "2026-11-30-chat-message-preview",
         "2026-11-30-frontend-ui-copy-i18n",
+        "2026-11-30-free-agent-quota-unified-copy",
+        "2026-11-30-free-agent-token-quota-main-merge",
+        "2026-11-30-free-agent-token-quota",
+        "2026-11-30-pngtuber-official-main-merge",
+        "2026-11-29-asr-slot-hint-trim",
+        "2026-11-29-asr-slot-tone-hint",
+        "2026-11-29-pngtuber-downloads",
+        "2026-11-29-pngtuber-downloads-main-merge",
+        "2026-11-29-pngtuber-review-fixes",
+        "2026-11-30-pngtuber-builtin-label",
+        "2026-11-30-pngtuber-familiar-main-merge",
+        "2026-11-30-pngtuber-workshop-main-merge",
         "2026-11-30-theme-studio-familiar-levels-merge",
         "2026-11-30-theme-studio-main-merge",
         "2026-11-30-familiar-levels",
         "2026-11-29-theme-studio-audit-gradient-toast",
+        "2026-11-28-asr-slot-settings",
         "2026-11-28-workshop-nekopower-locales-merge",
         "2026-11-28-theme-studio-main-merge",
         "2026-11-28-nekopower-no-capability-removed",
@@ -722,7 +773,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "65f21644c4f09abd974957e86e798b32933eb4bf32706313353e984cc44874bb"
+LOCALE_KEY_SIGNATURE = "46a0c0cefbcabcc9b3c5e886899d997d0a65893ff83676a0850fdfd4a6f47804"
 
 
 _BUMP_INSTRUCTIONS = (

@@ -18,7 +18,7 @@ import json
 from datetime import datetime
 from fastapi import HTTPException
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from utils.language_utils import is_supported_language_code, language_context
 from utils.llm_client import convert_to_messages
 from .runtime import app
@@ -929,6 +929,8 @@ class MemoryTurnContextRequest(BaseModel):
     # When the session that asks began (epoch seconds): facts written since
     # come from a conversation the model still has in context.
     session_started_at: float | None = None
+    # Memories already shown in this session (recalled explicitly or cooling down).
+    exclude_memory_ids: list[str] = Field(default_factory=list)
 
 
 @app.post("/internal/memory/{lanlan_name}/turn_context")
@@ -950,7 +952,14 @@ async def memory_turn_context(lanlan_name: str, req: MemoryTurnContextRequest):
         except (OverflowError, OSError, ValueError):
             started_at = None
     from config.prompts.prompts_memory import _normalize_memory_prompt_lang
+    from config.turn_context_settings import TURN_CONTEXT_MAX_EXCLUDE_MEMORY_IDS
     from memory.turn_context import amemory_turn_context
+
+    exclude_memory_ids = [
+        item.strip()
+        for item in (req.exclude_memory_ids or ())
+        if isinstance(item, str) and item.strip()
+    ][:max(0, int(TURN_CONTEXT_MAX_EXCLUDE_MEMORY_IDS))]
 
     with language_context(resolved_language):
         return await amemory_turn_context(
@@ -963,6 +972,8 @@ async def memory_turn_context(lanlan_name: str, req: MemoryTurnContextRequest):
             budget_ms=max(50, min(int(req.budget_ms or 0), 5000)),
             language=_normalize_memory_prompt_lang(resolved_language),
             session_started_at=started_at,
+            experience_store=getattr(_routes.runtime, "experience_store", None),
+            exclude_memory_ids=exclude_memory_ids,
         )
 
 

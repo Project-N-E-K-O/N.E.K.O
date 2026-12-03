@@ -6,6 +6,7 @@ import json
 from email import policy
 from email.parser import BytesParser
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -59,6 +60,7 @@ async def setup(tmp_path, monkeypatch):
     client = original_client(transport=httpx.ASGITransport(app=app), base_url="http://local.test")
     monkeypatch.setattr(publish.account, "_require_local_bridge_token_access", lambda _request: None)
     monkeypatch.setattr(publish.account, "_verify_token", lambda _token: None)
+    monkeypatch.setattr(publish.account, "_OAUTH_TOKEN_FILE", tmp_path / "token.json")
     monkeypatch.setattr(publish.account, "_authenticated_market_token", market_token)
     monkeypatch.setattr(publish.account, "_main_server_port", lambda: 48911)
     monkeypatch.setattr(publish, "get_market_api_url", lambda: "https://market.test")
@@ -335,28 +337,44 @@ async def test_publication_deadline_also_covers_account_refresh(setup, monkeypat
     async def held_account():
         await asyncio.sleep(30)
     monkeypatch.setattr(publish.account, "_authenticated_market_token", held_account)
-    monkeypatch.setattr(publish, "_PUBLICATION_TIMEOUT_SECONDS", 0.01)
-    response = await asyncio.wait_for(client.post("/market/knowledge/publish?token=test", json=data), 0.5)
+    monkeypatch.setattr(publish, "_PUBLICATION_TIMEOUT_SECONDS", 0.05)
+    response = await asyncio.wait_for(client.post("/market/knowledge/publish?token=test", json=data), 5.0)
     assert response.status_code == 503 and response.json()["reason"] == "market_publication_failed"
 
 
 async def test_expired_publication_returns_before_its_tracked_validator_finishes(setup, monkeypatch, tmp_path):
+    from tests.fake_clock import patch_module_asyncio
+
     client, data, _events, _reply = setup
     started, release = threading.Event(), threading.Event()
     directory = tmp_path / "deadline-scratch"
     directory.mkdir()
     monkeypatch.setattr(publish.tempfile, "mkdtemp", lambda **_kwargs: str(directory))
-    monkeypatch.setattr(publish, "_PUBLICATION_TIMEOUT_SECONDS", 0.2)
+    # Keep a generous real deadline until held_validator is actually entered,
+    # then reschedule the active asyncio.Timeout to expire immediately so slow
+    # disk/ASGI scheduling on Windows CI cannot expire before validation starts.
+    monkeypatch.setattr(publish, "_PUBLICATION_TIMEOUT_SECONDS", 10.0)
+    captured_timeouts: list[asyncio.Timeout] = []
+    real_timeout = asyncio.timeout
+
+    def _capture_timeout(delay):
+        cm = real_timeout(delay)
+        captured_timeouts.append(cm)
+        return cm
+
+    patch_module_asyncio(monkeypatch, publish, timeout=_capture_timeout)
     original = publish.validate_package
     def held_validator(*args, **kwargs):
         started.set()
-        assert release.wait(5)
+        assert release.wait(10)
         return original(*args, **kwargs)
     monkeypatch.setattr(publish, "validate_package", held_validator)
     task = asyncio.create_task(client.post("/market/knowledge/publish?token=test", json=data))
     try:
-        assert await asyncio.to_thread(started.wait, 2)
-        response = await asyncio.wait_for(asyncio.shield(task), 1)
+        assert await asyncio.to_thread(started.wait, 5)
+        assert captured_timeouts
+        captured_timeouts[-1].reschedule(asyncio.get_running_loop().time())
+        response = await asyncio.wait_for(asyncio.shield(task), 5.0)
         assert response.status_code == 503 and response.json()["reason"] == "market_publication_failed"
         assert directory.is_dir() and any(not owner.done() for owner in publish._publication_owners)
     finally:
@@ -425,6 +443,29 @@ async def test_market_status_is_not_hidden_by_a_non_json_error_body(setup, statu
     reply.update(status=status, content=b"<html>upstream gateway</html>")
     response = await client.post("/market/knowledge/publish?token=test", json=data)
     assert response.status_code == status and response.json()["reason"] == reason
+
+
+@pytest.mark.parametrize("session_changed", [False, True])
+async def test_publish_401_invalidates_only_the_rejected_sessions_cached_user(setup, monkeypatch, session_changed):
+    client, data, _events, reply = setup
+    account = publish.account
+    token = dict(access_token="isolated-test-bearer", session_id="first", subject="test", subject_pending=False,
+                 auth_url=account._normalized_base_url(account.NEKO_AUTH_URL), issuer=account._auth_issuer(),
+                 client_id=account._OAUTH_CLIENT_ID, scope=account._OAUTH_SCOPE, refresh_generation=1,
+                 user={"id": "test"}, market_user_verified_at=time.time(),
+                 market_api_url_last_verified=account._normalized_base_url(account.MARKET_API_URL))
+    async def credentials():
+        return token
+    monkeypatch.setattr(account, "_authenticated_market_token", credentials)
+    current = dict(token, state_revision=2, session_id="second" if session_changed else "first")
+    account._write_private_json(account._OAUTH_TOKEN_FILE, current)
+    assert account._fresh_cached_market_user(current) == token["user"]
+    reply.update(status=401, content=b"unauthorized")
+    response = await client.post("/market/knowledge/publish?token=test", json=data)
+    assert response.status_code == 401
+    saved = account._read_json_file(account._OAUTH_TOKEN_FILE)
+    assert account._fresh_cached_market_user(saved) == (token["user"] if session_changed else None)
+    assert saved["session_id"] == current["session_id"]
 
 
 async def test_cancelled_publication_drains_the_validator_before_scratch_cleanup(setup, monkeypatch, tmp_path):

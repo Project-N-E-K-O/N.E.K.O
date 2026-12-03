@@ -366,6 +366,15 @@ SCOPED_HISTORY_PER_MESSAGE_MAX_TOKENS = 500
 # On exceeding the overall cap, distribute remaining budget / remaining messages fairly; charge short
 # messages their actual size and carry savings forward, avoiding greedy ordering starving later bodies.
 SCOPED_HISTORY_BATCH_CONTENT_MAX_TOKENS = 8000
+# Per-message and total conversation token budgets for single-prompt Stage-1 fact extraction
+# (Path A, Path B, single-subject /scoped_history, and OFF-mode fallback). Mirrors the
+# scoped-batch bounds above so an unusually long message or burst window cannot blow past
+# upstream context limits and dead-letter an entire window after repeated retries.
+FACT_EXTRACTION_PER_MESSAGE_MAX_TOKENS = 500
+FACT_EXTRACTION_CONVERSATION_MAX_TOKENS = 8000
+# Token cap for the Path-B {KNOWN_POOL} block (top MAX_KNOWN_POOL_FACTS by importance).
+# Bounds prompt size even when active facts contain verbose text.
+FACT_EXTRACTION_KNOWN_POOL_MAX_TOKENS = 1500
 # Bytes in the one-time segment-header token (token_hex doubles this length in hexadecimal).
 # Prevents members forging [SEGMENT n | speaker: 别人] inside their own messages: the batch template
 # tells the model that headers determine ownership; successful forgery writes to another subject
@@ -550,8 +559,8 @@ HYBRID_RECALL_BM25_THRESHOLD = 0.1       # BM25 below threshold is irrelevant (r
 HYBRID_RECALL_RRF_K = 60                 # RRF constant (k=60, Elastic / OpenSearch default).
 
 # Maximum files retained in recall pool parsing cache (memory.hybrid_recall._POOL_CACHE).
-# Each character uses two files (facts_archive.json + reflections.json), so six keeps about
-# three characters warm simultaneously.
+# Each character uses three files (facts_archive.json + reflections.json +
+# shared_experiences.json), so nine keeps about three characters warm simultaneously.
 #
 # This gate bounds residency of idle characters: without eviction, every recalled character's
 # entire archive stays in memory forever, paying for all installed characters despite usually
@@ -561,7 +570,7 @@ HYBRID_RECALL_RRF_K = 60                 # RRF constant (k=60, Elastic / OpenSea
 # per-recall parsing costs, defeating the cache's purpose. Limiting a single character's total
 # corpus is a separate issue (archive sharding, see #2716).
 # Reducing to two reparses every turn when two characters alternate; don't do that to save tens of MB.
-HYBRID_RECALL_POOL_CACHE_MAX_FILES = 6
+HYBRID_RECALL_POOL_CACHE_MAX_FILES = 9
 
 # Resident-byte cap for decoded recall vectors (memory.hybrid_recall._VEC_CACHE).
 # Each cosine query decodes every candidate's base64-fp16 embedding into
@@ -678,6 +687,18 @@ RECENT_PER_MESSAGE_MAX_TOKENS = 500
   via utils.tokenize.truncate_head_tail_tokens, head=tail=250.
 - Upstream: user/AI original text, normally 30-500 tokens per turn; long pastes can reach several KB.
 - Strategy: retain 250 tokens at each end, replacing the middle with \"…[省略中段]…\"."""
+
+RECENT_MEMO_INPUT_MAX_TOKENS = 1400
+"""Token cap of the previous memo when it is fed back into compression.
+- Purpose: the memo is the first message of the next compression's input. Cut
+  like an ordinary message (RECENT_PER_MESSAGE_MAX_TOKENS, head and tail 250)
+  it lost its middle paragraphs whenever it was longer than 500 tokens, and it
+  may be up to RECENT_SUMMARY_MAX_TOKENS + 100 after a second-pass compression.
+- Upstream: a memo this code wrote (at most 1100 summary tokens plus the
+  "memo from prior conversations" prefix); the slack covers a hand-edited one.
+- Strategy: whole within the cap. Past it, the first five sevenths and the
+  last two sevenths (1000 and 400 tokens): the older content after the divider
+  sits at the end of a memo and must still reach the model."""
 
 RECENT_COMPRESS_INPUT_BUDGET_TOKENS = 8000
 """Per-segment input token budget for best-effort background compression (segmentation threshold).

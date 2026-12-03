@@ -1034,6 +1034,7 @@ async def test_host_follow_free_quota_exhaustion_rejects_before_upstream(http_cl
     response = await http_client.post(PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body())
     assert response.status_code == 429
     assert response.json()["error"]["code"] == "agent_quota_exceeded"
+    assert response.json()["error"]["message"] == "Free agent daily quota exceeded"
     assert setup_gateway.calls == []
 
 
@@ -1306,3 +1307,317 @@ async def test_saved_default_on_disk_reads_through_real_store_and_is_not_sent(
     assert store.read().slots[HOST_SLOT_ID].defaults.model_dump() == {"max_output_tokens": None}
     on_disk = json.loads((tmp_path / CONFIG_FILENAME).read_text(encoding="utf-8"))
     assert "temperature" in on_disk["slots"][HOST_SLOT_ID]["defaults"]
+
+
+def _make_real_quota_cm(tmp_path, monkeypatch, host_config):
+    import utils.config_manager as config_manager
+
+    cm = config_manager.ConfigManager.__new__(config_manager.ConfigManager)
+    cm.config_dir = tmp_path
+    cm.project_config_dir = tmp_path
+    cm.app_name = "N.E.K.O"
+    cm._verbose = False
+    monkeypatch.setattr(cm, "get_model_api_config", lambda model_type: dict(host_config))
+    monkeypatch.setattr(cm, "ensure_config_directory", lambda: None)
+    return cm
+
+
+async def test_free_plugin_gateway_nonstream_and_stream_record_tokens_excluding_cache_and_enforce_cap(
+    http_client, setup_gateway, monkeypatch, tmp_path,
+):
+    import utils.config_manager as config_manager
+
+    host_cfg = {
+        "model": "free-agent-model",
+        "base_url": "https://upstream.test/v1",
+        "api_key": "free-access",
+    }
+    cm = _make_real_quota_cm(tmp_path, monkeypatch, host_cfg)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_limit", 500)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_input_token_limit", 1_500)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_output_token_limit", 1_000)
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda *a, **kw: cm)
+    bind_host_slot(setup_gateway)
+
+    # 1) Non-streaming OpenAI response with StepFun top-level cached_tokens (4,200 cached out of 5,000 prompt => 800 billable).
+    async def nonstream_handler(request):
+        setup_gateway.calls.append(request)
+        return httpx.Response(
+            200,
+            json={
+                **reply(),
+                "usage": {
+                    "prompt_tokens": 5_000,
+                    "cached_tokens": 4_200,
+                    "completion_tokens": 200,
+                    "total_tokens": 5_200,
+                },
+            },
+        )
+
+    setup_gateway.upstream.handler = nonstream_handler
+    resp1 = await http_client.post(PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body())
+    assert resp1.status_code == 200, resp1.text
+    assert len(setup_gateway.calls) == 1
+    status1 = cm.get_agent_quota_status()
+    assert (status1["used"], status1["input_tokens"], status1["output_tokens"]) == (1, 800, 200)
+
+    # 2) Streaming OpenAI SSE with prompt_tokens_details.cached_tokens (3,000 cached out of 3,900 => 900 billable; cumulative 1,700 >= 1,500 cap).
+    sse_payload = (
+        'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"free-agent-model",'
+        '"choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":null}]}\n\n'
+        'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"free-agent-model",'
+        '"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+        'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"free-agent-model",'
+        '"choices":[],"usage":{"prompt_tokens":3900,"completion_tokens":150,"total_tokens":4050,'
+        '"prompt_tokens_details":{"cached_tokens":3000}}}\n\n'
+        "data: [DONE]\n\n"
+    ).encode("utf-8")
+
+    async def stream_handler(request):
+        setup_gateway.calls.append(request)
+        return httpx.Response(200, content=sse_payload, headers={"content-type": "text/event-stream"})
+
+    setup_gateway.upstream.handler = stream_handler
+    resp2 = await http_client.post(
+        PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body(stream=True),
+    )
+    assert resp2.status_code == 200, resp2.text
+    assert "data: [DONE]" in resp2.text
+    assert len(setup_gateway.calls) == 2
+    status2 = cm.get_agent_quota_status()
+    assert (status2["used"], status2["input_tokens"], status2["output_tokens"]) == (2, 1_700, 350)
+    assert status2["exceeded_reason"] == "input_tokens"
+
+    # 3) Next free call is rejected BEFORE upstream with unified 429 agent_quota_exceeded
+    # (never exposing quota dimension or counts).
+    resp3 = await http_client.post(PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body())
+    assert resp3.status_code == 429
+    assert resp3.json()["error"]["code"] == "agent_quota_exceeded"
+    assert resp3.json()["error"]["message"] == "Free agent daily quota exceeded"
+    assert len(setup_gateway.calls) == 2
+
+    # 4) Output-token exhaustion produces the exact same unified 429 message as input-token and request exhaustion.
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_input_token_limit", 100_000)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_output_token_limit", 100)
+    resp4 = await http_client.post(PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body())
+    assert resp4.status_code == 429
+    assert resp4.json()["error"]["code"] == "agent_quota_exceeded"
+    assert resp4.json()["error"]["message"] == "Free agent daily quota exceeded"
+    assert len(setup_gateway.calls) == 2
+
+
+async def test_free_plugin_gateway_anthropic_stream_and_nonstream_exclude_cache_read(
+    http_client, setup_gateway, monkeypatch, tmp_path,
+):
+    import utils.config_manager as config_manager
+
+    host_cfg = {
+        "model": "free-agent-model",
+        "base_url": "https://upstream.test/v1",
+        "api_key": "free-access",
+        "provider_type": "anthropic",
+    }
+    cm = _make_real_quota_cm(tmp_path, monkeypatch, host_cfg)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_limit", 500)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_input_token_limit", 2_000_000)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_output_token_limit", 1_000_000)
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda *a, **kw: cm)
+    bind_host_slot(setup_gateway)
+
+    # 1) Non-streaming Anthropic: input_tokens=300 + cache_creation=200 = 500 billable; cache_read=9000 excluded.
+    async def anthropic_nonstream(request):
+        return httpx.Response(
+            200,
+            json={
+                "id": "msg-1",
+                "type": "message",
+                "role": "assistant",
+                "model": "free-agent-model",
+                "content": [{"type": "text", "text": "hello"}],
+                "stop_reason": "end_turn",
+                "usage": {
+                    "input_tokens": 300,
+                    "cache_creation_input_tokens": 200,
+                    "cache_read_input_tokens": 9_000,
+                    "output_tokens": 80,
+                },
+            },
+        )
+
+    setup_gateway.upstream.handler = anthropic_nonstream
+    resp1 = await http_client.post(PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body())
+    assert resp1.status_code == 200, resp1.text
+    status1 = cm.get_agent_quota_status()
+    assert (status1["used"], status1["input_tokens"], status1["output_tokens"]) == (1, 500, 80)
+
+    # 2) Streaming Anthropic SSE: input_tokens=400 + cache_creation=100 = 500 billable; cache_read=12000 excluded.
+    anthropic_sse = (
+        'event: message_start\n'
+        'data: {"type":"message_start","message":{"id":"msg-2","type":"message","role":"assistant",'
+        '"model":"free-agent-model","content":[],"stop_reason":null,"usage":{'
+        '"input_tokens":400,"cache_creation_input_tokens":100,"cache_read_input_tokens":12000,"output_tokens":0}}}\n\n'
+        'event: content_block_start\n'
+        'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n'
+        'event: content_block_delta\n'
+        'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n'
+        'event: content_block_stop\n'
+        'data: {"type":"content_block_stop","index":0}\n\n'
+        'event: message_delta\n'
+        'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":70}}\n\n'
+        'event: message_stop\n'
+        'data: {"type":"message_stop"}\n\n'
+    ).encode("utf-8")
+
+    async def anthropic_stream(request):
+        return httpx.Response(200, content=anthropic_sse, headers={"content-type": "text/event-stream"})
+
+    setup_gateway.upstream.handler = anthropic_stream
+    resp2 = await http_client.post(
+        PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body(stream=True),
+    )
+    assert resp2.status_code == 200, resp2.text
+    status2 = cm.get_agent_quota_status()
+    assert (status2["used"], status2["input_tokens"], status2["output_tokens"]) == (2, 1_000, 150)
+
+
+async def test_free_plugin_token_exhaustion_falls_back_to_paid_manual_without_metering_paid(
+    http_client, setup_gateway, monkeypatch, tmp_path,
+):
+    import utils.config_manager as config_manager
+
+    host_cfg = {
+        "model": "free-agent-model",
+        "base_url": "https://upstream.test/v1",
+        "api_key": "free-access",
+    }
+    cm = _make_real_quota_cm(tmp_path, monkeypatch, host_cfg)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_output_token_limit", 100)
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda *a, **kw: cm)
+    cm.record_free_daily_tokens(input_tokens=10, output_tokens=150, source="seed")
+
+    bind_host_slot(setup_gateway)
+    setup_gateway.config.slots[HOST_SLOT_ID].fallback_slot_id = SLOT_ID
+
+    async def paid_handler(request):
+        assert request.headers["authorization"] == "Bearer " + SECRET
+        return httpx.Response(
+            200,
+            json={
+                **reply(),
+                "usage": {"prompt_tokens": 9_000, "completion_tokens": 900, "total_tokens": 9_900},
+            },
+        )
+
+    setup_gateway.upstream.handler = paid_handler
+    resp = await http_client.post(PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body())
+    assert resp.status_code == 200, resp.text
+    # Paid backup usage must NOT be added to free quota counters.
+    status = cm.get_agent_quota_status()
+    assert (status["used"], status["input_tokens"], status["output_tokens"]) == (0, 10, 150)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_free_plugin_quota_accounting_past_model_deadline_still_returns_200_and_records_tokens(
+    http_client, setup_gateway, monkeypatch, tmp_path, streaming,
+):
+    """Completed upstream responses must never become 504 when post-attempt quota accounting outlives the model deadline."""
+    import utils.config_manager as config_manager
+
+    host_cfg = {
+        "model": "free-agent-model",
+        "base_url": "https://upstream.test/v1",
+        "api_key": "free-access",
+    }
+    cm = _make_real_quota_cm(tmp_path, monkeypatch, host_cfg)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_limit", 500)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_input_token_limit", 2_000_000)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_output_token_limit", 1_000_000)
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda *a, **kw: cm)
+
+    real_arecord = cm.arecord_free_daily_tokens
+
+    async def slow_arecord(*args, **kwargs):
+        # Deliberately exceed the slot's 0.12s model timeout after upstream already succeeded.
+        await asyncio.sleep(0.18)
+        return await real_arecord(*args, **kwargs)
+
+    monkeypatch.setattr(cm, "arecord_free_daily_tokens", slow_arecord)
+    bind_host_slot(setup_gateway)
+    setup_gateway.config.slots[HOST_SLOT_ID].timeout_seconds = 0.12
+
+    sse_payload = (
+        'data: {"id":"chatcmpl-dl","object":"chat.completion.chunk","created":1,"model":"free-agent-model",'
+        '"choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}]}\n\n'
+        'data: {"id":"chatcmpl-dl","object":"chat.completion.chunk","created":1,"model":"free-agent-model",'
+        '"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+        'data: {"id":"chatcmpl-dl","object":"chat.completion.chunk","created":1,"model":"free-agent-model",'
+        '"choices":[],"usage":{"prompt_tokens":1500,"completion_tokens":250,"total_tokens":1750,'
+        '"prompt_tokens_details":{"cached_tokens":500}}}\n\n'
+        "data: [DONE]\n\n"
+    ).encode("utf-8")
+
+    async def near_deadline_upstream(_request):
+        await asyncio.sleep(0.04)
+        if streaming:
+            return httpx.Response(200, content=sse_payload, headers={"content-type": "text/event-stream"})
+        return httpx.Response(
+            200,
+            json={
+                **reply(),
+                "usage": {
+                    "prompt_tokens": 1_500,
+                    "prompt_tokens_details": {"cached_tokens": 500},
+                    "completion_tokens": 250,
+                    "total_tokens": 1_750,
+                },
+            },
+        )
+
+    setup_gateway.upstream.handler = near_deadline_upstream
+    resp = await http_client.post(
+        PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body(stream=streaming),
+    )
+    assert resp.status_code == 200, resp.text
+    if streaming:
+        assert "data: [DONE]" in resp.text
+    else:
+        assert resp.json()["choices"][0]["message"]["content"] == "hello"
+    status = cm.get_agent_quota_status()
+    assert (status["used"], status["input_tokens"], status["output_tokens"]) == (1, 1_000, 250)
+
+
+async def test_free_plugin_after_attempt_has_independent_bounded_timeout(
+    http_client, setup_gateway, monkeypatch, tmp_path,
+):
+    """A wedged quota hook hits its own bounded timeout without failing or hanging the completed 200 response."""
+    import utils.config_manager as config_manager
+
+    host_cfg = {
+        "model": "free-agent-model",
+        "base_url": "https://upstream.test/v1",
+        "api_key": "free-access",
+    }
+    cm = _make_real_quota_cm(tmp_path, monkeypatch, host_cfg)
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda *a, **kw: cm)
+    monkeypatch.setattr("plugin.server.model_gateway.execution._AFTER_ATTEMPT_TIMEOUT_SECONDS", 0.05)
+
+    async def hung_arecord(*_args, **_kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(cm, "arecord_free_daily_tokens", hung_arecord)
+    bind_host_slot(setup_gateway)
+
+    async def ok_upstream(_request):
+        return httpx.Response(
+            200,
+            json={**reply(), "usage": {"prompt_tokens": 400, "completion_tokens": 60, "total_tokens": 460}},
+        )
+
+    setup_gateway.upstream.handler = ok_upstream
+    resp = await asyncio.wait_for(
+        http_client.post(PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body()),
+        timeout=2.0,
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["choices"][0]["message"]["content"] == "hello"

@@ -97,7 +97,6 @@ import re
 import secrets
 import threading
 import time
-import unicodedata
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
@@ -140,6 +139,15 @@ from config.prompts.prompts_memory import (
     render_pinned_fact_removed_line,
 )
 from memory.temporal import compute_event_timestamps, normalize_event_when
+from memory.text_matching import (
+    extract_mention_keywords,
+    extract_ordered_tokens,
+    extract_spaced_words,
+    is_text_mentioned,
+    is_wide_char as _is_wide,
+    matches_mention_keywords,
+    normalize_mention_text,
+)
 from utils.config_manager import get_config_manager
 from utils.file_utils import atomic_write_json, robust_json_loads
 from utils.logger_config import get_module_logger
@@ -295,43 +303,38 @@ def due_date(entry: Dict[str, Any]) -> str:
 
 
 def _mention_text_key(text: str, stop_names: Optional[List[str]]) -> str:
-    from memory.stop_names import strip_stop_names
-
-    return (strip_stop_names(text, stop_names) if stop_names else text).casefold()
+    return normalize_mention_text(text, stop_names)
 
 
 def _mention_keywords(text: str, stop_names: Optional[List[str]]) -> set[str]:
     """The content pieces of an entry a reply has to repeat to have mentioned it.
 
-    Character pairs for scripts written without spaces (CJK, kana, hangul);
-    whole words of at least ``_MENTION_MIN_WORD_CHARS`` characters for the
-    rest, so that "to", "you" or "не" never count.
+    Delegates to ``memory.text_matching.extract_mention_keywords`` so pinned
+    facts and persona/reflection sniffing share one script-aware rule.
     """
-    keywords: set[str] = set()
-    for run in re.findall(r"\w+", _mention_text_key(text, stop_names)):
-        piece = ""
-        for ch in run + " ":
-            if piece and (_is_wide(ch) != _is_wide(piece[-1]) or ch == " "):
-                if _is_wide(piece[-1]):
-                    keywords.update(piece[i:i + 2] for i in range(len(piece) - 1))
-                elif len(piece) >= _MENTION_MIN_WORD_CHARS:
-                    keywords.add(piece)
-                piece = ""
-            if ch != " ":
-                piece += ch
-    return keywords
+    return extract_mention_keywords(
+        text, stop_names, min_word_chars=_MENTION_MIN_WORD_CHARS,
+    )
 
 
-def _mentions(keywords: set[str], reply_key: str) -> bool:
-    """Whether a reply repeats enough of an entry's content pieces to have brought it up.
+def _mention_spaced_words(text_key: str) -> set[str]:
+    """Whole non-wide words extracted from a normalized reply or entry key."""
+    return extract_spaced_words(text_key)
 
-    At least ``_MENTION_MIN_HITS`` distinct pieces (all of them for an entry
-    with fewer): one shared word ("tomorrow") is small talk, not the matter.
-    """
-    if not keywords:
-        return False
-    hits = sum(1 for keyword in keywords if keyword in reply_key)
-    return hits >= min(_MENTION_MIN_HITS, len(keywords))
+
+def _mentions(
+    keywords: set[str],
+    reply_key: str,
+    *,
+    reply_words: Optional[set[str]] = None,
+) -> bool:
+    """Whether a reply repeats enough of an entry's content pieces to have brought it up."""
+    return matches_mention_keywords(
+        keywords,
+        reply_key,
+        reply_words=reply_words,
+        min_hits=_MENTION_MIN_HITS,
+    )
 
 
 def _mention_cooldown_until(entry: Dict[str, Any]) -> Optional[float]:
@@ -411,11 +414,6 @@ def _quote_key(text: Any) -> str:
     if not isinstance(text, str):
         return ""
     return " ".join(text.strip(_QUOTE_WRAPPING).split()).casefold()
-
-
-def _is_wide(ch: str) -> bool:
-    """CJK, kana, hangul and other full-width characters."""
-    return unicodedata.east_asian_width(ch) in ("W", "F")
 
 
 def _spaced_letter(ch: str) -> bool:
@@ -1121,9 +1119,24 @@ class PinnedFactStore:
             return []
         ts = float(now if now is not None else _now())
         reply_key = _mention_text_key(response_text, stop_names)
+        reply_tokens = extract_ordered_tokens(reply_key)
+        reply_words = {
+            token for token in reply_tokens if token and not _is_wide(token[0])
+        }
         hit = {
             entry["id"]: entry["rev"] for entry in self.get_active(name, now=ts)
-            if _mentions(_mention_keywords(entry["text"], stop_names), reply_key)
+            if ts >= entry["text_at"]
+            and (entry.get("mentioned_at") is None or ts > entry["mentioned_at"])
+            and is_text_mentioned(
+                entry["text"],
+                response_text,
+                stop_names=stop_names,
+                min_word_chars=_MENTION_MIN_WORD_CHARS,
+                min_hits=_MENTION_MIN_HITS,
+                reply_key=reply_key,
+                reply_words=reply_words,
+                reply_tokens=reply_tokens,
+            )
         }
         if not hit:
             return []
@@ -1131,7 +1144,12 @@ class PinnedFactStore:
             facts, history, reviewed_at = self._read_unlocked(name)
             found = []
             for entry in facts:
-                if hit.get(entry["id"]) == entry["rev"] and _is_live(entry, ts):
+                if (
+                    hit.get(entry["id"]) == entry["rev"]
+                    and _is_live(entry, ts)
+                    and ts >= entry["text_at"]
+                    and (entry.get("mentioned_at") is None or ts > entry["mentioned_at"])
+                ):
                     if not _in_mention_cooldown(entry, ts):
                         entry["mention_count"] += 1
                     entry["mentioned_at"] = ts
@@ -1727,9 +1745,9 @@ class PinnedFactStore:
             _, _, _, _, name_mapping, _, _, _, _ = (
                 await self._config_manager.aget_character_data()
             )
-            return (name_mapping or {}).get("human") or "master"
+            return str((name_mapping or {}).get("human") or "").strip()
         except Exception:
-            return "master"
+            return ""
 
     async def _aresolve_with_model(
         self,
@@ -1836,12 +1854,16 @@ class PinnedFactStore:
                     lang, since=_format_moment(noted), text=text,
                 )
             lines.append(f"{index}. {line}")
+        from config.prompts.prompts_memory import get_neutral_human_label
+        from utils.prompt_fence import fence_safe
+
+        resolved_master = (master_name or "").strip() or get_neutral_human_label(lang)
         return _fill_template(get_pinned_fact_resolve_prompt(lang), {
             "LANLAN_NAME": name,
-            "MASTER_NAME": master_name,
+            "MASTER_NAME": resolved_master,
             "TODAY": _format_date(now),
-            "ZONE": zone,
-            "CANDIDATES": "\n".join(lines),
+            "ZONE": fence_safe(zone),
+            "CANDIDATES": fence_safe("\n".join(lines)),
         })
 
     # ── idle-time review ──────────────────────────────────────
@@ -1964,15 +1986,19 @@ class PinnedFactStore:
         newest ones are kept within PINNED_FACT_REVIEW_CONVERSATION_MAX_TOKENS;
         evidence is checked against exactly what the model was shown.
         """
+        from config.prompts.prompts_memory import get_neutral_human_label
+        from utils.prompt_fence import fence_safe
+
         lang = cls._prompt_language([entry["text"] for entry in active])
-        speakers = {"human": master_name, "ai": name}
+        resolved_master = (master_name or "").strip() or get_neutral_human_label(lang)
+        speakers = {"human": resolved_master, "ai": name}
         newest_first = []
         for message in reversed(conversation):
             at = _as_float(message.get("at")) if isinstance(message, dict) else None
             speaker = speakers.get(message.get("role")) if isinstance(message, dict) else None
             raw = message.get("text") if isinstance(message, dict) else None
             text = (
-                truncate_to_tokens(" ".join(raw.split()), PINNED_FACT_REVIEW_MESSAGE_MAX_TOKENS)
+                fence_safe(truncate_to_tokens(" ".join(raw.split()), PINNED_FACT_REVIEW_MESSAGE_MAX_TOKENS))
                 if isinstance(raw, str) else ""
             )
             if at is None or speaker is None or not text:
@@ -1984,9 +2010,9 @@ class PinnedFactStore:
         shown = list(reversed(newest_first[:len(kept)]))
         prompt = _fill_template(get_pinned_fact_review_prompt(lang), {
             "LANLAN_NAME": name,
-            "MASTER_NAME": master_name,
+            "MASTER_NAME": resolved_master,
             "TODAY": _format_date(now),
-            "ZONE": cls._zone_lines(active, lang),
+            "ZONE": fence_safe(cls._zone_lines(active, lang)),
             "CONVERSATION": "\n".join(line for _, _, line in shown),
         })
         return prompt, [{"at": at, "text": text} for at, text, _ in shown]

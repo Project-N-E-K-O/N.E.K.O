@@ -108,20 +108,32 @@ class _OthersTranscript(JsonlSessionStorage):
     def read_whole(self) -> list[SessionEntry]:
         """Return its entries as they stand; the file is not changed.
 
+        Transparently reads gzip-archived cold transcripts (``transcript.jsonl.gz``)
+        when the raw ``transcript.jsonl`` was compressed after 7 days idle.
         Every entry is one line that ends in a newline. A last line
         without one is an entry that was not written whole: left out
         here, unless it is complete JSON all the same. (The session that
         owns the file removes such a fragment itself when it next writes;
         nobody else does.)
         """
-        if not self.path.is_file():
+        from nekopower.runtime.transcript_io import TRANSCRIPT_ARCHIVE_FILE, read_transcript_bytes
+
+        archived_path = self.path.with_name(TRANSCRIPT_ARCHIVE_FILE)
+        if not self.path.parent.is_dir():
             # Before the lock is taken, which would make the directory.
             return []
         with self._locked(exclusive=False):
             try:
-                data = self.path.read_bytes()
+                if self.path.is_file():
+                    data = self.path.read_bytes()
+                elif archived_path.is_file() and not archived_path.is_symlink():
+                    data = read_transcript_bytes(archived_path)
+                else:
+                    return []
             except FileNotFoundError:
                 return []
+            except OSError as exc:
+                raise ValueError(f"compressed transcript unreadable: {exc}") from exc
         lines = data.split(b"\n")
         if lines and lines[-1]:
             try:

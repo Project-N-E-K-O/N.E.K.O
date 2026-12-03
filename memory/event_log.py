@@ -72,7 +72,11 @@ from datetime import datetime, timedelta
 from typing import Callable, Iterable, Iterator, NamedTuple
 
 from utils.config_manager import get_config_manager
-from utils.file_utils import atomic_write_text, atomic_write_json
+from utils.file_utils import (
+    atomic_write_json,
+    atomic_write_text,
+    read_json_tolerating_replace,
+)
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Memory")
@@ -448,10 +452,18 @@ class EventLog:
         """The character directory path, WITHOUT creating it.
 
         _events_path / _sentinel_path go through ensure_character_dir, which
-        makedirs. Compaction must never bring a deleted character's
-        directory back, so it builds every path from this one.
+        makedirs. Compaction and read-only helpers must never bring a deleted
+        character's directory back, so they build every path from this one.
         """
         return os.path.join(str(self._config_manager.memory_dir), name)
+
+    def _events_path_nocreate(self, name: str) -> str:
+        """Return events.ndjson path without creating the character directory."""
+        return os.path.join(self._character_dir_nocreate(name), _EVENTS_FILENAME)
+
+    def _sentinel_path_nocreate(self, name: str) -> str:
+        """Return events_applied.json path without creating the character directory."""
+        return os.path.join(self._character_dir_nocreate(name), _SENTINEL_FILENAME)
 
     def _get_lock(self, name: str) -> threading.Lock:
         if name not in self._locks:
@@ -566,28 +578,32 @@ class EventLog:
         if not os.path.exists(path):
             return []
         records: list[dict] = []
-        for lineno, raw, rec in _iter_journal_lines(path):
-            if rec is None:
-                if raw.strip():
-                    # Line number and length only: a journal line can carry
-                    # an archived entry's full text.
-                    logger.warning(
-                        f"[EventLog] {path} 第 {lineno} 行不是有效事件记录"
-                        f"（长度 {len(raw)}），跳过"
-                    )
-                continue
-            records.append(rec)
+        try:
+            for lineno, raw, rec in _iter_journal_lines(path):
+                if rec is None:
+                    if raw.strip():
+                        # Line number and length only: a journal line can carry
+                        # an archived entry's full text.
+                        logger.warning(
+                            f"[EventLog] {path} 第 {lineno} 行不是有效事件记录"
+                            f"（长度 {len(raw)}），跳过"
+                        )
+                    continue
+                records.append(rec)
+        except FileNotFoundError:
+            return []
         return records
 
     def read_since(self, name: str, after_event_id: str | None) -> list[dict]:
         """Return events after the sentinel, in file-position order.
 
-        If after_event_id is None or not found in the current body, return
-        ALL records (safe default per RFC §3.5 -- apply handlers are
-        idempotent). Compaction never removes the sentinel's own line, so
-        "not found" means the sentinel and the journal disagree for some
-        other reason (hand edits, a restore that brought back only one of
-        the two files); every record in the body is then treated as unapplied.
+        Never creates the character directory. If after_event_id is None or
+        not found in the current body, return ALL records (safe default per
+        RFC §3.5 -- apply handlers are idempotent). Compaction never removes
+        the sentinel's own line, so "not found" means the sentinel and the
+        journal disagree for some other reason (hand edits, a restore that
+        brought back only one of the two files); every record in the body is
+        then treated as unapplied.
 
         The tail is returned whole. The Reconciler cuts it, a full replay
         included, at the newest ``memory.snapshot_restored`` record once
@@ -596,7 +612,7 @@ class EventLog:
         a state that no longer exists.
         """
         with self._get_lock(name):
-            records = self._read_all_records(self._events_path(name))
+            records = self._read_all_records(self._events_path_nocreate(name))
         if after_event_id is not None:
             for i, rec in enumerate(records):
                 if rec.get('event_id') == after_event_id:
@@ -611,14 +627,20 @@ class EventLog:
         return records
 
     def read_sentinel(self, name: str) -> str | None:
-        """Load last_applied_event_id from sentinel file. Safe defaults per RFC §3.5."""
-        path = self._sentinel_path(name)
-        if not os.path.exists(path):
-            return None
+        """Load last_applied_event_id from sentinel file. Safe defaults per RFC §3.5.
+
+        Never creates the character directory. Retries transient Windows
+        atomic-replace/AV sharing errors via ``read_json_tolerating_replace``.
+        Missing or corrupt JSON degrades to ``None``; persistent non-missing
+        ``OSError`` propagates so callers do not confuse a locked sentinel with
+        an absent one.
+        """
+        path = self._sentinel_path_nocreate(name)
         try:
-            with open(path, encoding='utf-8') as f:
-                data = json.load(f)
-        except (json.JSONDecodeError, OSError) as e:
+            data = read_json_tolerating_replace(path)
+        except FileNotFoundError:
+            return None
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
             logger.warning(f"[EventLog] {name}: sentinel 读取失败 {e}；视作 null")
             return None
         if not isinstance(data, dict):

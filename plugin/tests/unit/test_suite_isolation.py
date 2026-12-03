@@ -141,3 +141,17 @@ def test_plugin_pytest_ini_does_not_hardcode_relative_basetemp():
     parser.read(ini_path, encoding="utf-8")
     addopts = parser.get("pytest", "addopts", fallback="")
     assert "--basetemp" not in addopts
+
+
+def test_plugin_pytest_ini_cache_dir_has_no_parent_traversal():
+    """pytest >= 9.2 rejects cache_dir paths containing `..`."""
+    import configparser
+    from pathlib import Path, PurePosixPath, PureWindowsPath
+
+    ini_path = Path(__file__).resolve().parents[1] / "pytest.ini"
+    parser = configparser.ConfigParser()
+    parser.read(ini_path, encoding="utf-8")
+    cache_dir = parser.get("pytest", "cache_dir", fallback="").strip()
+    assert cache_dir, "plugin/tests/pytest.ini should configure cache_dir"
+    assert ".." not in PurePosixPath(cache_dir).parts
+    assert ".." not in PureWindowsPath(cache_dir).parts

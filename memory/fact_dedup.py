@@ -79,7 +79,9 @@ from typing import TYPE_CHECKING
 
 from memory.facts import (
     _fact_scoped_identity,
+    _readable_fact_id,
     _speaker_trust_fact_id,
+    iter_near_dup_pending,
     safe_importance,
     safe_int_field,
 )
@@ -224,10 +226,14 @@ def _pair_can_share_dedup(first: dict, second: dict) -> bool:
 
 
 def _find_queued_fact(
-    rows_by_id: dict[object, list[dict]], item: dict, side: str,
+    rows_by_id: dict[str, list[dict]], item: dict, side: str,
 ) -> dict | None:
     """Resolve a queued id to exactly one row in the queued scope."""
-    rows = rows_by_id.get(item.get(f'{side}_id'), [])
+    fid = _readable_fact_id({'id': item.get(f'{side}_id')})
+    if fid is None:
+        return None
+    typed_id = _speaker_trust_fact_id(fid)
+    rows = rows_by_id.get(typed_id, [])
     identity_fields = (
         item.get(f'{side}_subject_kind'),
         item.get(f'{side}_subject_id'),
@@ -235,7 +241,7 @@ def _find_queued_fact(
     )
     if all(value is not None for value in identity_fields):
         expected = (
-            _speaker_trust_fact_id(item.get(f'{side}_id')),
+            typed_id,
             *identity_fields,
         )
         rows = [row for row in rows if _fact_scoped_identity(row) == expected]
@@ -444,12 +450,12 @@ class FactDedupResolver:
                 p.get('subject_key') is not None or p.get('scope') is not None
                 for p in pairs
             )
-            live_facts_by_id: dict[object, list[dict]] = {}
+            live_facts_by_id: dict[str, list[dict]] = {}
             if has_scoped_pairs or on_persisted is not None:
                 live_facts = await self._fact_store.aload_facts(name)
                 for row in live_facts:
-                    if isinstance(row, dict) and row.get('id') is not None:
-                        live_facts_by_id.setdefault(row.get('id'), []).append(row)
+                    if isinstance(row, dict) and (fid := _readable_fact_id(row)) is not None:
+                        live_facts_by_id.setdefault(_speaker_trust_fact_id(fid), []).append(row)
             existing = await self.aload_pending(name)
             # Scrub plaintext residue from old-schema entries. Even with no new pairs due to
             # complete deduplication, rewrite queues whenever scrub changes content;
@@ -482,7 +488,13 @@ class FactDedupResolver:
                 )
                 if (
                     key in existing_keys
-                    or (on_persisted is not None and (pair_rows[0] or {}).get('_near_dup_pending', {}).get('existing_id') != p.get('existing_id'))
+                    or (
+                        on_persisted is not None
+                        and not any(
+                            entry.get('existing_id') == p.get('existing_id')
+                            for entry in iter_near_dup_pending(pair_rows[0])
+                        )
+                    )
                     or key[0] is None
                     or key[1] is None
                     or self._fact_store._subject_forget_fields_are_active(
@@ -597,35 +609,37 @@ class FactDedupResolver:
                     )
                 facts = facts_data
             subject_fact_ids = {
-                row.get('id')
+                _speaker_trust_fact_id(fid)
                 for row in facts
                 if (
                     isinstance(row, dict)
-                    and row.get('id')
+                    and (fid := _readable_fact_id(row)) is not None
                     and entry_matches_subject(row, memory_subject)
                 )
             }
+            from memory.archive_shards import read_fact_archive_sync
+
             archive_path = self._fact_store._facts_archive_path(name)
-            if await asyncio.to_thread(os.path.exists, archive_path):
-                try:
-                    archive_data = await read_json_async(archive_path)
-                except (json.JSONDecodeError, OSError) as exc:
-                    raise RuntimeError(
-                        f"facts_archive unreadable during dedup forget: {exc}"
-                    ) from exc
-                if not isinstance(archive_data, list):
-                    raise RuntimeError(
-                        "facts_archive is not a list during dedup forget"
-                    )
-                subject_fact_ids.update(
-                    row.get('id')
-                    for row in archive_data
-                    if (
-                        isinstance(row, dict)
-                        and row.get('id')
-                        and entry_matches_subject(row, memory_subject)
-                    )
+            try:
+                archive_data = await asyncio.to_thread(
+                    read_fact_archive_sync,
+                    self._fact_store._character_dir(name),
+                    strict=True,
+                    legacy_path=archive_path,
                 )
+            except RuntimeError as exc:
+                raise RuntimeError(
+                    f"facts_archive unreadable during dedup forget: {exc}"
+                ) from exc
+            subject_fact_ids.update(
+                _speaker_trust_fact_id(fid)
+                for row in archive_data
+                if (
+                    isinstance(row, dict)
+                    and (fid := _readable_fact_id(row)) is not None
+                    and entry_matches_subject(row, memory_subject)
+                )
+            )
             from memory import cold_store
             try:
                 cold_stubs = await cold_store.astatus(
@@ -636,8 +650,13 @@ class FactDedupResolver:
                     f"cold facts unreadable during dedup forget: {exc}"
                 ) from exc
             subject_fact_ids.update(
-                row.get('id') for row in cold_stubs
-                if row.get('id') and entry_matches_subject(row, memory_subject)
+                _speaker_trust_fact_id(fid)
+                for row in cold_stubs
+                if (
+                    isinstance(row, dict)
+                    and (fid := _readable_fact_id(row)) is not None
+                    and entry_matches_subject(row, memory_subject)
+                )
             )
 
             def _matches(item: object) -> bool:
@@ -648,9 +667,11 @@ class FactDedupResolver:
                     and item.get('scope') == memory_subject.scope
                 ):
                     return True
-                return bool(subject_fact_ids.intersection({
-                    item.get('candidate_id'), item.get('existing_id'),
-                }))
+                for raw_id in (item.get('candidate_id'), item.get('existing_id')):
+                    fid = _readable_fact_id({'id': raw_id})
+                    if fid is not None and _speaker_trust_fact_id(fid) in subject_fact_ids:
+                        return True
+                return False
 
             kept: list = []
             scrubbed = False
@@ -933,10 +954,10 @@ class FactDedupResolver:
         from memory.scopes import subject_from_entry
 
         rows = await self._fact_store.aload_facts(name)
-        facts_by_id: dict[object, list[dict]] = {}
+        facts_by_id: dict[str, list[dict]] = {}
         for row in rows:
-            if isinstance(row, dict) and row.get('id') is not None:
-                facts_by_id.setdefault(row.get('id'), []).append(row)
+            if isinstance(row, dict) and (fid := _readable_fact_id(row)) is not None:
+                facts_by_id.setdefault(_speaker_trust_fact_id(fid), []).append(row)
 
         def _classify_domain(it: dict) -> tuple | None:
             if 'subject_key' in it:
@@ -1072,15 +1093,19 @@ class FactDedupResolver:
                 zip(batch, batch_texts)
             )
         )
-        prompt = (
+        from utils.prompt_fence import fence_safe, render_prompt_template
+
+        prompt = render_prompt_template(
             get_fact_dedup_prompt(
                 _detect_fact_dedup_prompt_language(
                     self._locale_text(batch_texts),
                     ui_language=prompt_ui_language,
                 )
-            )
-            .replace('{PAIRS}', pairs_text)
-            .replace('{COUNT}', str(len(batch)))
+            ),
+            {
+                'PAIRS': fence_safe(pairs_text),
+                'COUNT': str(len(batch)),
+            },
         )
 
         try:
@@ -1286,10 +1311,10 @@ class FactDedupResolver:
         # archive transaction validates the original survivor snapshots and
         # publishes these copies only after it owns the persistence lock.
         facts = [dict(f) if isinstance(f, dict) else f for f in live_facts]
-        rows_by_id: dict[object, list[dict]] = {}
+        rows_by_id: dict[str, list[dict]] = {}
         for fact in facts:
-            if isinstance(fact, dict) and fact.get('id') is not None:
-                rows_by_id.setdefault(fact.get('id'), []).append(fact)
+            if isinstance(fact, dict) and (fid := _readable_fact_id(fact)) is not None:
+                rows_by_id.setdefault(_speaker_trust_fact_id(fid), []).append(fact)
         originals_by_identity = {
             identity: dict(fact)
             for fact in live_facts
@@ -1438,6 +1463,31 @@ class FactDedupResolver:
                 )
                 action = 'replace'
 
+            # Private-chat source trust guard (aligned with legacy_dedup and
+            # exact-dedup monotonic upgrade): an ai_disclosure must never
+            # overwrite a higher-trust user_observation via replace.
+            from memory.scopes import is_legacy_private_entry
+            cand_source = cand.get('source') or 'user_observation'
+            exist_source = existing.get('source') or 'user_observation'
+            is_private_pair = (
+                is_legacy_private_entry(existing)
+                and is_legacy_private_entry(cand)
+            )
+            source_trust_protected = False
+            if (
+                preference is None
+                and is_private_pair
+                and action == 'replace'
+                and exist_source == 'user_observation'
+                and cand_source == 'ai_disclosure'
+            ):
+                logger.info(
+                    "[FactDedup] %s: source 信任保护保留 user_observation existing=%s，覆盖 ai_disclosure replace=%s",
+                    name, exist_id, cand_id,
+                )
+                action = 'merge'
+                source_trust_protected = True
+
             def _fold_survivor_provenance(
                 survivor: dict, absorbed: dict,
             ) -> None:
@@ -1494,6 +1544,12 @@ class FactDedupResolver:
                 processed_pairs.add(pair_key)
                 applied += 1
                 continue
+            if action == 'merge' and cand_identity in mutated_survivor_identities:
+                logger.info(
+                    "[FactDedup] %s: 延后链式合并 cand=%s exist=%s (候选项在本批已作为存活方被更新，留待下轮仲裁)",
+                    name, cand_id, exist_id,
+                )
+                continue
             if action == 'merge':
                 # Bump importance and record provenance on the existing
                 # row, then schedule the candidate for removal. The
@@ -1503,15 +1559,84 @@ class FactDedupResolver:
                 if cand_id not in merged:
                     merged.append(cand_id)
                 existing['merged_from_ids'] = merged
-                if preference != 'old':
-                    cur_imp = safe_importance(existing)
-                    existing['importance'] = min(10, cur_imp + 1)
+                cur_imp = safe_importance(existing)
+                ai_merges_into_user = (
+                    is_private_pair
+                    and exist_source == 'user_observation'
+                    and cand_source == 'ai_disclosure'
+                )
+                if preference != 'old' and not source_trust_protected and not ai_merges_into_user:
+                    bumped = min(10, cur_imp + 1)
+                    if (
+                        is_private_pair
+                        and cand_source == 'user_observation'
+                        and bumped < 5
+                        and safe_importance(cand, 5) >= 5
+                    ):
+                        # A user statement with importance >= 5 merged into a weak clue (< 4)
+                        # must graduate the survivor out of the weak-clue / skip-Stage-2 band.
+                        bumped = safe_importance(cand, 5)
+                    existing['importance'] = min(10, bumped)
                 # A trust-arbitrated correction is replacement semantics even
                 # when the surviving side is represented by ``merge``.  The
                 # rejected contradiction is not corroborating provenance;
                 # keep the selected winner attributable for later disputes.
-                if preference != 'old':
+                if preference != 'old' and not source_trust_protected:
                     _fold_survivor_provenance(existing, cand)
+                    if is_private_pair:
+                        from memory.long_term_sync import merge_fact_source_evidence
+                        cand_proof = {
+                            k: cand[k]
+                            for k in ('source_message_ids', 'source_created_at')
+                            if k in cand
+                        }
+                        # A user candidate only still needs Stage-2 if it was never
+                        # judged (either signal_processed=False, or skipped as a weak
+                        # clue with importance < 5). If Path A already judged cand
+                        # (importance >= 5 and signal_processed=True) before idle dedup,
+                        # do not reopen Stage-2 on the survivor and double-count signals.
+                        cand_needs_stage2 = (
+                            not cand.get('signal_processed', False)
+                            or safe_importance(cand, 5) < 5
+                        )
+                        if exist_source == 'ai_disclosure' and cand_source == 'user_observation':
+                            # User paraphrase corroborated an earlier AI disclosure:
+                            # monotonically upgrade to user_observation, replace AI
+                            # message citations with the user's proof (or clear if none),
+                            # and reopen Stage-2 only when cand has not been judged yet.
+                            existing['source'] = 'user_observation'
+                            existing.pop('source_message_ids', None)
+                            existing.pop('source_created_at', None)
+                            if cand_proof.get('source_message_ids'):
+                                existing.update(merge_fact_source_evidence({}, cand_proof))
+                            if (
+                                cand_needs_stage2
+                                and safe_importance(existing, 5) >= 5
+                                and not isinstance(existing.get('external_import'), dict)
+                                and not isinstance(cand.get('external_import'), dict)
+                            ):
+                                existing['signal_processed'] = False
+                        else:
+                            if cand_proof.get('source_message_ids') and (
+                                cand_source == 'user_observation'
+                                or exist_source == 'ai_disclosure'
+                            ):
+                                merged_proof = merge_fact_source_evidence(existing, cand_proof)
+                                existing.pop('source_created_at', None)
+                                existing.update(merged_proof)
+                            # Weak clue (importance < 5) graduated to >= 5 via user corroboration:
+                            # reopen Stage-2 for private non-imported user_observation facts only
+                            # when the corroborating candidate has not already been judged.
+                            if (
+                                exist_source == 'user_observation'
+                                and cand_source == 'user_observation'
+                                and cand_needs_stage2
+                                and cur_imp < 5
+                                and safe_importance(existing, 5) >= 5
+                                and not isinstance(existing.get('external_import'), dict)
+                                and not isinstance(cand.get('external_import'), dict)
+                            ):
+                                existing['signal_processed'] = False
                 mutated_survivor_identities.add(exist_identity)
                 identities_to_remove.add(cand_identity)
                 archive_specs[cand_identity] = {
@@ -1533,10 +1658,18 @@ class FactDedupResolver:
                 cand['merged_from_ids'] = merged
                 # Importance: max of the two so a "replace" doesn't
                 # silently demote a high-importance row.
+                cur = safe_importance(cand)
                 if preference != 'new':
-                    cur = safe_importance(cand)
                     old = safe_importance(existing)
                     cand['importance'] = max(cur, old)
+                if (
+                    is_private_pair
+                    and cand_source == 'user_observation'
+                    and cur < 5
+                    and safe_importance(cand, 5) >= 5
+                    and not isinstance(cand.get('external_import'), dict)
+                ):
+                    cand['signal_processed'] = False
                 # ``replace`` selects the candidate assertion rather than
                 # corroborating it with the rejected row. Keep the selected
                 # author's provenance; the loser remains traceable through

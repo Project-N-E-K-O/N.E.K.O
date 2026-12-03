@@ -375,7 +375,6 @@ from .runtime import (  # noqa: F401
     _build_game_recent_history_messages,
     _reset_game_session_text_history_for_turn,
     _normalize_quick_lines,
-    _get_badminton_quick_lines_fallback,
     _public_route_state,
     _game_route_stale_session_response,
     _game_route_closed_session_response,
