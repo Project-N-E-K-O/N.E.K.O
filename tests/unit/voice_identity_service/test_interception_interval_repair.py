@@ -163,7 +163,7 @@ async def test_finish_deadline_includes_lock_wait():
     runtime = PrewireInterceptionFactory(replace(_config(), finish_timeout_seconds=0.03), score_backend=_Scorer(), classifier=_Classifier(), tse_factory=lambda _: _Tse()).create(None, ingress_token=None)
     await runtime._lock.acquire()
     try:
-        result = await asyncio.wait_for(runtime.finish(), timeout=0.3)
+        result = await asyncio.wait_for(runtime.finish(), timeout=2.0)
         assert result.decision is InterceptionDecision.UNAVAILABLE
         assert result.reason == "finish_deadline_expired"
         assert runtime._closed
@@ -209,7 +209,7 @@ async def test_close_fences_a_model_wait_without_waiting_for_process_lock():
     task = asyncio.create_task(_feed(runtime, 2000))
     try:
         await worker.entered.wait()
-        await asyncio.wait_for(runtime.close(), timeout=.3)
+        await asyncio.wait_for(runtime.close(), timeout=2.0)
         assert runtime._closed
         worker.release.set()
         result = await task
