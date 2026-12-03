@@ -218,13 +218,27 @@ def test_alias_unify_merges_variants_and_rejects_fabricated_or_cyclic_titles():
     raw_llm = {
         "groups": [
             {"canonical": "星海工坊", "aliases": ["Starlight Craft", "幻觉游戏名"]},
-            {"canonical": "方块大陆", "aliases": ["星海工坊"]},  # cycle attempt / unrelated swap
         ]
     }
     # Deterministic variant merge + validated LLM alias merge without accepting "幻觉游戏名".
     mapped = legacy_ingame_cleanup.apply_alias_map(titles, raw_llm)
     assert "幻觉游戏名" not in mapped.values()
-    assert mapped["Starlight Craft"] == mapped["Starlight Craft (星海工坊)"]
+    assert mapped["Starlight Craft"] == "星海工坊"
+    assert mapped["Starlight Craft (星海工坊)"] == "星海工坊"
+    assert mapped["方块大陆"] == "方块大陆"
+
+    # Genuine back-edge cycle (Alpha <-> Beta) still resolves safely without infinite loop.
+    cyclic = legacy_ingame_cleanup.apply_alias_map(
+        ["Alpha", "Beta"],
+        {
+            "groups": [
+                {"canonical": "Alpha", "aliases": ["Beta"]},
+                {"canonical": "Beta", "aliases": ["Alpha"]},
+            ]
+        },
+    )
+    assert set(cyclic.values()) <= {"Alpha", "Beta"}
+    assert len(set(cyclic.values())) == 1
 
 
 @pytest.mark.asyncio
@@ -1333,3 +1347,393 @@ async def test_embedding_warmup_prioritizes_newly_written_legacy_card_past_backl
     assert is_cached_embedding_valid(tail_card, tail_card["text"], "fake-emb-v1:2") is True
     assert sum(1 for i in range(35) if cards[f"watch:old-{i}"]["embedding_model_id"] == "fake-emb-v1:2") == 31
     assert cards["watch:old-34"]["embedding"] is None
+
+
+# ── Regression tests for CodeRabbit PR #4427 review findings ───────────────────────────
+
+
+def test_parenthetical_sequel_number_mismatch_stays_distinct():
+    titles = ["星海工坊 (Starlight Craft)", "星海工坊 (Starlight Craft 2)"]
+    mapped = legacy_ingame_cleanup.pre_merge_compatible_titles(titles)
+    assert mapped["星海工坊 (Starlight Craft)"] != mapped["星海工坊 (Starlight Craft 2)"]
+
+    # Sequel numbers present identically on BOTH sides still merge with monolingual alias.
+    same_sequel = legacy_ingame_cleanup.pre_merge_compatible_titles(
+        ["星海工坊 2 (Starlight Craft 2)", "Starlight Craft 2"],
+    )
+    assert len(set(same_sequel.values())) == 1
+
+
+def test_same_day_uniqueness_considers_explicit_game_in_keep_row_without_false_conflict_on_non_game():
+    day_conflict = "2026-11-08T10:00:00"
+    day_clean = "2026-11-09T10:00:00"
+    batch = [
+        _fact("c0", "旅人在《星海工坊》挖矿", created=day_conflict),
+        _fact("c1", "旅人最近在玩《方块大陆》", created=day_conflict),
+        _fact("c2", "旅人在游戏里掉了三格血", created=day_conflict),
+        _fact("ok0", "旅人在《星海工坊》修桥", created=day_clean),
+        _fact("ok1", "旅人晚上看了《三体》电影", created=day_clean),
+        _fact("ok2", "旅人在游戏里收了一箱矿石", created=day_clean),
+    ]
+    raw = [
+        {"index": 0, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False},
+        {"index": 1, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
+        {"index": 2, "action": "archive_cold", "title": "星海工坊", "title_source": "same_day_context", "unknown_title": False},
+        {"index": 3, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False},
+        {"index": 4, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
+        {"index": 5, "action": "archive_cold", "title": "星海工坊", "title_source": "same_day_context", "unknown_title": False},
+    ]
+    out = legacy_ingame_cleanup.validate_batch_decisions(batch, raw)
+    assert out is not None
+    assert out["c2"]["action"] == "keep" and out["c2"]["unknown_title"] is True
+    assert out["ok2"]["action"] == "archive_cold" and out["ok2"]["title"] == "星海工坊"
+
+
+def test_dedupe_card_fields_preserves_reaction_extending_summary_sentence():
+    summary, reaction = legacy_ingame_cleanup.dedupe_card_fields(
+        "We finished the run.",
+        "We finished the run, but I found the final fight frustrating.",
+    )
+    assert summary == "We finished the run."
+    assert reaction == "We finished the run, but I found the final fight frustrating."
+
+
+@pytest.mark.asyncio
+async def test_steady_state_idle_tick_skips_read_marker_json_parse_until_change_or_backup_due(env, monkeypatch):
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    env.facts._facts[NAME] = [_fact("f1", "旅人在《星海工坊》采集晶体", created=old_ts)]
+    await env.facts.asave_facts(NAME)
+
+    env.facts._allm_call_with_retries = _FakeModel(
+        lambda _p, ct, _kw: (
+            [{"index": 0, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False}]
+            if ct == "memory_legacy_ingame_judge"
+            else {"summary": "在《星海工坊》采集晶体。", "progress": "", "outcome": "", "user_reaction": ""}
+        )
+    )
+    done = await env.runner.run(NAME)
+    assert done is not None
+
+    # Next idle tick does the first clean scan and populates the stat signature cache.
+    assert await env.runner.run(NAME) is None
+
+    read_calls: list[str] = []
+    orig_read = legacy_ingame_cleanup.read_marker
+
+    def _spy_read(directory):
+        read_calls.append(str(directory))
+        return orig_read(directory)
+
+    monkeypatch.setattr(legacy_ingame_cleanup, "read_marker", _spy_read)
+
+    # Steady-state tick must return None with ZERO JSON reads of read_marker!
+    assert await env.runner.run(NAME) is None
+    assert read_calls == []
+
+
+@pytest.mark.asyncio
+async def test_resume_reconciliation_completes_uncommitted_archive_shard_deletion(env):
+    from memory import cold_store
+    from memory.archive_shards import append_fact_archive_sync, read_fact_archive_sync
+    from memory.facts._shared import _fact_scoped_identity
+
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    row_dup = _fact("f_shard_dup", "旅人在《星海工坊》铸造长剑", created=old_ts, absorbed=True)
+    row_changed = _fact("f_shard_changed", "旅人在《方块大陆》最新修改内容", created=old_ts, absorbed=True)
+    append_fact_archive_sync(
+        str(env.directory), [row_dup, row_changed], identity_fn=_fact_scoped_identity,
+    )
+
+    arch_stamp = datetime.now().isoformat()
+    # Crash after cold_store.append before rewrite_fact_archive_sync removed shards;
+    # for f_shard_changed simulate an updated shard copy whose fingerprint no longer matches.
+    cold_store.append(
+        str(env.directory),
+        [
+            {**row_dup, "arbitration_archived_at": arch_stamp, "arbitration_reason": legacy_ingame_cleanup.ARCHIVE_REASON},
+            {
+                **row_changed,
+                "text": "旅人在《方块大陆》旧文本",
+                "arbitration_archived_at": arch_stamp,
+                "arbitration_reason": legacy_ingame_cleanup.ARCHIVE_REASON,
+            },
+        ],
+        identity=_fact_scoped_identity,
+    )
+    old_changed_fp = legacy_ingame_cleanup.fingerprint({**row_changed, "text": "旅人在《方块大陆》旧文本"})
+
+    (env.directory / legacy_ingame_cleanup.MARKER).write_text(
+        json.dumps({
+            "version": legacy_ingame_cleanup.VERSION,
+            "stage": "applying",
+            "cutoffAt": datetime.now().isoformat(),
+            "startedAt": old_ts,
+            "finishedAt": None,
+            "backup": None,
+            "candidateIds": ["f_shard_dup", "f_shard_changed"],
+            "decisions": {
+                "f_shard_dup": {
+                    "action": "archive_cold",
+                    "title": "星海工坊",
+                    "title_source": "explicit",
+                    "unknown_title": False,
+                    "fingerprint": legacy_ingame_cleanup.fingerprint(row_dup),
+                },
+                "f_shard_changed": {
+                    "action": "archive_cold",
+                    "title": "方块大陆",
+                    "title_source": "explicit",
+                    "unknown_title": False,
+                    "fingerprint": old_changed_fp,
+                },
+            },
+            "judgedIds": ["f_shard_dup", "f_shard_changed"],
+            "archived": [],
+            "cardsWritten": ["legacy:星海工坊", "legacy:方块大陆"],
+            "retiredReflections": [],
+            "restored": [],
+            "archiveStamps": [],
+            "failures": 0,
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    done = await env.runner.run(NAME)
+    assert done is not None and set(done["archived"]) == {"f_shard_dup", "f_shard_changed"}
+
+    remaining_ids = {
+        r["id"] for r in read_fact_archive_sync(str(env.directory), strict=True, identity_fn=_fact_scoped_identity)
+    }
+    assert "f_shard_dup" not in remaining_ids
+    assert "f_shard_changed" in remaining_ids
+
+
+@pytest.mark.asyncio
+async def test_synthesis_rechecks_still_idle_and_isolates_per_group_failures(env, monkeypatch):
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    env.facts._facts[NAME] = [
+        _fact("f_a", "旅人在《游戏A》收集矿石", created=old_ts),
+        _fact("f_b", "旅人在《游戏B》通关森林", created=old_ts),
+        _fact("f_c", "旅人在《游戏C》修理飞船", created=old_ts),
+    ]
+    await env.facts.asave_facts(NAME)
+
+    idle_flag = {"idle": True}
+    fail_mode = {"fail_titles": set(), "abort_idle_on_first_synth": True}
+
+    def _judge(prompt: str, call_type: str, _kw: dict):
+        if call_type == "memory_legacy_ingame_judge":
+            lines = [ln for ln in prompt.splitlines() if ln.startswith("[") and "] (" in ln]
+            out = []
+            for idx, ln in enumerate(lines):
+                title = "游戏A" if "游戏A" in ln else ("游戏B" if "游戏B" in ln else "游戏C")
+                out.append({"index": idx, "action": "archive_cold", "title": title, "title_source": "explicit", "unknown_title": False})
+            return out
+        if call_type == "memory_legacy_ingame_alias":
+            return {"groups": []}
+        raise AssertionError(call_type)
+
+    orig_synth = env.runner._synthesize_game_card
+
+    async def _custom_synth(name, canon_title, rows, *, existing_card=None):
+        if fail_mode["abort_idle_on_first_synth"]:
+            idle_flag["idle"] = False
+            return {"summary": "不应被写入。", "progress": "", "outcome": "", "user_reaction": ""}
+        if canon_title in fail_mode["fail_titles"]:
+            return None
+        env.facts._allm_call_with_retries = _FakeModel(
+            lambda *_a, **_k: {"summary": f"游玩《{canon_title}》。", "progress": "", "outcome": "", "user_reaction": ""}
+        )
+        return await orig_synth(name, canon_title, rows, existing_card=existing_card)
+
+    env.facts._allm_call_with_retries = _FakeModel(_judge)
+    monkeypatch.setattr(env.runner, "_synthesize_game_card", _custom_synth)
+
+    # Part A: user starts chatting while _synthesize_game_card is awaiting -> pauses cleanly.
+    paused = await env.runner.run(NAME, still_idle=lambda: idle_flag["idle"])
+    assert paused is None
+    assert env.experiences.load_cards(NAME) == []
+    marker_mid = legacy_ingame_cleanup.read_marker(env.directory)
+    assert marker_mid is not None and len(marker_mid["decisions"]) == 3
+
+    # Part B: 3 unrelated groups each fail once on run 1 -> shared MAX_FAILURES=3 must NOT drop them!
+    fail_mode["abort_idle_on_first_synth"] = False
+    idle_flag["idle"] = True
+    fail_mode["fail_titles"] = {"游戏A", "游戏B", "游戏C"}
+    assert await env.runner.run(NAME, still_idle=lambda: idle_flag["idle"]) is None
+    marker_fail1 = legacy_ingame_cleanup.read_marker(env.directory)
+    assert marker_fail1 is not None and marker_fail1["stage"] == "applying"
+    assert len(marker_fail1["decisions"]) == 3
+
+    # Now let 游戏B and 游戏C succeed while 游戏A keeps failing to MAX_FAILURES (3).
+    fail_mode["fail_titles"] = {"游戏A"}
+    assert await env.runner.run(NAME) is None  # 游戏A=2 (<3), 游戏B/C succeed and archive!
+    final = await env.runner.run(NAME)        # 游戏A=3 (terminal), keeps f_a cleanly while 游戏B/C stay archived!
+    assert final is not None and final["stage"] == "done"
+    assert set(final["archived"]) == {"f_b", "f_c"}
+    assert [r["id"] for r in await env.facts.aload_facts(NAME)] == ["f_a"]
+    card_keys = {c["upsert_key"] for c in env.experiences.load_cards(NAME)}
+    assert card_keys == {"legacy:游戏b", "legacy:游戏c"}
+
+
+# ── Regression tests for Codex + CodeRabbit 23ee387a13 review findings ────────────────
+
+
+@pytest.mark.asyncio
+async def test_crash_after_arestore_cold_facts_before_save_marker_reconciles_restored_ids_on_resume_and_retry(env):
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    env.facts._facts[NAME] = [_fact("f1", "旅人在《星海工坊》铸铁镐", created=old_ts)]
+    await env.facts.asave_facts(NAME)
+
+    model = _FakeModel(
+        lambda _p, ct, _kw: (
+            [{"index": 0, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False}]
+            if ct == "memory_legacy_ingame_judge"
+            else {"summary": "在《星海工坊》铸铁镐。", "progress": "", "outcome": "", "user_reaction": ""}
+        )
+    )
+    env.facts._allm_call_with_retries = model
+    done = await env.runner.run(NAME)
+    assert done is not None and done["archived"] == ["f1"]
+
+    # Simulate crash after arestore_cold_facts wrote copy with pre-cutoff timestamp
+    # into active facts.json before _save_marker persisted `restored` & `judgedIds`.
+    await env.experiences.aremove(NAME, key_prefixes=(legacy_ingame_cleanup.EXPERIENCE_KEY_PREFIX,))
+    restored_copy = _fact("f1_restored_copy", "旅人在《星海工坊》铸铁镐", created=old_ts, restored_from="f1")
+    env.facts._facts[NAME] = [restored_copy]
+    await env.facts.asave_facts(NAME)
+
+    calls_before = len(model.calls)
+    # Part A: resuming cleanup reconciles f1 -> restored & f1_restored_copy -> judgedIds with 0 LLM calls.
+    assert await env.runner.run(NAME) is None
+    assert len(model.calls) == calls_before
+    repaired = legacy_ingame_cleanup.read_marker(env.directory)
+    assert repaired is not None
+    assert "f1" in repaired["restored"]
+    assert "f1_restored_copy" in repaired["judgedIds"]
+
+    # Part B: if restore() is retried after such a crash (when arestore_cold_facts returns []),
+    # restore() still repairs `restored`, `judgedIds`, and `stage="done"`.
+    repaired["restored"] = []
+    repaired["judgedIds"] = [x for x in repaired["judgedIds"] if x != "f1_restored_copy"]
+    repaired["stage"] = "applying"
+    (env.directory / legacy_ingame_cleanup.MARKER).write_text(
+        json.dumps(repaired, ensure_ascii=False), encoding="utf-8",
+    )
+    res = await env.runner.restore(NAME)
+    assert res["restored"] == 0
+    retried = legacy_ingame_cleanup.read_marker(env.directory)
+    assert retried is not None
+    assert retried["stage"] == "done"
+    assert "f1" in retried["restored"]
+    assert "f1_restored_copy" in retried["judgedIds"]
+
+
+@pytest.mark.asyncio
+async def test_truncated_oversized_fact_is_conservatively_kept_instead_of_archived(env, monkeypatch):
+    monkeypatch.setattr(env.runner, "LEGACY_INGAME_FACT_INPUT_MAX_TOKENS", 12)
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    oversized_text = (
+        "旅人在《星海工坊》第一矿区采集了五十块蓝矿石然后合成了一把高阶采矿镐，"
+        "但其实旅人长期有严重的 3D 眩晕症而且更喜欢文字冒险类游戏而不是矿区探索"
+    )
+    env.facts._facts[NAME] = [_fact("f_huge", oversized_text, created=old_ts)]
+    await env.facts.asave_facts(NAME)
+
+    env.facts._allm_call_with_retries = _FakeModel(
+        lambda _p, _ct, _kw: [
+            {"index": 0, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False},
+        ]
+    )
+    done = await env.runner.run(NAME)
+    assert done is not None and done["stage"] == "done"
+    assert done["archived"] == []
+    assert env.experiences.load_cards(NAME) == []
+    assert [r["id"] for r in await env.facts.aload_facts(NAME)] == ["f_huge"]
+
+
+@pytest.mark.asyncio
+async def test_resume_warms_embeddings_for_unchanged_card_missing_vector(env, monkeypatch):
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    row = _fact("f1", "旅人在《星海工坊》合成熔炉", created=old_ts)
+    env.facts._facts[NAME] = [row]
+    await env.facts.asave_facts(NAME)
+
+    # Pre-seed matching legacy card WITHOUT embedding (simulating crash right before warmup).
+    env.experiences.upsert_keyed(
+        NAME,
+        "legacy:星海工坊",
+        kind="game",
+        source=legacy_ingame_cleanup.EXPERIENCE_SOURCE,
+        title="星海工坊",
+        status="completed",
+        summary="在《星海工坊》合成熔炉。",
+        progress="",
+        outcome="",
+        user_reaction="",
+        event_start_at=old_ts,
+        event_end_at=old_ts,
+        event_time_approximate=True,
+    )
+
+    upsert_statuses: list[str] = []
+    orig_upsert = env.experiences.aupsert_keyed
+
+    async def _spy_upsert(*args, **kwargs):
+        res = await orig_upsert(*args, **kwargs)
+        upsert_statuses.append(res[0])
+        return res
+
+    monkeypatch.setattr(env.experiences, "aupsert_keyed", _spy_upsert)
+
+    class _VecService:
+        def is_available(self):
+            return True
+
+        def model_id(self):
+            return "fake-emb-v1:2"
+
+        async def embed_batch(self, texts: list[str]):
+            return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr("memory.embeddings.get_embedding_service", lambda: _VecService())
+
+    (env.directory / legacy_ingame_cleanup.MARKER).write_text(
+        json.dumps({
+            "version": legacy_ingame_cleanup.VERSION,
+            "stage": "applying",
+            "cutoffAt": datetime.now().isoformat(),
+            "startedAt": old_ts,
+            "finishedAt": None,
+            "backup": None,
+            "candidateIds": ["f1"],
+            "decisions": {
+                "f1": {
+                    "action": "archive_cold",
+                    "title": "星海工坊",
+                    "title_source": "explicit",
+                    "unknown_title": False,
+                    "fingerprint": legacy_ingame_cleanup.fingerprint(row),
+                }
+            },
+            "judgedIds": ["f1"],
+            "archived": [],
+            "cardsWritten": ["legacy:星海工坊"],
+            "retiredReflections": [],
+            "restored": [],
+            "archiveStamps": [],
+            "failures": 0,
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    env.facts._allm_call_with_retries = _FakeModel(
+        lambda *_a, **_k: {"summary": "在《星海工坊》合成熔炉。", "progress": "", "outcome": "", "user_reaction": ""}
+    )
+    done = await env.runner.run(NAME)
+    assert done is not None and upsert_statuses == ["unchanged"]
+    from memory.embeddings import is_cached_embedding_valid
+
+    [card] = env.experiences.load_cards(NAME)
+    assert card["embedding_model_id"] == "fake-emb-v1:2"
+    assert is_cached_embedding_valid(card, card["text"], "fake-emb-v1:2") is True

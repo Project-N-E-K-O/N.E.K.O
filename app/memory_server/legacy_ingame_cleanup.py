@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -34,6 +34,7 @@ import weakref
 from config import (
     EVIDENCE_EXTRACT_FACTS_MODEL_TIER,
     LEGACY_INGAME_ALIAS_INPUT_MAX_TOKENS,
+    LEGACY_INGAME_BACKUP_RETENTION_DAYS,
     LEGACY_INGAME_BATCH_SIZE,
     LEGACY_INGAME_FACT_INPUT_MAX_TOKENS,
     LEGACY_INGAME_JUDGE_PROMPT_MAX_TOKENS,
@@ -50,9 +51,9 @@ logger = get_module_logger(__name__, "Memory")
 
 MAX_FAILURES = 3
 
-# Per-character filesystem stat signature when `stage == 'done'` and no
-# unjudged pre-cutoff candidates remain; cleared on any local mutation/restore.
-_CLEAN_SIGNATURES: dict[str, tuple] = {}
+# Per-character steady-state entry when `stage == 'done'` and no unjudged
+# pre-cutoff candidates remain: {"sig", "local_version", "remote_confirmed", "prune_due_at"}.
+_CLEAN_SIGNATURES: dict[str, dict[str, Any]] = {}
 
 # Per-event-loop per-character locks serializing disk/store transitions while
 # slow LLM awaits run unlocked behind monotonic restore-epoch checks.
@@ -200,23 +201,56 @@ async def _publish_marker(name: str) -> bool:
     return True
 
 
-async def _owe_until_confirmed(name: str, directory: Path) -> None:
-    """Re-queue sync capture until the confirmed remote snapshot reaches local version."""
+async def _owe_until_confirmed(
+    name: str,
+    directory: Path,
+    *,
+    local_ver: int | None = None,
+) -> bool:
+    """Re-queue sync capture until confirmed remote snapshot reaches local version.
+
+    Returns ``True`` only when the remote confirmed maintenance version already
+    covers ``local_ver``.
+    """
     from . import long_term_sync
 
-    local = await asyncio.to_thread(legacy_ingame_cleanup.local_version, directory)
+    local = local_ver if local_ver is not None else await asyncio.to_thread(
+        legacy_ingame_cleanup.local_version, directory,
+    )
     if local <= 0:
-        return
+        return False
     try:
         confirmed = await asyncio.to_thread(long_term_sync.confirmed_maintenance, name)
     except Exception:  # noqa: BLE001 - idle round will retry safely
-        return
+        return False
     if confirmed is None:
-        return
+        return False
     remote_val = confirmed.get(legacy_ingame_cleanup.MAINTENANCE_KEY)
     remote = remote_val if type(remote_val) is int else 0
     if remote < local:
         long_term_sync.queue_capture_after_extraction(name)
+        return False
+    return True
+
+
+def _next_backup_prune_due(directory: Path, finished_at: str | None) -> datetime | None:
+    """Return earliest timestamp when remaining cleanup backups become eligible for pruning."""
+    backup_root = directory / legacy_ingame_cleanup.BACKUP_DIR
+    if not backup_root.is_dir():
+        return None
+    has_backups = any(
+        entry.is_dir()
+        and entry.name.startswith(legacy_ingame_cleanup.BACKUP_PREFIX)
+        and not entry.name.endswith(".partial")
+        for entry in backup_root.iterdir()
+    )
+    if not has_backups or not finished_at:
+        return None
+    finished_dt = legacy_ingame_cleanup._parse_local_datetime(finished_at)
+    if finished_dt is None:
+        return None
+    retention = max(0, int(LEGACY_INGAME_BACKUP_RETENTION_DAYS))
+    return finished_dt + timedelta(days=retention)
 
 
 def _detect_prompt_lang(sample_text: str) -> str:
@@ -242,22 +276,25 @@ async def _resolve_master_name(lang: str) -> str:
     return get_neutral_human_label(lang)
 
 
-def _format_judge_prompt_sync(batch: list[dict]) -> tuple[str, str]:
+def _format_judge_prompt_sync(batch: list[dict]) -> tuple[str, str, set[str]]:
     from utils.tokenize import truncate_to_tokens
 
     lines: list[str] = []
+    truncated_ids: set[str] = set()
     for idx, row in enumerate(batch):
         day = legacy_ingame_cleanup.row_local_day(row) or "unknown"
         subject = " ".join(str(row.get("entity") or "user").split()).strip() or "user"
         raw_text = " ".join(str(row.get("text") or "").split()).strip()
         clipped = truncate_to_tokens(raw_text, LEGACY_INGAME_FACT_INPUT_MAX_TOKENS)
+        if clipped != raw_text and isinstance(row.get("id"), str) and row.get("id"):
+            truncated_ids.add(row["id"])
         lines.append(f"[{idx}] [{day}] ({subject}) {clipped}")
     joined = "\n".join(lines)
     lang = _detect_prompt_lang(joined)
     prompt = legacy_ingame_cleanup.render_legacy_ingame_judge_prompt(
         lang, count=len(batch), facts_text=joined,
     )
-    return lang, prompt
+    return lang, prompt, truncated_ids
 
 
 async def _judge_batch(name: str, batch: list[dict]) -> dict[str, dict] | None:
@@ -266,7 +303,7 @@ async def _judge_batch(name: str, batch: list[dict]) -> dict[str, dict] | None:
 
     if not batch:
         return {}
-    _lang, prompt = await asyncio.to_thread(_format_judge_prompt_sync, batch)
+    _lang, prompt, truncated_ids = await asyncio.to_thread(_format_judge_prompt_sync, batch)
     if await acount_tokens(prompt) > LEGACY_INGAME_JUDGE_PROMPT_MAX_TOKENS and len(batch) > 1:
         mid = len(batch) // 2
         first = await _judge_batch(name, batch[:mid])
@@ -287,7 +324,20 @@ async def _judge_batch(name: str, batch: list[dict]) -> dict[str, dict] | None:
         only_val = next(iter(raw.values()))
         if isinstance(only_val, list):
             raw = only_val
-    return legacy_ingame_cleanup.validate_batch_decisions(batch, raw)
+    decisions = legacy_ingame_cleanup.validate_batch_decisions(batch, raw)
+    if decisions is not None and truncated_ids:
+        # Never authorize cold archival for rows whose trailing text was truncated from judge view.
+        for fid in truncated_ids:
+            entry = decisions.get(fid)
+            if isinstance(entry, dict) and entry.get("action") == "archive_cold":
+                decisions[fid] = {
+                    "action": "keep",
+                    "title": "",
+                    "title_source": "",
+                    "unknown_title": False,
+                    "fingerprint": entry.get("fingerprint", ""),
+                }
+    return decisions
 
 
 def _format_alias_prompt_sync(unique_titles: list[str]) -> str:
@@ -853,6 +903,72 @@ def _append_unique(items: list[str], extra: list[str]) -> list[str]:
     return items
 
 
+def _reconcile_restored_copies(
+    marker: dict,
+    active: list[dict],
+    archive: list[dict],
+    cold_stubs: list[dict],
+) -> bool:
+    """Record previously restored copies missing from ledger after a post-restore crash."""
+    from memory.scopes import is_legacy_private_entry
+
+    owned_orig_ids = {
+        fid for fid in (marker.get("archived") or ()) if isinstance(fid, str) and fid
+    } | {
+        fid for fid in (marker.get("restored") or ()) if isinstance(fid, str) and fid
+    }
+    for row in cold_stubs:
+        if (
+            isinstance(row, dict)
+            and is_legacy_private_entry(row)
+            and row.get("arbitration_reason") == legacy_ingame_cleanup.ARCHIVE_REASON
+            and isinstance(row.get("id"), str)
+            and row.get("id")
+        ):
+            owned_orig_ids.add(row["id"])
+
+    if not owned_orig_ids:
+        return False
+
+    restored_list: list = marker.setdefault("restored", [])
+    judged_list: list = marker.setdefault("judgedIds", [])
+    decisions = marker.setdefault("decisions", {})
+    candidate_ids = marker.get("candidateIds")
+    restored_seen = set(restored_list)
+    judged_seen = set(judged_list)
+    changed = False
+
+    new_copy_ids: set[str] = set()
+    for row in [*archive, *active]:
+        if not isinstance(row, dict) or not is_legacy_private_entry(row):
+            continue
+        orig_id = row.get("restored_from")
+        copy_id = row.get("id")
+        if not isinstance(orig_id, str) or orig_id not in owned_orig_ids:
+            continue
+        if orig_id not in restored_seen:
+            restored_list.append(orig_id)
+            restored_seen.add(orig_id)
+            changed = True
+        if isinstance(copy_id, str) and copy_id:
+            if copy_id not in judged_seen:
+                judged_list.append(copy_id)
+                judged_seen.add(copy_id)
+                changed = True
+            if isinstance(decisions, dict) and copy_id in decisions:
+                decisions.pop(copy_id, None)
+                changed = True
+            new_copy_ids.add(copy_id)
+
+    if new_copy_ids and isinstance(candidate_ids, list):
+        filtered = [fid for fid in candidate_ids if fid not in new_copy_ids]
+        if len(filtered) != len(candidate_ids):
+            marker["candidateIds"] = filtered
+            changed = True
+
+    return changed
+
+
 def _build_initial_marker(
     cutoff_at: str,
     candidate_ids: list[str],
@@ -869,6 +985,7 @@ def _build_initial_marker(
         "backup": None,
         "candidateIds": candidate_ids,
         "decisions": {},
+        "groupFailures": {},
         "judgedIds": [],
         "archived": [],
         "cardsWritten": [],
@@ -882,10 +999,30 @@ def _build_initial_marker(
 async def _prepare_marker_locked(name: str, directory: Path, *, still_idle) -> dict | None:
     """Prepare or refresh cleanup ledger under ``_get_cleanup_alock(name)``.
 
-    Returns the marker dict when ``deciding`` or ``applying`` work should proceed,
-    or ``None`` when there is nothing to do (or returns the already-completed marker
-    sentinel handled inside this phase — see caller convention).
+    Checks the stat-based steady-state signature before parsing
+    ``legacy_ingame_cleanup.json`` so idle steady ticks perform zero JSON
+    parsing unless files changed or backup pruning fell due.
     """
+    cached = _CLEAN_SIGNATURES.get(name)
+    if cached is not None:
+        sig_now = await asyncio.to_thread(_compute_clean_signature, name, directory)
+        if sig_now == cached.get("sig"):
+            if not organizer.allowed(name):
+                return None
+            if not cached.get("remote_confirmed"):
+                cached["remote_confirmed"] = await _owe_until_confirmed(
+                    name,
+                    directory,
+                    local_ver=int(cached.get("local_version") or legacy_ingame_cleanup.VERSION),
+                )
+            prune_due = cached.get("prune_due_at")
+            if prune_due is not None and datetime.now() >= prune_due:
+                _CLEAN_SIGNATURES.pop(name, None)
+            else:
+                return None
+        else:
+            _CLEAN_SIGNATURES.pop(name, None)
+
     marker = await asyncio.to_thread(legacy_ingame_cleanup.read_marker, directory)
 
     if marker is None:
@@ -901,7 +1038,7 @@ async def _prepare_marker_locked(name: str, directory: Path, *, still_idle) -> d
             marker = _build_initial_marker(cutoff_at, [], stage="done", finished_at=cutoff_at)
             await asyncio.to_thread(_save_marker, directory, marker)
             await _publish_marker(name)
-            await _owe_until_confirmed(name, directory)
+            await _owe_until_confirmed(name, directory, local_ver=legacy_ingame_cleanup.VERSION)
             _CLEAN_SIGNATURES.pop(name, None)
             logger.info(f"[LegacyIngameCleanup] {name}: 无存量候选事实，直接完成标记")
             return marker
@@ -919,16 +1056,20 @@ async def _prepare_marker_locked(name: str, directory: Path, *, still_idle) -> d
             finished_at=marker.get("finishedAt"),
         )
         await _publish_marker(name)
-        await _owe_until_confirmed(name, directory)
+        local_ver = int(marker.get("version") or legacy_ingame_cleanup.VERSION)
+        remote_confirmed = await _owe_until_confirmed(name, directory, local_ver=local_ver)
         if not organizer.allowed(name):
             return None
 
         sig_before = await asyncio.to_thread(_compute_clean_signature, name, directory)
-        if _CLEAN_SIGNATURES.get(name) == sig_before:
-            return None
-
         active = await runtime.fact_store.aload_facts(name)
         archive = await asyncio.to_thread(_read_archive, name)
+        cold_stubs = await asyncio.to_thread(cold_store.status, str(directory))
+        if _reconcile_restored_copies(marker, active, archive, cold_stubs):
+            await asyncio.to_thread(_save_marker, directory, marker)
+            _CLEAN_SIGNATURES.pop(name, None)
+            sig_before = await asyncio.to_thread(_compute_clean_signature, name, directory)
+
         new_cands = legacy_ingame_cleanup.candidates(
             active,
             archive,
@@ -938,7 +1079,17 @@ async def _prepare_marker_locked(name: str, directory: Path, *, still_idle) -> d
         if not new_cands:
             sig_after = await asyncio.to_thread(_compute_clean_signature, name, directory)
             if sig_after == sig_before:
-                _CLEAN_SIGNATURES[name] = sig_before
+                prune_due = await asyncio.to_thread(
+                    _next_backup_prune_due,
+                    directory,
+                    marker.get("finishedAt"),
+                )
+                _CLEAN_SIGNATURES[name] = {
+                    "sig": sig_before,
+                    "local_version": local_ver,
+                    "remote_confirmed": remote_confirmed,
+                    "prune_due_at": prune_due,
+                }
             return None
         if not still_idle():
             return None
@@ -947,6 +1098,7 @@ async def _prepare_marker_locked(name: str, directory: Path, *, still_idle) -> d
         marker["stage"] = "deciding"
         marker["candidateIds"] = [row["id"] for row in ordered]
         marker["decisions"] = {}
+        marker["groupFailures"] = {}
         marker["failures"] = 0
         await asyncio.to_thread(_save_marker, directory, marker)
         _CLEAN_SIGNATURES.pop(name, None)
@@ -980,6 +1132,10 @@ async def _run_deciding_stage(
 
             active = await runtime.fact_store.aload_facts(name)
             archive = await asyncio.to_thread(_read_archive, name)
+            cold_stubs = await asyncio.to_thread(cold_store.status, str(directory))
+            if _reconcile_restored_copies(marker, active, archive, cold_stubs):
+                await asyncio.to_thread(_save_marker, directory, marker)
+                _CLEAN_SIGNATURES.pop(name, None)
             row_by_id = legacy_ingame_cleanup.candidates(
                 active,
                 archive,
@@ -1084,6 +1240,79 @@ async def _revalidate_group_rows_locked(
     return valid_rows
 
 
+async def _finish_reconciled_archive_deletions_locked(
+    name: str,
+    directory: Path,
+    reconciled_stubs: list[dict],
+    decisions: dict,
+) -> bool:
+    """Finish uncommitted ``fact_archive/`` shard deletions for cold-reconciled rows."""
+    from memory.archive_shards import rewrite_fact_archive_sync
+    from memory.facts._shared import _fact_scoped_identity
+    from memory.recent import _await_recent_mutation_to_completion
+    from memory.scopes import is_legacy_private_entry
+    from utils.cloudsave_runtime import cloudsave_writable_transaction
+
+    expected_fp_by_ident: dict[tuple[str, str, str, str], str] = {}
+    expected_sha_by_ident: dict[tuple[str, str, str, str], str] = {}
+    for stub in reconciled_stubs:
+        ident = _fact_scoped_identity(stub)
+        if ident is None:
+            continue
+        fid = stub.get("id")
+        dec = decisions.get(fid) if isinstance(fid, str) else None
+        if isinstance(dec, dict) and isinstance(dec.get("fingerprint"), str) and dec["fingerprint"]:
+            expected_fp_by_ident[ident] = dec["fingerprint"]
+        sha = stub.get("text_sha256")
+        if isinstance(sha, str) and sha:
+            expected_sha_by_ident[ident] = sha
+
+    if not expected_fp_by_ident and not expected_sha_by_ident:
+        return False
+
+    store = runtime.fact_store
+    archive_path = _facts_archive_legacy_path(name, directory)
+    dropped_any = False
+
+    def _drop_reconciled_shards() -> None:
+        nonlocal dropped_any
+        with store._get_lock(name):
+            with cloudsave_writable_transaction(runtime._config_manager, operation="archive", target=archive_path):
+                def _drop_matching(shard_rows: list[dict]) -> tuple[list[dict], bool]:
+                    kept: list[dict] = []
+                    changed = False
+                    for row in shard_rows:
+                        if (
+                            isinstance(row, dict)
+                            and is_legacy_private_entry(row)
+                            and not row.get("arbitration_archived_at")
+                            and not row.get("subject_archived_at")
+                        ):
+                            ident = _fact_scoped_identity(row)
+                            if ident in expected_fp_by_ident:
+                                if legacy_ingame_cleanup.fingerprint(row) == expected_fp_by_ident[ident]:
+                                    changed = True
+                                    continue
+                            elif ident in expected_sha_by_ident:
+                                if cold_store.text_sha256(row.get("text")) == expected_sha_by_ident[ident]:
+                                    changed = True
+                                    continue
+                        kept.append(row)
+                    return kept, changed
+
+                dropped = rewrite_fact_archive_sync(
+                    str(directory),
+                    _drop_matching,
+                    strict=True,
+                    legacy_path=archive_path,
+                )
+                dropped_any = bool(dropped)
+
+    async with store._get_persist_alock(name):
+        await _await_recent_mutation_to_completion(_drop_reconciled_shards)
+    return dropped_any
+
+
 async def _prepare_applying_state_locked(
     name: str,
     directory: Path,
@@ -1102,10 +1331,16 @@ async def _prepare_applying_state_locked(
     stamps_list: list = marker.setdefault("archiveStamps", [])
     decisions = marker.setdefault("decisions", {})
 
+    if _reconcile_restored_copies(marker, active, archive, cold_stubs):
+        mutated = True
+        _CLEAN_SIGNATURES.pop(name, None)
+        await asyncio.to_thread(_save_marker, directory, marker)
+
     # Reconcile cleanup-owned cold facts whose commit succeeded right before a crash
     # prevented `_save_marker` from persisting their ids into `archived`.
     archived_set = {fid for fid in archived_list if isinstance(fid, str) and fid}
     restored_set = {fid for fid in (marker.get("restored") or ()) if isinstance(fid, str) and fid}
+    reconciled_stubs: list[dict] = []
     reconciled_fids: list[str] = []
     reconciled_stamps: list[str] = []
     for row in cold_stubs:
@@ -1116,6 +1351,7 @@ async def _prepare_applying_state_locked(
         fid = row.get("id")
         if not isinstance(fid, str) or not fid or fid in archived_set or fid in restored_set:
             continue
+        reconciled_stubs.append(row)
         reconciled_fids.append(fid)
         archived_set.add(fid)
         arch_at = row.get("arbitration_archived_at")
@@ -1124,6 +1360,11 @@ async def _prepare_applying_state_locked(
 
     if reconciled_fids:
         mutated = True
+        dropped_shards = await _finish_reconciled_archive_deletions_locked(
+            name, directory, reconciled_stubs, decisions,
+        )
+        if dropped_shards:
+            archive = await asyncio.to_thread(_read_archive, name)
         _append_unique(archived_list, reconciled_fids)
         _append_unique(stamps_list, reconciled_stamps)
         retired_rec = await _retire_orphaned_pending_reflections(
@@ -1237,7 +1478,7 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
             grouped_rows.setdefault(canon, []).append(row)
             expected_fps[fid] = str(dec.get("fingerprint") or "")
 
-        any_failed = False
+        any_retryable_failed = False
 
         for canon_title, group_rows in sorted(grouped_rows.items()):
             current_rows = list(group_rows)
@@ -1272,17 +1513,34 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
                     marker = await asyncio.to_thread(legacy_ingame_cleanup.read_marker, directory)
                     if not marker or marker.get("stage") != "applying":
                         return None
+                    if not still_idle():
+                        await asyncio.to_thread(_save_marker, directory, marker)
+                        if mutated_this_run:
+                            from .long_term_sync import queue_capture_after_extraction
+
+                            queue_capture_after_extraction(name)
+                        return None
+
                     archived_list: list = marker.setdefault("archived", [])
                     cards_written: list = marker.setdefault("cardsWritten", [])
                     retired_list: list = marker.setdefault("retiredReflections", [])
                     stamps_list: list = marker.setdefault("archiveStamps", [])
                     decisions = marker.setdefault("decisions", {})
+                    group_failures: dict = marker.setdefault("groupFailures", {})
 
                     if synth is None:
-                        any_failed = True
-                        marker["failures"] = int(marker.get("failures", 0)) + 1
+                        count = int(group_failures.get(key, 0)) + 1
+                        if count >= MAX_FAILURES:
+                            for row in current_rows:
+                                decisions.pop(row["id"], None)
+                            group_failures.pop(key, None)
+                            logger.warning(f"[LegacyIngameCleanup] {name}: 游戏记忆卡片汇总连续失败，保留 {len(current_rows)} 条原始事实 ({key})")
+                        else:
+                            group_failures[key] = count
+                            any_retryable_failed = True
+                            logger.warning(f"[LegacyIngameCleanup] {name}: 游戏记忆卡片汇总失败 ({count}/{MAX_FAILURES})，暂保留 {len(current_rows)} 条原始事实 ({key})")
+                        _CLEAN_SIGNATURES.pop(name, None)
                         await asyncio.to_thread(_save_marker, directory, marker)
-                        logger.warning(f"[LegacyIngameCleanup] {name}: 游戏记忆卡片汇总失败，暂保留 {len(current_rows)} 条原始事实")
                         break
 
                     # Revalidate inputs inside the cleanup lock before committing any card
@@ -1303,6 +1561,7 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
                             continue
                         break
 
+                    group_failures.pop(key, None)
                     marker["failures"] = 0
                     start_at, end_at = _game_time_window(valid_rows)
                     card_status, card_id = await runtime.experience_store.aupsert_keyed(
@@ -1333,6 +1592,8 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
                             **synth,
                         }
                         existing_key_by_title.setdefault(canon_title, key)
+                    elif card_status == "unchanged":
+                        card_mutated = True
 
                     stamp = datetime.now().isoformat()
                     done_fids, retired = await _archive_and_retire_group(
@@ -1362,7 +1623,7 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
             marker = await asyncio.to_thread(legacy_ingame_cleanup.read_marker, directory)
             if not marker or marker.get("stage") != "applying":
                 return None
-            if any_failed and int(marker.get("failures", 0)) < MAX_FAILURES:
+            if any_retryable_failed:
                 if mutated_this_run:
                     from .long_term_sync import queue_capture_after_extraction
 
@@ -1378,6 +1639,7 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
 
         # Terminal failure on remaining unmerged groups preserves raw facts intact rather than stalling forever.
         marker["decisions"] = {}
+        marker["groupFailures"] = {}
         marker["candidateIds"] = []
         marker["failures"] = 0
         marker["stage"] = "done"
@@ -1391,7 +1653,7 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
             finished_at=marker.get("finishedAt"),
         )
         published = await _publish_marker(name)
-        await _owe_until_confirmed(name, directory)
+        await _owe_until_confirmed(name, directory, local_ver=legacy_ingame_cleanup.VERSION)
         if mutated_this_run and not published:
             from .long_term_sync import queue_capture_after_extraction
 
@@ -1436,6 +1698,17 @@ async def restore(name: str) -> dict[str, int]:
         if not marker:
             return {"restored": 0, "removed_cards": 0}
 
+        if marker.get("stage") != "done":
+            # Persist restore intent before reviving cold copies so an interrupted
+            # restore cannot resume pending archival stages on restart.
+            marker["stage"] = "done"
+            marker["candidateIds"] = []
+            marker["decisions"] = {}
+            marker["groupFailures"] = {}
+            if not marker.get("finishedAt"):
+                marker["finishedAt"] = datetime.now().isoformat()
+            await asyncio.to_thread(_save_marker, directory, marker)
+
         removed_cards = 0
         if runtime.experience_store is not None:
             removed_cards = await runtime.experience_store.aremove(
@@ -1462,7 +1735,12 @@ async def restore(name: str) -> dict[str, int]:
             ),
         )
 
-        if added or removed_cards:
+        active = await runtime.fact_store.aload_facts(name)
+        archive = await asyncio.to_thread(_read_archive, name)
+        cold_stubs = await asyncio.to_thread(cold_store.status, str(directory))
+        reconciled = _reconcile_restored_copies(marker, active, archive, cold_stubs)
+
+        if added or removed_cards or reconciled:
             restored_list = marker.setdefault("restored", [])
             _append_unique(
                 restored_list,
@@ -1478,6 +1756,7 @@ async def restore(name: str) -> dict[str, int]:
             marker["stage"] = "done"
             marker["candidateIds"] = []
             marker["decisions"] = {}
+            marker["groupFailures"] = {}
             if not marker.get("finishedAt"):
                 marker["finishedAt"] = datetime.now().isoformat()
             await asyncio.to_thread(_save_marker, directory, marker)
@@ -1486,13 +1765,7 @@ async def restore(name: str) -> dict[str, int]:
             from .long_term_sync import queue_capture_after_extraction
 
             _invalidate_pool_cache()
-            queue_capture_after_extraction(name)
-        elif marker.get("stage") != "done":
-            marker["stage"] = "done"
-            marker["candidateIds"] = []
-            marker["decisions"] = {}
-            if not marker.get("finishedAt"):
-                marker["finishedAt"] = datetime.now().isoformat()
-            await asyncio.to_thread(_save_marker, directory, marker)
+            if added or removed_cards:
+                queue_capture_after_extraction(name)
 
         return {"restored": len(added), "removed_cards": removed_cards}

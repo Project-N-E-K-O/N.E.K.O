@@ -1422,7 +1422,7 @@ DEEP_CONFLICT_CHECK_TIMEOUT_SECONDS = 60
 # ---- Memory: Legacy in-game process fact cleanup ----
 LEGACY_INGAME_BATCH_SIZE = 30
 """Number of candidate legacy facts sent per two-gate judge LLM request."""
-LEGACY_INGAME_FACT_INPUT_MAX_TOKENS = 160
+LEGACY_INGAME_FACT_INPUT_MAX_TOKENS = 512
 """Per-fact token cap when formatting facts for judge or card-merge prompts."""
 LEGACY_INGAME_JUDGE_PROMPT_MAX_TOKENS = 8000
 """Prompt token ceiling before recursive batch halving in the judge step."""

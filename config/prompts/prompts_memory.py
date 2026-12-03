@@ -8513,7 +8513,7 @@ Evaluate each item against BOTH gates in order (`archive_cold` ONLY if BOTH pass
   5. Trailer identification or URL link sharing with no actual gameplay.
 
 [Gate 2: Identifiable specific game title]
-- Passes Gate 1 and names a specific commercial game OR a specifically named built-in minigame (e.g., gomoku minigame): `action="archive_cold"`, set `title`, `title_source="explicit"`, `unknown_title=false`.
+- Passes Gate 1 and names a specifically named game OR a specifically named built-in minigame (e.g., gomoku minigame): `action="archive_cold"`, set `title`, `title_source="explicit"`, `unknown_title=false`.
 - Passes Gate 1 but only says "in the game" without repeating the name: allowed ONLY if other items in THIS batch sharing the exact same `[date]` unambiguously refer to ONE single specific game (`title_source="same_day_context"`, `unknown_title=false`).
 - If that `[date]` has 0 or >=2 distinct games, or only a generic description ("some game", "unknown game", "hard game", "sandbox survival game"): MUST output `action="keep"`, `title=""`, `title_source=""`, `unknown_title=true`.
 

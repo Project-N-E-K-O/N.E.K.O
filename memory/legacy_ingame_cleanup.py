@@ -64,6 +64,22 @@ def _has_non_latin_script(text: str) -> bool:
 def _has_latin_letters(text: str) -> bool:
     return any(("a" <= ch.lower() <= "z") for ch in text)
 
+
+def _number_tokens(text: str) -> tuple[str, ...]:
+    return tuple(re.findall(r"\d+", text))
+
+
+_QUOTED_TITLE_RE = re.compile(
+    r"(?:《([^《》]{1,60})》|「([^「」]{1,60})」|『([^『』]{1,60})』|\"([^\"]{2,60})\")"
+)
+_GAME_CONTEXT_CUE_RE = re.compile(
+    r"(?:游戏|遊戲|在玩|玩[过過着著起]|爱玩|愛玩|想玩|通关|通關|开黑|開黑|联机|聯機|"
+    r"手游|手遊|端游|端遊|网游|網遊|副本|存档|存檔|开档|開檔|Steam|Switch|PS[45]|Xbox|"
+    r"\b(?:play(?:ing|ed)?|game|gaming|minigame)\b|ゲーム|遊ん|プレイ|게임|플레이|игр|"
+    r"juego|jugando|jogo|jogando)",
+    re.I,
+)
+
 # Generic placeholders or vague labels that must never become a card title.
 _GENERIC_NORMALIZED_TITLES = frozenset({
     "未知",
@@ -196,7 +212,7 @@ def legacy_experience_key(title: str) -> str:
 
 
 def is_meaningful_game_title(title: object) -> bool:
-    """Whether ``title`` names a concrete commercial game or specific minigame."""
+    """Whether ``title`` names a concrete game or specific minigame."""
     cleaned = clean_game_title(title)
     if not cleaned or len(cleaned) > 100:
         return False
@@ -227,6 +243,7 @@ def _title_variants(title: str) -> set[str]:
             is_meaningful_game_title(left)
             and is_meaningful_game_title(right)
             and _DISAMBIGUATING_QUALIFIER_RE.search(right) is None
+            and _number_tokens(left) == _number_tokens(right)
             and (_has_non_latin_script(left) != _has_non_latin_script(right))
             and (_has_latin_letters(left) or _has_latin_letters(right))
         ):
@@ -384,6 +401,22 @@ def _prefer_formal_title(titles: list[str]) -> str:
     )
 
 
+def _extract_keep_row_game_titles(row: dict, item: dict) -> list[str]:
+    """Collect explicit game titles mentioned in ``keep`` rows on game-context cues."""
+    found: list[str] = []
+    declared = clean_game_title(item.get("title"))
+    if is_meaningful_game_title(declared):
+        found.append(declared)
+    text = str(row.get("text") or "")
+    if text and _GAME_CONTEXT_CUE_RE.search(text):
+        for groups in _QUOTED_TITLE_RE.findall(text):
+            raw_quote = next((part for part in groups if part), "")
+            cleaned = clean_game_title(raw_quote)
+            if is_meaningful_game_title(cleaned):
+                found.append(cleaned)
+    return list(dict.fromkeys(found))
+
+
 def validate_batch_decisions(batch: list[dict], raw_decisions: object) -> dict[str, dict] | None:
     """Validate judge output and enforce Gate 2 + same-day unique-game guardrails.
 
@@ -404,12 +437,19 @@ def validate_batch_decisions(batch: list[dict], raw_decisions: object) -> dict[s
             return None
         indexed[idx] = item
 
-    # Pass 1: collect explicit per-day game clusters across the batch so that
-    # B1 same_day_context inheritance only fires when that day unambiguously
-    # points to one single explicit game.
+    # Pass 1: collect explicit per-day game clusters across the batch (including
+    # explicit games named inside game-related `keep` rows) so B1 same_day_context
+    # only fires when that day unambiguously points to one single explicit game.
     day_explicit_entries: dict[str, list[tuple[str, set[str]]]] = {}
     for idx, row in enumerate(batch):
         item = indexed[idx]
+        day = row_local_day(row)
+        if not day:
+            continue
+        if item.get("action") == "keep":
+            for title in _extract_keep_row_game_titles(row, item):
+                day_explicit_entries.setdefault(day, []).append((title, _title_variants(title)))
+            continue
         if item.get("action") != "archive_cold":
             continue
         source = str(item.get("title_source") or "explicit").strip()
@@ -417,9 +457,6 @@ def validate_batch_decisions(batch: list[dict], raw_decisions: object) -> dict[s
             continue
         title = clean_game_title(item.get("title"))
         if not is_meaningful_game_title(title):
-            continue
-        day = row_local_day(row)
-        if not day:
             continue
         day_explicit_entries.setdefault(day, []).append((title, _title_variants(title)))
 
@@ -657,7 +694,7 @@ def _bigram_dice(left: str, right: str) -> float:
 
 
 def dedupe_card_fields(summary: str, user_reaction: str) -> tuple[str, str]:
-    """Drop ``user_reaction`` when it substantially repeats a sentence in ``summary``."""
+    """Drop ``user_reaction`` only when ``summary`` already contains its full substance."""
     clean_summary = " ".join(str(summary or "").split()).strip()
     clean_reaction = " ".join(str(user_reaction or "").split()).strip()
     if not clean_summary or not clean_reaction:
@@ -666,14 +703,16 @@ def dedupe_card_fields(summary: str, user_reaction: str) -> tuple[str, str]:
     norm_react = normalize_game_title(clean_reaction)
     if not norm_react:
         return clean_summary, ""
-    if norm_react in norm_sum or _bigram_dice(norm_sum, norm_react) >= 0.80:
+    if norm_react in norm_sum or (len(norm_react) <= len(norm_sum) and _bigram_dice(norm_sum, norm_react) >= 0.85):
         return clean_summary, ""
-    # Also check individual sentence chunks of summary
+    # Also check individual sentence chunks of summary without dropping longer reactions.
     for sentence in re.split(r"[。！？!?.\n]+", clean_summary):
         norm_sent = normalize_game_title(sentence)
         if not norm_sent:
             continue
-        if norm_react in norm_sent or norm_sent in norm_react or _bigram_dice(norm_sent, norm_react) >= 0.78:
+        if norm_react in norm_sent or (
+            len(norm_react) <= len(norm_sent) and _bigram_dice(norm_sent, norm_react) >= 0.85
+        ):
             return clean_summary, ""
     return clean_summary, clean_reaction
 
