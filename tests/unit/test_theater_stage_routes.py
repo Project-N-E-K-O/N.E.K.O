@@ -39,6 +39,16 @@ class _Spy(StageMediaService):
         self.calls.append(('cg_start', default_heroine))
         return 409, {'ok': False, 'reason': 'source_disabled'}
 
+    def media_start(self, payload):
+        # Recorded only: a refused request must never reach this entry point, and
+        # a real job would start worker threads.
+        self.calls.append(('media_start', payload))
+        return 202, {'ok': True, 'media_id': 'md-0123456789', 'state': 'queued'}
+
+    def expr_binding_put(self, key, payload):
+        self.calls.append(('expr_binding_put', key, payload))
+        return super().expr_binding_put(key, payload)
+
 
 @pytest.fixture
 def stage(tmp_path, monkeypatch):
@@ -112,6 +122,60 @@ def test_expression_binding_round_trip(stage):
     assert r.status_code == 200
     got = client.get(PREFIX + '/expr-binding/mb-abcdef').json()
     assert got['ok'] and got['bind']['happy'][0]['id'] == 'e' and got['auto'] is False
+
+
+def _raw_json(body):
+    return dict(LOCAL, **{'Content-Type': 'application/json'})
+
+
+def test_truncated_json_is_refused_and_the_binding_is_kept(stage):
+    client, svc = stage
+    assert client.post(PREFIX + '/expr-binding/mb-abcdef', headers=LOCAL, json={
+        'model': 'm.model3.json', 'auto': False, 'bind': {'happy': [{'src': 'expr', 'id': 'e'}]},
+    }).status_code == 200
+    svc.calls.clear()   # the save above did reach the service; only what follows must not
+    # A body cut off mid-object parses to nothing; it must not be saved as an empty update.
+    r = client.post(PREFIX + '/expr-binding/mb-abcdef',
+                    content=b'{"model": "m.model3.json", "bind": {"happy"', headers=_raw_json(None))
+    assert r.status_code == 400 and r.json() == {'ok': False, 'reason': 'invalid_json'}
+    assert svc.calls == []
+    got = client.get(PREFIX + '/expr-binding/mb-abcdef').json()
+    assert got['bind']['happy'][0]['id'] == 'e'
+
+
+@pytest.mark.parametrize('path, body', [
+    ('/expr-binding/mb-abcdef', b'[]'),        # valid JSON, not an object
+    ('/sources', b'"image"'),
+    ('/media', b'{"text": '),                  # truncated
+    ('/cg', b''),                              # nothing at all
+])
+def test_body_that_is_not_a_json_object_is_refused(stage, path, body):
+    client, svc = stage
+    r = client.post(PREFIX + path, content=body, headers=_raw_json(None))
+    assert r.status_code == 400 and r.json() == {'ok': False, 'reason': 'invalid_json'}
+    assert svc.calls == []
+
+
+def test_non_finite_binding_value_is_refused_and_the_old_record_stays(stage):
+    client, _ = stage
+    assert client.post(PREFIX + '/expr-binding/mb-abcdef', headers=LOCAL, json={
+        'model': 'm.model3.json', 'auto': False, 'bind': {'happy': [{'src': 'expr', 'id': 'e'}]},
+        'verify': {'happy': 0.25},
+    }).status_code == 200
+    # 1e1000 becomes inf: it would be written to disk and then break every later read.
+    r = client.post(PREFIX + '/expr-binding/mb-abcdef', headers=_raw_json(None),
+                    content=b'{"model": "m.model3.json", "auto": false, "verify": {"happy": 1e1000}}')
+    assert r.status_code == 400 and r.json() == {'ok': False, 'reason': 'bad_verify'}
+    got = client.get(PREFIX + '/expr-binding/mb-abcdef')
+    assert got.status_code == 200
+    assert got.json()['verify']['happy'] == 0.25 and got.json()['bind']['happy'][0]['id'] == 'e'
+
+
+def test_a_finite_binding_value_is_still_rounded(stage):
+    client, _ = stage
+    r = client.post(PREFIX + '/expr-binding/mb-abcdef', headers=LOCAL,
+                    json={'model': 'm.model3.json', 'verify': {'happy': 0.123456}})
+    assert r.status_code == 200 and r.json()['verify']['happy'] == 0.1235
 
 
 def test_illustration_without_a_name_uses_the_theater_binding(stage, monkeypatch):

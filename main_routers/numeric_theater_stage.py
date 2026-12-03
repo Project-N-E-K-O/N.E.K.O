@@ -10,6 +10,7 @@ called through ``asyncio.to_thread`` and long jobs run on the service's own thre
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import threading
@@ -81,17 +82,46 @@ async def _call(method_name: str, *args: Any) -> JSONResponse:
         return _error("stage_unavailable", 503)
 
 
-async def _mutation_payload(request: Request) -> tuple[dict[str, Any] | None, JSONResponse | None]:
-    """Bounded JSON body plus the theater's CSRF / origin check (same as other theater mutations)."""
-    # Imported here: numeric_theater_router includes this router at import time.
-    from main_routers.numeric_theater_router import _bounded_json_object
+async def _read_body(request: Request, maximum_bytes: int) -> tuple[str, dict[str, Any] | None]:
+    """Read the bounded body and tell apart oversize, unusable JSON and a JSON object.
 
-    payload = await _bounded_json_object(request, MAX_STAGE_BODY_BYTES)
-    if payload is None:
+    The shared theater helper collapses a body it cannot parse into ``{}``, which would
+    turn a truncated save request into an empty update; these stage routes need the
+    difference, so the states are reported separately. Only this module reads this way:
+    the other theater mutations keep using the shared helper.
+    """
+
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > maximum_bytes:
+        return "too_large", None
+    buffered = bytearray()
+    async for chunk in request.stream():
+        if len(chunk) > maximum_bytes - len(buffered):
+            return "too_large", None
+        buffered.extend(chunk)
+    # '' is not a JSON object either: a client that meant to save has to send one.
+    if not buffered.strip():
+        return "invalid", None
+    try:
+        payload = json.loads(bytes(buffered))
+    except (ValueError, RecursionError):
+        return "invalid", None
+    if not isinstance(payload, dict):
+        return "invalid", None
+    return "ok", payload
+
+
+async def _mutation_payload(request: Request) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+    """Bounded JSON object body plus the theater's CSRF / origin check (same as other theater mutations)."""
+    state, payload = await _read_body(request, MAX_STAGE_BODY_BYTES)
+    if state == "too_large":
         return None, _error("stage_payload_too_large", 413)
+    # A foreign page is refused as such whatever its body looks like.
     validation_error = _validate_local_mutation_request(request, payload=payload, error_defaults=dict(_CSRF_ERROR))
     if validation_error is not None:
         return None, validation_error
+    if state != "ok":
+        return None, _error("invalid_json", 400)
     payload.pop("_csrf_token", None)
     return payload, None
 

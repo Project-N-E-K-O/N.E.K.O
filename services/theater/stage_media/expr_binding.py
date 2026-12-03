@@ -18,6 +18,7 @@ automatic flow never overwrites.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import tempfile
@@ -60,6 +61,29 @@ def _clean_bind(b):
     return out
 
 
+def _clean_verify(v):
+    """Measured changes, or None when one of them cannot be stored as a plain JSON number.
+
+    ``float('1e1000')`` is ``inf``: it passes an isinstance check, writes as ``Infinity``
+    (invalid JSON) and then makes every later read fail. Such a save is refused before
+    anything is replaced, so the previous record stays readable.
+    """
+    if not isinstance(v, dict):
+        return {}
+    out = {}
+    for k, x in list(v.items())[:20]:
+        if not isinstance(x, (int, float)):
+            continue
+        try:
+            value = round(float(x), 4)
+        except (OverflowError, ValueError, TypeError):
+            return None
+        if not math.isfinite(value):
+            return None
+        out[str(k)[:20]] = value
+    return out
+
+
 class ExprBindingMixin(object):
     """Mixin for StageMediaService; uses bind_dir."""
 
@@ -99,13 +123,13 @@ class ExprBindingMixin(object):
         # A manual binding is never overwritten by the automatic flow.
         if auto and old and old.get('auto') is False and not p.get('force'):
             return 200, dict(old, ok=True, key=key, kept='manual')
+        verify = _clean_verify(p.get('verify'))
+        if verify is None:
+            return 400, {'ok': False, 'reason': 'bad_verify'}
         rec = {'model': str(p.get('model') or old.get('model') or '')[:400],
                'name': str(p.get('name') or old.get('name') or '')[:80],
                'auto': auto, 'updated': time.strftime('%Y-%m-%d %H:%M:%S'),
-               'bind': _clean_bind(p.get('bind')), 'verify': {}}
-        v = p.get('verify')
-        if isinstance(v, dict):
-            rec['verify'] = {str(k)[:20]: round(float(x), 4) for k, x in list(v.items())[:20] if isinstance(x, (int, float))}
+               'bind': _clean_bind(p.get('bind')), 'verify': verify}
         bind_dir = os.path.dirname(path)
         os.makedirs(bind_dir, exist_ok=True)
         # A temp file of its own per save: a shared name could be moved away by another save.
