@@ -417,9 +417,11 @@ def _drawing_guess_character_profile_section(character_profile_prompt: str) -> s
 
 def _drawing_guess_context_payload(payload: dict[str, Any]) -> str:
     from . import drawing_guess as _dg
+    from utils.prompt_fence import fence_safe
+    # The payload carries the player's and live audience's words.
     return (
         f"{_dg.DRAWING_GUESS_CONTEXT_BEGIN}\n"
-        f"{json.dumps(payload, ensure_ascii=False)}\n"
+        f"{fence_safe(json.dumps(payload, ensure_ascii=False))}\n"
         f"{_dg.DRAWING_GUESS_CONTEXT_END}"
     )
 
@@ -487,7 +489,7 @@ def _build_drawing_guess_chat_prompts(
             "one_line_only": True,
         },
     }
-    return system_prompt, json.dumps(user_payload, ensure_ascii=False)
+    return system_prompt, _dg._drawing_guess_context_payload(user_payload)
 
 
 async def _generate_persona_chat_line(
@@ -617,7 +619,7 @@ def _build_drawing_guess_game_line_prompts(
         user_payload["live_audience_messages"] = live_audience_messages
         user_payload["output"]["reply_to_live_audience_only"] = True
         user_payload["output"]["do_not_score_player_turn"] = True
-    return system_prompt, json.dumps(user_payload, ensure_ascii=False)
+    return system_prompt, _dg._drawing_guess_context_payload(user_payload)
 
 
 def _empty_live_lines(*, busy: bool = False) -> dict[str, Any]:
