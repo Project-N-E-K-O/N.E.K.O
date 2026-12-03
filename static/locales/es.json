@@ -3944,7 +3944,7 @@
   "theater": {
     "galMediaConsentTitle": "Imágenes y música de la función",
     "galMediaConsentIntro": "Esta función puede crear sus propias imágenes y música. ¿Lo permites?",
-    "galImageConsent": "- Fondos e ilustraciones: las descripciones de escena y los diálogos se envían al servicio de imágenes configurado en los ajustes de API, que puede cobrar por imagen. Cada imagen usa como máximo dos solicitudes (se vuelve a dibujar una vez si la primera no pasa el control de calidad).El modelo de chat también escribe antes una breve descripción de la escena para cada fondo (hasta 3 llamadas por escena) y un prompt por cada ilustración.",
+    "galImageConsent": "- Fondos e ilustraciones: las descripciones de escena y los diálogos se envían al servicio de imágenes configurado en los ajustes de API, que puede cobrar por imagen. Cada imagen usa como máximo dos solicitudes (se vuelve a dibujar una vez si la primera no pasa el control de calidad). El modelo de chat también escribe antes una breve descripción de la escena para cada fondo (hasta 3 llamadas por escena) y un prompt por cada ilustración.",
     "galMusicConsent": "- Música de escena: la compone en este ordenador el plugin de música (usa la GPU y mucha memoria durante unos minutos por pista). Antes, tu modelo de chat escribe una breve descripción de la escena (hasta 3 llamadas por escena).",
     "galMediaConsentLater": "Puedes cambiarlo en cualquier momento durante una función con el botón ⚙ junto a ✕.",
     "galMediaConsentYes": "Permitir",

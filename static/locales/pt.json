@@ -3944,7 +3944,7 @@
   "theater": {
     "galMediaConsentTitle": "Imagens e música da apresentação",
     "galMediaConsentIntro": "Esta apresentação pode criar as próprias imagens e música. Permitir?",
-    "galImageConsent": "- Fundos e ilustrações: as descrições de cena e as falas são enviadas ao serviço de imagens configurado nas configurações de API, que pode cobrar por imagem. Cada imagem usa no máximo duas solicitações (um novo desenho se a primeira não passar na verificação de qualidade).O modelo de chat também escreve antes uma breve descrição da cena para cada fundo (até 3 chamadas por cena) e um prompt por ilustração.",
+    "galImageConsent": "- Fundos e ilustrações: as descrições de cena e as falas são enviadas ao serviço de imagens configurado nas configurações de API, que pode cobrar por imagem. Cada imagem usa no máximo duas solicitações (um novo desenho se a primeira não passar na verificação de qualidade). O modelo de chat também escreve antes uma breve descrição da cena para cada fundo (até 3 chamadas por cena) e um prompt por ilustração.",
     "galMusicConsent": "- Música de cena: composta neste computador pelo plugin de música (usa a GPU e muita memória por alguns minutos a cada faixa). Antes, seu modelo de chat escreve uma breve descrição da cena (até 3 chamadas por cena).",
     "galMediaConsentLater": "Você pode mudar isso a qualquer momento durante uma apresentação com o botão ⚙ ao lado de ✕.",
     "galMediaConsentYes": "Permitir",
