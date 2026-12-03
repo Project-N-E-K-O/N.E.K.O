@@ -2332,28 +2332,28 @@ class TaskAgentSession(SessionInbox):
     def _scan_space_note_references(
         self,
         messages: Sequence[AgentMessage],
-    ) -> tuple[dict[str, Path], set[Path]]:
-        """Scan ``messages`` in memory for referenced space memory ``.md`` note paths."""
-        read_call_paths: dict[str, Path] = {}
-        for msg in messages:
-            if not isinstance(msg, AssistantMessage):
-                continue
-            for tool_call in msg.tool_calls:
-                if tool_call.name != "read" or not isinstance(tool_call.arguments, dict):
-                    continue
-                raw = tool_call.arguments.get("file_path") or tool_call.arguments.get("path")
-                note_path = self._space_memory_note_path(raw)
-                if note_path is not None:
-                    read_call_paths[tool_call.id] = note_path
+    ) -> tuple[dict[int, Path], set[Path]]:
+        """Scan ``messages`` in memory for referenced space memory ``.md`` note paths.
 
-        active_read_paths: dict[str, Path] = {}
+        Pairs each ``read`` tool call occurrence to its corresponding result
+        position (matching ``repair_tool_history``'s adjacent-first semantics)
+        so repeated ``tool_call_id`` values across turns keep independent paths.
+        Returns ``(result_index_to_note_path, candidate_paths)``.
+        """
+        call_occurrences: list[tuple[int, str, Path | None]] = []
+        results_by_id: dict[str, list[tuple[int, ToolResultMessage]]] = {}
         candidates: set[Path] = set()
-        for msg in messages:
-            if isinstance(msg, ToolResultMessage):
-                if not msg.is_error and msg.tool_call_id in read_call_paths:
-                    target = read_call_paths[msg.tool_call_id]
-                    active_read_paths[msg.tool_call_id] = target
-                    candidates.add(target)
+
+        for msg_idx, msg in enumerate(messages):
+            if isinstance(msg, AssistantMessage):
+                for call_offset, tool_call in enumerate(msg.tool_calls, start=1):
+                    note_path: Path | None = None
+                    if tool_call.name == "read" and isinstance(tool_call.arguments, dict):
+                        raw = tool_call.arguments.get("file_path") or tool_call.arguments.get("path")
+                        note_path = self._space_memory_note_path(raw)
+                    call_occurrences.append((msg_idx + call_offset, tool_call.id, note_path))
+            elif isinstance(msg, ToolResultMessage):
+                results_by_id.setdefault(msg.tool_call_id, []).append((msg_idx, msg))
             elif isinstance(msg, UserMessage):
                 if isinstance(msg.content, str):
                     candidates.update(self._extract_prefetch_note_paths(msg.content))
@@ -2363,6 +2363,36 @@ class TaskAgentSession(SessionInbox):
                             candidates.update(self._extract_prefetch_note_paths(block.text))
             elif isinstance(msg, CustomMessage) and msg.custom_type == "notice:compaction_reread":
                 candidates.update(self._extract_reread_note_paths(msg))
+
+        active_read_paths: dict[int, Path] = {}
+        used_result_positions: set[int] = set()
+        matched_calls: set[int] = set()
+
+        # Pass 1: reserve already-adjacent pairs first (mirrors repair_tool_history).
+        for occ_idx, (expected_pos, call_id, note_path) in enumerate(call_occurrences):
+            if expected_pos >= len(messages) or expected_pos in used_result_positions:
+                continue
+            candidate_msg = messages[expected_pos]
+            if isinstance(candidate_msg, ToolResultMessage) and candidate_msg.tool_call_id == call_id:
+                used_result_positions.add(expected_pos)
+                matched_calls.add(occ_idx)
+                if note_path is not None and not candidate_msg.is_error:
+                    active_read_paths[expected_pos] = note_path
+                    candidates.add(note_path)
+
+        # Pass 2: pair remaining calls with unused results in occurrence order.
+        for occ_idx, (_expected_pos, call_id, note_path) in enumerate(call_occurrences):
+            if occ_idx in matched_calls:
+                continue
+            for res_idx, res_msg in results_by_id.get(call_id, ()):
+                if res_idx in used_result_positions:
+                    continue
+                used_result_positions.add(res_idx)
+                if note_path is not None and not res_msg.is_error:
+                    active_read_paths[res_idx] = note_path
+                    candidates.add(note_path)
+                break
+
         return active_read_paths, candidates
 
     @staticmethod
@@ -2460,9 +2490,9 @@ class TaskAgentSession(SessionInbox):
         projected: list[AgentMessage] = []
         changed = False
         used_missing: set[str] = set()
-        for msg in messages:
-            if isinstance(msg, ToolResultMessage) and not msg.is_error and msg.tool_call_id in active_read_paths:
-                key = os.path.normcase(str(active_read_paths[msg.tool_call_id]))
+        for idx, msg in enumerate(messages):
+            if isinstance(msg, ToolResultMessage) and not msg.is_error and idx in active_read_paths:
+                key = os.path.normcase(str(active_read_paths[idx]))
                 if key in missing_keys:
                     projected.append(
                         msg.model_copy(

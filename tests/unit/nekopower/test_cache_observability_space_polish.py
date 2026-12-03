@@ -1587,6 +1587,10 @@ async def test_preserve_cache_summary_excludes_ephemeral_usage_notices_and_keeps
     assert isinstance(seen_compact[0], UserMessage) and seen_compact[0].content == "Opening commission prompt"
     assert any(isinstance(m, ToolResultMessage) and m.text == large_tool_text for m in seen_compact)
     assert not any(isinstance(m, CustomMessage) and m.custom_type == "notice:usage" for m in seen_compact)
+    # Verify the rewritten transcript itself preserved pinned opening row r0 unchanged as its first row.
+    post_rows = tx.rows()
+    assert post_rows[0].entry_id == "r0"
+    assert isinstance(post_rows[0].message, UserMessage) and post_rows[0].message.content == "Opening commission prompt"
 
     # Same invariant on precompute(..., preserve_cache=True) + summary_entry_ids_out excludes r3.
     seen_pre: list[Any] = []
@@ -1706,6 +1710,11 @@ async def test_sidecar_tracks_full_summary_input_scope_and_actual_summarize_proj
         assert "r3" in active_sidecar.summary_entry_ids
         assert "r5" not in active_sidecar.summary_entry_ids
         assert active_sidecar.withdrawn_notes == ()
+        # Cross-check the actual summary request sent to the model: includes region note, excludes tail note.
+        assert len(seen_requests) == 1
+        active_req_text = "\n".join(str(getattr(m, "content", "")) for m in seen_requests[-1])
+        assert "REGION_SECRET_42" in active_req_text
+        assert "TAIL_SECRET_99" not in active_req_text
         # Round-trip JSON persistence preserves summary_entry_ids.
         reloaded = read_precompact(Path(spec.session_dir))
         assert reloaded is not None and reloaded.summary_entry_ids == active_sidecar.summary_entry_ids
@@ -1727,18 +1736,29 @@ async def test_sidecar_tracks_full_summary_input_scope_and_actual_summarize_proj
         assert "r3" in idle_sidecar.summary_entry_ids
         assert "r5" not in idle_sidecar.summary_entry_ids
         assert idle_sidecar.withdrawn_notes == ()
+        assert len(seen_requests) == 2
+        idle_req_text = "\n".join(str(getattr(m, "content", "")) for m in seen_requests[-1])
+        assert "REGION_SECRET_42" in idle_req_text
+        assert "TAIL_SECRET_99" not in idle_req_text
 
         # 3. Race test ("delete -> restore -> summarize -> delete") on idle & active paths:
-        # Simulate region_note deleted before _compact(sidecar=True) starts, restored right before
-        # _summarize() projects, and deleted again before _try_apply_sidecar().
+        # Only restore region_note right before _summarize()'s own projection (identified by
+        # COMPACTION_INSTRUCTION in the request), leaving any hypothetical early pre-scan
+        # observing region_note as missing so the test distinguishes the two snapshots.
         orig_project = session._project_withdrawn_space_notes
+        restore_triggers = [0]
 
-        async def restore_before_summarize_project(messages: list[Any]) -> tuple[list[Any], tuple[str, ...]]:
-            if not region_note.exists():
+        async def restore_only_for_summarize(messages: list[Any]) -> tuple[list[Any], tuple[str, ...]]:
+            is_summarize_call = any(
+                isinstance(m, UserMessage) and runtime_texts.COMPACTION_INSTRUCTION in str(m.content)
+                for m in messages
+            )
+            if is_summarize_call and not region_note.exists():
                 region_note.write_text("REGION_SECRET_42", encoding="utf-8")
+                restore_triggers[0] += 1
             return await orig_project(messages)
 
-        session._project_withdrawn_space_notes = restore_before_summarize_project  # type: ignore[method-assign]
+        session._project_withdrawn_space_notes = restore_only_for_summarize  # type: ignore[method-assign]
         try:
             # Idle sidecar path
             region_note.unlink()
@@ -1754,6 +1774,7 @@ async def test_sidecar_tracks_full_summary_input_scope_and_actual_summarize_proj
             assert raced_active.withdrawn_notes == ()
         finally:
             session._project_withdrawn_space_notes = orig_project  # type: ignore[method-assign]
+        assert restore_triggers[0] == 2
 
         # Delete region_note again before apply -> BOTH raced sidecars must be discarded!
         region_note.unlink()
@@ -1848,31 +1869,58 @@ async def test_precompact_session_emits_model_error_and_idle_compact_records_it(
             reporter=MagicMock(),
             model_config=AsyncMock(return_value=None),
         )
-        sid = "s-precompact-err"
-        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
-        mgr._service[sid] = q
         fake_runtime = MagicMock()
         fake_runtime.close = AsyncMock()
-
         recorded: list[dict[str, Any]] = []
-        q.put_nowait({"type": "ended", "reason": "error", "error": "OSError: disk full", "model_error": False})
-        q.put_nowait({"type": "ended", "reason": "completed", "model_error": True})
-        q.put_nowait({"type": "ended", "reason": "error", "error": "ModelRequestError: 503", "model_error": True})
-        q.put_nowait({"type": "ended", "reason": "closed"})
         with patch.object(
             tt.TokenTracker,
             "get_instance",
             return_value=SimpleNamespace(record=lambda **kw: recorded.append(kw)),
         ):
+            # 4a. Local OSError (model_error=False) -> adds 0 records.
+            q_local: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+            q_local.put_nowait({"type": "ended", "reason": "error", "error": "OSError: disk full", "model_error": False})
+            q_local.put_nowait({"type": "ended", "reason": "closed"})
             await mgr._end_service(
-                sid,
+                "s-precompact-local",
                 fake_runtime,
-                q,
+                q_local,
                 True,
                 model_name="claude-sonnet-4",
                 call_type="task_agent_precompact",
             )
-        assert len(recorded) == 2
+            assert len(recorded) == 0
+
+            # 4b. Swallowed or_drop=False model error (reason="completed", model_error=True) -> adds +1.
+            q_swallowed: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+            q_swallowed.put_nowait({"type": "ended", "reason": "completed", "model_error": True})
+            q_swallowed.put_nowait({"type": "ended", "reason": "closed"})
+            await mgr._end_service(
+                "s-precompact-swallowed",
+                fake_runtime,
+                q_swallowed,
+                True,
+                model_name="claude-sonnet-4",
+                call_type="task_agent_precompact",
+            )
+            assert len(recorded) == 1
+
+            # 4c. Escaped model error (reason="error", model_error=True) -> adds +1.
+            q_escaped: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+            q_escaped.put_nowait(
+                {"type": "ended", "reason": "error", "error": "ModelRequestError: 503", "model_error": True}
+            )
+            q_escaped.put_nowait({"type": "ended", "reason": "closed"})
+            await mgr._end_service(
+                "s-precompact-escaped",
+                fake_runtime,
+                q_escaped,
+                True,
+                model_name="claude-sonnet-4",
+                call_type="task_agent_precompact",
+            )
+            assert len(recorded) == 2
+
         assert all(
             r["success"] is False and r["call_type"] == "task_agent_precompact" and r["model"] == "claude-sonnet-4"
             for r in recorded
@@ -2025,3 +2073,55 @@ async def test_terminal_fallback_error_attributes_to_fallback_model_not_primary(
         ]
     finally:
         await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_withdrawal_projection_tracks_duplicate_tool_call_ids_by_occurrence(tmp_path: Path) -> None:
+    """Repeated read tool_call_id across turns keeps independent note paths per occurrence."""
+    space_root = tmp_path / "space"
+    mem_dir = space_root / "memory"
+    mem_dir.mkdir(parents=True)
+    note_a = mem_dir / "note_a.md"
+    note_b = mem_dir / "note_b.md"
+    note_a.write_text("SECRET_NOTE_A", encoding="utf-8")
+    note_b.write_text("SECRET_NOTE_B", encoding="utf-8")
+
+    spec = make_spec(tmp_path, session_id="sess-dup-call-id", space_root=str(space_root))
+    session, _recorder = await open_session(spec, ScriptedLLM([]), host=HostCallbacks(decide_permission=allow_all()))
+    try:
+        messages = [
+            UserMessage(content="Read both notes"),
+            AssistantMessage(
+                content=[ToolCall(id="c", name="read", arguments={"file_path": str(note_a)})],
+                stop_reason="toolUse",
+            ),
+            ToolResultMessage(tool_call_id="c", tool_name="read", content=[TextContent(text="SECRET_NOTE_A")]),
+            AssistantMessage(
+                content=[ToolCall(id="c", name="read", arguments={"file_path": str(note_b)})],
+                stop_reason="toolUse",
+            ),
+            ToolResultMessage(tool_call_id="c", tool_name="read", content=[TextContent(text="SECRET_NOTE_B")]),
+        ]
+
+        # 1. Both notes exist -> neither result is withdrawn.
+        proj_both, withdrawn_both = await session._project_withdrawn_space_notes(messages)
+        assert withdrawn_both == ()
+        assert proj_both[2].text == "SECRET_NOTE_A"
+        assert proj_both[4].text == "SECRET_NOTE_B"
+
+        # 2. Only note_a deleted -> only the first occurrence (index 2) is withdrawn; note_b stays intact.
+        note_a.unlink()
+        proj_a, withdrawn_a = await session._project_withdrawn_space_notes(messages)
+        assert len(withdrawn_a) == 1
+        assert proj_a[2].text == space_texts.SPACE_NOTE_WITHDRAWN_PLACEHOLDER
+        assert proj_a[4].text == "SECRET_NOTE_B"
+
+        # 3. Restore note_a and delete only note_b -> only the second occurrence (index 4) is withdrawn.
+        note_a.write_text("SECRET_NOTE_A", encoding="utf-8")
+        note_b.unlink()
+        proj_b, withdrawn_b = await session._project_withdrawn_space_notes(messages)
+        assert len(withdrawn_b) == 1
+        assert proj_b[2].text == "SECRET_NOTE_A"
+        assert proj_b[4].text == space_texts.SPACE_NOTE_WITHDRAWN_PLACEHOLDER
+    finally:
+        await session.close()
