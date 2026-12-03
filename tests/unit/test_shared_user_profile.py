@@ -2573,6 +2573,70 @@ def test_cold_storage_duplicates_excluded_from_evidence_and_render(tmp_path):
     assert "晨跑爱好者" in rendered
 
 
+def test_character_rename_preserves_profile_ownership_and_activity_rhythm(tmp_path, monkeypatch):
+    from utils.config_manager.reserved_schema import assign_new_character_uid
+
+    cat_cfg: dict = {}
+    assign_new_character_uid(cat_cfg)
+    chars = {"主人": {"档案名": "阿明"}, "猫娘": {"小天": cat_cfg}}
+    store = _make_store(tmp_path, characters=chars)
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "p1", "text": "热爱手冲咖啡"},
+                {"id": "p2", "text": "从事分布式系统开发"},
+                {"id": "p3", "text": "周末常去骑行"},
+                {"id": "p4", "text": "喜欢听爵士黑胶"},
+            ],
+        },
+    })
+
+    # Record 12 local evening activity samples and synthesize profile traits under old name.
+    t_evening = datetime(2026, 11, 2, 22, 0).timestamp()
+    for i in range(12):
+        assert store.record_user_activity("小天", at=t_evening + i * 60) is True
+
+    inc_calls = [0]
+
+    async def fake_inc(prompt, **kwargs):
+        inc_calls[0] += 1
+        return [{
+            "section": "identity",
+            "op": "add",
+            "text": "分布式系统工程师",
+            "evidence_ids": ["ev_1"],
+        }]
+
+    monkeypatch.setattr(store, "_acall_incremental_model", fake_inc)
+    res = asyncio.run(store.amaintain_incremental(now=_T0))
+    assert res.get("saved") is True
+    assert inc_calls[0] == 1
+
+    # Rename 小天 -> 小天天 (move memory directory and roster key, preserving immutable character_uid).
+    (tmp_path / "小天").rename(tmp_path / "小天天")
+    chars["猫娘"]["小天天"] = chars["猫娘"].pop("小天")
+
+    # Render immediately preserves both synthesized traits and all 12 rhythm samples.
+    dialog_after = store.render_for_dialog("zh", character_name="小天天", now=_T0 + 60)
+    p2_after = store.render_for_proactive_phase2("zh", character_name="小天天", now=_T0 + 60)
+    assert "分布式系统工程师" in dialog_after
+    assert p2_after != ""
+
+    # Maintenance 25h later sees unchanged UID-anchored evidence with 0 purges and 0 extra LLM calls.
+    res_after = asyncio.run(store.amaintain_incremental(now=_T0 + 25 * _HOUR))
+    assert res_after.get("skipped") == "unchanged"
+    assert res_after.get("purged") == 0
+    assert inc_calls[0] == 1
+
+    # Opting out the renamed character immediately purges both its traits and rhythm bucket.
+    chars["猫娘"]["小天天"]["_reserved"]["share_user_profile"] = False
+    assert store.render_for_dialog("zh", character_name="小天天", now=_T0 + 26 * _HOUR) == ""
+    assert store.render_for_proactive_phase2("zh", character_name="小天天", now=_T0 + 26 * _HOUR) == ""
+    res_optout = asyncio.run(store.amaintain_incremental(now=_T0 + 26 * _HOUR))
+    assert res_optout.get("purged", 0) >= 2
+
+
+
 def test_recovering_character_does_not_stall_healthy_characters_in_incremental_or_weekly(
     tmp_path, monkeypatch,
 ):

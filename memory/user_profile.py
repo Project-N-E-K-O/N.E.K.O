@@ -93,7 +93,11 @@ from memory.introspection import is_permanently_suppressed
 from memory.scopes import is_legacy_private_entry
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
 from utils.config_manager import get_config_manager
-from utils.config_manager.reserved_schema import get_reserved
+from utils.config_manager.reserved_schema import (
+    get_character_uid,
+    get_reserved,
+    is_valid_character_uid,
+)
 from utils.file_utils import atomic_write_json, robust_json_loads
 from utils.logger_config import get_module_logger
 from utils.prompt_fence import fence_safe
@@ -584,6 +588,57 @@ def _extract_master_card_baseline(master_card: Mapping[str, Any] | None) -> list
     return lines
 
 
+_OWNER_UID_PREFIX = "uid:"
+
+
+def _character_owner_id(
+    characters_data: Mapping[str, Any] | None,
+    character_name: str,
+) -> str:
+    """Return immutable ``uid:<character_uid>`` when available, else ``character_name``.
+
+    Anchoring ``source_keys``, ``processed_source_keys``, and per-character
+    ``activity_rhythm`` buckets to the immutable ``character_uid`` preserves
+    profile ownership and accumulated rhythm samples across character renames
+    without requiring a cross-process rename migration.
+    """
+    if isinstance(characters_data, Mapping):
+        catgirls = characters_data.get("猫娘")
+        if isinstance(catgirls, Mapping):
+            entry = catgirls.get(character_name)
+            if isinstance(entry, Mapping):
+                uid = get_character_uid(dict(entry))
+                if uid:
+                    return f"{_OWNER_UID_PREFIX}{uid}"
+    return character_name
+
+
+def _is_owner_shared(
+    characters_data: Mapping[str, Any] | None,
+    owner_key: str,
+) -> bool:
+    """Return whether an owner key (``uid:<uid>`` or legacy name) maps to a shared character."""
+    if not owner_key or not isinstance(characters_data, Mapping):
+        return False
+    catgirls = characters_data.get("猫娘")
+    if not isinstance(catgirls, Mapping):
+        return False
+    if owner_key.startswith(_OWNER_UID_PREFIX):
+        uid = owner_key[len(_OWNER_UID_PREFIX):]
+        if is_valid_character_uid(uid):
+            matched = [
+                cname
+                for cname, entry in catgirls.items()
+                if isinstance(entry, Mapping) and get_character_uid(dict(entry)) == uid
+            ]
+            if matched:
+                return all(
+                    is_character_profile_shared(characters_data, cname)
+                    for cname in matched
+                )
+    return is_character_profile_shared(characters_data, owner_key)
+
+
 def _aggregate_opted_in_rhythm(
     rhythm: Mapping[str, Any],
     characters_data: Mapping[str, Any] | None,
@@ -596,13 +651,10 @@ def _aggregate_opted_in_rhythm(
         weekday = [0] * 24
         weekend = [0] * 24
         total = 0
-        catgirls = characters_data.get("猫娘")
-        for cname, cdata in by_char.items():
+        for owner_key, cdata in by_char.items():
             if not isinstance(cdata, Mapping):
                 continue
-            if isinstance(catgirls, Mapping) and cname not in catgirls:
-                continue
-            if not is_character_profile_shared(characters_data, cname):
+            if not _is_owner_shared(characters_data, owner_key):
                 continue
             cw = _normalize_hour_buckets(cdata.get("weekday_hours"))
             ce = _normalize_hour_buckets(cdata.get("weekend_hours"))
@@ -836,9 +888,15 @@ class UserProfileStore:
             ts = _now()
             dt = datetime.fromtimestamp(ts)
 
+        owner_id = _character_owner_id(chars, character_name)
         dedup_key = (
-            f"{character_name}:{op_id.strip()}"
+            f"{owner_id}:{op_id.strip()}"
             if isinstance(op_id, str) and op_id.strip()
+            else ""
+        )
+        legacy_dedup_key = (
+            f"{character_name}:{op_id.strip()}"
+            if isinstance(op_id, str) and op_id.strip() and owner_id != character_name
             else ""
         )
         bucket_key = "weekend_hours" if dt.weekday() >= 5 else "weekday_hours"
@@ -847,13 +905,15 @@ class UserProfileStore:
             profile = self._read_unlocked(now=ts)
             rhythm = profile["activity_rhythm"]
             recent_ops = list(rhythm.get("recent_op_ids") or [])
-            if dedup_key and dedup_key in recent_ops:
+            if (dedup_key and dedup_key in recent_ops) or (
+                legacy_dedup_key and legacy_dedup_key in recent_ops
+            ):
                 return False
             by_char = rhythm.setdefault("by_character", {})
-            c_rhythm = by_char.get(character_name)
+            c_rhythm = by_char.get(owner_id)
             if not isinstance(c_rhythm, dict):
                 c_rhythm = _default_char_rhythm()
-                by_char[character_name] = c_rhythm
+                by_char[owner_id] = c_rhythm
             c_rhythm[bucket_key][hour] = _as_int(c_rhythm[bucket_key][hour], 0) + 1
             c_rhythm["total_samples"] = _as_int(c_rhythm.get("total_samples"), 0) + 1
             c_rhythm["last_recorded_at"] = ts
@@ -935,6 +995,7 @@ class UserProfileStore:
             if not os.path.isdir(char_dir):
                 continue
 
+            owner_id = _character_owner_id(chars, char_name)
             staged: list[tuple[str, str, str, str, tuple[str, str]]] = []
             persona_path = os.path.join(char_dir, "persona.json")
             facts_path = os.path.join(char_dir, "facts.json")
@@ -1046,12 +1107,14 @@ class UserProfileStore:
                                             (f"fact:{entity}", entry_id, text, timing, timing_key)
                                         )
             except LongTermMemoryRecoveryRequired:
+                recovering_chars.add(owner_id)
                 recovering_chars.add(char_name)
                 continue
             if unreadable:
                 # Defer destructive provenance pruning for characters whose
                 # existing evidence files transiently failed to read/decode,
                 # rather than treating an I/O error as confirmed retirement.
+                recovering_chars.add(owner_id)
                 recovering_chars.add(char_name)
                 continue
 
@@ -1060,7 +1123,7 @@ class UserProfileStore:
                 digest = hashlib.sha256(
                     f"{entry_id}|{norm_key}|{timing}".encode("utf-8")
                 ).hexdigest()[:12]
-                skey = f"{char_name}|{origin}|{digest}"
+                skey = f"{owner_id}|{origin}|{digest}"
                 active_source_keys.add(skey)
                 existing = deduped.get(norm_key)
                 if existing is None:
@@ -1135,7 +1198,6 @@ class UserProfileStore:
             "meta": dict(profile.get("meta") or {}),
         }
         removed = 0
-        catgirls = characters_data.get("猫娘") if isinstance(characters_data, Mapping) else None
 
         for section in _VALID_SECTIONS:
             kept: list[dict[str, Any]] = []
@@ -1149,9 +1211,7 @@ class UserProfileStore:
                 for sk in skeys:
                     owner = _source_key_character(sk)
                     if owner:
-                        if isinstance(catgirls, Mapping) and owner not in catgirls:
-                            continue
-                        if not is_character_profile_shared(characters_data, owner):
+                        if not _is_owner_shared(characters_data, owner):
                             continue
                         if owner in recovering_chars:
                             valid_skeys.append(sk)
@@ -1174,10 +1234,9 @@ class UserProfileStore:
         by_char = rhythm.get("by_character")
         if isinstance(by_char, dict) and by_char:
             kept_by_char = {
-                cname: cdata
-                for cname, cdata in by_char.items()
-                if (not isinstance(catgirls, Mapping) or cname in catgirls)
-                and is_character_profile_shared(characters_data, cname)
+                owner_key: cdata
+                for owner_key, cdata in by_char.items()
+                if _is_owner_shared(characters_data, owner_key)
             }
             if len(kept_by_char) != len(by_char):
                 removed += len(by_char) - len(kept_by_char)
@@ -1653,16 +1712,10 @@ class UserProfileStore:
         every source shown in ``CURRENT_PROFILE`` or ``NEW_EVIDENCE`` to still
         be shared and actively verified on disk.
         """
-        latest_catgirls = (
-            latest_chars.get("猫娘") if isinstance(latest_chars, Mapping) else None
-        )
         for sk in prompt_skeys:
             owner = _source_key_character(sk)
-            if owner:
-                if not isinstance(latest_catgirls, Mapping) or owner not in latest_catgirls:
-                    return True
-                if not is_character_profile_shared(latest_chars, owner):
-                    return True
+            if owner and not _is_owner_shared(latest_chars, owner):
+                return True
             if sk not in latest_active_skeys:
                 return True
         return False
