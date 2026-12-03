@@ -714,9 +714,11 @@ def test_a_release_cancels_a_check_waiting_on_the_model(monkeypatch):
     from app.memory_server import review
 
     events: list[str] = []
+    asked = asyncio.Event()
 
     async def areview(name, load_conversation, *, now):
         events.append("asked")
+        asked.set()
         await asyncio.Event().wait()  # The model has not answered yet.
         events.append("wrote")
         return {"retired": 1}
@@ -725,10 +727,13 @@ def test_a_release_cancels_a_check_waiting_on_the_model(monkeypatch):
 
     async def scenario():
         check = asyncio.create_task(loops._review_pinned_facts(_NAME))
-        for _ in range(1000):
-            if events:
-                break
-            await asyncio.sleep(0)
+        # Wait by the clock, not by turns of the loop: before it asks the model
+        # the check claims its slot through a worker thread, and a busy machine
+        # can take longer over that hop than any number of bare loop turns. A
+        # check that returns without asking ends the wait at once.
+        reached = asyncio.ensure_future(asked.wait())
+        await asyncio.wait({reached, check}, timeout=30, return_when=asyncio.FIRST_COMPLETED)
+        reached.cancel()
         assert events == ["asked"], "the check never reached the model"
         cancelled = await review.cancel_character_derived_tasks(_NAME)
         # Bounded: a check the release cannot reach would wait forever.
