@@ -558,3 +558,219 @@ def test_evidence_collection_skips_character_pending_snapshot_recovery(tmp_path)
     evidence, _ = store.collect_private_user_evidence()
     assert [item["text"] for item in evidence] == ["一致角色的健康条目"]
 
+
+# ── 7. Codex review regressions ──────────────────────────────────────
+
+
+def test_opt_out_and_suppressed_evidence_deterministically_invalidate_derived_traits(
+    tmp_path, monkeypatch,
+):
+    chars = {
+        "主人": {"档案名": "阿明"},
+        "猫娘": {"小天": {}, "小雪": {}},
+    }
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "a1", "text": "只在小天私聊里提过的咖啡习惯"},
+                {"id": "a2", "text": "平时喜欢写 Rust 工具"},
+                {"id": "a3", "text": "周末常去城东旧书店"},
+                {"id": "a4", "text": "下周要交系统重构方案"},
+            ],
+        },
+    })
+    _write_char_json(tmp_path, "小雪", "persona.json", {
+        "master": {"facts": [{"id": "b1", "text": "聊技术时偏好先给结论"}]},
+    })
+
+    store = _make_store(tmp_path, characters=chars)
+    evidence, _ = store.collect_private_user_evidence()
+    ev_by_text = {item["text"]: item["id"] for item in evidence}
+
+    class _FakeLLM:
+        async def ainvoke(self, prompt):
+            ops = [
+                {
+                    "section": "identity",
+                    "op": "add",
+                    "text": "习惯手冲咖啡",
+                    "evidence_ids": [ev_by_text["只在小天私聊里提过的咖啡习惯"]],
+                },
+                {
+                    "section": "interests",
+                    "op": "add",
+                    "topic": "Rust 工具",
+                    "polarity": "positive",
+                    "heat": 0.9,
+                    "why": "平时常写",
+                    "evidence_ids": [ev_by_text["平时喜欢写 Rust 工具"]],
+                },
+                {
+                    "section": "communication_style",
+                    "op": "add",
+                    "text": "聊技术先给结论",
+                    "evidence_ids": [ev_by_text["聊技术时偏好先给结论"]],
+                },
+            ]
+            return SimpleNamespace(content=json.dumps(ops, ensure_ascii=False))
+
+        async def aclose(self):
+            return None
+
+    async def fake_create(*args, **kwargs):
+        return _FakeLLM()
+
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", fake_create)
+    assert asyncio.run(store.amaintain_incremental(now=_T0))["saved"] is True
+
+    # Also record activity rhythm samples under 小天.
+    t_eve = datetime(2026, 11, 4, 21, 0, 0).timestamp()
+    for i in range(USER_PROFILE_RHYTHM_MIN_SAMPLES):
+        store.record_user_activity("小天", at=t_eve + i * 60)
+
+    # 1. Permanently suppress one supporting fact of 小天 -> Rust 工具 is immediately
+    # invalidated on render even before the next LLM run!
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "a1", "text": "只在小天私聊里提过的咖啡习惯"},
+                {"id": "a2", "text": "平时喜欢写 Rust 工具", "permanent_suppression": True},
+                {"id": "a3", "text": "周末常去城东旧书店"},
+                {"id": "a4", "text": "下周要交系统重构方案"},
+            ],
+        },
+    })
+    assert "Rust 工具" not in store.render_for_proactive_phase1("zh", character_name="小雪", now=_T0 + 60)
+    assert "习惯手冲咖啡" in store.render_for_dialog("zh", character_name="小雪", now=_T0 + 60)
+
+    # 2. User disables share_user_profile for 小天 -> 小天's derived trait AND rhythm
+    # samples disappear immediately for 小雪, even though remaining evidence (<4) hits cold_start!
+    chars["猫娘"]["小天"]["_reserved"] = {"share_user_profile": False}
+    dialog_b = store.render_for_dialog("zh", character_name="小雪", now=_T0 + 60)
+    p2_b = store.render_for_proactive_phase2("zh", character_name="小雪", now=_T0 + 60)
+    assert "习惯手冲咖啡" not in dialog_b
+    assert "聊技术先给结论" in dialog_b
+    assert "晚间 (18:00-24:00)" not in p2_b
+
+    # Maintenance purges opted-out contributions on disk even when cold_start triggers.
+    res_purge = asyncio.run(store.amaintain_incremental(now=_T0 + 120))
+    assert res_purge["purged"] >= 2
+    persisted = store.load_profile(now=_T0 + 120)
+    assert persisted["identity"] == []
+    assert persisted["interests"] == []
+    assert persisted["activity_rhythm"]["total_samples"] == 0
+
+
+def test_incremental_cursor_processes_overflow_evidence_across_passes_and_weekly_never_advances_it(
+    tmp_path, monkeypatch,
+):
+    from memory import user_profile as up_mod
+
+    # Shrink evidence budget tightly so 6 entries span 2 passes.
+    monkeypatch.setattr(up_mod, "USER_PROFILE_SYNTHESIS_EVIDENCE_MAX_TOKENS", 60)
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": f"m{i}", "text": f"测试长期兴趣条目编号{i:02d}关于独立开发与摄影记录"}
+                for i in range(1, 7)
+            ],
+        },
+    })
+    store = _make_store(tmp_path)
+    inc_prompts: list[str] = []
+
+    class _FakeLLM:
+        async def ainvoke(self, prompt):
+            inc_prompts.append(prompt)
+            # Pick the first evidence id present in this prompt.
+            import re as _re
+            first_ev = _re.search(r"\[(ev_\d+)\]", prompt).group(1)
+            return SimpleNamespace(content=json.dumps([
+                {
+                    "section": "identity",
+                    "op": "add",
+                    "text": f"批次吸收_{len(inc_prompts)}",
+                    "evidence_ids": [first_ev],
+                },
+            ], ensure_ascii=False))
+
+        async def aclose(self):
+            return None
+
+    async def fake_create(*args, **kwargs):
+        return _FakeLLM()
+
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", fake_create)
+
+    # Pass 1 processes a subset of evidence (budget-limited).
+    res1 = asyncio.run(store.amaintain_incremental(now=_T0))
+    assert res1["saved"] is True
+    assert res1["shown_count"] < 6
+    shown_pass1 = inc_prompts[0]
+
+    # Weekly calibration runs while incremental is in cooldown; it MUST NOT mark
+    # remaining unprocessed evidence as processed!
+    async def fake_thinking(api_config, prompt, **kwargs):
+        return SimpleNamespace(content="[]"), 2048
+
+    monkeypatch.setattr("memory.thinking_llm.ainvoke_thinking", fake_thinking)
+    res_week = asyncio.run(store.amaintain_weekly(now=_T0 + _HOUR))
+    assert res_week["saved"] is True
+
+    # After 24h incremental cooldown, pass 2 MUST still run and prioritize the
+    # previously excluded evidence instead of skipping as "unchanged"!
+    t2 = _T0 + USER_PROFILE_INCREMENTAL_INTERVAL_HOURS * _HOUR + 60
+    res2 = asyncio.run(store.amaintain_incremental(now=t2))
+    assert res2.get("skipped") is None
+    assert res2["saved"] is True
+    assert len(inc_prompts) == 2
+    assert inc_prompts[1] != shown_pass1
+
+
+def test_oversized_first_category_does_not_empty_slice_or_starve_later_categories(tmp_path):
+    store = _make_store(tmp_path)
+    seed = {
+        "version": 1,
+        "identity": [],
+        "interests": [],
+        "communication_style": [
+            {
+                "id": f"sty_{i}",
+                "text": f"沟通风格规则编号{i}：在讨论复杂项目架构和细节时偏好先列要点再逐步展开说明",
+                "confidence": 0.9,
+                "evidence_ids": ["ev_1"],
+                "updated_at": _T0 + i,
+            }
+            for i in range(8)
+        ],
+        "active_concerns": [
+            {
+                "id": "con_1",
+                "text": "准备下周版本上线",
+                "ttl_days": 21,
+                "created_at": _T0,
+                "expires_at": _T0 + 21 * _DAY,
+                "evidence_ids": ["ev_2"],
+                "updated_at": _T0,
+            },
+        ],
+        "activity_rhythm": {
+            "weekday_hours": [0] * 20 + [5, 5, 2, 0],
+            "weekend_hours": [0] * 24,
+            "total_samples": 12,
+            "last_recorded_at": _T0,
+        },
+        "meta": {"last_incremental_at": _T0, "last_weekly_at": None, "last_evidence_fingerprint": "fp", "last_evidence_count": 4},
+    }
+    with open(store.profile_path, "w", encoding="utf-8") as f:
+        json.dump(seed, f, ensure_ascii=False)
+
+    p2 = store.render_for_proactive_phase2("zh", character_name="小天", now=_T0 + 60)
+    assert p2 != ""
+    assert count_tokens(p2) <= USER_PROFILE_PROACTIVE_P2_RENDER_MAX_TOKENS
+    # Must include at least one style rule, the concern, AND the rhythm summary.
+    assert "沟通风格规则编号" in p2
+    assert "准备下周版本上线" in p2
+    assert "晚间 (18:00-24:00)" in p2
+
+

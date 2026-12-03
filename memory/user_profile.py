@@ -24,15 +24,20 @@ Storage & cloudsave contract
   module-level file lock so cloud restores, resets, or reloads never leave stale
   state behind.
 - Read paths never create character directories and never mutate ``characters.json``.
-- Privacy & isolation:
+- Privacy, provenance & isolation:
   * Only private-chat user-side evidence from opted-in characters enters
-    synthesis (scoped group/member/person entries and ``ai_disclosure`` rows are
-    strictly excluded).
+    synthesis (scoped group/member/person entries, permanently suppressed rows,
+    protected card entries, and ``ai_disclosure`` rows are strictly excluded).
   * Characters may opt out via ``share_user_profile = False`` (under
     ``_reserved`` or legacy top-level key); opted-out characters neither
     contribute evidence/activity nor receive shared profile injections.
-  * Local 0-LLM activity rhythm statistics track only user-utterance timestamps
-    and are never gated by screen/OS privacy mode.
+  * Every synthesized profile entry carries stable ``source_keys`` linking back
+    to its supporting private-chat evidence; opt-out, deletion, or permanent
+    suppression of supporting evidence deterministically invalidates derived
+    entries on read and prunes them on maintenance.
+  * Local 0-LLM activity rhythm statistics are bucketed per character so an
+    opted-out character's samples are excluded immediately; they track only
+    user-utterance timestamps and are never gated by screen/OS privacy mode.
   * Raw profile text and private evidence never go to ``logger`` (only counts,
     IDs, and short fingerprint prefixes).
 """
@@ -91,6 +96,7 @@ from utils.file_utils import atomic_write_json, robust_json_loads
 from utils.logger_config import get_module_logger
 from utils.prompt_fence import fence_safe
 from utils.tokenize import (
+    count_tokens,
     take_lines_within_token_budget,
     truncate_to_tokens,
 )
@@ -212,12 +218,22 @@ def _fill_template(template: str, values: Mapping[str, str]) -> str:
     return _PLACEHOLDER_RE.sub(lambda m: values.get(m.group(1), m.group(0)), template)
 
 
+def _default_char_rhythm() -> dict[str, Any]:
+    return {
+        "weekday_hours": [0] * 24,
+        "weekend_hours": [0] * 24,
+        "total_samples": 0,
+        "last_recorded_at": None,
+    }
+
+
 def _default_rhythm() -> dict[str, Any]:
     return {
         "weekday_hours": [0] * 24,
         "weekend_hours": [0] * 24,
         "total_samples": 0,
         "last_recorded_at": None,
+        "by_character": {},
     }
 
 
@@ -234,6 +250,7 @@ def _empty_profile() -> dict[str, Any]:
             "last_weekly_at": None,
             "last_evidence_fingerprint": "",
             "last_evidence_count": 0,
+            "processed_source_keys": [],
         },
     }
 
@@ -244,7 +261,7 @@ def _normalize_hour_buckets(raw: Any) -> list[int]:
     return [max(0, _as_int(v, 0)) for v in raw]
 
 
-def _normalize_evidence_ids(raw: Any) -> list[str]:
+def _normalize_str_list(raw: Any, *, limit: int = 8) -> list[str]:
     if not isinstance(raw, list):
         return []
     seen: set[str] = set()
@@ -256,9 +273,15 @@ def _normalize_evidence_ids(raw: Any) -> list[str]:
         if cleaned and cleaned not in seen:
             seen.add(cleaned)
             out.append(cleaned)
-            if len(out) >= 6:
+            if len(out) >= limit:
                 break
     return out
+
+
+def _source_key_character(source_key: str) -> str:
+    """Extract the owning character name from a ``{char}|{origin}|{hash}`` key."""
+    char_name, sep, _ = str(source_key or "").partition("|")
+    return char_name if sep else ""
 
 
 def _normalize_profile_data(raw: Any, *, now: float) -> dict[str, Any]:
@@ -284,6 +307,7 @@ def _normalize_profile_data(raw: Any, *, now: float) -> dict[str, Any]:
             if eid in seen_ids:
                 continue
             updated_at = _as_float(entry.get("updated_at"), now) or now
+            source_keys = _normalize_str_list(entry.get("source_keys"), limit=12)
             if with_ttl:
                 ttl_days = int(
                     _clamp(
@@ -305,7 +329,8 @@ def _normalize_profile_data(raw: Any, *, now: float) -> dict[str, Any]:
                     "ttl_days": ttl_days,
                     "created_at": created_at,
                     "expires_at": expires_at,
-                    "evidence_ids": _normalize_evidence_ids(entry.get("evidence_ids")),
+                    "evidence_ids": _normalize_str_list(entry.get("evidence_ids"), limit=6),
+                    "source_keys": source_keys,
                     "updated_at": updated_at,
                 }
             else:
@@ -316,7 +341,8 @@ def _normalize_profile_data(raw: Any, *, now: float) -> dict[str, Any]:
                     "id": eid,
                     "text": text,
                     "confidence": round(confidence, 3),
-                    "evidence_ids": _normalize_evidence_ids(entry.get("evidence_ids")),
+                    "evidence_ids": _normalize_str_list(entry.get("evidence_ids"), limit=6),
+                    "source_keys": source_keys,
                     "updated_at": updated_at,
                 }
             seen_ids.add(eid)
@@ -367,7 +393,8 @@ def _normalize_profile_data(raw: Any, *, now: float) -> dict[str, Any]:
             "polarity": polarity,
             "heat": round(heat, 3),
             "why": why,
-            "evidence_ids": _normalize_evidence_ids(entry.get("evidence_ids")),
+            "evidence_ids": _normalize_str_list(entry.get("evidence_ids"), limit=6),
+            "source_keys": _normalize_str_list(entry.get("source_keys"), limit=12),
             "updated_at": _as_float(entry.get("updated_at"), now) or now,
         })
     interests_out.sort(
@@ -378,6 +405,20 @@ def _normalize_profile_data(raw: Any, *, now: float) -> dict[str, Any]:
 
     raw_rhythm = raw.get("activity_rhythm")
     if isinstance(raw_rhythm, dict):
+        by_char_clean: dict[str, dict[str, Any]] = {}
+        raw_by_char = raw_rhythm.get("by_character")
+        if isinstance(raw_by_char, dict):
+            for cname, cdata in raw_by_char.items():
+                if not isinstance(cname, str) or not cname.strip() or not isinstance(cdata, dict):
+                    continue
+                cw = _normalize_hour_buckets(cdata.get("weekday_hours"))
+                ce = _normalize_hour_buckets(cdata.get("weekend_hours"))
+                by_char_clean[cname] = {
+                    "weekday_hours": cw,
+                    "weekend_hours": ce,
+                    "total_samples": max(0, _as_int(cdata.get("total_samples"), sum(cw) + sum(ce))),
+                    "last_recorded_at": _as_float(cdata.get("last_recorded_at")),
+                }
         weekday = _normalize_hour_buckets(raw_rhythm.get("weekday_hours"))
         weekend = _normalize_hour_buckets(raw_rhythm.get("weekend_hours"))
         total = max(0, _as_int(raw_rhythm.get("total_samples"), sum(weekday) + sum(weekend)))
@@ -386,6 +427,7 @@ def _normalize_profile_data(raw: Any, *, now: float) -> dict[str, Any]:
             "weekend_hours": weekend,
             "total_samples": total,
             "last_recorded_at": _as_float(raw_rhythm.get("last_recorded_at")),
+            "by_character": by_char_clean,
         }
 
     raw_meta = raw.get("meta")
@@ -395,6 +437,9 @@ def _normalize_profile_data(raw: Any, *, now: float) -> dict[str, Any]:
             "last_weekly_at": _as_float(raw_meta.get("last_weekly_at")),
             "last_evidence_fingerprint": str(raw_meta.get("last_evidence_fingerprint") or "").strip(),
             "last_evidence_count": max(0, _as_int(raw_meta.get("last_evidence_count"), 0)),
+            "processed_source_keys": _normalize_str_list(
+                raw_meta.get("processed_source_keys"), limit=5000,
+            ),
         }
     return base
 
@@ -451,13 +496,48 @@ def _extract_master_card_baseline(master_card: Mapping[str, Any] | None) -> list
     return lines
 
 
-def _summarize_activity_rhythm(rhythm: Mapping[str, Any], lang: str) -> str:
-    """Summarize 24h local timestamp histograms when enough user samples exist."""
-    total = _as_int(rhythm.get("total_samples"), 0)
-    if total < USER_PROFILE_RHYTHM_MIN_SAMPLES:
-        return ""
+def _aggregate_opted_in_rhythm(
+    rhythm: Mapping[str, Any],
+    characters_data: Mapping[str, Any] | None,
+) -> tuple[list[int], list[int], int]:
+    """Aggregate activity buckets excluding opted-out characters when per-character data exists."""
+    by_char = rhythm.get("by_character")
+    if isinstance(by_char, Mapping) and by_char:
+        weekday = [0] * 24
+        weekend = [0] * 24
+        total = 0
+        catgirls = characters_data.get("猫娘") if isinstance(characters_data, Mapping) else None
+        for cname, cdata in by_char.items():
+            if not isinstance(cdata, Mapping):
+                continue
+            if isinstance(catgirls, Mapping) and cname not in catgirls:
+                continue
+            if not is_character_profile_shared(characters_data, cname):
+                continue
+            cw = _normalize_hour_buckets(cdata.get("weekday_hours"))
+            ce = _normalize_hour_buckets(cdata.get("weekend_hours"))
+            for h in range(24):
+                weekday[h] += cw[h]
+                weekend[h] += ce[h]
+            total += max(0, _as_int(cdata.get("total_samples"), sum(cw) + sum(ce)))
+        return weekday, weekend, total
+
     weekday = _normalize_hour_buckets(rhythm.get("weekday_hours"))
     weekend = _normalize_hour_buckets(rhythm.get("weekend_hours"))
+    total = max(0, _as_int(rhythm.get("total_samples"), sum(weekday) + sum(weekend)))
+    return weekday, weekend, total
+
+
+def _summarize_activity_rhythm(
+    rhythm: Mapping[str, Any],
+    lang: str,
+    *,
+    characters_data: Mapping[str, Any] | None = None,
+) -> str:
+    """Summarize 24h local timestamp histograms when enough opted-in samples exist."""
+    weekday, weekend, total = _aggregate_opted_in_rhythm(rhythm, characters_data)
+    if total < USER_PROFILE_RHYTHM_MIN_SAMPLES:
+        return ""
     combined = [weekday[h] + weekend[h] for h in range(24)]
     grand = sum(combined)
     if grand < USER_PROFILE_RHYTHM_MIN_SAMPLES:
@@ -582,8 +662,20 @@ class UserProfileStore:
         with _file_lock_for(self.profile_path):
             profile = self._read_unlocked(now=ts)
             rhythm = profile["activity_rhythm"]
-            rhythm[bucket_key][hour] = _as_int(rhythm[bucket_key][hour], 0) + 1
-            rhythm["total_samples"] = _as_int(rhythm.get("total_samples"), 0) + 1
+            by_char = rhythm.setdefault("by_character", {})
+            c_rhythm = by_char.get(character_name)
+            if not isinstance(c_rhythm, dict):
+                c_rhythm = _default_char_rhythm()
+                by_char[character_name] = c_rhythm
+            c_rhythm[bucket_key][hour] = _as_int(c_rhythm[bucket_key][hour], 0) + 1
+            c_rhythm["total_samples"] = _as_int(c_rhythm.get("total_samples"), 0) + 1
+            c_rhythm["last_recorded_at"] = ts
+
+            # Keep top-level aggregate synced with currently opted-in characters.
+            agg_w, agg_e, agg_total = _aggregate_opted_in_rhythm(rhythm, chars)
+            rhythm["weekday_hours"] = agg_w
+            rhythm["weekend_hours"] = agg_e
+            rhythm["total_samples"] = agg_total
             rhythm["last_recorded_at"] = ts
             return self._write_unlocked(profile)
 
@@ -603,22 +695,22 @@ class UserProfileStore:
 
     # ── Private-chat user-side evidence collection (read-only) ───────
 
-    def collect_private_user_evidence(
+    def _collect_private_evidence_with_state(
         self,
         *,
         characters_data: Mapping[str, Any] | None = None,
-    ) -> tuple[list[dict[str, str]], str]:
-        """Collect private-chat user-side evidence across opted-in characters.
+    ) -> tuple[list[dict[str, str]], str, set[str], set[str]]:
+        """Collect opted-in private-chat user evidence and snapshot recovery state.
 
+        Returns ``(evidence_items, sha256_fingerprint, active_source_keys, recovering_chars)``.
         Strictly excludes scoped (group/member/person) entries, permanently
         suppressed entries, protected character-card entries, and AI-only
         ``ai_disclosure`` facts. Never creates character directories.
-        Returns ``(evidence_items, sha256_fingerprint)``.
         """
         chars = characters_data if characters_data is not None else self._load_characters_readonly()
         catgirls = chars.get("猫娘") if isinstance(chars, Mapping) else None
         if not isinstance(catgirls, Mapping):
-            return [], ""
+            return [], "", set(), set()
 
         from memory.long_term_sync import (
             LongTermMemoryRecoveryRequired,
@@ -627,8 +719,11 @@ class UserProfileStore:
         )
 
         memory_dir = str(self._config_manager.memory_dir)
-        raw_records: list[tuple[str, str, str]] = []  # (origin_kind, key, text)
-        seen_texts: set[str] = set()
+        # Map deduped norm_key -> (origin, text, [source_keys...]) so identical
+        # claims backed by multiple characters keep every supporting source_key.
+        deduped: dict[str, tuple[str, str, list[str]]] = {}
+        active_source_keys: set[str] = set()
+        recovering_chars: set[str] = set()
 
         for char_name in sorted(catgirls.keys()):
             if not is_character_profile_shared(chars, char_name):
@@ -643,7 +738,23 @@ class UserProfileStore:
             try:
                 require_consistent_views(char_dir)
             except LongTermMemoryRecoveryRequired:
+                recovering_chars.add(char_name)
                 continue
+
+            def _record(origin: str, entry_id: str, text: str) -> None:
+                norm_key = text.casefold()
+                if not text:
+                    return
+                digest = hashlib.sha256(
+                    f"{entry_id}|{norm_key}".encode("utf-8")
+                ).hexdigest()[:12]
+                skey = f"{char_name}|{origin}|{digest}"
+                active_source_keys.add(skey)
+                existing = deduped.get(norm_key)
+                if existing is None:
+                    deduped[norm_key] = (origin, text, [skey])
+                elif skey not in existing[2]:
+                    existing[2].append(skey)
 
             # 1. Private persona entries (master & relationship only).
             persona_path = os.path.join(char_dir, "persona.json")
@@ -652,7 +763,10 @@ class UserProfileStore:
                     with consistent_view_read(persona_path):
                         with open(persona_path, encoding="utf-8") as f:
                             persona = json.load(f)
-                except (LongTermMemoryRecoveryRequired, json.JSONDecodeError, OSError):
+                except LongTermMemoryRecoveryRequired:
+                    recovering_chars.add(char_name)
+                    continue
+                except (json.JSONDecodeError, OSError):
                     persona = None
                 if isinstance(persona, dict):
                     for entity in ("master", "relationship"):
@@ -667,15 +781,13 @@ class UserProfileStore:
                                 if entry.get("protected") or is_permanently_suppressed(entry):
                                     continue
                                 text = _clean_item_text(entry.get("text"), max_tokens=60)
+                                entry_id = str(entry.get("id") or "").strip()
                             elif isinstance(entry, str):
                                 text = _clean_item_text(entry, max_tokens=60)
+                                entry_id = ""
                             else:
                                 continue
-                            norm_key = text.casefold()
-                            if not text or norm_key in seen_texts:
-                                continue
-                            seen_texts.add(norm_key)
-                            raw_records.append((f"persona:{entity}", norm_key, text))
+                            _record(f"persona:{entity}", entry_id, text)
 
             # 2. Private user-side facts (excluding ai_disclosure & archived).
             facts_path = os.path.join(char_dir, "facts.json")
@@ -684,7 +796,10 @@ class UserProfileStore:
                     with consistent_view_read(facts_path):
                         with open(facts_path, encoding="utf-8") as f:
                             facts_data = json.load(f)
-                except (LongTermMemoryRecoveryRequired, json.JSONDecodeError, OSError):
+                except LongTermMemoryRecoveryRequired:
+                    recovering_chars.add(char_name)
+                    continue
+                except (json.JSONDecodeError, OSError):
                     facts_data = None
                 if isinstance(facts_data, list):
                     for fact in facts_data:
@@ -700,23 +815,121 @@ class UserProfileStore:
                         if entity not in _PRIVATE_EVIDENCE_ENTITIES:
                             continue
                         text = _clean_item_text(fact.get("text"), max_tokens=60)
-                        norm_key = text.casefold()
-                        if not text or norm_key in seen_texts:
-                            continue
-                        seen_texts.add(norm_key)
-                        raw_records.append((f"fact:{entity}", norm_key, text))
+                        entry_id = str(fact.get("id") or "").strip()
+                        _record(f"fact:{entity}", entry_id, text)
 
-        if not raw_records:
-            return [], ""
+        if not deduped:
+            return [], "", active_source_keys, recovering_chars
 
-        raw_records.sort(key=lambda item: (item[0], item[1]))
-        evidence: list[dict[str, str]] = []
+        ordered = sorted(
+            deduped.items(),
+            key=lambda item: (item[1][0], item[0]),
+        )
+        evidence: list[dict[str, Any]] = []
         hasher = hashlib.sha256()
-        for idx, (origin, norm_key, text) in enumerate(raw_records, 1):
+        for idx, (norm_key, (origin, text, skeys)) in enumerate(ordered, 1):
             ev_id = f"ev_{idx}"
-            evidence.append({"id": ev_id, "origin": origin, "text": text})
-            hasher.update(f"{origin}|{norm_key}\n".encode("utf-8"))
-        return evidence, hasher.hexdigest()
+            sorted_skeys = sorted(skeys)
+            evidence.append({
+                "id": ev_id,
+                "origin": origin,
+                "text": text,
+                "source_key": sorted_skeys[0],
+                "source_keys": sorted_skeys,
+            })
+            hasher.update(f"{origin}|{norm_key}|{'+'.join(sorted_skeys)}\n".encode("utf-8"))
+        return evidence, hasher.hexdigest(), active_source_keys, recovering_chars
+
+    def collect_private_user_evidence(
+        self,
+        *,
+        characters_data: Mapping[str, Any] | None = None,
+    ) -> tuple[list[dict[str, Any]], str]:
+        """Collect private-chat user-side evidence across opted-in characters."""
+        evidence, fp, _, _ = self._collect_private_evidence_with_state(
+            characters_data=characters_data,
+        )
+        return evidence, fp
+
+    # ── Deterministic provenance invalidation (opt-out / suppression) ─
+
+    @staticmethod
+    def _filter_profile_by_provenance(
+        profile: dict[str, Any],
+        *,
+        characters_data: Mapping[str, Any] | None,
+        active_source_keys: set[str],
+        recovering_chars: set[str],
+    ) -> tuple[dict[str, Any], int]:
+        """Filter out derived entries whose supporting sources are all opted-out or retired.
+
+        Entries that carry ``source_keys`` (all model-synthesized entries) must
+        retain at least one active, opted-in supporting source (or a source
+        owned by a character currently in snapshot recovery). Returns
+        ``(filtered_profile, removed_count)``.
+        """
+        filtered = {
+            **profile,
+            "activity_rhythm": dict(profile.get("activity_rhythm") or _default_rhythm()),
+            "meta": dict(profile.get("meta") or {}),
+        }
+        removed = 0
+        catgirls = characters_data.get("猫娘") if isinstance(characters_data, Mapping) else None
+
+        for section in _VALID_SECTIONS:
+            kept: list[dict[str, Any]] = []
+            for entry in profile.get(section) or []:
+                skeys = _normalize_str_list(entry.get("source_keys"), limit=12)
+                if not skeys:
+                    # Legacy or manually seeded fixture row without provenance keys.
+                    kept.append(entry)
+                    continue
+                valid_skeys: list[str] = []
+                for sk in skeys:
+                    owner = _source_key_character(sk)
+                    if owner:
+                        if isinstance(catgirls, Mapping) and owner not in catgirls:
+                            continue
+                        if not is_character_profile_shared(characters_data, owner):
+                            continue
+                        if owner in recovering_chars:
+                            valid_skeys.append(sk)
+                            continue
+                    if sk in active_source_keys:
+                        valid_skeys.append(sk)
+                if not valid_skeys:
+                    removed += 1
+                    continue
+                if len(valid_skeys) != len(skeys):
+                    updated_entry = dict(entry)
+                    updated_entry["source_keys"] = valid_skeys
+                    kept.append(updated_entry)
+                else:
+                    kept.append(entry)
+            filtered[section] = kept
+
+        # Also purge opted-out / removed characters from per-character rhythm buckets.
+        rhythm = filtered["activity_rhythm"]
+        by_char = rhythm.get("by_character")
+        if isinstance(by_char, dict) and by_char:
+            kept_by_char = {
+                cname: cdata
+                for cname, cdata in by_char.items()
+                if (not isinstance(catgirls, Mapping) or cname in catgirls)
+                and is_character_profile_shared(characters_data, cname)
+            }
+            if len(kept_by_char) != len(by_char):
+                removed += len(by_char) - len(kept_by_char)
+                rhythm["by_character"] = kept_by_char
+                if kept_by_char:
+                    agg_w, agg_e, agg_total = _aggregate_opted_in_rhythm(rhythm, characters_data)
+                else:
+                    agg_w, agg_e, agg_total = [0] * 24, [0] * 24, 0
+                rhythm["weekday_hours"] = agg_w
+                rhythm["weekend_hours"] = agg_e
+                rhythm["total_samples"] = agg_total
+
+        return filtered, removed
 
     # ── Dialectic op application ─────────────────────────────────────
 
@@ -726,7 +939,7 @@ class UserProfileStore:
         ops: list[dict[str, Any]],
         *,
         allowed_ops: frozenset[str],
-        valid_evidence_ids: set[str] | None,
+        evidence_id_to_source_keys: Mapping[str, list[str]] | None,
         now: float,
     ) -> dict[str, int]:
         """Apply validated dialectic operations to ``profile`` in place."""
@@ -738,12 +951,16 @@ class UserProfileStore:
                 counts["rejected"] += 1
                 continue
 
-            ev_ids = _normalize_evidence_ids(raw.get("evidence_ids"))
-            if valid_evidence_ids is not None:
-                ev_ids = [eid for eid in ev_ids if eid in valid_evidence_ids]
+            ev_ids = _normalize_str_list(raw.get("evidence_ids"), limit=6)
+            resolved_skeys: list[str] = []
+            if evidence_id_to_source_keys is not None:
+                ev_ids = [eid for eid in ev_ids if eid in evidence_id_to_source_keys]
                 if not ev_ids:
                     counts["rejected"] += 1
                     continue
+                for eid in ev_ids:
+                    resolved_skeys.extend(evidence_id_to_source_keys[eid])
+                resolved_skeys = _normalize_str_list(resolved_skeys, limit=12)
 
             items: list[dict[str, Any]] = profile[section]
             target_id = str(raw.get("target_id") or "").strip()
@@ -766,7 +983,6 @@ class UserProfileStore:
                 if op == "weaken":
                     score_key = "heat" if section == "interests" else "confidence"
                     if section == "active_concerns":
-                        # Shorten remaining TTL by half when weakened.
                         remaining = max(0.0, float(target.get("expires_at", now)) - now)
                         if remaining <= _DAY_SECONDS:
                             items.pop(target_idx)
@@ -775,8 +991,12 @@ class UserProfileStore:
                             target["expires_at"] = now + remaining * 0.5
                             target["updated_at"] = now
                             if ev_ids:
-                                target["evidence_ids"] = _normalize_evidence_ids(
-                                    list(target.get("evidence_ids") or []) + ev_ids
+                                target["evidence_ids"] = _normalize_str_list(
+                                    list(target.get("evidence_ids") or []) + ev_ids, limit=6,
+                                )
+                            if resolved_skeys:
+                                target["source_keys"] = _normalize_str_list(
+                                    list(target.get("source_keys") or []) + resolved_skeys, limit=12,
                                 )
                             counts["weakened"] += 1
                     else:
@@ -788,8 +1008,12 @@ class UserProfileStore:
                             target[score_key] = new_val
                             target["updated_at"] = now
                             if ev_ids:
-                                target["evidence_ids"] = _normalize_evidence_ids(
-                                    list(target.get("evidence_ids") or []) + ev_ids
+                                target["evidence_ids"] = _normalize_str_list(
+                                    list(target.get("evidence_ids") or []) + ev_ids, limit=6,
+                                )
+                            if resolved_skeys:
+                                target["source_keys"] = _normalize_str_list(
+                                    list(target.get("source_keys") or []) + resolved_skeys, limit=12,
                                 )
                             counts["weakened"] += 1
                     continue
@@ -827,8 +1051,12 @@ class UserProfileStore:
                         target["ttl_days"] = ttl_days
                         target["expires_at"] = now + ttl_days * _DAY_SECONDS
                 if ev_ids:
-                    target["evidence_ids"] = _normalize_evidence_ids(
-                        list(target.get("evidence_ids") or []) + ev_ids
+                    target["evidence_ids"] = _normalize_str_list(
+                        list(target.get("evidence_ids") or []) + ev_ids, limit=6,
+                    )
+                if resolved_skeys:
+                    target["source_keys"] = _normalize_str_list(
+                        list(target.get("source_keys") or []) + resolved_skeys, limit=12,
                     )
                 counts["refined"] += 1
                 continue
@@ -853,8 +1081,11 @@ class UserProfileStore:
                     existing["heat"] = round(max(float(existing.get("heat", 0.0)), heat), 3)
                     if why:
                         existing["why"] = why
-                    existing["evidence_ids"] = _normalize_evidence_ids(
-                        list(existing.get("evidence_ids") or []) + ev_ids
+                    existing["evidence_ids"] = _normalize_str_list(
+                        list(existing.get("evidence_ids") or []) + ev_ids, limit=6,
+                    )
+                    existing["source_keys"] = _normalize_str_list(
+                        list(existing.get("source_keys") or []) + resolved_skeys, limit=12,
                     )
                     existing["updated_at"] = now
                     counts["refined"] += 1
@@ -866,6 +1097,7 @@ class UserProfileStore:
                         "heat": round(heat, 3),
                         "why": why,
                         "evidence_ids": ev_ids,
+                        "source_keys": resolved_skeys,
                         "updated_at": now,
                     })
                     counts["added"] += 1
@@ -880,8 +1112,11 @@ class UserProfileStore:
                 )
                 if existing is not None:
                     existing["updated_at"] = now
-                    existing["evidence_ids"] = _normalize_evidence_ids(
-                        list(existing.get("evidence_ids") or []) + ev_ids
+                    existing["evidence_ids"] = _normalize_str_list(
+                        list(existing.get("evidence_ids") or []) + ev_ids, limit=6,
+                    )
+                    existing["source_keys"] = _normalize_str_list(
+                        list(existing.get("source_keys") or []) + resolved_skeys, limit=12,
                     )
                     if section == "active_concerns":
                         ttl_days = int(
@@ -909,6 +1144,7 @@ class UserProfileStore:
                         "created_at": now,
                         "expires_at": now + ttl_days * _DAY_SECONDS,
                         "evidence_ids": ev_ids,
+                        "source_keys": resolved_skeys,
                         "updated_at": now,
                     })
                     counts["added"] += 1
@@ -919,6 +1155,7 @@ class UserProfileStore:
                         "text": text,
                         "confidence": round(confidence, 3),
                         "evidence_ids": ev_ids,
+                        "source_keys": resolved_skeys,
                         "updated_at": now,
                     })
                     counts["added"] += 1
@@ -968,22 +1205,49 @@ class UserProfileStore:
         return "\n".join(kept) if kept else "(empty)"
 
     @staticmethod
-    def _serialize_evidence_for_prompt(evidence: list[dict[str, str]]) -> tuple[str, set[str]]:
-        lines = [f"[{item['id']}] ({item['origin']}) {item['text']}" for item in evidence]
+    def _serialize_evidence_for_prompt(
+        evidence: list[dict[str, Any]],
+        *,
+        processed_source_keys: set[str] | None = None,
+    ) -> tuple[str, dict[str, list[str]], set[str]]:
+        """Serialize evidence within budget, prioritizing unprocessed items first.
+
+        Returns ``(prompt_block, ev_id_to_source_keys, shown_source_keys)``.
+        Only items that actually fit inside ``USER_PROFILE_SYNTHESIS_EVIDENCE_MAX_TOKENS``
+        are marked as shown so budget-excluded entries remain pending for the
+        next synthesis pass instead of being skipped forever.
+        """
+        processed = processed_source_keys or set()
+        unprocessed: list[dict[str, Any]] = []
+        already: list[dict[str, Any]] = []
+        for item in evidence:
+            skeys = item.get("source_keys") or [item["source_key"]]
+            if any(sk not in processed for sk in skeys):
+                unprocessed.append(item)
+            else:
+                already.append(item)
+        ordered = unprocessed + already
+        lines = [f"[{item['id']}] ({item['origin']}) {item['text']}" for item in ordered]
         kept, _ = take_lines_within_token_budget(
             lines, USER_PROFILE_SYNTHESIS_EVIDENCE_MAX_TOKENS,
         )
-        valid_ids = {evidence[i]["id"] for i in range(len(kept))}
-        return "\n".join(kept), valid_ids
+        shown_items = ordered[:len(kept)]
+        ev_map: dict[str, list[str]] = {}
+        shown_skeys: set[str] = set()
+        for item in shown_items:
+            skeys = list(item.get("source_keys") or [item["source_key"]])
+            ev_map[item["id"]] = skeys
+            shown_skeys.update(skeys)
+        return "\n".join(kept), ev_map, shown_skeys
 
     @staticmethod
-    def _detect_prompt_lang(evidence: list[dict[str, str]]) -> str:
+    def _detect_prompt_lang(evidence: list[dict[str, Any]]) -> str:
         from utils.language_utils import (
             detect_prompt_language_with_ascii_fallback,
             get_global_language_full,
         )
 
-        sample = "\n".join(item["text"] for item in evidence[:20])
+        sample = "\n".join(str(item.get("text") or "") for item in evidence[:20])
         return normalize_user_profile_locale(
             detect_prompt_language_with_ascii_fallback(
                 sample, ui_language=get_global_language_full(),
@@ -1001,31 +1265,79 @@ class UserProfileStore:
         """Run one watermark-gated incremental dialectic update (0 LLM when idle/unchanged)."""
         ts = float(now if now is not None else _now())
         async with _synthesis_alock_for(self.profile_path):
+            chars = (
+                characters_data
+                if characters_data is not None
+                else await asyncio.to_thread(self._load_characters_readonly)
+            )
             profile = await self.aload_profile(now=ts)
+            evidence, fingerprint, active_skeys, recovering_chars = await asyncio.to_thread(
+                self._collect_private_evidence_with_state, characters_data=chars,
+            )
+
+            # Deterministic 0-LLM provenance reconciliation: purge traits or rhythm
+            # buckets belonging to opted-out characters or retired/suppressed facts,
+            # even if the remaining evidence count falls below cold start.
+            pruned_profile, purged = self._filter_profile_by_provenance(
+                profile,
+                characters_data=chars,
+                active_source_keys=active_skeys,
+                recovering_chars=recovering_chars,
+            )
+            if purged > 0:
+                def _persist_purge() -> None:
+                    with _file_lock_for(self.profile_path):
+                        fresh = self._read_unlocked(now=ts)
+                        cleaned, removed = self._filter_profile_by_provenance(
+                            fresh,
+                            characters_data=chars,
+                            active_source_keys=active_skeys,
+                            recovering_chars=recovering_chars,
+                        )
+                        if removed > 0:
+                            # Retain only still-active (or recovering) processed keys.
+                            cleaned["meta"]["processed_source_keys"] = [
+                                sk for sk in cleaned["meta"].get("processed_source_keys", [])
+                                if sk in active_skeys or _source_key_character(sk) in recovering_chars
+                            ]
+                            self._write_unlocked(cleaned)
+
+                await asyncio.to_thread(_persist_purge)
+                profile = pruned_profile
+
             last_at = _as_float(profile["meta"].get("last_incremental_at"))
             if (
                 last_at is not None
                 and ts - last_at < USER_PROFILE_INCREMENTAL_INTERVAL_HOURS * _HOUR_SECONDS
             ):
-                return {"skipped": "cooldown"}
+                return {"skipped": "cooldown", "purged": purged}
 
-            evidence, fingerprint = await asyncio.to_thread(
-                self.collect_private_user_evidence, characters_data=characters_data,
-            )
             if len(evidence) < USER_PROFILE_COLD_START_MIN_EVIDENCE:
-                return {"skipped": "cold_start", "evidence_count": len(evidence)}
-            if fingerprint == profile["meta"].get("last_evidence_fingerprint"):
-                return {"skipped": "unchanged", "evidence_count": len(evidence)}
+                return {"skipped": "cold_start", "evidence_count": len(evidence), "purged": purged}
+
+            processed_set = set(profile["meta"].get("processed_source_keys") or [])
+            # Legacy compatibility: if processed_source_keys is empty but the old
+            # fingerprint matches, treat as unchanged.
+            if not processed_set and fingerprint == profile["meta"].get("last_evidence_fingerprint"):
+                return {"skipped": "unchanged", "evidence_count": len(evidence), "purged": purged}
+            has_unprocessed = any(
+                any(sk not in processed_set for sk in (item.get("source_keys") or [item["source_key"]]))
+                for item in evidence
+            )
+            if not has_unprocessed:
+                return {"skipped": "unchanged", "evidence_count": len(evidence), "purged": purged}
 
             lang = await asyncio.to_thread(self._detect_prompt_lang, evidence)
             current_block = await asyncio.to_thread(
                 self._serialize_profile_for_prompt, profile,
             )
-            evidence_block, shown_ids = await asyncio.to_thread(
-                self._serialize_evidence_for_prompt, evidence,
+            evidence_block, shown_ev_map, shown_skeys = await asyncio.to_thread(
+                self._serialize_evidence_for_prompt,
+                evidence,
+                processed_source_keys=processed_set,
             )
-            if not shown_ids:
-                return {"skipped": "empty_evidence"}
+            if not shown_ev_map:
+                return {"skipped": "empty_evidence", "purged": purged}
             prompt = _fill_template(
                 get_user_profile_incremental_prompt(lang),
                 {
@@ -1037,34 +1349,59 @@ class UserProfileStore:
 
             ops = await self._acall_incremental_model(prompt)
             if ops is None:
-                return {"failed": True}
+                return {"failed": True, "purged": purged}
 
             def _commit() -> dict[str, Any]:
                 with _file_lock_for(self.profile_path):
                     fresh = self._read_unlocked(now=ts)
+                    fresh, _ = self._filter_profile_by_provenance(
+                        fresh,
+                        characters_data=chars,
+                        active_source_keys=active_skeys,
+                        recovering_chars=recovering_chars,
+                    )
                     counts = self._apply_ops_to_profile(
                         fresh,
                         ops,
                         allowed_ops=_INCREMENTAL_OPS,
-                        valid_evidence_ids=shown_ids,
+                        evidence_id_to_source_keys=shown_ev_map,
                         now=ts,
                     )
+                    merged_processed = (
+                        set(fresh["meta"].get("processed_source_keys") or []) | shown_skeys
+                    )
+                    # Drop keys whose source vanished (except recovering characters)
+                    # so processed_source_keys stays bounded and reflects live state.
+                    kept_processed = sorted(
+                        sk for sk in merged_processed
+                        if sk in active_skeys or _source_key_character(sk) in recovering_chars
+                    )[:5000]
                     fresh["meta"]["last_incremental_at"] = ts
-                    fresh["meta"]["last_evidence_fingerprint"] = fingerprint
+                    fresh["meta"]["processed_source_keys"] = kept_processed
+                    if active_skeys.issubset(merged_processed):
+                        fresh["meta"]["last_evidence_fingerprint"] = fingerprint
                     fresh["meta"]["last_evidence_count"] = len(evidence)
                     saved = self._write_unlocked(fresh)
-                    return {"saved": saved, "evidence_count": len(evidence), **counts}
+                    return {
+                        "saved": saved,
+                        "evidence_count": len(evidence),
+                        "shown_count": len(shown_ev_map),
+                        "purged": purged,
+                        **counts,
+                    }
 
             outcome = await asyncio.to_thread(_commit)
             logger.info(
-                "[UserProfile] incremental done fp=%s ev=%d added=%d refined=%d weakened=%d expired=%d rejected=%d saved=%s",
+                "[UserProfile] incremental done fp=%s ev=%d shown=%d added=%d refined=%d weakened=%d expired=%d rejected=%d purged=%d saved=%s",
                 fingerprint[:8],
                 len(evidence),
+                outcome.get("shown_count", 0),
                 outcome.get("added", 0),
                 outcome.get("refined", 0),
                 outcome.get("weakened", 0),
                 outcome.get("expired", 0),
                 outcome.get("rejected", 0),
+                purged,
                 outcome.get("saved", False),
             )
             return outcome
@@ -1075,9 +1412,20 @@ class UserProfileStore:
         now: float | None = None,
         characters_data: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Run one weekly deep dialectic calibration with thinking enabled."""
+        """Run one weekly deep dialectic calibration with thinking enabled.
+
+        Intentionally never advances the incremental evidence watermark
+        (``processed_source_keys`` / ``last_evidence_fingerprint``), because
+        weekly calibration only performs ``refine / weaken / expire`` and cannot
+        add new traits from unseen evidence.
+        """
         ts = float(now if now is not None else _now())
         async with _synthesis_alock_for(self.profile_path):
+            chars = (
+                characters_data
+                if characters_data is not None
+                else await asyncio.to_thread(self._load_characters_readonly)
+            )
             profile = await self.aload_profile(now=ts)
             last_weekly = _as_float(profile["meta"].get("last_weekly_at"))
             if (
@@ -1086,20 +1434,38 @@ class UserProfileStore:
             ):
                 return {"skipped": "cooldown"}
 
-            has_items = any(
-                profile.get(sec) for sec in _VALID_SECTIONS
+            evidence, _, active_skeys, recovering_chars = await asyncio.to_thread(
+                self._collect_private_evidence_with_state, characters_data=chars,
             )
+            profile, purged = self._filter_profile_by_provenance(
+                profile,
+                characters_data=chars,
+                active_source_keys=active_skeys,
+                recovering_chars=recovering_chars,
+            )
+            has_items = any(profile.get(sec) for sec in _VALID_SECTIONS)
             if not has_items:
-                return {"skipped": "empty_profile"}
+                if purged > 0:
+                    def _persist_weekly_purge() -> None:
+                        with _file_lock_for(self.profile_path):
+                            fresh = self._read_unlocked(now=ts)
+                            cleaned, removed = self._filter_profile_by_provenance(
+                                fresh,
+                                characters_data=chars,
+                                active_source_keys=active_skeys,
+                                recovering_chars=recovering_chars,
+                            )
+                            if removed > 0:
+                                self._write_unlocked(cleaned)
 
-            evidence, fingerprint = await asyncio.to_thread(
-                self.collect_private_user_evidence, characters_data=characters_data,
-            )
+                    await asyncio.to_thread(_persist_weekly_purge)
+                return {"skipped": "empty_profile", "purged": purged}
+
             lang = await asyncio.to_thread(self._detect_prompt_lang, evidence)
             current_block = await asyncio.to_thread(
                 self._serialize_profile_for_prompt, profile,
             )
-            evidence_block, _ = await asyncio.to_thread(
+            evidence_block, _, _ = await asyncio.to_thread(
                 self._serialize_evidence_for_prompt, evidence,
             )
             prompt = _fill_template(
@@ -1113,32 +1479,38 @@ class UserProfileStore:
 
             ops = await self._acall_weekly_model(prompt)
             if ops is None:
-                return {"failed": True}
+                return {"failed": True, "purged": purged}
 
             def _commit() -> dict[str, Any]:
                 with _file_lock_for(self.profile_path):
                     fresh = self._read_unlocked(now=ts)
+                    fresh, _ = self._filter_profile_by_provenance(
+                        fresh,
+                        characters_data=chars,
+                        active_source_keys=active_skeys,
+                        recovering_chars=recovering_chars,
+                    )
                     counts = self._apply_ops_to_profile(
                         fresh,
                         ops,
                         allowed_ops=_WEEKLY_OPS,
-                        valid_evidence_ids=None,
+                        evidence_id_to_source_keys=None,
                         now=ts,
                     )
+                    # Never advance incremental processed_source_keys or
+                    # last_evidence_fingerprint from weekly calibration.
                     fresh["meta"]["last_weekly_at"] = ts
-                    if fingerprint:
-                        fresh["meta"]["last_evidence_fingerprint"] = fingerprint
-                        fresh["meta"]["last_evidence_count"] = len(evidence)
                     saved = self._write_unlocked(fresh)
-                    return {"saved": saved, **counts}
+                    return {"saved": saved, "purged": purged, **counts}
 
             outcome = await asyncio.to_thread(_commit)
             logger.info(
-                "[UserProfile] weekly calibration done refined=%d weakened=%d expired=%d rejected=%d saved=%s",
+                "[UserProfile] weekly calibration done refined=%d weakened=%d expired=%d rejected=%d purged=%d saved=%s",
                 outcome.get("refined", 0),
                 outcome.get("weakened", 0),
                 outcome.get("expired", 0),
                 outcome.get("rejected", 0),
+                purged,
                 outcome.get("saved", False),
             )
             return outcome
@@ -1192,22 +1564,100 @@ class UserProfileStore:
 
     # ── Consumer-specific token-budgeted renderers ───────────────────
 
-    def _render_bounded_section(
-        self,
+    @staticmethod
+    def _render_grouped_section(
         slice_kind: str,
-        lines: list[str],
+        groups: list[tuple[str, list[str]]],
         *,
         lang: str,
         max_tokens: int,
     ) -> str:
-        if not lines:
+        """Render labeled category groups while budgeting individual entries fairly.
+
+        Adds entries round-robin across non-empty groups so one oversized
+        category (e.g., 8 long communication-style rules) can never starve
+        later categories or collapse the entire slice to empty.
+        """
+        non_empty = [
+            (label, [item for item in items if item])
+            for label, items in groups
+            if any(items)
+        ]
+        if not non_empty:
             return ""
         header = f"### {get_user_profile_section_header(slice_kind, lang)}"
-        all_lines = [header, *lines]
-        kept, _ = take_lines_within_token_budget(all_lines, max_tokens)
-        if len(kept) <= 1:
+        if count_tokens(header) >= max_tokens:
             return ""
-        return "\n".join(kept)
+
+        selected: list[list[str]] = [[] for _ in non_empty]
+
+        def _format_candidate(candidate_selected: list[list[str]]) -> str:
+            lines = [header]
+            for (label, _), picked in zip(non_empty, candidate_selected):
+                if picked:
+                    lines.append(f"- {label}: {'; '.join(picked)}")
+            return "\n".join(lines)
+
+        max_depth = max(len(items) for _, items in non_empty)
+        for depth in range(max_depth):
+            any_added = False
+            for idx, (_, items) in enumerate(non_empty):
+                if depth >= len(items):
+                    continue
+                entry = items[depth]
+                trial = [list(p) for p in selected]
+                trial[idx].append(entry)
+                rendered = _format_candidate(trial)
+                if count_tokens(rendered) <= max_tokens:
+                    selected = trial
+                    any_added = True
+                elif not selected[idx]:
+                    # Try truncating the group's first entry so the category still
+                    # fits gracefully when individual entries are long.
+                    base_without = _format_candidate(selected)
+                    label = non_empty[idx][0]
+                    prefix_overhead = count_tokens(f"\n- {label}: ")
+                    avail = max_tokens - count_tokens(base_without) - prefix_overhead
+                    if avail >= 6:
+                        shortened = truncate_to_tokens(entry, avail).strip()
+                        if shortened:
+                            trial_short = [list(p) for p in selected]
+                            trial_short[idx].append(shortened)
+                            if count_tokens(_format_candidate(trial_short)) <= max_tokens:
+                                selected = trial_short
+                                any_added = True
+            if not any_added and all(bool(p) for p in selected):
+                break
+
+        if not any(selected):
+            return ""
+        return _format_candidate(selected)
+
+    def _load_validated_profile_for_render(
+        self,
+        *,
+        chars: Mapping[str, Any] | None,
+        now: float | None,
+    ) -> dict[str, Any]:
+        """Load disk profile and deterministically filter invalidated provenance."""
+        profile = self.load_profile(now=now)
+        has_provenance = any(
+            entry.get("source_keys")
+            for sec in _VALID_SECTIONS
+            for entry in (profile.get(sec) or [])
+        )
+        if not has_provenance:
+            return profile
+        _, _, active_skeys, recovering_chars = self._collect_private_evidence_with_state(
+            characters_data=chars,
+        )
+        filtered, _ = self._filter_profile_by_provenance(
+            profile,
+            characters_data=chars,
+            active_source_keys=active_skeys,
+            recovering_chars=recovering_chars,
+        )
+        return filtered
 
     def render_for_dialog(
         self,
@@ -1222,17 +1672,9 @@ class UserProfileStore:
         chars = characters_data if characters_data is not None else self._load_characters_readonly()
         if character_name and not is_character_profile_shared(chars, character_name):
             return ""
-        profile = self.load_profile(now=now)
+        profile = self._load_validated_profile_for_render(chars=chars, now=now)
         norm_lang = normalize_user_profile_locale(lang)
-        lines: list[str] = []
 
-        # Identity: read-only static master card baseline + synthesized identity traits.
-        card = master_card if master_card is not None else (chars.get("主人") if isinstance(chars, Mapping) else None)
-        id_parts = _extract_master_card_baseline(card) + [
-            item["text"] for item in profile["identity"]
-        ]
-        # Avoid injecting a pure static card block when no dialectic/profile entries
-        # exist yet so /new_dialog stays unchanged on cold start.
         has_synthesized = bool(
             profile["identity"]
             or profile["communication_style"]
@@ -1241,31 +1683,32 @@ class UserProfileStore:
         if not has_synthesized:
             return ""
 
-        if id_parts:
-            dedup_id: list[str] = []
-            seen: set[str] = set()
-            for part in id_parts:
-                key = part.casefold()
-                if key not in seen:
-                    seen.add(key)
-                    dedup_id.append(part)
-            lines.append(
-                f"- {get_user_profile_group_label('identity', norm_lang)}: {'; '.join(dedup_id)}"
-            )
-        if profile["communication_style"]:
-            style_text = "; ".join(item["text"] for item in profile["communication_style"])
-            lines.append(
-                f"- {get_user_profile_group_label('style', norm_lang)}: {style_text}"
-            )
-        if profile["active_concerns"]:
-            concern_text = "; ".join(item["text"] for item in profile["active_concerns"])
-            lines.append(
-                f"- {get_user_profile_group_label('concerns', norm_lang)}: {concern_text}"
-            )
+        card = master_card if master_card is not None else (chars.get("主人") if isinstance(chars, Mapping) else None)
+        id_parts = _extract_master_card_baseline(card) + [
+            item["text"] for item in profile["identity"]
+        ]
+        dedup_id: list[str] = []
+        seen: set[str] = set()
+        for part in id_parts:
+            key = part.casefold()
+            if key not in seen:
+                seen.add(key)
+                dedup_id.append(part)
 
-        return self._render_bounded_section(
+        groups: list[tuple[str, list[str]]] = [
+            (get_user_profile_group_label("identity", norm_lang), dedup_id),
+            (
+                get_user_profile_group_label("style", norm_lang),
+                [item["text"] for item in profile["communication_style"]],
+            ),
+            (
+                get_user_profile_group_label("concerns", norm_lang),
+                [item["text"] for item in profile["active_concerns"]],
+            ),
+        ]
+        return self._render_grouped_section(
             "dialog",
-            lines,
+            groups,
             lang=norm_lang,
             max_tokens=USER_PROFILE_DIALOG_RENDER_MAX_TOKENS,
         )
@@ -1282,7 +1725,7 @@ class UserProfileStore:
         chars = characters_data if characters_data is not None else self._load_characters_readonly()
         if character_name and not is_character_profile_shared(chars, character_name):
             return ""
-        profile = self.load_profile(now=now)
+        profile = self._load_validated_profile_for_render(chars=chars, now=now)
         interests = profile["interests"]
         if not interests:
             return ""
@@ -1298,22 +1741,14 @@ class UserProfileStore:
         neutral = [
             it["topic"] for it in interests if it.get("polarity") == "neutral"
         ]
-        lines: list[str] = []
-        if likes:
-            lines.append(
-                f"- {get_user_profile_group_label('likes', norm_lang)}: {'; '.join(likes)}"
-            )
-        if dislikes:
-            lines.append(
-                f"- {get_user_profile_group_label('dislikes', norm_lang)}: {'; '.join(dislikes)}"
-            )
-        if neutral:
-            lines.append(
-                f"- {get_user_profile_group_label('neutral', norm_lang)}: {'; '.join(neutral)}"
-            )
-        return self._render_bounded_section(
+        groups: list[tuple[str, list[str]]] = [
+            (get_user_profile_group_label("likes", norm_lang), likes),
+            (get_user_profile_group_label("dislikes", norm_lang), dislikes),
+            (get_user_profile_group_label("neutral", norm_lang), neutral),
+        ]
+        return self._render_grouped_section(
             "proactive_p1",
-            lines,
+            groups,
             lang=norm_lang,
             max_tokens=USER_PROFILE_PROACTIVE_P1_RENDER_MAX_TOKENS,
         )
@@ -1330,27 +1765,28 @@ class UserProfileStore:
         chars = characters_data if characters_data is not None else self._load_characters_readonly()
         if character_name and not is_character_profile_shared(chars, character_name):
             return ""
-        profile = self.load_profile(now=now)
+        profile = self._load_validated_profile_for_render(chars=chars, now=now)
         norm_lang = normalize_user_profile_locale(lang)
-        lines: list[str] = []
-        if profile["communication_style"]:
-            style_text = "; ".join(item["text"] for item in profile["communication_style"])
-            lines.append(
-                f"- {get_user_profile_group_label('style', norm_lang)}: {style_text}"
-            )
-        if profile["active_concerns"]:
-            concern_text = "; ".join(item["text"] for item in profile["active_concerns"])
-            lines.append(
-                f"- {get_user_profile_group_label('concerns', norm_lang)}: {concern_text}"
-            )
-        rhythm_summary = _summarize_activity_rhythm(profile["activity_rhythm"], norm_lang)
-        if rhythm_summary:
-            lines.append(
-                f"- {get_user_profile_group_label('rhythm', norm_lang)}: {rhythm_summary}"
-            )
-        return self._render_bounded_section(
+        rhythm_summary = _summarize_activity_rhythm(
+            profile["activity_rhythm"], norm_lang, characters_data=chars,
+        )
+        groups: list[tuple[str, list[str]]] = [
+            (
+                get_user_profile_group_label("style", norm_lang),
+                [item["text"] for item in profile["communication_style"]],
+            ),
+            (
+                get_user_profile_group_label("concerns", norm_lang),
+                [item["text"] for item in profile["active_concerns"]],
+            ),
+            (
+                get_user_profile_group_label("rhythm", norm_lang),
+                [rhythm_summary] if rhythm_summary else [],
+            ),
+        ]
+        return self._render_grouped_section(
             "proactive_p2",
-            lines,
+            groups,
             lang=norm_lang,
             max_tokens=USER_PROFILE_PROACTIVE_P2_RENDER_MAX_TOKENS,
         )
