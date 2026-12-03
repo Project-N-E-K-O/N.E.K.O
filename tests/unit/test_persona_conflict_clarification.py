@@ -2481,8 +2481,8 @@ def test_reflection_alias_watermark_merge_preserves_newer_confirmed_at(tmp_path)
 
 
 def test_arbitration_matches_whitespace_padded_persona_old_text(tmp_path):
-    """A whitespace-padded persona fact ('住在北京 ') must match a stripped queued
-    old_text ('住在北京') during arbitration so needs_confirm parks cleanly."""
+    """A whitespace-padded persona fact must match a stripped queued old_text
+    during arbitration so needs_confirm parks cleanly."""
     pm = _make_pm(tmp_path)
     _write_persona(tmp_path, _NAME, {
         "master": {"facts": [{"id": "m1", "text": "住在北京 "}]},
