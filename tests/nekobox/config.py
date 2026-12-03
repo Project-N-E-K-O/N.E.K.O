@@ -14,7 +14,7 @@ import datetime as dt
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from tests.nekobox import paths
 from tests.nekobox.llm import FORBIDDEN_EXTRA_BODY_KEYS
@@ -125,6 +125,10 @@ class Record:
     prompts: bool = True
 
 
+#: The highest offset :meth:`Ports.plan` adds to its base.
+PORT_SPAN = 63
+
+
 @dataclass
 class Ports:
     """Loopback ports of the stack under test, away from the application's 48911-48963."""
@@ -143,7 +147,7 @@ class Ports:
             "control": start + 19,
             "zmq_session_pub": start + 61,
             "zmq_agent_push": start + 62,
-            "zmq_analyze_push": start + 63,
+            "zmq_analyze_push": start + PORT_SPAN,
         }
 
 
@@ -189,6 +193,14 @@ class RunConfig:
         max_tokens = self.simuser.max_tokens
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
             raise RunConfigError("'simuser.max_tokens' must be a positive whole number: every model call has an output limit")
+        timeout = self.simuser.timeout
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not timeout >= 1.0:
+            raise RunConfigError("'simuser.timeout' must be a number of seconds, at least 1")
+        if not isinstance(self.simuser.key_source, dict):
+            raise RunConfigError("'simuser.key_source' must be an object")
+        base = self.ports.base
+        if isinstance(base, bool) or not isinstance(base, int) or not 1 <= base <= 65535 - PORT_SPAN:
+            raise RunConfigError(f"'ports.base' must be a whole number from 1 to {65535 - PORT_SPAN}, so that every planned port fits")
         extra_body = self.simuser.extra_body
         if not isinstance(extra_body, dict):
             raise RunConfigError("'simuser.extra_body' must be an object")
@@ -212,13 +224,35 @@ def _whole_number(value: Any, key: str) -> int:
         raise RunConfigError(f"{key!r} must be a whole number, not {value!r}") from exc
 
 
-def _tupled(section_cls: type, values: dict[str, Any]) -> dict[str, Any]:
-    """JSON has no tuples; turn lists back into them where the dataclass wants one."""
+def _expected_kind(default: Any) -> tuple[str, Callable[[Any], bool]]:
+    """What a section value must be, going by the kind of its default."""
+    if isinstance(default, bool):
+        return "true or false", lambda value: isinstance(value, bool)
+    if isinstance(default, (int, float)):
+        return "a number", lambda value: isinstance(value, (int, float)) and not isinstance(value, bool)
+    if isinstance(default, str):
+        return "a string", lambda value: isinstance(value, str)
+    if isinstance(default, dict):
+        return "an object", lambda value: isinstance(value, dict)
+    if isinstance(default, tuple):
+        return "a list", lambda value: isinstance(value, (list, tuple))
+    return "anything", lambda value: True
+
+
+def _tupled(section_cls: type, values: dict[str, Any], name: str) -> dict[str, Any]:
+    """Check each value's JSON type against its default; turn lists into tuples where one is wanted.
+
+    A value of the wrong kind is refused here, by name, instead of surfacing
+    later as a TypeError somewhere in the run.
+    """
     defaults = section_cls()
     out: dict[str, Any] = {}
     for key, value in values.items():
         if not hasattr(defaults, key):
             raise RunConfigError(f"unknown key {key!r} in section {section_cls.__name__}")
+        kind, fits = _expected_kind(getattr(defaults, key))
+        if not fits(value):
+            raise RunConfigError(f"'{name}.{key}' must be {kind}, not {value!r}")
         if isinstance(getattr(defaults, key), tuple) and isinstance(value, list):
             value = tuple(value)
         out[key] = value
@@ -230,7 +264,7 @@ def _section(section_cls: type, raw: Any, name: str):
         return section_cls()
     if not isinstance(raw, dict):
         raise RunConfigError(f"section {name!r} must be an object")
-    return section_cls(**_tupled(section_cls, raw))
+    return section_cls(**_tupled(section_cls, raw, name))
 
 
 def parse_run_config(raw: dict[str, Any], *, source_path: str = "") -> RunConfig:

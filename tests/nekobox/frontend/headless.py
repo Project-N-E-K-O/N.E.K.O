@@ -142,7 +142,13 @@ class HeadlessFrontend:
             raise FrontendError(f"main server serves character {served_name!r}, expected {self.character_name!r}")
         ws_url = self.main_url.replace("http://", "ws://", 1) + "/ws/" + quote(self.character_name, safe="")
         try:
-            self._ws = await websockets.connect(ws_url, max_size=None, open_timeout=20, ping_interval=None)
+            # proxy=None: the websockets library would otherwise take a proxy
+            # from the environment (or, on Windows, the system settings), and a
+            # proxy cannot reach a port on this machine's loopback. The HTTP
+            # client above ignores the environment for the same reason.
+            self._ws = await websockets.connect(
+                ws_url, max_size=None, open_timeout=20, ping_interval=None, proxy=None
+            )
         except (websockets.exceptions.WebSocketException, OSError) as exc:
             # A refused handshake, a rejected status, a timeout (TimeoutError is an OSError).
             raise FrontendError(f"connecting the websocket failed: {type(exc).__name__}: {exc}") from exc

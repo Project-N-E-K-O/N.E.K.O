@@ -265,3 +265,20 @@ async def test_a_page_that_does_not_load_is_a_frontend_error_whatever_the_cause(
             await page.open()
     finally:
         await page.aclose()
+
+
+async def test_the_page_reaches_the_local_stack_whatever_proxy_the_environment_names(monkeypatch):
+    # With a proxy in the environment (and loopback not excluded) the websockets
+    # library would send the connection to the proxy, which cannot reach a port
+    # on this machine. The page configuration would load and the socket would not.
+    for name in ("no_proxy", "NO_PROXY", "ws_proxy", "WS_PROXY", "all_proxy", "ALL_PROXY", "https_proxy", "HTTPS_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    async with StandInMainServer() as server:
+        page = HeadlessFrontend(server.url, CHARACTER)
+        try:
+            await page.open()
+            reply = await page.send_text("hello", timeout=10)
+            assert reply.text == "echo: hello"
+        finally:
+            await page.aclose()

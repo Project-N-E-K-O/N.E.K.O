@@ -81,6 +81,8 @@ def arm_write_guard():
 
 
 def port_is_free(port: int) -> bool:
+    if not 0 < port < 65536:
+        return False  # a later block of a plan that started near the top of the range
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         try:
             probe.bind(("127.0.0.1", port))

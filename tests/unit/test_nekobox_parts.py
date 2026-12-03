@@ -184,6 +184,34 @@ def test_the_simulated_user_always_has_an_output_limit():
             parse_run_config({**base, "simuser": {"max_tokens": value}})
 
 
+def test_values_of_the_wrong_kind_are_refused_by_name_when_the_file_is_read():
+    base = {"name": "x", "start": "2027-03-01T07:30:00"}
+    # Each of these used to load, and fail later with a TypeError or a pydantic
+    # error that no handler turned into "your configuration is wrong".
+    for section, key, value, said in (
+        ("simuser", "timeout", 0.5, "at least 1"),
+        ("simuser", "timeout", "90", "a number"),
+        ("simuser", "timeout", True, "a number"),
+        ("simuser", "key_source", None, "an object"),
+        ("simuser", "key_source", "file_section", "an object"),
+        ("ports", "base", "47900", "a number"),
+        ("ports", "base", 47900.5, "whole number"),
+        ("ports", "base", 0, "whole number"),
+        ("ports", "base", 65500, "whole number"),
+        ("routine", "wake_time", 740, "a string"),
+        ("routine", "morning_turns", "3-6", "a list"),
+        ("proactive", "enabled", "yes", "true or false"),
+        ("neko", "core_config_overrides", [], "an object"),
+    ):
+        with pytest.raises(RunConfigError, match=f"'{section}.{key}' must be .*{said}"):
+            parse_run_config({**base, section: {key: value}})
+    fine = parse_run_config({**base, "simuser": {"timeout": 90, "key_source": {"env_prefix": "NEKOBOX_SIMUSER"}},
+                             "ports": {"base": 65535 - 63}, "proactive": {"enabled": False}})
+    assert fine.simuser.timeout == 90 and fine.ports.plan()["zmq_analyze_push"] == 65535
+    # A plan that starts near the top simply finds its later blocks taken.
+    assert stack_process.port_is_free(65536) is False and stack_process.port_is_free(70000) is False
+
+
 def test_a_run_that_cannot_be_set_up_is_reported_as_a_configuration_problem(monkeypatch, capsys):
     from tests.nekobox import engine as engine_module
 
