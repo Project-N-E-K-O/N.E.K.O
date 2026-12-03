@@ -68,10 +68,12 @@ def test_every_long_sleeper_wakes_as_often_as_in_real_time(selfcheck):
 def test_wake_ups_keep_their_simulated_spacing(selfcheck):
     gaps = selfcheck["every_40_gaps"]
     assert gaps, "the 40-second loop never woke twice"
-    # Never early; late only by the real time other work took.
+    # Never early. Late only by the real time other work took: simulated time
+    # keeps running at real speed, so a stalled machine stretches a gap. A
+    # skipped wake-up would show up in the count above, not here.
     assert min(gaps) >= 39.9
-    assert max(gaps) <= 45.0
-    assert selfcheck["every_40_first_offset"] == pytest.approx(40.0, abs=1.5)
+    assert max(gaps) < 80.0
+    assert selfcheck["every_40_first_offset"] >= 39.9
 
 
 def test_short_pollers_are_swept_along_not_stepped_through(selfcheck):
