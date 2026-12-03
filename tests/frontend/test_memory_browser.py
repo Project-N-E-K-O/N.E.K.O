@@ -34,6 +34,33 @@ def test_recent_sync_notification_refreshes_saved_view_and_preserves_dirty_draft
 
 
 @pytest.mark.frontend
+def test_recent_sync_deferred_refresh_skips_after_editing_inside_debounce_window(
+    mock_page, running_server, seed_memory_file
+):
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.goto(f'{running_server}/memory_browser?tab=recent')
+    rows = mock_page.locator('#memory-chat-edit .chat-item')
+    expect(rows).to_have_count(3)
+    memo = mock_page.locator('#memory-chat-edit .memo-textarea').first
+    # 视图还干净时收到远端变更通知：700ms 防抖计时开始
+    current = json.loads(seed_memory_file.read_text())
+    current.append({'type': 'human', 'data': {'content': 'remote chat during debounce'}})
+    seed_memory_file.write_text(json.dumps(current, ensure_ascii=False))
+    notify = """() => { const channel = new BroadcastChannel('neko_page_channel');
+        channel.postMessage({action:'recent_memory_changed',catgirl_name:'测试猫娘'}); channel.close(); }"""
+    mock_page.evaluate(notify)
+    # 在防抖窗口内开始编辑：回调触发时草稿已变脏
+    memo.fill('draft started inside debounce window')
+    expect(memo).to_have_value('draft started inside debounce window')
+    mock_page.wait_for_timeout(900)
+    expect(rows).to_have_count(3)
+    expect(memo).to_have_value('draft started inside debounce window')
+    # 防抖只是跳过本次刷新：草稿离开后重新进入，远端行照常可见
+    mock_page.reload()
+    expect(rows).to_have_count(4)
+
+
+@pytest.mark.frontend
 @pytest.mark.parametrize(
     'switch_to',
     [(), ('备用猫娘',), ('备用猫娘', '测试猫娘')],

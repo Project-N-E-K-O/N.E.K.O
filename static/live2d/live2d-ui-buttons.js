@@ -282,25 +282,25 @@ Live2DManager.prototype.setupHTMLLockIcon = function(model) {
                 right: clampedLeft + actualLockIconSize,
                 bottom: clampedTop + actualLockIconSize
             };
+            const popupUi = window.AvatarPopupUI || null;
+            const isPointerOverlapped = popupUi && typeof popupUi.isRectOverlappedByVisibleOverlay === 'function'
+                ? popupUi.isRectOverlappedByVisibleOverlay(lockRect, 'live2d')
+                : Array.from(document.querySelectorAll('[id^="live2d-popup-"], [data-neko-sidepanel-owner^="live2d-popup-"]')).some(element => {
+                    const style = window.getComputedStyle(element);
+                    const computedOpacity = Number.parseFloat(style.opacity || '1');
+                    const targetOpacity = Number.parseFloat(element.style.opacity || style.opacity || '1');
+                    if (style.display === 'none' || style.visibility === 'hidden' ||
+                        (computedOpacity <= 0 && targetOpacity <= 0)) return false;
+                    const overlayRect = element.getBoundingClientRect();
+                    return lockRect.right > overlayRect.left && lockRect.left < overlayRect.right &&
+                        lockRect.bottom > overlayRect.top && lockRect.top < overlayRect.bottom;
+                });
             const nowTs = performance.now();
             let isOverlapped = this._lockIconLastOverlapped === true;
             if (!this._lockIconLastOverlapScanAt || nowTs - this._lockIconLastOverlapScanAt >= 250) {
                 this._lockIconLastOverlapScanAt = nowTs;
-                // The result is only consumed by this throttled scan, so the overlay
-                // rects are read here instead of on every animation frame.
-                const popupUi = window.AvatarPopupUI || null;
-                isOverlapped = popupUi && typeof popupUi.isRectOverlappedByVisibleOverlay === 'function'
-                    ? popupUi.isRectOverlappedByVisibleOverlay(lockRect, 'live2d')
-                    : Array.from(document.querySelectorAll('[id^="live2d-popup-"], [data-neko-sidepanel-owner^="live2d-popup-"]')).some(element => {
-                        const style = window.getComputedStyle(element);
-                        const computedOpacity = Number.parseFloat(style.opacity || '1');
-                        const targetOpacity = Number.parseFloat(element.style.opacity || style.opacity || '1');
-                        if (style.display === 'none' || style.visibility === 'hidden' ||
-                            (computedOpacity <= 0 && targetOpacity <= 0)) return false;
-                        const overlayRect = element.getBoundingClientRect();
-                        return lockRect.right > overlayRect.left && lockRect.left < overlayRect.right &&
-                            lockRect.bottom > overlayRect.top && lockRect.top < overlayRect.bottom;
-                    });
+                // 每帧的 isPointerOverlapped 只影响点击穿透，装饰性淡出沿用节流结果
+                isOverlapped = isPointerOverlapped;
                 this._lockIconLastOverlapped = isOverlapped;
             }
             // 与角色形象半透明状态完全同步：容器加了 locked-hover-fade 类(opacity 0.12)时，锁图标也淡到同一透明度

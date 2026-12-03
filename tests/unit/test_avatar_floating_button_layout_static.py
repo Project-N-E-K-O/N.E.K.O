@@ -295,11 +295,11 @@ def test_model_lock_icons_ignore_pointer_input_while_avatar_overlays_overlap():
     live2d_source = (PROJECT_ROOT / renderer_contracts[0][0]).read_text(encoding="utf-8")
     assert "const nextPointerEvents = isPointerOverlapped ? 'none' : 'auto';" in live2d_source
     assert "this._lockIconLastPointerEvents = undefined;" in live2d_source
-    # 弹层矩形只在 250ms 的扫描窗口里读：结果只被该节流分支消费，
-    # 因此命中检测必须落在节流守卫之后，不能每帧扫一遍弹层矩形。
-    throttle_index = live2d_source.index("if (!this._lockIconLastOverlapScanAt")
-    assert throttle_index < live2d_source.index(
-        "isRectOverlappedByVisibleOverlay(lockRect, 'live2d')"
+    # 指针拦截用每帧实时结果（弹窗刚出现时立即让位，避免点击穿透到锁图标），
+    # 因此 isPointerOverlapped 的声明必须位于节流守卫之前；250ms 节流只用于装饰性淡出。
+    # 弹层命中检测的成本由 AvatarPopupUI 的共享元素缓存（MutationObserver 纪元 + TTL）吸收。
+    assert live2d_source.index("const isPointerOverlapped =") < live2d_source.index(
+        "if (!this._lockIconLastOverlapScanAt"
     )
 
     popup_common_source = (
