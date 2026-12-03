@@ -341,23 +341,10 @@ class SpeakerTrustMixin:
                                 durable_events.append(dict(event))
                     if changed:
                         self.save_facts(name, _fact_lock_held=True)
+                    from memory.archive_shards import rewrite_fact_archive_sync
+
                     archive_path = self._facts_archive_path(name)
-                    archived: list = []
-                    if os.path.exists(archive_path):
-                        try:
-                            with open(archive_path, encoding='utf-8') as fh:
-                                archived = json.load(fh)
-                        except (
-                            json.JSONDecodeError, UnicodeDecodeError, OSError,
-                        ) as exc:
-                            raise RuntimeError(
-                                "facts_archive unreadable during trust persist: "
-                                f"{exc}"
-                            ) from exc
-                        if not isinstance(archived, list):
-                            raise RuntimeError(
-                                "facts_archive is not a list during trust persist"
-                            )
+
                     def _attach(rows: list) -> bool:
                         rows_changed = False
                         for fact in rows:
@@ -401,16 +388,29 @@ class SpeakerTrustMixin:
                                     durable_events.append(dict(event))
                         return rows_changed
 
-                    if _attach(archived):
+                    def _attach_archive_file(rows: list[dict]) -> tuple[list[dict], bool]:
+                        return rows, _attach(rows)
+
+                    def _assert_trust_archive_writable(_path: str) -> None:
                         _facts_facade.assert_cloudsave_writable(
                             self._config_manager,
                             operation="save",
                             target=f"memory/{name}/facts_archive.json",
                         )
-                        _facts_facade.atomic_write_json(
-                            archive_path, archived,
-                            indent=2, ensure_ascii=False,
+
+                    try:
+                        rewrite_fact_archive_sync(
+                            self._character_dir(name),
+                            _attach_archive_file,
+                            assert_writable=_assert_trust_archive_writable,
+                            strict=True,
+                            legacy_path=archive_path,
+                            write_fn=_facts_facade.atomic_write_json,
                         )
+                    except RuntimeError as exc:
+                        raise RuntimeError(
+                            f"facts_archive unreadable during trust persist: {exc}"
+                        ) from exc
 
                     def _attach_cold(row: dict) -> dict:
                         copy = json.loads(json.dumps(row, ensure_ascii=False))
@@ -526,25 +526,28 @@ class SpeakerTrustMixin:
                         self.save_facts(name, _fact_lock_held=True)
                         changed = True
 
+                    from memory.archive_shards import rewrite_fact_archive_sync
+
                     archive_path = self._facts_archive_path(name)
-                    archived: list = []
-                    if os.path.exists(archive_path):
-                        with open(archive_path, encoding='utf-8') as fh:
-                            archived = json.load(fh)
-                        if not isinstance(archived, list):
-                            raise RuntimeError(
-                                'facts_archive is not a list during trust rollback'
-                            )
-                    if _restore(archived):
+
+                    def _restore_archive_file(rows: list[dict]) -> tuple[list[dict], bool]:
+                        return rows, _restore(rows)
+
+                    def _assert_rollback_archive_writable(_path: str) -> None:
                         _facts_facade.assert_cloudsave_writable(
                             self._config_manager,
                             operation='save',
                             target=f'memory/{name}/facts_archive.json',
                         )
-                        _facts_facade.atomic_write_json(
-                            archive_path, archived,
-                            indent=2, ensure_ascii=False,
-                        )
+
+                    if rewrite_fact_archive_sync(
+                        self._character_dir(name),
+                        _restore_archive_file,
+                        assert_writable=_assert_rollback_archive_writable,
+                        strict=True,
+                        legacy_path=archive_path,
+                        write_fn=_facts_facade.atomic_write_json,
+                    ):
                         changed = True
 
                     def _restore_cold(row: dict) -> dict:

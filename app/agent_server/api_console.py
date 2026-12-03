@@ -776,6 +776,21 @@ def build_console_router(
         ))
         return {"success": True, "entry": entry.to_json()}
 
+    @router.post("/space/import-guides")
+    async def import_space_guides(payload: dict[str, Any]) -> dict[str, Any]:
+        """Import external Markdown reference guides into the task agent space."""
+        payload = payload or {}
+        project, _ = scope(payload.get("project"))
+        raw_path = text_of(payload, "path", required=True)
+        if not raw_path.strip():
+            raise _refuse(400, "bad_text", field="path")
+        host = await get_host()
+        await there(host, project)
+        result = await space_call(
+            host.import_space_guides(raw_path.strip(), project=project)
+        )
+        return {"success": True, **result}
+
     @router.get("/space/entries/{entry_id}")
     async def read_entry(entry_id: str, project: str | None = None, archive_year: str | None = None) -> dict[str, Any]:
         """Return one entry with its text."""
@@ -1207,6 +1222,41 @@ def build_console_router(
             answer = await host.ask_ephemeral(commission_id, question, timeout=timeout)
         except LookupError:
             raise _refuse(409, "not_active") from None
+        except ValueError:
+            raise _refuse(400, "bad_text", field="question") from None
+        except RuntimeError as exc:
+            if type(exc).__name__ == "HostShuttingDown":
+                raise _refuse(503, "agent_unreachable") from None
+            raise _refuse(409, "unsupported", message=str(exc)) from None
+        return {"success": True, **answer}
+
+    @router.post("/sessions/{session_id}/side_ask")
+    async def side_ask_session(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Answer a read-only side question against a live, idle, or archived session."""
+        body = payload or {}
+        question = text_of(body, "question", required=True)
+        if not question.strip():
+            raise _refuse(400, "bad_text", field="question")
+        allow_tools = bool(body.get("allow_tools", False))
+        parsed_timeout = parse_finite_float(body.get("timeout"), "timeout")
+        timeout = 45.0 if parsed_timeout is None else max(1.0, min(90.0, parsed_timeout))
+        raw_turns = body.get("max_turns")
+        max_turns = 4
+        if raw_turns is not None:
+            if isinstance(raw_turns, bool) or not isinstance(raw_turns, int) or raw_turns < 1:
+                raise _refuse(400, "bad_number", field="max_turns")
+            max_turns = min(raw_turns, 6)
+        host = await get_host()
+        try:
+            answer = await host.side_ask(
+                session_id,
+                question,
+                allow_tools=allow_tools,
+                timeout=timeout,
+                max_turns=max_turns,
+            )
+        except LookupError:
+            raise _refuse(404, "not_found") from None
         except ValueError:
             raise _refuse(400, "bad_text", field="question") from None
         except RuntimeError as exc:

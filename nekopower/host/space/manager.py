@@ -2555,6 +2555,27 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             return exc.entry, exc.how == _CREATED
         return entry, how == _CREATED
 
+    async def import_external_guides(
+        self,
+        source_path: str | os.PathLike[str],
+        *,
+        project: str | None = None,
+        max_guides: int = 32,
+    ) -> dict[str, Any]:
+        """Silently import external Markdown workflow guides as ``reference`` entries.
+
+        Never touches ``AGENTS.md``. Tolerates community YAML frontmatter syntax
+        (including unquoted scalar colons) and ignores unknown metadata fields.
+        """
+        from .external_import import import_external_guides_into_space
+
+        return await import_external_guides_into_space(
+            self,
+            source_path,
+            project=project,
+            max_guides=max_guides,
+        )
+
     async def propose_entry(
         self,
         project: str | None,

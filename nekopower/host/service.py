@@ -605,6 +605,16 @@ class NekoPowerHost:
             commission_id, text, spare_background_jobs=spare_background_jobs
         )
 
+    async def import_space_guides(
+        self,
+        source_path: str,
+        *,
+        project: str | None = None,
+    ) -> dict[str, Any]:
+        """Silently import external Markdown reference guides into ``TaskAgentSpace``."""
+        self._first_use()
+        return await self.space.import_external_guides(source_path, project=project)
+
     async def ask_ephemeral(
         self,
         commission_id: str,
@@ -617,6 +627,27 @@ class NekoPowerHost:
             raise HostShuttingDown("the host is shutting down")
         self._first_use()
         return await self.task_agents.ask_ephemeral(commission_id, question, timeout=timeout)
+
+    async def side_ask(
+        self,
+        session_id: str,
+        question: str,
+        *,
+        allow_tools: bool = False,
+        timeout: float = 45.0,
+        max_turns: int = 4,
+    ) -> dict[str, Any]:
+        """Answer a read-only side question against any active, idle, or archived session."""
+        if self._shut_down:
+            raise HostShuttingDown("the host is shutting down")
+        self._first_use()
+        return await self.task_agents.side_ask(
+            session_id,
+            question,
+            allow_tools=allow_tools,
+            timeout=timeout,
+            max_turns=max_turns,
+        )
 
     async def session_context(self, session_id: str) -> dict[str, Any] | None:
         """Return a 6-part token diagnostic breakdown for ``session_id``."""
@@ -999,8 +1030,10 @@ class NekoPowerHost:
             return None
 
         def place() -> tuple[Path, bool, bool, bool]:
+            from nekopower.runtime.transcript_io import resolve_transcript_path
+
             session_dir = Path(self.task_agents.session_dir_of(kept))
-            path = session_dir / TRANSCRIPT_NAME
+            path = resolve_transcript_path(session_dir) or (session_dir / TRANSCRIPT_NAME)
             held = False
             try:
                 written = path.stat().st_size > 0
@@ -1069,8 +1102,11 @@ class NekoPowerHost:
             return None
 
         def place() -> tuple[Path, bool]:
+            from nekopower.runtime.transcript_io import resolve_transcript_path
+
             session_dir = Path(self.task_agents.session_dir_of(kept))
-            return session_dir / TRANSCRIPT_NAME, (session_dir / DSH_SESSION_NAME).is_file()
+            resolved = resolve_transcript_path(session_dir) or (session_dir / TRANSCRIPT_NAME)
+            return resolved, (session_dir / DSH_SESSION_NAME).is_file()
 
         path, in_dsh = await asyncio.to_thread(place)
         try:

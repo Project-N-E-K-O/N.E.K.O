@@ -170,6 +170,7 @@ class PersistenceMixin:
                 raise LongTermMemoryRecoveryRequired()
             return rows
         archive_path = self._facts_archive_path(name)
+        char_dir = self._character_dir(name)
         cold_stubs: list[dict] = []
         try:
             cold_stubs = (
@@ -189,16 +190,20 @@ class PersistenceMixin:
                 rows.extend(dict(row) for row in cold_stubs)
             return rows
 
-        if not os.path.exists(archive_path):
+        from memory.archive_shards import fact_archive_file_paths, read_fact_archive_sync
+
+        if not fact_archive_file_paths(char_dir, legacy_path=archive_path):
             return checked(with_cold(list(active)))
         try:
             with consistent_view_read(archive_path):
-                with open(archive_path, encoding='utf-8') as f:
-                    archived = json.load(f)
+                archived = read_fact_archive_sync(
+                    char_dir,
+                    strict=False,
+                    identity_fn=_fact_scoped_identity,
+                    legacy_path=archive_path,
+                )
         except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
             _facts_facade.logger.warning(f"[FactStore] {name}: 读取 archive 失败，降级仅 active: {e}")
-            return checked(with_cold(list(active)))
-        if not isinstance(archived, list):
             return checked(with_cold(list(active)))
         # Active/archive ID overlap is residue from an interrupted two-file archive commit.
         # Converge to active copy: at least as recent as archive, authoritative for monotonic
@@ -287,11 +292,19 @@ class PersistenceMixin:
             if identity is not None
         }
 
+        from memory.archive_shards import fact_archive_file_paths
+
         rows: list[dict] = []
         paths = [self._facts_path(name)]
         if include_archive:
-            paths.append(self._facts_archive_path(name))
+            paths.extend(
+                fact_archive_file_paths(
+                    self._character_dir(name),
+                    legacy_path=self._facts_archive_path(name),
+                )
+            )
         active_identities: set = set()
+        seen_archive_identities: dict[object, int] = {}
         with consistent_view_read(paths[0]):
             for index, path in enumerate(paths):
                 if not os.path.exists(path):
@@ -319,6 +332,11 @@ class PersistenceMixin:
                         if include_cold_stubs:
                             rows.append(cold_store.stub(row))
                         continue
+                    if index > 0 and identity is not None:
+                        if identity in seen_archive_identities:
+                            rows[seen_archive_identities[identity]] = row
+                            continue
+                        seen_archive_identities[identity] = len(rows)
                     rows.append(row)
         if include_cold_stubs:
             rows.extend(dict(row) for row in cold_stubs)
@@ -349,17 +367,15 @@ class PersistenceMixin:
             row['effect_key'] for row in cold
             if isinstance(row.get('effect_key'), str)
         }
-        archive_path = self._facts_archive_path(name)
-        if not os.path.exists(archive_path):
-            return keys
-        from utils.file_utils import read_json_tolerating_replace
+        from memory.archive_shards import read_fact_archive_sync
 
-        try:
-            archived = read_json_tolerating_replace(archive_path)
-        except (json.JSONDecodeError, UnicodeDecodeError, OSError, RecursionError) as e:
-            raise RuntimeError(f"facts archive of {name!r} unreadable: {e}") from e
-        if not isinstance(archived, list):
-            raise RuntimeError(f"facts archive of {name!r} is not a list")
+        archive_path = self._facts_archive_path(name)
+        archived = read_fact_archive_sync(
+            self._character_dir(name),
+            strict=True,
+            identity_fn=_fact_scoped_identity,
+            legacy_path=archive_path,
+        )
         return keys | {
             row['effect_key'] for row in archived
             if isinstance(row, dict) and isinstance(row.get('effect_key'), str)
@@ -486,9 +502,14 @@ class PersistenceMixin:
                 raise
             # Throttle archive by file modification time: attempt only after _ARCHIVE_COOLDOWN_HOURS since last archive.
             try:
+                from memory.archive_shards import fact_archive_latest_mtime
+
                 archive_path = self._facts_archive_path(name)
-                if os.path.exists(archive_path):
-                    mtime = datetime.fromtimestamp(os.path.getmtime(archive_path))
+                latest_mtime = fact_archive_latest_mtime(
+                    self._character_dir(name), legacy_path=archive_path,
+                )
+                if latest_mtime is not None:
+                    mtime = datetime.fromtimestamp(latest_mtime)
                     if (datetime.now() - mtime).total_seconds() < _ARCHIVE_COOLDOWN_HOURS * 3600:
                         return
                 # Record last archive attempt time in marker file (even if archive file does not yet exist).

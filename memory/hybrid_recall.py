@@ -1019,17 +1019,17 @@ def _project_archive_row(row: dict) -> dict:
 
 
 async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
-    """Load ``facts_archive.json`` directly. Returns ``[]`` on missing /
-    parse error — archive miss is non-fatal for recall.
+    """Load searchable archived facts (legacy ``facts_archive.json`` + ``fact_archive/`` shards).
 
-    Reaches into ``fact_store._facts_archive_path`` because there's no
-    public archive loader (the FactStore archives but never re-reads its
-    own archive in its hot path).
-
-    Parses are cached by file identity (see the module note above).
+    Returns ``[]`` on missing / parse error — archive miss is non-fatal for recall.
+    Each file/shard is cached independently by file identity (``_aload_pool_cached``)
+    so appending to today's shard never re-parses historical shards.
     """
+    from memory.archive_shards import fact_archive_file_paths
+    from memory.facts._shared import _fact_scoped_identity
+
     try:
-        path = fact_store._facts_archive_path(lanlan_name)
+        legacy_path = fact_store._facts_archive_path(lanlan_name)
     except Exception as exc:
         logger.warning(
             "[hybrid_recall] %s: 无法解析 facts_archive 路径: %s",
@@ -1037,51 +1037,99 @@ async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
         )
         return []
 
-    def _read() -> list[dict]:
-        with open(path, encoding='utf-8') as f:
-            data = json.load(f)
-        if not isinstance(data, list):
-            return []
-        # Rows archived by subject time (subject_archived_at) stay outside recall:
-        # absorbed archives intentionally remain for BM25 long tail, but subject archives mean
-        # this group/member's entire memory leaves candidates. This is both recall paths'
-        # (hybrid_recall / recall_by_time) sole archive-pool assembly point,
-        # so one filter covers both. Restoration strips marker and naturally returns rows.
-        rows = [
-            row for row in data
-            if not (
-                isinstance(row, dict)
-                and (
-                    row.get('subject_archived_at')
-                    or row.get('arbitration_archived_at')
-                )
-            )
-        ]
-        # Project to fields recall actually reads (_ARCHIVE_RECALL_KEYS), also dropping vectors:
-        # archives explicitly bypass vector pool (module-top Pool composition); vector column occupies
-        # ~12/13 of file, otherwise parsed only to be ignored and retained in cache above.
-        # Disk remains unchanged: restoring rows to active needs cached vectors and
-        # all write-side fields, so strip only upon entering memory.
-        return [
-            _project_archive_row(row) if isinstance(row, dict) else row
-            for row in rows
-        ]
-
-    async def _aread() -> list[dict]:
-        return await asyncio.to_thread(_read)
-
+    char_dir = os.path.dirname(legacy_path)
     try:
-        return await _aload_pool_cached(path, _aread)
-    except FileNotFoundError:
-        # Missing archive is normal for new characters / no prior archival, previously handled
-        # by explicit os.path.exists. _file_identity's stat now provides
-        # same answer without extra disk probe, and must not become WARNING.
-        return []
-    except (json.JSONDecodeError, OSError) as exc:
+        paths = await asyncio.to_thread(
+            fact_archive_file_paths, char_dir, legacy_path=legacy_path,
+        )
+    except OSError as exc:
         logger.warning(
-            "[hybrid_recall] %s: 加载 facts_archive 失败: %s", lanlan_name, exc,
+            "[hybrid_recall] %s: 列举 facts_archive 分片失败: %s", lanlan_name, exc,
         )
         return []
+    # Evict cached entries for deleted legacy flat files or removed shards under this character.
+    live_paths = set(paths)
+    shard_prefix = os.path.join(char_dir, "fact_archive") + os.sep
+    for cached_key in list(_POOL_CACHE):
+        if cached_key in live_paths:
+            continue
+        if cached_key == legacy_path or cached_key.startswith(shard_prefix):
+            _POOL_CACHE.pop(cached_key, None)
+    if not paths:
+        return []
+
+    def _make_reader(file_path: str):
+        def _read_one() -> list[dict]:
+            with open(file_path, encoding='utf-8') as f:
+                data = json.load(f)
+            if not isinstance(data, list):
+                return []
+            # Rows archived by subject time (subject_archived_at) stay outside recall:
+            # absorbed archives intentionally remain for BM25 long tail, but subject archives mean
+            # this group/member's entire memory leaves candidates. This is both recall paths'
+            # (hybrid_recall / recall_by_time) sole archive-pool assembly point,
+            # so one filter covers both. Restoration strips marker and naturally returns rows.
+            rows = [
+                row for row in data
+                if not (
+                    isinstance(row, dict)
+                    and (
+                        row.get('subject_archived_at')
+                        or row.get('arbitration_archived_at')
+                    )
+                )
+            ]
+            # Project to fields recall actually reads (_ARCHIVE_RECALL_KEYS), also dropping vectors:
+            # archives explicitly bypass vector pool (module-top Pool composition); vector column occupies
+            # ~12/13 of file, otherwise parsed only to be ignored and retained in cache above.
+            # Disk remains unchanged: restoring rows to active needs cached vectors and
+            # all write-side fields, so strip only upon entering memory.
+            return [
+                _project_archive_row(row) if isinstance(row, dict) else row
+                for row in rows
+            ]
+
+        async def _aread_one() -> list[dict]:
+            return await asyncio.to_thread(_read_one)
+
+        return _aread_one
+
+    if len(paths) == 1:
+        try:
+            return await _aload_pool_cached(paths[0], _make_reader(paths[0]))
+        except FileNotFoundError:
+            return []
+        except (json.JSONDecodeError, OSError) as exc:
+            logger.warning(
+                "[hybrid_recall] %s: 加载 facts_archive 失败: %s", lanlan_name, exc,
+            )
+            return []
+
+    combined: list[dict] = []
+    positions: dict[object, int] = {}
+    for file_path in paths:
+        try:
+            chunk = await _aload_pool_cached(file_path, _make_reader(file_path))
+        except FileNotFoundError:
+            continue
+        except (json.JSONDecodeError, OSError) as exc:
+            logger.warning(
+                "[hybrid_recall] %s: 加载 facts_archive 分片失败 (%s): %s",
+                lanlan_name, os.path.basename(file_path), exc,
+            )
+            continue
+        for row in chunk:
+            if not isinstance(row, dict):
+                combined.append(row)
+                continue
+            ident = _fact_scoped_identity(row)
+            if ident is not None and ident in positions:
+                combined[positions[ident]] = row
+                continue
+            if ident is not None:
+                positions[ident] = len(combined)
+            combined.append(row)
+    return combined
 
 
 async def _aload_reflections_for_recall(

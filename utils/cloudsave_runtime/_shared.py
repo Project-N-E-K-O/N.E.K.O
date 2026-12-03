@@ -57,6 +57,16 @@ CLOUDSAVE_DISABLED_ENV = "NEKO_CLOUDSAVE_DISABLED"
 CLOUDSAVE_DISABLED_LOCAL_STATE_UNAVAILABLE = "local_state_unavailable"
 
 
+# Local deletion safety net for cloudsave exports:
+# - Hold back propagating sudden local disappearances of managed memory files
+#   for 30s so transient antivirus/editor temp-replace glitches never erase cloud copies.
+# - Trip a circuit-breaker before propagating mass deletions exceeding the per-sync
+#   file quota or dropping >= 50% of untombstoned characters in a single sync.
+CLOUDSAVE_DELETE_GRACE_SECONDS = 30.0
+CLOUDSAVE_MAX_DELETES_PER_SYNC = 8
+CLOUDSAVE_MAX_CHARACTER_DELETE_RATIO = 0.5
+
+
 WRITE_BLOCKING_MODES = frozenset(
     {
         ROOT_MODE_BOOTSTRAP_IMPORTING,
@@ -310,11 +320,19 @@ class MaintenanceModeError(RuntimeError):
 
 
 class CloudsaveOperationError(RuntimeError):
-    """Raised when a single-character cloudsave operation cannot proceed safely."""
+    """Raised when a cloudsave operation cannot proceed safely."""
 
-    def __init__(self, code: str, message: str, *, character_name: str = ""):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        character_name: str = "",
+        details: dict[str, Any] | None = None,
+    ):
         self.code = str(code or "CLOUDSAVE_OPERATION_FAILED")
         self.character_name = str(character_name or "")
+        self.details = dict(details) if isinstance(details, dict) else {}
         super().__init__(message)
 
 

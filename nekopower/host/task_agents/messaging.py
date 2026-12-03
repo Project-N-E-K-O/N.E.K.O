@@ -34,7 +34,7 @@ from nekopower.host.ledger import (
     SessionRow,
     WakeRequest,
 )
-from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME
+from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS, PermissionDecision
 from nekopower.host.runtimes import RUNTIME_DSH
 from .types import (
@@ -1196,9 +1196,12 @@ class MessagingMixin:
             return {"text": text}
 
         def place() -> Any:
+            from nekopower.runtime.transcript_io import resolve_transcript_path
+
             # Where what was said is, and whether the built-in runtime keeps it there.
             session_dir = self._session_dir_of(target)
-            return session_dir / TRANSCRIPT_NAME, _in_builtin(session_dir), _in_dsh(session_dir)
+            resolved = resolve_transcript_path(session_dir) or (session_dir / TRANSCRIPT_NAME)
+            return resolved, _in_builtin(session_dir), _in_dsh(session_dir)
 
         path, in_builtin, in_dsh = await asyncio.to_thread(place)
         if not in_builtin and in_dsh:
@@ -1897,7 +1900,7 @@ class MessagingMixin:
             places.extend(await self._tree_places(but=own))
         if not places:
             return None
-        kept_files = (TRANSCRIPT_NAME, SYSTEM_FILE, DSH_SESSION_NAME)
+        kept_files = (*TRANSCRIPT_NAMES, SYSTEM_FILE, DSH_SESSION_NAME)
 
         def look() -> tuple[bool, bool, bool, bool, bool]:
             # Whether the path is in another session's own directory,

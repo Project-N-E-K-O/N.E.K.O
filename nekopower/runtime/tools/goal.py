@@ -73,6 +73,7 @@ class Goal:
     blocked_message: str | None = None
     eval_rejections: int = 0
     wrapup_eval_rejections: int = 0
+    deferred: bool = False
 
     def to_json(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -90,6 +91,8 @@ class Goal:
             payload["eval_rejections"] = self.eval_rejections
         if self.wrapup_eval_rejections:
             payload["wrapup_eval_rejections"] = self.wrapup_eval_rejections
+        if self.deferred:
+            payload["deferred"] = True
         return payload
 
 
@@ -114,17 +117,23 @@ class GoalState:
         return {"goal": self.current.to_json() if self.current is not None else None}
 
     def restore(self, data: object) -> None:
-        """Load a saved goal. It comes back disarmed, as after a session resume."""
+        """Load a saved goal.
+
+        An active goal restored from disk always comes back disarmed and
+        explicitly deferred until a genuine human turn or manual resume,
+        preventing autonomous goal rounds from firing after a cold restart.
+        """
         payload = data.get("goal") if isinstance(data, dict) else None
         if not isinstance(payload, dict):
             self.current = None
             return
         try:
+            phase = payload["phase"]
             self.current = Goal(
                 id=str(payload["id"]),
                 revision=int(payload["revision"]),
                 objective=str(payload["objective"]),
-                phase=payload["phase"],
+                phase=phase,
                 rounds_started=int(payload["rounds_started"]),
                 max_goal_rounds=int(payload["max_goal_rounds"]),
                 activation="disarmed",
@@ -132,6 +141,7 @@ class GoalState:
                 blocked_message=payload.get("blocked_message"),
                 eval_rejections=max(0, int(payload.get("eval_rejections", 0) or 0)),
                 wrapup_eval_rejections=max(0, int(payload.get("wrapup_eval_rejections", 0) or 0)),
+                deferred=bool(phase == "active" or payload.get("deferred", False)),
             )
         except (KeyError, TypeError, ValueError):
             self.current = None
@@ -224,6 +234,7 @@ class GoalState:
             raise ToolError(f"only an active goal can be paused; this goal is {goal.phase}")
         goal.phase = "paused"
         goal.activation = "disarmed"
+        goal.deferred = False
         return self._bump(goal)
 
     def resume(self, goal: Goal) -> Goal:
@@ -236,6 +247,7 @@ class GoalState:
             )
         goal.phase = "active"
         goal.activation = "armed"
+        goal.deferred = False
         return self._bump(goal)
 
     def complete(self, goal: Goal) -> Goal:
@@ -243,6 +255,7 @@ class GoalState:
             raise ToolError(f"this goal is already {goal.phase}")
         goal.phase = "complete"
         goal.activation = "disarmed"
+        goal.deferred = False
         return self._bump(goal)
 
     def block(self, goal: Goal, code: str, message: str) -> Goal:
@@ -250,9 +263,19 @@ class GoalState:
             raise ToolError(f"this goal is already {goal.phase}")
         goal.phase = "blocked"
         goal.activation = "disarmed"
+        goal.deferred = False
         goal.blocked_code = code
         goal.blocked_message = message
         return self._bump(goal)
+
+    def clear_deferral(self) -> bool:
+        """Clear cold-restart deferral once genuine human input arrives."""
+        goal = self.current
+        if goal is None or not goal.deferred:
+            return False
+        goal.deferred = False
+        self._changed()
+        return True
 
     def disarm(self) -> None:
         """Stop automatic rounds without changing the goal's phase."""
@@ -281,6 +304,8 @@ class GoalState:
             "roundsStarted": goal.rounds_started,
             "maxGoalRounds": goal.max_goal_rounds,
         }
+        if goal.deferred:
+            body["deferred"] = True
         if goal.blocked_code is not None and goal.blocked_message is not None:
             body["blockedReason"] = {"code": goal.blocked_code, "message": goal.blocked_message}
         return {"goal": body, "activation": goal.activation}

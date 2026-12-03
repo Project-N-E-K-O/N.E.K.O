@@ -125,6 +125,7 @@ from nekopower.host.capabilities import (
     BUILTIN_GROUP_HEADLESS_BROWSER,
     BUILTIN_GROUP_KEYBOARD_MOUSE,
     KIND_BUILTIN,
+    KIND_MCP_TOOL,
     Capability,
     CapabilityRegistry,
 )
@@ -597,6 +598,137 @@ def _search_tool_definition(capabilities: list[Capability], *, off_capabilities:
     return {**definition, "description": f"{definition['description']}\n{note}"}
 
 
+def _mcp_servers_of(capabilities: list[Capability]) -> dict[str, list[Capability]]:
+    """Group external MCP capabilities by server name, sorted deterministically."""
+    by_server: dict[str, list[Capability]] = {}
+    for item in capabilities:
+        if item.kind != KIND_MCP_TOOL:
+            continue
+        server = (item.permission_key or "").strip() or "external"
+        by_server.setdefault(server, []).append(item)
+    return dict(sorted(by_server.items(), key=lambda pair: pair[0].lower()))
+
+
+def _mcp_namespace_lines(capabilities: list[Capability]) -> list[str]:
+    """Return compact one-line summaries per connected external MCP server.
+
+    Returns an empty list when no external MCP tools are available so the
+    baseline ``capability_search`` definition carries zero extra tokens.
+    """
+    from config.nekopower_settings import (
+        GATEWAY_MCP_NAMESPACE_SUMMARY_MAX_SERVERS,
+        GATEWAY_MCP_NAMESPACE_SUMMARY_MAX_TOKENS,
+    )
+    from utils.tokenize import count_tokens, truncate_to_tokens
+
+    servers = _mcp_servers_of(capabilities)
+    if not servers:
+        return []
+    header = (
+        f'Connected external MCP servers (browse lazily via {SEARCH_TOOL} with '
+        'group="mcp:<server>" or search by query):'
+    )
+    lines = [header]
+    used = count_tokens(header)
+    shown = 0
+    total = len(servers)
+    for server, tools in servers.items():
+        if shown >= GATEWAY_MCP_NAMESPACE_SUMMARY_MAX_SERVERS:
+            break
+        sample_names = [
+            item.id.rsplit(":", 1)[-1] if ":" in item.id else (item.entry_id or item.tool_name.rsplit("__", 1)[-1])
+            for item in tools[:4]
+        ]
+        suffix = f", +{len(tools) - 4} more" if len(tools) > 4 else ""
+        preview = ", ".join(sample_names) + suffix
+        line = f"- mcp:{server} ({len(tools)} tools): {preview}"
+        line_tokens = count_tokens(line) + 1
+        if used + line_tokens > GATEWAY_MCP_NAMESPACE_SUMMARY_MAX_TOKENS:
+            remaining_budget = GATEWAY_MCP_NAMESPACE_SUMMARY_MAX_TOKENS - used - 1
+            if remaining_budget >= 16 and shown == 0:
+                lines.append(truncate_to_tokens(line, remaining_budget))
+                shown += 1
+            break
+        lines.append(line)
+        used += line_tokens
+        shown += 1
+    if shown < total:
+        footer = f"- ({total - shown} more MCP server(s); search with query to discover)"
+        if used + count_tokens(footer) + 1 <= GATEWAY_MCP_NAMESPACE_SUMMARY_MAX_TOKENS:
+            lines.append(footer)
+    return lines
+
+
+def _json_utf8_bytes(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _cap_mcp_input_schema(schema: dict[str, Any], max_bytes: int) -> tuple[dict[str, Any], bool]:
+    """Ensure one external MCP tool ``inputSchema`` stays within ``max_bytes`` UTF-8 JSON bytes.
+
+    Returns ``(schema, was_compacted)``. Preserves top-level required fields and
+    property names/types when compacting so the tool stays callable without
+    bloating model context.
+    """
+    if not isinstance(schema, dict):
+        return {"type": "object", "properties": {}}, True
+    if _json_utf8_bytes(schema) <= max_bytes:
+        return schema, False
+
+    raw_props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+    required = [
+        key for key in (schema.get("required") or [])
+        if isinstance(key, str)
+    ]
+
+    # Pass 1: keep top-level property types, short enums, and brief descriptions.
+    compact_props: dict[str, Any] = {}
+    for prop_name, prop_spec in raw_props.items():
+        if not isinstance(prop_name, str):
+            continue
+        if not isinstance(prop_spec, dict):
+            compact_props[prop_name] = {}
+            continue
+        entry: dict[str, Any] = {}
+        if "type" in prop_spec:
+            entry["type"] = prop_spec["type"]
+        if isinstance(prop_spec.get("enum"), list) and len(prop_spec["enum"]) <= 12:
+            entry["enum"] = prop_spec["enum"]
+        desc = prop_spec.get("description")
+        if isinstance(desc, str) and desc.strip():
+            trimmed = " ".join(desc.split())
+            entry["description"] = trimmed[:80] + ("..." if len(trimmed) > 80 else "")
+        compact_props[prop_name] = entry
+
+    candidate: dict[str, Any] = {"type": schema.get("type", "object"), "properties": compact_props}
+    if required:
+        candidate["required"] = required
+    if _json_utf8_bytes(candidate) <= max_bytes:
+        return candidate, True
+
+    # Pass 2: drop descriptions/enums and keep property names + types only, bounded to fit.
+    minimal_props: dict[str, Any] = {}
+    minimal: dict[str, Any] = {"type": "object", "properties": minimal_props}
+    if required:
+        minimal["required"] = required
+    omitted_props = 0
+    for prop_name, prop_spec in raw_props.items():
+        if not isinstance(prop_name, str):
+            continue
+        entry = {"type": prop_spec.get("type")} if isinstance(prop_spec, dict) and "type" in prop_spec else {}
+        minimal_props[prop_name] = entry
+        if _json_utf8_bytes(minimal) > max_bytes:
+            minimal_props.pop(prop_name, None)
+            omitted_props += 1
+    if omitted_props:
+        minimal["additionalProperties"] = True
+    if _json_utf8_bytes(minimal) <= max_bytes:
+        return minimal, True
+
+    # Pass 3: extreme case (hundreds of required fields) -> safe minimal object schema.
+    return {"type": "object", "additionalProperties": True}, True
+
+
 def _search_tool_base(capabilities: list[Capability]) -> dict[str, Any]:
     """Return the search tool as offered to a task agent that can call ``capabilities``.
 
@@ -605,11 +737,11 @@ def _search_tool_base(capabilities: list[Capability]) -> dict[str, Any]:
     request carries of a group that was not loaded. Without one it says
     nothing of groups, and still takes ``group``.
 
-    ``group`` is any string, never one of a list: a session keeps the
-    definition it was opened with, a group that is switched on while it
-    lasts is named by a search result (``TOOL_GROUP_POINTER``), and
-    loading it with ``group`` alone has to be a call the definition
-    allows. Whether there is such a group is told when it is asked for.
+    When external MCP servers are connected, appends compact one-line namespace
+    summaries (within ``GATEWAY_MCP_NAMESPACE_SUMMARY_MAX_TOKENS``) so the task
+    agent can lazily browse one server at a time via ``group="mcp:<server>"``.
+    When no external MCP servers are connected, the definition is byte-identical
+    to the baseline.
     """
     from config.prompts.prompts_nekopower_builtin import (
         BUILTIN_GROUP_SUMMARIES,
@@ -620,10 +752,14 @@ def _search_tool_base(capabilities: list[Capability]) -> dict[str, Any]:
     )
 
     groups = _groups_of(capabilities)
+    mcp_lines = _mcp_namespace_lines(capabilities)
     if not groups:
         schema = _SEARCH_TOOL_DEFINITION["inputSchema"]
         properties = {**schema["properties"], "group": {"type": "string", "description": TOOL_GROUP_ARGUMENT_UNNAMED}}
-        return {**_SEARCH_TOOL_DEFINITION, "inputSchema": {**schema, "properties": properties}}
+        description = str(_SEARCH_TOOL_DEFINITION["description"])
+        if mcp_lines:
+            description = "\n".join([description, *mcp_lines])
+        return {**_SEARCH_TOOL_DEFINITION, "description": description, "inputSchema": {**schema, "properties": properties}}
 
     lines = [str(_SEARCH_TOOL_DEFINITION["description"]), TOOL_GROUPS_INTRO.format(call_tool=CALL_TOOL)]
     for group in groups:
@@ -631,6 +767,8 @@ def _search_tool_base(capabilities: list[Capability]) -> dict[str, Any]:
         found = _first_call(group, capabilities)
         how = TOOL_GROUP_FIRST_CALL.format(name=found[0].tool_name, example=found[1]["example"]) if found else ""
         lines.append(f"- {_group_name(group)}: {BUILTIN_GROUP_SUMMARIES[group]}{how}")
+    if mcp_lines:
+        lines.extend(mcp_lines)
     return {
         "name": SEARCH_TOOL,
         "description": "\n".join(lines),
@@ -677,7 +815,10 @@ def _group_text(group: str, tools: list[Capability]) -> str:
 
 
 def _definition(capability: Capability) -> dict[str, Any]:
-    from config.nekopower_settings import GATEWAY_TOOL_DESCRIPTION_MAX_TOKENS
+    from config.nekopower_settings import (
+        GATEWAY_MCP_TOOL_SCHEMA_MAX_BYTES,
+        GATEWAY_TOOL_DESCRIPTION_MAX_TOKENS,
+    )
     from utils.tokenize import truncate_to_tokens
 
     if capability.kind == KIND_BUILTIN:
@@ -688,11 +829,20 @@ def _definition(capability: Capability) -> dict[str, Any]:
             "inputSchema": capability.input_schema,
         }
     description = capability.description or capability.title
-    return {
+    input_schema = capability.input_schema
+    compacted = False
+    if capability.kind == KIND_MCP_TOOL:
+        input_schema, compacted = _cap_mcp_input_schema(
+            input_schema, GATEWAY_MCP_TOOL_SCHEMA_MAX_BYTES,
+        )
+    result: dict[str, Any] = {
         "name": capability.tool_name,
         "description": truncate_to_tokens(f"{capability.title}. {description}", GATEWAY_TOOL_DESCRIPTION_MAX_TOKENS),
-        "inputSchema": capability.input_schema,
+        "inputSchema": input_schema,
     }
+    if compacted:
+        result["schema_compacted"] = True
+    return result
 
 
 class CapabilityGateway:
@@ -1467,6 +1617,8 @@ class CapabilityGateway:
 
         wanted = asked.lower()
         callable_now = await self._registry.callable_by_task_agents()
+        if wanted.startswith("mcp:"):
+            return self._load_mcp_namespace(grant, asked[4:].strip(), callable_now)
         if (
             wanted in _ENABLE_TARGETS[-1].aliases
             and self._enabler is not None
@@ -1482,7 +1634,10 @@ class CapabilityGateway:
             )
         group = next((key for key, known in BUILTIN_GROUP_NAMES.items() if wanted in (key, known)), None)
         if group is None:
-            on_offer = ", ".join(_group_name(item) for item in _groups_of(self._offered(grant, callable_now)))
+            offered_now = self._offered(grant, callable_now)
+            names = [_group_name(item) for item in _groups_of(offered_now)]
+            names.extend(f"mcp:{server}" for server in _mcp_servers_of(offered_now))
+            on_offer = ", ".join(names)
             return _text(f"no tool group named {asked}; the groups on offer: {on_offer or 'none'}", error=True)
         name = _group_name(group)
         tools = [item for item in callable_now if item.group == group]
@@ -1524,12 +1679,89 @@ class CapabilityGateway:
             result["_meta"] = {GATEWAY_DEVICE_INTENT_META_KEY: group}
         return result
 
+    def _load_mcp_namespace(
+        self,
+        grant: Grant,
+        server_asked: str,
+        callable_now: list[Capability],
+    ) -> dict[str, Any]:
+        """Lazily load tool definitions for one connected external MCP server namespace.
+
+        Enforces both the per-tool schema cap (8 KiB) via ``_definition`` and
+        the cumulative schema byte budget (``GATEWAY_MCP_TOTAL_SCHEMA_MAX_BYTES``,
+        64 KiB) plus ``GATEWAY_RESULT_MAX_TOKENS``. Overflow tools are emitted as
+        compact deferred stubs so the agent can still discover and select them.
+        """
+        from config.nekopower_settings import (
+            GATEWAY_MCP_TOTAL_SCHEMA_MAX_BYTES,
+            GATEWAY_RESULT_MAX_TOKENS,
+        )
+        from utils.tokenize import count_tokens, truncate_to_tokens
+
+        offered = self._offered(grant, callable_now)
+        servers = _mcp_servers_of(offered)
+        matched_server = next(
+            (name for name in servers if name.lower() == server_asked.lower()),
+            None,
+        )
+        if matched_server is None:
+            known = ", ".join(f"mcp:{name}" for name in servers)
+            return _text(
+                f"no MCP server named {server_asked!r}; connected servers: {known or 'none'}",
+                error=True,
+            )
+        tools = servers[matched_server]
+        header = (
+            f"External MCP server mcp:{matched_server} ({len(tools)} tool(s)); "
+            f"call any tool below through {CALL_TOOL}:"
+        )
+        packed: list[str] = [header]
+        used_tokens = count_tokens(header)
+        used_schema_bytes = 0
+        omitted = 0
+        for idx, item in enumerate(tools):
+            definition = _definition(item)
+            schema_bytes = _json_utf8_bytes(definition.get("inputSchema") or {})
+            if used_schema_bytes + schema_bytes > GATEWAY_MCP_TOTAL_SCHEMA_MAX_BYTES:
+                stub = {
+                    "name": definition["name"],
+                    "description": truncate_to_tokens(str(definition.get("description", "")), 48),
+                    "schema_deferred": True,
+                }
+                block = json.dumps(stub, ensure_ascii=False)
+            else:
+                block = json.dumps(definition, ensure_ascii=False)
+                used_schema_bytes += schema_bytes
+            block_tokens = count_tokens(block) + 1
+            if used_tokens + block_tokens > GATEWAY_RESULT_MAX_TOKENS:
+                omitted = len(tools) - idx
+                break
+            self._remember_discovered(grant, item.tool_name)
+            packed.append(block)
+            used_tokens += block_tokens
+        if omitted > 0:
+            footer = (
+                f"({omitted} more tool(s) on mcp:{matched_server} omitted to fit budget; "
+                f'narrow with {SEARCH_TOOL}(query="select:<tool_name>") or a keyword query.)'
+            )
+            if used_tokens + count_tokens(footer) + 1 <= GATEWAY_RESULT_MAX_TOKENS:
+                packed.append(footer)
+        return _text("\n".join(packed))
+
     async def _search(self, grant: Grant, query: str) -> str:
-        from config.nekopower_settings import GATEWAY_RESULT_MAX_TOKENS, GATEWAY_SEARCH_RESULTS
+        from config.nekopower_settings import (
+            GATEWAY_MCP_TOTAL_SCHEMA_MAX_BYTES,
+            GATEWAY_RESULT_MAX_TOKENS,
+            GATEWAY_SEARCH_RESULTS,
+        )
         from config.prompts.prompts_nekopower_builtin import BUILTIN_GROUP_SUMMARIES, TOOL_GROUP_POINTER
         from utils.tokenize import count_tokens, truncate_to_tokens
 
         capabilities = self._offered(grant, await self._registry.callable_by_task_agents())
+        raw_stripped = query.strip()
+        if raw_stripped.lower().startswith("mcp:"):
+            browse_result = self._load_mcp_namespace(grant, raw_stripped[4:].strip(), capabilities)
+            return str(browse_result["content"][0]["text"])
         off = await self._requestable_off_capabilities(grant, capabilities)
         # Said where nothing is found, or where what is found is not what the query is about
         # because it is switched off.
@@ -1617,14 +1849,30 @@ class CapabilityGateway:
         for item in matches:
             if not isinstance(item, str):
                 self._remember_discovered(grant, item.tool_name)
-        blocks = [
-            TOOL_GROUP_POINTER.format(
-                name=_group_name(item), summary=BUILTIN_GROUP_SUMMARIES[item], search_tool=SEARCH_TOOL
-            )
-            if isinstance(item, str)
-            else json.dumps(_definition(item), ensure_ascii=False)
-            for item in matches
-        ]
+        blocks: list[str] = []
+        mcp_schema_bytes = 0
+        for item in matches:
+            if isinstance(item, str):
+                blocks.append(
+                    TOOL_GROUP_POINTER.format(
+                        name=_group_name(item),
+                        summary=BUILTIN_GROUP_SUMMARIES[item],
+                        search_tool=SEARCH_TOOL,
+                    )
+                )
+                continue
+            definition = _definition(item)
+            if item.kind == KIND_MCP_TOOL:
+                schema_bytes = _json_utf8_bytes(definition.get("inputSchema") or {})
+                if mcp_schema_bytes + schema_bytes > GATEWAY_MCP_TOTAL_SCHEMA_MAX_BYTES:
+                    definition = {
+                        "name": definition["name"],
+                        "description": truncate_to_tokens(str(definition.get("description", "")), 48),
+                        "schema_deferred": True,
+                    }
+                else:
+                    mcp_schema_bytes += schema_bytes
+            blocks.append(json.dumps(definition, ensure_ascii=False))
         if note and self._off_matches(off, query):
             blocks.append(note.strip())
 

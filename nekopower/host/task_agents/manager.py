@@ -6956,6 +6956,194 @@ class TaskAgentManager(
             self._prepaid_ephemeral_asks.discard(ask_id)
             self._ephemeral_waiters.pop(ask_id, None)
 
+    async def side_ask(
+        self,
+        session_id: str,
+        question: str,
+        *,
+        allow_tools: bool = False,
+        timeout: float = 45.0,
+        max_turns: int = 4,
+        model_override: Any = None,
+    ) -> dict[str, Any]:
+        """Answer a read-only side question against any session without mutating parent state.
+
+        When the session is actively running in the built-in runtime and
+        ``allow_tools`` is False, delegates to the fast zero-tool ``ask_ephemeral``
+        path (reusing the live prompt cache). When the session is idle/asleep/
+        archived or ``allow_tools`` is True, forks the parent's transcript into a
+        temporary directory, opens an isolated strictly read-only session framed
+        with ``SIDE_CONVERSATION_BOUNDARY``, runs up to ``max_turns``, and removes
+        all temporary files on exit.
+        """
+        import shutil
+        import tempfile
+        from pathlib import Path
+
+        from config.prompts import prompts_nekopower as texts
+        from nekopower.runtime.fork import ForkError, fork_record
+        from nekopower.runtime.host import NoHost
+        from nekopower.runtime.protocol import RuntimeLimits, TaskAgentSpec
+        from nekopower.runtime.session import TaskAgentSession
+        from nekopower.runtime.tools import STREAM_PRE_DISPATCH_TOOLS, tool_schemas
+        from .types import _in_builtin, _in_dsh
+
+        if self._closed:
+            from nekopower.host.service import HostShuttingDown
+
+            raise HostShuttingDown("the host is shutting down")
+        cleaned = str(question or "").strip()
+        if not cleaned:
+            raise ValueError("question must be a non-empty string")
+
+        # Fast path: live built-in session with zero-tool side-question.
+        if not allow_tools and model_override is None:
+            holder = self._held_by.get(session_id)
+            live = self._sessions.get(holder) if holder is not None else None
+            if (
+                holder is not None
+                and live is not None
+                and not live.closing
+                and live.runtime_name == RUNTIME_BUILTIN
+            ):
+                ephemeral = await self.ask_ephemeral(holder, cleaned, timeout=timeout)
+                return {
+                    **ephemeral,
+                    "session_id": session_id,
+                    "mode": "ephemeral",
+                    "read_only": True,
+                    "allow_tools": False,
+                }
+
+        kept = await self._ledger.get_session(session_id)
+        if kept is None:
+            raise LookupError(f"session not found: {session_id}")
+        source_dir = self._session_dir_of(kept)
+        has_record = await asyncio.to_thread(_in_builtin, source_dir)
+        if not has_record:
+            if await asyncio.to_thread(_in_dsh, source_dir):
+                raise RuntimeError("read-only side-ask fork is only supported in the built-in runtime")
+            raise LookupError(f"session has no readable transcript: {session_id}")
+
+        choice = await self.session_model(kept, record=False)
+        if choice.config is None:
+            if model_override is None:
+                raise RuntimeError("no model configured for side-ask")
+            model_cfg = await self._model_of({"model": "side-ask-override"}, resolve_fallback=False)
+        else:
+            cfg = {
+                **choice.config,
+                "max_output_tokens": min(int(choice.config.get("max_output_tokens") or 2_048), 2_048),
+                "request_timeout_seconds": max(5.0, float(timeout)),
+                "max_retries": 0,
+            }
+            model_cfg = await self._model_of(cfg, resolve_fallback=False)
+
+        ask_id = uuid.uuid4().hex
+        temp_dir = Path(await asyncio.to_thread(tempfile.mkdtemp, prefix="neko-sideask-"))
+        session_obj: TaskAgentSession | None = None
+        try:
+            try:
+                await asyncio.to_thread(fork_record, source_dir, temp_dir)
+            except ForkError as exc:
+                raise LookupError(str(exc)) from exc
+
+            all_known = set(tool_schemas()) | {
+                "more_tools",
+                "subagent",
+                "report",
+                "ask_user",
+                "note_lesson",
+                "read_session",
+                "message_session",
+                "schedule",
+            }
+            if allow_tools:
+                disabled = sorted(all_known - set(STREAM_PRE_DISPATCH_TOOLS))
+                turn_limit = min(max(1, int(max_turns)), 6)
+                head_tag = "side_ask_readonly"
+            else:
+                disabled = sorted(all_known)
+                turn_limit = 1
+                head_tag = "side_ask_notools"
+
+            spec = TaskAgentSpec(
+                session_id=f"sideask-{ask_id[:12]}",
+                workdir=kept.workdir or str(source_dir),
+                session_dir=str(temp_dir),
+                model=model_cfg,
+                head_of=head_tag,
+                top_level=False,
+                limits=RuntimeLimits(max_turns=turn_limit),
+                disabled_tools=disabled,
+            )
+
+            chunks: list[str] = []
+            done: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+
+            def _emit(event: Any) -> None:
+                kind = event.get("type") if isinstance(event, dict) else getattr(event, "type", None)
+                if kind == "text":
+                    delta = event.get("delta", "") if isinstance(event, dict) else getattr(event, "delta", "")
+                    if delta:
+                        chunks.append(str(delta))
+                elif kind == "ended" and not done.done():
+                    done.set_result(
+                        {
+                            "reason": event.get("reason", "completed") if isinstance(event, dict) else getattr(event, "reason", "completed"),
+                            "text": event.get("text", "") if isinstance(event, dict) else getattr(event, "text", ""),
+                            "error": event.get("error") if isinstance(event, dict) else getattr(event, "error", None),
+                        }
+                    )
+
+            session_obj = await TaskAgentSession.open(
+                spec,
+                NoHost(),
+                _emit,
+                model=model_override,
+            )
+            framed = (
+                f"{texts.SIDE_CONVERSATION_BOUNDARY}\n\n"
+                f"User side question:\n{cleaned}"
+            )
+            session_obj.prompt(framed, human=True)
+            try:
+                outcome = await asyncio.wait_for(done, timeout=max(0.5, float(timeout)))
+            except asyncio.TimeoutError:
+                session_obj.abort()
+                return {
+                    "ask_id": ask_id,
+                    "session_id": session_id,
+                    "answer": "",
+                    "text": "",
+                    "mode": "readonly_fork",
+                    "read_only": True,
+                    "allow_tools": bool(allow_tools),
+                    "cancelled": True,
+                    "error": "side-ask timed out",
+                }
+
+            answer_text = (str(outcome.get("text") or "") or "".join(chunks)).strip()
+            reason = str(outcome.get("reason") or "completed")
+            return {
+                "ask_id": ask_id,
+                "session_id": session_id,
+                "answer": answer_text,
+                "text": answer_text,
+                "mode": "readonly_fork",
+                "read_only": True,
+                "allow_tools": bool(allow_tools),
+                "cancelled": reason == "aborted",
+                "error": outcome.get("error"),
+            }
+        finally:
+            if session_obj is not None:
+                try:
+                    await session_obj.close()
+                except Exception:  # noqa: BLE001 - best-effort cleanup of temp side-ask session
+                    pass
+            await asyncio.to_thread(shutil.rmtree, temp_dir, True)
+
     async def context_breakdown(self, session_id: str) -> dict[str, Any] | None:
         """Return a 6-part token diagnostic breakdown for ``session_id`` (LOOP-26)."""
         from config.nekopower_settings import TASK_AGENT_CONTEXT_WINDOW
@@ -7014,18 +7202,17 @@ class TaskAgentManager(
                 if snapshot is not None
                 else 0
             )
-            transcript_path = session_dir / "transcript.jsonl"
+            from nekopower.runtime.loop.session.jsonl import entries_from_json_lines
+            from nekopower.runtime.transcript_io import read_transcript_bytes, resolve_transcript_path
+
+            transcript_path = resolve_transcript_path(session_dir)
             messages_tokens = 0
             parse_fallback = False
-            if transcript_path.is_file():
+            if transcript_path is not None and transcript_path.is_file():
                 try:
-                    storage = JsonlSessionStorage(transcript_path)
-                    coro = storage.read_all()
-                    try:
-                        coro.send(None)
-                        entries = []
-                    except StopIteration as stop:
-                        entries = stop.value
+                    raw_bytes = read_transcript_bytes(transcript_path)
+                    lines = raw_bytes.decode("utf-8").splitlines()
+                    entries = entries_from_json_lines(lines)
                     state = SessionState.from_entries(entries) if entries else None
                     if state is not None:
                         messages_tokens = sum(estimate_tokens(msg) for msg in state.messages)

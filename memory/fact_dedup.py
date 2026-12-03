@@ -617,27 +617,29 @@ class FactDedupResolver:
                     and entry_matches_subject(row, memory_subject)
                 )
             }
+            from memory.archive_shards import read_fact_archive_sync
+
             archive_path = self._fact_store._facts_archive_path(name)
-            if await asyncio.to_thread(os.path.exists, archive_path):
-                try:
-                    archive_data = await read_json_async(archive_path)
-                except (json.JSONDecodeError, OSError) as exc:
-                    raise RuntimeError(
-                        f"facts_archive unreadable during dedup forget: {exc}"
-                    ) from exc
-                if not isinstance(archive_data, list):
-                    raise RuntimeError(
-                        "facts_archive is not a list during dedup forget"
-                    )
-                subject_fact_ids.update(
-                    _speaker_trust_fact_id(fid)
-                    for row in archive_data
-                    if (
-                        isinstance(row, dict)
-                        and (fid := _readable_fact_id(row)) is not None
-                        and entry_matches_subject(row, memory_subject)
-                    )
+            try:
+                archive_data = await asyncio.to_thread(
+                    read_fact_archive_sync,
+                    self._fact_store._character_dir(name),
+                    strict=True,
+                    legacy_path=archive_path,
                 )
+            except RuntimeError as exc:
+                raise RuntimeError(
+                    f"facts_archive unreadable during dedup forget: {exc}"
+                ) from exc
+            subject_fact_ids.update(
+                _speaker_trust_fact_id(fid)
+                for row in archive_data
+                if (
+                    isinstance(row, dict)
+                    and (fid := _readable_fact_id(row)) is not None
+                    and entry_matches_subject(row, memory_subject)
+                )
+            )
             from memory import cold_store
             try:
                 cold_stubs = await cold_store.astatus(

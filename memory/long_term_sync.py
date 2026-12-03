@@ -102,8 +102,18 @@ def consistent_view_read(path):
         validate()
 
 
+_FACT_ARCHIVE_SHARD_RELATIVE_RE = re.compile(
+    r"^fact_archive/[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9a-f]{8}\.json$"
+)
+
+
 def managed_path(relative):
-    return relative in FILES.values() or relative == 'reflections_archive.json' or cold_store.is_managed_relative(relative)
+    return (
+        relative in FILES.values()
+        or relative == 'reflections_archive.json'
+        or cold_store.is_managed_relative(relative)
+        or bool(_FACT_ARCHIVE_SHARD_RELATIVE_RE.match(relative))
+    )
 
 
 def view_files(views):
@@ -190,8 +200,22 @@ def _entry_id(subject, native):
 def read_views(directory, *, recovering=False, repair_archive=None):
     if not recovering:
         require_consistent_views(directory)
+    from memory.archive_shards import read_fact_archive_sync
+    from memory.facts._shared import _fact_scoped_identity
+
     result = {}
     for key, filename in FILES.items():
+        if key == 'archive':
+            try:
+                value = read_fact_archive_sync(
+                    str(directory),
+                    strict=True,
+                    identity_fn=_fact_scoped_identity,
+                )
+            except RuntimeError as error:
+                raise ValueError('invalid_long_term_memory') from error
+            result[key] = value
+            continue
         path = Path(directory) / filename
         try:
             value = json.loads(path.read_text(encoding='utf-8'))
