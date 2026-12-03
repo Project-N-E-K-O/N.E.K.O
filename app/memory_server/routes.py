@@ -1692,6 +1692,7 @@ async def query_memory(lanlan_name: str, req: QueryMemoryRequest):
                         fact_store=runtime.fact_store,
                         reflection_engine=runtime.reflection_engine,
                         subjects=subjects,
+                        persona_manager=getattr(runtime, "persona_manager", None),
                         experience_store=getattr(runtime, "experience_store", None),
                     )
         # query (+ optional time_window) → semantic retrieval; nonempty time_window combines semantic +
