@@ -260,18 +260,26 @@ async def ainvoke_thinking(
 
     async def _await_before_invoke() -> float:
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if pending_transient_exc is not None:
+            if remaining < _MIN_RETRY_REMAINING_SECONDS:
+                raise pending_transient_exc
+        elif remaining <= 0:
             raise TimeoutError(f"{call_label}: timeout budget exhausted before before_invoke")
-        if pending_transient_exc is not None and remaining < _MIN_RETRY_REMAINING_SECONDS:
-            raise pending_transient_exc
         assert before_invoke is not None
-        if not await asyncio.wait_for(before_invoke(), timeout=remaining):
+        try:
+            allowed = await asyncio.wait_for(before_invoke(), timeout=remaining)
+        except TimeoutError:
+            if pending_transient_exc is not None:
+                raise pending_transient_exc from None
+            raise
+        if not allowed:
             raise ThinkingCallCancelled()
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if pending_transient_exc is not None:
+            if remaining < _MIN_RETRY_REMAINING_SECONDS:
+                raise pending_transient_exc
+        elif remaining <= 0:
             raise TimeoutError(f"{call_label}: timeout budget exhausted during before_invoke")
-        if pending_transient_exc is not None and remaining < _MIN_RETRY_REMAINING_SECONDS:
-            raise pending_transient_exc
         return remaining
 
     while True:

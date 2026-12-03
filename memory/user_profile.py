@@ -1267,10 +1267,12 @@ class UserProfileStore:
         require_evidence_for_ops: frozenset[str] | None = None,
         now: float,
         applied_source_keys_out: set[str] | None = None,
+        deferred_source_keys_out: set[str] | None = None,
         protected_chars: set[str] | frozenset[str] = frozenset(),
     ) -> dict[str, int]:
         """Apply validated dialectic operations to ``profile`` in place."""
         counts = {"added": 0, "refined": 0, "weakened": 0, "expired": 0, "rejected": 0}
+        added_item_sources: dict[str, tuple[str, list[str]]] = {}
         required_ops = (
             allowed_ops
             if require_evidence_for_ops is None
@@ -1423,6 +1425,11 @@ class UserProfileStore:
                     None,
                 )
                 if existing is not None:
+                    if _is_protected(existing):
+                        counts["rejected"] += 1
+                        if deferred_source_keys_out is not None and resolved_skeys:
+                            deferred_source_keys_out.update(resolved_skeys)
+                        continue
                     polarity_changed = existing.get("polarity") != polarity
                     semantic_changed = (
                         polarity_changed
@@ -1448,8 +1455,9 @@ class UserProfileStore:
                     counts["refined"] += 1
                     _record_applied_sources()
                 else:
+                    new_id = f"{prefix}_{secrets.token_hex(4)}"
                     items.append({
-                        "id": f"{prefix}_{secrets.token_hex(4)}",
+                        "id": new_id,
                         "topic": topic,
                         "polarity": polarity,
                         "heat": round(heat, 3),
@@ -1459,7 +1467,7 @@ class UserProfileStore:
                         "updated_at": now,
                     })
                     counts["added"] += 1
-                    _record_applied_sources()
+                    added_item_sources[new_id] = (section, list(resolved_skeys))
             else:
                 text = _clean_item_text(raw.get("text"))
                 if not text or _has_clinical_label(text):
@@ -1470,6 +1478,11 @@ class UserProfileStore:
                     None,
                 )
                 if existing is not None:
+                    if _is_protected(existing):
+                        counts["rejected"] += 1
+                        if deferred_source_keys_out is not None and resolved_skeys:
+                            deferred_source_keys_out.update(resolved_skeys)
+                        continue
                     existing["updated_at"] = now
                     existing["evidence_ids"] = _normalize_str_list(
                         list(existing.get("evidence_ids") or []) + ev_ids, limit=6,
@@ -1497,8 +1510,9 @@ class UserProfileStore:
                             USER_PROFILE_CONCERN_MAX_TTL_DAYS,
                         )
                     )
+                    new_id = f"{prefix}_{secrets.token_hex(4)}"
                     items.append({
-                        "id": f"{prefix}_{secrets.token_hex(4)}",
+                        "id": new_id,
                         "text": text,
                         "ttl_days": ttl_days,
                         "created_at": now,
@@ -1508,11 +1522,12 @@ class UserProfileStore:
                         "updated_at": now,
                     })
                     counts["added"] += 1
-                    _record_applied_sources()
+                    added_item_sources[new_id] = (section, list(resolved_skeys))
                 else:
                     confidence = _clamp(_as_float(raw.get("confidence"), 0.7) or 0.7, 0.25, 1.0)
+                    new_id = f"{prefix}_{secrets.token_hex(4)}"
                     items.append({
-                        "id": f"{prefix}_{secrets.token_hex(4)}",
+                        "id": new_id,
                         "text": text,
                         "confidence": round(confidence, 3),
                         "evidence_ids": ev_ids,
@@ -1520,11 +1535,12 @@ class UserProfileStore:
                         "updated_at": now,
                     })
                     counts["added"] += 1
-                    _record_applied_sources()
+                    added_item_sources[new_id] = (section, list(resolved_skeys))
 
         # Enforce per-section caps cleanly while reserving slots for temporarily
         # unverifiable entries from recovering characters so healthy-source adds
         # never evict them while their processed_source_keys remain preserved.
+        recovery_evicted_ids: set[str] = set()
         for section, limit in _SECTION_LIMITS.items():
             sort_key = (
                 (lambda r: (float(r.get("heat") or 0.0), float(r.get("updated_at") or 0.0)))
@@ -1538,12 +1554,34 @@ class UserProfileStore:
                 kept_protected = protected_items[:limit]
                 remaining_cap = max(0, limit - len(kept_protected))
                 mutable_items.sort(key=sort_key, reverse=True)
+                for idx, row in enumerate(mutable_items[remaining_cap:], start=remaining_cap):
+                    if idx < limit and row.get("id"):
+                        recovery_evicted_ids.add(str(row["id"]))
                 kept = kept_protected + mutable_items[:remaining_cap]
                 kept.sort(key=sort_key, reverse=True)
                 profile[section] = kept
             else:
                 profile[section].sort(key=sort_key, reverse=True)
                 profile[section] = profile[section][:limit]
+
+        # Reconcile newly added items against post-truncation survivors:
+        # surviving adds advance applied_source_keys_out, whereas adds evicted
+        # solely because recovering entries narrowed capacity are deferred so
+        # their evidence stays pending until recovery finishes.
+        if added_item_sources:
+            surviving_by_sec = {
+                sec: {str(row.get("id")) for row in profile[sec] if row.get("id")}
+                for sec in _VALID_SECTIONS
+            }
+            for item_id, (sec, skeys) in added_item_sources.items():
+                if not skeys:
+                    continue
+                if item_id in surviving_by_sec[sec]:
+                    if applied_source_keys_out is not None:
+                        applied_source_keys_out.update(skeys)
+                elif item_id in recovery_evicted_ids:
+                    if deferred_source_keys_out is not None:
+                        deferred_source_keys_out.update(skeys)
         return counts
 
     # ── Prompt builders for synthesis ────────────────────────────────
@@ -1951,8 +1989,8 @@ class UserProfileStore:
                 ops, ops_truncated = raw_ops, False
             if ops is None:
                 def _record_inc_attempt() -> tuple[bool, float]:
-                    attempt_ts = float(now) if now is not None else max(ts, float(_now()))
                     with _file_lock_for(self.profile_path):
+                        attempt_ts = float(now) if now is not None else max(ts, float(_now()))
                         fresh = self._read_unlocked(now=attempt_ts)
                         fresh["meta"]["last_incremental_attempt_at"] = attempt_ts
                         return self._write_unlocked(fresh), attempt_ts
@@ -1964,8 +2002,6 @@ class UserProfileStore:
             commit_ts_box: list[float] = [ts]
 
             def _commit() -> dict[str, Any]:
-                commit_ts = float(now) if now is not None else max(ts, float(_now()))
-                commit_ts_box[0] = commit_ts
                 with _file_lock_for(self.profile_path):
                     latest_chars = (
                         characters_data
@@ -1977,6 +2013,8 @@ class UserProfileStore:
                     _, _, latest_active_skeys, latest_recovering_chars = (
                         self._collect_private_evidence_with_state(characters_data=latest_chars)
                     )
+                    commit_ts = float(now) if now is not None else max(ts, float(_now()))
+                    commit_ts_box[0] = commit_ts
                     fresh = self._read_unlocked(now=commit_ts)
                     cleaned, removed = self._filter_profile_by_provenance(
                         fresh,
@@ -2006,6 +2044,7 @@ class UserProfileStore:
                     fresh = cleaned
 
                     applied_skeys: set[str] = set()
+                    deferred_skeys: set[str] = set()
                     counts = self._apply_ops_to_profile(
                         fresh,
                         ops,
@@ -2013,21 +2052,28 @@ class UserProfileStore:
                         evidence_id_to_source_keys=shown_ev_map,
                         now=commit_ts,
                         applied_source_keys_out=applied_skeys,
+                        deferred_source_keys_out=deferred_skeys,
                         protected_chars=latest_recovering_chars,
                     )
                     # Partial batch: either the JSON array was truncated mid-stream
-                    # and salvaged, or the model hit the prompt's 12-op ceiling
-                    # while leaving some shown evidence uncovered. In both cases
-                    # only advance the watermark for sources actually applied by
-                    # surviving ops so uncovered facts stay pending for the next
-                    # pass, while complete sub-cap responses (including ``[]`` for
-                    # "no update needed") still advance all shown keys.
+                    # and salvaged, the model hit the prompt's 12-op ceiling while
+                    # leaving some shown evidence uncovered, or recovery-slot
+                    # protection deferred one or more healthy adds. Exclude deferred
+                    # sources on all paths and keep uncovered facts pending on
+                    # cap-hit/truncated batches, while complete sub-cap responses
+                    # (including ``[]`` for "no update needed") still advance all
+                    # non-deferred shown keys.
+                    effective_applied = applied_skeys - deferred_skeys
                     op_cap_hit = (
                         len(ops) >= _INCREMENTAL_PROMPT_MAX_OPS
-                        and not shown_skeys.issubset(applied_skeys)
+                        and not shown_skeys.issubset(effective_applied)
                     )
-                    partial_batch = ops_truncated or op_cap_hit
-                    newly_processed = applied_skeys if partial_batch else shown_skeys
+                    partial_batch = ops_truncated or op_cap_hit or bool(deferred_skeys)
+                    newly_processed = (
+                        effective_applied
+                        if (ops_truncated or op_cap_hit)
+                        else (shown_skeys - deferred_skeys)
+                    )
                     merged_processed = (
                         set(fresh["meta"].get("processed_source_keys") or []) | newly_processed
                     )
@@ -2231,8 +2277,8 @@ class UserProfileStore:
                 return {"skipped": cancel_reason[0], "purged": purged}
             if ops is None:
                 def _record_weekly_attempt() -> tuple[bool, float]:
-                    attempt_ts = float(now) if now is not None else max(ts, float(_now()))
                     with _file_lock_for(self.profile_path):
+                        attempt_ts = float(now) if now is not None else max(ts, float(_now()))
                         fresh = self._read_unlocked(now=attempt_ts)
                         fresh["meta"]["last_weekly_attempt_at"] = attempt_ts
                         return self._write_unlocked(fresh), attempt_ts
@@ -2244,8 +2290,6 @@ class UserProfileStore:
             commit_ts_box: list[float] = [ts]
 
             def _commit() -> dict[str, Any]:
-                commit_ts = float(now) if now is not None else max(ts, float(_now()))
-                commit_ts_box[0] = commit_ts
                 with _file_lock_for(self.profile_path):
                     latest_chars = (
                         characters_data
@@ -2257,6 +2301,8 @@ class UserProfileStore:
                     _, _, latest_active_skeys, latest_recovering_chars = (
                         self._collect_private_evidence_with_state(characters_data=latest_chars)
                     )
+                    commit_ts = float(now) if now is not None else max(ts, float(_now()))
+                    commit_ts_box[0] = commit_ts
                     fresh = self._read_unlocked(now=commit_ts)
                     cleaned, removed = self._filter_profile_by_provenance(
                         fresh,

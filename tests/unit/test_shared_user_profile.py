@@ -3022,10 +3022,43 @@ def test_thinking_before_invoke_bounded_by_remaining_timeout_and_retry_floor(mon
     assert dispatches[0] == 1
     assert retry_closed[0] == 2
 
+    # 3. If retry before_invoke times out via asyncio.wait_for, original 503 is preserved.
+    retry_to_calls = [0]
+    retry_to_closed = [0]
+
+    async def hang_on_retry_gate() -> bool:
+        retry_to_calls[0] += 1
+        if retry_to_calls[0] >= 3:
+            raise TimeoutError("simulated wait_for expiry during retry gate")
+        return True
+
+    class _FlakyLLM2:
+        async def ainvoke(self, prompt):
+            raise _Transient503("upstream busy 2")
+
+        async def aclose(self):
+            retry_to_closed[0] += 1
+
+    async def fake_acreate_retry2(api_config, *, timeout, output_cap):
+        return _FlakyLLM2()
+
+    monkeypatch.setattr(thinking_mod, "_acreate", fake_acreate_retry2)
+    with pytest.raises(_Transient503):
+        asyncio.run(thinking_mod.ainvoke_thinking(
+            {"model": "m", "base_url": "http://localhost", "api_key": "k"},
+            "hello",
+            timeout=20.0,
+            call_label="test_retry_gate_timeout_preserves_503",
+            before_invoke=hang_on_retry_gate,
+        ))
+    assert retry_to_closed[0] == 1
+
 
 def test_incremental_twelve_op_cap_keeps_uncovered_evidence_pending_while_empty_advances(
     tmp_path, monkeypatch,
 ):
+    import re
+
     chars = {"主人": {"档案名": "阿明"}, "猫娘": {"小天": {}}}
     store = _make_store(tmp_path, characters=chars)
     facts = [{"id": f"p{i}", "text": f"测试偏好条目编号{i}"} for i in range(13)]
@@ -3059,9 +3092,9 @@ def test_incremental_twelve_op_cap_keeps_uncovered_evidence_pending_while_empty_
     assert len(prof1["meta"]["processed_source_keys"]) == 12
     assert prof1["meta"]["last_evidence_fingerprint"] == ""
 
-    # Second pass after cooldown: the 13th uncovered fact is included as pending;
-    # returning [] ("no update needed") still advances all shown keys and seals
-    # the fingerprint so pass 3 skips without calling the model again.
+    # Second pass after cooldown: the first evidence line in pass 2 must be the
+    # exact uncovered ev_13 from pass 1; returning [] ("no update needed") still
+    # advances all shown keys and seals the fingerprint.
     async def fake_model_pass2(prompt: str, *, should_call_model=None):
         seen_prompts.append(prompt)
         return ([], False)
@@ -3071,7 +3104,10 @@ def test_incremental_twelve_op_cap_keeps_uncovered_evidence_pending_while_empty_
     res2 = asyncio.run(store.amaintain_incremental(now=t1, characters_data=chars))
     assert res2["saved"] is True
     assert res2["op_cap_hit"] is False
-    assert "测试偏好条目编号12" in seen_prompts[1]
+    ev_lines_pass1 = re.findall(r"\[(ev_\d+)\]", seen_prompts[0])
+    ev_lines_pass2 = re.findall(r"\[(ev_\d+)\]", seen_prompts[1])
+    assert ev_lines_pass1[-1] == "ev_13"
+    assert ev_lines_pass2[0] == "ev_13"
     prof2 = store.load_profile(now=t1)
     assert len(prof2["meta"]["processed_source_keys"]) == 13
     assert prof2["meta"]["last_evidence_fingerprint"] != ""
@@ -3118,7 +3154,8 @@ def test_section_cap_preserves_recovering_character_entries(tmp_path, monkeypatc
 
     cap = _SECTION_LIMITS["identity"]
     prof = store.load_profile(now=_T0)
-    # Fill identity to cap: 1 oldest entry from recovering char A + (cap - 1) healthy entries.
+    # Fill identity to cap: 1 oldest entry from recovering char A + (cap - 1) healthy entries,
+    # plus a protected interest from recovering char A to verify add-dedupe protection.
     prof["identity"].append({
         "id": "id_recovering_oldest",
         "text": "恢复中角色的旧身份条目",
@@ -3136,31 +3173,101 @@ def test_section_cap_preserves_recovering_character_entries(tmp_path, monkeypatc
             "source_keys": [healthy_skey],
             "updated_at": _T0 - 5000 + idx * 10,
         })
+    prof["interests"].append({
+        "id": "int_recovering_coffee",
+        "topic": "咖啡",
+        "polarity": "positive",
+        "heat": 0.8,
+        "why": "恢复中来源的理由",
+        "evidence_ids": ["ev_old"],
+        "source_keys": [rec_skey],
+        "updated_at": _T0 - 10000,
+    })
     prof["meta"]["processed_source_keys"] = [rec_skey]
     with open(store.profile_path, "w", encoding="utf-8") as f:
         json.dump(prof, f, ensure_ascii=False)
 
     async def fake_inc(prompt: str, *, should_call_model=None):
         return (
-            [{
-                "op": "add",
-                "section": "identity",
-                "text": "新加入的健康身份条目",
-                "confidence": 0.9,
-                "evidence_ids": ["ev_1"],
-            }],
+            [
+                {
+                    "op": "add",
+                    "section": "identity",
+                    "text": "新加入的健康身份条目",
+                    "confidence": 0.9,
+                    "evidence_ids": ["ev_1"],
+                },
+                {
+                    "op": "add",
+                    "section": "interests",
+                    "topic": "咖啡",
+                    "polarity": "negative",
+                    "heat": 0.9,
+                    "why": "不应覆盖恢复中条目",
+                    "evidence_ids": ["ev_2"],
+                },
+            ],
             False,
         )
 
     monkeypatch.setattr(store, "_acall_incremental_model", fake_inc)
     res = asyncio.run(store.amaintain_incremental(now=_T0 + 100, characters_data=chars))
     assert res["saved"] is True
+    assert res["purged"] == 0
+    assert res["rejected"] == 1
     after = store.load_profile(now=_T0 + 100)
     assert len(after["identity"]) == cap
     ids = {row["id"] for row in after["identity"]}
     assert "id_recovering_oldest" in ids
     assert "id_healthy_0" not in ids
     assert any(row["text"] == "新加入的健康身份条目" for row in after["identity"])
+    coffee = next(row for row in after["interests"] if row["id"] == "int_recovering_coffee")
+    assert coffee["polarity"] == "positive"
+    assert coffee["source_keys"] == [rec_skey]
+    # ev_2 was deferred because it collided with a protected recovering entry.
+    assert ev[1]["source_key"] not in after["meta"]["processed_source_keys"]
+    assert after["meta"]["last_evidence_fingerprint"] == ""
+
+    # Also verify: when identity is 100% full of recovering entries, a healthy add
+    # dropped by recovery-narrowed truncation is deferred from processed_source_keys.
+    prof_full = store.load_profile(now=_T0 + 200)
+    prof_full["identity"] = [
+        {
+            "id": f"id_rec_full_{idx}",
+            "text": f"恢复占位{idx}",
+            "confidence": 0.8,
+            "evidence_ids": ["ev_old"],
+            "source_keys": [rec_skey],
+            "updated_at": _T0 - 10000 + idx,
+        }
+        for idx in range(cap)
+    ]
+    prof_full["meta"]["processed_source_keys"] = [rec_skey]
+    prof_full["meta"]["last_incremental_at"] = None
+    prof_full["meta"]["last_incremental_attempt_at"] = None
+    with open(store.profile_path, "w", encoding="utf-8") as f:
+        json.dump(prof_full, f, ensure_ascii=False)
+
+    async def fake_inc_blocked(prompt: str, *, should_call_model=None):
+        return (
+            [{
+                "op": "add",
+                "section": "identity",
+                "text": "被恢复占位暂缓的新身份",
+                "confidence": 0.9,
+                "evidence_ids": ["ev_1"],
+            }],
+            False,
+        )
+
+    monkeypatch.setattr(store, "_acall_incremental_model", fake_inc_blocked)
+    res_blocked = asyncio.run(store.amaintain_incremental(now=_T0 + 300, characters_data=chars))
+    assert res_blocked["saved"] is True
+    after_blocked = store.load_profile(now=_T0 + 300)
+    assert len(after_blocked["identity"]) == cap
+    assert all(row["id"].startswith("id_rec_full_") for row in after_blocked["identity"])
+    assert ev[0]["source_key"] not in after_blocked["meta"]["processed_source_keys"]
+    assert after_blocked["meta"]["last_evidence_fingerprint"] == ""
 
 
 def test_commit_uses_current_time_so_expired_concern_is_not_resurrected(tmp_path, monkeypatch):
