@@ -549,33 +549,34 @@ def _detect_correction_prompt_language(
     )
 
 
-def _correction_evidence_token(
+def _positive_evidence_state(
     source: str | None,
     source_id: str | None,
     initial_evidence: dict | None,
-) -> str | None:
-    """Build a stable version token from persisted reflection evidence fields.
+) -> tuple[str, dict] | None:
+    """Extract monotonically positive confirmation state for a queued source.
 
-    Distinguishes an idempotent background promotion retry of the exact same
-    reflection (same ``source_id`` and unchanged persisted evidence state) from
-    genuine fresh user confirmation/reinforcement. Returns None when the caller
-    did not supply an identifiable upstream ``source_id``.
+    Tracks only persisted fields that advance on genuine user confirmation or
+    new supporting facts (``user_fact_reinforce_count``, ``user_confirm_count``,
+    ``source_fact_ids`` / ``counted_fact_ids``, and ``confirmed_at``).
+    Deliberately excludes ``reinforcement`` and ``rein_last_signal_at`` because
+    non-confirming feedback such as ``ignored`` decrements ``reinforcement``
+    and updates ``rein_last_signal_at`` without adding user confirmation.
     """
     sid = str(source_id or '').strip()
     if not sid:
         return None
     src = str(source or '').strip() or 'unknown'
+    source_key = f"{src}:{sid}"
     if not isinstance(initial_evidence, dict):
-        return f"{src}:{sid}"
-    user_fact_reinforce = safe_int_field(initial_evidence, 'user_fact_reinforce_count')
-    user_confirm = safe_int_field(initial_evidence, 'user_confirm_count')
-    raw_rein = initial_evidence.get('reinforcement')
-    try:
-        rein_val = round(float(raw_rein), 3) if raw_rein is not None and not isinstance(raw_rein, bool) else 0.0
-    except (TypeError, ValueError):
-        rein_val = 0.0
-    if not math.isfinite(rein_val):
-        rein_val = 0.0
+        return source_key, {
+            'ufr': 0,
+            'uc': 0,
+            'fact_ids': [],
+            'confirmed_at': '',
+        }
+    ufr = safe_int_field(initial_evidence, 'user_fact_reinforce_count')
+    uc = safe_int_field(initial_evidence, 'user_confirm_count')
     fact_id_set: set[str] = set()
     for list_key in ('source_fact_ids', 'counted_fact_ids'):
         raw_ids = initial_evidence.get(list_key)
@@ -584,17 +585,137 @@ def _correction_evidence_token(
                 cleaned = str(fid).strip()
                 if cleaned:
                     fact_id_set.add(cleaned)
+    confirmed_at = str(initial_evidence.get('confirmed_at') or '').strip()
+    return source_key, {
+        'ufr': ufr,
+        'uc': uc,
+        'fact_ids': sorted(fact_id_set),
+        'confirmed_at': confirmed_at,
+    }
+
+
+def _correction_evidence_token(
+    source: str | None,
+    source_id: str | None,
+    initial_evidence: dict | None,
+) -> str | None:
+    """Build a stable version token from persisted positive-confirmation fields.
+
+    Distinguishes an idempotent retry or non-confirming signal (such as
+    ``ignored`` feedback) of the same upstream reflection from genuine fresh
+    user confirmation/reinforcement. Returns None when the caller did not
+    supply an identifiable upstream ``source_id``.
+    """
+    extracted = _positive_evidence_state(source, source_id, initial_evidence)
+    if extracted is None:
+        return None
+    source_key, state = extracted
+    if not isinstance(initial_evidence, dict):
+        return source_key
     facts_hash = (
-        hashlib.sha256('|'.join(sorted(fact_id_set)).encode('utf-8')).hexdigest()[:12]
-        if fact_id_set
+        hashlib.sha256('|'.join(state['fact_ids']).encode('utf-8')).hexdigest()[:12]
+        if state['fact_ids']
         else ''
     )
-    rein_signal_at = str(initial_evidence.get('rein_last_signal_at') or '').strip()
-    confirmed_at = str(initial_evidence.get('confirmed_at') or '').strip()
     return (
-        f"{src}:{sid}|ufr={user_fact_reinforce}|uc={user_confirm}"
-        f"|r={rein_val}|rs={rein_signal_at}|f={facts_hash}|c={confirmed_at}"
+        f"{source_key}|ufr={state['ufr']}|uc={state['uc']}"
+        f"|f={facts_hash}|c={state['confirmed_at']}"
     )
+
+
+def _row_seen_evidence_tokens(row: dict) -> list[str]:
+    raw_seen = row.get('seen_evidence_tokens')
+    seen_tokens = [
+        str(tok) for tok in raw_seen
+        if isinstance(tok, str) and tok
+    ] if isinstance(raw_seen, list) else []
+    prev_tok = row.get('new_evidence_token')
+    if isinstance(prev_tok, str) and prev_tok and prev_tok not in seen_tokens:
+        seen_tokens.append(prev_tok)
+    return seen_tokens
+
+
+def _source_has_new_positive_evidence(
+    existing: dict,
+    source: str | None,
+    source_id: str | None,
+    initial_evidence: dict | None,
+) -> bool:
+    """Return True only when the incoming source adds unseen positive confirmation."""
+    extracted = _positive_evidence_state(source, source_id, initial_evidence)
+    incoming_token = _correction_evidence_token(source, source_id, initial_evidence)
+    if extracted is None or incoming_token is None:
+        return True
+    source_key, state = extracted
+    seen_tokens = _row_seen_evidence_tokens(existing)
+    if incoming_token in seen_tokens:
+        return False
+    watermarks = existing.get('seen_source_watermarks')
+    if isinstance(watermarks, dict) and isinstance(watermarks.get(source_key), dict):
+        prev = watermarks[source_key]
+        prev_ufr = safe_int_field(prev, 'ufr')
+        prev_uc = safe_int_field(prev, 'uc')
+        prev_fids = {
+            str(fid).strip()
+            for fid in (prev.get('fact_ids') or [])
+            if str(fid).strip()
+        }
+        prev_confirmed = str(prev.get('confirmed_at') or '').strip()
+        cur_fids = set(state['fact_ids'])
+        return bool(
+            state['ufr'] > prev_ufr
+            or state['uc'] > prev_uc
+            or (cur_fids - prev_fids)
+            or (state['confirmed_at'] and state['confirmed_at'] != prev_confirmed)
+        )
+    return True
+
+
+def _record_seen_positive_evidence(
+    target: dict,
+    source: str | None,
+    source_id: str | None,
+    initial_evidence: dict | None,
+) -> bool:
+    """Merge a source's positive-confirmation token and monotonic watermark onto ``target``."""
+    extracted = _positive_evidence_state(source, source_id, initial_evidence)
+    incoming_token = _correction_evidence_token(source, source_id, initial_evidence)
+    if extracted is None or incoming_token is None:
+        return False
+    source_key, state = extracted
+    changed = False
+    seen_tokens = _row_seen_evidence_tokens(target)
+    if incoming_token not in seen_tokens:
+        seen_tokens.append(incoming_token)
+        target['seen_evidence_tokens'] = seen_tokens
+        target['new_evidence_token'] = incoming_token
+        changed = True
+    elif target.get('seen_evidence_tokens') != seen_tokens:
+        target['seen_evidence_tokens'] = seen_tokens
+        changed = True
+
+    watermarks = target.get('seen_source_watermarks')
+    if not isinstance(watermarks, dict):
+        watermarks = {}
+    prev = watermarks.get(source_key) if isinstance(watermarks.get(source_key), dict) else {}
+    merged = {
+        'ufr': max(safe_int_field(prev, 'ufr'), state['ufr']),
+        'uc': max(safe_int_field(prev, 'uc'), state['uc']),
+        'fact_ids': sorted(
+            {
+                str(fid).strip()
+                for fid in (prev.get('fact_ids') or [])
+                if str(fid).strip()
+            }
+            | set(state['fact_ids'])
+        ),
+        'confirmed_at': state['confirmed_at'] or str(prev.get('confirmed_at') or '').strip(),
+    }
+    if prev != merged or 'seen_source_watermarks' not in target:
+        watermarks[source_key] = merged
+        target['seen_source_watermarks'] = watermarks
+        changed = True
+    return changed
 
 
 class CorrectionsMixin:
@@ -699,28 +820,20 @@ class CorrectionsMixin:
                             existing[f'{prefix}_speaker_trust'] = conservative
                             changed = True
                 if is_clarification_pending(existing):
-                    raw_seen = existing.get('seen_evidence_tokens')
-                    seen_tokens = [
-                        str(tok) for tok in raw_seen
-                        if isinstance(tok, str) and tok
-                    ] if isinstance(raw_seen, list) else []
-                    prev_tok = existing.get('new_evidence_token')
-                    if isinstance(prev_tok, str) and prev_tok and prev_tok not in seen_tokens:
-                        seen_tokens.append(prev_tok)
-                    # An idempotent background retry (e.g. promote_fresh retrying
-                    # the exact same reflection after backoff with no new
-                    # reinforcement or supporting facts) must NOT reopen a
-                    # pending clarification row.
-                    if incoming_token is not None and incoming_token in seen_tokens:
+                    # An idempotent background retry or non-confirming signal
+                    # (such as ``ignored`` feedback lowering reinforcement) must
+                    # NOT reopen a pending clarification row into forced keep_new.
+                    if not _source_has_new_positive_evidence(
+                        existing, new_source, new_source_id, new_initial_evidence,
+                    ):
                         return corrections if changed else None
-                    # Genuine fresh confirming evidence arrived for this queued
-                    # pair: record its token, reopen for arbitration so the
+                    # Genuine fresh positive confirmation arrived for this queued
+                    # pair: advance its watermark, reopen for arbitration so the
                     # user's answer can apply, and flag it so arbitration does
                     # not bounce it straight back into needs_confirm.
-                    if incoming_token is not None:
-                        seen_tokens.append(incoming_token)
-                        existing['seen_evidence_tokens'] = seen_tokens
-                        existing['new_evidence_token'] = incoming_token
+                    _record_seen_positive_evidence(
+                        existing, new_source, new_source_id, new_initial_evidence,
+                    )
                     for clr_key in (
                         'status',
                         'clarification_marked_at',
@@ -734,15 +847,9 @@ class CorrectionsMixin:
                     existing['reopened_at'] = datetime.now().isoformat()
                     changed = True
                 elif incoming_token is not None:
-                    raw_seen = existing.get('seen_evidence_tokens')
-                    seen_tokens = [
-                        str(tok) for tok in raw_seen
-                        if isinstance(tok, str) and tok
-                    ] if isinstance(raw_seen, list) else []
-                    if incoming_token not in seen_tokens:
-                        seen_tokens.append(incoming_token)
-                        existing['seen_evidence_tokens'] = seen_tokens
-                        existing['new_evidence_token'] = incoming_token
+                    if _record_seen_positive_evidence(
+                        existing, new_source, new_source_id, new_initial_evidence,
+                    ):
                         changed = True
                 return corrections if changed else None
         item = {
@@ -753,8 +860,9 @@ class CorrectionsMixin:
             'correction_id': uuid.uuid4().hex,
         }
         if incoming_token is not None:
-            item['new_evidence_token'] = incoming_token
-            item['seen_evidence_tokens'] = [incoming_token]
+            _record_seen_positive_evidence(
+                item, new_source, new_source_id, new_initial_evidence,
+            )
         if subject_fields:
             # scoped correction includes the full subject stamp: the section key does not include scope,
             # and both domain-specific resolution and apply-boundary checks need it.
@@ -2602,6 +2710,90 @@ class CorrectionsMixin:
         except (LongTermMemoryRecoveryRequired, json.JSONDecodeError, OSError):
             return None
         return None
+
+    def has_pending_clarification_for_source(
+        self,
+        name: str,
+        *,
+        source: str,
+        source_id: str,
+        initial_evidence: dict | None = None,
+        subject: MemorySubject | None = None,
+        now: float | None = None,
+    ) -> bool:
+        """Return True when ``source_id`` already backs a live ``needs_confirm`` row
+        and carries no unseen positive confirmation evidence.
+
+        Read-only: never creates character directories or writes disk. Used by
+        score-driven reflection promotion to pause retries while waiting for the
+        user's clarification so normal waiting does not exhaust
+        ``promote_attempt_count`` into terminal ``promote_blocked``.
+        """
+        from config import (
+            PERSONA_CLARIFICATION_MAX_ASKS,
+            PERSONA_CLARIFICATION_TTL_DAYS,
+        )
+
+        extracted = _positive_evidence_state(source, source_id, initial_evidence)
+        if extracted is None:
+            return False
+        source_key, _ = extracted
+        scope_key = subject.scope if subject is not None else None
+        corrections = self._read_corrections_readonly(name)
+        if not corrections:
+            return False
+        persona = self._read_persona_readonly(name)
+        ts = float(now if now is not None else time.time())
+        ttl_seconds = float(PERSONA_CLARIFICATION_TTL_DAYS) * 86400.0
+        for row in corrections:
+            if not isinstance(row, dict) or not is_clarification_pending(row):
+                continue
+            if row.get('scope') != scope_key:
+                continue
+            if _is_clarification_row_settled(
+                row,
+                persona,
+                ts,
+                max_asks=PERSONA_CLARIFICATION_MAX_ASKS,
+                ttl_seconds=ttl_seconds,
+            ):
+                continue
+            watermarks = row.get('seen_source_watermarks')
+            seen_tokens = _row_seen_evidence_tokens(row)
+            tracks_source = (
+                (isinstance(watermarks, dict) and source_key in watermarks)
+                or any(
+                    tok == source_key or tok.startswith(f"{source_key}|")
+                    for tok in seen_tokens
+                )
+            )
+            if not tracks_source:
+                continue
+            if not _source_has_new_positive_evidence(
+                row, source, source_id, initial_evidence,
+            ):
+                return True
+        return False
+
+    async def ahas_pending_clarification_for_source(
+        self,
+        name: str,
+        *,
+        source: str,
+        source_id: str,
+        initial_evidence: dict | None = None,
+        subject: MemorySubject | None = None,
+        now: float | None = None,
+    ) -> bool:
+        return await asyncio.to_thread(
+            self.has_pending_clarification_for_source,
+            name,
+            source=source,
+            source_id=source_id,
+            initial_evidence=initial_evidence,
+            subject=subject,
+            now=now,
+        )
 
     def _clarification_mem_cache(self) -> dict[str, float]:
         cache = getattr(self, '_clarification_last_surfaced_mem', None)

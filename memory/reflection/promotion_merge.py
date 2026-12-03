@@ -21,6 +21,7 @@ import asyncio
 
 
 from datetime import datetime
+import inspect
 
 
 from config import (
@@ -611,33 +612,57 @@ class PromotionMergeMixin:
                     f"dropped below threshold under lock; skip"
                 )
                 return 'no_longer_eligible'
-            elif self._within_backoff(current, now):
-                # Re-check throttle against the freshly-read entry — this
-                # closes the race where another coroutine recorded an
-                # attempt between our pre-lock check and our lock
-                # acquisition.
-                logger.info(
-                    f"[Promote] {lanlan_name}/{R['id']}: another attempt "
-                    f"recorded during lock wait; skip_retry_pending"
-                )
-                return 'skip_retry_pending'
-            elif self._exceeds_max_retries(current):
-                # Must release lock before calling _amark_promote_blocked
-                # (it re-acquires the same lock via _arecord_state_change).
-                R = current
-                break_for_blocked = True
             else:
-                # Use the freshly-read entry from here on so downstream
-                # merge math sees the latest evidence values.
-                R = current
-                # Record the attempt INSIDE the lock so the throttle
-                # stamp lands atomically with the eligibility decision.
-                # `_arecord_promote_attempt_locked` expects the caller
-                # to hold the lock — we do.
-                now_iso = datetime.now().isoformat()
-                await self._arecord_promote_attempt_locked(
-                    lanlan_name, R['id'], now_iso,
+                clarification_check = getattr(
+                    self._persona_manager,
+                    'ahas_pending_clarification_for_source',
+                    None,
                 )
+                awaiting_clarification = False
+                if current_rid and inspect.iscoroutinefunction(clarification_check):
+                    awaiting_clarification = (
+                        await clarification_check(
+                            lanlan_name,
+                            source='reflection',
+                            source_id=current_rid,
+                            initial_evidence=current,
+                            subject=current_subject,
+                        )
+                    ) is True
+                if awaiting_clarification:
+                    logger.info(
+                        f"[Promote] {lanlan_name}/{R['id']}: awaiting user "
+                        f"clarification with no new positive evidence; "
+                        f"pausing retry without consuming attempt budget"
+                    )
+                    return 'skip_retry_pending'
+                if self._within_backoff(current, now):
+                    # Re-check throttle against the freshly-read entry — this
+                    # closes the race where another coroutine recorded an
+                    # attempt between our pre-lock check and our lock
+                    # acquisition.
+                    logger.info(
+                        f"[Promote] {lanlan_name}/{R['id']}: another attempt "
+                        f"recorded during lock wait; skip_retry_pending"
+                    )
+                    return 'skip_retry_pending'
+                if self._exceeds_max_retries(current):
+                    # Must release lock before calling _amark_promote_blocked
+                    # (it re-acquires the same lock via _arecord_state_change).
+                    R = current
+                    break_for_blocked = True
+                else:
+                    # Use the freshly-read entry from here on so downstream
+                    # merge math sees the latest evidence values.
+                    R = current
+                    # Record the attempt INSIDE the lock so the throttle
+                    # stamp lands atomically with the eligibility decision.
+                    # `_arecord_promote_attempt_locked` expects the caller
+                    # to hold the lock — we do.
+                    now_iso = datetime.now().isoformat()
+                    await self._arecord_promote_attempt_locked(
+                        lanlan_name, R['id'], now_iso,
+                    )
 
         if break_for_already_applied:
             await self._arecord_state_change(

@@ -1315,6 +1315,167 @@ def test_seen_evidence_tokens_not_truncated_after_nine_sources(tmp_path):
     assert not after[0].get("clarification_reopened")
 
 
+def test_ignored_or_non_confirming_feedback_does_not_reopen_needs_confirm(tmp_path):
+    from memory.evidence import compute_evidence_snapshot
+
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "住在北京"}]},
+    })
+    ref_v1 = {
+        "id": "ref_ign",
+        "text": "住在上海",
+        "reinforcement": 3.0,
+        "disputation": 0.0,
+        "user_fact_reinforce_count": 1,
+        "user_confirm_count": 1,
+        "rein_last_signal_at": "2026-11-01T10:00:00",
+        "source_fact_ids": ["f1"],
+        "counted_fact_ids": ["f1"],
+        "confirmed_at": "2026-11-01T10:00:00",
+    }
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_ign",
+        new_initial_evidence=ref_v1,
+    ))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+    assert _read_corrections(tmp_path, _NAME)[0]["status"] == "needs_confirm"
+
+    # Simulate 'ignored' feedback (-0.2 reinforcement, updated rein_last_signal_at)
+    # via the production compute_evidence_snapshot helper: MUST NOT reopen!
+    ignored_snap = compute_evidence_snapshot(
+        ref_v1, {"reinforcement": -0.2}, "2026-11-02T09:00:00", "ignored",
+    )
+    ref_ignored = {**ref_v1, **ignored_snap}
+    assert ref_ignored["reinforcement"] == pytest.approx(2.8)
+    assert ref_ignored["rein_last_signal_at"] == "2026-11-02T09:00:00"
+    assert pm.has_pending_clarification_for_source(
+        _NAME, source="reflection", source_id="ref_ign", initial_evidence=ref_ignored,
+    ) is True
+
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_ign",
+        new_initial_evidence=ref_ignored,
+    ))
+    after_ignored = _read_corrections(tmp_path, _NAME)
+    assert after_ignored[0]["status"] == "needs_confirm"
+    assert not after_ignored[0].get("clarification_reopened")
+
+    # Genuine positive user confirmation (user_confirm_count 1 -> 2) MUST unpause and reopen!
+    confirm_snap = compute_evidence_snapshot(
+        ref_ignored, {"reinforcement": 1.0}, "2026-11-03T10:00:00", "user_confirm",
+    )
+    ref_confirmed = {**ref_ignored, **confirm_snap}
+    assert ref_confirmed["user_confirm_count"] == 2
+    assert pm.has_pending_clarification_for_source(
+        _NAME, source="reflection", source_id="ref_ign", initial_evidence=ref_confirmed,
+    ) is False
+
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_ign",
+        new_initial_evidence=ref_confirmed,
+    ))
+    after_confirm = _read_corrections(tmp_path, _NAME)
+    assert after_confirm[0].get("status") != "needs_confirm"
+    assert after_confirm[0].get("clarification_reopened") is True
+
+
+def test_promotion_merge_pauses_retries_while_awaiting_clarification_without_blocking(
+    tmp_path, monkeypatch,
+):
+    from datetime import datetime, timedelta
+    from memory.event_log import EventLog
+    from memory.facts import FactStore
+    from memory.reflection import ReflectionEngine
+
+    pm = _make_pm(tmp_path)
+    cm = pm._config_manager
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "住在北京"}]},
+    })
+
+    # Seed reflection that already queued a conflict parked as needs_confirm.
+    old_attempt = (datetime.now() - timedelta(hours=2)).isoformat()
+    reflection = {
+        "id": "ref_wait",
+        "entity": "master",
+        "text": "住在上海",
+        "status": "confirmed",
+        "reinforcement": 4.0,
+        "disputation": 0.0,
+        "user_fact_reinforce_count": 1,
+        "user_confirm_count": 1,
+        "rein_last_signal_at": datetime.now().isoformat(),
+        "source_fact_ids": ["f1"],
+        "counted_fact_ids": ["f1"],
+        "confirmed_at": old_attempt,
+        "promote_attempt_count": 1,
+        "last_promote_attempt_at": old_attempt,
+    }
+    ref_path = os.path.join(str(tmp_path), _NAME, "reflections.json")
+    with open(ref_path, "w", encoding="utf-8") as f:
+        json.dump([reflection], f, ensure_ascii=False)
+
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_wait",
+        new_initial_evidence=reflection,
+    ))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+
+    monkeypatch.setattr("memory.event_log.get_config_manager", lambda: cm)
+    monkeypatch.setattr("memory.facts.get_config_manager", lambda: cm)
+    monkeypatch.setattr("memory.reflection.manager.get_config_manager", lambda: cm)
+    ev_log = EventLog()
+    ev_log._config_manager = cm
+    fs = FactStore()
+    fs._config_manager = cm
+    engine = ReflectionEngine(fs, pm, event_log=ev_log)
+    engine._config_manager = cm
+    llm_mock = AsyncMock(return_value={"action": "promote_fresh"})
+    monkeypatch.setattr(engine, "_allm_call_promotion_merge", llm_mock)
+    monkeypatch.setattr(pm, "_texts_may_contradict", lambda a, b, **kw: True)
+
+    # Repeated background promote passes (well past backoff, > max retries = 5)
+    # MUST pause cleanly without calling the LLM, bumping promote_attempt_count,
+    # or transitioning the reflection to terminal promote_blocked!
+    for _ in range(8):
+        outcome = asyncio.run(engine._apromote_with_merge(_NAME, dict(reflection)))
+        assert outcome == "skip_retry_pending"
+    assert llm_mock.await_count == 0
+    saved_refs = json.loads(open(ref_path, encoding="utf-8").read())
+    assert saved_refs[0]["status"] == "confirmed"
+    assert saved_refs[0]["promote_attempt_count"] == 1
+
+    # Once genuine fresh positive confirmation arrives (user_confirm_count 1 -> 2),
+    # _apromote_with_merge resumes cleanly and reopens the clarification row!
+    saved_refs[0]["user_confirm_count"] = 2
+    saved_refs[0]["reinforcement"] = 5.0
+    with open(ref_path, "w", encoding="utf-8") as f:
+        json.dump(saved_refs, f, ensure_ascii=False)
+
+    resumed = asyncio.run(engine._apromote_with_merge(_NAME, dict(saved_refs[0])))
+    assert resumed == "queued_correction"
+    assert llm_mock.await_count == 1
+    reopened = _read_corrections(tmp_path, _NAME)
+    assert reopened[0].get("clarification_reopened") is True
+    assert reopened[0].get("status") != "needs_confirm"
+
+
+
 
 
 
