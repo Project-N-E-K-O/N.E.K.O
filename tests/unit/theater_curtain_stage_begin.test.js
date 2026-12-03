@@ -1,0 +1,133 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const projectRoot = path.resolve(__dirname, '..', '..');
+const stageSource = fs.readFileSync(path.join(projectRoot, 'static', 'theater', 'curtain', 'stage.js'), 'utf8');
+
+// The pet window with a fake motion module whose begin() can be held open, so the order of
+// begin / end / begin and late callbacks can be controlled.
+function createStage({ goodbye = false } = {}) {
+    const calls = [];
+    const listeners = {};
+    const holds = [];
+    const motion = {
+        begin() { calls.push('begin'); return new Promise((resolve) => holds.push(resolve)); },
+        end() { calls.push('end'); },
+        shot(name) { calls.push('shot:' + name); },
+        enter(o) { calls.push('enter:' + o.shot); },
+        exit() { calls.push('exit'); },
+        expression(emo) { calls.push('expr:' + emo); },
+        state() { return {}; },
+    };
+    // Sent away ("goodbye"): the app's return button calls her back.
+    const manager = { _goodbyeClicked: goodbye };
+    const returnButton = { click() { calls.push('summon'); manager._goodbyeClicked = false; } };
+    const window = {
+        live2dManager: manager,
+        document: { getElementById: (id) => (id === 'live2d-container' ? { style: {} } : (id === 'live2d-btn-return' ? returnButton : null)) },
+        location: { pathname: '/' },
+        addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+        setInterval: () => 0,
+        setTimeout: () => 0,
+        DemoVNMotion: motion,
+        DemoVNDirector: { inferEmotion: () => 'happy', sceneEnv: (sc) => ({ setting: sc.setting, filter: 'none', particles: 'none' }) },
+        DemoVNStageFX: { filter() {}, particles() {} },
+        DemoVNActions: { match: () => [], play() {}, stop() {} },
+    };
+    window.window = window;
+    vm.createContext(window);
+    vm.runInContext(stageSource, window);
+    return {
+        calls,
+        stage: window.nekoGalStage,
+        send(detail) { (listeners['neko:gal-stage'] || []).forEach((fn) => fn({ detail })); },
+        release(i) { holds[i](true); },
+    };
+}
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+test('a new opening keeps her off screen until the first line', async () => {
+    const s = createStage();
+    s.send({ kind: 'begin' });
+    await flush();
+    s.release(0);
+    await flush();
+    assert.equal(s.stage.state().visible, false);
+    assert.ok(!s.calls.some((c) => c.startsWith('enter')));
+    s.send({ kind: 'line', type: 'dialogue', text: 'hello' });
+    await flush();
+    assert.equal(s.stage.state().visible, true);
+});
+
+test('a resumed show brings her in right after begin', async () => {
+    const s = createStage();
+    s.send({ kind: 'begin', resumed: true });
+    await flush();
+    s.release(0);
+    await flush();
+    assert.equal(s.stage.state().visible, true);
+    assert.deepEqual(s.calls, ['begin', 'shot:W', 'enter:FS']);
+});
+
+test('a stale begin does not end the motion session of the next show', async () => {
+    const s = createStage();
+    s.send({ kind: 'begin' });        // show A, motion begin still pending
+    await flush();
+    s.send({ kind: 'end' });          // A ends
+    s.send({ kind: 'begin' });        // show B starts
+    await flush();
+    s.release(1);                     // B's begin finishes first
+    await flush();
+    s.release(0);                     // then A's late answer
+    await flush();
+    assert.equal(s.stage.state().began, true);
+    // Only A's own end() (before B began) ended the motion session.
+    assert.equal(s.calls.filter((c) => c === 'end').length, 1);
+});
+
+test('lines and scenes queued for an ended show are not applied to the next one', async () => {
+    const s = createStage();
+    s.send({ kind: 'begin' });
+    await flush();
+    s.send({ kind: 'line', type: 'dialogue', text: 'from A' });   // waits for A's begin
+    s.send({ kind: 'scene', scene: { setting: 'A room' } });
+    s.send({ kind: 'end' });
+    s.send({ kind: 'begin' });
+    await flush();
+    s.release(1);
+    s.release(0);
+    await flush();
+    assert.equal(s.stage.state().visible, false, 'A\'s line did not bring her in during B');
+    assert.equal(s.stage.state().env, null, 'A\'s scene did not set B\'s environment');
+});
+
+test('she is called back only for a show the player launched just now', async () => {
+    const launched = createStage({ goodbye: true });
+    launched.send({ kind: 'begin', userLaunch: true });
+    await flush();
+    assert.deepEqual(launched.calls, ['summon', 'begin']);
+    // Restored after a reload (or any start without a launch click): the button is not pressed.
+    const restored = createStage({ goodbye: true });
+    restored.send({ kind: 'begin', resumed: true });
+    await flush();
+    assert.deepEqual(restored.calls, ['begin']);
+});
+
+test('a non-Live2D avatar is not staged; the next Live2D show is', async () => {
+    const s = createStage({ goodbye: true });
+    s.send({ kind: 'begin', live2d: false, userLaunch: true });
+    s.send({ kind: 'scene', scene: { setting: 'room' } });
+    s.send({ kind: 'line', type: 'dialogue', text: 'hello' });
+    s.send({ kind: 'cg', full: true });
+    await flush();
+    assert.deepEqual(s.calls, [], 'no summon, no motion session, no entrance');
+    assert.equal(s.stage.state().off, true);
+    s.send({ kind: 'end' });
+    s.send({ kind: 'begin', live2d: true });
+    await flush();
+    assert.deepEqual(s.calls, ['begin']);
+    assert.equal(s.stage.state().off, false);
+});

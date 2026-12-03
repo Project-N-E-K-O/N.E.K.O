@@ -52,12 +52,6 @@ if __name__ == "__main__":
         _media_freeze_support()
         from main_logic.watch_together.media_smoke import main as _media_smoke
         sys.exit(_media_smoke())
-    if sys.argv[1:2] == ["--neko-gal-gen-service"]:
-        # Packaged builds have no gen_service.py / interpreter; the GAL curtain
-        # router starts this launcher with the flag instead (gal_theater_router).
-        from services.gal_theater.gen_service import main as _gal_gen_main
-
-        raise SystemExit(_gal_gen_main(sys.argv[2:]))
     if sys.argv[1:] == ["--neko-plugin-metadata-worker"]:
         from plugin.server.application.plugins.metadata_scanner import _worker_main
 

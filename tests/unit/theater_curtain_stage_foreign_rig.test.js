@@ -1,0 +1,125 @@
+// Non-Yui models: the face rig writes semantic channels through NekoParamAdapter. vn-motion's pose
+// override hands the rig a per-frame wrapper around the core model; channel lookups must still
+// resolve on the real core (display names, EyeBlink group, ranges) while writes go through the wrapper.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const projectRoot = path.resolve(__dirname, '..', '..');
+const read = (rel) => fs.readFileSync(path.join(projectRoot, rel), 'utf8');
+const adapterSource = read('static/theater/curtain/vn/param-adapter.js');
+const motionSource = read('static/theater/curtain/vn/vn-motion.js');
+
+// A non-standard model: blush / mouth form only reachable by display name, eyes only via the EyeBlink group.
+const PARAMS = [
+    { id: 'Param56', name: '脸红', lo: 0, hi: 1, def: 0, v: 0.4 },
+    { id: 'Param57', name: '嘴变形', lo: -1, hi: 1, def: 0, v: 0.9 },
+    { id: 'ParamCustomL', name: 'Eye L', lo: 0, hi: 1, def: 1, v: 0.3 },
+    { id: 'ParamCustomR', name: 'Eye R', lo: 0, hi: 1, def: 1, v: 0.3 },
+];
+
+function fakeCore() {
+    const ids = PARAMS.map((p) => p.id);
+    const values = Object.fromEntries(PARAMS.map((p) => [p.id, p.v]));
+    const writes = [];
+    let virtual = ids.length;
+    const virtualIds = {};
+    return {
+        values,
+        writes,
+        _parameterIds: ids.slice(),
+        getParameterCount: () => ids.length,
+        // Like Cubism Web: an unknown ID gets a virtual index past the real parameters
+        getParameterIndex(id) {
+            const i = ids.indexOf(id);
+            if (i >= 0) return i;
+            if (!(id in virtualIds)) virtualIds[id] = virtual++;
+            return virtualIds[id];
+        },
+        getParameterMinimumValue: (i) => (PARAMS[i] ? PARAMS[i].lo : 0),
+        getParameterMaximumValue: (i) => (PARAMS[i] ? PARAMS[i].hi : 1),
+        getParameterDefaultValue: (i) => (PARAMS[i] ? PARAMS[i].def : 0),
+        getParameterValueById: (id) => (id in values ? values[id] : 0),
+        setParameterValueById(id, v) { writes.push(id); if (id in values) values[id] = v; },
+    };
+}
+
+function createHarness() {
+    let clock = 1000;
+    const rafs = [];
+    let override = null;
+    const core = fakeCore();
+    const manager = {
+        currentModel: { internalModel: { coreModel: core }, getBounds: () => ({ x: 0, y: 0, width: 400, height: 1000 }) },
+        pixi_app: { stage: { alpha: 1, visible: true, rotation: 0, pivot: { set() {} }, position: { set() {} }, scale: { set() {} } } },
+        isMouseTrackingEnabled: () => true,
+        setMouseTrackingEnabled() {},
+        setTemporaryPoseOverride(source, fn) { override = fn; },
+        clearTemporaryPoseOverride() { override = null; },
+    };
+    const window = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        performance: { now: () => clock },
+        live2dManager: manager,
+        // An active expression adapter marks the model as non-Yui (foreign)
+        DemoVNExprAdapt: { active: () => true, fxFor: () => [], write() {} },
+        addEventListener() {},
+        dispatchEvent() {},
+        requestAnimationFrame(fn) { rafs.push(fn); return rafs.length; },
+        console,
+    };
+    window.window = window;
+    window.self = window;
+    const context = vm.createContext(window);
+    Object.assign(context, { setTimeout, clearTimeout, setInterval, clearInterval, Promise, Event: class { constructor(t) { this.type = t; } } });
+    vm.runInContext(adapterSource, context);
+    vm.runInContext(motionSource, context);
+    return {
+        window: context,
+        core,
+        advance(ms) {
+            clock += ms;
+            const batch = rafs.splice(0);
+            batch.forEach((fn) => fn());
+        },
+        frame() { assert.ok(override, 'pose override installed'); override(core); },
+    };
+}
+
+test('foreign rig writes reach real parameters resolved by display name / EyeBlink group', async () => {
+    const h = createHarness();
+    const A = h.window.NekoParamAdapter;
+    assert.ok(A, 'adapter loaded');
+    // What vn-expr-adapt does once cdi3 / model3 are loaded
+    A.attachInfo(h.core, {
+        name: 'foreign',
+        settings: { Groups: [{ Target: 'Parameter', Name: 'EyeBlink', Ids: ['ParamCustomL', 'ParamCustomR'] }] },
+        displayInfo: { Parameters: PARAMS.map((p) => ({ Id: p.id, Name: p.name })) },
+    });
+    assert.equal(A.rawOf(h.core, 'cheek', 1)[0], 'Param56');
+    assert.equal(A.rawOf(h.core, 'mouthForm', 0)[0], 'Param57');
+
+    const ok = await h.window.DemoVNMotion.begin();
+    assert.equal(ok, true);
+    h.advance(500);   // face ownership fade (400 ms) completes
+    h.frame();
+
+    // Neutral face: the rig drives mouth form and blush to their defaults,
+    // all through the wrapper onto the real (non-standard) parameters
+    assert.equal(h.core.values.Param57, 0, 'mouth form written to Param57');
+    assert.equal(h.core.values.Param56, 0, 'blush written to Param56');
+    // (the eye value itself follows the rig's spring / blink; what matters is where it lands)
+    assert.ok(h.core.writes.includes('ParamCustomL'), 'left eye written to the EyeBlink parameter');
+    assert.ok(h.core.writes.includes('ParamCustomR'), 'right eye written to the EyeBlink parameter');
+    assert.notEqual(h.core.values.ParamCustomL, 0.3);
+    // The missing standard eye IDs (virtual indexes) are never written
+    assert.ok(!h.core.writes.includes('ParamEyeLOpen'));
+
+    // The second override call of the same frame replays the recorded values
+    h.core.values.Param57 = 0.5;
+    h.frame();
+    assert.equal(h.core.values.Param57, 0);
+});

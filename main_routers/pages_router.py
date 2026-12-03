@@ -65,12 +65,13 @@ _CAT_RESOURCE_ASSET_PATHS = tuple(sorted(
 _YUI_GUIDE_DIRECTOR_JS_PATHS = tuple(sorted(
     (_PROJECT_ROOT / "static/tutorial/yui-guide/director").glob("*.js")
 ))
-# The GAL curtain stack is loaded on demand by static/gal/gal-loader.js with the page's
-# static_asset_version, so its files never appear literally in a template: fold them in here.
-_GAL_LAZY_ASSET_PATHS = tuple(sorted(
+# The theater curtain's staging stack is loaded on demand by static/theater/curtain/loader.js
+# with the page's static_asset_version, so its files never appear literally in a template:
+# fold them in here.
+_THEATER_CURTAIN_ASSET_PATHS = tuple(sorted(
     path
     for pattern in ("**/*.js", "**/*.css", "**/*.json")
-    for path in (_PROJECT_ROOT / "static/gal").glob(pattern)
+    for path in (_PROJECT_ROOT / "static/theater/curtain").glob(pattern)
 ))
 _STATIC_ASSET_VERSION_TEMPLATE_PATTERN = re.compile(
     r"/static/([^\"'\s?]+)\?v=\{\{\s*static_asset_version\b"
@@ -197,7 +198,7 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/app/app-theater-runtime.js",
     _PROJECT_ROOT / "static/vrm/motion/player.js",
     *_TUTORIAL_RUNTIME_ASSET_PATHS,
-    *_GAL_LAZY_ASSET_PATHS,
+    *_THEATER_CURTAIN_ASSET_PATHS,
     *_TEMPLATE_STATIC_ASSET_VERSION_PATHS,
 )
 _STATIC_ASSET_CACHE_TTL = 30.0

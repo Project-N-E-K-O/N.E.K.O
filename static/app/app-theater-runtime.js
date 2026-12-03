@@ -609,22 +609,25 @@
         }
         return suggestions.slice(0, 3);
     }
-    // GAL show running in this window (the curtain is on behind her).
+    // Curtain show running and actually shown: in this page, or in a window that answers the
+    // curtain heartbeat. A chat page open on its own keeps its suggestion buttons.
     function galShowActive() {
         var c = window.nekoGalCurtain;
-        return !!(state.active && c && typeof c.state === 'function' && c.state().active);
+        if (!state.active || !c || typeof c.state !== 'function') return false;
+        var s = c.state();
+        return !!(s.active && s.host);
     }
     // A real decision: the opening route choice, or an invitation the player may accept.
     function galDecision() {
         return state.phase === 'awaiting_player' && (state.invitationAcceptanceAvailable || state.revision === 0)
             && presentationSuggestedInputs().length > 0;
     }
-    // The chat box always shows the whole conversation, GAL show or not:
+    // The chat box always shows the whole conversation, curtain or not:
     // narration (in brackets), the player's lines and hers.
     function visibleHistory() { return state.history.slice(); }
-    // GAL show: the chat box has no suggestion buttons. Choices float over the scene only
+    // Curtain show: the chat box has no suggestion buttons. Choices float over the scene only
     // at a real decision (publishGalChoices); on other turns the player types freely.
-    // Without a GAL show the buttons are shown as before.
+    // Without a curtain show the buttons are shown as before.
     function visibleSuggestions() {
         return galShowActive() ? [] : presentationSuggestedInputs();
     }
@@ -643,12 +646,12 @@
             ordinaryDraftRestore: state.ordinaryDraftRestore
         };
     }
-    // ---------------------------------------------------------------- GAL show: the box in her window
-    // Desktop: static/gal/gal-mirror.js in the pet window shows this same furball box on
-    // her layer while a GAL show runs (no curtain hole, no trail when dragged). While it is
+    // ---------------------------------------------------------------- Curtain show: the box in her window
+    // Desktop: static/theater/curtain/mirror.js in the pet window shows this same furball box on
+    // her layer while a curtain show runs (no curtain hole, no trail when dragged). While it is
     // alive this window mirrors its view props there and stays hidden; input comes back.
     // The channel is opened on first use (the first stage message of a show), not at page load.
-    // The pet window's gal-mirror.js only loads after that message, so its 'alive' / 'sync' always
+    // The pet window's mirror.js only loads after that message, so its 'alive' / 'sync' always
     // find the channel open.
     var mirrorChan = null, mirrorAliveAt = 0, mirrorHidden = false, mirrorLast = '', mirrorWatch = 0;
     function openMirrorChannel() {
@@ -789,7 +792,7 @@
         });
     }
     // options.resumed: a saved session continued or restored after a reload; no opening
-    // performance follows, so the GAL stage brings her in at once instead of waiting for a line.
+    // performance follows, so the curtain stage brings her in at once instead of waiting for a line.
     function applySnapshot(snapshot, options) {
         var session = snapshot.session || {};
         var participants = snapshot.participants || {};
@@ -934,10 +937,10 @@
         render();
         return true;
     }
-    // GAL curtain (static/gal/gal-curtain.js): backdrop / illustrations / cut-ins behind her
+    // Theater curtain (static/theater/curtain/curtain.js): backdrop / illustrations / cut-ins behind her
     // during a show. Fire-and-forget events; without the curtain loaded they have no effect.
     // On desktop the theater runs in its own chat window and she is in the pet window: a
-    // same-origin BroadcastChannel carries the events there too. Both GAL channels are opened
+    // same-origin BroadcastChannel carries the events there too. Both curtain channels are opened
     // by the first stage message, so a window that never runs a show opens neither.
     var stageChannel = null;
     function openStageChannel() {
@@ -953,10 +956,10 @@
         try { window.dispatchEvent(new CustomEvent('neko:theater-stage', { detail: payload })); } catch (_) {}
         if (stageChannel) { try { stageChannel.postMessage(payload); } catch (_) {} }
     }
-    // ---------------------------------------------------------------- GAL show: click to advance, floating choices
-    // The furball box keeps showing the conversation; during a GAL show the next line
+    // ---------------------------------------------------------------- Curtain show: click to advance, floating choices
+    // The furball box keeps showing the conversation; during a curtain show the next line
     // waits for a click (on the scene in the character's window, or on the box here),
-    // and choices only appear at a real decision, floating over the scene (gal-curtain.js).
+    // and choices only appear at a real decision, floating over the scene (curtain.js).
     var galAdvanceWaiter = null, galAdvancePending = false, galTyping = false, galTypeFast = false, galChoiceKey = '';
     function galRequestAdvance() {
         if (!state.active || state.phase !== 'performing') return;
@@ -991,6 +994,8 @@
     }
     function galStageMessage(m) {
         if (!m || !state.active) return;
+        // Clicks and choices name the show they were made in; another session's are not ours.
+        if (m.sessionId && state.sessionId && String(m.sessionId) !== String(state.sessionId)) return;
         if (m.kind === 'advance') galRequestAdvance();
         else if (m.kind === 'choose' && m.text) submitSuggestedFromHost(String(m.text));
     }
@@ -1055,7 +1060,7 @@
             var completedEntry = state.history.find(function (entry) { return entry.id === historyId; });
             if (completedEntry) completedEntry.status = 'sent';
             render();
-            // GAL show: the next line waits for a click on the scene or the dialog box.
+            // Curtain show: the next line waits for a click on the scene or the dialog box.
             if (groupIndex < groups.length - 1 && !await waitGalAdvance(token)) return;
         }
         if (state.sessionStatus === 'ended') {
@@ -1640,7 +1645,7 @@
     }
     async function requestEnd(options) {
         if (!state.active || endConfirmationPending) return false;
-        // The GAL curtain asks the player in the window that is actually on top
+        // The theater curtain asks the player in the window that is actually on top
         // and hands over the answer; this runtime then skips its own dialog.
         var preConfirmed = !!(options && options.confirmed === true);
         // The curtain opens/focuses the selector inside its own confirm click (a later

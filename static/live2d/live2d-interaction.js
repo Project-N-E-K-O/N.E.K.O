@@ -2236,7 +2236,7 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
     let dragHintLastPointer = null;
     let dragHintApproachShown = false;
     let hasMoved = false;
-    let galDragBlocked = false;   // this gesture was held still by a GAL show
+    let galDragBlocked = false;   // this gesture was held still by a theater curtain show
     let edgePeekStartedDrag = false;
     let edgePeekDragCleared = false;
     const CLICK_THRESHOLD_DISTANCE = 10; // 移动距离阈值（像素）
@@ -2459,7 +2459,7 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
 
             // 长按但没有发生真实移动，不得被当作拖拽结算或重新触发 Peek。
             if (!hasMoved) return;
-            // GAL show: the drag was blocked (staging owns her position); nothing to settle or save,
+            // Theater curtain show: the drag was blocked (staging owns her position); nothing to settle or save,
             // even if the show ended before the button was released. A drag that moved before the
             // curtain came up and was never blocked settles and saves as usual.
             if (galDragBlocked) return;
@@ -2520,7 +2520,7 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
                 }
             }
             if (!hasMoved) return;
-            // GAL show: her position follows the staging; a tap still plays her touch motion.
+            // Theater curtain show: her position follows the staging; a tap still plays her touch motion.
             // Once blocked, the rest of this gesture stays blocked even if the show ends first.
             if (galDragBlocked) return;
             if (document.body && document.body.classList.contains('neko-gal-curtain-on')) { galDragBlocked = true; return; }

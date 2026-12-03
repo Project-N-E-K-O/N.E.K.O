@@ -254,15 +254,6 @@ class AvatarToolStaticFiles(CustomStaticFiles):
         return response
 
 
-# GAL curtain: generation-service routes and generated-media mounts. The media dirs
-# live under /static/vn/assets/, so this must run before the /static mount.
-# Main process only; a failure only disables the curtain, never the server.
-if _IS_MAIN_PROCESS:
-    try:
-        from main_routers.gal_theater_router import register_gal_theater  # noqa: E402
-        register_gal_theater(app)
-    except Exception as _gal_exc:  # noqa: BLE001
-        logger.warning("GAL curtain disabled: %s", _gal_exc)
 # Determine the static directory with _get_app_root.
 static_dir = os.path.join(_get_app_root(), "static")
 
