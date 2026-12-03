@@ -193,6 +193,69 @@ def test_runner_real_bind_collision_does_not_hang_and_releases_prior_ports() -> 
 
 
 @pytest.mark.plugin_unit
+def test_runner_stop_retains_pending_cleanup_until_blocked_thread_exits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If ingest outlives join budget, keep pub/context handles so a later stop() cleans them up."""
+    from plugin.message_plane import ingest_server as ingest_mod
+    from plugin.message_plane import runner as runner_mod
+
+    monkeypatch.setattr(runner_mod, "_EMBEDDED_JOIN_TIMEOUT_S", 0.05)
+
+    ingest_entered = threading.Event()
+    release_ingest = threading.Event()
+
+    def _blocked_serve_forever(self) -> None:
+        ingest_entered.set()
+        release_ingest.wait(timeout=5.0)
+        self.close()
+
+    monkeypatch.setattr(ingest_mod.MessagePlaneIngestServer, "serve_forever", _blocked_serve_forever)
+
+    ports = _reserve_free_ports(3)
+    endpoints = MessagePlaneEndpoints(*(f"tcp://127.0.0.1:{p}" for p in ports))
+    runner = PythonMessagePlaneRunner(
+        endpoints=endpoints,
+        auth_token="deferred-cleanup-token",
+    )
+    runner.start()
+    owned_ctx = runner._owned_ctx
+    assert owned_ctx is not None
+    try:
+        assert ingest_entered.wait(timeout=5.0)
+
+        # First stop times out waiting for the blocked ingest thread: it must NOT
+        # destroy the context while any worker is alive, and must retain handles.
+        runner.stop()
+        assert not runner.is_alive()
+        assert runner._ingest_thread is not None and runner._ingest_thread.is_alive()
+        assert runner._pub is not None
+        assert runner._owned_ctx is owned_ctx
+        assert not owned_ctx.closed
+
+        # Refusing start() while previous worker is still alive prevents port/context clobbering.
+        with pytest.raises(RuntimeError, match="still shutting down"):
+            runner.start()
+        assert runner._owned_ctx is owned_ctx
+    finally:
+        release_ingest.set()
+
+    # Wait for any surviving worker threads to exit, then retry stop().
+    for thread in (runner._ingest_thread, runner._thread):
+        if thread is not None:
+            thread.join(timeout=5.0)
+            assert not thread.is_alive()
+
+    runner.stop()
+    assert owned_ctx.closed
+    assert runner._thread is None
+    assert runner._ingest_thread is None
+    assert runner._pub is None
+    assert runner._owned_ctx is None
+    _assert_ports_rebindable(ports)
+
+
+@pytest.mark.plugin_unit
 def test_runner_uses_shared_context_for_inproc_endpoints(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

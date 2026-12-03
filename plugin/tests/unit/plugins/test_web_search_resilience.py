@@ -1013,6 +1013,13 @@ async def test_auto_mode_falls_back_immediately_when_primary_throttle_exceeds_bu
     assert results == [{"title": "ddg", "url": "https://duckduckgo.com", "snippet": ""}]
 
 
+async def _wait_until(predicate, *, timeout: float = 2.0) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not predicate():
+        assert asyncio.get_running_loop().time() < deadline
+        await asyncio.sleep(0)
+
+
 @pytest.mark.asyncio
 async def test_coalesced_longer_budget_waiter_survives_short_budget_initiator() -> None:
     """Short-budget initiator timing out on busy lock must not fail a longer coalesced waiter."""
@@ -1029,17 +1036,26 @@ async def test_coalesced_longer_budget_waiter_survives_short_budget_initiator() 
         fetch_calls += 1
         return [{"title": "coalesced", "url": "https://example.com", "snippet": ""}]
 
+    key = ("duckduckgo", "neko", 3)
     try:
         short_task = asyncio.create_task(
-            coordinator.run(("duckduckgo", "neko", 3), fetch, max_wait_seconds=0.25)
+            coordinator.run(key, fetch, max_wait_seconds=0.35)
         )
-        await asyncio.sleep(0.02)
+        await _wait_until(lambda: key in coordinator._inflight and state.lock_waiters == 1)
+        assert not short_task.done()
+        flight = coordinator._inflight[key]
+
         long_task = asyncio.create_task(
-            coordinator.run(("duckduckgo", "neko", 3), fetch, max_wait_seconds=5.0)
+            coordinator.run(key, fetch, max_wait_seconds=5.0)
         )
+        await _wait_until(lambda: len(flight.waiter_deadlines) == 2)
+        assert coordinator._inflight.get(key) is flight
+
         with pytest.raises(resilience.SearchBusyError):
             await asyncio.wait_for(short_task, timeout=2.0)
         assert not long_task.done()
+        assert coordinator._inflight.get(key) is flight
+        assert len(flight.waiter_deadlines) == 1
     finally:
         state.lock.release()
 
@@ -1063,17 +1079,26 @@ async def test_coalesced_unbounded_waiter_survives_short_budget_initiator() -> N
         fetch_calls += 1
         return [{"title": "unbounded", "url": "https://example.com", "snippet": ""}]
 
+    key = ("duckduckgo", "neko", 3)
     try:
         short_task = asyncio.create_task(
-            coordinator.run(("duckduckgo", "neko", 3), fetch, max_wait_seconds=0.25)
+            coordinator.run(key, fetch, max_wait_seconds=0.35)
         )
-        await asyncio.sleep(0.02)
+        await _wait_until(lambda: key in coordinator._inflight and state.lock_waiters == 1)
+        assert not short_task.done()
+        flight = coordinator._inflight[key]
+
         unbounded_task = asyncio.create_task(
-            coordinator.run(("duckduckgo", "neko", 3), fetch, max_wait_seconds=None)
+            coordinator.run(key, fetch, max_wait_seconds=None)
         )
+        await _wait_until(lambda: len(flight.waiter_deadlines) == 2)
+        assert coordinator._inflight.get(key) is flight
+
         with pytest.raises(resilience.SearchBusyError):
             await asyncio.wait_for(short_task, timeout=2.0)
         assert not unbounded_task.done()
+        assert coordinator._inflight.get(key) is flight
+        assert len(flight.waiter_deadlines) == 1
     finally:
         state.lock.release()
 

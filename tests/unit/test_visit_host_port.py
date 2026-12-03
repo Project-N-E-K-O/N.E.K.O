@@ -217,12 +217,24 @@ async def test_family_turn_wait_covers_a_reply_that_starts_late(monkeypatch):
 
 
 async def test_family_turn_wait_gives_up_when_no_reply_starts(monkeypatch):
+    from tests.fake_clock import patch_module_asyncio
+
     monkeypatch.setattr(host_port, "_TURN_IDLE_POLL_S", 0.02)
     started = time.monotonic()
     await _host(_Session(responding=False)).wait_turn_idle(5.0, start_window=0.2)
     assert 0.15 <= time.monotonic() - started < 2.5
+
+    sleep_calls = 0
+
+    async def _forbid_sleep(_delay: float) -> None:
+        nonlocal sleep_calls
+        sleep_calls += 1
+        raise AssertionError("wait_turn_idle without start_window must return immediately")
+
+    patch_module_asyncio(monkeypatch, host_port, sleep=_forbid_sleep)
     started = time.monotonic()
     await _host(_Session(responding=False)).wait_turn_idle(5.0)
+    assert sleep_calls == 0
     assert time.monotonic() - started < 1.0           # No start grace window: return immediately when idle
 
 

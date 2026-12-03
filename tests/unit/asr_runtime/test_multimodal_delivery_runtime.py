@@ -259,7 +259,26 @@ async def test_route_close_drops_the_staged_visual_caches() -> None:
 
 
 @pytest.mark.unit
-async def test_new_turn_wakes_visual_validation_wait_without_cancelling_task() -> None:
+async def test_new_turn_wakes_visual_validation_wait_without_cancelling_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from main_logic.core import asr_multimodal
+    from tests.fake_clock import patch_module_asyncio
+
+    real_wait = asyncio.wait
+    woke_on_signal: list[bool] = []
+
+    async def _wait_with_long_timeout(
+        fs, *, timeout=None, return_when=asyncio.FIRST_COMPLETED
+    ):
+        # Expand the internal 0.5s ceiling so a missing wake-up cannot quietly
+        # return via timeout before the outer 2.0s guard expires.
+        done, pending = await real_wait(fs, timeout=10.0, return_when=return_when)
+        woke_on_signal.append(bool(done))
+        return done, pending
+
+    patch_module_asyncio(monkeypatch, asr_multimodal, wait=_wait_with_long_timeout)
+
     runtime = _Runtime()
     runtime._asr_route_mode = "independent"
     first_token = VoiceTurnToken(
@@ -292,6 +311,8 @@ async def test_new_turn_wakes_visual_validation_wait_without_cancelling_task() -
     )
 
     await asyncio.wait_for(waiting, timeout=2.0)
+    assert woke_on_signal == [True]
+    assert first_record.invalidated.is_set()
     assert not validation_task.done()
     release.set()
     await validation_task

@@ -546,10 +546,21 @@ async def test_seal_wait_on_a_deferred_chain_times_out_instead_of_lying():
     assert await runtime.VisitRuntime.wait_upload_sealed(stub, 0.3) is False
 
 
-async def test_seal_wait_returns_at_once_when_nothing_is_left_to_seal():
+async def test_seal_wait_returns_at_once_when_nothing_is_left_to_seal(monkeypatch):
+    from tests.fake_clock import patch_module_asyncio
+
+    sleep_calls = 0
+
+    async def _forbid_sleep(_delay: float) -> None:
+        nonlocal sleep_calls
+        sleep_calls += 1
+        raise AssertionError("wait_upload_sealed must return immediately without sleeping")
+
+    patch_module_asyncio(monkeypatch, runtime, sleep=_forbid_sleep)
     stub = _SealStub(sealing=None, exited=True)
     started = time.monotonic()
     assert await runtime.VisitRuntime.wait_upload_sealed(stub, 5.0) is True
+    assert sleep_calls == 0
     assert time.monotonic() - started < 1.0
 
 

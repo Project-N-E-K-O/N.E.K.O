@@ -938,7 +938,7 @@ async def test_audio_capacity_wait_survives_bounded_transport_recovery(monkeypat
             await session._wait_for_audio_queue_capacity(
                 _AsrWorkerRequest("audio", 0, audio=b"\0\0")
             )
-        session._request_queue.transport_recovery_deadline = time.monotonic() + 2.0
+        session._request_queue.transport_recovery_deadline = time.monotonic() + 10.0
         capacity_task = asyncio.create_task(session._wait_for_audio_queue_capacity(
             _AsrWorkerRequest("audio", 0, audio=b"\0\0")
         ))
