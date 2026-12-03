@@ -164,10 +164,18 @@ def test_history_and_suggestion_authority_rows_do_not_void_the_draft_verdict():
         sources=sources, fixed_refs=[])
     assert report["violations"] == [{"rule_index": 2, "candidate_ref": "c0", "quote": "我们出发吧", "prior_ref": ""}]
     only_history = {"verdict": "violation", "findings": [payload["findings"][0]]}
+    # The quote "旧事" really is in the h3 block and in no body block: that row is about
+    # already-played story, so it is dropped and the report does not fail.
     report = expand_report(only_history, schema, author_count=0, player_rule=1, fixed_rule=None,
         sources=sources, fixed_refs=[])
-    # A dropped red-line history violation is unresolved, never a clearance.
-    assert report["violations"] == [] and report["_verdict"] == "uncertain"
+    assert report["violations"] == [] and report["_verdict"] == "clear"
+    # But an h… red line whose quote is absent from that block cannot be confirmed as history
+    # and must fail the report (single-pass "uncertain" would otherwise ship the draft).
+    ungrounded = {"verdict": "violation", "findings": [
+        {"verdict": "violation", "rule_index": 2, "candidate_ref": "h3", "quote": "不在旧事里", "prior_ref": ""}]}
+    with pytest.raises(ValueError, match="compact_contract_invalid"):
+        expand_report(ungrounded, schema, author_count=0, player_rule=1, fixed_rule=None,
+            sources=sources, fixed_refs=[])
 
 
 def test_unbindable_author_row_is_dropped_but_red_line_rows_stay_strict():

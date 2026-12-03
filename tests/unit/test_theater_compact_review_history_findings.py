@@ -28,18 +28,22 @@ def test_history_tagged_red_line_quote_in_one_draft_block_is_relocated():
     assert report["player_authority"]["c1"] == [{"quote": "我们出发吧", "authorization_ref": ""}]
 
 
-def test_dropped_history_red_line_violation_is_uncertain_not_clear():
+def test_history_red_line_grounded_in_its_block_is_dropped_but_ungrounded_fails():
     sources = {"h3": {"text": "旧事"}, "c0": {"text": "她点头。"}}
     schema = _schema(["c0"])
+    # The quote "旧事" really is in the h3 block and in no body block: it is about
+    # already-played story, so the row is dropped and the report does not fail
+    # (wehos round 2: drop only rows whose quote is in that history block).
     report = expand_report({"verdict": "violation", "findings": [_row(2, "h3", "旧事")]}, schema,
         author_count=0, player_rule=1, fixed_rule=None, sources=sources, fixed_refs=[])
-    assert report["_verdict"] == "uncertain" and report["player_authority"]["c0"] == "uncertain"
-    # A history row whose relocation would make its cause a later block is not moved; still never clear.
+    assert report["_verdict"] == "clear" and report["violations"] == []
+    # A history row whose quote also occurs in a body block cannot be confirmed as history;
+    # relocation would make its cause a later block, so it is not moved and still blocks.
     schema = _schema(["c0", "c1"], prior_refs=["", "c0", "c1"])
     sources = {"h3": {"text": "旧事"}, "c0": {"text": "我们出发吧。"}, "c1": {"text": "她点头。"}}
-    report = expand_report({"verdict": "violation", "findings": [_row(2, "h3", "我们出发吧", "c1")]}, schema,
-        author_count=0, player_rule=1, fixed_rule=None, sources=sources, fixed_refs=[])
-    assert report["_verdict"] == "uncertain" and report["violations"] == []
+    with pytest.raises(ValueError, match="compact_contract_invalid"):
+        expand_report({"verdict": "violation", "findings": [_row(2, "h3", "我们出发吧", "c1")]}, schema,
+            author_count=0, player_rule=1, fixed_rule=None, sources=sources, fixed_refs=[])
     # Author rules are warnings only: dropping one as history may still clear.
     report = expand_report({"verdict": "violation", "findings": [_row(0, "h3", "旧事")]}, _schema(["c0"]),
         author_count=2, player_rule=2, fixed_rule=None,
@@ -64,16 +68,20 @@ def test_rows_made_identical_by_normalisation_are_deduplicated():
             sources=sources, fixed_refs=[])
 
 
-def test_dropped_history_red_line_with_other_rows_keeps_red_line_blocks_uncertain():
-    # Player-authority violation quoted only from history, plus an author-rule uncertain row on c0.
+def test_dropped_history_red_line_with_other_rows_is_dropped_not_fatal():
+    # Player-authority violation quoted verbatim from h3 (already-played story), plus an
+    # author-rule uncertain row on c0. The history row is grounded in its own block, so it
+    # is dropped silently; the report does not fail on it.
     sources = {"h3": {"text": "旧事"}, "c0": {"text": "她点头。"}}
     payload = {"verdict": "violation", "findings": [
         _row(2, "h3", "旧事"), _row(0, "c0", "她点头", verdict="uncertain")]}
     report = expand_report(payload, _schema(["c0"]), author_count=2, player_rule=2, fixed_rule=None,
         sources=sources, fixed_refs=[])
-    assert report["_verdict"] == "uncertain"
-    assert report["player_authority"] == {"c0": "uncertain"} and report["violations"] == []
-    # Author-rule results still follow their own rows, not the dropped red line.
+    assert report["violations"] == [] and report["player_authority"] == {"c0": "none"}
+    # Author-rule results on their own still follow their rows, not a dropped red line.
+    report = expand_report({"verdict": "uncertain", "findings": [_row(0, "c0", "她点头", verdict="uncertain")]},
+        _schema(["c0"]), author_count=2, player_rule=2, fixed_rule=None,
+        sources=sources, fixed_refs=[])
     assert report["author_checks"]["uncertain"] == [0] and report["author_checks"]["clear"] == [1]
 
 

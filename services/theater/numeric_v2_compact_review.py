@@ -141,20 +141,41 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
     # Findings about already-played history (h…) are outside this audit: the
     # draft under review is the only thing that can be fixed now. Drop them
     # rather than discard the whole report; findings on the draft still count.
-    # A dropped red-line violation is not a clearance: remember it so the
-    # verdict below becomes uncertain instead of clear.
+    # A dropped red-line violation that cannot be confirmed as history is not a
+    # clearance: it makes the whole report fail below, never a clearance.
     red_lines = {rule for rule in (player_rule, fixed_rule, departure_rule, route_rule) if rule is not None}
+    def _history_row_grounded(row):
+        """A history (h…) finding is about already-played story only if its quote is really
+        in that history block's own text and in no draft body block.
+
+        If the quote is absent from the history block, or also occurs in a body block
+        (i.e. it appears twice and could not be relocated), the finding may be about
+        the draft: it cannot be confirmed as history, so it must not be dropped.
+        """
+        ref, quote = row.get("candidate_ref"), row.get("quote")
+        if not (isinstance(ref, str) and isinstance(quote, str) and quote.strip()):
+            return False
+        if quote not in (sources.get(ref) or {}).get("text", ""):
+            return False
+        return not any(quote in (sources.get(body) or {}).get("text", "")
+                       for body in allowed_refs if body.startswith("c"))
     history_red_line_dropped = any(
         isinstance(row, dict) and _is_history(row.get("candidate_ref")) and row.get("verdict") == "violation"
         and (type(row.get("rule_index")) is not int or row["rule_index"] >= author_count
              or row["rule_index"] in red_lines)
+        and not _history_row_grounded(row)
         for row in findings)
     findings = [row for row in findings if not (isinstance(row, dict) and _is_history(row.get("candidate_ref")))]
     # A player-authority finding filed against a suggested input (s…) is not a
-    # body overreach; suggestions are only for the player to choose. Drop it.
+    # body overreach; suggestions are only for the player to choose. Drop it only
+    # when its quote is genuinely in that suggestion's own text. A quote that
+    # merely carries an s… tag but sits in a body block (or cannot be relocated)
+    # is a real body overreach: keep it, so the grounding check below voids the
+    # report instead of turning the only violation into a clearance.
     findings = [row for row in findings if not (
         isinstance(row, dict) and row.get("rule_index") == player_rule
-        and isinstance(row.get("candidate_ref"), str) and row["candidate_ref"].startswith("s"))]
+        and isinstance(row.get("candidate_ref"), str) and row["candidate_ref"].startswith("s")
+        and str(row.get("quote") or "") in (sources.get(row["candidate_ref"]) or {}).get("text", ""))]
     # Author-rule rows are warnings only in the single-pass audit. One filed
     # against an id that is not a draft block at all (d0, p0 ... copied from the
     # data) and whose quote is not in the draft is dropped instead of voiding the
@@ -170,9 +191,13 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
     payload = {**payload, "findings": findings}
     remaining_violation = any(isinstance(row, dict) and row.get("verdict") == "violation" for row in findings)
     if history_red_line_dropped and not remaining_violation:
-        # A red-line violation was dropped as history: it is unresolved, never clear.
-        payload = {**payload, "verdict": "uncertain"}
-    elif len(findings) < reported and payload["verdict"] == "violation" and not remaining_violation:
+        # A confirmed red-line violation could not be tied to any draft block (the
+        # quote is absent, or occurs in several blocks). It is unresolved, and the
+        # single-pass gate treats "uncertain" as warn-only, so downgrading would
+        # ship the draft. Fail the report instead: "fail => block", as before the
+        # parser was relaxed.
+        raise ValueError("compact_contract_invalid")
+    if len(findings) < reported and payload["verdict"] == "violation" and not remaining_violation:
         # Every violation was out of scope and dropped above: nothing confirmed remains.
         payload = {**payload, "verdict": "uncertain" if findings else "clear"}
     # Blanking an unknown cause pointer or relocating a quote can make two rows
