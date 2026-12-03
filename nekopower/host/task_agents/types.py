@@ -1099,11 +1099,27 @@ def build_answers(questions: list[Any], text: str, selected: Any = None) -> dict
             # The pages show a label without the blanks around it, and hand it back so (or hand
             # back a structured option's stable ``value``): compared without blanks, and given
             # to the task agent as the question has it.
-            wanted = {str(each).strip() for each in mine} if isinstance(mine, list) else set()
+            submitted = [str(each).strip() for each in mine] if isinstance(mine, list) else []
+            value_to_index: dict[str, int] = {}
+            label_to_index: dict[str, int] = {}
+            for opt_idx, (label, value) in enumerate(option_entries):
+                if value is not None and value not in value_to_index:
+                    value_to_index[value] = opt_idx
+                stripped_label = label.strip()
+                if stripped_label not in label_to_index:
+                    label_to_index[stripped_label] = opt_idx
+            matched_indices: set[int] = set()
+            for token in submitted:
+                if not token:
+                    continue
+                if token in value_to_index:
+                    matched_indices.add(value_to_index[token])
+                elif token in label_to_index:
+                    matched_indices.add(label_to_index[token])
             chosen = [
                 label
-                for label, value in option_entries
-                if label.strip() in wanted or (value is not None and value in wanted)
+                for opt_idx, (label, _value) in enumerate(option_entries)
+                if opt_idx in matched_indices
             ]
         else:
             chosen = [label for label, _value in option_entries if _label_in_reply(label, lowered)]

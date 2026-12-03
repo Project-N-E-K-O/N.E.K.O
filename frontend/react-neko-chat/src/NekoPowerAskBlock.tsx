@@ -322,6 +322,28 @@ function permissionPiece(raw: unknown, cut: unknown, parts: unknown, cutMark: st
   return typeof raw === 'string' ? raw : '';
 }
 
+function renderPermissionTemplate(key: string, fallback: string, params: Record<string, string>): string {
+  const values = Object.values(params).join('\n');
+  let nonce = '__NEKO_PERM_TOK_';
+  while (values.includes(nonce) || fallback.includes(nonce)) {
+    nonce += '_';
+  }
+  const tokenByKey: Record<string, string> = {};
+  const valueByToken: Record<string, string> = {};
+  for (const [name, val] of Object.entries(params)) {
+    const token = `${nonce}${name}__`;
+    tokenByKey[name] = token;
+    valueByToken[token] = val;
+  }
+  const templateWithTokens = i18n(key, fallback, tokenByKey);
+  if (templateWithTokens === fallback) return fallback;
+  const escapedNonce = nonce.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return templateWithTokens.replace(
+    new RegExp(`${escapedNonce}[a-zA-Z0-9_]+__`, 'g'),
+    (tok) => (Object.prototype.hasOwnProperty.call(valueByToken, tok) ? valueByToken[tok] : tok),
+  );
+}
+
 function localizedPermissionLine(question: Record<string, unknown>): string {
   const wording = text(question.wording);
   if (!wording || !PERMISSION_WORDING_PATTERN.test(wording)) return '';
@@ -332,7 +354,6 @@ function localizedPermissionLine(question: Record<string, unknown>): string {
   const role = preset
     ? (ROLE_PRESET_PATTERN.test(preset) ? i18n(`agent.taskHud.roles.${preset}`, preset) : preset)
     : '';
-  // Put `detail` last so literal braces inside a command/path cannot be re-interpolated by other keys.
   const params: Record<string, string> = {
     used: detail.used == null ? '' : String(detail.used),
     more: detail.more == null ? '' : String(detail.more),
@@ -343,12 +364,16 @@ function localizedPermissionLine(question: Record<string, unknown>): string {
     role,
     detail: shownDetail,
   };
-  const rendered = i18n(`agent.ask.permissions.wordings.${wording}`, MISSING_PERMISSION_WORDING_SENTINEL, params).trim();
+  const rendered = renderPermissionTemplate(
+    `agent.ask.permissions.wordings.${wording}`,
+    MISSING_PERMISSION_WORDING_SENTINEL,
+    params,
+  ).trim();
   if (!rendered || rendered === MISSING_PERMISSION_WORDING_SENTINEL) return '';
   const hasContentTo = typeof question.content_to === 'string' && question.content_to.trim().length > 0;
   if (!hasContentTo) return rendered;
   const shownContentTo = permissionPiece(question.content_to, question.content_to_cut, question.content_to_parts, cutMark);
-  const contentLine = i18n(
+  const contentLine = renderPermissionTemplate(
     'agent.ask.permissions.wordings.managed_delivery_content',
     'deliver content to the model {{detail}}',
     { detail: shownContentTo },

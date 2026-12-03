@@ -90,6 +90,46 @@ describe('what a NekoPower commission asks, as a card of the chat', () => {
     };
     expect(askView(openShadow).line).toBe('Boss Cat 启动一只副本：check logs');
 
+    // Literal braces and replacement tokens inside commands must remain verbatim under both raw and interpolating window.t.
+    const braceCmd = {
+      kind: 'permission',
+      id: 'q8c',
+      category: 'run_command',
+      options: ['once', 'deny'],
+      wording: 'run_command',
+      subject: "echo '{detail}' {{by}} $&",
+      subject_cut: false,
+      line: "run the command echo '{detail}' {{by}} $&",
+      line_cut: false,
+      detail: { command: "echo '{detail}' {{by}} $&", by: 'Boss' },
+    };
+    const plainCmd = {
+      kind: 'permission',
+      id: 'q8d',
+      category: 'run_command',
+      options: ['once', 'deny'],
+      wording: 'run_command',
+      subject: 'npm test',
+      subject_cut: false,
+      line: 'run the command npm test',
+      line_cut: false,
+      detail: { command: 'npm test' },
+    };
+    expect(askView(braceCmd).line).toBe("运行命令 echo '{detail}' {{by}} $&");
+    expect(askView(plainCmd).line).toBe('运行命令 npm test');
+
+    // Also verify with an i18next-style window.t that performs {{var}} interpolation itself before returning.
+    vi.stubGlobal('t', (key: string, opts?: Record<string, unknown>) => {
+      if (!Object.prototype.hasOwnProperty.call(dict, key)) return key;
+      let raw = dict[key];
+      if (opts && typeof opts === 'object') {
+        raw = raw.replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, (m, k) => (k in opts ? String(opts[k]) : m));
+      }
+      return raw;
+    });
+    expect(askView(braceCmd).line).toBe("运行命令 echo '{detail}' {{by}} $&");
+    expect(askView(plainCmd).line).toBe('运行命令 npm test');
+
     // Missing wording key or absent wording smoothly falls back to single-language English `line`.
     const unknownWording = {
       ...openShadow,

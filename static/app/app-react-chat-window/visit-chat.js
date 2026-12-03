@@ -948,6 +948,7 @@
                 // line_id 每场重新计数（h:1、g:1…）：气泡 id 带上场次，下一场的同号台词不会改到上一场的气泡
                 lineId: id, visitId: entryVisit, clauses: [], text: '', final: false,
                 truncated: false, messageId: 'visit-line-' + entryVisit + ':' + id, speaker: frame.speaker || {}, addressee: frame.addressee || {},
+                peerName: '', peerShortId: '',
                 stallTimer: 0, rendered: false, key: key
             };
             lines.set(key, entry);
@@ -961,7 +962,11 @@
         if (frame.speaker) entry.speaker = frame.speaker;
         if (frame.addressee) entry.addressee = frame.addressee;
         if (!entry.requestId && typeof frame.request_id === 'string' && frame.request_id) entry.requestId = frame.request_id;
-        if (entry.visitId && entry.visitId === visit.visitId) visit.everStarted = true;
+        if (entry.visitId && entry.visitId === visit.visitId) {
+            visit.everStarted = true;
+            entry.peerName = visit.peerName || '';
+            if (visit.peerShortId) entry.peerShortId = visit.peerShortId;
+        }
         // 全序键 (lp, side_rank)：同 lp 时 host 在前（§3.6.6 ①），两侧页面显示顺序一致
         if (typeof entry.lp !== 'number' && Number.isInteger(frame.lp)) entry.lp = frame.lp;
         var side = frame.speaker && frame.speaker.side;
@@ -1012,7 +1017,14 @@
         return out.join('');
     }
 
-    function speakerAuthor(speaker, addressee) {
+    function peerCatNameForEntry(entry) {
+        if (entry && entry.visitId && entry.visitId !== visit.visitId) {
+            return entry.peerName || peerCatFallbackName(entry.peerShortId);
+        }
+        return visit.peerName || peerCatFallbackName(visit.peerShortId || (entry && entry.peerShortId) || '');
+    }
+
+    function speakerAuthor(speaker, addressee, entry) {
         speaker = speaker || {};
         if (speaker.self === true) {
             if (speaker.kind === 'human') {
@@ -1020,7 +1032,7 @@
                 var ownSide = speaker.side || visit.side;
                 var toOwn = addressee && addressee.side === ownSide && addressee.kind === 'cat';
                 return t('visit.speaker.toArrow', '{{from}} → {{to}}', {
-                    from: userName(), to: toOwn ? ownCatName() : peerCatName()
+                    from: userName(), to: toOwn ? ownCatName() : peerCatNameForEntry(entry)
                 });
             }
             return ownCatName();
@@ -1029,7 +1041,7 @@
         if (speaker.kind === 'human') {
             return name || visit.peerHumanLabel || t('visit.speaker.peerHuman', '对方的家里人');
         }
-        return name || peerCatName();
+        return name || peerCatNameForEntry(entry);
     }
 
     function participantName(participant) {
@@ -1106,7 +1118,7 @@
             // 第一次上屏（含认领本地气泡）时按全序键落位；之后的分片 / 终稿原地更新，不再挪
             sortKey: entry.rendered ? undefined : lineSortKey(entry),
             speaker: entry.speaker,
-            author: speakerAuthor(entry.speaker, entry.addressee),
+            author: speakerAuthor(entry.speaker, entry.addressee, entry),
             avatarUrl: entry.speaker && entry.speaker.self !== true && entry.speaker.kind === 'cat' ? peerAvatarUrl : '',
             text: visibleText,
             notice: notice,
@@ -3814,7 +3826,8 @@
         }
         var peer = state.peer;
         if (peer && typeof peer === 'object') {
-            if (peer.cat_name && (!onlyFill || !visit.peerName)) visit.peerName = String(peer.cat_name);
+            if (!onlyFill) visit.peerName = String(peer.cat_name || '');
+            else if (peer.cat_name && !visit.peerName) visit.peerName = String(peer.cat_name);
             if (peer.short_id && (!onlyFill || !visit.peerShortId)) visit.peerShortId = String(peer.short_id);
             if (peer.human_label && (!onlyFill || !visit.peerHumanLabel)) visit.peerHumanLabel = String(peer.human_label);
             if (!onlyFill) visit.peerHidden = peer.hidden === true;

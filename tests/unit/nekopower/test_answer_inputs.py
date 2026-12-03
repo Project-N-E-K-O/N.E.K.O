@@ -652,3 +652,32 @@ async def test_console_answer_accepts_plan_approval_stable_choice_id_via_selecte
         ("c1", "", {"choice": None, "question_id": "q-plan", "selected": {"0": ["approve_keep"]}}),
         ("c1", "", {"choice": "approve_clear", "question_id": "q-plan", "selected": None}),
     ]
+
+
+def test_build_answers_prefers_option_value_when_value_collides_with_another_label():
+    questions = [
+        {
+            "id": "mode",
+            "question": "Pick mode",
+            "options": [
+                {"label": "fast", "value": "safe"},
+                {"label": "safe", "value": "fast"},
+            ],
+        },
+        {
+            "id": "legacy",
+            "question": "Legacy label only",
+            "options": [
+                {"label": "Approve and keep", "value": "approve_keep"},
+                {"label": "Revise", "value": "revise"},
+            ],
+        },
+    ]
+    assert _selected(build_answers(questions, "", {"0": ["fast"], "1": ["Approve and keep"]})) == [
+        ["safe"],
+        ["Approve and keep"],
+    ]
+    assert _selected(build_answers(questions, "", {"0": ["safe"], "1": ["revise"]})) == [
+        ["fast"],
+        ["Revise"],
+    ]

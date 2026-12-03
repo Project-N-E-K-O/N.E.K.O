@@ -209,6 +209,45 @@ describe('the question inside a card of the task HUD', () => {
     expect(roleBox.dataset.tier).toBe('light');
     expect(roleBox.querySelector('.task-ask-line')?.textContent).toBe('Boss Cat 启动副本：audit repo');
 
+    // Literal braces and replacement tokens inside commands stay verbatim under both raw and interpolating window.t.
+    const braceCmd = {
+      kind: 'permission',
+      id: 'q8c',
+      category: 'run_command',
+      options: ['once', 'deny'],
+      wording: 'run_command',
+      subject: "echo '{detail}' {{by}} $&",
+      subject_cut: false,
+      line: "run the command echo '{detail}' {{by}} $&",
+      line_cut: false,
+      detail: { command: "echo '{detail}' {{by}} $&", by: 'Boss' },
+    };
+    const plainCmd = {
+      kind: 'permission',
+      id: 'q8d',
+      category: 'run_command',
+      options: ['once', 'deny'],
+      wording: 'run_command',
+      subject: 'npm test',
+      subject_cut: false,
+      line: 'run the command npm test',
+      line_cut: false,
+      detail: { command: 'npm test' },
+    };
+    expect(draw(braceCmd, { taskId: 'c3' }).querySelector('.task-ask-line')?.textContent).toBe("运行命令 echo '{detail}' {{by}} $&");
+    expect(draw(plainCmd, { taskId: 'c4' }).querySelector('.task-ask-line')?.textContent).toBe('运行命令 npm test');
+
+    vi.stubGlobal('t', (key: string, opts?: Record<string, unknown>) => {
+      if (!Object.prototype.hasOwnProperty.call(dict, key)) return key;
+      let raw = dict[key];
+      if (opts && typeof opts === 'object') {
+        raw = raw.replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, (m, k) => (k in opts ? String(opts[k]) : m));
+      }
+      return raw;
+    });
+    expect(draw(braceCmd, { taskId: 'c5' }).querySelector('.task-ask-line')?.textContent).toBe("运行命令 echo '{detail}' {{by}} $&");
+    expect(draw(plainCmd, { taskId: 'c6' }).querySelector('.task-ask-line')?.textContent).toBe('运行命令 npm test');
+
     // Unknown wording falls back to English `line` cleanly.
     const fallbackBox = draw({
       kind: 'permission',

@@ -1648,3 +1648,68 @@ test('app-websocket.js agent_notification renders hostRestart/usageLimitStopped 
     assert.deepEqual(JSON.parse(JSON.stringify(win._agentTaskMap.get('c_usage').ui_notice)), usageNotice);
     assert.equal(hudSnapshots.length, 2);
 });
+
+test('app-websocket.js agent_task_update clears stale ui_notice when a failed task resumes and then succeeds', () => {
+    const startMarker = "                } else if (response.type === 'agent_task_update') {";
+    const endMarker = "                // -------- agent_task_progress --------";
+    const startIdx = WS_SOURCE.indexOf(startMarker);
+    let endIdx = WS_SOURCE.indexOf(endMarker, startIdx);
+    if (endIdx === -1) {
+        endIdx = WS_SOURCE.indexOf("                        console.warn('[App] 处理 agent_task_update 失败:', e);", startIdx);
+        endIdx = WS_SOURCE.indexOf("                    }", endIdx) + "                    }".length;
+    }
+    assert.ok(startIdx > 0 && endIdx > startIdx, 'agent_task_update handler found');
+    const body = WS_SOURCE.slice(startIdx + startMarker.length, endIdx);
+
+    const staleNotice = {
+        parts: [{ key: 'agent.hudNotice.usageLimitStopped', params: { used: '3k' }, fallback: 'Usage limit stopped (3k).' }],
+    };
+    const win = {
+        _agentTaskMap: new Map([
+            ['c_retry', {
+                id: 'c_retry',
+                status: 'blocked',
+                outcome_brief: 'Usage limit stopped (3k).',
+                ui_notice: staleNotice,
+                terminal_at: 12345,
+            }],
+        ]),
+        _agentTaskRemoveTimers: new Map(),
+        AgentHUD: { updateAgentTaskHUD: () => {} },
+    };
+    const ctx = vm.createContext({
+        window: win,
+        Map,
+        Object,
+        Array,
+        Date,
+        console,
+        setTimeout: () => 1,
+        clearTimeout: () => {},
+        setInterval: () => 1,
+        clearInterval: () => {},
+        AGENT_TASK_TERMINAL_LINGER_MS: 25000,
+        isStickyTerminalAgentTask: () => true,
+        isGoodbyeUiSuppressed: () => false,
+        emitAgentTasksUpdated: () => {},
+        scheduleAgentTaskReconciliation: () => {},
+    });
+    const runUpdate = vm.runInContext(`(function(response){ ${body} })`, ctx);
+
+    // Resume even without an explicit ui_notice key clears stale failure notice on the client.
+    runUpdate({
+        type: 'agent_task_update',
+        task: { id: 'c_retry', status: 'running', params: { description: 'Retry task' } },
+    });
+    assert.equal(win._agentTaskMap.get('c_retry').ui_notice, undefined);
+    assert.equal(win._agentTaskMap.get('c_retry').terminal_at, undefined);
+
+    // Subsequent completion without a new ui_notice renders the successful outcome_brief.
+    runUpdate({
+        type: 'agent_task_update',
+        task: { id: 'c_retry', status: 'completed', outcome_brief: 'All checks passed' },
+    });
+    const finalTask = win._agentTaskMap.get('c_retry');
+    assert.equal(finalTask.ui_notice, undefined);
+    assert.equal(finalTask.outcome_brief, 'All checks passed');
+});

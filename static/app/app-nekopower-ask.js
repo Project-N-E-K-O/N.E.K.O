@@ -49,9 +49,12 @@
             }
         } catch (_) { text = ''; }
         if (typeof text !== 'string' || !text || text === key) text = fallback;
-        Object.keys(vars || {}).forEach(function (name) {
-            text = text.split('{{' + name + '}}').join(String(vars[name])).split('{' + name + '}').join(String(vars[name]));
-        });
+        if (vars && typeof vars === 'object') {
+            text = text.replace(/\{\{([a-zA-Z0-9_]+)\}\}|\{([a-zA-Z0-9_]+)\}/g, function (match, dbl, sgl) {
+                var name = dbl || sgl;
+                return Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match;
+            });
+        }
         return text;
     }
 
@@ -287,6 +290,28 @@
         return typeof raw === 'string' ? raw : '';
     }
 
+    function renderPermissionTemplate(key, fallback, params) {
+        var keys = Object.keys(params || {});
+        var joinedValues = keys.map(function (k) { return String(params[k]); }).join('\n');
+        var nonce = '__NEKO_PERM_TOK_';
+        while (joinedValues.indexOf(nonce) !== -1 || String(fallback || '').indexOf(nonce) !== -1) {
+            nonce += '_';
+        }
+        var tokenByKey = {};
+        var valueByToken = {};
+        keys.forEach(function (name) {
+            var token = nonce + name + '__';
+            tokenByKey[name] = token;
+            valueByToken[token] = String(params[name]);
+        });
+        var templateWithTokens = tr(key, fallback, tokenByKey);
+        if (templateWithTokens === fallback) return fallback;
+        var escapedNonce = nonce.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return templateWithTokens.replace(new RegExp(escapedNonce + '[a-zA-Z0-9_]+__', 'g'), function (tok) {
+            return Object.prototype.hasOwnProperty.call(valueByToken, tok) ? valueByToken[tok] : tok;
+        });
+    }
+
     function localizedPermissionLine(asked) {
         var wording = text(asked && asked.wording);
         if (!wording || !PERMISSION_WORDING_PATTERN.test(wording)) return '';
@@ -297,7 +322,6 @@
         var role = preset
             ? (ROLE_PRESET_PATTERN.test(preset) ? tr('agent.taskHud.roles.' + preset, preset) : preset)
             : '';
-        // Put `detail` last so literal braces inside a command/path cannot be re-interpolated by other keys.
         var params = {
             used: detail.used == null ? '' : String(detail.used),
             more: detail.more == null ? '' : String(detail.more),
@@ -308,12 +332,16 @@
             role: role,
             detail: shownDetail
         };
-        var rendered = tr('agent.ask.permissions.wordings.' + wording, MISSING_PERMISSION_WORDING_SENTINEL, params).trim();
+        var rendered = renderPermissionTemplate(
+            'agent.ask.permissions.wordings.' + wording,
+            MISSING_PERMISSION_WORDING_SENTINEL,
+            params
+        ).trim();
         if (!rendered || rendered === MISSING_PERMISSION_WORDING_SENTINEL) return '';
         var hasContentTo = typeof asked.content_to === 'string' && asked.content_to.trim().length > 0;
         if (!hasContentTo) return rendered;
         var shownContentTo = permissionPiece(asked.content_to, asked.content_to_cut, asked.content_to_parts, cutMark);
-        var contentLine = tr(
+        var contentLine = renderPermissionTemplate(
             'agent.ask.permissions.wordings.managed_delivery_content',
             'deliver content to the model {{detail}}',
             { detail: shownContentTo }

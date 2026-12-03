@@ -222,6 +222,21 @@ describe('task_outcome schema and TaskOutcomeBlock', () => {
       expect(container.querySelector('.task-outcome-chip')?.textContent).toBe('已达单件用量上限（已用 5M token），任务已停止。');
       expect(container.textContent).not.toContain('This task reached the usage limit');
 
+      // Single independent highlight is preserved alongside localized uiNotice.
+      const independentHighlightMsg = makeMessage([makeOutcomeBlock({
+        commissionId: 'c-usage-checkpoint',
+        status: 'blocked',
+        title: 'Refactor billing',
+        highlights: ['已保存检查点'],
+        uiNotice: usageBlock.uiNotice,
+      })]);
+      const checkpointView = render(
+        <MessageBlockView block={independentHighlightMsg.blocks[0]} message={independentHighlightMsg} presentation="card" />,
+      );
+      const checkpointChips = Array.from(checkpointView.container.querySelectorAll('.task-outcome-chip')).map((n) => n.textContent);
+      expect(checkpointChips).toEqual(['已达单件用量上限（已用 5M token），任务已停止。', '已保存检查点']);
+      checkpointView.unmount();
+
       fireEvent.click(container.querySelector('[data-task-outcome-error-toggle]') as HTMLButtonElement);
       expect(container.querySelector('[data-task-outcome-error-body]')?.textContent).toBe('已达单件用量上限（已用 5M token），任务已停止。');
 

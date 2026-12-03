@@ -66,15 +66,13 @@ export default function TaskOutcomeBlock({
   if (noticeLine) {
     const fallbackNotice = renderUiNoticeFallback(block.uiNotice);
     const fallbackLine = firstUiNoticeLine(fallbackNotice);
-    const extraHighlights = rawHighlights.length > 1
-      ? rawHighlights.filter((item) => {
-        const trimmed = item.trim();
-        if (!trimmed || trimmed === noticeLine || trimmed === fallbackLine) return false;
-        const cleanPrefix = trimmed.replace(/…$/, '');
-        if (cleanPrefix && fallbackNotice && fallbackNotice.startsWith(cleanPrefix)) return false;
-        return true;
-      })
-      : [];
+    const extraHighlights = rawHighlights.filter((item) => {
+      const trimmed = item.trim();
+      if (!trimmed || trimmed === noticeLine || trimmed === fallbackLine) return false;
+      const cleanPrefix = trimmed.replace(/(?:…|\.{3})$/, '').trimEnd();
+      if (cleanPrefix && fallbackNotice && fallbackNotice.startsWith(cleanPrefix)) return false;
+      return true;
+    });
     highlights = [noticeLine, ...extraHighlights].slice(0, 3);
   } else {
     highlights = rawHighlights.slice(0, 3);

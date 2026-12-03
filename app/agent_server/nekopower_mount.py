@@ -284,6 +284,9 @@ class HudTasks:
         else:
             self._ended_at.pop(task["id"], None)
             self._ui_notices.pop(task["id"], None)
+            # Said as None explicitly: the page merges updates into its cached task,
+            # so omitting ui_notice would keep a stale failure notice after resume.
+            task["ui_notice"] = None
         self._prune()
         return task
 

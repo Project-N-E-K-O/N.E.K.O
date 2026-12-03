@@ -5512,13 +5512,20 @@
                             if (existing && existing.params && typeof task.params === 'undefined') {
                                 merged.params = existing.params;
                             }
-                            if (['completed', 'failed', 'cancelled', 'blocked'].indexOf(task.status) !== -1) {
+                            var isTerminal = ['completed', 'failed', 'cancelled', 'blocked'].indexOf(task.status) !== -1;
+                            if (isTerminal) {
                                 if (!existing || ['completed', 'failed', 'cancelled', 'blocked'].indexOf(existing.status) === -1 || !merged.terminal_at) {
                                     merged.terminal_at = Date.now();
                                 }
+                                if (task.ui_notice === null) {
+                                    delete merged.ui_notice;
+                                }
+                            } else {
+                                delete merged.ui_notice;
+                                delete merged.terminal_at;
                             }
                             window._agentTaskMap.set(task.id, merged);
-                            if (['completed', 'failed', 'cancelled', 'blocked'].indexOf(task.status) !== -1) {
+                            if (isTerminal) {
                                 if (window._agentTaskRemoveTimers.has(task.id)) {
                                     clearTimeout(window._agentTaskRemoveTimers.get(task.id));
                                     window._agentTaskRemoveTimers.delete(task.id);
