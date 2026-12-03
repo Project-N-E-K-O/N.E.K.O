@@ -430,3 +430,125 @@ async def test_configured_turn_check_llm_evicts_and_closes_client_on_config_chan
 
     await llm.aclose()
     assert closed == ["small-v1:key-1", "small-v2:key-2"]
+
+
+@pytest.mark.asyncio
+async def test_configured_turn_check_llm_concurrent_same_key_cold_start_preserves_winner(monkeypatch) -> None:
+    import asyncio
+
+    both_creating = asyncio.Event()
+    release_creation = asyncio.Event()
+    created: list[Any] = []
+    closed: list[int] = []
+
+    class _FakeCM:
+        def get_model_api_config(self, tier: str) -> dict[str, Any]:
+            assert tier == "recognition"
+            return {
+                "api_key": "key-1",
+                "base_url": "https://api.example.com/v1",
+                "model": "small-v1",
+                "provider_type": "openai",
+            }
+
+    class _FakeClient:
+        def __init__(self, idx: int) -> None:
+            self.idx = idx
+
+        async def aclose(self) -> None:
+            closed.append(self.idx)
+
+    async def _fake_create_chat_llm_async(**kwargs: Any) -> Any:
+        del kwargs
+        c = _FakeClient(len(created) + 1)
+        created.append(c)
+        if len(created) == 2:
+            both_creating.set()
+        await release_creation.wait()
+        return c
+
+    monkeypatch.setattr("utils.config_manager.get_config_manager", lambda migrate=False: _FakeCM())
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", _fake_create_chat_llm_async)
+
+    llm = turn_check.ConfiguredTurnCheckLLM()
+    t1 = asyncio.create_task(llm._client(120))
+    t2 = asyncio.create_task(llm._client(120))
+    await asyncio.wait_for(both_creating.wait(), timeout=2.0)
+    release_creation.set()
+    c1, c2 = await asyncio.gather(t1, t2)
+
+    # Both coroutines receive the exact same surviving winner; only the duplicate loser is closed.
+    assert c1 is c2
+    assert len(created) == 2
+    loser_idx = 2 if c1.idx == 1 else 1
+    assert closed == [loser_idx]
+    assert llm._clients[120][1] is c1
+
+    await llm.aclose()
+    assert sorted(closed) == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_configured_turn_check_llm_defers_closing_retired_client_until_inflight_finishes(monkeypatch) -> None:
+    import asyncio
+
+    invoking_old = asyncio.Event()
+    allow_old_finish = asyncio.Event()
+    closed: list[str] = []
+    current_cfg = {
+        "api_key": "key-1",
+        "base_url": "https://api.example.com/v1",
+        "model": "small-v1",
+        "provider_type": "openai",
+    }
+
+    class _FakeCM:
+        def get_model_api_config(self, tier: str) -> dict[str, Any]:
+            assert tier == "recognition"
+            return dict(current_cfg)
+
+    class _FakeClient:
+        def __init__(self, tag: str) -> None:
+            self.tag = tag
+            self.is_closed = False
+
+        async def ainvoke(self, messages: list[dict[str, Any]]) -> Any:
+            del messages
+            if self.tag == "small-v1":
+                invoking_old.set()
+                await allow_old_finish.wait()
+            assert self.is_closed is False, f"{self.tag} was closed while ainvoke was in flight"
+            return SimpleNamespace(content=f'{{"verdict":"none","from":"{self.tag}"}}')
+
+        async def aclose(self) -> None:
+            self.is_closed = True
+            closed.append(self.tag)
+
+    async def _fake_create_chat_llm_async(**kwargs: Any) -> Any:
+        return _FakeClient(kwargs["model"])
+
+    monkeypatch.setattr("utils.config_manager.get_config_manager", lambda migrate=False: _FakeCM())
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", _fake_create_chat_llm_async)
+    monkeypatch.setattr("utils.token_tracker.set_call_type", lambda _t: None)
+
+    llm = turn_check.ConfiguredTurnCheckLLM()
+    old_task = asyncio.create_task(llm.complete(turn_check.TIER_TURN_CHECK, [{"role": "user", "content": "hi"}]))
+    await asyncio.wait_for(invoking_old.wait(), timeout=2.0)
+
+    # Switch config while small-v1 is actively awaiting ainvoke().
+    current_cfg["model"] = "small-v2"
+    new_resp = await llm.complete(turn_check.TIER_TURN_CHECK, [{"role": "user", "content": "hi2"}])
+    assert "small-v2" in new_resp
+    # Old client MUST NOT be closed while still in flight!
+    assert closed == []
+
+    # Once old_task finishes ainvoke(), the retired old client is automatically closed.
+    allow_old_finish.set()
+    old_resp = await old_task
+    assert "small-v1" in old_resp
+    assert closed == ["small-v1"]
+    assert llm._retired == {}
+    assert llm._in_flight == {}
+
+    await llm.aclose()
+    assert closed == ["small-v1", "small-v2"]

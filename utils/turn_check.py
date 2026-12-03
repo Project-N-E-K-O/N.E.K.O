@@ -388,6 +388,18 @@ class ConfiguredTurnCheckLLM:
 
     def __init__(self) -> None:
         self._clients: dict[int, tuple[tuple[Any, ...], Any]] = {}
+        self._in_flight: dict[int, int] = {}
+        self._retired: dict[int, Any] = {}
+
+    @staticmethod
+    async def _close_client_best_effort(client: Any, *, reason: str) -> None:
+        closer = getattr(client, "aclose", None)
+        if closer is None:
+            return
+        try:
+            await closer()
+        except Exception:  # noqa: BLE001 - closing is best effort
+            logger.debug("closing a %s turn-check LLM client failed", reason, exc_info=True)
 
     async def decide(
         self,
@@ -422,7 +434,7 @@ class ConfiguredTurnCheckLLM:
         )
         return answers if answers is not None else {}
 
-    async def _client(self, budget: int) -> Any:
+    async def _acquire_client(self, budget: int, *, track_in_flight: bool) -> Any:
         from utils.config_manager import get_config_manager
         from utils.http.pool_utils import DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS
         from utils.llm_client import create_chat_llm_async
@@ -431,7 +443,11 @@ class ConfiguredTurnCheckLLM:
         key = ("recognition", config.get("api_key"), config.get("base_url"), config.get("model"), config.get("provider_type"), budget)
         cached = self._clients.get(budget)
         if cached is not None and cached[0] == key:
-            return cached[1]
+            chosen = cached[1]
+            if track_in_flight:
+                cid = id(chosen)
+                self._in_flight[cid] = self._in_flight.get(cid, 0) + 1
+            return chosen
         client = await create_chat_llm_async(
             model=config["model"],
             base_url=config["base_url"],
@@ -443,15 +459,53 @@ class ConfiguredTurnCheckLLM:
             provider_type=config.get("provider_type"),
         )
         previous = self._clients.get(budget)
+        if previous is not None and previous[0] == key:
+            # Another coroutine won the cold-start race with the identical config key:
+            # keep the winner active, register in-flight synchronously, and close the duplicate.
+            winner = previous[1]
+            if track_in_flight:
+                cid = id(winner)
+                self._in_flight[cid] = self._in_flight.get(cid, 0) + 1
+            try:
+                await self._close_client_best_effort(client, reason="duplicate")
+            except BaseException:
+                if track_in_flight:
+                    await self._release_client(winner)
+                raise
+            return winner
+
         self._clients[budget] = (key, client)
+        if track_in_flight:
+            cid = id(client)
+            self._in_flight[cid] = self._in_flight.get(cid, 0) + 1
+
         if previous is not None and previous[1] is not client:
-            closer = getattr(previous[1], "aclose", None)
-            if closer is not None:
+            old_client = previous[1]
+            old_id = id(old_client)
+            if self._in_flight.get(old_id, 0) > 0:
+                self._retired[old_id] = old_client
+            else:
                 try:
-                    await closer()
-                except Exception:  # noqa: BLE001 - closing replaced client is best effort
-                    logger.debug("closing a superseded turn-check LLM client failed", exc_info=True)
+                    await self._close_client_best_effort(old_client, reason="superseded")
+                except BaseException:
+                    if track_in_flight:
+                        await self._release_client(client)
+                    raise
         return client
+
+    async def _release_client(self, client: Any) -> None:
+        cid = id(client)
+        remaining = self._in_flight.get(cid, 0) - 1
+        if remaining > 0:
+            self._in_flight[cid] = remaining
+            return
+        self._in_flight.pop(cid, None)
+        retired = self._retired.pop(cid, None)
+        if retired is not None:
+            await self._close_client_best_effort(retired, reason="retired")
+
+    async def _client(self, budget: int) -> Any:
+        return await self._acquire_client(budget, track_in_flight=False)
 
     async def complete(self, tier: str, messages: list[dict[str, Any]]) -> str:
         """Run one bounded turn-check completion on the configured ``recognition`` tier."""
@@ -460,21 +514,25 @@ class ConfiguredTurnCheckLLM:
         from utils.token_tracker import set_call_type
 
         set_call_type("agent")
-        client = await self._client(TURN_CHECK_OUTPUT_MAX_TOKENS)
-        response = await client.ainvoke(messages)
-        return str(getattr(response, "content", "") or "")
+        client = await self._acquire_client(TURN_CHECK_OUTPUT_MAX_TOKENS, track_in_flight=True)
+        try:
+            response = await client.ainvoke(messages)
+            return str(getattr(response, "content", "") or "")
+        finally:
+            await self._release_client(client)
 
     async def aclose(self) -> None:
-        """Close all cached turn-check HTTP/LLM clients."""
+        """Close all cached and retired turn-check HTTP/LLM clients."""
         entries, self._clients = list(self._clients.values()), {}
-        for _key, client in entries:
-            closer = getattr(client, "aclose", None)
-            if closer is None:
+        retired_clients, self._retired = list(self._retired.values()), {}
+        self._in_flight.clear()
+        seen: set[int] = set()
+        for client in [c for _key, c in entries] + retired_clients:
+            cid = id(client)
+            if cid in seen:
                 continue
-            try:
-                await closer()
-            except Exception:  # noqa: BLE001 - closing is best effort
-                logger.debug("closing a turn-check LLM client failed", exc_info=True)
+            seen.add(cid)
+            await self._close_client_best_effort(client, reason="cached")
 
 
 _default_turn_check_llm: ConfiguredTurnCheckLLM | None = None
