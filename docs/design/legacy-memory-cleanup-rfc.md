@@ -243,31 +243,31 @@
 
 3. **判定口径（锚定 `#4357` 三分法 + `12-02` 补充 + 拍板 3 `B1` 两道门）**：
    - **第一道门（事件本质）**：仅当事实记录玩家或角色**实际进入具体游戏游玩**时产生的局内操作与数值（`#4357` 第三类：资源采集、合成制造、建造设施、坐标传送、关卡与 Boss 打法、装备数值、对局进展、击杀/死亡重生），**或 `12-02`「过程进经历库」新增的两类单局过程**（a. 实际该局游玩途中掉线/卡死重登；b. 明确针对当下立即开打的单局游玩邀约），才算通过第一道门。`#4357` 第一类（偏好、性格、3D 眩晕等体质、习惯、现实打算、围绕游戏展开的 AI/软件开发配置报错与直播/后台状态观察）、`#4357` 第二类（一句话近况）、非游戏事实（影视小说剧情、日常、算术问答/UI/模型选择测试、纯预告片识别或链接分享）一律直接 `keep`。
-   - **第二道门（具名作品 + B1 同日唯一游戏护栏）**：过第一道门且能从原文明确辨认出真实商业游戏或具名内置小游戏写入 `"title"`（`title_source="explicit"`），才判 `archive_cold`；若原文未直说游戏名，仅允许模型以 `title_source="same_day_context"` 填入同批同一 `YYYY-MM-DD` 显式指向的游戏名。代码侧 `validate_batch_decisions` 同步执行确定性双重校验：(a) `is_meaningful_game_title` 拒绝「未知游戏 / 某游戏 / sandbox survival game / 测试互动」等泛称；(b) 对 `same_day_context` 检查该日同批显式条目在合并括号译名变体后是否**严格等于 1 个**且标题匹配，若同日有 `0` 个或 `>= 2` 个不同游戏，强制降级为 `keep` + `unknown_title=true`。所有 JSON 解析失败、缺项、越界或超时均默认兜底 `keep`，连续失败达上限即暂停等待下次空闲。
+   - **第二道门（具名作品 + B1 同日唯一游戏护栏）**：过第一道门且能从原文明确辨认出具体具名游戏（含具名内置小游戏）写入 `"title"`（`title_source="explicit"`），才判 `archive_cold`；若原文未直说游戏名，仅允许模型以 `title_source="same_day_context"` 填入同批同一 `YYYY-MM-DD` 显式指向的游戏名。代码侧 `validate_batch_decisions` 同步执行确定性双重校验：(a) `is_meaningful_game_title` 拒绝「未知游戏 / 某游戏 / sandbox survival game / 测试互动」等泛称；(b) 对 `same_day_context` 检查该日同批显式条目在合并括号译名变体后是否**严格等于 1 个**且标题匹配，若同日有 `0` 个或 `>= 2` 个不同游戏，强制降级为 `keep` + `unknown_title=true`。所有 JSON 解析失败、缺项、越界或超时均默认兜底 `keep`，连续失败达上限即暂停等待下次空闲。
 
 4. **三段断点续传流程、写卡接口与防重复/防脑补设计（回答 §2.2、§2.3、§2.5、§2.6）**：
    - 严禁边判边写（`upsert_keyed` 会整段覆盖卡片 `summary`，同一游戏的事实分落多批时后者会盖掉前者），严格拆为可断点续传的三步：
      - **Step A（全量判定并持久化进度）**：分批判定所有候选（默认 `BATCH_SIZE=30`），将 `{id: {action, raw_title, fingerprint, decided_at}}` 写入进度文件；行指纹直接复用 `legacy_dedup.fingerprint(row)`（`memory/legacy_dedup.py:100`）；此阶段零改动事实库与经历库。
      - **Step B（按作品分组归并写卡）**：
        - 对所有判冷条目做 `normalize_title` 分组；若某角色去重分组数 `>= 2`，先调一次通用 `unify_game_titles_llm` 将确定同指一部作品的中英文别名/译名归并为列表内出现的最正式名；
-       - 每组事实按时间排序拼入围栏输入（若事实过多超过 `LEGACY_INGAME_MERGE_INPUT_MAX_TOKENS`，则拆分为多块分别摘要后再做 1 次总合并，共 `N+1` 次调用），复用 `SUMMARY_EXPERIENCE_ADDENDUM` 写法并叠加硬约束：仅写源事实明确包含内容、禁止为仅发邀约或仅分享链接的条目脑补游玩发生、且**若已填写 `summary` 中等价反应句则省略 `user_reaction`**（入库前再用正则/字符重叠做一次确定性去重检查）；
+       - 每组事实按时间排序拼入围栏输入（若事实过多超过 `LEGACY_INGAME_MERGE_INPUT_MAX_TOKENS`，则拆分为多块分别摘要后再做 1 次总合并，共 `N+1` 次调用），复用 `SUMMARY_EXPERIENCE_ADDENDUM` 写法并叠加硬约束：仅写源事实明确包含内容、禁止为仅发邀约或仅分享链接的条目脑补游玩发生、且**若已填写 `summary` 中等价反应句则省略 `user_reaction`**（入库前再用规范化分句精确匹配做一次确定性去重检查，保留含义可能相反的高相似句）；
        - 通过记忆服务进程内直接调用 `ExperienceStore.aupsert_keyed`（`memory/experiences.py:873`）写入：`key = f"legacy:{normalize_title(canonical_title)}"`、`kind = "game"`、`source = "legacy_cleanup"`、`status = "completed"`、`event_start_at` / `event_end_at` 取该组事实最早与最晚时间；
        - **接口扩展（回答 §2.3 & §2.5 两项明确选型）**：为 `upsert_keyed` 增加两个向后兼容默认值可选参数——`event_time_approximate: bool = False`（存量清理传 `True`，明确标记时间戳为事实写入估计而非真实事件起止）与 `user_reaction: str = ""`（存量清理直接写入 `card["user_reaction"]` 而不再往 `summary` 尾部硬拼，保持结构对齐 `EXPERIENCE_REACTION_MAX_TOKENS` 80 token 上限）。
      - **Step C（写卡成功后再冷存原事实 + 立即向量预热）**：
        - **仅对已成功写入经历卡的游戏组**执行该组事实的冷存；若某组归并调用失败或写卡未落盘，该组事实本轮保留不冷存也不标已完结，计入连续失败上限后留待下次空闲重跑；若进度文件中记录的候选在应用前已被用户改动（`fingerprint(current_row) != saved_fp`），自动跳过该条不冷存；
-       - **立即向量预热**：本轮新写入或更新的 `legacy:` 卡片随后在同一角色上下文中主动唤醒 `EmbeddingWarmupWorker`（或当 `get_embedding_service().is_available()` 时顺路执行一轮 `aembedding_backlog` → `embed_batch` → `aapply_embeddings`），彻底避免大游戏卡在未预热窗口内因缺向量被 `_cosine_rank` 跳过而挤出召回 Top-8。
+       - **立即向量预热（尽力而为）**：本轮新写入或更新的 `legacy:` 卡片随后在同一角色上下文中主动唤醒 `EmbeddingWarmupWorker`（或当 `get_embedding_service().is_available()` 时顺路执行一轮优先级 `aembedding_backlog(..., priority_keys=...)` → `embed_batch` → `aapply_embeddings(..., priority_keys=...)`），尽力在写入当轮补齐向量以进入 `_cosine_rank` 召回；若嵌入服务不可用或预热失败，卡片会暂保持无向量状态，直到后台 `EmbeddingWarmupWorker` 后续补齐。
 
 5. **和现有卡片规则的两处冲突隔离与 200 卡上限（回答 §2.4）**：
    - **冲突 1（不接管进行中对话卡）**：`memory/experiences.py:941-948` 在 `upsert_keyed` 新建键时默认搜无主卡片（`not item.get("upsert_key")`）并直接接管改写为通道状态。当 `source == "legacy_cleanup"` 时，必须**跳过 `_find_title_match` 接管逻辑，直接创建独立历史卡片**，绝不把用户当前仍在游玩的同名进行中对话卡改写为 `"completed"`。
    - **冲突 2（不被新对话并入、不进摘要目录）**：在 `active_catalog`（`memory/experiences.py:789-793`）和 `apply_compression` 的按标题查重（同文件 `:845` 调用的 `_find_title_match`）两处过滤中，**排除 `source == "legacy_cleanup"` 卡片**；新对话谈及同名游戏时按现有规则创建自己的进行中卡片并入正常流转，互不覆盖。
-   - **200 张上限边界**：活跃卡片上限为 `EXPERIENCE_MAX_ACTIVE`（`200` 张），超出时由 `_move_overflow_to_cold`（同文件 `:1055`）按“已完成 / 超 90 天未碰的进行中卡片最旧优先”移入 `experience_cold/` 分片；单角色一次性写入多张存量游戏卡若恰好越过 200 张阈值，会将最久未更新的旧卡平滑移出，行为符合现有溢出设计。
+   - **200 张上限边界**：活跃卡片上限为 `EXPERIENCE_MAX_ACTIVE`（`200` 张），超出时由 `_move_overflow_to_cold`（同文件 `:1055`）按“已完成 / 超 90 天未碰的进行中卡片最旧优先”移入 `experience_cold/` 分片，且 `source == "legacy_cleanup"` 卡片按其历史事件时间排序并在同时间下优先退位，避免回补写入时间反过来挤出用户近期真实经历卡。
 
 6. **冷存落盘细节、备份保留与恢复机制（回答 §2.7、§6）**：
    - **活跃行 vs 归档行差异化落盘（回答 §6 第 1 条）**：
      - 仍在 `facts.json` 的活跃行：直接在 `fact_store._get_persist_alock(name)` 锁下调用现成的 **`aarchive_arbitrated_facts`**（`memory/facts/forget_archive.py`，支持 `superseded_by=None` 的冷存撤回路径，自动写冷存并清理与逐一删索引）；
      - 已在 `fact_archive/` 分片或旧版 `facts_archive.json` 的归档行：在 `fact_store._get_persist_alock(name)` + `fact_store._get_lock(name)` 与云存档写事务保护下，先写 `cold_store.append(..., identity=_fact_scoped_identity)`（带 `arbitration_archived_at` 与 `arbitration_reason='legacy_ingame_cleanup'`、不写 `superseded_by`），再调用 **`memory.archive_shards.rewrite_fact_archive_sync`** 原子重写分片及旧版归档文件移除这批行，并调用 `adelete_fact_from_index` 与 `_invalidate_pool_cache()`。
    - **前置整目录备份与清理策略（回答 §6 第 3 条）**：为避免双份一次性维护在多个周期下长期积累体积（嵌入向量占空间大头），每个角色**仅在首轮实际应用冷存前**创建 1 份 `backups/legacy-ingame-cleanup-<ts>/`，并在备份元数据写明截止时刻；**维护完成（`maintenance` 标记落盘）满 30 天后，由空闲循环自动清理超过保留期的旧清理备份目录**（同时也支持经恢复入口回滚或运维手动删除）。
-   - **恢复入口必须同步删卡（回答 §2.7）**：参照 `legacy_dedup.restore()` 以新 id 将冷存行放回的同时，本清理器的 `restore(name)` 入口必须调用 **`await experience_store.aremove(name, key_prefixes=("legacy:",))`**（`memory/experiences.py:988`），同步清除活跃 `shared_experiences.json` 与 `experience_cold/` 分片中的存量副本，避免恢复后旧事实与旧卡片并存重复召回。
+   - **在线回滚入口与全目录物理恢复区分（回答 §2.7 & §6）**：在线 API / `restore(name)` 入口面向多端同步安全撤销：调用 **`await experience_store.aremove(name, key_prefixes=("legacy:",))`** 清除活跃 `shared_experiences.json` 与 `experience_cold/` 分片中的存量副本，按 `owned()` 识别并把冷存事实以新 `id`（`restored_from` 指向原 id）放回活跃池，对清理退役的 `pending` 反思按新 id 重建可恢复副本（去掉退场屏蔽并把 `source_fact_ids` / `counted_fact_ids` 重映射至恢复后的事实 id，同时在旧条目上清除 `issue` 解除后续复述拦截），并在 `legacy_ingame_cleanup.json` 写入 `restoredOptOut = true` 以停止后续空闲轮自动重跑；若需要与清理前**字节级完全一致**的本机回滚（例如撤回已保留的原 id 与精确磁盘文件内容），则直接以停机方式还原 `backups/legacy-ingame-cleanup-<ts>/` 整目录备份。
 
 7. **冷存对反思晋升的连带影响（回答 §4.4）**：
    - 无 `superseded_by` 的 `arbitration_archived_at` 行会被 `is_withdrawn_fact`（`memory/evidence.py:148`）识别为撤回，`current_fact_source_counts` 扣减其来源贡献；`awaits_user_signal` 在“用户来源大于 0，**或角色来源不大于 0**”时均视为无需等待用户确认（`memory/reflection/promotion.py:86-96` 晋升时带冷存占位重算）。
@@ -293,7 +293,7 @@
 2. **实现 PR 功能与契约测试矩阵**：
    - **候选集与时间界单测**：验证仅命中 `is_legacy_private_entry` 且 `created_at < first_run_cutoff_at`、`judged_ids` 跨轮增量补判、归档与弱归档行均覆盖、严禁触碰 pinned / scoped / persona / reflections。
    - **双通道冲突单测（必配两条）**：① 存量写卡绝不接管正在进行中的同名 `recent_compress` 对话卡；② 30 天内新对话压缩与 `active_catalog` 严格跳过 `source="legacy_cleanup"` 卡片；外加 `user_reaction` 与 `summary` 重合去重测试及 `200` 张活跃卡溢出单测。
-   - **写卡原子性、指纹、预热与恢复删卡单测**：先判全量再分块/分组写卡、写出卡后才冷存、行指纹变动跳过、写卡后触发向量预热可进 `hybrid_recall` Top-8、`restore(name)` 后卡片及 `experience_cold/` 分片清零并达到磁盘备份字节级一致。
+   - **写卡原子性、指纹、预热与恢复删卡单测**：先判全量再分块/分组写卡、写出卡后才冷存、行指纹变动跳过、写卡后触发向量预热可进 `hybrid_recall` Top-8、`restore(name)` 后卡片及 `experience_cold/` 分片清零、以新 id 恢复冷存事实并重映射复活被清理退役的 `pending` 反思且停止自动重跑（字节级磁盘一致性由 `backups/legacy-ingame-cleanup-<ts>/` 目录备份承担）。
    - **反思晋升连带影响单测（必配两条）**：部分证据冷存后重算 `current_fact_source_counts` 行为、全部证据被冷存后 `pending` 反思在同一锁事务中确定性退役（不会因计数归零漏过 `awaits_user_signal` 而晋升）。
    - **多语种与同步单测**：全部 8 语种两道门/归并/规则 8 模板非空、无具体游戏名、成对水印完整、无 `\bwork\b` 歧义、无物化称呼，以及 `long_term_sync` `retracted` 往返导入导出验证。
    - **静态守卫全通**：`check_no_temperature.py`、`check_llm_budget.py`、`check_prompt_hygiene.py`、`check_prompt_zh_tw.py`、`check_async_blocking.py`、`check_docs_no_relative_paths.py` 全部返回 0。

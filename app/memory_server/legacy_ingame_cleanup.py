@@ -24,11 +24,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 import weakref
 
 from config import (
@@ -324,19 +326,9 @@ async def _judge_batch(name: str, batch: list[dict]) -> dict[str, dict] | None:
         only_val = next(iter(raw.values()))
         if isinstance(only_val, list):
             raw = only_val
-    decisions = legacy_ingame_cleanup.validate_batch_decisions(batch, raw)
-    if decisions is not None and truncated_ids:
-        # Never authorize cold archival for rows whose trailing text was truncated from judge view.
-        for fid in truncated_ids:
-            entry = decisions.get(fid)
-            if isinstance(entry, dict) and entry.get("action") == "archive_cold":
-                decisions[fid] = {
-                    "action": "keep",
-                    "title": "",
-                    "title_source": "",
-                    "unknown_title": False,
-                    "fingerprint": entry.get("fingerprint", ""),
-                }
+    decisions = legacy_ingame_cleanup.validate_batch_decisions(
+        batch, raw, truncated_ids=truncated_ids,
+    )
     return decisions
 
 
@@ -643,6 +635,8 @@ async def _archive_game_facts(
     rows: list[dict],
     expected_fps: dict[str, str],
     stamp: str,
+    *,
+    _persist_lock_held: bool = False,
 ) -> list[str]:
     """Cold-archive a game's validated legacy facts from live store and archived shards."""
     from memory.archive_shards import rewrite_fact_archive_sync
@@ -693,6 +687,7 @@ async def _archive_game_facts(
             live_specs,
             expected_losers=expected_losers,
             archived_at=stamp,
+            _persist_lock_held=_persist_lock_held,
         )
         archived_ids.extend(live_archived_candidates)
 
@@ -753,7 +748,8 @@ async def _archive_game_facts(
                         row["id"] for row in demoted if isinstance(row.get("id"), str)
                     )
 
-        async with store._get_persist_alock(name):
+        persist_ctx = contextlib.nullcontext() if _persist_lock_held else store._get_persist_alock(name)
+        async with persist_ctx:
             await _await_recent_mutation_to_completion(_mark_archive_rows)
         archived_ids.extend(demoted_from_archive)
 
@@ -856,10 +852,111 @@ async def _retire_orphaned_pending_reflections(
         settle_lock_fn = getattr(runtime, "_get_settle_lock", None)
         if callable(settle_lock_fn):
             await stack.enter_async_context(settle_lock_fn(name))
+        await stack.enter_async_context(runtime.fact_store._get_persist_alock(name))
         await stack.enter_async_context(engine._get_alock(name))
         return await _retire_orphaned_pending_reflections_locked(
             engine, name, newly_archived_ids, now_iso,
         )
+
+
+async def _revive_retired_reflections(
+    name: str,
+    retired_ids: set[str],
+    orig_to_new_id: dict[str, str],
+) -> tuple[list[str], list[str]]:
+    """Revive cleanup-retired ``pending`` reflections under fresh ids mapped to restored facts.
+
+    Returns ``(newly_revived_orig_ids, handled_orig_ids)`` under canonical
+    ``settle -> fact_store._get_persist_alock -> reflection_engine._get_alock`` ordering.
+    The original retired row retains ``permanent_suppression`` (keeping sync
+    monotonically superseded) with ``issue`` cleared so restatements are unblocked,
+    while the fresh-id copy becomes active ``pending`` again.
+    """
+    engine = getattr(runtime, "reflection_engine", None)
+    if not retired_ids or engine is None:
+        return [], []
+
+    from memory.introspection import PERMANENT_SUPPRESSION_KEY
+    from memory.reflection._shared import REFLECTION_TERMINAL_STATUSES
+    from memory.scopes import is_legacy_private_entry
+
+    async with contextlib.AsyncExitStack() as stack:
+        settle_lock_fn = getattr(runtime, "_get_settle_lock", None)
+        if callable(settle_lock_fn):
+            await stack.enter_async_context(settle_lock_fn(name))
+        if getattr(runtime, "fact_store", None) is not None:
+            await stack.enter_async_context(runtime.fact_store._get_persist_alock(name))
+        await stack.enter_async_context(engine._get_alock(name))
+
+        reflections = await engine._aload_reflections_full(name)
+        already_restored_from = {
+            r.get("restored_from")
+            for r in reflections
+            if isinstance(r, dict) and isinstance(r.get("restored_from"), str) and r.get("restored_from")
+        }
+
+        changed: list[dict] = []
+        added_copies: list[dict] = []
+        revived_orig_ids: list[str] = []
+        handled_orig_ids: list[str] = []
+
+        for row in reflections:
+            if not isinstance(row, dict) or not is_legacy_private_entry(row):
+                continue
+            old_rid = row.get("id")
+            if not isinstance(old_rid, str) or old_rid not in retired_ids:
+                continue
+            if old_rid in already_restored_from:
+                handled_orig_ids.append(old_rid)
+                continue
+            suppression = row.get(PERMANENT_SUPPRESSION_KEY)
+            if (
+                row.get("status") != "pending"
+                or not isinstance(suppression, dict)
+                or suppression.get("issue") != "ingame_or_plot_detail"
+            ):
+                continue
+
+            restored_row = copy.deepcopy(row)
+            restored_row["id"] = f"refl_{uuid4().hex[:12]}"
+            restored_row["restored_from"] = old_rid
+            restored_row.pop(PERMANENT_SUPPRESSION_KEY, None)
+            for field in ("source_fact_ids", "counted_fact_ids"):
+                raw_fids = restored_row.get(field)
+                if isinstance(raw_fids, list):
+                    restored_row[field] = list(
+                        dict.fromkeys(
+                            orig_to_new_id.get(fid, fid)
+                            for fid in raw_fids
+                            if isinstance(fid, str) and fid
+                        )
+                    )
+            added_copies.append(restored_row)
+            already_restored_from.add(old_rid)
+            revived_orig_ids.append(old_rid)
+
+            # Keep permanent_suppression on the retired id (sync monotonicity) while
+            # removing issue/merge/restate fields so restatements are no longer blocked.
+            row[PERMANENT_SUPPRESSION_KEY] = {
+                "at": suppression.get("at") or datetime.now().isoformat(),
+                "reason": "Superseded by legacy cleanup restore",
+            }
+            changed.append(row)
+            handled_orig_ids.append(old_rid)
+
+        if changed or added_copies:
+            to_save = [
+                row
+                for row in reflections
+                if isinstance(row, dict)
+                and (
+                    row.get("status") not in REFLECTION_TERMINAL_STATUSES
+                    or any(row is item for item in changed)
+                )
+            ] + added_copies
+            await engine.asave_reflections(name, to_save)
+
+        return revived_orig_ids, handled_orig_ids
 
 
 async def _archive_and_retire_group(
@@ -871,19 +968,23 @@ async def _archive_and_retire_group(
 ) -> tuple[list[str], list[str]]:
     """Atomically hold promotion lock across fact withdrawal and orphan reflection retirement.
 
-    Acquires ``runtime._get_settle_lock(name)`` outermost (matching
-    ``long_term_sync._views_locked``) before ``reflection_engine._get_alock``
-    and ``_archive_game_facts`` (which acquires ``_get_persist_alock``),
-    preventing both promotion races and ABBA deadlocks with sync capture/apply.
+    Acquires ``runtime._get_settle_lock(name)`` outermost, followed strictly by
+    ``runtime.fact_store._get_persist_alock(name)`` and
+    ``reflection_engine._get_alock(name)`` to match ``long_term_sync._views_locked``
+    and ``memory.analytics.snapshots`` (preventing both promotion races and ABBA
+    deadlocks with sync and snapshot operations).
     """
     engine = getattr(runtime, "reflection_engine", None)
     async with contextlib.AsyncExitStack() as stack:
         settle_lock_fn = getattr(runtime, "_get_settle_lock", None)
         if callable(settle_lock_fn):
             await stack.enter_async_context(settle_lock_fn(name))
+        await stack.enter_async_context(runtime.fact_store._get_persist_alock(name))
         if engine is not None:
             await stack.enter_async_context(engine._get_alock(name))
-        done_fids = await _archive_game_facts(name, directory, group_rows, expected_fps, stamp)
+        done_fids = await _archive_game_facts(
+            name, directory, group_rows, expected_fps, stamp, _persist_lock_held=True,
+        )
         retired: list[str] = []
         if done_fids and engine is not None:
             retired = await _retire_orphaned_pending_reflections_locked(
@@ -917,11 +1018,22 @@ def _reconcile_restored_copies(
     } | {
         fid for fid in (marker.get("restored") or ()) if isinstance(fid, str) and fid
     }
+    stamps = [s for s in (marker.get("archiveStamps") or ()) if isinstance(s, (str, int))]
+    decisions = marker.get("decisions")
+    pending_decision_ids = (
+        {
+            fid
+            for fid, dec in decisions.items()
+            if isinstance(fid, str) and isinstance(dec, dict) and dec.get("action") == "archive_cold"
+        }
+        if isinstance(decisions, dict)
+        else set()
+    )
     for row in cold_stubs:
         if (
             isinstance(row, dict)
             and is_legacy_private_entry(row)
-            and row.get("arbitration_reason") == legacy_ingame_cleanup.ARCHIVE_REASON
+            and legacy_ingame_cleanup.owned(row, owned_orig_ids | pending_decision_ids, stamps)
             and isinstance(row.get("id"), str)
             and row.get("id")
         ):
@@ -992,6 +1104,7 @@ def _build_initial_marker(
         "retiredReflections": [],
         "restored": [],
         "archiveStamps": [],
+        "restoredOptOut": False,
         "failures": 0,
     }
 
@@ -1068,7 +1181,22 @@ async def _prepare_marker_locked(name: str, directory: Path, *, still_idle) -> d
         if _reconcile_restored_copies(marker, active, archive, cold_stubs):
             await asyncio.to_thread(_save_marker, directory, marker)
             _CLEAN_SIGNATURES.pop(name, None)
-            sig_before = await asyncio.to_thread(_compute_clean_signature, name, directory)
+
+        if marker.get("restoredOptOut"):
+            sig_after = await asyncio.to_thread(_compute_clean_signature, name, directory)
+            if sig_after == sig_before:
+                prune_due = await asyncio.to_thread(
+                    _next_backup_prune_due,
+                    directory,
+                    marker.get("finishedAt"),
+                )
+                _CLEAN_SIGNATURES[name] = {
+                    "sig": sig_before,
+                    "local_version": local_ver,
+                    "remote_confirmed": remote_confirmed,
+                    "prune_due_at": prune_due,
+                }
+            return None
 
         new_cands = legacy_ingame_cleanup.candidates(
             active,
@@ -1340,13 +1468,20 @@ async def _prepare_applying_state_locked(
     # prevented `_save_marker` from persisting their ids into `archived`.
     archived_set = {fid for fid in archived_list if isinstance(fid, str) and fid}
     restored_set = {fid for fid in (marker.get("restored") or ()) if isinstance(fid, str) and fid}
+    stamps = [s for s in stamps_list if isinstance(s, (str, int))]
+    decision_fids = {
+        fid
+        for fid, dec in decisions.items()
+        if isinstance(fid, str) and isinstance(dec, dict) and dec.get("action") == "archive_cold"
+    }
+    owned_candidates = archived_set | decision_fids
     reconciled_stubs: list[dict] = []
     reconciled_fids: list[str] = []
     reconciled_stamps: list[str] = []
     for row in cold_stubs:
         if not isinstance(row, dict) or not is_legacy_private_entry(row):
             continue
-        if row.get("arbitration_reason") != legacy_ingame_cleanup.ARCHIVE_REASON:
+        if not legacy_ingame_cleanup.owned(row, owned_candidates, stamps):
             continue
         fid = row.get("id")
         if not isinstance(fid, str) or not fid or fid in archived_set or fid in restored_set:
@@ -1561,6 +1696,14 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
                             continue
                         break
 
+                    if not still_idle():
+                        await asyncio.to_thread(_save_marker, directory, marker)
+                        if mutated_this_run:
+                            from .long_term_sync import queue_capture_after_extraction
+
+                            queue_capture_after_extraction(name)
+                        return None
+
                     group_failures.pop(key, None)
                     marker["failures"] = 0
                     start_at, end_at = _game_time_window(valid_rows)
@@ -1595,7 +1738,7 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
                     elif card_status == "unchanged":
                         card_mutated = True
 
-                    stamp = datetime.now().isoformat()
+                    stamp = datetime.now().astimezone().isoformat(timespec="milliseconds")
                     done_fids, retired = await _archive_and_retire_group(
                         name, directory, valid_rows, expected_fps, stamp,
                     )
@@ -1689,18 +1832,27 @@ async def run(name: str, *, still_idle=lambda: True) -> dict | None:
 
 
 async def restore(name: str) -> dict[str, int]:
-    """Undo legacy in-game cleanup for ``name``: delete ``legacy:*`` cards and restore cold facts under new ids."""
+    """Undo live cleanup effects for ``name`` without restarting automatic cleanup.
+
+    Deletes generated ``legacy:*`` cards, restores cleanup-archived cold facts
+    under fresh sync-safe ids, revives cleanup-retired ``pending`` reflections
+    under fresh ids mapped to restored facts, and sets ``restoredOptOut`` so
+    subsequent idle ticks do not re-run cleanup on unjudged pre-cutoff rows.
+    For byte-for-byte disk recovery, replace the character directory manually
+    from ``backups/legacy-ingame-cleanup-<ts>/``.
+    """
     async with _get_cleanup_alock(name):
         _RESTORE_EPOCHS[name] = _RESTORE_EPOCHS.get(name, 0) + 1
         clear_steady_state_cache(name)
         directory = _directory(name)
         marker = await asyncio.to_thread(legacy_ingame_cleanup.read_marker, directory)
         if not marker:
-            return {"restored": 0, "removed_cards": 0}
+            return {"restored": 0, "removed_cards": 0, "revived_reflections": 0}
 
-        if marker.get("stage") != "done":
-            # Persist restore intent before reviving cold copies so an interrupted
-            # restore cannot resume pending archival stages on restart.
+        if marker.get("stage") != "done" or not marker.get("restoredOptOut"):
+            # Persist opt-out and done state before reviving cold copies so an
+            # interrupted restore cannot resume archival stages on restart.
+            marker["restoredOptOut"] = True
             marker["stage"] = "done"
             marker["candidateIds"] = []
             marker["decisions"] = {}
@@ -1718,17 +1870,13 @@ async def restore(name: str) -> dict[str, int]:
 
         archived_ids = {fid for fid in (marker.get("archived") or ()) if isinstance(fid, str) and fid}
         done = {fid for fid in (marker.get("restored") or ()) if isinstance(fid, str) and fid}
+        stamps = [s for s in (marker.get("archiveStamps") or ()) if isinstance(s, (str, int))]
         from memory.scopes import is_legacy_private_entry
 
-        # Also match cleanup-owned cold facts directly by arbitration_reason so a crash
-        # right after _archive_game_facts committed is still recoverable via restore().
         added = await runtime.fact_store.arestore_cold_facts(
             name,
             lambda row: (
-                (
-                    row.get("id") in archived_ids
-                    or row.get("arbitration_reason") == legacy_ingame_cleanup.ARCHIVE_REASON
-                )
+                legacy_ingame_cleanup.owned(row, archived_ids, stamps)
                 and row.get("id") not in done
                 and bool(row.get("arbitration_archived_at"))
                 and is_legacy_private_entry(row)
@@ -1740,19 +1888,41 @@ async def restore(name: str) -> dict[str, int]:
         cold_stubs = await asyncio.to_thread(cold_store.status, str(directory))
         reconciled = _reconcile_restored_copies(marker, active, archive, cold_stubs)
 
-        if added or removed_cards or reconciled:
+        orig_to_new_id: dict[str, str] = {}
+        for row in [*archive, *active, *added]:
+            if not isinstance(row, dict) or not is_legacy_private_entry(row):
+                continue
+            orig_id = row.get("restored_from")
+            new_id = row.get("id")
+            if isinstance(orig_id, str) and orig_id and isinstance(new_id, str) and new_id:
+                orig_to_new_id[orig_id] = new_id
+
+        retired_set = {
+            rid for rid in (marker.get("retiredReflections") or ()) if isinstance(rid, str) and rid
+        }
+        revived_orig_ids, handled_orig_ids = await _revive_retired_reflections(
+            name, retired_set, orig_to_new_id,
+        )
+        if handled_orig_ids:
+            handled_set = set(handled_orig_ids)
+            marker["retiredReflections"] = [
+                rid for rid in (marker.get("retiredReflections") or ()) if rid not in handled_set
+            ]
+
+        if added or removed_cards or reconciled or handled_orig_ids:
             restored_list = marker.setdefault("restored", [])
             _append_unique(
                 restored_list,
                 [row.get("restored_from") or row.get("id") for row in added if isinstance(row, dict)],
             )
             # Prevent restored copies (with original pre-cutoff timestamps and fresh ids)
-            # from being automatically re-archived on the next idle tick.
+            # from being automatically re-archived if cleanup is later re-enabled.
             judged_ids = marker.setdefault("judgedIds", [])
             _append_unique(
                 judged_ids,
                 [row.get("id") for row in added if isinstance(row, dict)],
             )
+            marker["restoredOptOut"] = True
             marker["stage"] = "done"
             marker["candidateIds"] = []
             marker["decisions"] = {}
@@ -1765,7 +1935,11 @@ async def restore(name: str) -> dict[str, int]:
             from .long_term_sync import queue_capture_after_extraction
 
             _invalidate_pool_cache()
-            if added or removed_cards:
+            if added or removed_cards or revived_orig_ids:
                 queue_capture_after_extraction(name)
 
-        return {"restored": len(added), "removed_cards": removed_cards}
+        return {
+            "restored": len(added),
+            "removed_cards": removed_cards,
+            "revived_reflections": len(revived_orig_ids),
+        }

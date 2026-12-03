@@ -697,7 +697,7 @@ async def test_restore_removes_active_and_cold_legacy_cards_and_prevents_reclean
     assert len(env.experiences.load_cards(NAME)) == 1
 
     res = await env.runner.restore(NAME)
-    assert res == {"restored": 1, "removed_cards": 1}
+    assert res == {"restored": 1, "removed_cards": 1, "revived_reflections": 0}
     assert env.experiences.load_cards(NAME) == []
     live = await env.facts.aload_facts(NAME)
     assert len(live) == 1 and live[0]["restored_from"] == "f1" and live[0]["id"] != "f1"
@@ -708,7 +708,7 @@ async def test_restore_removes_active_and_cold_legacy_cards_and_prevents_reclean
     assert len(model.calls) == calls_before
 
     # Second restore call is idempotent.
-    assert await env.runner.restore(NAME) == {"restored": 0, "removed_cards": 0}
+    assert await env.runner.restore(NAME) == {"restored": 0, "removed_cards": 0, "revived_reflections": 0}
 
 
 @pytest.mark.asyncio
@@ -736,7 +736,13 @@ async def test_restore_http_route_enforces_loopback_origin_guard_and_restores(en
 
     ok = client.post(f"/internal/memory/{NAME}/legacy_ingame_cleanup/restore")
     assert ok.status_code == 200
-    assert ok.json() == {"ok": True, "restored": 1, "removed_cards": 1, "restored_as_new_ids": True}
+    assert ok.json() == {
+        "ok": True,
+        "restored": 1,
+        "removed_cards": 1,
+        "revived_reflections": 0,
+        "restored_as_new_ids": True,
+    }
     assert "legacy_ingame_cleanup/restore" in env.runtime._CHARACTER_SCOPED_WRITE_OPS
 
 
@@ -963,10 +969,12 @@ async def test_reflection_lock_held_across_withdrawal_and_orphan_retirement(env,
     race_task: asyncio.Task | None = None
     orig_archive = env.runner._archive_game_facts
 
-    async def _wrapped_archive(name, directory, rows, fps, stamp):
+    async def _wrapped_archive(name, directory, rows, fps, stamp, **kwargs):
         nonlocal race_task
         lock_states.append(env.reflections._get_alock(name).locked())
-        res = await orig_archive(name, directory, rows, fps, stamp)
+        assert kwargs.get("_persist_lock_held") is True
+        assert env.facts._get_persist_alock(name).locked() is True
+        res = await orig_archive(name, directory, rows, fps, stamp, **kwargs)
         # Spawn concurrent auto-promotion right after facts went cold: it must wait
         # on the reflection lock until orphan retirement stamps permanent_suppression.
         race_task = asyncio.create_task(env.reflections.aauto_promote_stale(name))
@@ -1107,7 +1115,7 @@ async def test_restore_interrupts_in_flight_run_without_overwriting_rollback(env
 
     # /restore must execute immediately without deadlocking on Group 2's LLM await.
     res = await asyncio.wait_for(env.runner.restore(NAME), timeout=5.0)
-    assert res == {"restored": 1, "removed_cards": 1}
+    assert res == {"restored": 1, "removed_cards": 1, "revived_reflections": 0}
 
     release_second.set()
     aborted = await asyncio.wait_for(run_task, timeout=5.0)
@@ -1737,3 +1745,355 @@ async def test_resume_warms_embeddings_for_unchanged_card_missing_vector(env, mo
     [card] = env.experiences.load_cards(NAME)
     assert card["embedding_model_id"] == "fake-emb-v1:2"
     assert is_cached_embedding_valid(card, card["text"], "fake-emb-v1:2") is True
+
+
+# ── Regression tests for cloud-pr-review (REV 6175039023) findings & optionals ────────────
+
+
+def test_clean_game_title_preserves_unmatched_wrappers_and_real_leading_words():
+    assert legacy_ingame_cleanup.clean_game_title("《星海工坊》") == "星海工坊"
+    assert legacy_ingame_cleanup.clean_game_title("((星海工坊))") == "星海工坊"
+    assert legacy_ingame_cleanup.clean_game_title("(Re)Birth (DLC)") == "(Re)Birth (DLC)"
+    assert legacy_ingame_cleanup.clean_game_title("《A》与《B》") == "《A》与《B》"
+    assert legacy_ingame_cleanup.clean_game_title('"A" and "B"') == '"A" and "B"'
+
+    assert legacy_ingame_cleanup.is_meaningful_game_title("Untitled Goose Game") is True
+    assert legacy_ingame_cleanup.is_meaningful_game_title("Test Drive Unlimited") is True
+    assert legacy_ingame_cleanup.is_meaningful_game_title("Unknown 9: Awakening") is True
+    for placeholder in ("Test", "Test Game", "Unknown", "Untitled mini-game", "测试", "未知游戏"):
+        assert legacy_ingame_cleanup.is_meaningful_game_title(placeholder) is False
+
+
+def test_alias_unify_merges_chained_groups_and_established_chains():
+    chained = legacy_ingame_cleanup.apply_alias_map(
+        ["Alpha Saga", "Beta Quest", "Gamma Run"],
+        {
+            "groups": [
+                {"canonical": "Alpha Saga", "aliases": ["Beta Quest"]},
+                {"canonical": "Beta Quest", "aliases": ["Gamma Run"]},
+            ]
+        },
+    )
+    assert chained == {
+        "Alpha Saga": "Alpha Saga",
+        "Beta Quest": "Alpha Saga",
+        "Gamma Run": "Alpha Saga",
+    }
+
+    anchored = legacy_ingame_cleanup.apply_alias_map(
+        ["星海工坊", "Starlight Craft", "Alias X"],
+        {
+            "groups": [
+                {"canonical": "星海工坊", "aliases": ["Alias X"]},
+                {"canonical": "Alias X", "aliases": ["Starlight Craft"]},
+            ]
+        },
+        established_titles=["Starlight Craft"],
+    )
+    assert anchored == {
+        "星海工坊": "Starlight Craft",
+        "Starlight Craft": "Starlight Craft",
+        "Alias X": "Starlight Craft",
+    }
+
+
+def test_200_overflow_evicts_historical_legacy_card_before_real_user_cards(tmp_path, monkeypatch):
+    monkeypatch.setattr(experiences, "assert_cloudsave_writable", lambda *a, **kw: None)
+    store = experiences.ExperienceStore(SimpleNamespace(memory_dir=str(tmp_path)))
+    base = datetime(2026, 2, 1, 10, 0, 0)
+
+    # Write a legacy card with recent backfill updated_at (day 30) but old historical event_end_at (Jan 2025).
+    store.upsert_keyed(
+        NAME,
+        "legacy:旧游戏",
+        kind="game",
+        source=experiences.SOURCE_LEGACY_CLEANUP,
+        title="旧游戏",
+        status="completed",
+        summary="2025年初通宵玩过《旧游戏》。",
+        event_start_at="2025-01-01T10:00:00",
+        event_end_at="2025-01-01T12:00:00",
+        event_time_approximate=True,
+        now=base + timedelta(days=30),
+    )
+    for idx in range(experiences.EXPERIENCE_MAX_ACTIVE - 1):
+        store.upsert_keyed(
+            NAME,
+            f"watch:vid-{idx}",
+            kind="video",
+            source="watch_together",
+            title=f"Video {idx}",
+            status="completed",
+            summary=f"Watched video {idx}.",
+            now=base + timedelta(days=1, minutes=idx),
+        )
+    assert len(store.load_cards(NAME)) == experiences.EXPERIENCE_MAX_ACTIVE
+
+    # Writing one more real card must evict the old-event legacy card rather than live recent user cards.
+    store.upsert_keyed(
+        NAME,
+        "watch:vid-newest",
+        kind="video",
+        source="watch_together",
+        title="Newest Video",
+        status="completed",
+        summary="Watched newest video.",
+        now=base + timedelta(days=31),
+    )
+    active_keys = {c["upsert_key"] for c in store.load_cards(NAME)}
+    assert len(active_keys) == experiences.EXPERIENCE_MAX_ACTIVE
+    assert "legacy:旧游戏" not in active_keys
+    assert "watch:vid-0" in active_keys
+    assert "watch:vid-newest" in active_keys
+
+
+@pytest.mark.asyncio
+async def test_archive_and_retire_group_does_not_deadlock_with_concurrent_acreate_snapshot(env, monkeypatch):
+    import asyncio
+    from memory.analytics.snapshots import acreate_snapshot
+
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    env.facts._facts[NAME] = [_fact("f_game", "旅人在《星海工坊》合成熔炉", created=old_ts)]
+    await env.facts.asave_facts(NAME)
+    await env.reflections.asave_reflections(NAME, [{
+        "id": "r_orphan",
+        "entity": "master",
+        "text": "旅人喜欢研究星海工坊的自动化熔炉",
+        "status": "pending",
+        "source_fact_ids": ["f_game"],
+        "created_at": old_ts,
+    }])
+
+    entered_archive = asyncio.Event()
+    orig_archive = env.facts.aarchive_arbitrated_facts
+
+    async def _wrapped_archive(*args, **kwargs):
+        entered_archive.set()
+        await asyncio.sleep(0.05)
+        return await orig_archive(*args, **kwargs)
+
+    monkeypatch.setattr(env.facts, "aarchive_arbitrated_facts", _wrapped_archive)
+    env.facts._allm_call_with_retries = _FakeModel(
+        lambda _p, ct, _kw: (
+            [{"index": 0, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False}]
+            if ct == "memory_legacy_ingame_judge"
+            else {"summary": "在《星海工坊》搭建自动化熔炉。", "progress": "", "outcome": "", "user_reaction": ""}
+        )
+    )
+
+    async def _concurrent_snapshot():
+        await entered_archive.wait()
+        return await acreate_snapshot(
+            NAME,
+            label="concurrent-check",
+            config_manager=env.cm,
+            memory_dir=Path(env.cm.memory_dir),
+            fact_store=env.facts,
+            reflection_engine=env.reflections,
+        )
+
+    done, snap = await asyncio.wait_for(
+        asyncio.gather(env.runner.run(NAME), _concurrent_snapshot()),
+        timeout=5.0,
+    )
+    assert done is not None and done["stage"] == "done" and done["archived"] == ["f_game"]
+    assert snap is not None and snap.get("snapshot_id")
+
+
+@pytest.mark.asyncio
+async def test_restore_opts_out_of_recleanup_mid_deciding(env, monkeypatch):
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    env.facts._facts[NAME] = [
+        _fact("f1", "旅人在《星海工坊》挖矿", created=old_ts),
+        _fact("f2", "旅人在《星海工坊》打Boss", created=old_ts),
+        _fact("f3", "旅人在《星海工坊》造仓库", created=old_ts),
+    ]
+    await env.facts.asave_facts(NAME)
+
+    monkeypatch.setattr(env.runner, "LEGACY_INGAME_BATCH_SIZE", 1)
+    call_count = {"judge": 0}
+    idle_flag = {"idle": True}
+
+    def _pause_on_second_judge(_p, _ct, _kw):
+        call_count["judge"] += 1
+        if call_count["judge"] >= 2:
+            idle_flag["idle"] = False
+        return [{"index": 0, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False}]
+
+    model_a = _FakeModel(_pause_on_second_judge)
+    env.facts._allm_call_with_retries = model_a
+    assert await env.runner.run(NAME, still_idle=lambda: idle_flag["idle"]) is None
+    mid_marker = legacy_ingame_cleanup.read_marker(env.directory)
+    assert mid_marker is not None and mid_marker["stage"] == "deciding" and "f3" not in mid_marker["judgedIds"]
+
+    res_a = await env.runner.restore(NAME)
+    assert res_a == {"restored": 0, "removed_cards": 0, "revived_reflections": 0}
+    opt_out_marker = legacy_ingame_cleanup.read_marker(env.directory)
+    assert opt_out_marker is not None and opt_out_marker["restoredOptOut"] is True
+    assert opt_out_marker["stage"] == "done"
+
+    calls_before = len(model_a.calls)
+    assert await env.runner.run(NAME) is None
+    assert await env.runner.run(NAME) is None  # steady-state cache hit too
+    assert len(model_a.calls) == calls_before
+    assert {r["id"] for r in await env.facts.aload_facts(NAME)} == {"f1", "f2", "f3"}
+
+
+@pytest.mark.asyncio
+async def test_restore_revives_cleanup_retired_reflections_with_remapped_fact_ids(env):
+    from memory.introspection import is_permanently_suppressed, retirement_blocks_restatement
+
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    env.facts._facts[NAME] = [
+        _fact("f1", "旅人在《星海工坊》挖矿", created=old_ts),
+        _fact("f2", "旅人在《星海工坊》打Boss", created=old_ts),
+    ]
+    await env.facts.asave_facts(NAME)
+    await env.reflections.asave_reflections(NAME, [{
+        "id": "r_orphan",
+        "entity": "master",
+        "text": "旅人热爱《星海工坊》探索与建造",
+        "status": "pending",
+        "source_fact_ids": ["f1"],
+        "counted_fact_ids": ["f1"],
+        "created_at": old_ts,
+    }])
+
+    env.facts._allm_call_with_retries = _FakeModel(
+        lambda _p, ct, _kw: (
+            [{"index": idx, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False}
+             for idx, _ in enumerate([ln for ln in _p.splitlines() if ln.startswith("[") and "] (" in ln])]
+            if ct == "memory_legacy_ingame_judge"
+            else {"summary": "在《星海工坊》挖矿打Boss。", "progress": "", "outcome": "", "user_reaction": ""}
+        )
+    )
+    done = await env.runner.run(NAME)
+    assert done is not None and "r_orphan" in done["retiredReflections"]
+
+    res_b = await env.runner.restore(NAME)
+    assert res_b == {"restored": 2, "removed_cards": 1, "revived_reflections": 1}
+    live_by_orig = {r["restored_from"]: r["id"] for r in await env.facts.aload_facts(NAME) if r.get("restored_from")}
+    assert "f1" in live_by_orig
+
+    all_refl = await env.reflections._aload_reflections_full(NAME)
+    old_refl = next(r for r in all_refl if r["id"] == "r_orphan")
+    revived = next(r for r in all_refl if r.get("restored_from") == "r_orphan")
+    assert is_permanently_suppressed(old_refl) is True
+    assert retirement_blocks_restatement(old_refl) is False
+    assert revived["id"] != "r_orphan" and revived["status"] == "pending"
+    assert not is_permanently_suppressed(revived)
+    assert revived["source_fact_ids"] == [live_by_orig["f1"]]
+    assert revived["counted_fact_ids"] == [live_by_orig["f1"]]
+
+    # Second restore is idempotent and future idle ticks stay opted out.
+    assert await env.runner.restore(NAME) == {"restored": 0, "removed_cards": 0, "revived_reflections": 0}
+    assert await env.runner.run(NAME) is None
+
+
+@pytest.mark.asyncio
+async def test_restore_recovers_snapshot_imported_cold_row_via_owned_archive_stamps(env):
+    from datetime import timezone
+    from memory import cold_store
+    from memory.long_term_sync import IMPORTED_ARCHIVE_REASON, timestamp
+
+    old_ts = (datetime.now() - timedelta(days=10)).isoformat()
+    env.facts._facts[NAME] = [_fact("f1", "旅人在《星海工坊》建熔炉", created=old_ts)]
+    await env.facts.asave_facts(NAME)
+
+    env.facts._allm_call_with_retries = _FakeModel(
+        lambda _p, ct, _kw: (
+            [{"index": 0, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False}]
+            if ct == "memory_legacy_ingame_judge"
+            else {"summary": "在《星海工坊》建熔炉。", "progress": "", "outcome": "", "user_reaction": ""}
+        )
+    )
+    done = await env.runner.run(NAME)
+    assert done is not None and done["archived"] == ["f1"] and done["archiveStamps"]
+
+    # Rewrite cold row as a V3 snapshot import does (dedup_arbitration + shifted TZ ISO) plus an unrelated row.
+    cold_rows = cold_store.read_full(str(env.directory))
+    [owned_cold] = [r for r in cold_rows if r.get("id") == "f1"]
+    instant_ms = timestamp(done["archiveStamps"][0])
+    shifted_iso = datetime.fromtimestamp(instant_ms / 1000, tz=timezone(timedelta(hours=-5))).isoformat()
+    unrelated_iso = datetime.fromtimestamp((instant_ms - 60_000) / 1000, tz=timezone.utc).isoformat()
+    shards = list((env.directory / cold_store.FACT_COLD_DIRNAME).glob("*.json"))
+    assert shards
+    for path in shards:
+        path.unlink()
+    cold_store.append(
+        str(env.directory),
+        [
+            {
+                **owned_cold,
+                "arbitration_archived_at": shifted_iso,
+                "arbitration_reason": IMPORTED_ARCHIVE_REASON,
+            },
+            {
+                **_fact("f_other", "旅人昨天吃了火锅", created=old_ts),
+                "arbitration_archived_at": unrelated_iso,
+                "arbitration_reason": IMPORTED_ARCHIVE_REASON,
+            },
+        ],
+    )
+
+    res = await env.runner.restore(NAME)
+    assert res == {"restored": 1, "removed_cards": 1, "revived_reflections": 0}
+    live = await env.facts.aload_facts(NAME)
+    assert [r.get("restored_from") for r in live] == ["f1"]
+
+
+def test_truncated_fact_cannot_authorize_same_day_context_for_sibling_fact():
+    day = "2026-11-09T10:00:00"
+    f_trunc = _fact("f_trunc", "在《星海工坊》挖矿但其实是测试脚本", created=day)
+    f_unnamed = _fact("f_unnamed", "在游戏里击败了地下城 Boss", created=day)
+    raw = [
+        {"index": 0, "action": "archive_cold", "title": "星海工坊", "title_source": "explicit", "unknown_title": False},
+        {"index": 1, "action": "archive_cold", "title": "星海工坊", "title_source": "same_day_context", "unknown_title": False},
+    ]
+    out = legacy_ingame_cleanup.validate_batch_decisions(
+        [f_trunc, f_unnamed], raw, truncated_ids={"f_trunc"},
+    )
+    assert out is not None
+    assert out["f_trunc"]["action"] == "keep" and out["f_trunc"]["unknown_title"] is False
+    assert out["f_unnamed"]["action"] == "keep" and out["f_unnamed"]["unknown_title"] is True
+
+
+def test_keep_row_unquoted_second_game_blocks_same_day_context_and_cross_clause_movie_does_not():
+    day_unquoted = "2026-11-10T10:00:00"
+    batch_unquoted = [
+        _fact("t0", "在 Terraria 里建了空中农场", created=day_unquoted),
+        _fact("t1", "I've been playing Minecraft lately.", created=day_unquoted),
+        _fact("t2", "在游戏里挖到稀有矿石", created=day_unquoted),
+    ]
+    raw_unquoted = [
+        {"index": 0, "action": "archive_cold", "title": "Terraria", "title_source": "explicit", "unknown_title": False},
+        {"index": 1, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
+        {"index": 2, "action": "archive_cold", "title": "Terraria", "title_source": "same_day_context", "unknown_title": False},
+    ]
+    out_unquoted = legacy_ingame_cleanup.validate_batch_decisions(batch_unquoted, raw_unquoted)
+    assert out_unquoted is not None
+    assert out_unquoted["t0"]["action"] == "archive_cold"
+    assert out_unquoted["t2"]["action"] == "keep" and out_unquoted["t2"]["unknown_title"] is True
+
+    day_clause = "2026-11-11T10:00:00"
+    batch_clause = [
+        _fact("c0", "在 Terraria 里击败蜂王", created=day_clause),
+        _fact("c1", 'I watched "Dune" after playing Terraria.', created=day_clause),
+        _fact("c2", "在游戏里合成了蜂巢法杖", created=day_clause),
+    ]
+    raw_clause = [
+        {"index": 0, "action": "archive_cold", "title": "Terraria", "title_source": "explicit", "unknown_title": False},
+        {"index": 1, "action": "keep", "title": "", "title_source": "", "unknown_title": False},
+        {"index": 2, "action": "archive_cold", "title": "Terraria", "title_source": "same_day_context", "unknown_title": False},
+    ]
+    out_clause = legacy_ingame_cleanup.validate_batch_decisions(batch_clause, raw_clause)
+    assert out_clause is not None
+    assert out_clause["c2"]["action"] == "archive_cold" and out_clause["c2"]["title"] == "Terraria"
+
+
+def test_dedupe_card_fields_preserves_opposite_meaning_high_similarity_reaction():
+    summary = "I was really unhappy with the final boss fight in the underground arena."
+    reaction = "I was really happy with the final boss fight in the underground arena."
+    clean_sum, clean_react = legacy_ingame_cleanup.dedupe_card_fields(summary, reaction)
+    assert clean_sum == summary
+    assert clean_react == reaction

@@ -731,8 +731,9 @@ async def api_restore_legacy_dedup(request: Request, lanlan_name: str):
 async def api_restore_legacy_ingame_cleanup(request: Request, lanlan_name: str):
     """Undo legacy in-game fact consolidation for one character.
 
-    Deletes generated ``legacy:*`` historical cards and brings cold-archived
-    facts back under fresh ids while preventing automatic re-cleanup.
+    Deletes generated ``legacy:*`` historical cards, brings cold-archived facts
+    back under fresh ids, revives cleanup-retired ``pending`` reflections under
+    fresh ids, and pauses automatic cleanup via ``restoredOptOut``.
     """
     from . import legacy_ingame_cleanup
     if any(header in request.headers for header in ("origin", "referer", "sec-fetch-site")):
@@ -743,6 +744,7 @@ async def api_restore_legacy_ingame_cleanup(request: Request, lanlan_name: str):
         "ok": True,
         "restored": result["restored"],
         "removed_cards": result["removed_cards"],
+        "revived_reflections": result["revived_reflections"],
         "restored_as_new_ids": True,
     }
 

@@ -1100,9 +1100,20 @@ class ExperienceStore:
         def updated(card: dict) -> datetime:
             return _parse_iso(card.get("updated_at")) or datetime.min
 
+        def effective_time(card: dict) -> datetime:
+            if card.get("source") == SOURCE_LEGACY_CLEANUP:
+                return (
+                    _parse_iso(card.get("event_end_at"))
+                    or _parse_iso(card.get("event_start_at"))
+                    or datetime.min
+                )
+            return updated(card)
+
         def age_key(card: dict):
             in_use = card.get("status") == "ongoing" and updated(card) >= stale_before
-            return (in_use, updated(card))
+            # Rank historical legacy_cleanup cards by event time and evict them
+            # before real user cards on ties so backfill updated_at never displaces live cards.
+            return (in_use, effective_time(card), card.get("source") != SOURCE_LEGACY_CLEANUP)
 
         leaving = sorted((card for card in cards if id(card) not in kept_now), key=age_key)[:overflow]
         if not leaving:

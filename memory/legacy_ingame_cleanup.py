@@ -33,7 +33,20 @@ BACKUP_DIR = "backups"
 BACKUP_PREFIX = "legacy-ingame-cleanup-"
 
 _TITLE_SIGNS = frozenset("+#")
-_OUTER_QUOTES = "\"'“”‘’«»《》〈〉「」『』【】[]()（）"
+_ASYMMETRIC_OUTER_PAIRS = {
+    "(": ")",
+    "（": "）",
+    "[": "]",
+    "【": "】",
+    "《": "》",
+    "〈": "〉",
+    "「": "」",
+    "『": "』",
+    "“": "”",
+    "‘": "’",
+    "«": "»",
+}
+_SYMMETRIC_OUTER_QUOTES = frozenset({'"', "'"})
 _PAREN_SPLIT_RE = re.compile(r"^(.+?)\s*[（(]([^()（）]{1,80})[）)]\s*$")
 _DISAMBIGUATING_QUALIFIER_RE = re.compile(
     r"(?:\b(?:19\d{2}|20\d{2}|[ivx]{1,4}|remake|remastered?|hd|goty|"
@@ -72,13 +85,51 @@ def _number_tokens(text: str) -> tuple[str, ...]:
 _QUOTED_TITLE_RE = re.compile(
     r"(?:《([^《》]{1,60})》|「([^「」]{1,60})」|『([^『』]{1,60})』|\"([^\"]{2,60})\")"
 )
+_CLAUSE_SPLIT_RE = re.compile(
+    r"[。！？!?；;，,\n]+|\b(?:after|before|while|then|but)\b",
+    re.I,
+)
 _GAME_CONTEXT_CUE_RE = re.compile(
     r"(?:游戏|遊戲|在玩|玩[过過着著起]|爱玩|愛玩|想玩|通关|通關|开黑|開黑|联机|聯機|"
     r"手游|手遊|端游|端遊|网游|網遊|副本|存档|存檔|开档|開檔|Steam|Switch|PS[45]|Xbox|"
-    r"\b(?:play(?:ing|ed)?|game|gaming|minigame)\b|ゲーム|遊ん|プレイ|게임|플레이|игр|"
-    r"juego|jugando|jogo|jogando)",
+    r"\b(?:play(?:ing|ed)?|beat(?:en)?|finish(?:ed|ing)?|grind(?:ing)?|stream(?:ing)?|game|gaming|minigame)\b|"
+    r"ゲーム|遊ん|プレイ|게임|플레이|игр|juego|jugando|jogo|jogando)",
     re.I,
 )
+_EN_UNQUOTED_PLAY_TITLE_RE = re.compile(
+    r"\b(?:play(?:ing|ed)?|beat(?:en)?|finish(?:ed|ing)?|grind(?:ing)?|stream(?:ing)?|into)\s+"
+    r"(?:the\s+game\s+)?"
+    r"([A-Z][A-Za-z0-9:+'&-]{1,40}(?:\s+(?:[A-Z0-9][A-Za-z0-9:+'&-]{0,30}|of|the|and|in|on|to|for)){0,5})"
+)
+_CJK_UNQUOTED_LATIN_TITLE_RE = re.compile(
+    r"(?:在玩|玩[过過着著]?|爱玩|愛玩|想玩|沉迷[于於]?|通[关關]|入坑)\s*"
+    r"([A-Z][A-Za-z0-9:+'&-]{1,40}(?:\s+[A-Z0-9][A-Za-z0-9:+'&-]{0,30}){0,4})"
+)
+_CJK_UNQUOTED_TITLE_RE = re.compile(
+    r"(?:在玩|爱玩|愛玩|想玩|沉迷[于於]?|入坑|通[关關])"
+    r"([^\s，,。！？!?;；的了着过過吗嗎呢吧啊呀、和与與跟后後前时時《》「」『』\"'()（）]{2,16})"
+)
+_UNQUOTED_NON_TITLE_STOP = frozenset({
+    "电脑",
+    "電腦",
+    "手机",
+    "手機",
+    "工作",
+    "学习",
+    "學習",
+    "睡觉",
+    "睡覺",
+    "刷视频",
+    "刷視頻",
+    "看剧",
+    "看劇",
+    "直播",
+    "模型",
+    "代码",
+    "代碼",
+    "程序",
+    "程式",
+})
 
 # Generic placeholders or vague labels that must never become a card title.
 _GENERIC_NORMALIZED_TITLES = frozenset({
@@ -165,9 +216,35 @@ _GENERIC_NORMALIZED_TITLES = frozenset({
 _GENERIC_TITLE_PATTERNS = (
     re.compile(r"^(?:未知|某|某个|某款|未具名|不明)(?:游戏|遊戲|小游戏|小遊戲|game)?$", re.I),
     re.compile(r"(?:测试|測試|互动|互動)$"),
-    re.compile(r"^(?:测试|測試|unknown|unnamed|untitled|test)\b", re.I),
+    re.compile(r"^(?:测试|測試|unknown|unnamed|untitled|test)(?:\s+(?:video\s+)?(?:mini[-\s]?)?game)?$", re.I),
     re.compile(r"^(?:a|an|the|some|this|that)\s+(?:video\s+)?(?:mini[-\s]?)?game$", re.I),
 )
+
+
+def _has_balanced_outer_pair(text: str) -> bool:
+    """Whether ``text[0]`` and ``text[-1]`` form one balanced outer wrapper."""
+    if len(text) < 2:
+        return False
+    first = text[0]
+    last = text[-1]
+    if first in _ASYMMETRIC_OUTER_PAIRS:
+        if last != _ASYMMETRIC_OUTER_PAIRS[first]:
+            return False
+        depth = 0
+        last_idx = len(text) - 1
+        for idx, ch in enumerate(text):
+            if ch == first:
+                depth += 1
+            elif ch == last:
+                depth -= 1
+                if depth == 0 and idx < last_idx:
+                    return False
+                if depth < 0:
+                    return False
+        return depth == 0
+    if first in _SYMMETRIC_OUTER_QUOTES and last == first:
+        return first not in text[1:-1]
+    return False
 
 
 def clean_game_title(raw: object) -> str:
@@ -175,17 +252,12 @@ def clean_game_title(raw: object) -> str:
     if not isinstance(raw, str):
         return ""
     text = unicodedata.normalize("NFKC", " ".join(raw.split())).strip()
-    while len(text) >= 2 and text[0] in _OUTER_QUOTES and text[-1] in _OUTER_QUOTES:
-        # Preserve balanced inner trailing parenthesis when it belongs to "(sub)"
-        if text[0] not in "([（【" and text[-1] in ")]）】":
-            break
+    while _has_balanced_outer_pair(text):
         trimmed = text[1:-1].strip()
         if not trimmed:
             text = ""
             break
         text = trimmed
-    # Also strip asymmetric Chinese book-title marks when paired or dangling
-    text = text.strip("《》〈〉「」『』“”\"'").strip()
     return " ".join(text.split())
 
 
@@ -402,22 +474,45 @@ def _prefer_formal_title(titles: list[str]) -> str:
 
 
 def _extract_keep_row_game_titles(row: dict, item: dict) -> list[str]:
-    """Collect explicit game titles mentioned in ``keep`` rows on game-context cues."""
+    """Collect explicit game titles mentioned in ``keep`` rows within game-context clauses."""
     found: list[str] = []
     declared = clean_game_title(item.get("title"))
     if is_meaningful_game_title(declared):
         found.append(declared)
     text = str(row.get("text") or "")
-    if text and _GAME_CONTEXT_CUE_RE.search(text):
-        for groups in _QUOTED_TITLE_RE.findall(text):
-            raw_quote = next((part for part in groups if part), "")
-            cleaned = clean_game_title(raw_quote)
-            if is_meaningful_game_title(cleaned):
-                found.append(cleaned)
+    if text:
+        for clause in _CLAUSE_SPLIT_RE.split(text):
+            clause = clause.strip()
+            if not clause or not _GAME_CONTEXT_CUE_RE.search(clause):
+                continue
+            clause_quotes: list[str] = []
+            for groups in _QUOTED_TITLE_RE.findall(clause):
+                raw_quote = next((part for part in groups if part), "")
+                cleaned = clean_game_title(raw_quote)
+                if is_meaningful_game_title(cleaned):
+                    clause_quotes.append(cleaned)
+                    found.append(cleaned)
+            for candidate in (
+                *_EN_UNQUOTED_PLAY_TITLE_RE.findall(clause),
+                *_CJK_UNQUOTED_LATIN_TITLE_RE.findall(clause),
+            ):
+                cleaned = clean_game_title(candidate)
+                if is_meaningful_game_title(cleaned):
+                    found.append(cleaned)
+            if not clause_quotes:
+                for candidate in _CJK_UNQUOTED_TITLE_RE.findall(clause):
+                    cleaned = clean_game_title(candidate)
+                    if cleaned not in _UNQUOTED_NON_TITLE_STOP and is_meaningful_game_title(cleaned):
+                        found.append(cleaned)
     return list(dict.fromkeys(found))
 
 
-def validate_batch_decisions(batch: list[dict], raw_decisions: object) -> dict[str, dict] | None:
+def validate_batch_decisions(
+    batch: list[dict],
+    raw_decisions: object,
+    *,
+    truncated_ids: set[str] | frozenset[str] = frozenset(),
+) -> dict[str, dict] | None:
     """Validate judge output and enforce Gate 2 + same-day unique-game guardrails.
 
     Returns ``{fact_id: {action, title, unknown_title, title_source, fingerprint}}``
@@ -438,10 +533,12 @@ def validate_batch_decisions(batch: list[dict], raw_decisions: object) -> dict[s
         indexed[idx] = item
 
     # Pass 1: collect explicit per-day game clusters across the batch (including
-    # explicit games named inside game-related `keep` rows) so B1 same_day_context
-    # only fires when that day unambiguously points to one single explicit game.
+    # explicit games named inside game-related `keep` rows, but never truncated
+    # facts) so B1 same_day_context only fires for one unambiguous game per day.
     day_explicit_entries: dict[str, list[tuple[str, set[str]]]] = {}
     for idx, row in enumerate(batch):
+        if truncated_ids and row.get("id") in truncated_ids:
+            continue
         item = indexed[idx]
         day = row_local_day(row)
         if not day:
@@ -491,12 +588,13 @@ def validate_batch_decisions(batch: list[dict], raw_decisions: object) -> dict[s
         item = indexed[idx]
         fid = row["id"]
         fp = fingerprint(row)
-        if item.get("action") == "keep":
+        if (truncated_ids and fid in truncated_ids) or item.get("action") == "keep":
+            keep_unknown = False if (truncated_ids and fid in truncated_ids) else bool(item.get("unknown_title"))
             out[fid] = {
                 "action": "keep",
                 "title": "",
                 "title_source": "",
-                "unknown_title": bool(item.get("unknown_title")),
+                "unknown_title": keep_unknown,
                 "fingerprint": fp,
             }
             continue
@@ -609,9 +707,18 @@ def _anchor_cluster_to_established(
             redirect_sources.add(root)
     if not redirect_sources:
         return
-    for key, val in list(direct_map.items()):
-        if key not in established_canon_set and (key in redirect_sources or val in redirect_sources):
-            direct_map[key] = target
+    to_redirect = [
+        key
+        for key, val in direct_map.items()
+        if key not in established_canon_set
+        and (
+            key in redirect_sources
+            or val in redirect_sources
+            or _resolve_alias_target(key, direct_map) in redirect_sources
+        )
+    ]
+    for key in to_redirect:
+        direct_map[key] = target
 
 
 def apply_alias_map(
@@ -659,7 +766,10 @@ def apply_alias_map(
                     resolved_aliases.append(mapped_alias)
 
             members = list(dict.fromkeys([canonical, *resolved_aliases]))
-            group_established = [t for t in established_canon_order if t in members]
+            member_roots = [_resolve_alias_target(m, direct_map) for m in members]
+            group_established = [
+                t for t in established_canon_order if t in members or t in member_roots
+            ]
             if group_established:
                 _anchor_cluster_to_established(
                     direct_map,
@@ -668,11 +778,13 @@ def apply_alias_map(
                     established_canon_set,
                 )
             else:
+                target = _resolve_alias_target(canonical, direct_map)
                 for alias in resolved_aliases:
-                    if alias not in established_canon_set:
-                        direct_map[alias] = canonical
-                if _resolve_alias_target(canonical, direct_map) not in established_canon_set:
-                    direct_map[canonical] = canonical
+                    alias_root = _resolve_alias_target(alias, direct_map)
+                    if alias_root == target or alias_root in established_canon_set:
+                        continue
+                    direct_map[alias_root] = target
+                    direct_map[alias] = target
 
     # Resolve transitive chains safely with cycle guard, keeping canonical fixed points.
     final_map: dict[str, str] = {}
@@ -682,19 +794,8 @@ def apply_alias_map(
     return final_map
 
 
-def _bigram_dice(left: str, right: str) -> float:
-    if len(left) < 2 or len(right) < 2:
-        return 1.0 if left == right else 0.0
-    left_bg = {left[i:i + 2] for i in range(len(left) - 1)}
-    right_bg = {right[i:i + 2] for i in range(len(right) - 1)}
-    total = len(left_bg) + len(right_bg)
-    if total == 0:
-        return 0.0
-    return (2.0 * len(left_bg & right_bg)) / total
-
-
 def dedupe_card_fields(summary: str, user_reaction: str) -> tuple[str, str]:
-    """Drop ``user_reaction`` only when ``summary`` already contains its full substance."""
+    """Drop ``user_reaction`` only when ``summary`` already contains its exact normalized wording."""
     clean_summary = " ".join(str(summary or "").split()).strip()
     clean_reaction = " ".join(str(user_reaction or "").split()).strip()
     if not clean_summary or not clean_reaction:
@@ -703,21 +804,20 @@ def dedupe_card_fields(summary: str, user_reaction: str) -> tuple[str, str]:
     norm_react = normalize_game_title(clean_reaction)
     if not norm_react:
         return clean_summary, ""
-    if norm_react in norm_sum or (len(norm_react) <= len(norm_sum) and _bigram_dice(norm_sum, norm_react) >= 0.85):
+    if norm_react == norm_sum:
         return clean_summary, ""
-    # Also check individual sentence chunks of summary without dropping longer reactions.
-    for sentence in re.split(r"[。！？!?.\n]+", clean_summary):
-        norm_sent = normalize_game_title(sentence)
-        if not norm_sent:
-            continue
-        if norm_react in norm_sent or (
-            len(norm_react) <= len(norm_sent) and _bigram_dice(norm_sent, norm_react) >= 0.85
-        ):
+    for chunk in re.split(r"[。！？!?.\n，,;；]+", clean_summary):
+        norm_chunk = normalize_game_title(chunk)
+        if norm_chunk and norm_react == norm_chunk:
             return clean_summary, ""
     return clean_summary, clean_reaction
 
 
-def owned(row: object, ours: set[str] | frozenset[str], stamps: list[int]) -> bool:
+def owned(
+    row: object,
+    ours: set[str] | frozenset[str],
+    stamps: list[str | int] | tuple[str | int, ...],
+) -> bool:
     """Whether an archived row was cold-archived by this cleanup."""
     if not isinstance(row, dict) or not row.get("arbitration_archived_at"):
         return False
@@ -727,8 +827,21 @@ def owned(row: object, ours: set[str] | frozenset[str], stamps: list[int]) -> bo
 
     if row.get("id") not in ours or row.get("arbitration_reason") != IMPORTED_ARCHIVE_REASON:
         return False
+    valid_stamps: set[int] = set()
+    for stamp in stamps:
+        if not stamp:
+            continue
+        try:
+            ts = timestamp(stamp)
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+        if ts:
+            valid_stamps.add(ts)
+    if not valid_stamps:
+        return False
     try:
-        return timestamp(row["arbitration_archived_at"]) in {timestamp(stamp) for stamp in stamps}
+        row_ts = timestamp(row["arbitration_archived_at"])
+        return bool(row_ts and row_ts in valid_stamps)
     except (TypeError, ValueError, OverflowError, OSError):
         return False
 
