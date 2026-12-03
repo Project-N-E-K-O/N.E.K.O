@@ -323,6 +323,42 @@ def _open_threads_for_activity_state(
     return list(fresh_open_threads or [])
 
 
+async def _fetch_proactive_user_profile_slices(
+    lanlan_name: str,
+    lang: str,
+    *,
+    memory_server_port: int = MEMORY_SERVER_PORT,
+) -> tuple[str, str]:
+    """Fetch bounded ``(proactive_p1, proactive_p2)`` user-profile slices from memory_server.
+
+    Never gated by screen/OS privacy mode (built solely from private-chat dialogue).
+    Fails open to ``("", "")`` on any transport or schema error so proactive chat
+    never stalls or fails.
+    """
+    try:
+        from utils.internal_http_client import get_internal_http_client
+
+        client = get_internal_http_client()
+        resp = await client.get(
+            f"http://127.0.0.1:{memory_server_port}/user_profile/{lanlan_name}",
+            params={"lang": lang} if lang else None,
+            timeout=2.0,
+        )
+        if resp.status_code != 200:
+            return "", ""
+        payload = resp.json()
+        if not isinstance(payload, dict) or not payload.get("enabled"):
+            return "", ""
+        p1 = str(payload.get("proactive_p1") or "").strip()
+        p2 = str(payload.get("proactive_p2") or "").strip()
+        return p1, p2
+    except Exception as exc:
+        logger.debug(
+            f"[{lanlan_name}] 共享用户画像切片获取失败（不影响主流程）: {type(exc).__name__}"
+        )
+        return "", ""
+
+
 def _offered_commitment_ids(commitment: dict[str, Any] | None) -> list[Any]:
     """The id of the promise the memory cues render, kept apart from reflections.
 
@@ -1773,6 +1809,17 @@ async def handle_proactive_chat(
             except Exception as e:
                 logger.debug(f"[{lanlan_name}] 回调话题获取失败（不影响主流程）: {e}")
 
+        # Shared cross-character user profile slices (Phase 1: interests/fatigue;
+        # Phase 2 / Messenger Cat: communication style, active concerns, 0-LLM rhythm).
+        # Derived purely from private dialogue, so intentionally independent of privacy mode.
+        user_profile_p1_section, user_profile_p2_section = (
+            await _fetch_proactive_user_profile_slices(
+                lanlan_name,
+                topic_hook_lang,
+                memory_server_port=MEMORY_SERVER_PORT,
+            )
+        )
+
         # Phase1 preemption: followup GET(5s) may await long enough that interruption otherwise
         # still runs LLM configuration and later work until pre-LLM
         # check. Recheck here.
@@ -2031,8 +2078,14 @@ async def handle_proactive_chat(
         has_web_task = bool(merged_web_content)
 
         enriched_memory_context = memory_context
+        if user_profile_p1_section:
+            enriched_memory_context = (
+                enriched_memory_context + "\n" + user_profile_p1_section
+                if enriched_memory_context
+                else user_profile_p1_section
+            )
         if followup_topics_prompt:
-            enriched_memory_context = memory_context + "\n" + followup_topics_prompt
+            enriched_memory_context = enriched_memory_context + "\n" + followup_topics_prompt
 
         if has_web_task or has_music_task or has_meme_task:
             # Phase1 preemption: final check before dialing. Expensive LLM call starts next;
@@ -2587,8 +2640,14 @@ async def handle_proactive_chat(
         # Use enriched_memory_context with reminiscence cues, not raw memory_context.
         # Keep open_threads in activity state section above, outside memory_context.
         phase2_memory_context = memory_context
+        if user_profile_p2_section:
+            phase2_memory_context = (
+                phase2_memory_context + "\n" + user_profile_p2_section
+                if phase2_memory_context
+                else user_profile_p2_section
+            )
         if followup_topics_prompt:
-            phase2_memory_context = memory_context + "\n" + followup_topics_prompt
+            phase2_memory_context = phase2_memory_context + "\n" + followup_topics_prompt
 
         # ── Explicit user topic bans ─────────────────────────────────
         # Phase2 builds its own system prompt, never _build_initial_prompt,

@@ -355,6 +355,27 @@ async def _record_pinned_mentions(
     await store.arecord_mentions(lanlan_name, ai_response, now=now)
 
 
+async def _record_user_profile_activity(
+    lanlan_name: str,
+    *,
+    conversation_at: datetime | None = None,
+) -> None:
+    """Record one private-chat user utterance timestamp into the 0-LLM rhythm buckets."""
+    store = getattr(runtime, "user_profile_store", None)
+    if store is None:
+        return
+    at_ts = None
+    if conversation_at is not None:
+        try:
+            at_ts = min(conversation_at.timestamp(), time.time())
+        except (OSError, OverflowError, ValueError):
+            at_ts = None
+    try:
+        await store.arecord_user_activity(lanlan_name, at=at_ts)
+    except Exception as exc:
+        logger.debug(f"[MemoryServer] user_profile 活跃节律更新失败: {type(exc).__name__}")
+
+
 @_with_language_context
 async def _run_post_turn_signals(
     messages: list,
@@ -412,6 +433,7 @@ async def _run_post_turn_signals(
             # Best-effort counter bump; a failure here only delays the next
             # signal-extraction cycle — not worth interrupting conversation flow.
             logger.debug(f"[MemoryServer] signal-check turn counter 更新失败: {e}")
+        await _record_user_profile_activity(lanlan_name, conversation_at=conversation_at)
 
     # Strong-memory switch gates this turn's evidence-related paths (promote/negative-keyword/
     # corrections). check_feedback still runs; proactive-chat responses are a core channel.

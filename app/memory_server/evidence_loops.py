@@ -766,8 +766,30 @@ async def _periodic_idle_maintenance_loop():
 
                 except Exception as e:
                     logger.debug(f"[IdleMaint] {name}: 处理失败，跳过: {e}")
+
+            # -- Task 5: Shared cross-character user profile dialectic maintenance --
+            # Runs inline on the idle loop (no extra background task spawn):
+            # 0-LLM fast path when cooldown has not elapsed or private-chat
+            # user evidence fingerprint is unchanged.
+            if powerful_enabled and gates._is_idle():
+                try:
+                    await _maintain_shared_user_profile()
+                except Exception as e:
+                    logger.warning(
+                        f"[IdleMaint] 共享用户画像维护失败: {type(e).__name__}"
+                    )
         finally:
             await asyncio.sleep(IDLE_CHECK_INTERVAL)
+
+
+async def _maintain_shared_user_profile() -> None:
+    """Run watermark-gated incremental and weekly calibration for the shared user profile."""
+    store = getattr(runtime, "user_profile_store", None)
+    if store is None:
+        return
+    await store.amaintain_incremental()
+    if gates._is_idle():
+        await store.amaintain_weekly()
 
 
 # ── memory-evidence-rfc §5: one-shot migration ──────────────────────
