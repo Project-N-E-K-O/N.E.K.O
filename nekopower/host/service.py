@@ -60,8 +60,10 @@ from typing import Any, Literal
 
 from nekopower.host.board import Board
 from nekopower.host.capabilities import BuiltinCapabilities, CapabilityRegistry
+from nekopower.host.channel import ChannelService, DialogueTurnResult
 from nekopower.host.cron import CronScheduler
 from nekopower.host.decision import ConfiguredDecisionLLM, DecisionLLM, DecisionModel, LexicalDecisionModel
+from nekopower.host.memory_bridge import MemoryBridge, NullMemoryBridge
 from nekopower.host.task_agents import (
     TaskAgentManager,
     LessonSink,
@@ -185,6 +187,7 @@ class NekoPowerHost:
         conversation: Any = None,
         model_slots: Any = None,
         capability_enabler: Any = None,
+        memory_bridge: MemoryBridge | None = None,
     ) -> None:
         self.paths = HostPaths(root)
         # What she and the user said lately, from which a commission that
@@ -391,6 +394,19 @@ class NekoPowerHost:
             enabled=enabled,
             on_progress=on_progress,
         )
+        # Read-only bridge to memory_server (injected from L6; defaults to safe no-op).
+        self.memory_bridge: MemoryBridge = memory_bridge if memory_bridge is not None else NullMemoryBridge()
+        # 1:1 channel-bound silent dialogue sessions (Messenger task agents).
+        self.channels = ChannelService(
+            ledger=self.ledger,
+            paths=self.paths,
+            task_agents=self.task_agents,
+            gateway=self.gateway,
+            space=self.space,
+            memory_bridge=self.memory_bridge,
+            usage_limit_store=self.usage_limit_store,
+            enabled=enabled,
+        )
         # Set when shutting down starts; the task finishes when it is done.
         self._shut_down = False
         # Changes of where a project works that are under way: kept so that they are carried through.
@@ -540,6 +556,19 @@ class NekoPowerHost:
         """Check a turn in which she called no task tool; see ``TaskBrain.check_turn``."""
         self._first_use()
         return await self.brain.check_turn(**kwargs)
+
+    async def run_dialogue_turn(self, **kwargs: Any) -> DialogueTurnResult:
+        """Run a bounded silent turn on the 1:1 Messenger task agent bound to a channel."""
+        if self._shut_down:
+            return DialogueTurnResult(ok=False, fallback=True, reason="host_shutting_down")
+        self._first_use()
+        return await self.channels.run_dialogue_turn(**kwargs)
+
+    async def dialogue_capabilities(self, **kwargs: Any) -> dict[str, Any]:
+        """Return read-only readiness and image-input capability for a channel's Messenger task agent."""
+        if self._shut_down:
+            return {"ready": False, "supports_images": False, "reason": "host_shutting_down"}
+        return await self.channels.capabilities(**kwargs)
 
     # -- what the commission board uses -----------------------------------
 
@@ -1976,7 +2005,9 @@ class NekoPowerHost:
             safe_segment(name, "project")
         except ValueError:
             raise ValueError("bad_name") from None
-        if not any(item["valid"] and item["name"] == preset for item in await self.templates(None)):
+        if preset == PRESET_OF_KIND["dialogue"] or not any(
+            item["valid"] and item["name"] == preset for item in await self.templates(None)
+        ):
             raise ValueError("bad_preset")
         wanted = await self._working_directory(workdir) if workdir else None
         # One at a time: of two asked for at once under one name, the second finds the name taken.
@@ -2037,7 +2068,7 @@ class NekoPowerHost:
         """
         if not isinstance(lanlan_name, str) or not lanlan_name.strip():
             raise ValueError("no_character")
-        if preset == PRESET_OF_KIND["project"] or not any(
+        if preset in (PRESET_OF_KIND["project"], PRESET_OF_KIND["dialogue"]) or not any(
             item["valid"] and item["name"] == preset for item in await self.templates(project)
         ):
             raise ValueError("bad_preset")
@@ -2240,8 +2271,11 @@ class NekoPowerHost:
             if kept.kind not in AGENT_KINDS or agent is None or agent.session_id != kept.id:
                 raise ValueError("not_recallable")
             leads = kept.kind == "project"
-            if leads and project is not None and project != kept.project:
-                # A leader leads its own project or none: what leads another is that one's to say.
+            is_dialogue = kept.kind == "dialogue"
+            if (leads and project is not None and project != kept.project) or (
+                is_dialogue and project is not None
+            ):
+                # A leader leads its own project and a dialogue agent stays on its own channel.
                 raise ValueError("not_recallable")
             if not await self.ledger.shelved(kept):
                 # It takes work as it stands: nothing to recall, wherever it was to go.
@@ -2314,7 +2348,7 @@ class NekoPowerHost:
                 if Path(found) != Path(kept.workdir):
                     workdir = str(found)
             into = (
-                {"kind": kept.kind if leads else "line" if member_of is not None else "single",
+                {"kind": kept.kind if (leads or is_dialogue) else "line" if member_of is not None else "single",
                  "project": member_of if member_of is not None else kept.project,
                  "workdir": workdir, "seat": seat, "parent_id": made_by}
                 if anew
@@ -3120,6 +3154,7 @@ class NekoPowerHost:
             # What waits stays on record for the next run.
             ("wakes", self.wakes.close),
             ("cron", self.cron.close),
+            ("dialogue channels", self.channels.close),
             ("task brain", self.brain.close),
             ("task_agents", self.task_agents.shutdown),
             ("built-in tools", self._release_builtins),

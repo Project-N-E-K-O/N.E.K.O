@@ -4943,7 +4943,8 @@
                 "scout": "侦察猫",
                 "inspector": "监工猫",
                 "planner": "军师猫",
-                "general": "打工猫"
+                "general": "打工猫",
+                "messenger": "信使猫"
             }
         },
         "hudNotice": {

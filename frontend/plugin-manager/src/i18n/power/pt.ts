@@ -181,7 +181,7 @@ const messages: PowerMessages = {
     bossHint: 'O gato chefe só distribui o trabalho e não faz nada ele mesmo: o que chegar de novo a este projeto e não continuar o trabalho de nenhum familiar, ele entrega a outro familiar.',
     presets: {
       boss: 'Gato chefe', worker: 'Gato ajudante', scout: 'Gato batedor', inspector: 'Gato capataz', planner: 'Gato estrategista',
-      general: 'Gato trabalhador', shadow: 'Duplo',
+      general: 'Gato trabalhador', messenger: 'Gato mensageiro', shadow: 'Duplo',
     },
   },
   runtime: {
@@ -961,6 +961,7 @@ const messages: PowerMessages = {
       scout: 'Procura informações: um modelo barato dá conta.',
       inspector: 'Confere o trabalho: melhor um modelo forte e, de preferência, de um provedor diferente do que fez o trabalho.',
       planner: 'Faz os planos: um modelo forte é o mais indicado.',
+      messenger: 'Cuida dos diálogos e abordagens proativas: um modelo ágil e natural funciona melhor.',
     },
     noteNewOnly: 'Uma alteração só vale para os familiares criados dali em diante. Os que já existem ficam com o modelo deles até o fim: trocar no meio do caminho faria perder o que o provedor guardou em cache da conversa.',
     noteBuiltinOnly: 'Um familiar com um modelo diferente do modelo dos familiares roda no ambiente integrado; no dsh, os familiares usam o modelo dos familiares.',

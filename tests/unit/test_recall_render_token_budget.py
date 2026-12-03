@@ -768,6 +768,9 @@ _KNOWN_RECALL_CLIENTS = {
 }
 _STRUCTURED_RECALL_CLIENTS = {
     "plugin/server/application/memory/__init__.py",
+    # L6 structured HTTP MemoryBridge for NekoPower Messenger; returns structured JSON to
+    # nekopower/host/memory_bridge.py::format_memory_results which enforces DIALOGUE_MEMORY_RECALL_MAX_TOKENS.
+    "app/agent_server/nekopower_mount.py",
 }
 
 

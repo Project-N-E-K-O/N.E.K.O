@@ -52,6 +52,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from config.nekopower_settings import (
     BUILTIN_GROUP_BROWSER,
     BUILTIN_GROUP_HEADLESS_BROWSER,
@@ -93,6 +95,7 @@ from nekopower.runtime.loop.messages import (
     AssistantMessage,
     CustomMessage,
     ImageContent,
+    TextContent,
     ToolCall,
     ToolResultMessage,
     Usage,
@@ -331,6 +334,35 @@ def _only_waiting_remains(messages: Sequence[Any]) -> bool:
         if reached == "message_session" and isinstance(given, dict) and given.get("notify_when_done") is True:
             return True
     return False
+
+
+def _sanitize_user_message_for_transcript(message: AgentMessage) -> AgentMessage:
+    """Replace inline base64 image payloads on persisted user messages with compact placeholders.
+
+    The live in-memory ``UserMessage`` keeps its ``ImageContent`` blocks for the
+    active turn, while ``transcript.jsonl`` avoids multi-megabyte base64 disk
+    and replay bloat.
+    """
+    if not isinstance(message, UserMessage) or not isinstance(message.content, list):
+        return message
+    if not any(isinstance(block, ImageContent) for block in message.content):
+        return message
+    sanitized: list[TextContent | ImageContent] = []
+    for block in message.content:
+        if isinstance(block, ImageContent):
+            padding = 2 if block.data.endswith("==") else 1 if block.data.endswith("=") else 0
+            approx_bytes = max(0, (len(block.data) // 4) * 3 - padding)
+            sanitized.append(
+                TextContent(
+                    text=(
+                        f"[Inbound image omitted from persisted transcript "
+                        f"({block.mime_type}, ~{approx_bytes} bytes).]"
+                    )
+                )
+            )
+        else:
+            sanitized.append(block)
+    return message.model_copy(update={"content": sanitized})
 
 
 class SessionError(Exception):
@@ -774,6 +806,8 @@ class TaskAgentSession(SessionInbox):
         self._opening_message: AgentMessage | None = None
         # What the head of its requests was put together for (``SystemSnapshot.head_of``).
         self._head_of = ""
+        # Which prompt profile produced the current system prompt (``SystemSnapshot.prompt_profile``).
+        self._prompt_profile: protocol.PromptProfile = spec.prompt_profile
         # Whether the last request of the conversation the session was
         # opened with failed (``_restore``); looked at before its first one.
         self._last_request_failed = False
@@ -1015,7 +1049,7 @@ class TaskAgentSession(SessionInbox):
             if snapshot.refresh_on_resume and not spec.idle_compaction and not self._compaction_due:
                 await self._renew_snapshot(REASON_COMPACTED)
             elif (
-                spec.head_of and snapshot.head_of != spec.head_of
+                ((spec.head_of and snapshot.head_of != spec.head_of) or snapshot.prompt_profile != spec.prompt_profile)
                 and not spec.idle_compaction and not self._compaction_due
             ):
                 # Put together for another preset than the one it is opened
@@ -1152,6 +1186,7 @@ class TaskAgentSession(SessionInbox):
             )
         self._system = snapshot.system
         self._head_of = snapshot.head_of
+        self._prompt_profile = snapshot.prompt_profile
         self._wire_tools = [*wire, *self._visible_commission_tools()]
 
     def _visible_commission_tools(self) -> list[AgentTool]:
@@ -1222,11 +1257,13 @@ class TaskAgentSession(SessionInbox):
                 platform=self._platform,
                 instructions=spec.instructions,
                 instructions_encoded=spec.instructions_encoded,
+                prompt_profile=spec.prompt_profile,
             )
             self._wire_tools = [*baseline, *self._visible_commission_tools()]
             # What it is put together for from here on. (Kept as it was above:
             # the head is the one the summary request used.)
             self._head_of = spec.head_of
+            self._prompt_profile = spec.prompt_profile
         snapshot = SystemSnapshot(
             self._system,
             definitions_of(baseline),
@@ -1236,6 +1273,7 @@ class TaskAgentSession(SessionInbox):
             compactions=self._compactions,
             refresh_on_resume=spec.idle_compaction or spec.workspace_brief_unavailable,
             head_of=self._head_of,
+            prompt_profile=self._prompt_profile,
         )
         try:
             await asyncio.to_thread(write_snapshot, self._session_dir, snapshot)
@@ -1720,7 +1758,8 @@ class TaskAgentSession(SessionInbox):
             entry = MessageEntry(message=persisted_msg)
             kind = kind_of(message)
         else:
-            entry = MessageEntry(message=message)
+            persisted_msg = _sanitize_user_message_for_transcript(message)
+            entry = MessageEntry(message=persisted_msg)
             kind = kind_of(message)
 
         effective_saved = saved
@@ -2520,16 +2559,25 @@ class TaskAgentSession(SessionInbox):
         rows = self.transcript.rows()
         # Spill inputs that exceed either the single-part wire limit or the
         # session's remaining input budget (threshold minus system prompt, tool
-        # schemas, and headroom) so small-window sessions never choke on a
-        # single oversized user message that compaction cannot shorten.
-        input_budget = max(128, self.context.policy.threshold - self.context.fixed_tokens - 256)
-        cap = min(WIRE_TEXT_PART_MAX_TOKENS, input_budget)
+        # schemas, inline image tokens, and headroom) so small-window sessions
+        # never choke on a single oversized user message that compaction cannot
+        # shorten.
+        base_budget = self.context.policy.threshold - self.context.fixed_tokens - 256
+        image_tokens = self.context.policy.image_tokens
+
+        def _cap_for(message: UserMessage) -> int:
+            images = (
+                sum(1 for block in message.content if isinstance(block, ImageContent))
+                if isinstance(message.content, list)
+                else 0
+            )
+            return min(WIRE_TEXT_PART_MAX_TOKENS, max(128, base_budget - images * image_tokens))
+
         candidates = [
-            index
+            (index, _cap_for(row.message))
             for index, row in enumerate(rows)
             if isinstance(row.message, UserMessage)
-            and isinstance(row.message.content, str)
-            and len(row.message.content.encode("utf-8", errors="replace")) > cap
+            and len(row.message.text.encode("utf-8", errors="replace")) > _cap_for(row.message)
         ]
         if not candidates:
             return
@@ -2539,11 +2587,11 @@ class TaskAgentSession(SessionInbox):
 
             out = list(rows)
             changed = False
-            for index in candidates:
+            for index, cap in candidates:
                 row = out[index]
                 message = row.message
-                assert isinstance(message, UserMessage) and isinstance(message.content, str)
-                raw = message.content
+                assert isinstance(message, UserMessage)
+                raw = message.text
                 if count_tokens(raw) <= cap:
                     continue
                 path = self.context.spill.save(f"user-{row.entry_id}", raw)
@@ -2567,10 +2615,15 @@ class TaskAgentSession(SessionInbox):
                     spilled_content = f"{kept}\n\n{notice}"
                 else:
                     spilled_content = texts.user_input_spill_notice(raw_bytes, str(path))
+                if isinstance(message.content, list):
+                    images = [block for block in message.content if isinstance(block, ImageContent)]
+                    new_content: Any = [TextContent(text=spilled_content), *images]
+                else:
+                    new_content = spilled_content
                 out[index] = Row(
                     row.entry_id,
                     row.kind,
-                    message.model_copy(update={"content": spilled_content}),
+                    message.model_copy(update={"content": new_content}),
                 )
                 changed = True
             return out if changed else None
@@ -3944,7 +3997,12 @@ class TaskAgentSession(SessionInbox):
         self._turns_since_task_write += 1
         self._turns_since_task_nudge += 1
 
-        if message.stop_reason == "length" and not message.tool_calls and not cancelled:
+        if (
+            message.stop_reason == "length"
+            and not message.tool_calls
+            and not cancelled
+            and self.spec.prompt_profile != "dialogue"
+        ):
             if (
                 self._output_nudges < MAX_OUTPUT_CUT_OFF_NUDGES
                 and self._recovery_nudges < MAX_TOTAL_RECOVERY_NUDGES
@@ -4400,7 +4458,14 @@ class TaskAgentSession(SessionInbox):
             or bool(self.monitors.waking())
         )
 
-    def prompt(self, text: str, *, opening: bool = False, human: bool = True) -> None:
+    def prompt(
+        self,
+        text: str,
+        *,
+        opening: bool = False,
+        human: bool = True,
+        images: Sequence[Any] | None = (),
+    ) -> None:
         """Hand the session work. ``opening`` marks the text that opens a commission.
 
         A session takes several commissions, one after the other. The text
@@ -4411,12 +4476,21 @@ class TaskAgentSession(SessionInbox):
         ``human`` False says that no person wrote the text (another
         session did, or the host): the run it starts is not one the user
         spoke in, for what only the user's own words allow.
+
+        ``images`` optionally attaches bounded inbound images validated via
+        ``protocol.validate_prompt_images``.
         """
         if self._closing:
             raise SessionError("the session is closed")
         if self.running:
             raise SessionError("a run is in progress; use steer or follow_up to add to it")
-        message = self._give(text, human)
+        validated_images: tuple[protocol.PromptImage, ...] = ()
+        if images:
+            try:
+                validated_images = protocol.validate_prompt_images(images)
+            except (ValidationError, TypeError, ValueError) as exc:
+                raise SessionError(f"invalid prompt images: {exc}") from exc
+        message = self._give(text, human, images=validated_images)
         if opening:
             # Its entry is known once the run has taken it (``_record``).
             self._opening_message = message
@@ -4487,10 +4561,23 @@ class TaskAgentSession(SessionInbox):
         self._goal_of_this_start = False
         self._goal_given = True
 
-    def _give(self, text: str, human: bool) -> UserMessage:
-        """Count a text the session is given and return the message it becomes."""
+    def _give(
+        self,
+        text: str,
+        human: bool,
+        *,
+        images: Sequence[protocol.PromptImage] = (),
+    ) -> UserMessage:
+        """Count a text (and optional validated images) the session is given and return the message it becomes."""
         self._inputs += 1
-        message = UserMessage(content=text)
+        if images:
+            blocks: list[TextContent | ImageContent] = [
+                TextContent(text=text),
+                *(img.to_image_content() for img in images),
+            ]
+            message = UserMessage(content=blocks)
+        else:
+            message = UserMessage(content=text)
         self._given.append((self._inputs, message))
         if not human:
             self._not_human.append(message)
@@ -5176,6 +5263,7 @@ class TaskAgentSession(SessionInbox):
                     # the parent does not receive "(it handed back nothing)".
                     if (
                         not self.spec.top_level
+                        and self.spec.prompt_profile != "dialogue"
                         and not subagent_empty_retried
                         and (self.spec.limits.max_turns is None or requests < self.spec.limits.max_turns)
                         and last is not None

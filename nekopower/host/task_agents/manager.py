@@ -266,6 +266,10 @@ class TaskAgentManager(
             **({"dsh_factory": dsh_runtime_factory} if dsh_runtime_factory is not None else {}),
         )
         self._sessions: dict[str, _Session] = {}
+        # Event callbacks and active pre-request budget states for 1:1 silent dialogue sessions driven by ``ChannelService``.
+        self._dialogue_listeners: dict[str, Callable[[dict[str, Any]], None]] = {}
+        self._dialogue_budget: dict[str, dict[str, Any]] = {}
+        self._closed_dialogue_sessions: dict[str, None] = {}
         # Direct /runs may ask without starting a model runtime or taking a session slot.
         self._direct_questions: dict[str, _Session] = {}
         self._queue: deque[str] = deque()
@@ -1134,8 +1138,218 @@ class TaskAgentManager(
 
     def _on_runtime_event(self, event: dict[str, Any]) -> None:
         """Enqueue a runtime event after applying synchronous external-source taint tracking."""
+        sid = event.get("session_id")
+        if isinstance(sid, str):
+            listener = self._dialogue_listeners.get(sid)
+            if listener is not None:
+                listener(event)
+                return
+            if sid in self._closed_dialogue_sessions:
+                if event.get("type") == "ended" and event.get("reason") == "closed":
+                    self._closed_dialogue_sessions.pop(sid, None)
+                return
         self._track_external_taint(event)
         self._events.put_nowait({**event, "_taint_tracked": True})
+
+    def register_dialogue_listener(
+        self,
+        session_id: str,
+        listener: Callable[[dict[str, Any]], None],
+        *,
+        budget_state: dict[str, Any] | None = None,
+    ) -> None:
+        """Route built-in runtime events and pre-request budget checks for a silent dialogue session."""
+        self._closed_dialogue_sessions.pop(session_id, None)
+        self._dialogue_listeners[session_id] = listener
+        if budget_state is not None:
+            self._dialogue_budget[session_id] = budget_state
+
+    def unregister_dialogue_listener(self, session_id: str) -> None:
+        """Stop routing runtime events and budget checks for ``session_id`` to a dialogue listener."""
+        self._dialogue_listeners.pop(session_id, None)
+        self._dialogue_budget.pop(session_id, None)
+        # Keep a bounded tombstone so late trailing events (e.g. EndedEvent(reason='closed'))
+        # emitted after runtime.close() do not accumulate unconsumed in self._events.
+        self._closed_dialogue_sessions.pop(session_id, None)
+        self._closed_dialogue_sessions[session_id] = None
+        while len(self._closed_dialogue_sessions) > 512:
+            self._closed_dialogue_sessions.pop(next(iter(self._closed_dialogue_sessions)), None)
+
+    def dialogue_runtime(self) -> Any:
+        """Return the built-in runtime shared with dialogue sessions (lazy-created on first use)."""
+        return self._runtimes.builtin()
+
+    async def resolve_dialogue_model(
+        self,
+        session: Session,
+        *,
+        max_output_tokens: int,
+        request_timeout_seconds: float,
+    ) -> tuple[Any, bool, dict[str, Any]]:
+        """Resolve a bounded ``ModelConfig`` for a messenger dialogue session.
+
+        Returns ``(model_config_or_none, is_free, session_model_columns)``.
+        Routes through ``session_model(session, record=True)`` so per-session
+        model overrides (``set_model``) and previously
+        settled model identities are honored consistently across turns without
+        exposing ``conversation``/``vision`` tiers to third-party plugins.
+        """
+        choice = await self.session_model(session, record=True)
+        if choice.config is None:
+            return None, bool(choice.free), {}
+        cfg = {
+            **choice.config,
+            "max_output_tokens": int(max_output_tokens),
+            "request_timeout_seconds": float(request_timeout_seconds),
+            "max_retries": 0,
+        }
+        if cfg.get("supports_images", True) and not await self._sees_images(cfg):
+            cfg["supports_images"] = False
+        model_cfg = await self._model_of(cfg, resolve_fallback=False)
+        return model_cfg, bool(choice.free), choice.columns()
+
+    async def dialogue_model_capabilities(self, session: Session | None) -> dict[str, Any]:
+        """Return read-only readiness, image-input capability, and billing status for a Messenger session."""
+        if session is not None:
+            choice = await self.session_model(session, record=False)
+        else:
+            choice = await self._new_session_model("messenger")
+        if choice.config is None:
+            return {
+                "ready": False,
+                "supports_images": False,
+                "free": False,
+                "custom_slot": False,
+                "reason": "agent_api_not_ready",
+            }
+        supports_images = bool(choice.config.get("supports_images", True))
+        if supports_images:
+            supports_images = await self._sees_images(choice.config)
+        return {
+            "ready": True,
+            "supports_images": bool(supports_images),
+            "free": bool(choice.free),
+            "custom_slot": not bool(choice.agent),
+            "reason": "",
+        }
+
+    async def record_dialogue_model_capability(
+        self,
+        *,
+        base_url: Any,
+        model: Any,
+        event: dict[str, Any],
+    ) -> None:
+        """Persist what a dialogue session learned about its resolved model (image refusal / context window)."""
+        if self._model_capabilities is None or not model:
+            return
+        window = event.get("context_window")
+        if window is not None:
+            try:
+                if await self._model_capabilities.note_context_window(base_url, model, window):
+                    logger.info(
+                        "dialogue task agent model %s states a window of %s tokens; used from now on",
+                        model,
+                        window,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - learned again from the next refusal
+                logger.warning("remembering the window of the dialogue task agent model failed", exc_info=True)
+        if event.get("supports_images") is False and event.get("lasting") is not False:
+            try:
+                if await self._model_capabilities.note_images_refused(base_url, model, event.get("reason")):
+                    logger.info(
+                        "dialogue task agent model %s takes no pictures; future image inputs will be skipped",
+                        model,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - learned again from the next refusal
+                logger.warning("remembering that the dialogue task agent model takes no pictures failed", exc_info=True)
+
+    async def check_dialogue_quota(self, session_id: str, *, free: bool) -> tuple[bool, str]:
+        """Pre-check free daily quota and per-run usage limits before starting a dialogue turn."""
+        if not free:
+            return True, ""
+        now = self._ledger._clock()
+        if bool(getattr(self, "_quota_out", False)) and now < float(getattr(self, "_quota_asked_again_at", 0.0)):
+            return False, "quota_exhausted"
+        if self._quota_check is not None:
+            try:
+                allowed = bool(await self._quota_check(f"dialogue:{session_id}"))
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - fail safe to fallback when quota check cannot complete
+                return False, "quota_exhausted"
+            if not allowed:
+                self._note_quota(False, now=now)
+                return False, "quota_exhausted"
+        return True, ""
+
+    async def record_dialogue_usage(
+        self,
+        session_id: str,
+        *,
+        free: bool,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cache_read: int = 0,
+        cache_write: int = 0,
+        context_tokens: int | None = None,
+        count_request: bool = True,
+    ) -> bool:
+        """Record dialogue turn usage on the session row and account against free quota when metered.
+
+        Returns False if the free quota has been exhausted so the turn can halt cleanly.
+        """
+        try:
+            await self._ledger.add_usage(
+                session_id=session_id,
+                commission_id=None,
+                requests=1 if count_request else 0,
+                tokens_in=max(0, int(input_tokens)),
+                tokens_out=max(0, int(output_tokens)),
+                cache_read=max(0, int(cache_read)),
+                cache_write=max(0, int(cache_write)),
+                context_tokens=context_tokens,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - best-effort ledger accounting
+            logger.debug("recording dialogue session usage failed for %s", session_id, exc_info=True)
+        if not free:
+            return True
+        now = self._ledger._clock()
+        still_allowed = True
+        explicit_denial = False
+        if count_request and self._meter is not None:
+            try:
+                if not await self._meter(f"dialogue:{session_id}"):
+                    still_allowed = False
+                    explicit_denial = True
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - fail safe for this turn without latching midnight lockout
+                still_allowed = False
+        metered_input = max(0, int(input_tokens)) + max(0, int(cache_write))
+        metered_output = max(0, int(output_tokens))
+        if self._token_meter is not None and (metered_input > 0 or metered_output > 0):
+            try:
+                if not await self._token_meter(
+                    f"dialogue:{session_id}",
+                    metered_input,
+                    metered_output,
+                ):
+                    still_allowed = False
+                    explicit_denial = True
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - fail safe for this turn without latching midnight lockout
+                still_allowed = False
+        if explicit_denial:
+            self._note_quota(False, now=now)
+        return still_allowed
 
     async def _pump_events(self) -> None:
         """Handle runtime events one at a time, in the order they arrived."""
