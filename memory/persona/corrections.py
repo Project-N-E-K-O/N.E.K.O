@@ -645,6 +645,7 @@ class CorrectionsMixin:
                         'clarification_marked_at',
                         'clarification_ask_count',
                         'clarification_last_surfaced_at',
+                        'clarification_last_counted_at',
                     ):
                         existing.pop(clr_key, None)
                     existing['resolve_attempts'] = 0
@@ -1513,50 +1514,56 @@ class CorrectionsMixin:
                     for e in section_facts
                 )
             )
-            if already_applied:
-                if item_cid:
-                    batch_recorded_cids.add(item_cid)
-            elif action == 'needs_confirm':
+            if not already_applied and action == 'needs_confirm':
+                live_old = _find_live_entry(old_text)
+                old_retired = _is_blocked_by_retirement(old_text)
                 can_clarify = (
                     item_subject is None
                     and not item.get('clarification_reopened')
                     and _is_legacy_private_clarification_row(item)
                     and _renderable_clarification_pair(item) is not None
-                    and not _is_blocked_by_retirement(old_text)
-                    and _find_live_entry(old_text) is not None
+                    and not old_retired
+                    and live_old is not None
                     and _find_live_entry(new_text) is None
                     and not _is_blocked_by_retirement(new_text)
                 )
-                if can_clarify:
-                    clarification_indices.add(idx)
-                else:
-                    # Fail-closed fallback: scoped domains, non-private entities,
-                    # retired/missing old claims, or already-landed new claims must
-                    # never enter the private-chat clarification queue.
-                    logger.info(
-                        "[Persona] %s: needs_confirm degraded to keep_both (index=%d entity=%s)",
-                        name, idx, entity,
+                if not can_clarify:
+                    old_is_protected = (
+                        live_old is not None
+                        and isinstance(live_old[1], dict)
+                        and bool(live_old[1].get('protected'))
                     )
-                    live_new = _find_live_entry(new_text)
-                    if live_new is None:
-                        if not _is_blocked_by_retirement(new_text):
-                            new_entry = _stamped_new_entry(new_text)
-                            _stamp_applied_cid(new_entry, item_cid)
-                            section_facts.append(new_entry)
-                    elif item_cid:
-                        live_idx, live_entry = live_new
-                        if not isinstance(live_entry, dict):
-                            live_entry = self._normalize_entry_for_section(
-                                persona, entity, live_entry,
-                            )
-                            if item_subject is not None:
-                                live_entry.update(item_subject.as_entry_fields())
-                            live_entry = self._normalize_entry(live_entry)
-                            if isinstance(live_entry, dict):
-                                _ensure_entry_id(live_entry)
-                            section_facts[live_idx] = live_entry
-                        if isinstance(live_entry, dict):
-                            _stamp_applied_cid(live_entry, item_cid)
+                    if item.get('clarification_reopened') and not old_is_protected:
+                        # Reopened rows already received fresh confirming
+                        # evidence for new_text; converge cleanly instead of
+                        # keeping contradictory claims live side-by-side.
+                        action = 'keep_new'
+                        logger.info(
+                            "[Persona] %s: reopened needs_confirm converged to keep_new (index=%d entity=%s)",
+                            name, idx, entity,
+                        )
+                    elif live_old is None or old_retired:
+                        # No live contradicting old claim exists; safe to add new.
+                        action = 'keep_both'
+                        logger.info(
+                            "[Persona] %s: needs_confirm with missing/retired old degraded to keep_both (index=%d entity=%s)",
+                            name, idx, entity,
+                        )
+                    else:
+                        # Disallowed domain (neko / scoped / unrenderable /
+                        # protected) with live old claim: match the prompt's
+                        # promise to leave existing memory untouched.
+                        action = 'keep_old'
+                        logger.info(
+                            "[Persona] %s: needs_confirm degraded to keep_old (index=%d entity=%s)",
+                            name, idx, entity,
+                        )
+
+            if already_applied:
+                if item_cid:
+                    batch_recorded_cids.add(item_cid)
+            elif action == 'needs_confirm':
+                clarification_indices.add(idx)
             elif action == 'merge':
                 # `replace` means "new observation is an update/correction to
                 # the old memory" — semantically an in-place edit, not a
@@ -2516,7 +2523,12 @@ class CorrectionsMixin:
         if not path:
             return False
         existing = self._read_clarification_last_surfaced_at(name)
-        effective_ts = max(existing, ts) if existing is not None else ts
+        # Ignore future-skewed timestamps (e.g. cloud sync or system clock rollback)
+        # so an erroneous future value never locks out clarifications permanently.
+        if existing is not None and existing <= ts + 60.0:
+            effective_ts = max(existing, ts)
+        else:
+            effective_ts = ts
         cache_key = os.path.normcase(os.path.abspath(path))
         self._clarification_mem_cache()[cache_key] = effective_ts
         try:
@@ -2572,15 +2584,21 @@ class CorrectionsMixin:
 
         # Character-wide cooldown across the independent sidecar timestamp AND
         # all queue rows (including reopened rows if a sidecar write failed),
-        # so reopening/consuming one answered row never lets another
-        # clarification bypass the 24h pacing limit.
-        latest_surfaced: float | None = self._read_clarification_last_surfaced_at(name)
+        # ignoring future-skewed timestamps (> now + 60s) so clock rollback or
+        # cross-device skew never permanently suppresses clarifications.
+        max_valid_ts = ts + 60.0
+        sidecar_ts = self._read_clarification_last_surfaced_at(name)
+        latest_surfaced: float | None = (
+            sidecar_ts if sidecar_ts is not None and sidecar_ts <= max_valid_ts else None
+        )
         for item in corrections:
             surfaced_ts = _parse_clarification_ts(
                 item.get('clarification_last_surfaced_at')
             )
-            if surfaced_ts is not None and (
-                latest_surfaced is None or surfaced_ts > latest_surfaced
+            if (
+                surfaced_ts is not None
+                and surfaced_ts <= max_valid_ts
+                and (latest_surfaced is None or surfaced_ts > latest_surfaced)
             ):
                 latest_surfaced = surfaced_ts
         if latest_surfaced is not None and ts - latest_surfaced < cooldown_seconds:
@@ -2640,16 +2658,20 @@ class CorrectionsMixin:
         name: str,
         clarification_ids: list[str],
         *,
+        count_ask: bool = True,
         now: float | None = None,
     ) -> list[str]:
-        """Record that proactive chat offered these clarifications; return written ids.
+        """Record that proactive chat offered or delivered these clarifications.
 
-        Idempotent for retries within the active cooldown window: if an initial
-        request landed on disk but its response was lost, a delivery retry for
-        the same offer returns success without incrementing
-        ``clarification_ask_count`` a second time. Rows reaching max asks stay
-        on disk until their cooldown window elapses so the character-wide
-        cooldown survives across restarts before pruning removes them.
+        ``count_ask=False`` starts the 24h character-wide cooldown without
+        consuming one of the ``PERSONA_CLARIFICATION_MAX_ASKS`` attempts (used
+        when the proactive model replied ``[PASS]`` or before delivery commits).
+        ``count_ask=True`` (default, called when a proactive message is
+        delivered) increments ``clarification_ask_count`` at most once per
+        cooldown window using ``clarification_last_counted_at`` for retry
+        idempotency. Rows reaching max asks stay on disk until their cooldown
+        elapses, and rows reopened between ``/followup_topics`` and
+        ``/record_surfaced`` still persist the sidecar cooldown timestamp.
         """
         from config import (
             PERSONA_CLARIFICATION_MAX_ASKS,
@@ -2680,24 +2702,50 @@ class CorrectionsMixin:
 
             matched_ids: list[str] = []
             already_recorded_ids: list[str] = []
+            reopened_race_ids: list[str] = []
             updated: list[dict] = []
             persona = await asyncio.to_thread(self._read_persona_readonly, name)
             for item in raw:
+                cid = _clarification_id(item)
                 if not is_clarification_pending(item):
+                    if cid and cid in wanted:
+                        reopened_race_ids.append(cid)
                     updated.append(item)
                     continue
-                cid = _clarification_id(item)
                 ask_count = safe_int_field(item, 'clarification_ask_count')
                 surfaced_ts = _parse_clarification_ts(
                     item.get('clarification_last_surfaced_at')
                 )
+                counted_ts = _parse_clarification_ts(
+                    item.get('clarification_last_counted_at')
+                )
+                # Backward compatibility for rows written before
+                # clarification_last_counted_at existed.
+                if counted_ts is None and ask_count > 0:
+                    counted_ts = surfaced_ts
                 in_cooldown = (
                     surfaced_ts is not None
+                    and surfaced_ts <= ts + 60.0
                     and ts - surfaced_ts < cooldown_seconds
                 )
+                counted_in_cooldown = (
+                    counted_ts is not None
+                    and counted_ts <= ts + 60.0
+                    and ts - counted_ts < cooldown_seconds
+                )
                 if cid in wanted:
-                    if in_cooldown:
-                        # Retry of an already-persisted offer inside the active
+                    if not count_ask:
+                        if in_cooldown:
+                            already_recorded_ids.append(cid)
+                            updated.append(item)
+                            continue
+                        row = dict(item)
+                        row['clarification_last_surfaced_at'] = ts
+                        matched_ids.append(cid)
+                        updated.append(row)
+                        continue
+                    if counted_in_cooldown:
+                        # Retry of an already-counted delivery inside the active
                         # cooldown window: acknowledge without double-counting.
                         already_recorded_ids.append(cid)
                         updated.append(item)
@@ -2706,6 +2754,7 @@ class CorrectionsMixin:
                         row = dict(item)
                         row['clarification_ask_count'] = ask_count + 1
                         row['clarification_last_surfaced_at'] = ts
+                        row['clarification_last_counted_at'] = ts
                         matched_ids.append(cid)
                         updated.append(row)
                         continue
@@ -2726,7 +2775,9 @@ class CorrectionsMixin:
                 updated.append(item)
 
             if not matched_ids:
-                return already_recorded_ids
+                if reopened_race_ids:
+                    await self._awrite_clarification_last_surfaced_at(name, ts)
+                return already_recorded_ids + reopened_race_ids
             try:
                 assert_cloudsave_writable(
                     self._config_manager,
@@ -2744,10 +2795,10 @@ class CorrectionsMixin:
                 return already_recorded_ids
             await self._awrite_clarification_last_surfaced_at(name, ts)
             logger.info(
-                "[Persona] %s: recorded clarification surfaced count=%d ids=%s",
-                name, len(matched_ids), matched_ids,
+                "[Persona] %s: recorded clarification surfaced count=%d count_ask=%s ids=%s",
+                name, len(matched_ids), count_ask, matched_ids,
             )
-            return matched_ids + already_recorded_ids
+            return matched_ids + already_recorded_ids + reopened_race_ids
 
     async def aprune_settled_clarifications(
         self, name: str, *, now: float | None = None,

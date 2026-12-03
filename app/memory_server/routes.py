@@ -131,6 +131,7 @@ class PromptLocalePreferenceRequest(BaseModel):
 class RecordSurfacedRequest(BaseModel):
     commitment_ids: list[str] = Field(default_factory=list)
     clarification_ids: list[str] = Field(default_factory=list)
+    clarification_count_ask: bool = True
     reflection_ids: list[str] = Field(default_factory=list)
 
     @field_validator("commitment_ids", "clarification_ids", "reflection_ids", mode="before")
@@ -670,8 +671,13 @@ async def _due_clarification_topic(lanlan_name: str) -> dict | None:
         return None
 
 
-async def _record_surfaced_clarifications(lanlan_name: str, clarification_ids: list[str]) -> bool:
-    """Record offered conflict clarifications and start the character-wide cooldown."""
+async def _record_surfaced_clarifications(
+    lanlan_name: str,
+    clarification_ids: list[str],
+    *,
+    count_ask: bool = True,
+) -> bool:
+    """Record offered or delivered conflict clarifications and update cooldown."""
     pm = runtime.persona_manager
     if pm is None or not clarification_ids:
         return False
@@ -679,7 +685,7 @@ async def _record_surfaced_clarifications(lanlan_name: str, clarification_ids: l
     if marker is None:
         return False
     try:
-        written = await marker(lanlan_name, clarification_ids)
+        written = await marker(lanlan_name, clarification_ids, count_ask=count_ask)
     except Exception as e:
         logger.debug(f"[ReflectAPI] {lanlan_name}: 冲突澄清 surfaced 记录失败: {type(e).__name__}")
         return False
@@ -742,7 +748,9 @@ async def api_record_surfaced(request: Request, lanlan_name: str):
     clarification_ids = payload.clarification_ids
     if clarification_ids:
         result["clarifications_recorded"] = await _record_surfaced_clarifications(
-            lanlan_name, clarification_ids,
+            lanlan_name,
+            clarification_ids,
+            count_ask=payload.clarification_count_ask,
         )
     reflection_ids = payload.reflection_ids
     if not reflection_ids:

@@ -163,28 +163,29 @@ def test_resolve_corrections_transitions_private_conflict_to_needs_confirm_and_s
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("case", ["scoped", "neko_entity", "old_missing", "new_already_live", "truncated"])
-def test_needs_confirm_fails_closed_to_keep_both_for_disallowed_cases(tmp_path, case):
+@pytest.mark.parametrize("case", ["scoped", "neko_entity", "old_missing", "new_already_live", "truncated", "reopened"])
+def test_needs_confirm_fails_closed_for_disallowed_cases(tmp_path, case):
     pm = _make_pm(tmp_path)
     if case == "scoped":
-        entity = "@group:42"
+        from memory.scopes import MemorySubject
+
+        subj = MemorySubject.group_chat("qq", "42")
+        entity = subj.persona_section_key
         persona = {
             entity: {
+                **subj.as_entry_fields(),
+                "entity": subj.kind,
                 "facts": [{
                     "id": "g1",
                     "text": "群里每周五开黑",
-                    "subject_kind": "group",
-                    "subject_id": "42",
-                    "scope": "group:42",
+                    **subj.as_entry_fields(),
                 }],
             },
         }
         row = {
             "id": "corr_scoped",
             "entity": entity,
-            "subject_kind": "group",
-            "subject_id": "42",
-            "scope": "group:42",
+            **subj.as_entry_fields(),
             "old_text": "群里每周五开黑",
             "new_text": "群里改成周六开黑",
         }
@@ -222,6 +223,16 @@ def test_needs_confirm_fails_closed_to_keep_both_for_disallowed_cases(tmp_path, 
             "old_text": "平时不喝咖啡",
             "new_text": "每天喝拿铁",
         }
+    elif case == "reopened":
+        entity = "master"
+        persona = {"master": {"facts": [{"id": "m1", "text": "住在北京"}]}}
+        row = {
+            "id": "corr_reopened",
+            "entity": "master",
+            "old_text": "住在北京",
+            "new_text": "住在上海",
+            "clarification_reopened": True,
+        }
     else:  # truncated
         entity = "master"
         persona = {"master": {"facts": [{"id": "m1", "text": "平时不喝咖啡"}]}}
@@ -243,9 +254,27 @@ def test_needs_confirm_fails_closed_to_keep_both_for_disallowed_cases(tmp_path, 
         truncated_indices={0} if case == "truncated" else None,
     ))
     assert resolved == 1
-    # Row was consumed via keep_both fallback rather than entering clarification.
     assert _read_corrections(tmp_path, _NAME) == []
     assert pm.get_due_clarification(_NAME, now=_T0) is None
+
+    updated_persona = json.loads(
+        open(os.path.join(str(tmp_path), _NAME, "persona.json"), encoding="utf-8").read()
+    )
+    texts = [
+        f["text"] if isinstance(f, dict) else str(f)
+        for f in updated_persona[entity]["facts"]
+    ]
+    if case in ("scoped", "neko_entity"):
+        # Disallowed domains with a live contradicting old claim fail closed to keep_old.
+        assert row["old_text"] in texts
+        assert row["new_text"] not in texts
+    elif case == "reopened":
+        # Fresh confirmation reopened row converges cleanly to keep_new without keeping both.
+        assert row["new_text"] in texts
+        assert row["old_text"] not in texts
+    elif case == "old_missing":
+        # No live contradicting old claim -> safe to keep_both (add new_text).
+        assert row["new_text"] in texts
 
 
 def test_speaker_trust_override_beats_needs_confirm(tmp_path):
@@ -575,6 +604,7 @@ def test_commitment_offer_records_clarifications_on_reply_and_falls_back_to_deli
         "reflection_ids": [],
         "commitment_ids": ["pin_1"],
         "clarification_ids": ["clr_1"],
+        "clarification_count_ask": False,
     }
     assert offer.unrecorded_ids == []
     assert offer.unrecorded_clarification_ids == ["clr_1"]
@@ -991,6 +1021,127 @@ def test_reopen_preserves_cooldown_when_sidecar_write_fails(tmp_path, monkeypatc
     assert fresh_pm.get_due_clarification(_NAME, now=_T0 + 180) is None
     assert fresh_pm.get_due_clarification(_NAME, now=_T0 + 120 + cooldown - 60) is None
     assert fresh_pm.get_due_clarification(_NAME, now=_T0 + 120 + cooldown + 60)["id"] == "clr_fail_b"
+
+
+def test_pass_cooldown_does_not_burn_ask_count_and_delivery_counts_idempotently(tmp_path):
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "平时不喝咖啡"}]},
+    })
+    _write_corrections(tmp_path, _NAME, [{
+        "correction_id": "clr_pass",
+        "entity": "master",
+        "old_text": "平时不喝咖啡",
+        "new_text": "最近每天喝美式",
+        "status": "needs_confirm",
+        "clarification_marked_at": _T0,
+        "clarification_ask_count": 0,
+        "clarification_last_surfaced_at": None,
+    }])
+
+    cooldown = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * _HOUR
+    # 1. Model replied [PASS] -> cooldown starts, ask_count remains 0!
+    assert asyncio.run(
+        pm.amark_clarification_surfaced(_NAME, ["clr_pass"], count_ask=False, now=_T0 + 60)
+    ) == ["clr_pass"]
+    row_after_pass = _read_corrections(tmp_path, _NAME)[0]
+    assert row_after_pass["clarification_ask_count"] == 0
+    assert pm.get_due_clarification(_NAME, now=_T0 + 120) is None
+
+    # 2. If the same turn actually committed delivery 5s later -> ask_count increments to 1,
+    # and a duplicate retry inside cooldown remains 1!
+    assert asyncio.run(
+        pm.amark_clarification_surfaced(_NAME, ["clr_pass"], count_ask=True, now=_T0 + 65)
+    ) == ["clr_pass"]
+    assert asyncio.run(
+        pm.amark_clarification_surfaced(_NAME, ["clr_pass"], count_ask=True, now=_T0 + 70)
+    ) == ["clr_pass"]
+    row_after_deliver = _read_corrections(tmp_path, _NAME)[0]
+    assert row_after_deliver["clarification_ask_count"] == 1
+
+    # 3. After cooldown elapses, the item is still eligible for ask #2.
+    assert pm.get_due_clarification(_NAME, now=_T0 + 65 + cooldown + 60)["id"] == "clr_pass"
+
+
+def test_future_skewed_timestamp_does_not_lock_out_clarifications_and_reopen_race_keeps_cooldown(
+    tmp_path,
+):
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {
+            "facts": [
+                {"id": "m1", "text": "平时不喝咖啡"},
+                {"id": "m2", "text": "养了一只蓝猫"},
+            ],
+        },
+    })
+    # Write a corrupted future timestamp (+30 days) into the sidecar and row.
+    _write_corrections(tmp_path, _NAME, [
+        {
+            "correction_id": "clr_skew",
+            "entity": "master",
+            "old_text": "平时不喝咖啡",
+            "new_text": "最近每天喝美式",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": _T0 + 30 * _DAY,
+        },
+        {
+            "correction_id": "clr_other",
+            "entity": "master",
+            "old_text": "养了一只蓝猫",
+            "new_text": "养了一只橘猫",
+            "status": "needs_confirm",
+            "clarification_marked_at": _T0 + 60,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": None,
+        },
+    ])
+    sidecar = os.path.join(str(tmp_path), _NAME, "clarification_state.json")
+    with open(sidecar, "w", encoding="utf-8") as f:
+        json.dump({"last_surfaced_at": _T0 + 30 * _DAY}, f)
+
+    # Future timestamp must be ignored so clarifications are never permanently locked out.
+    due = pm.get_due_clarification(_NAME, now=_T0 + _HOUR)
+    assert due is not None and due["id"] == "clr_skew"
+
+    # Race: clr_skew is reopened right before /record_surfaced arrives -> sidecar cooldown
+    # is still persisted so clr_other waits out 24h!
+    asyncio.run(pm._aqueue_correction(_NAME, "平时不喝咖啡", "最近每天喝美式", "master"))
+    assert asyncio.run(
+        pm.amark_clarification_surfaced(_NAME, ["clr_skew"], count_ask=False, now=_T0 + _HOUR + 10)
+    ) == ["clr_skew"]
+    assert pm.get_due_clarification(_NAME, now=_T0 + _HOUR + 60) is None
+
+
+def test_imprint_health_score_does_not_penalize_needs_confirm_clarifications(tmp_path, monkeypatch):
+    from memory.analytics import imprint
+
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "平时不喝咖啡"}]},
+    })
+    _write_corrections(tmp_path, _NAME, [{
+        "correction_id": "clr_health",
+        "entity": "master",
+        "old_text": "平时不喝咖啡",
+        "new_text": "最近每天喝美式",
+        "status": "needs_confirm",
+        "clarification_marked_at": _T0,
+    }])
+    monkeypatch.setattr(imprint, "funnel_counts", lambda *a, **k: {})
+
+    report = imprint.build_memory_overview(_NAME, memory_dir=tmp_path)
+    consistency = next(
+        dim for dim in report["health"]["dimensions"] if dim["key"] == "consistency"
+    )
+    assert consistency["score"] == 100
+    assert consistency["metrics"]["pending_corrections"] == 0
+    assert not any(f["code"] == "N1" for f in consistency["findings"])
+    # Still listed for optional manual resolution with status preserved.
+    assert len(report["memories"]["pending_corrections"]) == 1
+    assert report["memories"]["pending_corrections"][0]["status"] == "needs_confirm"
+
 
 
 

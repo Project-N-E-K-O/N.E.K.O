@@ -2931,7 +2931,10 @@ async def handle_proactive_chat(
             has_unfinished_thread=_has_unfinished_thread,
             surfaced_reflection_ids=_surfaced_reflection_ids,
             surfaced_commitment_ids=commitment_offer.unrecorded_ids,
-            surfaced_clarification_ids=commitment_offer.unrecorded_clarification_ids,
+            # Committed delivery always counts the ask attempt (default
+            # clarification_count_ask=True); CommitmentOffer.record_if_offered
+            # only started cooldown so [PASS] turns never burn ask attempts.
+            surfaced_clarification_ids=_surfaced_clarification_ids,
             selected_web_link=selected_web_link,
             selected_web_topic_key=selected_web_topic_key,
             web_parsed=web_parsed,

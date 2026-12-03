@@ -454,6 +454,7 @@ class CommitmentOffer:
             self._lanlan_name,
             pending_commitments,
             pending_clarifications,
+            clarification_count_ask=False,
             memory_server_port=self._memory_server_port,
         )
         if pending_commitments and commitments_ok:
@@ -475,9 +476,16 @@ async def _record_proactive_offers(
     commitment_ids: list[Any],
     clarification_ids: list[Any] | None = None,
     *,
+    clarification_count_ask: bool = True,
     memory_server_port: int = MEMORY_SERVER_PORT,
 ) -> tuple[bool, bool]:
-    """POST offered promises and conflict clarifications to /record_surfaced."""
+    """POST offered promises and conflict clarifications to /record_surfaced.
+
+    ``CommitmentOffer.record_if_offered`` passes ``clarification_count_ask=False``
+    so a ``[PASS]`` reply starts the 24h cooldown without burning one of the
+    max clarification asks; ``_record_committed_delivery`` later records the
+    delivered turn with ``clarification_count_ask=True``.
+    """
     payload: dict[str, Any] = {
         "reflection_ids": [],
         "commitment_ids": list(commitment_ids),
@@ -485,6 +493,8 @@ async def _record_proactive_offers(
     clean_clarifications = list(clarification_ids or [])
     if clean_clarifications:
         payload["clarification_ids"] = clean_clarifications
+        if not clarification_count_ask:
+            payload["clarification_count_ask"] = False
     try:
         response = await _get_internal_http_client().post(
             f"http://127.0.0.1:{memory_server_port}/record_surfaced/{lanlan_name}",
@@ -501,19 +511,6 @@ async def _record_proactive_offers(
         body.get("commitments_recorded") is True,
         body.get("clarifications_recorded") is True,
     )
-
-
-async def _record_commitment_offer(
-    lanlan_name: str,
-    commitment_ids: list[Any],
-    *,
-    memory_server_port: int = MEMORY_SERVER_PORT,
-) -> bool:
-    """POST the offer of these promises to /record_surfaced; True once the store wrote it."""
-    commitments_ok, _ = await _record_proactive_offers(
-        lanlan_name, commitment_ids, memory_server_port=memory_server_port,
-    )
-    return commitments_ok
 
 
 async def _record_committed_delivery(
