@@ -473,6 +473,7 @@
     var peerAvatarUrl = '';
     var inviteDialog = null;     // {visitId, handle, timer}
     var endedVisitIds = [];      // 本页见过 ended 的场次（最多 32 个）
+    var endedVisitPeers = new Map(); // visit_id → {peerName, peerShortId}（场次结束后首次到达的迟到台词沿用原场次称呼与短码，最多 32 条）
     var boundCatgirl = '';       // 最近一次 bind 时这一页的角色名
     var visitStateKnown = false; // 首次恢复完成前，空白状态不代表后端已经空闲。
     var previewedPeer = null;    // 出门确认时预览到的对端 {visitId, name, shortCode, crossRegion}
@@ -481,6 +482,18 @@
         if (!visitId || endedVisitIds.indexOf(visitId) !== -1) return;
         endedVisitIds.push(visitId);
         if (endedVisitIds.length > 32) endedVisitIds.shift();
+    }
+
+    function rememberEndedPeer(visitId, peerName, peerShortId) {
+        if (!visitId) return;
+        var name = String(peerName || '');
+        var shortId = String(peerShortId || '');
+        endedVisitPeers.delete(visitId);
+        if (!name && !shortId) return;
+        endedVisitPeers.set(visitId, { peerName: name, peerShortId: shortId });
+        while (endedVisitPeers.size > 32) {
+            endedVisitPeers.delete(endedVisitPeers.keys().next().value);
+        }
     }
 
     function blankVisit() {
@@ -966,6 +979,12 @@
             visit.everStarted = true;
             entry.peerName = visit.peerName || '';
             if (visit.peerShortId) entry.peerShortId = visit.peerShortId;
+        } else if (entry.visitId) {
+            var endedPeer = endedVisitPeers.get(entry.visitId);
+            if (endedPeer) {
+                if (!entry.peerName && endedPeer.peerName) entry.peerName = endedPeer.peerName;
+                if (!entry.peerShortId && endedPeer.peerShortId) entry.peerShortId = endedPeer.peerShortId;
+            }
         }
         // 全序键 (lp, side_rank)：同 lp 时 host 在前（§3.6.6 ①），两侧页面显示顺序一致
         if (typeof entry.lp !== 'number' && Number.isInteger(frame.lp)) entry.lp = frame.lp;
@@ -1280,6 +1299,7 @@
         releaseVisitTextSession();
         lines.forEach(function (entry) { if (entry.stallTimer) clearTimeout(entry.stallTimer); });
         lines.clear();
+        endedVisitPeers.clear();
         pendingLocal = [];
         visit = blankVisit();
         typing = null;
@@ -1429,6 +1449,9 @@
             rememberStartFailure(frame.visit_id, START_FAILURE_CODES[frame.reason] || '', { reason: frame.reason });
         }
         markEnded(frame.visit_id);
+        if (frame.visit_id && visit.visitId === frame.visit_id) {
+            rememberEndedPeer(frame.visit_id, visit.peerName, visit.peerShortId);
+        }
         peerAvatarUrl = '';
         if (previewedPeer && previewedPeer.visitId === frame.visit_id) previewedPeer = null;
         closeInviteDialog(frame.visit_id);
@@ -3899,6 +3922,9 @@
         }
         if (state.active === true && endedVisitIds.indexOf(state.visit_id) !== -1 && snapshotStarted(state)) {
             // ended 帧先到时本页还不知道这场开始过（没留结束消息）：按快照补上，不复活这一场
+            if (state.peer && typeof state.peer === 'object' && !endedVisitPeers.has(state.visit_id)) {
+                rememberEndedPeer(state.visit_id, state.peer.cat_name, state.peer.short_id);
+            }
             var endedPeerName = state.peer && state.peer.cat_name
                 ? String(state.peer.cat_name)
                 : (state.peer && state.peer.short_id ? peerCatFallbackName(state.peer.short_id) : '');

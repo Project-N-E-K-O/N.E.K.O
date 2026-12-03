@@ -2422,6 +2422,9 @@ const report = {};
     h.state('ended', { side: 'host', reason: 'user_end' });
     h.frame({ type: 'visit_line', visit_id: VID, line_id: 'g:c2', lp: 3, text: 'Bye now!', final: true, truncated: false, speaker: peerCat });
     const latePeerCatAuthor = h.lineMessage('g:c2').author;
+    // Also verify a brand-new late final line (no prior delta) after ended retains the visit short code.
+    h.frame({ type: 'visit_line', visit_id: VID, line_id: 'g:c3_late', lp: 4, text: 'See you!', final: true, truncated: false, speaker: peerCat });
+    const firstLatePeerCatAuthor = h.lineMessage('g:c3_late').author;
     const endedMsg = h.messages.find((m) => m.id === 'visit-ended-' + VID);
     const endedText = endedMsg && endedMsg.blocks && endedMsg.blocks[0] ? endedMsg.blocks[0].text : '';
 
@@ -2512,6 +2515,7 @@ const report = {};
       peerHumanAuthor,
       peerCatAuthor,
       latePeerCatAuthor,
+      firstLatePeerCatAuthor,
       badgeBeforeEmptySnapshot,
       badgeAfterEmptySnapshot,
       lateAuthorAfterClearedSnapshot,
@@ -3348,6 +3352,7 @@ def test_empty_human_and_neutralized_peer_names_localize_via_frontend_keys_and_c
     assert res["peerHumanAuthor"] == "Their family"
     assert res["peerCatAuthor"] == "Their neko ABC123"
     assert res["latePeerCatAuthor"] == "Their neko ABC123"
+    assert res["firstLatePeerCatAuthor"] == "Their neko ABC123"
     assert res["badgeBeforeEmptySnapshot"] == "XiaoMing is visiting"
     assert res["badgeAfterEmptySnapshot"] == "Their neko XYZ999 is visiting"
     assert res["lateAuthorAfterClearedSnapshot"] == "Their neko XYZ999"
