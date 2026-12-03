@@ -634,6 +634,30 @@ _SCHEMA_MAP_CONTAINER_KEYS = frozenset(
         "dependentSchemas",
     }
 )
+_SCHEMA_SINGLE_SUBSCHEMA_KEYS = frozenset(
+    {
+        "items",
+        "additionalProperties",
+        "additionalItems",
+        "contains",
+        "propertyNames",
+        "not",
+        "if",
+        "then",
+        "else",
+        "unevaluatedItems",
+        "unevaluatedProperties",
+        "contentSchema",
+    }
+)
+_SCHEMA_LIST_SUBSCHEMA_KEYS = frozenset(
+    {
+        "allOf",
+        "anyOf",
+        "oneOf",
+        "prefixItems",
+    }
+)
 
 
 def _sanitize_mcp_server_label(server: str) -> str:
@@ -704,19 +728,13 @@ def _json_utf8_bytes(value: Any) -> int:
 def _strip_schema_annotations(node: Any, *, keep_short_desc: bool, depth: int = 0) -> Any:
     """Recursively remove non-structural JSON Schema annotations while preserving contracts.
 
-    Preserves all structural keywords (``type``, ``properties``, ``required``,
-    ``items``, ``additionalProperties``, ``enum``, ``const``, ``$ref``, ``$defs``,
-    ``definitions``, ``anyOf``/``oneOf``/``allOf``, validators, etc.) at every
-    nesting level so compacted schemas remain valid and faithful to the tool.
+    Recurses strictly through schema-valued keywords (``properties``, ``$defs``,
+    ``definitions``, ``patternProperties``, ``dependentSchemas``, ``dependencies``,
+    ``items``/``prefixItems``, ``additionalProperties``, ``allOf``/``anyOf``/``oneOf``,
+    ``if``/``then``/``else``/``not``, etc.) so literal data keywords such as
+    ``const`` and ``enum`` are preserved verbatim without mutating user values.
     """
-    if depth > 32:
-        return node
-    if isinstance(node, list):
-        return [
-            _strip_schema_annotations(item, keep_short_desc=keep_short_desc, depth=depth + 1)
-            for item in node
-        ]
-    if not isinstance(node, dict):
+    if depth > 32 or not isinstance(node, dict):
         return node
     out: dict[str, Any] = {}
     for key, value in node.items():
@@ -731,15 +749,50 @@ def _strip_schema_annotations(node: Any, *, keep_short_desc: bool, depth: int = 
             # Keys inside properties/$defs/definitions are user property or def names,
             # never schema annotation keywords; preserve every key verbatim.
             out[key] = {
-                sub_key: _strip_schema_annotations(
-                    sub_val, keep_short_desc=keep_short_desc, depth=depth + 1
+                sub_key: (
+                    _strip_schema_annotations(sub_val, keep_short_desc=keep_short_desc, depth=depth + 1)
+                    if isinstance(sub_val, dict)
+                    else sub_val
                 )
                 for sub_key, sub_val in value.items()
             }
             continue
-        out[key] = _strip_schema_annotations(
-            value, keep_short_desc=keep_short_desc, depth=depth + 1
-        )
+        if key == "dependencies" and isinstance(value, dict):
+            # Draft-07 dependencies values are either property-name lists (literal) or subschemas (dict).
+            out[key] = {
+                sub_key: (
+                    _strip_schema_annotations(sub_val, keep_short_desc=keep_short_desc, depth=depth + 1)
+                    if isinstance(sub_val, dict)
+                    else sub_val
+                )
+                for sub_key, sub_val in value.items()
+            }
+            continue
+        if key in _SCHEMA_SINGLE_SUBSCHEMA_KEYS:
+            if isinstance(value, dict):
+                out[key] = _strip_schema_annotations(value, keep_short_desc=keep_short_desc, depth=depth + 1)
+            elif key == "items" and isinstance(value, list):
+                # Draft-07 tuple-style items is a list of subschemas.
+                out[key] = [
+                    _strip_schema_annotations(item, keep_short_desc=keep_short_desc, depth=depth + 1)
+                    if isinstance(item, dict)
+                    else item
+                    for item in value
+                ]
+            else:
+                out[key] = value
+            continue
+        if key in _SCHEMA_LIST_SUBSCHEMA_KEYS and isinstance(value, list):
+            out[key] = [
+                _strip_schema_annotations(item, keep_short_desc=keep_short_desc, depth=depth + 1)
+                if isinstance(item, dict)
+                else item
+                for item in value
+            ]
+            continue
+        # Literal-valued keywords (const, enum, required, type, numeric/string bounds, etc.)
+        # are preserved verbatim.
+        out[key] = value
     return out
 
 

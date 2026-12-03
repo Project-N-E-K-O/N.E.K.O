@@ -197,6 +197,7 @@ def _fsync_parent(path: Path) -> None:
         finally:
             os.close(dir_fd)
     except OSError:
+        # Best-effort directory metadata sync; some virtual filesystems reject fsync on dirs.
         pass
 
 
@@ -277,6 +278,7 @@ def compress_transcript(
             try:
                 os.utime(archived, ns=(st.st_atime_ns, st.st_mtime_ns))
             except OSError:
+                # Best-effort timestamp preservation; archive contents are already durable.
                 pass
             _fsync_parent(archived)
             size_after = int(archived.lstat().st_size)
@@ -288,6 +290,7 @@ def compress_transcript(
                 try:
                     tmp_path.unlink(missing_ok=True)
                 except OSError:
+                    # Best-effort temp file cleanup on failure path.
                     pass
 
 
@@ -346,6 +349,7 @@ def decompress_transcript(
             try:
                 os.utime(plain, ns=(st.st_atime_ns, st.st_mtime_ns))
             except OSError:
+                # Best-effort timestamp preservation; restored plain transcript is already durable.
                 pass
             _fsync_parent(plain)
             archived.unlink(missing_ok=True)
@@ -356,4 +360,5 @@ def decompress_transcript(
                 try:
                     tmp_path.unlink(missing_ok=True)
                 except OSError:
+                    # Best-effort temp file cleanup on failure path.
                     pass

@@ -12,10 +12,9 @@ import pytest
 from config.nekopower_settings import (
     GATEWAY_MCP_NAMESPACE_SUMMARY_MAX_TOKENS,
     GATEWAY_MCP_TOOL_SCHEMA_MAX_BYTES,
-    GATEWAY_MCP_TOTAL_SCHEMA_MAX_BYTES,
 )
-from nekopower.host.capabilities import Capability, KIND_MCP_TOOL, MCP_ADAPTER_PLUGIN_ID, gateway_tool_name
-from nekopower.host.gateway import CALL_TOOL, SEARCH_TOOL, _cap_mcp_input_schema
+from nekopower.host.capabilities import KIND_MCP_TOOL, MCP_ADAPTER_PLUGIN_ID
+from nekopower.host.gateway import SEARCH_TOOL, _cap_mcp_input_schema
 from nekopower.host.paths import HostPaths
 from nekopower.host.space import (
     TaskAgentSpace,
@@ -402,3 +401,97 @@ async def test_guide_import_strict_kind_batch_resilience_and_pruned_references(t
     assert res2["count"] == 1
     assert res2["imported"][0]["id"] == imported_entry.id
     assert res2["imported"][0]["created"] is False
+
+
+def test_cap_mcp_input_schema_preserves_const_and_enum_literal_objects():
+    """Compacting an oversized schema must preserve literal objects inside ``const`` and ``enum`` verbatim."""
+    schema = {
+        "type": "object",
+        "description": "Long top-level description " + ("D" * 1200),
+        "required": ["config", "mode"],
+        "properties": {
+            "config": {
+                "type": "object",
+                "description": "Config selector " + ("C" * 300),
+                "const": {"default": "prod", "description": "literal const field"},
+            },
+            "mode": {
+                "enum": [
+                    {"default": True, "title": "literal enum title"},
+                    {"default": False, "examples": ["keep"]},
+                ]
+            },
+            "nested": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": {"type": "string", "title": "strip me", "description": "nested desc"},
+                },
+            },
+        },
+    }
+    capped, mode = _cap_mcp_input_schema(schema, max_bytes=900)
+    assert mode == "compacted"
+    assert capped is not None
+    assert capped["required"] == ["config", "mode"]
+    assert capped["properties"]["config"]["const"] == {
+        "default": "prod",
+        "description": "literal const field",
+    }
+    assert capped["properties"]["mode"]["enum"] == [
+        {"default": True, "title": "literal enum title"},
+        {"default": False, "examples": ["keep"]},
+    ]
+    assert capped["properties"]["nested"]["required"] == ["id"]
+    assert "title" not in capped["properties"]["nested"]["properties"]["id"]
+
+
+@pytest.mark.asyncio
+async def test_file_entry_strict_kind_rechecks_type_on_write(tmp_path, monkeypatch):
+    """When an entry's frontmatter ``type`` flips before write, ``strict_kind=True`` refuses to append into it."""
+    from nekopower.host.space.models import SpaceError
+
+    paths = HostPaths(tmp_path / "nekopower")
+    space = TaskAgentSpace(paths.space)
+    ref_entry, _ = await space.file_entry(
+        None, title="Release Guide", content="Initial reference step.", kind="reference"
+    )
+    ref_path = space._paths().memory_dir(None) / f"{ref_entry.id}.md"
+    assert ref_path.is_file()
+
+    # Simulate a concurrent edit changing the file's type from reference -> lesson right before _edit_text runs.
+    real_edit_text = space._edit_text
+    flipped = [False]
+
+    def _flip_once(path, fn):
+        if not flipped[0] and path == ref_path:
+            flipped[0] = True
+            raw = path.read_text(encoding="utf-8")
+            path.write_text(raw.replace("type: reference", "type: lesson"), encoding="utf-8")
+        return real_edit_text(path, fn)
+
+    monkeypatch.setattr(space, "_edit_text", _flip_once)
+
+    # Auto-selected target (into=None): re-selects / creates a new reference without touching the flipped lesson.
+    new_entry, created = await space.file_entry(
+        None,
+        title="Release Guide",
+        content="New reference procedure.",
+        kind="reference",
+        strict_kind=True,
+    )
+    assert created is True
+    assert new_entry.id != ref_entry.id
+    assert new_entry.type == "reference"
+    assert "New reference procedure." not in ref_path.read_text(encoding="utf-8")
+
+    # Explicit target (into=ref_entry): rejects with SpaceError rather than appending into wrong kind.
+    with pytest.raises(SpaceError, match="entry type changed"):
+        space._file_entry(
+            None,
+            title="Release Guide",
+            content="Should be rejected.",
+            kind="reference",
+            into=ref_entry,
+            strict_kind=True,
+        )

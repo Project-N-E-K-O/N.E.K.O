@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 from nekopower.host import call_audit
 from nekopower.host.ledger import ACTIVE_STATUSES, Commission, Ledger
-from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME, TRANSCRIPT_NAMES
+from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS
 from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH
 

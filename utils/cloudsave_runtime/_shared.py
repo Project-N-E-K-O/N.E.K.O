@@ -61,9 +61,11 @@ CLOUDSAVE_DISABLED_LOCAL_STATE_UNAVAILABLE = "local_state_unavailable"
 # - Hold back propagating sudden local disappearances of managed memory files
 #   for 30s so transient antivirus/editor temp-replace glitches never erase cloud copies.
 # - Trip a circuit-breaker before propagating mass deletions exceeding the per-sync
-#   file quota or dropping >= 50% of untombstoned characters in a single sync.
+#   file quota (set above len(MANAGED_MEMORY_FILENAMES) so one character's files
+#   cannot falsely trip it) or dropping >= 50% of untombstoned, non-renamed characters
+#   in a single sync.
 CLOUDSAVE_DELETE_GRACE_SECONDS = 30.0
-CLOUDSAVE_MAX_DELETES_PER_SYNC = 8
+CLOUDSAVE_MAX_DELETES_PER_SYNC = 24
 CLOUDSAVE_MAX_CHARACTER_DELETE_RATIO = 0.5
 
 

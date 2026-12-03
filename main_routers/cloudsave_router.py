@@ -380,7 +380,12 @@ def _local_character_exists(config_manager, character_name: str) -> bool:
 def _operation_error_status_code(exc: CloudsaveOperationError, *, action: str) -> int:
     if exc.code in {"LOCAL_CHARACTER_NOT_FOUND", "CLOUD_CHARACTER_NOT_FOUND"}:
         return 404
-    if exc.code in {"LOCAL_CHARACTER_EXISTS", "CLOUD_CHARACTER_EXISTS", "CLOUDSAVE_WRITE_FENCE_ACTIVE"}:
+    if exc.code in {
+        "LOCAL_CHARACTER_EXISTS",
+        "CLOUD_CHARACTER_EXISTS",
+        "CLOUDSAVE_WRITE_FENCE_ACTIVE",
+        "CLOUDSAVE_DELETE_QUOTA_EXCEEDED",
+    }:
         return 409
     if exc.code == "NAME_AUDIT_FAILED":
         return 400
@@ -488,6 +493,17 @@ async def post_cloudsave_character_upload(name: str, request: Request):
             message_params={"parameter": "overwrite"},
         )
     overwrite = overwrite_val
+    allow_bulk_delete_val = (body or {}).get("allow_bulk_delete", False)
+    if not isinstance(allow_bulk_delete_val, bool):
+        return _cloudsave_error_response(
+            "INVALID_PARAMETER",
+            "Invalid parameter: allow_bulk_delete must be boolean.",
+            status_code=400,
+            character_name=name,
+            message_key="cloudsave.error.invalidBooleanParameter",
+            message_params={"parameter": "allow_bulk_delete"},
+        )
+    allow_bulk_delete = allow_bulk_delete_val
 
     try:
         result, export_cancelled = await _await_thread_call_to_completion(
@@ -495,6 +511,7 @@ async def post_cloudsave_character_upload(name: str, request: Request):
             config_manager,
             name,
             overwrite=overwrite,
+            allow_bulk_delete=allow_bulk_delete,
         )
     except MaintenanceModeError as exc:
         return _maintenance_mode_error_response(exc, character_name=name)
@@ -504,6 +521,7 @@ async def post_cloudsave_character_upload(name: str, request: Request):
             str(exc),
             status_code=_operation_error_status_code(exc, action="upload"),
             character_name=name,
+            extra={"details": exc.details} if getattr(exc, "details", None) else None,
         )
     except Exception as exc:
         logger.exception("云存档上传失败: %s", name)

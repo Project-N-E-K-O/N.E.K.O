@@ -398,6 +398,8 @@ class SpeakerTrustMixin:
                             target=f"memory/{name}/facts_archive.json",
                         )
 
+                    from utils.cloudsave_runtime import MaintenanceModeError
+
                     try:
                         rewrite_fact_archive_sync(
                             self._character_dir(name),
@@ -407,6 +409,8 @@ class SpeakerTrustMixin:
                             legacy_path=archive_path,
                             write_fn=_facts_facade.atomic_write_json,
                         )
+                    except MaintenanceModeError:
+                        raise
                     except RuntimeError as exc:
                         raise RuntimeError(
                             f"facts_archive unreadable during trust persist: {exc}"

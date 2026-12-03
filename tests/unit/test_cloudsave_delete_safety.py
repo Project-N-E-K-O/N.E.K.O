@@ -237,3 +237,150 @@ def test_cloudsave_import_shard_dir_cleanup_does_not_affect_character_named_fact
         assert get_recent_pending_unlocked(other_char_recent) == [{"role": "user", "content": "keep me"}]
     finally:
         set_recent_pending_unlocked(other_char_recent, [])
+
+
+@pytest.mark.unit
+def test_cloudsave_character_rename_exempt_from_delete_safety_net(tmp_path):
+    """Renaming a character while keeping its ``character_uid`` never trips the delete circuit-breaker."""
+    import shutil
+    from utils.cloudsave_runtime._shared import MANAGED_MEMORY_FILENAMES
+    from utils.config_manager.reserved_schema import assign_new_character_uid
+
+    cm = _make_config_manager(tmp_path)
+    _write_runtime_state(cm, character_name="Alice")
+    chars = cm.load_characters()
+    chars["猫娘"]["Bob"] = {
+        "昵称": "Bob",
+        "档案": "friend",
+    }
+    assign_new_character_uid(chars["猫娘"]["Alice"])
+    assign_new_character_uid(chars["猫娘"]["Bob"])
+    cm.save_characters(chars, bypass_write_fence=True)
+
+    bob_mem = Path(cm.memory_dir) / "Bob"
+    bob_mem.mkdir(parents=True, exist_ok=True)
+    # Populate 12 managed memory files (> old quota of 8) to exercise both character-ratio and per-sync limits.
+    for fname in list(MANAGED_MEMORY_FILENAMES)[:12]:
+        (bob_mem / fname).write_text("[]", encoding="utf-8")
+
+    now = [6000.0]
+    cloudsave_runtime.export_local_cloudsave_snapshot(cm, now_fn=lambda: now[0])
+    assert (cm.cloudsave_dir / "memory" / "Bob" / "facts.json").is_file()
+
+    # Rename Bob -> Bobby (preserving character_uid, NO tombstone written, matching characters_router/crud.py).
+    chars2 = cm.load_characters()
+    bob_payload = chars2["猫娘"].pop("Bob")
+    bob_payload["昵称"] = "Bobby"
+    chars2["猫娘"]["Bobby"] = bob_payload
+    cm.save_characters(chars2, bypass_write_fence=True)
+    shutil.move(str(bob_mem), str(Path(cm.memory_dir) / "Bobby"))
+
+    now[0] = 6005.0
+    result = cloudsave_runtime.export_local_cloudsave_snapshot(cm, now_fn=lambda: now[0])
+    assert result["deferred_deletions"] == []
+    assert not (cm.cloudsave_dir / "memory" / "Bob").exists()
+    assert (cm.cloudsave_dir / "memory" / "Bobby" / "facts.json").is_file()
+
+
+@pytest.mark.unit
+def test_cloudsave_quota_block_persists_reappeared_timer_reset(tmp_path):
+    """When quota rejection aborts an export, reappeared files still persist their grace-timer reset."""
+    cm = _make_config_manager(tmp_path)
+    _write_runtime_state(cm, character_name="Kira")
+    mem_dir = Path(cm.memory_dir) / "Kira"
+    managed = ("facts.json", "persona.json", "reflections.json")
+    for fname in managed:
+        (mem_dir / fname).write_text("[]", encoding="utf-8")
+
+    now = [7000.0]
+    cloudsave_runtime.export_local_cloudsave_snapshot(cm, now_fn=lambda: now[0])
+
+    # All 3 disappear at t=7100 -> all 3 enter pending_local_deletions.
+    for fname in managed:
+        (mem_dir / fname).unlink()
+    now[0] = 7100.0
+    cloudsave_runtime.export_local_cloudsave_snapshot(cm, max_deletes_per_sync=1, now_fn=lambda: now[0])
+
+    # At t=7140 (past 30s grace), facts.json reappears while persona & reflections remain missing (2 > quota 1).
+    (mem_dir / "facts.json").write_text("[]", encoding="utf-8")
+    now[0] = 7140.0
+    with pytest.raises(CloudsaveOperationError) as exc_info:
+        cloudsave_runtime.export_local_cloudsave_snapshot(cm, max_deletes_per_sync=1, now_fn=lambda: now[0])
+    assert exc_info.value.code == "CLOUDSAVE_DELETE_QUOTA_EXCEEDED"
+
+    # Reconciled state on disk must clear facts.json while retaining the unexecuted expired timers.
+    pending_after_block = cm.load_cloudsave_local_state().get("pending_local_deletions", {})
+    assert "memory/Kira/facts.json" not in pending_after_block
+    assert pending_after_block.get("memory/Kira/persona.json") == 7100.0
+    assert pending_after_block.get("memory/Kira/reflections.json") == 7100.0
+
+    # At t=7141, restore persona & reflections and delete facts.json again -> facts.json gets a fresh 30s grace!
+    (mem_dir / "persona.json").write_text("[]", encoding="utf-8")
+    (mem_dir / "reflections.json").write_text("[]", encoding="utf-8")
+    (mem_dir / "facts.json").unlink()
+    now[0] = 7141.0
+    res = cloudsave_runtime.export_local_cloudsave_snapshot(cm, max_deletes_per_sync=1, now_fn=lambda: now[0])
+    assert "memory/Kira/facts.json" in res["deferred_deletions"]
+    assert (cm.cloudsave_dir / "memory" / "Kira" / "facts.json").is_file()
+
+
+@pytest.mark.unit
+def test_cloudsave_router_upload_maps_quota_exceeded_409_and_allow_bulk_delete(monkeypatch):
+    """Cloudsave upload endpoint validates ``allow_bulk_delete`` strictly and maps quota blocks to HTTP 409."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from main_routers import cloudsave_router as router_mod
+
+    captured: dict[str, object] = {}
+
+    def _fake_export(cm, character_name, *, overwrite=False, allow_bulk_delete=False):
+        captured["character_name"] = character_name
+        captured["overwrite"] = overwrite
+        captured["allow_bulk_delete"] = allow_bulk_delete
+        if not allow_bulk_delete:
+            raise CloudsaveOperationError(
+                "CLOUDSAVE_DELETE_QUOTA_EXCEEDED",
+                "too many deletions",
+                character_name=character_name,
+                details={"delete_count": 5, "max_deletes_per_sync": 2},
+            )
+        return {"character_name": character_name, "sequence_number": 2, "detail": None, "meta": {}}
+
+    async def _no_enrich(payload):
+        return payload
+
+    monkeypatch.setattr(router_mod, "export_cloudsave_character_unit", _fake_export)
+    monkeypatch.setattr(router_mod, "get_config_manager", lambda: object())
+    monkeypatch.setattr(router_mod, "is_cloudsave_provider_available", lambda _cm: True)
+    monkeypatch.setattr(router_mod, "_build_steam_autocloud_payload", lambda _cm: {})
+    monkeypatch.setattr(router_mod, "_enrich_cloudsave_payload_with_workshop_status", _no_enrich)
+
+    app = FastAPI()
+    app.include_router(router_mod.router)
+    client = TestClient(app)
+
+    # Non-boolean allow_bulk_delete is rejected with HTTP 400.
+    bad = client.post(
+        "/api/cloudsave/character/Alice/upload",
+        json={"overwrite": True, "allow_bulk_delete": "true"},
+    )
+    assert bad.status_code == 400
+
+    # Quota exceeded maps to HTTP 409 with structured details.
+    blocked = client.post(
+        "/api/cloudsave/character/Alice/upload",
+        json={"overwrite": True},
+    )
+    assert blocked.status_code == 409
+    body = blocked.json()
+    assert body["code"] == "CLOUDSAVE_DELETE_QUOTA_EXCEEDED"
+    assert body["details"]["delete_count"] == 5
+
+    # Explicit allow_bulk_delete=True passes through cleanly.
+    ok = client.post(
+        "/api/cloudsave/character/Alice/upload",
+        json={"overwrite": True, "allow_bulk_delete": True},
+    )
+    assert ok.status_code == 200
+    assert captured["allow_bulk_delete"] is True

@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import gzip
-import json
 import os
 import time
 from pathlib import Path
@@ -221,3 +220,43 @@ def test_compress_transcript_skips_files_exceeding_recovery_cap(tmp_path):
     assert plain_path.is_file()
     assert plain_path.read_bytes() == raw
     assert not (session_dir / TRANSCRIPT_ARCHIVE_NAME).exists()
+
+
+@pytest.mark.asyncio
+async def test_service_transcript_reresolves_when_gz_swapped_to_plain(tmp_path, monkeypatch):
+    """If ``.jsonl.gz`` is decompressed & unlinked between resolve and stat, ``service.transcript`` re-resolves to plain."""
+    from nekopower.runtime import transcript_io
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+    from tests.unit.nekopower.plugin_server_fake import FakePluginServer
+
+    server = FakePluginServer.install(monkeypatch)
+    host = make_host(tmp_path, server, decision_llm=FakeDecisionLLM())
+    try:
+        sess = await host.ledger.create_session(
+            kind="project", project="swap-demo", lanlan_name="Lan", workdir=str(tmp_path)
+        )
+        session_dir = host.task_agents.session_dir_of(sess)
+        _write_sample_transcript(session_dir, repeat=3)
+        assert compress_transcript(session_dir) is not None
+        gz_path = session_dir / TRANSCRIPT_ARCHIVE_NAME
+        assert gz_path.is_file()
+
+        real_resolve = transcript_io.resolve_transcript_path
+        swapped = [False]
+
+        def _swap_on_first_resolve(sdir: Path):
+            res = real_resolve(sdir)
+            if not swapped[0] and res == gz_path:
+                swapped[0] = True
+                # Immediately decompress & unlink .gz after returning stale gz_path to simulate concurrent reopen.
+                decompress_transcript(sdir)
+            return res
+
+        monkeypatch.setattr(transcript_io, "resolve_transcript_path", _swap_on_first_resolve)
+        page = await host.transcript(sess.id)
+        assert page is not None
+        assert page["readable"] is True
+        assert len(page["entries"]) > 0
+        assert swapped[0] is True
+    finally:
+        await host.shutdown()

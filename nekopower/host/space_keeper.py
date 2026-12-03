@@ -68,7 +68,6 @@ from nekopower.host.ledger import ACTIVE_STATUSES, CARD_FIELDS, ENDED_STATUSES, 
 from nekopower.host.paths import (
     DEFAULT_PROJECT,
     SYSTEM_SNAPSHOT_NAME,
-    TRANSCRIPT_ARCHIVE_NAME,
     TRANSCRIPT_NAME,
     TRANSCRIPT_NAMES,
     safe_segment,

@@ -292,7 +292,8 @@ def test_load_facts_strict_merges_archive_identities_before_cold_filter(tmp_path
     strict_with_stubs = fs.load_facts_strict(name, include_archive=True, include_cold_stubs=True)
     assert len(strict_with_stubs) == 1
     assert strict_with_stubs[0]["id"] == "f1"
-    assert "text" not in strict_with_stubs[0] or strict_with_stubs[0].get("arbitration_archived_at")
+    assert "text" not in strict_with_stubs[0]
+    assert strict_with_stubs[0].get("arbitration_archived_at") == "2026-12-01T00:00:00"
 
 
 @pytest.mark.asyncio
@@ -326,3 +327,242 @@ async def test_memory_browser_snapshot_backs_up_and_restores_fact_archive_shards
     await arestore_snapshot("SnapChar", snap["snapshot_id"], memory_dir=memory_dir)
     restored_rows = read_fact_archive_sync(str(char_dir), strict=True)
     assert [row["id"] for row in restored_rows] == ["arch1"]
+
+
+def test_cloudsave_local_fingerprint_matches_cloud_after_fact_archive_sharding(tmp_path):
+    """After migrating ``facts_archive.json`` to shards, local and cloud fingerprints stay identical."""
+    import os
+    from tests.unit.test_cloudsave_runtime import _make_config_manager, _write_runtime_state
+    from utils import cloudsave_runtime
+
+    cm = _make_config_manager(tmp_path)
+    _write_runtime_state(cm, character_name="Mimi")
+    char_dir = Path(cm.memory_dir) / "Mimi"
+    legacy_flat = char_dir / "facts_archive.json"
+    if legacy_flat.exists():
+        legacy_flat.unlink()
+    append_fact_archive_sync(
+        str(char_dir),
+        [
+            _fact("a1", "first archived", archived_at="2026-10-01T10:00:00"),
+            _fact("a2", "second archived", archived_at="2026-10-02T10:00:00"),
+        ],
+        today=datetime(2026, 10, 2, 10, 0, 0),
+        identity_fn=_fact_scoped_identity,
+    )
+    assert not legacy_flat.exists()
+
+    cloudsave_runtime.export_local_cloudsave_snapshot(cm)
+    detail = cloudsave_runtime.build_cloudsave_character_detail(cm, "Mimi")
+    assert detail is not None
+    assert detail["local_summary"]["fingerprint"] == detail["cloud_summary"]["fingerprint"]
+    assert detail["item"]["relation_state"] == "matched"
+    prev_fp = detail["local_summary"]["fingerprint"]
+
+    # Appending a new shard updates both local fingerprint and updated_at_utc.
+    written = append_fact_archive_sync(
+        str(char_dir),
+        [_fact("a3", "third archived", archived_at="2026-10-03T10:00:00")],
+        today=datetime(2026, 10, 3, 10, 0, 0),
+        identity_fn=_fact_scoped_identity,
+    )
+    future_ts = os.path.getmtime(written[0]) + 120.0
+    os.utime(written[0], (future_ts, future_ts))
+    detail2 = cloudsave_runtime.build_cloudsave_character_detail(cm, "Mimi")
+    assert detail2 is not None
+    assert detail2["local_summary"]["fingerprint"] != prev_fp
+    assert detail2["local_summary"]["updated_at_utc"] > detail["local_summary"]["updated_at_utc"]
+
+
+def test_cloudsave_materialization_preserves_multi_subject_and_typed_ids(tmp_path):
+    """Cloudsave archive flattening preserves distinct subjects and int-vs-str fact IDs."""
+    from utils.cloudsave_runtime.staging import _materialize_facts_archive_bytes
+
+    char_dir = tmp_path / "MultiSubj"
+    char_dir.mkdir(parents=True)
+    rows = [
+        {"id": 1, "entity": "master", "text": "int id master"},
+        {"id": "1", "entity": "master", "text": "str id master"},
+        {
+            "id": "shared",
+            "entity": "master",
+            "subject_kind": "participant",
+            "subject_id": "alice",
+            "scope": "group:1",
+            "text": "alice fact",
+        },
+        {
+            "id": "shared",
+            "entity": "master",
+            "subject_kind": "participant",
+            "subject_id": "bob",
+            "scope": "group:1",
+            "text": "bob fact",
+        },
+    ]
+    append_fact_archive_sync(
+        str(char_dir),
+        rows,
+        today=datetime(2026, 11, 5, 10, 0, 0),
+        identity_fn=_fact_scoped_identity,
+    )
+    materialized = _materialize_facts_archive_bytes(char_dir)
+    assert materialized is not None
+    raw, _sources = materialized
+    flattened = json.loads(raw.decode("utf-8"))
+    assert len(flattened) == 4
+    texts = {row["text"] for row in flattened}
+    assert texts == {"int id master", "str id master", "alice fact", "bob fact"}
+
+
+@pytest.mark.asyncio
+async def test_hybrid_recall_archive_shards_do_not_thrash_pool_cache(tmp_path, monkeypatch):
+    """Many daily archive shards occupy one ``_POOL_CACHE`` slot and incrementally parse only modified shards."""
+    import os
+    from config.memory_settings import HYBRID_RECALL_POOL_CACHE_MAX_FILES
+    from memory import hybrid_recall
+
+    fs, _cm = _make_fact_store(tmp_path)
+    name = "LongHistory"
+    char_dir = Path(fs._character_dir(name))
+    char_dir.mkdir(parents=True, exist_ok=True)
+    shard_count = HYBRID_RECALL_POOL_CACHE_MAX_FILES + 6
+    for day_idx in range(shard_count):
+        day = datetime(2026, 1, 1 + day_idx, 9, 0, 0)
+        append_fact_archive_sync(
+            str(char_dir),
+            [_fact(f"f{day_idx}", f"historical fact number {day_idx}")],
+            today=day,
+            identity_fn=_fact_scoped_identity,
+        )
+
+    hybrid_recall._POOL_CACHE.clear()
+    hybrid_recall._ARCHIVE_SHARD_CACHE.clear()
+
+    read_calls: list[str] = []
+    real_json_load = hybrid_recall.json.load
+
+    def _counting_load(fh, *args, **kwargs):
+        read_calls.append(os.path.basename(getattr(fh, "name", "")))
+        return real_json_load(fh, *args, **kwargs)
+
+    monkeypatch.setattr(hybrid_recall.json, "load", _counting_load)
+
+    # First load reads all shards once and occupies exactly 1 composite slot in _POOL_CACHE.
+    rows1 = await hybrid_recall._aload_archive_facts(fs, name)
+    assert len(rows1) == shard_count
+    assert len(hybrid_recall._POOL_CACHE) == 1
+    assert len(read_calls) == shard_count
+
+    # Second warm load parses zero shard files.
+    read_calls.clear()
+    rows2 = await hybrid_recall._aload_archive_facts(fs, name)
+    assert len(rows2) == shard_count
+    assert read_calls == []
+
+    # Appending to a new today shard re-parses ONLY that 1 new shard file.
+    append_fact_archive_sync(
+        str(char_dir),
+        [_fact("f_new", "brand new archived fact today")],
+        today=datetime(2026, 2, 1, 12, 0, 0),
+        identity_fn=_fact_scoped_identity,
+    )
+    read_calls.clear()
+    rows3 = await hybrid_recall._aload_archive_facts(fs, name)
+    assert len(rows3) == shard_count + 1
+    assert len(read_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_manual_forget_and_merge_write_to_shards_and_rollback_cleanly(tmp_path, monkeypatch):
+    """Manual forget/merge write to ``fact_archive/`` shards, never recreate flat ``facts_archive.json``, and roll back cleanly."""
+    fs, _cm = _make_fact_store(tmp_path)
+    name = "ManualShard"
+    char_dir = Path(fs._character_dir(name))
+    char_dir.mkdir(parents=True, exist_ok=True)
+    fs._facts[name] = [
+        _fact("f_forget", "forget me", absorbed=False),
+        _fact("f_keep", "likes tea", absorbed=False),
+        _fact("f_drop", "also likes tea", absorbed=False),
+    ]
+    fs.save_facts(name)
+    legacy_flat = char_dir / "facts_archive.json"
+    assert not legacy_flat.exists()
+
+    assert await fs.aarchive_fact_manual(name, "f_forget") is True
+    assert not legacy_flat.exists()
+    archived_after_forget = read_fact_archive_sync(str(char_dir), strict=True)
+    assert [r["id"] for r in archived_after_forget] == ["f_forget"]
+
+    # Simulate save_facts failure during amerge_facts_manual -> today's shard rolls back cleanly.
+    real_save_facts = fs.save_facts
+
+    def _boom_save(char_name, *, _fact_lock_held=False):
+        raise OSError("injected disk error")
+
+    monkeypatch.setattr(fs, "save_facts", _boom_save)
+    with pytest.raises(OSError, match="injected disk error"):
+        await fs.amerge_facts_manual(name, "f_keep", "f_drop", "merged tea preference")
+    assert not legacy_flat.exists()
+    archived_after_rollback = read_fact_archive_sync(str(char_dir), strict=True)
+    assert [r["id"] for r in archived_after_rollback] == ["f_forget"]
+    assert {r["id"] for r in fs.load_facts(name)} == {"f_keep", "f_drop"}
+
+    # Restore save_facts and succeed.
+    monkeypatch.setattr(fs, "save_facts", real_save_facts)
+    merged = await fs.amerge_facts_manual(name, "f_keep", "f_drop", "merged tea preference")
+    assert merged is not None and merged["text"] == "merged tea preference"
+    assert not legacy_flat.exists()
+    archived_after_merge = read_fact_archive_sync(str(char_dir), strict=True)
+    assert {r["id"] for r in archived_after_merge} == {"f_forget", "f_drop"}
+
+
+@pytest.mark.asyncio
+async def test_speaker_trust_reraises_maintenance_mode_error_verbatim(tmp_path, monkeypatch):
+    """``speaker_trust`` archive rewrite propagates ``MaintenanceModeError`` instead of wrapping it."""
+    import memory.facts as facts_pkg
+    from utils.cloudsave_runtime import MaintenanceModeError
+
+    fs, _cm = _make_fact_store(tmp_path)
+    name = "MaintChar"
+    char_dir = Path(fs._character_dir(name))
+    char_dir.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(str(char_dir / "facts.json"), [], indent=2, ensure_ascii=False)
+    append_fact_archive_sync(
+        str(char_dir),
+        [
+            {
+                "id": "arch1",
+                "entity": "master",
+                "text": "old note",
+                "speaker_id": "qq:12345",
+                "subject_kind": "group_participant",
+                "subject_id": "qq:g1:12345",
+                "scope": "group:qq:g1",
+            }
+        ],
+        today=datetime(2026, 12, 1, 9, 0, 0),
+        identity_fn=_fact_scoped_identity,
+    )
+
+    def _raise_maint(*args, **kwargs):
+        raise MaintenanceModeError("cloudsave busy")
+
+    monkeypatch.setattr(facts_pkg, "assert_cloudsave_writable", _raise_maint)
+    with pytest.raises(MaintenanceModeError, match="cloudsave busy"):
+        await fs.apersist_speaker_trust_events(
+            name,
+            [
+                {
+                    "kind": "confirmation",
+                    "speaker_id": "qq:12345",
+                    "source_speaker_id": "qq:12345",
+                    "source_fact_id": "arch1",
+                    "source_subject_kind": "group_participant",
+                    "source_subject_id": "qq:g1:12345",
+                    "source_scope": "group:qq:g1",
+                    "event_id": "ev-1",
+                    "observation_id": "obs-1",
+                }
+            ],
+        )

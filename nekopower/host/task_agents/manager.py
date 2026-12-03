@@ -7063,7 +7063,7 @@ class TaskAgentManager(
                         logger.warning("recording side-ask usage failed: %s", res)
             await self._caught_up()
 
-        async def _check_and_charge_request() -> str | None:
+        async def _check_and_charge_request(*, charge: bool = True) -> str | None:
             if self._closed:
                 from nekopower.host.service import HostShuttingDown
 
@@ -7095,7 +7095,7 @@ class TaskAgentManager(
                 if getattr(self, "_quota_check", None) is not None:
                     if await self._check_shared_free_quota_blocked(usage_key):
                         return "daily free quota exhausted"
-                if self._meter is not None:
+                if charge and self._meter is not None:
                     req_checked_at = self._ledger._clock()
                     deny_epoch = int(getattr(self, "_quota_deny_epoch", 0))
                     metered_ok = False
@@ -7116,11 +7116,11 @@ class TaskAgentManager(
                             return "daily free quota exhausted"
             return None
 
-        # Pre-flight check & first-turn request charge before forking or opening a session.
-        denied_reason = await _check_and_charge_request()
+        # Pre-flight read-only budget/quota check before allocating tempdir or copying records.
+        # Actual free-request metering happens only after the forked session opens cleanly.
+        denied_reason = await _check_and_charge_request(charge=False)
         if denied_reason is not None:
             raise RuntimeError(denied_reason)
-        prepaid_requests = 1
 
         async def _side_ask_budget(_fork_sid: str, payload: dict[str, Any]) -> dict[str, Any]:
             nonlocal prepaid_requests, budget_stop_reason
@@ -7175,9 +7175,13 @@ class TaskAgentManager(
                 turn_limit = 1
                 head_tag = "side_ask_notools"
 
+            resolved_workdir = Path(self._workdir_of(kept, source_dir))
+            if not kept.workdir and not resolved_workdir.is_dir():
+                resolved_workdir = source_dir
+
             spec = TaskAgentSpec(
                 session_id=f"sideask-{ask_id[:12]}",
-                workdir=kept.workdir or str(source_dir),
+                workdir=str(resolved_workdir),
                 session_dir=str(temp_dir),
                 model=model_cfg,
                 head_of=head_tag,
@@ -7228,6 +7232,11 @@ class TaskAgentManager(
                 _emit,
                 model=model_override,
             )
+            # Charge the first turn only once the temp fork & session are ready to prompt.
+            denied_reason = await _check_and_charge_request(charge=True)
+            if denied_reason is not None:
+                raise RuntimeError(denied_reason)
+            prepaid_requests = 1
             framed = (
                 f"{texts.SIDE_CONVERSATION_BOUNDARY}\n\n"
                 f"User side question:\n{cleaned}"

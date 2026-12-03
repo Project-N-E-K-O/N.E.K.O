@@ -1034,12 +1034,21 @@ class NekoPowerHost:
 
             session_dir = Path(self.task_agents.session_dir_of(kept))
             logical_path = session_dir / TRANSCRIPT_NAME
+            written = False
             held = False
             try:
-                resolved = resolve_transcript_path(session_dir) or logical_path
-                written = resolved.stat().st_size > 0
-            except FileNotFoundError:
-                written = False
+                # Re-resolve once if a concurrent reopen/compress swapped
+                # transcript.jsonl.gz <-> transcript.jsonl between resolve and stat.
+                for _ in range(2):
+                    resolved = resolve_transcript_path(session_dir)
+                    if resolved is None:
+                        written = False
+                        break
+                    try:
+                        written = resolved.stat().st_size > 0
+                        break
+                    except FileNotFoundError:
+                        continue
             except OSError:
                 # There, and not to be looked at now: not the same as nothing said.
                 written, held = False, True

@@ -643,22 +643,29 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         directory = paths.memory_dir(project)
         today = _date(self._clock())
         since, last = dated if dated is not None else ("", "")
-        if into is not None:
-            existing: Entry | None = into
-        else:
-            existing = (
-                None
-                if pending
-                else self._same_topic(
-                    directory,
-                    project,
-                    title,
-                    kind=kind,
-                    strict_kind=strict_kind,
-                    exclude_ids=exclude_topic_ids,
+        class _StrictKindMismatch(Exception):
+            pass
+
+        skipped_ids: set[str] = set(exclude_topic_ids)
+        wanted_entry_type = _entry_type(kind)
+        while True:
+            if into is not None:
+                existing: Entry | None = into
+            else:
+                existing = (
+                    None
+                    if pending
+                    else self._same_topic(
+                        directory,
+                        project,
+                        title,
+                        kind=kind,
+                        strict_kind=strict_kind,
+                        exclude_ids=skipped_ids,
+                    )
                 )
-            )
-        if existing is not None:
+            if existing is None:
+                break
             path = directory / f"{existing.id}.md"
 
             fresh_text: list[bool] = []
@@ -670,6 +677,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 # with is told (below).
                 at_write.clear()
                 document = _parse_document(text)
+                if strict_kind and _entry_type(document.get("type")) != wanted_entry_type:
+                    raise _StrictKindMismatch(existing.id)
                 fresh = not _said_already(document, content)
                 if must_say and (
                     fresh
@@ -772,26 +781,32 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             # What was told of the files the entry rests on, as it was
             # read to be written.
             at_write: dict[str, bool | None] = {}
-            if as_marked is None:
-                self._edit_text(path, add)
-            else:
-                # Moved on only once written: a try that is made again (the
-                # file was touched, or saved over right after) compares with
-                # what was there before it, not with what it did not write.
-                base = as_marked[0]
-                results: list[str] = []
+            try:
+                if as_marked is None:
+                    self._edit_text(path, add)
+                else:
+                    # Moved on only once written: a try that is made again (the
+                    # file was touched, or saved over right after) compares with
+                    # what was there before it, not with what it did not write.
+                    base = as_marked[0]
+                    results: list[str] = []
 
-                def add_as_marked(text: str) -> str:
-                    results.clear()
-                    if _text_mark(text) != base:
-                        raise _NotMade(f"{existing.id} changed since it was looked over")
-                    result = add(text)
-                    results.append(_text_mark(result))
-                    return result
+                    def add_as_marked(text: str) -> str:
+                        results.clear()
+                        if _text_mark(text) != base:
+                            raise _NotMade(f"{existing.id} changed since it was looked over")
+                        result = add(text)
+                        results.append(_text_mark(result))
+                        return result
 
-                self._edit_text(path, add_as_marked)
-                if results:
-                    as_marked[0] = results[0]
+                    self._edit_text(path, add_as_marked)
+                    if results:
+                        as_marked[0] = results[0]
+            except _StrictKindMismatch:
+                if into is not None:
+                    raise SpaceError("entry type changed before write")
+                skipped_ids.add(existing.id)
+                continue
             if told is not None:
                 told.update(at_write)
             how = _ADDED if fresh_text and fresh_text[0] else _THERE

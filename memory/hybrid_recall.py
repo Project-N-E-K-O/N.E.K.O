@@ -895,7 +895,12 @@ def _rrf_fuse(
 # A lock would serialize recalls across groups for no correctness gain.
 
 # OrderedDict, not dict: eviction needs move_to_end / popitem(last=False).
-_POOL_CACHE: OrderedDict[str, tuple[tuple[int, int], list[dict]]] = OrderedDict()
+_POOL_CACHE: OrderedDict[str, tuple[object, list[dict]]] = OrderedDict()
+# Per-character shard sub-cache keyed by the character's logical archive cache key.
+# Bounded 1:1 with entries resident in _POOL_CACHE so a character with hundreds of
+# daily fact_archive/ shards occupies only ONE slot in the 9-file LRU and appending
+# to today's shard never re-parses unchanged historical shards.
+_ARCHIVE_SHARD_CACHE: dict[str, dict[str, tuple[tuple[int, int], list[dict]]]] = {}
 
 
 def _file_identity(path) -> tuple[int, int] | None:
@@ -945,6 +950,7 @@ async def _aload_pool_cached(path, aload_fn) -> list[dict]:
     _POOL_CACHE.move_to_end(path)
     while len(_POOL_CACHE) > HYBRID_RECALL_POOL_CACHE_MAX_FILES:
         evicted, _ = _POOL_CACHE.popitem(last=False)
+        _ARCHIVE_SHARD_CACHE.pop(evicted, None)
         logger.debug(
             "[hybrid_recall] pool cache 淘汰最久未用条目: %s", evicted,
         )
@@ -966,8 +972,15 @@ def _invalidate_pool_cache(path: str | None = None) -> None:
     _invalidate_token_cache()
     if path is None:
         _POOL_CACHE.clear()
+        _ARCHIVE_SHARD_CACHE.clear()
     else:
         _POOL_CACHE.pop(path, None)
+        _ARCHIVE_SHARD_CACHE.pop(path, None)
+        parent = os.path.dirname(path)
+        if os.path.basename(parent) == "fact_archive":
+            char_key = os.path.join(os.path.dirname(parent), "facts_archive.json")
+            _POOL_CACHE.pop(char_key, None)
+            _ARCHIVE_SHARD_CACHE.pop(char_key, None)
 
 
 # Every key the recall path reads off an archived fact, and who reads it.
@@ -1022,8 +1035,10 @@ async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
     """Load searchable archived facts (legacy ``facts_archive.json`` + ``fact_archive/`` shards).
 
     Returns ``[]`` on missing / parse error — archive miss is non-fatal for recall.
-    Each file/shard is cached independently by file identity (``_aload_pool_cached``)
-    so appending to today's shard never re-parses historical shards.
+    Stores one character-level composite entry in ``_POOL_CACHE`` (occupying a single
+    LRU slot regardless of shard count) backed by an incremental per-shard sub-cache
+    so warm recalls parse zero files and appending to today's shard only parses that
+    one shard without thrashing ``HYBRID_RECALL_POOL_CACHE_MAX_FILES``.
     """
     from memory.archive_shards import fact_archive_file_paths
     from memory.facts._shared import _fact_scoped_identity
@@ -1047,16 +1062,26 @@ async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
             "[hybrid_recall] %s: 列举 facts_archive 分片失败: %s", lanlan_name, exc,
         )
         return []
-    # Evict cached entries for deleted legacy flat files or removed shards under this character.
-    live_paths = set(paths)
-    shard_prefix = os.path.join(char_dir, "fact_archive") + os.sep
-    for cached_key in list(_POOL_CACHE):
-        if cached_key in live_paths:
-            continue
-        if cached_key == legacy_path or cached_key.startswith(shard_prefix):
-            _POOL_CACHE.pop(cached_key, None)
+
+    cache_key = legacy_path if isinstance(legacy_path, str) and legacy_path else None
     if not paths:
+        if cache_key is not None:
+            _POOL_CACHE.pop(cache_key, None)
+            _ARCHIVE_SHARD_CACHE.pop(cache_key, None)
         return []
+
+    def _stat_all() -> list[tuple[str, tuple[int, int] | None]]:
+        return [(file_path, _file_identity(file_path)) for file_path in paths]
+
+    file_identities = await asyncio.to_thread(_stat_all)
+    composite_identity = tuple(
+        (file_path, ident) for file_path, ident in file_identities if ident is not None
+    )
+    if cache_key is not None and composite_identity:
+        cached_pool = _POOL_CACHE.get(cache_key)
+        if cached_pool is not None and cached_pool[0] == composite_identity:
+            _POOL_CACHE.move_to_end(cache_key)
+            return cached_pool[1]
 
     def _make_reader(file_path: str):
         def _read_one() -> list[dict]:
@@ -1094,41 +1119,63 @@ async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
 
         return _aread_one
 
-    if len(paths) == 1:
-        try:
-            return await _aload_pool_cached(paths[0], _make_reader(paths[0]))
-        except FileNotFoundError:
-            return []
-        except (json.JSONDecodeError, OSError) as exc:
-            logger.warning(
-                "[hybrid_recall] %s: 加载 facts_archive 失败: %s", lanlan_name, exc,
-            )
-            return []
+    live_paths = set(paths)
+    shard_map = _ARCHIVE_SHARD_CACHE.setdefault(cache_key, {}) if cache_key is not None else {}
+    if cache_key is not None:
+        for stale_key in list(shard_map):
+            if stale_key not in live_paths:
+                shard_map.pop(stale_key, None)
 
-    combined: list[dict] = []
-    positions: dict[object, int] = {}
-    for file_path in paths:
+    chunks: list[list[dict]] = []
+    for file_path, ident in file_identities:
+        if cache_key is not None and ident is not None:
+            cached_shard = shard_map.get(file_path)
+            if cached_shard is not None and cached_shard[0] == ident:
+                chunks.append(cached_shard[1])
+                continue
         try:
-            chunk = await _aload_pool_cached(file_path, _make_reader(file_path))
+            chunk = await _make_reader(file_path)()
         except FileNotFoundError:
+            shard_map.pop(file_path, None)
             continue
         except (json.JSONDecodeError, OSError) as exc:
             logger.warning(
                 "[hybrid_recall] %s: 加载 facts_archive 分片失败 (%s): %s",
                 lanlan_name, os.path.basename(file_path), exc,
             )
+            shard_map.pop(file_path, None)
             continue
-        for row in chunk:
-            if not isinstance(row, dict):
+        if cache_key is not None and ident is not None:
+            shard_map[file_path] = (ident, chunk)
+        chunks.append(chunk)
+
+    if len(chunks) == 1:
+        combined = chunks[0]
+    else:
+        combined = []
+        positions: dict[object, int] = {}
+        for chunk in chunks:
+            for row in chunk:
+                if not isinstance(row, dict):
+                    combined.append(row)
+                    continue
+                ident = _fact_scoped_identity(row)
+                if ident is not None and ident in positions:
+                    combined[positions[ident]] = row
+                    continue
+                if ident is not None:
+                    positions[ident] = len(combined)
                 combined.append(row)
-                continue
-            ident = _fact_scoped_identity(row)
-            if ident is not None and ident in positions:
-                combined[positions[ident]] = row
-                continue
-            if ident is not None:
-                positions[ident] = len(combined)
-            combined.append(row)
+
+    if cache_key is not None and composite_identity:
+        _POOL_CACHE[cache_key] = (composite_identity, combined)
+        _POOL_CACHE.move_to_end(cache_key)
+        while len(_POOL_CACHE) > HYBRID_RECALL_POOL_CACHE_MAX_FILES:
+            evicted, _ = _POOL_CACHE.popitem(last=False)
+            _ARCHIVE_SHARD_CACHE.pop(evicted, None)
+            logger.debug(
+                "[hybrid_recall] pool cache 淘汰最久未用条目: %s", evicted,
+            )
     return combined
 
 

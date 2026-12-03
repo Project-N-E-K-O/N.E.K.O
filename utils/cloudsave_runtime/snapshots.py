@@ -47,6 +47,8 @@ from .staging import (
     _looks_like_sqlite_database,
     _normalize_tombstones_state,
     _run_sqlite_shadow_copy,
+    _list_fact_archive_shard_paths,
+    _materialize_facts_archive_bytes,
     _sha256_bytes,
     _sha256_file,
     _stage_json_file,
@@ -75,6 +77,11 @@ def _max_mtime_iso(paths: list[Path]) -> str:
 def _memory_file_hashes_from_root(root_dir: Path) -> dict[str, str]:
     hashes: dict[str, str] = {}
     for filename in MANAGED_MEMORY_FILENAMES:
+        if filename == "facts_archive.json":
+            materialized = _materialize_facts_archive_bytes(root_dir)
+            if materialized is not None:
+                hashes[filename] = _sha256_bytes(materialized[0])
+            continue
         path = root_dir / filename
         if path.is_file():
             hashes[filename] = _compute_managed_memory_file_hash(path)
@@ -259,6 +266,7 @@ def _build_local_character_snapshot(
     memory_hashes = _memory_file_hashes_from_root(memory_root)
     updated_paths = [characters_config_path]
     updated_paths.extend(memory_root / filename for filename in memory_hashes)
+    updated_paths.extend(_list_fact_archive_shard_paths(memory_root))
     return {
         "character_name": character_name,
         "display_name": str(character_payload.get("档案名") or character_name),

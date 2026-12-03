@@ -363,3 +363,85 @@ async def test_side_ask_console_rejects_non_bool_allow_tools_and_router_proxy_fo
     assert resp.status_code == 200
     assert captured["url"].endswith("/console/sessions/sess%2Fwith%20space/side_ask")
     assert captured["headers"] == {"X-CSRF-Token": AUTOSTART_CSRF_TOKEN}
+
+
+@pytest.mark.asyncio
+async def test_side_ask_relocated_workdir_and_deferred_free_quota_charge(monkeypatch, tmp_path):
+    """Side-ask resolves relocated session workdir via ``_workdir_of`` and does not charge free quota if fork fails."""
+    from types import SimpleNamespace
+
+    server = FakePluginServer.install(monkeypatch)
+    meter_calls: list[str] = []
+
+    async def _meter(key: str) -> bool:
+        meter_calls.append(key)
+        return True
+
+    host = make_host(tmp_path, server, decision_llm=FakeDecisionLLM())
+    host.task_agents._meter = _meter
+
+    async def _fake_session_model(_kept, *, record: bool = False):
+        return SimpleNamespace(
+            slot="",
+            model="fake-free",
+            ident="fake-free",
+            config={"model": "fake-free"},
+            fallback="",
+            tier="",
+            free=True,
+        )
+
+    monkeypatch.setattr(host.task_agents, "session_model", _fake_session_model)
+    try:
+        # 1) When session has no readable transcript, fork fails BEFORE free meter is charged.
+        empty_sess = await host.ledger.create_session(
+            kind="project", project="empty-proj", lanlan_name="Lan", workdir=str(tmp_path)
+        )
+        with pytest.raises(LookupError):
+            await host.task_agents.side_ask(empty_sess.id, "Anything yet?", allow_tools=False)
+        assert meter_calls == []
+
+        # 2) Relocated data folder: kept.workdir points to an old stale path inside old workspace,
+        # while session_dir_of points to the new relocated directory.
+        old_data = tmp_path / "old-data-root"
+        stale_workdir = old_data / "sessions" / "sess-moved" / "work"
+        sess = await host.ledger.create_session(
+            kind="project", project="moved-proj", lanlan_name="Lan", workdir=str(stale_workdir)
+        )
+        source_dir = host.task_agents.session_dir_of(sess)
+        source_dir.mkdir(parents=True, exist_ok=True)
+        u = MessageEntry(message=UserMessage(content="Where is the file?"))
+        a = MessageEntry(parent_id=u.id, message=AssistantMessage(content="Right here."))
+        (source_dir / TRANSCRIPT_NAME).write_text(
+            "".join(entry_to_json_line(item) for item in (u, a)), encoding="utf-8"
+        )
+
+        relocated_dir = tmp_path / "relocated-workdir"
+        relocated_dir.mkdir()
+        monkeypatch.setattr(
+            host.task_agents,
+            "_workdir_of",
+            lambda _kept, _src: str(relocated_dir),
+        )
+
+        observed_specs: list[Any] = []
+        from nekopower.runtime.session import TaskAgentSession
+
+        real_open = TaskAgentSession.open
+
+        async def _spy_open(spec, callbacks, emit, *, model=None):
+            observed_specs.append(spec)
+            return await real_open(spec, callbacks, emit, model=model)
+
+        monkeypatch.setattr(TaskAgentSession, "open", staticmethod(_spy_open))
+
+        fake_model = _CapturingFakeModel("Found relocated workdir.")
+        res = await host.task_agents.side_ask(
+            sess.id, "Check workdir", allow_tools=True, model_override=fake_model
+        )
+        assert res["answer"] == "Found relocated workdir."
+        assert len(observed_specs) == 1
+        assert Path(observed_specs[0].workdir) == relocated_dir
+        assert len(meter_calls) == 1
+    finally:
+        await host.shutdown()
