@@ -662,15 +662,21 @@ async def handle_self_settings_turn_check(
             res_key = str(res.get("setting_key") or extraction.setting_key or "")
             res_text = str(res.get("text") or "").strip()
             if status in ("applied", "rolled_back"):
-                _deliver_notice(
+                if _is_same_live_conversation(
+                    lanlan_name,
                     mgr,
-                    lanlan_name=lanlan_name,
-                    lang=norm_lang,
-                    text=texts["filed"].format(receipt=res_text),
-                    delivery_mode="passive",
-                    reason="filed",
-                    event_id=resolved_event_id,
-                )
+                    conversation_id,
+                    session_manager_getter=resolve_mgr,
+                ):
+                    _deliver_notice(
+                        mgr,
+                        lanlan_name=lanlan_name,
+                        lang=norm_lang,
+                        text=texts["filed"].format(receipt=res_text),
+                        delivery_mode="passive",
+                        reason="filed",
+                        event_id=resolved_event_id,
+                    )
                 outcome = SelfSettingsTurnCheckOutcome(
                     verdict=verdict,
                     action="applied",
@@ -679,15 +685,21 @@ async def handle_self_settings_turn_check(
                     model_calls=calls,
                 )
             elif status == "card_sent":
-                _deliver_notice(
+                if _is_same_live_conversation(
+                    lanlan_name,
                     mgr,
-                    lanlan_name=lanlan_name,
-                    lang=norm_lang,
-                    text=texts["card_sent"].format(receipt=res_text),
-                    delivery_mode="passive",
-                    reason="card_sent",
-                    event_id=resolved_event_id,
-                )
+                    conversation_id,
+                    session_manager_getter=resolve_mgr,
+                ):
+                    _deliver_notice(
+                        mgr,
+                        lanlan_name=lanlan_name,
+                        lang=norm_lang,
+                        text=texts["card_sent"].format(receipt=res_text),
+                        delivery_mode="passive",
+                        reason="card_sent",
+                        event_id=resolved_event_id,
+                    )
                 outcome = SelfSettingsTurnCheckOutcome(
                     verdict=verdict,
                     action="card_sent",

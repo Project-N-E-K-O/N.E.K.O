@@ -358,12 +358,12 @@ class SelfSettingsLedger:
         if not setting_key or within_seconds <= 0:
             return None
         anchor = float(now_ts) if now_ts is not None else datetime.now(timezone.utc).timestamp()
-        cutoff_dt = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(
-            seconds=anchor - float(within_seconds)
-        )
+        upper_dt = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=anchor)
+        cutoff_dt = upper_dt - timedelta(seconds=float(within_seconds))
+        upper = upper_dt.isoformat(timespec="microseconds").replace("+00:00", "Z")
         cutoff = cutoff_dt.isoformat(timespec="microseconds").replace("+00:00", "Z")
-        clauses = ["status = 'applied'", "setting_key = ?", "created_at >= ?"]
-        params: list[Any] = [setting_key, cutoff]
+        clauses = ["status = 'applied'", "setting_key = ?", "created_at >= ?", "created_at <= ?"]
+        params: list[Any] = [setting_key, cutoff, upper]
         if not include_rollbacks:
             clauses.append("via != 'rollback'")
         if lanlan_name:

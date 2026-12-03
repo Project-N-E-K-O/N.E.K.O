@@ -77,17 +77,12 @@ from nekopower.host.selection import (
 )
 from utils.turn_check import (
     TIER_TURN_CHECK,
-    TURN_CHECK_NONE_WEIGHT,
     TurnVerdict,
     _option_probabilities,
     _strip_fences,
     judge_turn_with_llm,
     parse_json_object,
-    turn_verdict_from,
 )
-
-# Explicit reference for compatibility re-exports (keeps Ruff F401 and CodeQL happy without an incomplete __all__).
-_TURN_CHECK_COMPAT_REEXPORTS = (TURN_CHECK_NONE_WEIGHT, turn_verdict_from)
 
 logger = logging.getLogger(__name__)
 
@@ -2100,3 +2095,12 @@ def _identifier_problem(decision: dict[str, Any], valid_entries: dict[str, list[
     if entry_id not in entries:
         return f"entry_id '{entry_id}' does not exist in plugin '{plugin_id}'. Available entries: {entries}"
     return None
+
+
+def __getattr__(name: str) -> Any:
+    """PEP 562 compatibility re-exports moved to ``utils.turn_check``."""
+    if name in ("TURN_CHECK_NONE_WEIGHT", "turn_verdict_from"):
+        from utils import turn_check as _turn_check
+
+        return getattr(_turn_check, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

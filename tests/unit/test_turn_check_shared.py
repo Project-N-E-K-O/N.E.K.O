@@ -182,7 +182,9 @@ async def test_judge_turn_with_llm_defaults_template_echo_scope_to_external() ->
         ("Turn on subtitles", True, True),
         ("Please merge consecutive messages", True, True),
         ("字幕表示をオンにして", True, True),
+        ("連続メッセージの統合をオンにして", True, True),
         ("능동 대화 모드를 켜줘", True, True),
+        ("연속 메시지 합치기 켜줘", True, True),
         ("Включи субтитры пожалуйста", True, True),
         ("Activa los subtítulos por favor", True, True),
         ("Ative as legendas por favor", True, True),
@@ -552,3 +554,20 @@ async def test_configured_turn_check_llm_defers_closing_retired_client_until_inf
 
     await llm.aclose()
     assert closed == ["small-v1", "small-v2"]
+
+
+@pytest.mark.parametrize(
+    ("user_text", "reply_text"),
+    [
+        ("連続メッセージの統合をオンにして", "はい、そうします"),
+        ("メッセージ結合をオフにして", "はい、承知しました"),
+        ("연속 메시지 합치기를 켜줘", "네, 알겠어요"),
+        ("메시지 병합 꺼줘", "네, 알겠어요"),
+    ],
+)
+def test_r3_9_ja_ko_merge_messages_ui_labels_hit_both_gate_and_strict_with_plain_affirmative_reply(
+    user_text: str,
+    reply_text: str,
+) -> None:
+    assert turn_check.looks_like_settings_request(user_text, reply_text) is True
+    assert turn_check.looks_like_strict_neko_setting(user_text, "") is True

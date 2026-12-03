@@ -19,6 +19,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import os
+import re
 import socket
 import time
 from types import SimpleNamespace
@@ -73,10 +75,51 @@ class _FakeManager:
         self.proactive_callbacks.append((copy.deepcopy(callback), dict(kwargs)))
 
 
-def _free_tcp_port() -> int:
+_ZMQ_XDIST_BAND_BASE = 41000
+_ZMQ_XDIST_MAX_WORKERS = 256
+_ZMQ_XDIST_BAND_ATTEMPTS = 8
+
+
+def _port_is_bindable(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+        try:
+            sock.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def _free_tcp_port(slot: int = 0, *, exclude: set[int] | None = None, slots: int = 3) -> int:
+    """Allocate a loopback TCP port with xdist worker-band isolation (disjoint from conftest.py)."""
+    blocked = exclude or set()
+    match = re.fullmatch(r"gw(\d+)", os.environ.get("PYTEST_XDIST_WORKER", ""))
+    if match is not None:
+        worker_idx = int(match.group(1))
+        if worker_idx < _ZMQ_XDIST_MAX_WORKERS and 0 <= slot < slots:
+            span = _ZMQ_XDIST_MAX_WORKERS * slots
+            for attempt in range(_ZMQ_XDIST_BAND_ATTEMPTS):
+                candidate = _ZMQ_XDIST_BAND_BASE + attempt * span + worker_idx * slots + slot
+                if candidate > 65535:
+                    break
+                if candidate not in blocked and _port_is_bindable(candidate):
+                    return candidate
+    for _ in range(32):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            candidate = int(sock.getsockname()[1])
+        if candidate not in blocked:
+            return candidate
+    raise RuntimeError("unable to allocate a distinct loopback TCP port")
+
+
+def _free_tcp_ports(count: int) -> list[int]:
+    ports: list[int] = []
+    used: set[int] = set()
+    for slot in range(count):
+        port = _free_tcp_port(slot, exclude=used, slots=max(count, 1))
+        ports.append(port)
+        used.add(port)
+    return ports
 
 
 @pytest.fixture
@@ -745,9 +788,9 @@ async def test_pending_card_drift_before_approve_regression(env, monkeypatch) ->
     task_id = row["task_id"]
     question_id = row["question"]["id"]
 
-    # User manually modifies conversation settings while the confirmation card is still pending!
+    # User manually flips the target setting (autoMemoryRecallEnabled: True -> False) while card is pending!
     save_res = env.prefs.save_global_conversation_settings_versioned(
-        {"subtitleEnabled": True, "autoMemoryRecallEnabled": True},
+        {"autoMemoryRecallEnabled": False},
         audit_origin="user",
     )
     assert save_res.success is True
@@ -764,8 +807,7 @@ async def test_pending_card_drift_before_approve_regression(env, monkeypatch) ->
     assert ans["outcome"] == cards.DRIFTED
     assert ans["detail"] == {"code": "setting_drifted"}
     snap = await env.prefs.aload_global_conversation_settings_snapshot()
-    assert snap.settings["autoMemoryRecallEnabled"] is True
-    assert snap.settings["subtitleEnabled"] is True
+    assert snap.settings["autoMemoryRecallEnabled"] is False
     assert await env.ledger.list_changes(limit=10) == []
 
 
@@ -828,9 +870,8 @@ async def test_real_zmq_roundtrip_turn_check_settings_fallback_to_external(
     from app.agent_server import _shared, api_runtime, nekopower_mount, results
     from nekopower.host import mount
 
-    pub_port = _free_tcp_port()
-    push_port = _free_tcp_port()
-    analyze_port = _free_tcp_port()
+    pub_port, push_port, analyze_port = _free_tcp_ports(3)
+    assert len({pub_port, push_port, analyze_port}) == 3
     monkeypatch.setattr(bus, "SESSION_PUB_ADDR", f"tcp://127.0.0.1:{pub_port}")
     monkeypatch.setattr(bus, "AGENT_PUSH_ADDR", f"tcp://127.0.0.1:{push_port}")
     monkeypatch.setattr(bus, "ANALYZE_PUSH_ADDR", f"tcp://127.0.0.1:{analyze_port}")
@@ -919,8 +960,8 @@ async def test_real_zmq_roundtrip_turn_check_settings_fallback_to_external(
     main_started = False
     agent_started = False
     try:
-        await main_bridge.start()
         main_started = True
+        await main_bridge.start()
         bus.set_main_bridge(main_bridge)
         await agent_bridge.start()
         agent_started = True
@@ -1273,6 +1314,34 @@ async def test_extractor_rejects_invalid_action_non_str_key_and_missing_undo_con
         assert res_l.status == extractor.EXTRACTION_STATUS_UNAVAILABLE
         assert res_l.reason == "invalid_key_type"
 
+    # 2b. R3-5: Missing "key" field or whitespace-only "key" -> UNAVAILABLE (missing_key), NEVER fallback!
+    for truncated_payload in (
+        {"action": "get"},
+        {"action": "get", "key": ""},
+        {"action": "get", "key": "   "},
+    ):
+        _mock_extractor_llm(monkeypatch, truncated_payload)
+        res_ml = await extractor.extract_turn_check_lookup_intent(
+            request="字幕",
+            raw_user_text="字幕开了吗",
+        )
+        assert res_ml.status == extractor.EXTRACTION_STATUS_UNAVAILABLE
+        assert res_ml.reason == "missing_key"
+
+    for truncated_payload in (
+        {"action": "set", "value": True, "user_requested_this_change": True},
+        {"action": "set", "key": "", "value": True, "user_requested_this_change": True},
+        {"action": "set", "key": "   ", "value": True, "user_requested_this_change": True},
+        {"action": "undo", "confidence": 0.9, "user_requested_this_change": True},
+    ):
+        _mock_extractor_llm(monkeypatch, truncated_payload)
+        res_mp = await extractor.extract_turn_check_promised_intent(
+            request="打开字幕",
+            raw_user_text="帮我打开字幕",
+        )
+        assert res_mp.status == extractor.EXTRACTION_STATUS_UNAVAILABLE
+        assert res_mp.reason == "missing_key"
+
     # 3. Untargeted undo requires explicit valid finite numeric confidence (no default fallback).
     for bad_conf_payload in (
         {"action": "undo", "key": None, "user_requested_this_change": True},
@@ -1290,7 +1359,8 @@ async def test_extractor_rejects_invalid_action_non_str_key_and_missing_undo_con
         assert res_u.status == extractor.EXTRACTION_STATUS_UNAVAILABLE
         assert res_u.reason == "missing_confidence"
 
-    # Low explicit numeric confidence (< 0.5) is rejected (does not match untargeted undo).
+    # R3-6: Low explicit numeric confidence (< 0.5) on untargeted undo -> UNAVAILABLE (low_confidence_undo),
+    # so promised emits promised_failed and NEVER triggers external fallback!
     _mock_extractor_llm(
         monkeypatch,
         {"action": "undo", "key": None, "user_requested_this_change": True, "confidence": 0.3},
@@ -1299,7 +1369,8 @@ async def test_extractor_rejects_invalid_action_non_str_key_and_missing_undo_con
         request="撤销上次设置",
         raw_user_text="帮我撤销刚才的设置",
     )
-    assert res_low.status == extractor.EXTRACTION_STATUS_NO_SETTING_MATCH
+    assert res_low.status == extractor.EXTRACTION_STATUS_UNAVAILABLE
+    assert res_low.reason == "low_confidence_undo"
 
     # Valid explicit numeric confidence >= 0.5 matches untargeted undo.
     _mock_extractor_llm(
@@ -1663,3 +1734,242 @@ async def test_r2_6_per_character_write_generation_isolates_character_scope_from
     assert out_a_stale is not None
     assert out_a_stale.aborted_stale is True
     assert out_a_stale.reason == "stale"
+
+
+@pytest.mark.asyncio
+async def test_r3_4_write_generation_bumps_once_inside_shielded_commit_and_not_on_failed_ledger(
+    env, monkeypatch
+) -> None:
+    # 1. Direct apply bumps generation exactly ONCE (no double-bump).
+    g0 = service.get_settings_write_generation("Lan")
+    res_apply = await service.handle_self_settings_action(
+        lanlan_name="Lan",
+        lang="zh",
+        action="set",
+        request="帮我打开字幕",
+        raw_user_text="帮我打开字幕",
+        via="tool",
+        session_manager=env.managers,
+        ledger=env.ledger,
+        pre_extracted=extractor.ExtractedIntent(
+            action="set",
+            key="subtitleEnabled",
+            value=True,
+            user_requested_this_change=True,
+            confidence=1.0,
+            raw_request="帮我打开字幕",
+            used_llm=False,
+            value_provided=True,
+        ),
+    )
+    assert res_apply["status"] == "applied"
+    g1 = service.get_settings_write_generation("Lan")
+    assert g1 == g0 + 1
+
+    # 2. Rollback bumps generation exactly ONCE.
+    rb_res = await service.rollback_change(
+        res_apply["change"]["change_id"],
+        lang="zh",
+        session_manager=env.managers,
+        ledger=env.ledger,
+    )
+    assert rb_res["success"] is True
+    g2 = service.get_settings_write_generation("Lan")
+    assert g2 == g1 + 1
+
+    # 3. Failed/compensated ledger write MUST NOT bump generation.
+    async def _fail_record_change(**kwargs: Any) -> dict[str, Any]:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(env.ledger, "record_change", _fail_record_change)
+    res_fail = await service.handle_self_settings_action(
+        lanlan_name="Lan",
+        lang="zh",
+        action="set",
+        request="帮我打开字幕",
+        raw_user_text="帮我打开字幕",
+        via="tool",
+        session_manager=env.managers,
+        ledger=env.ledger,
+        pre_extracted=extractor.ExtractedIntent(
+            action="set",
+            key="subtitleEnabled",
+            value=True,
+            user_requested_this_change=True,
+            confidence=1.0,
+            raw_request="帮我打开字幕",
+            used_llm=False,
+            value_provided=True,
+        ),
+    )
+    assert res_fail["status"] == "failed"
+    assert service.get_settings_write_generation("Lan") == g2
+
+    # 4. Outer cancellation during shielded commit STILL advances generation once commit completes!
+    monkeypatch.undo()
+    commit_entered = asyncio.Event()
+    allow_commit = asyncio.Event()
+    orig_record = env.ledger.record_change
+
+    async def _slow_record_change(**kwargs: Any) -> dict[str, Any]:
+        commit_entered.set()
+        await allow_commit.wait()
+        return await orig_record(**kwargs)
+
+    monkeypatch.setattr(env.ledger, "record_change", _slow_record_change)
+    g_before_cancel = service.get_settings_write_generation("Lan")
+    task = asyncio.create_task(
+        service.handle_self_settings_action(
+            lanlan_name="Lan",
+            lang="zh",
+            action="set",
+            request="帮我打开字幕",
+            raw_user_text="帮我打开字幕",
+            via="tool",
+            session_manager=env.managers,
+            ledger=env.ledger,
+            pre_extracted=extractor.ExtractedIntent(
+                action="set",
+                key="subtitleEnabled",
+                value=True,
+                user_requested_this_change=True,
+                confidence=1.0,
+                raw_request="帮我打开字幕",
+                used_llm=False,
+                value_provided=True,
+            ),
+        )
+    )
+    await asyncio.wait_for(commit_entered.wait(), timeout=2.0)
+    task.cancel()
+    allow_commit.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert service.get_settings_write_generation("Lan") == g_before_cancel + 1
+
+
+@pytest.mark.asyncio
+async def test_r3_6_low_confidence_untargeted_undo_emits_promised_failed_never_falls_back(env, monkeypatch) -> None:
+    fallback_calls: list[dict[str, Any]] = []
+
+    async def _pub(**kwargs: Any) -> bool:
+        fallback_calls.append(kwargs)
+        return True
+
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "undo", "key": None, "user_requested_this_change": True, "confidence": 0.2},
+    )
+    out = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="撤销刚才的设置",
+        user_text="帮我撤销刚才的设置",
+        reply_text="好的我帮你撤销",
+        lang="zh",
+        event_id="ev-r3-6-low-conf-undo",
+        conversation_id="conv-live-1",
+        allow_external_fallback=True,
+        ledger=env.ledger,
+        config_manager=env.cm,
+        fallback_publisher=_pub,
+    )
+    assert out.action == "corrected"
+    assert out.reason == "low_confidence_undo"
+    assert out.fallback_sent is False
+    assert fallback_calls == []
+    assert len(env.mgr.proactive_callbacks) == 1
+
+
+@pytest.mark.asyncio
+async def test_r3_7_latest_recent_applied_change_excludes_records_newer_than_now_ts(env) -> None:
+    before_ts = time.time() - 5.0
+    await env.ledger.record_change(
+        lanlan_name="Lan",
+        setting_key="subtitleEnabled",
+        target_scope="global",
+        risk="low",
+        via="tool",
+        old_value=False,
+        new_value=True,
+    )
+    after_ts = time.time() + 1.0
+    # Record created after before_ts MUST be excluded when anchored at before_ts.
+    assert (
+        await env.ledger.latest_recent_applied_change(
+            "Lan",
+            "subtitleEnabled",
+            within_seconds=120.0,
+            now_ts=before_ts,
+        )
+        is None
+    )
+    # Anchored at after_ts includes the record.
+    found = await env.ledger.latest_recent_applied_change(
+        "Lan",
+        "subtitleEnabled",
+        within_seconds=120.0,
+        now_ts=after_ts,
+    )
+    assert found is not None and found["setting_key"] == "subtitleEnabled"
+
+
+@pytest.mark.asyncio
+async def test_r3_8_passive_notices_skipped_when_conversation_switches_during_apply_or_card_send(
+    env, monkeypatch
+) -> None:
+    # 1. Conversation switches mid-apply -> mutation still applied, passive notice suppressed!
+    orig_handle = service.handle_self_settings_action
+
+    async def _apply_and_switch(**kwargs: Any) -> dict[str, Any]:
+        res = await orig_handle(**kwargs)
+        env.mgr.conversation_id = "conv-live-2"
+        return res
+
+    monkeypatch.setattr(service, "handle_self_settings_action", _apply_and_switch)
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True},
+    )
+    out_applied = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="打开字幕",
+        user_text="帮我打开字幕",
+        reply_text="好的我帮你打开",
+        lang="zh",
+        event_id="ev-r3-8-applied-switch",
+        conversation_id="conv-live-1",
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_applied.action == "applied"
+    assert env.mgr.passive_callbacks == []
+
+    # 2. Conversation switches mid-card_send -> card emitted, passive notice suppressed!
+    env.mgr.conversation_id = "conv-live-3"
+
+    async def _card_and_switch(**kwargs: Any) -> dict[str, Any]:
+        res = await orig_handle(**kwargs)
+        env.mgr.conversation_id = "conv-live-4"
+        return res
+
+    monkeypatch.setattr(service, "handle_self_settings_action", _card_and_switch)
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "set", "key": "autoMemoryRecallEnabled", "value": False, "user_requested_this_change": True},
+    )
+    out_card = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="关闭记忆自动召回",
+        user_text="帮我关掉记忆自动召回",
+        reply_text="好，我来改",
+        lang="zh",
+        event_id="ev-r3-8-card-switch",
+        conversation_id="conv-live-3",
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out_card.action == "card_sent"
+    assert env.mgr.passive_callbacks == []

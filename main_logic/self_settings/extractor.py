@@ -424,11 +424,23 @@ async def extract_turn_check_lookup_intent(
             used_llm=err_reason in ("llm_call_failed", "invalid_json"),
         )
 
+    if "key" not in parsed:
+        return TurnCheckExtractionResult(
+            status=EXTRACTION_STATUS_UNAVAILABLE,
+            reason="missing_key",
+            used_llm=True,
+        )
     raw_key = parsed.get("key")
     if raw_key is not None and not isinstance(raw_key, str):
         return TurnCheckExtractionResult(
             status=EXTRACTION_STATUS_UNAVAILABLE,
             reason="invalid_key_type",
+            used_llm=True,
+        )
+    if isinstance(raw_key, str) and not raw_key.strip():
+        return TurnCheckExtractionResult(
+            status=EXTRACTION_STATUS_UNAVAILABLE,
+            reason="missing_key",
             used_llm=True,
         )
     spec = resolve_setting_spec(raw_key)
@@ -521,11 +533,23 @@ async def extract_turn_check_promised_intent(
             used_llm=True,
         )
     chosen_action = "undo" if raw_action == "undo" else "set"
+    if "key" not in parsed:
+        return TurnCheckExtractionResult(
+            status=EXTRACTION_STATUS_UNAVAILABLE,
+            reason="missing_key",
+            used_llm=True,
+        )
     raw_key = parsed.get("key")
     if raw_key is not None and not isinstance(raw_key, str):
         return TurnCheckExtractionResult(
             status=EXTRACTION_STATUS_UNAVAILABLE,
             reason="invalid_key_type",
+            used_llm=True,
+        )
+    if isinstance(raw_key, str) and not raw_key.strip():
+        return TurnCheckExtractionResult(
+            status=EXTRACTION_STATUS_UNAVAILABLE,
+            reason="missing_key",
             used_llm=True,
         )
     has_raw_key = isinstance(raw_key, str) and bool(raw_key.strip())
@@ -574,9 +598,14 @@ async def extract_turn_check_promised_intent(
                 reason="missing_confidence",
                 used_llm=True,
             )
+        if explicit_conf < 0.5:
+            return TurnCheckExtractionResult(
+                status=EXTRACTION_STATUS_UNAVAILABLE,
+                reason="low_confidence_undo",
+                used_llm=True,
+            )
         if (
-            explicit_conf >= 0.5
-            and looks_like_settings_request(raw_user_text, clean_req)
+            looks_like_settings_request(raw_user_text, clean_req)
             and not has_external_subject_cue(raw_user_text, clean_req)
         ):
             return TurnCheckExtractionResult(

@@ -3482,10 +3482,13 @@ def test_pr4_unified_turn_check_server_wiring_contracts():
     agent_rt_src = Path("app/agent_server/api_runtime.py").read_text(encoding="utf-8")
     mount_src = Path("app/agent_server/nekopower_mount.py").read_text(encoding="utf-8")
 
-    assert "aclose_self_settings_turn_check_tasks" in main_init_src
-    assert "aclose_turn_check_llm" in main_init_src
-    assert main_init_src.index("aclose_self_settings_turn_check_tasks") < main_init_src.index("aclose_turn_check_llm")
-    assert main_init_src.index("aclose_turn_check_llm") < main_init_src.index("if not defer_pool_cleanup:")
+    shutdown_src = main_init_src[main_init_src.index("async def on_shutdown"):]
+    drain_call = re.search(r"_run_shutdown_step\(\s*aclose_self_settings_turn_check_tasks\b", shutdown_src)
+    llm_close_call = re.search(r"_run_shutdown_step\(\s*aclose_turn_check_llm\b", shutdown_src)
+    defer_guard_pos = shutdown_src.index("if not defer_pool_cleanup:")
+    assert drain_call is not None
+    assert llm_close_call is not None
+    assert drain_call.start() < llm_close_call.start() < defer_guard_pos
     assert 'event_type == "self_settings_turn_check"' in char_rt_src
     assert "agent_enabled_provider=" in char_rt_src
     assert "conversation_id_provider=" in char_rt_src

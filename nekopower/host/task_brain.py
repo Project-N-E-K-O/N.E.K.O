@@ -2705,6 +2705,8 @@ class TaskBrain:
             return TurnCheck("skipped", skipped="empty", scope="external")
 
         request = await self._request(bounded_user or bounded_task, "", lanlan_name, lang)
+        if not TURN_CHECK_ENABLED or not self._is_enabled():
+            return TurnCheck(verdict, skipped="disabled", task=bounded_task, scope="external")
         if created_at is not None:
             if self._ledger._clock() - float(created_at) > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS:
                 return TurnCheck(verdict, skipped="expired", task=bounded_task, scope="external")

@@ -184,6 +184,12 @@ async def _record_ledger_change_shielded(
     except Exception as exc:
         logger.error("self_settings ledger write failed: %s", exc)
         return None, "ledger_write_failed"
+    # Advance write generation inside the cancellation-shielded commit unit immediately after
+    # both config persistence and ledger commit succeed (before lock release or notifications).
+    bump_settings_write_generation(
+        kwargs.get("lanlan_name"),
+        scope=str(kwargs.get("target_scope") or "global"),
+    )
     return change, None
 
 
@@ -2479,8 +2485,6 @@ async def apply_approved_card(
         ledger=bound_ledger,
         rollback_change_id=card.rollback_change_id,
     )
-    if res.get("success"):
-        bump_settings_write_generation(card.lanlan_name, scope=spec.scope)
     return res
 
 
@@ -2822,7 +2826,6 @@ async def rollback_change(
         }
 
     reverted_record = await active_ledger.get_change(change_id)
-    bump_settings_write_generation(lanlan_name, scope=spec.scope)
     rollback_resp: dict[str, Any] = {
         "success": True,
         "status_code": 200,
@@ -3382,7 +3385,6 @@ async def handle_self_settings_action(
                 "text": str(apply_res.get("error_summary") or loc_self_settings(RESULT_INVALID_REQUEST, norm_lang)),
                 "acted": False,
             }
-        bump_settings_write_generation(lanlan_name, scope=spec.scope)
         notes_parts: list[str] = []
         conflict_notes = conflict_report.summary_notes()
         if conflict_notes:

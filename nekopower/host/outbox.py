@@ -136,7 +136,11 @@ class OutboxSender:
                 accepted = False
                 error = f"{type(exc).__name__}: {exc}"
             if accepted:
-                await self._ledger.outbox_mark_sent(item.id)
+                if item.kind == "self_settings_turn_check":
+                    # Drop immediately after delivery so raw user_text/reply_text never persist in SQLite.
+                    await self._ledger.outbox_drop(item.id)
+                else:
+                    await self._ledger.outbox_mark_sent(item.id)
                 delivered += 1
             else:
                 attempts = item.attempts + 1

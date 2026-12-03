@@ -1459,10 +1459,13 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
         await asyncio.sleep(0.02)
         assert cancelled_events[0].is_set() is False
 
-        # 4. Next turn end with a new setting cue supersedes and cancels slot #0, spawning slot #1.
+        # 4. R3-2 & R3-16: Completing a polite chitchat turn ("谢谢" / "不客气") MUST NOT cancel slot #0;
+        # only a subsequent settings-like turn supersedes and cancels slot #0, spawning slot #1.
         for item in (_replied("不客气"), {"type": "system", "data": "turn end"}):
             queue.put_nowait(item)
         await _drained(queue)
+        await asyncio.sleep(0.02)
+        assert not cancelled_events[0].is_set()
         for item in (_said("把反套话关掉"), _replied("好，关掉"), {"type": "system", "data": "turn end"}):
             queue.put_nowait(item)
         await _drained(queue)
@@ -1501,6 +1504,7 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
     off_captured: list[dict] = []
     off_done = asyncio.Event()
     agent_enabled = [True]
+    conv_seq = [1]
 
     async def fake_on(
         lanlan_name,
@@ -1514,6 +1518,7 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
         on_captured.append(
             {
                 "trigger": trigger,
+                "conversation_id": conversation_id,
                 "settings_write_generation": settings_write_generation,
                 "current_gen": ss_service.get_settings_write_generation(lanlan_name),
             }
@@ -1532,6 +1537,7 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
     ):
         off_captured.append(
             {
+                "conversation_id": conversation_id,
                 "initial_write_generation": initial_write_generation,
                 "current_gen": ss_service.get_settings_write_generation(lanlan_name),
             }
@@ -1541,8 +1547,9 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
     orig_finish = cross_server.AssistantOriginalBuffer.finish
 
     async def finish_with_concurrent_write(self, name, *args, **kwargs):
-        # Simulate a setting write arriving while original_output.finish() is awaiting.
+        # Simulate both a setting write AND a conversation switch occurring while finish() awaits.
         ss_service.bump_settings_write_generation(name, scope="global")
+        conv_seq[0] += 1
         return await orig_finish(self, name, *args, **kwargs)
 
     monkeypatch.setattr(cross_server, "_post_memory_server", memory)
@@ -1557,28 +1564,32 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
             "Lan",
             config={"monitor": False, "bullet": False},
             agent_enabled_provider=lambda: agent_enabled[0],
-            conversation_id_provider=lambda: "conv-r2-4",
+            conversation_id_provider=lambda: f"conv-r2-4-{conv_seq[0]}",
         )
     )
     try:
-        # 1. NekoPower ON turn_end captures generation BEFORE finish() bumps it.
+        # 1. NekoPower ON turn_end captures generation AND conversation_id BEFORE finish() runs.
         gen_before_on = ss_service.get_settings_write_generation("Lan")
+        cid_before_on = f"conv-r2-4-{conv_seq[0]}"
         for item in (_said("帮我打开悬浮字幕"), _replied("好的"), {"type": "system", "data": "turn end"}):
             queue.put_nowait(item)
         await _drained(queue)
         assert len(on_captured) == 1
         assert on_captured[0]["trigger"] == "turn_end"
+        assert on_captured[0]["conversation_id"] == cid_before_on
         assert on_captured[0]["settings_write_generation"] == gen_before_on
         assert on_captured[0]["current_gen"] > gen_before_on
 
-        # 2. NekoPower OFF turn_end captures generation BEFORE finish() bumps it.
+        # 2. NekoPower OFF turn_end captures generation AND conversation_id BEFORE finish() runs.
         agent_enabled[0] = False
         gen_before_off = ss_service.get_settings_write_generation("Lan")
+        cid_before_off = f"conv-r2-4-{conv_seq[0]}"
         for item in (_said("帮我打开悬浮字幕"), _replied("好的"), {"type": "system", "data": "turn end"}):
             queue.put_nowait(item)
         await _drained(queue)
         await asyncio.wait_for(off_done.wait(), timeout=2.0)
         assert len(off_captured) == 1
+        assert off_captured[0]["conversation_id"] == cid_before_off
         assert off_captured[0]["initial_write_generation"] == gen_before_off
         assert off_captured[0]["current_gen"] > gen_before_off
 
@@ -1596,7 +1607,7 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
             user_text="帮我打开悬浮字幕",
             reply_text="好的",
             lang="zh",
-            conversation_id="conv-r2-4",
+            conversation_id=cid_before_off,
             llm=_FailLLM(),
             initial_write_generation=gen_before_off,
         )
@@ -1604,16 +1615,67 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
         assert stale_out.reason == "stale"
         assert llm_called is False
 
-        # 3. NekoPower ON session_end (cut off mid-turn) also captures generation BEFORE finish().
+        # 3. NekoPower ON session_end (cut off mid-turn) also captures generation AND conversation_id BEFORE finish().
         agent_enabled[0] = True
         gen_before_se = ss_service.get_settings_write_generation("Lan")
+        cid_before_se = f"conv-r2-4-{conv_seq[0]}"
         for item in (_said("帮我打开字幕"), _replied("好"), {"type": "system", "data": "session end"}):
             queue.put_nowait(item)
         await _drained(queue)
         assert len(on_captured) == 2
         assert on_captured[1]["trigger"] == "session_end"
+        assert on_captured[1]["conversation_id"] == cid_before_se
         assert on_captured[1]["settings_write_generation"] == gen_before_se
         assert on_captured[1]["current_gen"] > gen_before_se
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_r3_3_local_turn_check_drain_wait_does_not_hang_on_uncancellable_cleanup(monkeypatch):
+    import time
+
+    async def memory(endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+        return True, "", {}
+
+    started = asyncio.Event()
+    release_cleanup = asyncio.Event()
+
+    async def stubborn_local_check(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.sleep(30.0)
+        except asyncio.CancelledError:
+            # Simulate slow async cleanup inside a cancelled task that exceeds drain budget.
+            await release_cleanup.wait()
+            raise
+
+    monkeypatch.setattr(cross_server, "_post_memory_server", memory)
+    monkeypatch.setattr(cross_server, "_run_local_self_settings_turn_check", stubborn_local_check)
+    monkeypatch.setattr(cross_server, "LOCAL_TURN_CHECK_DRAIN_TIMEOUT_S", 0.05)
+
+    queue: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(
+        cross_server.run_sync_connector(
+            queue,
+            "Lan",
+            config={"monitor": False, "bullet": False},
+            agent_enabled_provider=lambda: False,
+            conversation_id_provider=lambda: "conv-r3-3",
+        )
+    )
+    try:
+        for item in (_said("帮我打开悬浮字幕"), _replied("好的"), {"type": "system", "data": "turn end"}):
+            queue.put_nowait(item)
+        await _drained(queue)
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+
+        t0 = time.monotonic()
+        task.cancel()
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=1.0)
+        elapsed = time.monotonic() - t0
+        assert elapsed < 0.8
+    finally:
+        release_cleanup.set()
+        await asyncio.sleep(0.02)

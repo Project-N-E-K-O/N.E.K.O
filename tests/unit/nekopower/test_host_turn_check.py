@@ -1936,3 +1936,89 @@ async def test_complete_external_turn_check_rechecks_ttl_after_request_await(
     assert res.skipped == "expired"
     assert res.action == ""
     assert llm.tiers() == []
+
+
+async def test_r3_10_outbox_drops_self_settings_turn_check_row_after_delivery_without_retaining_text(
+    server, hosts, tmp_path
+):
+    from contextlib import closing
+    import sqlite3
+    import time
+
+    from nekopower.host.outbox import OutboxSender
+
+    _weather(server)
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    now = time.time()
+    item_id = await host.reporter.self_settings_turn_check(
+        lanlan_name="Lan",
+        verdict="promised",
+        task="打开字幕",
+        user_text="PRIVATE_USER_TEXT_R3_10",
+        reply_text="PRIVATE_REPLY_TEXT_R3_10",
+        lang="zh",
+        event_id="ev-r3-10-drop",
+        created_at=now,
+    )
+
+    assert host.ledger.path is not None
+
+    # First delivery fails -> row MUST remain pending in SQLite for retry.
+    sender = OutboxSender(host.ledger, clock=time.time)
+    try:
+        sender._send = lambda item: asyncio.sleep(0, result=False)
+        assert await sender.flush() == 0
+        with closing(sqlite3.connect(host.ledger.path)) as conn:
+            pending_count = conn.execute("SELECT COUNT(*) FROM outbox WHERE id = ?", (item_id,)).fetchone()[0]
+        assert pending_count == 1
+
+        # Second delivery succeeds -> row MUST be dropped from SQLite (0 residual rows with user_text/reply_text).
+        delivered_items: list[Any] = []
+
+        async def _accept(item: Any) -> bool:
+            delivered_items.append(item)
+            return True
+
+        # Reset next_attempt_at so the retry is due immediately.
+        with closing(sqlite3.connect(host.ledger.path)) as conn:
+            conn.execute("UPDATE outbox SET next_attempt_at = 0 WHERE id = ?", (item_id,))
+            conn.commit()
+        sender._send = _accept
+        assert await sender.flush() == 1
+        assert len(delivered_items) == 1
+        with closing(sqlite3.connect(host.ledger.path)) as conn:
+            remaining = conn.execute("SELECT COUNT(*) FROM outbox WHERE id = ?", (item_id,)).fetchone()[0]
+        assert remaining == 0
+    finally:
+        await sender.close()
+
+
+async def test_r3_11_complete_external_turn_check_skips_when_disabled_during_request_await(
+    server, hosts, tmp_path, monkeypatch
+):
+    _weather(server)
+    enabled = [True]
+    llm = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    host = _host(hosts, tmp_path, server, llm)
+    monkeypatch.setattr(host.brain, "_is_enabled", lambda: enabled[0])
+
+    orig_request = host.brain._request
+
+    async def _disable_mid_request(*args: Any, **kwargs: Any):
+        req = await orig_request(*args, **kwargs)
+        enabled[0] = False
+        return req
+
+    monkeypatch.setattr(host.brain, "_request", _disable_mid_request)
+    res = await host.complete_external_turn_check(
+        lanlan_name="Lan",
+        verdict="unable",
+        task="查上海天气",
+        user_text="帮我查上海天气",
+        lang="zh",
+        dispatch_generation=host.brain._dispatch_generation,
+    )
+    assert res.skipped == "disabled"
+    assert res.action == ""
+    assert llm.tiers() == []
+    assert await outbox(host, "turn_notice") == []
