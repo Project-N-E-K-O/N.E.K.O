@@ -314,8 +314,7 @@ def test_get_plugins_directory_treats_anchor_env_change_as_miss(
     _isolated_config_manager_env,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Without a selected root, a different anchor root (whose policy may pick another
-    runtime root) bypasses the singleton instead of returning its stale plugins dir."""
+    """A different anchor root bypasses the singleton instead of returning its stale plugins dir."""
     tmp_path, _appdata_dir, _selected_root = _isolated_config_manager_env
     singleton = get_config_manager(migrate=False)
     singleton_plugins = Path(get_plugins_directory())
@@ -332,7 +331,6 @@ def test_get_plugins_directory_treats_anchor_env_change_as_miss(
             return True
 
     monkeypatch.setattr(config_manager_module, "ConfigManager", FallbackManager)
-    monkeypatch.delenv("NEKO_STORAGE_SELECTED_ROOT", raising=False)
 
     # Same anchor (re-exported in canonical form): still the singleton.
     monkeypatch.setenv("NEKO_STORAGE_ANCHOR_ROOT", str(singleton.anchor_root))
@@ -340,6 +338,88 @@ def test_get_plugins_directory_treats_anchor_env_change_as_miss(
 
     monkeypatch.setenv("NEKO_STORAGE_ANCHOR_ROOT", str(tmp_path / "anchor_b" / "N.E.K.O"))
     assert get_plugins_directory() == fallback_plugins
+    assert config_manager_module._config_manager is singleton
+
+
+def test_get_plugins_directory_resolves_fresh_when_selected_root_unpinned(
+    _isolated_config_manager_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without NEKO_STORAGE_SELECTED_ROOT the root follows the storage policy, so every
+    call resolves a fresh manager (as on main) and no singleton is created or reused."""
+    monkeypatch.delenv("NEKO_STORAGE_SELECTED_ROOT", raising=False)
+    original_get_docs = ConfigManager._get_documents_directory
+    probe_calls = 0
+
+    def counting_get_docs(self):
+        nonlocal probe_calls
+        probe_calls += 1
+        return original_get_docs(self)
+
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", counting_get_docs)
+
+    get_plugins_directory()
+    assert config_manager_module._config_manager is None
+    get_plugins_directory()
+    assert probe_calls == 2
+
+    # An existing singleton is not reused either.
+    singleton = get_config_manager(migrate=False)
+    calls_before = probe_calls
+    get_plugins_directory()
+    assert probe_calls == calls_before + 1
+    assert config_manager_module._config_manager is singleton
+
+
+def test_get_plugins_directory_does_not_reuse_recovery_mode_singleton(
+    _isolated_config_manager_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A singleton built while the committed root was unavailable is always re-resolved."""
+    singleton = get_config_manager(migrate=False)
+    singleton_plugins = Path(get_plugins_directory())
+    assert Path(get_plugins_directory()) == singleton_plugins
+
+    original_get_docs = ConfigManager._get_documents_directory
+    probe_calls = 0
+
+    def counting_get_docs(self):
+        nonlocal probe_calls
+        probe_calls += 1
+        return original_get_docs(self)
+
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", counting_get_docs)
+    monkeypatch.setattr(singleton, "recovery_committed_root_unavailable", True)
+
+    get_plugins_directory()
+    assert probe_calls == 1
+    assert config_manager_module._config_manager is singleton
+
+
+def test_get_plugins_directory_does_not_reuse_unavailable_root(
+    _isolated_config_manager_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reuse follows is_runtime_root_available (readable/searchable), not mere existence."""
+    import utils.storage_policy as storage_policy
+
+    singleton = get_config_manager(migrate=False)
+    get_plugins_directory()
+
+    original_get_docs = ConfigManager._get_documents_directory
+    probe_calls = 0
+
+    def counting_get_docs(self):
+        nonlocal probe_calls
+        probe_calls += 1
+        return original_get_docs(self)
+
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", counting_get_docs)
+    # Simulate a root that still exists but lost read/search permission.
+    monkeypatch.setattr(storage_policy, "is_runtime_root_available", lambda value: False)
+
+    get_plugins_directory()
+    assert probe_calls == 1
     assert config_manager_module._config_manager is singleton
 
 

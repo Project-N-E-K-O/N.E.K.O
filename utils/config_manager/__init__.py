@@ -380,47 +380,60 @@ def _manager_matches_storage_env(manager) -> bool:
     return True
 
 
-def _manager_runtime_root_present(manager) -> bool:
-    """Whether the cached ``app_docs_dir`` still exists as a directory.
+def _manager_runtime_root_usable(manager) -> bool:
+    """Whether the cached manager's runtime root may still be reused as resolved.
 
-    If it vanished (e.g. an external drive was unmounted), singleton reuse is
-    abandoned and ``get_plugins_directory()`` builds a throwaway manager, i.e. it
-    resolves the root exactly as it did before the singleton was reused here,
-    including StorageRootsMixin.__init__'s availability / recovery handling.
-    This does not by itself prevent recreating the old root: when
+    Uses the same availability predicate as StorageRootsMixin.__init__
+    (``is_runtime_root_available``: exists, is a directory, readable and
+    searchable), and never reuses a manager that was built in recovery mode
+    (committed root unavailable), since that state is expected to change.
+    On False, ``get_plugins_directory()`` builds a throwaway manager, i.e. it
+    resolves the root exactly as before the singleton was reused here. That
+    does not by itself prevent recreating the old root: when
     ``NEKO_STORAGE_SELECTED_ROOT`` still names it, the fresh resolution returns
     it again and ``ensure_plugins_directory()`` recreates it, as before.
     """
+    if bool(getattr(manager, "recovery_committed_root_unavailable", False)):
+        return False
     app_docs_dir = getattr(manager, "app_docs_dir", None)
     if not app_docs_dir:
         return True
+    from utils.storage_policy import is_runtime_root_available
+
     try:
-        return Path(app_docs_dir).is_dir()
-    except OSError:
+        return is_runtime_root_available(app_docs_dir)
+    except (OSError, RuntimeError, ValueError):
         return False
 
 
 def get_plugins_directory(app_name=None):
     """Get the user plugin root directory, defaulting to ``plugins`` under the app documents directory.
 
-    For the default app this creates the process-wide singleton (without migrations)
-    if none exists yet, so module-level callers such as ``plugin.settings`` now
-    initialize it at import time instead of building a throwaway instance.
+    The process-wide singleton (without migrations) is only used when
+    ``NEKO_STORAGE_SELECTED_ROOT`` pins the runtime root, as it does for every
+    service the launcher starts; it is created on first use if needed. Without
+    that pin the root follows the anchor's storage policy, which can change at
+    any time, so each call resolves a fresh manager (the pre-existing behavior
+    that ``plugin.settings`` documents as staying fresh after policy changes).
     """
-    # Reuse the singleton only when it belongs to the requested app and still matches the
-    # selected storage root; otherwise build a throwaway manager and leave the singleton
-    # alone. Check and acquisition share one lock (RLock, so get_config_manager can re-enter).
+    # Reuse the singleton only when the root is pinned by env, it belongs to the requested
+    # app, it still matches the storage env and its root is still usable; otherwise build
+    # a throwaway manager and leave the singleton alone. Check and acquisition share one
+    # lock (RLock, so get_config_manager can re-enter).
     requested_app_name = app_name if app_name is not None else APP_NAME
+    selected_root_pinned = bool(os.environ.get("NEKO_STORAGE_SELECTED_ROOT", "").strip())
     manager = None
     with _config_manager_lock:
         current = _config_manager
-        if current is None:
+        if not selected_root_pinned:
+            use_singleton = False
+        elif current is None:
             use_singleton = requested_app_name == APP_NAME
         else:
             use_singleton = (
                 getattr(current, "app_name", None) == requested_app_name
                 and _manager_matches_storage_env(current)
-                and _manager_runtime_root_present(current)
+                and _manager_runtime_root_usable(current)
             )
         if use_singleton:
             manager = get_config_manager(app_name, migrate=False)
