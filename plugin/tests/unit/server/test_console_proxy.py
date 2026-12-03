@@ -360,3 +360,247 @@ async def test_switch_succeeds_through_full_main_middleware_stack_behind_proxy(
         await console_proxy.close_console_proxy()
         await unsigned_client.aclose()
         await tool_client.aclose()
+
+
+async def test_self_settings_changes_rollback_questions_and_remote_exemptions(app: FastAPI, monkeypatch: pytest.MonkeyPatch):
+    """Proxy self-settings ledger/rollback/questions/answers and enforce remote-mode & CSRF boundaries."""
+    import config
+
+    seen: list[httpx.Request] = []
+    agent_down = False
+    rollback_response = httpx.Response(200, json={"success": True, "change": {"change_id": "chg-1"}})
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.port == config.TOOL_SERVER_PORT:
+            if agent_down:
+                raise httpx.ConnectError("agent down")
+            if request.url.path == "/console/questions":
+                return httpx.Response(200, json={"questions": [{"task_id": "task-1", "question": {"id": "a1"}}]})
+            if request.url.path == "/console/commissions/task-1/answer":
+                return httpx.Response(200, json={"success": True, "via": "agent"})
+        if request.url.port == config.MAIN_SERVER_PORT:
+            if request.url.path == "/api/self-settings/changes":
+                return httpx.Response(200, json={"success": True, "changes": [{"change_id": "chg-1"}]})
+            if request.url.path == "/api/self-settings/changes/chg-1/rollback":
+                return rollback_response
+            if request.url.path == "/api/agent/questions":
+                return httpx.Response(
+                    200,
+                    json={"questions": [{"task_id": "self-settings:Lan:q1", "question": {"id": "q1"}}]},
+                )
+            if request.url.raw_path == b"/api/agent/commissions/self-settings%3ALan%3Aq1/answer":
+                return httpx.Response(200, json={"success": True, "outcome": "accepted"})
+            if request.url.raw_path == b"/api/agent/commissions/nekopower-enable%3ALan%3Aq1/answer":
+                return httpx.Response(200, json={"success": True, "outcome": "enabled"})
+        return httpx.Response(404, json={"detail": "unhandled"})
+
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    monkeypatch.setattr(console_proxy, "_http", lambda: upstream)
+    monkeypatch.setattr(console_proxy, "_remote", lambda: False)
+
+    try:
+        async with _client(app) as client:
+            # 1. GET /console/self-settings/changes -> main_server directly with query params.
+            r = await client.get(
+                "/console/self-settings/changes",
+                params={"limit": "20", "lanlan_name": "Lan"},
+                headers=_page_reads(),
+            )
+            assert r.status_code == 200 and r.json() == {"success": True, "changes": [{"change_id": "chg-1"}]}
+            assert seen[-1].url.port == config.MAIN_SERVER_PORT
+            assert dict(seen[-1].url.params) == {"limit": "20", "lanlan_name": "Lan"}
+
+            # 2. POST /console/self-settings/changes/{id}/rollback preserves 409 drift JSON verbatim.
+            rollback_response = httpx.Response(
+                409,
+                json={"success": False, "code": "setting_drifted", "current_value": False, "expected_value": True},
+            )
+            r_drift = await client.post(
+                "/console/self-settings/changes/chg-1/rollback",
+                json={"force": False},
+                headers=_page_changes(),
+            )
+            assert r_drift.status_code == 409
+            assert r_drift.json() == {
+                "success": False,
+                "code": "setting_drifted",
+                "current_value": False,
+                "expected_value": True,
+            }
+
+            # 3. GET /console/questions merges agent_server + main_server self-settings cards.
+            r_q = await client.get("/console/questions", headers=_page_reads())
+            assert r_q.status_code == 200
+            assert [row["task_id"] for row in r_q.json()["questions"]] == ["task-1", "self-settings:Lan:q1"]
+
+            # Even when agent_server is down (NekoPower OFF), self-settings cards still come back marked agent_unreadable.
+            agent_down = True
+            r_q_off = await client.get("/console/questions", headers=_page_reads())
+            assert r_q_off.status_code == 200
+            assert r_q_off.json()["agent_unreadable"] is True
+            assert [row["task_id"] for row in r_q_off.json()["questions"]] == ["self-settings:Lan:q1"]
+            agent_down = False
+
+            # 4. POST /console/commissions/{id}/answer routes local cards to main_server, others to agent_server.
+            r_ss = await client.post(
+                "/console/commissions/self-settings:Lan:q1/answer",
+                json={"question_id": "q1", "choice": "once"},
+                headers=_page_changes(),
+            )
+            assert r_ss.status_code == 200 and r_ss.json() == {"success": True, "outcome": "accepted"}
+            assert seen[-1].url.port == config.MAIN_SERVER_PORT
+
+            r_en = await client.post(
+                "/console/commissions/nekopower-enable:Lan:q1/answer",
+                json={"question_id": "q1", "choice": "yes"},
+                headers=_page_changes(),
+            )
+            assert r_en.status_code == 200 and r_en.json() == {"success": True, "outcome": "enabled"}
+            assert seen[-1].url.port == config.MAIN_SERVER_PORT
+
+            r_ag = await client.post(
+                "/console/commissions/task-1/answer",
+                json={"question_id": "a1", "choice": "yes"},
+                headers=_page_changes(),
+            )
+            assert r_ag.status_code == 200 and r_ag.json() == {"success": True, "via": "agent"}
+            assert seen[-1].url.port == config.TOOL_SERVER_PORT
+
+            # 5. Remote backend still forwards self-settings answers & rollbacks to main_server,
+            # while preserving CSRF/Origin checks and blocking nekopower-enable + task-agent answers at 501.
+            monkeypatch.setattr(console_proxy, "_remote", lambda: True)
+            rollback_response = httpx.Response(200, json={"success": True, "change": {"change_id": "chg-1"}})
+
+            r_remote_no_csrf = await client.post(
+                "/console/self-settings/changes/chg-1/rollback",
+                json={"force": False},
+                headers={"Origin": PAGE},
+            )
+            assert r_remote_no_csrf.status_code == 403
+
+            r_remote_bad_origin = await client.post(
+                "/console/commissions/self-settings:Lan:q1/answer",
+                json={"question_id": "q1", "choice": "once"},
+                headers={"Origin": "https://evil.example", "X-CSRF-Token": mutation_auth.AUTOSTART_CSRF_TOKEN},
+            )
+            assert r_remote_bad_origin.status_code == 403
+
+            r_remote_rb = await client.post(
+                "/console/self-settings/changes/chg-1/rollback",
+                json={"force": False},
+                headers=_page_changes(),
+            )
+            assert r_remote_rb.status_code == 200 and r_remote_rb.json()["success"] is True
+            assert seen[-1].url.port == config.MAIN_SERVER_PORT
+
+            r_remote_ss = await client.post(
+                "/console/commissions/self-settings:Lan:q1/answer",
+                json={"question_id": "q1", "choice": "once"},
+                headers=_page_changes(),
+            )
+            assert r_remote_ss.status_code == 200 and r_remote_ss.json() == {"success": True, "outcome": "accepted"}
+            assert seen[-1].url.port == config.MAIN_SERVER_PORT
+
+            r_remote_enable = await client.post(
+                "/console/commissions/nekopower-enable:Lan:q1/answer",
+                json={"question_id": "q1", "choice": "once"},
+                headers=_page_changes(),
+            )
+            assert r_remote_enable.status_code == 501
+            assert r_remote_enable.json()["detail"] == {"code": "remote_backend"}
+
+            r_remote_task = await client.post(
+                "/console/commissions/task-1/answer",
+                json={"question_id": "a1", "choice": "yes"},
+                headers=_page_changes(),
+            )
+            assert r_remote_task.status_code == 501
+            assert r_remote_task.json()["detail"] == {"code": "remote_backend"}
+
+            # 6. Path traversal / backslash / control chars in change_id or commission_id are rejected with 404 before forwarding.
+            seen_before = len(seen)
+            for bad_rb in (
+                "/console/self-settings/changes/..%5Csecret/rollback",
+                "/console/self-settings/changes/chg%0A1/rollback",
+            ):
+                r_trav_rb = await client.post(bad_rb, json={"force": False}, headers=_page_changes())
+                assert r_trav_rb.status_code == 404, bad_rb
+            for bad_ans in (
+                "/console/commissions/self-settings:..%5Csecret/answer",
+                "/console/commissions/self-settings:Lan%0Aq1/answer",
+            ):
+                r_trav_ans = await client.post(bad_ans, json={"question_id": "q1", "choice": "once"}, headers=_page_changes())
+                assert r_trav_ans.status_code == 404, bad_ans
+            monkeypatch.setattr(console_proxy, "_remote", lambda: False)
+            r_slash_rb = await client.post(
+                "/console/self-settings/changes/..%2Fsecret/rollback",
+                json={"force": False},
+                headers=_page_changes(),
+            )
+            assert r_slash_rb.status_code == 404
+            for bad_task_ans in (
+                "/console/commissions/task-1%5Cevil/answer",
+                "/console/commissions/task-1%0Aevil/answer",
+            ):
+                r_bad_task = await client.post(
+                    bad_task_ans,
+                    json={"question_id": "a1", "choice": "yes"},
+                    headers=_page_changes(),
+                )
+                assert r_bad_task.status_code == 404, bad_task_ans
+            from fastapi import HTTPException as FastAPIHTTPException
+            with pytest.raises(FastAPIHTTPException) as exc_info:
+                await console_proxy.answer_console_commission(None, "foo/bar")  # type: ignore[arg-type]
+            assert exc_info.value.status_code == 404
+            assert len(seen) == seen_before
+    finally:
+        await upstream.aclose()
+
+
+async def test_read_console_questions_fetches_concurrently_with_short_agent_timeout(
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """read_console_questions runs agent and main fetches via asyncio.gather with a 5s agent timeout."""
+    import asyncio
+    import config
+
+    main_started = asyncio.Event()
+    agent_timeouts: list[Any] = []
+    simulate_timeout = False
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.port == config.TOOL_SERVER_PORT and request.url.path == "/console/questions":
+            agent_timeouts.append(request.extensions.get("timeout"))
+            if simulate_timeout:
+                raise httpx.ReadTimeout("agent timed out")
+            # Would deadlock if _read_agent() ran sequentially before _read_main().
+            await asyncio.wait_for(main_started.wait(), timeout=2.0)
+            return httpx.Response(200, json={"questions": [{"task_id": "task-1", "question": {"id": "a1"}}]})
+        if request.url.port == config.MAIN_SERVER_PORT and request.url.path == "/api/agent/questions":
+            main_started.set()
+            return httpx.Response(
+                200,
+                json={"questions": [{"task_id": "self-settings:Lan:q1", "question": {"id": "q1"}}]},
+            )
+        return httpx.Response(404, json={"detail": "unhandled"})
+
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    monkeypatch.setattr(console_proxy, "_http", lambda: upstream)
+    monkeypatch.setattr(console_proxy, "_remote", lambda: False)
+
+    try:
+        async with _client(app) as client:
+            r = await client.get("/console/questions", headers=_page_reads())
+            assert r.status_code == 200
+            assert [row["task_id"] for row in r.json()["questions"]] == ["task-1", "self-settings:Lan:q1"]
+            assert agent_timeouts[-1] == {"connect": 1.0, "read": 5.0, "write": 5.0, "pool": 5.0}
+
+            simulate_timeout = True
+            r_to = await client.get("/console/questions", headers=_page_reads())
+            assert r_to.status_code == 200
+            assert r_to.json()["agent_unreadable"] is True
+            assert [row["task_id"] for row in r_to.json()["questions"]] == ["self-settings:Lan:q1"]
+    finally:
+        await upstream.aclose()

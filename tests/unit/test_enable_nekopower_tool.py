@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
+import re
 import time
 
 import httpx
@@ -868,10 +869,15 @@ def test_a_page_that_connects_gets_the_waiting_card_whatever_the_agent_process_s
 
 
 def test_the_card_is_sent_as_soon_as_the_page_is_the_session_s():
-    source = inspect.getsource(websocket_router)
-    attach = source.index("    mgr.websocket = websocket\n")
+    source = inspect.getsource(websocket_router.websocket_endpoint)
+    attaches = [
+        match.start()
+        for match in re.finditer(r"^\s+\w+\.websocket = websocket$", source, re.MULTILINE)
+    ]
+    assert attaches, "expected manager websocket assignment in websocket_endpoint"
     shown = source.index("    await _show_waiting_enable_card(websocket, lanlan_name)\n")
-    assert attach < shown < attach + 300
+    assert all(pos < shown for pos in attaches)
+    assert shown < attaches[-1] + 300
 
 
 # ---- switched on mid-session: the session is renewed (owner, 2026-11-27) -------------------

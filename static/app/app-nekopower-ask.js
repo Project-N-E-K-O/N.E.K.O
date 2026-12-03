@@ -29,17 +29,20 @@
     // that never ends would keep every later one waiting on it, and nothing looked into.
     var READ_MS = 8000;
     var WIDE_CHOICES = ['always', 'session'];
+    var SETTING_CHOICES = ['once', 'deny'];
     // A command or path longer than this is not read at a glance: it is shown whole before an
     // approval that holds for more than this once is offered.
     var GLANCE_CHARS = 80;
+    var SETTING_DIFF_LONG_CHARS = 80;
 
     function tr(key, fallback, vars) {
+        var arg = vars ? Object.assign({}, vars, { defaultValue: fallback }) : fallback;
         var text = '';
         try {
-            if (typeof window.safeT === 'function') text = window.safeT(key, fallback);
-            else if (typeof window.t === 'function') text = window.t(key);
+            if (typeof window.safeT === 'function') text = window.safeT(key, arg);
+            else if (typeof window.t === 'function') text = window.t(key, vars ? arg : undefined);
         } catch (_) { text = ''; }
-        if (!text || text === key) text = fallback;
+        if (typeof text !== 'string' || !text || text === key) text = fallback;
         Object.keys(vars || {}).forEach(function (name) {
             text = text.split('{{' + name + '}}').join(String(vars[name])).split('{' + name + '}').join(String(vars[name]));
         });
@@ -81,6 +84,126 @@
     function word(name, vars) { return tr(WORDS[name][0], WORDS[name][1], vars); }
 
     function text(value) { return typeof value === 'string' ? value.trim() : ''; }
+
+    function formatSettingValue(value) {
+        if (value === null || value === undefined || value === '') {
+            return tr('agent.ask.settings.emptyValue', '(empty)');
+        }
+        if (typeof value === 'boolean') {
+            return value
+                ? tr('agent.ask.settings.valueOn', 'On')
+                : tr('agent.ask.settings.valueOff', 'Off');
+        }
+        if (typeof value === 'string' || typeof value === 'number') return String(value);
+        try { return JSON.stringify(value); } catch (_) { return String(value); }
+    }
+
+    function settingFieldLabel(field) {
+        if (!field) return '';
+        return tr('agent.ask.settings.settingKeys.' + field, field);
+    }
+
+    var DEFAULT_CONFLICT_LOCATIONS = {
+        privacy_mode_blocks_vision: 'privacy',
+        custom_prompt_conflicts_with_preset: 'character_editor',
+        voice_incompatible_or_starting: 'api_settings'
+    };
+    var MISSING_LOCATION_SENTINEL = '__NEKO_MISSING_LOCATION__';
+
+    function settingConflictText(warning) {
+        var locId = warning.uiLocationId || DEFAULT_CONFLICT_LOCATIONS[warning.code] || '';
+        var location = locId ? tr('agent.ask.settings.uiLocations.' + locId, locId) : '';
+        if (location) {
+            return tr('agent.ask.settings.conflicts.' + warning.code, warning.message || warning.code, { location: location });
+        }
+        var rendered = tr(
+            'agent.ask.settings.conflicts.' + warning.code,
+            warning.message || warning.code,
+            { location: MISSING_LOCATION_SENTINEL }
+        );
+        if (rendered.indexOf(MISSING_LOCATION_SENTINEL) !== -1) {
+            return warning.message || warning.code;
+        }
+        return rendered;
+    }
+
+    function settingChangeOf(asked, detail) {
+        var raw = detail && detail.setting_change && typeof detail.setting_change === 'object' && !Array.isArray(detail.setting_change)
+            ? detail.setting_change
+            : null;
+        if (!raw && asked && asked.domain === 'self_settings') {
+            var merged = Object.assign({}, detail || {}, asked);
+            var hasMeta = Boolean(
+                text(merged.setting_key)
+                || text(merged.warning)
+                || text(merged.risk)
+                || text(merged.action_kind)
+                || merged.restarts_session === true
+                || merged.clears_recent_history === true
+                || Array.isArray(merged.diffs)
+                || Array.isArray(merged.diff_items)
+                || Array.isArray(merged.conflict_warnings)
+            );
+            if (hasMeta) raw = merged;
+        }
+        if (!raw) return null;
+        var category = text(asked && asked.category);
+        var risk = text(raw.risk) || (category === 'self_persona' ? 'persona' : 'medium');
+        var isPersona = risk === 'persona' || category === 'self_persona';
+        var conflictWarnings = (Array.isArray(raw.conflict_warnings) ? raw.conflict_warnings : [])
+            .map(function (item) {
+                if (typeof item === 'string') {
+                    var codeOnly = text(item);
+                    return codeOnly ? { code: codeOnly, uiLocationId: '', message: '' } : null;
+                }
+                if (!item || typeof item !== 'object') return null;
+                var code = text(item.code);
+                if (!code) return null;
+                return {
+                    code: code,
+                    uiLocationId: text(item.ui_location_id),
+                    message: text(item.message)
+                };
+            })
+            .filter(Boolean);
+        var directWarning = text(raw.warning);
+        if (directWarning && !conflictWarnings.some(function (item) { return item.message === directWarning; })) {
+            conflictWarnings.push({ code: 'warning', uiLocationId: '', message: directWarning });
+        }
+        var rawDiffs = Array.isArray(raw.diffs) ? raw.diffs : (Array.isArray(raw.diff_items) ? raw.diff_items : []);
+        var diffs = rawDiffs
+            .map(function (item) {
+                if (!item || typeof item !== 'object') return null;
+                var field = text(item.field) || text(item.label) || text(item.key);
+                if (!field) return null;
+                var beforeVal = 'before' in item ? item.before : ('old' in item ? item.old : item.old_value);
+                var afterVal = 'after' in item ? item.after : ('new' in item ? item.new : item.new_value);
+                return {
+                    field: field,
+                    before: formatSettingValue(beforeVal),
+                    after: formatSettingValue(afterVal)
+                };
+            })
+            .filter(Boolean);
+        var hasLongDiff = diffs.some(function (item) {
+            return item.before.length > SETTING_DIFF_LONG_CHARS
+                || item.after.length > SETTING_DIFF_LONG_CHARS
+                || item.before.indexOf('\n') !== -1
+                || item.after.indexOf('\n') !== -1;
+        });
+        return {
+            settingKey: text(raw.setting_key),
+            risk: risk,
+            isPersona: isPersona,
+            via: text(raw.via) || text(raw.action_kind),
+            targetName: text(raw.target_name),
+            restartsSession: raw.restarts_session === true,
+            clearsRecentHistory: raw.clears_recent_history === true,
+            conflictWarnings: conflictWarnings,
+            diffs: diffs,
+            hasLongDiff: hasLongDiff
+        };
+    }
 
     function isPlanReviseOption(option, index, total) {
         if (option && option.role === 'revise') return true;
@@ -129,7 +252,20 @@
     function view(question) {
         var asked = question && typeof question === 'object' ? question : {};
         var detail = asked.detail && typeof asked.detail === 'object' ? asked.detail : {};
-        var options = Array.isArray(asked.options) ? asked.options.filter(function (option) { return WORDS[option]; }) : [];
+        var settingChange = settingChangeOf(asked, detail);
+        var isSelfSetting = Boolean(settingChange)
+            || asked.domain === 'self_settings'
+            || asked.category === 'self_setting'
+            || asked.category === 'self_persona';
+        var isSelfPersona = Boolean(settingChange && settingChange.isPersona) || asked.category === 'self_persona';
+        var rawOptions = Array.isArray(asked.options) && asked.options.length > 0
+            ? asked.options
+            : (Array.isArray(asked.choices) ? asked.choices : []);
+        var options = rawOptions.filter(function (option) {
+            if (!WORDS[option]) return false;
+            if (isSelfSetting && SETTING_CHOICES.indexOf(option) === -1) return false;
+            return true;
+        });
         var questions = questionsOf(asked);
         var shape = options.length ? 'permission'
             : asked.kind === 'confirmation' ? 'confirmation'
@@ -148,7 +284,13 @@
         var questionText = text(asked.question_key)
             ? tr(text(asked.question_key), text(asked.question), asked.question_params && typeof asked.question_params === 'object' ? asked.question_params : undefined)
             : text(asked.question);
-        var line = shape === 'permission' ? (said.line || whole || text(detail.title) || text(detail.tool) || text(asked.category))
+        var settingFallbackLine = settingChange && settingChange.settingKey
+            ? settingFieldLabel(settingChange.settingKey)
+            : '';
+        var line = shape === 'permission'
+            ? (isSelfSetting
+                ? (said.line || questionText || settingFallbackLine || whole || text(detail.title) || text(detail.tool) || text(asked.category))
+                : (said.line || whole || text(detail.title) || text(detail.tool) || text(asked.category) || questionText))
             : [questionText, text(asked.details)].filter(Boolean).join(' ');
         if (!line && questions.length) line = questions.map(function (item) { return item.text; }).filter(Boolean).join(' ');
         return {
@@ -170,6 +312,9 @@
             planText: text(asked.plan_text),
             planPath: text(asked.plan_path),
             planSummary: text(asked.plan_summary),
+            settingChange: settingChange,
+            isSelfSetting: isSelfSetting,
+            isSelfPersona: isSelfPersona,
             options: options,
             questions: questions,
             quick: questions.length === 1 && !questions[0].multi
@@ -186,6 +331,18 @@
         var asked = question && typeof question === 'object' ? question : {};
         var s = shown || view(asked);
         if (s.planApproval || Boolean(s.planText)) return 'heavy';
+        if (s.isSelfSetting && s.shape === 'permission') {
+            if (
+                s.isSelfPersona
+                || !s.settingChange
+                || s.settingChange.conflictWarnings.length > 0
+                || s.settingChange.restartsSession
+                || s.settingChange.clearsRecentHistory
+            ) {
+                return 'heavy';
+            }
+            return 'light';
+        }
         if (s.shape === 'words') return 'words';
         if (s.shape === 'permission') {
             var wholeBlocked = Boolean(s.wholeBlocked) || Boolean(s.requireWholeBeforeApprove && !s.whole) || Boolean(s.lineCut && !s.whole);
@@ -273,13 +430,28 @@
         return waits ? { ok: false, stale: false, noteLost: false } : { ok: false, stale: false, noteLost: false, gone: true };
     }
 
+    function isLocalTaskId(taskId) {
+        var id = String(taskId || '');
+        return id.indexOf('self-settings:') === 0 || id.indexOf('nekopower-enable:') === 0;
+    }
+
+    function isSelfSettingsAsk(options, shown) {
+        var taskId = text(options && options.taskId != null ? String(options.taskId) : '');
+        var questionId = text(shown && shown.id);
+        return taskId.indexOf('self-settings:') === 0
+            || questionId.indexOf('self-settings:') === 0
+            || Boolean(shown && shown.isSelfSetting);
+    }
+
     /** Whether a task still waits with this very question: true, false, or null where that cannot be read. */
     async function whetherWaits(taskId, questionId) {
-        var rows = await waiting();
-        if (!rows) return null;
-        return rows.some(function (row) {
+        var snapshot = await readWaiting();
+        if (!snapshot) return null;
+        var found = snapshot.rows.some(function (row) {
             return row && String(row.task_id) === String(taskId) && view(row.question).id === (questionId || '');
         });
+        if (!found && snapshot.agentUnreadable && !isLocalTaskId(taskId)) return null;
+        return found;
     }
 
     /**
@@ -300,8 +472,8 @@
         }, looks < RECHECKS ? RECHECK_MS : RECHECK_SLOW_MS);
     }
 
-    /** What commissions ask right now, read from the agent process: `[{task_id, title, question, route}]`. */
-    async function waiting() {
+    /** Read waiting questions along with whether agent_server was unreadable (partial local-only response). */
+    async function readWaiting() {
         var gate = typeof AbortController === 'function' ? new AbortController() : null;
         var timer = null;
         // Given up on after a while: not read, which is not the same as nothing waiting.
@@ -311,19 +483,40 @@
                 resolve(null);
             }, READ_MS);
         });
+        var fetchOpts = gate ? { cache: 'no-store', signal: gate.signal } : { cache: 'no-store' };
         var read = (async function () {
             try {
-                var response = await fetch('/api/agent/questions', gate ? { cache: 'no-store', signal: gate.signal } : { cache: 'no-store' });
-                if (!response.ok) return null;
-                var result = await response.json();
-                return Array.isArray(result && result.questions) ? result.questions : [];
+                var response = await fetch('/api/agent/questions', fetchOpts);
+                if (response.ok) {
+                    var result = await response.json();
+                    return {
+                        rows: Array.isArray(result && result.questions) ? result.questions : [],
+                        agentUnreadable: Boolean(result && result.agent_unreadable)
+                    };
+                }
+                // Main endpoint preserves non-2xx (e.g. 502) when NekoPower is ON and agent_server
+                // is down; fall back to local_only=1 so main_server self-settings cards still render
+                // while agentUnreadable prevents wiping existing task cards.
+                var localResponse = await fetch('/api/agent/questions?local_only=1', fetchOpts);
+                if (!localResponse.ok) return null;
+                var localResult = await localResponse.json();
+                return {
+                    rows: Array.isArray(localResult && localResult.questions) ? localResult.questions : [],
+                    agentUnreadable: true
+                };
             } catch (_) {
                 return null;
             }
         })();
-        var rows = await Promise.race([read, deadline]);
+        var snapshot = await Promise.race([read, deadline]);
         clearTimeout(timer);
-        return rows;
+        return snapshot;
+    }
+
+    /** What commissions ask right now, read from the agent process: `[{task_id, title, question, route}]`. */
+    async function waiting() {
+        var snapshot = await readWaiting();
+        return snapshot ? snapshot.rows : null;
     }
 
     // ------------------------------------------------------------------------------------
@@ -348,6 +541,8 @@
     var ROW = { display: 'flex', flexWrap: 'wrap', gap: '4px' };
 
     function buildDetailRef(options, shown) {
+        // Self-settings confirmation cards belong to main_server, never to familiar CommissionDetail.vue (404).
+        if (isSelfSettingsAsk(options, shown)) return null;
         if (options && options.detailRef && typeof options.detailRef === 'object' && options.detailRef.page) {
             return options.detailRef;
         }
@@ -462,6 +657,14 @@
         // Whether an answer was taken is not known yet: nothing more is sent until it is.
         var unknown = false;
         var settling = Boolean(options.settle);
+        var settingChange = shown.settingChange;
+        var personaDiffMissing = Boolean(shown.isSelfPersona && (!settingChange || settingChange.diffs.length === 0));
+        var hasApproveButton = tier === 'light'
+            && shown.shape === 'permission'
+            && shown.options.some(function (option) { return option !== 'deny'; });
+        var settingDiffOpen = Boolean(
+            settingChange && (hasApproveButton || settingChange.isPersona || !settingChange.hasLongDiff)
+        );
         var buttons = [];
         var input = null;
 
@@ -473,7 +676,8 @@
                     btn.style.cursor = 'pointer';
                     return;
                 }
-                btn.disabled = busy || done || settling || unknown;
+                btn.disabled = busy || done || settling || unknown
+                    || (personaDiffMissing && btn._personaDiffGated === true);
                 btn.style.opacity = btn.disabled ? '0.55' : '1';
                 btn.style.cursor = btn.disabled ? 'default' : 'pointer';
             });
@@ -488,8 +692,127 @@
             buttons.push(node);
             return node;
         }
+        function buildSettingChangeBlock() {
+            if (!settingChange && !personaDiffMissing) return null;
+            var settingWrap = el('div', { display: 'flex', flexDirection: 'column', gap: '4px' });
+            settingWrap.className = 'task-ask-setting';
+            settingWrap.dataset.askSetting = 'true';
+            var risk = (settingChange && settingChange.risk) || (shown.isSelfPersona ? 'persona' : '');
+            if (risk) settingWrap.dataset.settingRisk = risk;
+
+            if ((settingChange && settingChange.settingKey) || risk) {
+                var metaRow = el('div', { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '5px', fontSize: '11px' });
+                metaRow.className = 'task-ask-setting-meta';
+                if (settingChange && settingChange.settingKey) {
+                    var keyLabel = settingFieldLabel(settingChange.settingKey);
+                    var keyText = settingChange.targetName ? keyLabel + ' · ' + settingChange.targetName : keyLabel;
+                    var keyEl = el('span', { fontWeight: '600', overflowWrap: 'anywhere' }, keyText);
+                    keyEl.className = 'task-ask-setting-key';
+                    metaRow.appendChild(keyEl);
+                }
+                if (risk) {
+                    var isPersonaRisk = Boolean((settingChange && settingChange.isPersona) || risk === 'persona');
+                    var riskBadge = el('span', {
+                        fontSize: '10px', padding: '1px 6px', borderRadius: '999px',
+                        background: isPersonaRisk ? 'rgba(220, 38, 38, 0.12)' : 'rgba(217, 119, 6, 0.14)',
+                        color: isPersonaRisk ? 'var(--neko-popup-error, #b91c1c)' : '#a16207'
+                    }, tr('agent.ask.settings.risk.' + risk, risk));
+                    riskBadge.className = 'task-ask-setting-badge';
+                    metaRow.appendChild(riskBadge);
+                }
+                settingWrap.appendChild(metaRow);
+            }
+
+            var warnings = [];
+            (settingChange ? settingChange.conflictWarnings : []).forEach(function (warning) {
+                warnings.push({ code: warning.code, text: settingConflictText(warning) });
+            });
+            if (settingChange && settingChange.restartsSession) {
+                warnings.push({
+                    code: 'restarts_session',
+                    text: tr('agent.ask.settings.restartsSession', 'This change will end the current voice/chat session.')
+                });
+            }
+            if (settingChange && settingChange.clearsRecentHistory) {
+                warnings.push({
+                    code: 'clears_recent_history',
+                    text: tr('agent.ask.settings.clearsRecentHistory', 'This change will clear recent conversation history (undoing will not restore cleared messages).')
+                });
+            }
+            if (personaDiffMissing) {
+                warnings.push({
+                    code: 'diff_missing',
+                    text: tr('agent.ask.settings.diffMissing', 'Change details are missing; approval is disabled for safety.')
+                });
+            }
+            if (warnings.length) {
+                var warningList = el('div', { display: 'flex', flexDirection: 'column', gap: '3px' });
+                warningList.className = 'task-ask-setting-warnings';
+                warningList.setAttribute('role', 'alert');
+                warnings.forEach(function (item) {
+                    var banner = el('div', {
+                        fontSize: '11px', padding: '4px 7px', borderRadius: '6px', overflowWrap: 'anywhere',
+                        background: 'rgba(217, 119, 6, 0.14)', border: '1px solid rgba(217, 119, 6, 0.35)',
+                        color: 'var(--neko-popup-text, inherit)'
+                    }, item.text);
+                    banner.className = 'task-ask-setting-warning';
+                    banner.dataset.settingWarning = item.code;
+                    warningList.appendChild(banner);
+                });
+                settingWrap.appendChild(warningList);
+            }
+
+            if (settingChange && settingChange.diffs.length) {
+                var diffsBox = el('div', {
+                    display: settingDiffOpen ? 'flex' : 'none', flexDirection: 'column', gap: '4px',
+                    padding: '6px 8px', maxHeight: '150px', overflow: 'auto', borderRadius: '6px',
+                    background: 'var(--neko-hud-subtle-bg, rgba(0, 0, 0, 0.06))', fontSize: '11px'
+                });
+                diffsBox.className = 'task-ask-setting-diffs';
+                diffsBox.dataset.askSettingDiffs = 'true';
+                settingChange.diffs.forEach(function (diff) {
+                    var row = el('div', { display: 'flex', flexDirection: 'column', gap: '2px', overflowWrap: 'anywhere' });
+                    row.className = 'task-ask-setting-diff-row';
+                    row.dataset.settingDiffField = diff.field;
+                    var fieldEl = el('div', { fontWeight: '600' }, settingFieldLabel(diff.field));
+                    var valuesEl = el('div', { fontFamily: 'Consolas, Menlo, monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-word' });
+                    var beforeLabel = tr('agent.ask.settings.before', 'Before');
+                    var afterLabel = tr('agent.ask.settings.after', 'After');
+                    var beforeSpan = el('span', { opacity: '0.8', whiteSpace: 'pre-wrap' }, beforeLabel + ': ' + diff.before);
+                    beforeSpan.dataset.settingDiffBefore = 'true';
+                    var arrowSpan = el('span', { margin: '0 4px', opacity: '0.6' }, '→');
+                    var afterSpan = el('span', { fontWeight: '600', whiteSpace: 'pre-wrap' }, afterLabel + ': ' + diff.after);
+                    afterSpan.dataset.settingDiffAfter = 'true';
+                    valuesEl.appendChild(beforeSpan);
+                    valuesEl.appendChild(arrowSpan);
+                    valuesEl.appendChild(afterSpan);
+                    row.appendChild(fieldEl);
+                    row.appendChild(valuesEl);
+                    diffsBox.appendChild(row);
+                });
+                var diffToggle = el('button', Object.assign({}, BUTTON, PLAIN), settingDiffOpen
+                    ? tr('agent.ask.settings.diffToggleHide', 'Hide changes')
+                    : tr('agent.ask.settings.diffToggleShow', 'Show changes'));
+                diffToggle.type = 'button';
+                diffToggle.dataset.askSettingDiff = 'toggle';
+                diffToggle.setAttribute('aria-expanded', settingDiffOpen ? 'true' : 'false');
+                diffToggle.addEventListener('click', function () {
+                    settingDiffOpen = !settingDiffOpen;
+                    diffsBox.style.display = settingDiffOpen ? 'flex' : 'none';
+                    diffToggle.textContent = settingDiffOpen
+                        ? tr('agent.ask.settings.diffToggleHide', 'Hide changes')
+                        : tr('agent.ask.settings.diffToggleShow', 'Show changes');
+                    diffToggle.setAttribute('aria-expanded', settingDiffOpen ? 'true' : 'false');
+                });
+                settingWrap.appendChild(el('div', ROW)).appendChild(diffToggle);
+                settingWrap.appendChild(diffsBox);
+            }
+
+            return settingWrap;
+        }
         async function give(given) {
             if (busy || done || settling || unknown) return;
+            if (personaDiffMissing && given && given.choice && given.choice !== 'deny') return;
             busy = true;
             status.textContent = '';
             refresh();
@@ -543,6 +866,8 @@
                 where.title = shown.cwd;
                 box.appendChild(where);
             }
+            var settingBlock = buildSettingChangeBlock();
+            if (settingBlock) box.appendChild(settingBlock);
             var quickRow = el('div', ROW);
             if (shown.shape === 'permission') {
                 shown.options.forEach(function (option) {
@@ -550,6 +875,7 @@
                         give({ choice: option });
                     });
                     node.dataset.choice = option;
+                    if (personaDiffMissing && option !== 'deny') node._personaDiffGated = true;
                     quickRow.appendChild(node);
                 });
             } else if (shown.shape === 'confirmation') {
@@ -626,14 +952,24 @@
 
             var heavyHintText = (shown.planApproval || shown.planText)
                 ? word('heavyPlanHint')
-                : shown.shape === 'permission'
-                    ? word('heavyPermissionHint')
-                    : word('heavyQuestionsHint');
+                : (shown.isSelfSetting && shown.settingChange && shown.settingChange.conflictWarnings.length > 0)
+                    ? settingConflictText(shown.settingChange.conflictWarnings[0])
+                    : (shown.isSelfSetting && shown.settingChange && shown.settingChange.clearsRecentHistory)
+                        ? tr('agent.ask.settings.clearsRecentHistory', 'This change will clear recent conversation history (undoing will not restore cleared messages).')
+                        : (shown.isSelfSetting && shown.settingChange && shown.settingChange.restartsSession)
+                            ? tr('agent.ask.settings.restartsSession', 'This change will end the current voice/chat session.')
+                            : shown.shape === 'permission'
+                                ? word('heavyPermissionHint')
+                                : word('heavyQuestionsHint');
             var heavyHint = el('div', {
                 fontSize: '11px', color: 'var(--neko-popup-text-sub, #666)',
                 overflow: 'hidden', display: '-webkit-box', webkitBoxOrient: 'vertical', webkitLineClamp: '1', overflowWrap: 'anywhere'
             }, heavyHintText);
             heavyHint.className = 'task-ask-heavy-hint';
+            if (heavyHintText) heavyHint.title = heavyHintText;
+            if (shown.isSelfSetting && shown.settingChange && shown.settingChange.conflictWarnings.length > 0) {
+                heavyHint.dataset.settingWarning = shown.settingChange.conflictWarnings[0].code;
+            }
             box.appendChild(heavyHint);
 
             var heavyRow = el('div', ROW);
@@ -955,11 +1291,13 @@
         }
         var since = tellings;
         var mine = character();
-        syncing = waiting().then(function (rows) {
+        syncing = readWaiting().then(function (snapshot) {
             syncing = null;
             var rerun = again || mine !== character();
             again = false;
-            if (rows && mine === character()) {
+            if (snapshot && mine === character()) {
+                var rows = snapshot.rows;
+                var agentUnreadable = snapshot.agentUnreadable;
                 var asked = new Map();
                 rows.forEach(function (row) {
                     if (row && row.task_id && row.question) asked.set(String(row.task_id), row);
@@ -984,12 +1322,16 @@
                         return;
                     }
                     if (fresh(taskId)) return;
+                    // Partial response (agent_server unreadable, only local cards returned): never
+                    // prematurely close non-local task-agent cards that were absent from the read.
+                    if (agentUnreadable && !isLocalTaskId(taskId)) return;
                     if (!row || view(row.question).id !== open.get(taskId).questionId) close(taskId);
                 });
                 // What waits for the chat window to be there, likewise: one that is over is not shown then.
                 queued = queued.filter(function (args) {
                     var row = asked.get(args[0]);
                     if (ofAnother(mine, (row && row.lanlan_name) || args[4])) return false;
+                    if (agentUnreadable && !isLocalTaskId(args[0])) return true;
                     if (fresh(args[0]) || (row && view(row.question).id === view(args[2]).id)) return true;
                     // The read lists it no more: it is over, and a late report of it is not shown.
                     setOver(view(args[2]).id);

@@ -4917,7 +4917,95 @@
             "heavyPlanHint": "計画が長いため、チャット窓または使い魔の詳細で確認してください",
             "heavyPermissionHint": "全文を確認してから判断してください",
             "heavyQuestionsHint": "複数選択が含まれます。チャット窓で回答してください",
-            "heavyQuestionsSummary": "確認待ちの質問 {{count}} 件"
+            "heavyQuestionsSummary": "確認待ちの質問 {{count}} 件",
+            "settings": {
+                "title": "設定の変更",
+                "categories": {
+                    "self_setting": "自分の設定",
+                    "self_persona": "プロフィール・ペルソナ"
+                },
+                "risk": {
+                    "low": "低リスク",
+                    "medium": "中リスク",
+                    "persona": "プロフィール・ペルソナ"
+                },
+                "before": "変更前",
+                "after": "変更後",
+                "diffToggleShow": "変更内容を表示",
+                "diffToggleHide": "変更内容を隠す",
+                "diffMissing": "変更前後の比較がないため、安全のため承認できません。",
+                "emptyValue": "（空）",
+                "valueOn": "オン",
+                "valueOff": "オフ",
+                "restartsSession": "この変更により現在の音声またはチャットセッションが終了します。",
+                "clearsRecentHistory": "この変更により直近の会話履歴が消去されます（元に戻しても消去された会話は復元されません）。",
+                "conflicts": {
+                    "privacy_mode_blocks_vision": "現在プライバシーモードがオンのため、画面を使う自発的会話は動作しません。オフにするには「{{location}}」で手動設定してください。",
+                    "proactive_main_switch_off": "自発的会話のメインスイッチが現在オフのため、この項目は自発的会話をオンにしてから有効になります（自動でオンにはしません）。",
+                    "custom_prompt_conflicts_with_preset": "このキャラクターカードにはカスタム設定があるため、ペルソナプリセットと競合または一部上書きされる場合があります。元の設定を編集するには「{{location}}」を開いてください。",
+                    "voice_incompatible_or_starting": "この音声は現在の音声ルートに対応していないか、音声セッションの起動中です。「{{location}}」を確認するか、しばらくしてから再試行してください。",
+                    "independent_asr_disabled": "独立 ASR は現在オフのため、この音声認識プロバイダー設定は独立 ASR をオンにしてから有効になります。",
+                    "concurrent_drift": "確認待ちの間に別の場所でこの設定が変更されたため、上書きを防ぐため中止しました。"
+                },
+                "uiLocations": {
+                    "permissions": "使い魔ランタイム → 権限",
+                    "usage_limit": "使い魔ランタイム → コンテキストと圧縮 → 使用量上限",
+                    "landing_settings": "使い魔ランタイム → 権限 → マージ設定",
+                    "api_settings": "APIキー",
+                    "privacy": "プライバシーモード",
+                    "visit": "訪問 → 訪問を許可",
+                    "character_editor": "キャラクター設定 → 一般設定（キャラクターカード管理）",
+                    "memory_manager": "メモリブラウザ",
+                    "storage": "保存場所の選択",
+                    "plugin_manager": "プラグイン管理",
+                    "remote_access": "設定 → 詳細 → リモートアクセス",
+                    "widget_mode": "設定 → エッジ覗きを有効にする",
+                    "desktop_settings": "システムトレイ → 設定"
+                },
+                "settingKeys": {
+                    "proactive": {
+                        "mode": "自発的会話モード"
+                    },
+                    "proactiveChatEnabled": "自発的会話",
+                    "proactiveVisionChatEnabled": "画面共有",
+                    "proactiveNewsChatEnabled": "ニュースサイト",
+                    "proactiveCommunityChatEnabled": "ミャオ宇宙",
+                    "proactiveVideoChatEnabled": "動画サイト",
+                    "proactivePersonalChatEnabled": "アクティビティ更新",
+                    "proactiveMusicEnabled": "音楽提案",
+                    "proactiveMemeEnabled": "ミーム共有",
+                    "proactiveMiniGameInviteEnabled": "ミニゲームへのお誘い",
+                    "proactiveTheaterInviteEnabled": "ミニシアター",
+                    "proactiveChatInterval": "自発的会話の間隔",
+                    "proactiveVisionInterval": "画面会話の間隔",
+                    "subtitleEnabled": "リアルタイム字幕",
+                    "mergeMessagesEnabled": "メッセージ結合",
+                    "avatarReactionBubbleEnabled": "表情バブル",
+                    "slopFilterEnabled": "自然な表現",
+                    "focusModeEnabled": "集中モード",
+                    "focusCognitionEnabled": "集中モード",
+                    "noiseReductionEnabled": "ノイズ低減",
+                    "voiceInputResourceOptimizationEnabled": "スマートリソース最適化",
+                    "screenshot": {
+                        "local_save_enabled": "スクリーンショットをローカルに保存"
+                    },
+                    "character": {
+                        "voice_id": "キャラクター音声",
+                        "language_preference": "キャラクターの言語設定",
+                        "persona_preset": "ペルソナプリセット"
+                    },
+                    "ui": {
+                        "language": "インターフェース言語"
+                    },
+                    "autoMemoryRecallEnabled": "記憶を自動で思い出す",
+                    "independentAsrEnabled": "独立 ASR",
+                    "independentAsrProviderPreference": "独立 ASR プロバイダー",
+                    "user": {
+                        "profile": "マイプロフィール",
+                        "rename": "呼び名"
+                    }
+                }
+            }
         },
         "taskOutcome": {
             "statusCompleted": "完了",
@@ -4967,7 +5055,8 @@
                 "scout": "偵察猫",
                 "inspector": "監督猫",
                 "planner": "軍師猫",
-                "general": "はたらき猫"
+                "general": "はたらき猫",
+                "messenger": "メッセンジャー猫"
             }
         },
         "hudNotice": {

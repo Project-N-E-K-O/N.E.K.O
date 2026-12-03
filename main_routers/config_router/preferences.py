@@ -38,6 +38,7 @@ from utils.preferences import (
     update_model_preferences,
     validate_model_preferences,
 )
+from utils import chat_avatar_connections
 from utils.cloudsave_runtime import MaintenanceModeError
 
 
@@ -527,14 +528,34 @@ async def save_conversation_settings(request: Request):
         ):
             _apply_visit_voice(saved_voice, result.snapshot.revision)
 
-        if (
+        should_apply_noise_reduction = (
             isinstance(data.get("noiseReductionEnabled"), bool)
             and result.snapshot.settings.get("noiseReductionEnabled")
             == data["noiseReductionEnabled"]
-        ):
-            await _apply_noise_reduction_if_current(
-                data["noiseReductionEnabled"],
-            )
+        )
+        broadcast_cancelled: asyncio.CancelledError | None = None
+        try:
+            await chat_avatar_connections.notify_conversation_settings_write_result(result)
+        except asyncio.CancelledError as exc:
+            broadcast_cancelled = exc
+        except Exception as exc:  # noqa: BLE001 - Settings are persisted; only log broadcast failure.
+            logger.warning("Failed to broadcast conversation settings change: %s", exc)
+
+        if should_apply_noise_reduction:
+            try:
+                await _apply_noise_reduction_if_current(
+                    data["noiseReductionEnabled"],
+                )
+            except Exception as exc:  # noqa: BLE001 - Preserve pending cancellation if reconcile also errors.
+                if broadcast_cancelled is not None:
+                    logger.warning(
+                        "Failed to reconcile noise reduction after broadcast cancellation: %s",
+                        exc,
+                    )
+                    raise broadcast_cancelled from exc
+                raise
+        if broadcast_cancelled is not None:
+            raise broadcast_cancelled
 
         return JSONResponse(
             headers=response_headers,

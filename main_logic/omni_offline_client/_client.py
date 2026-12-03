@@ -292,6 +292,11 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         # Knowledge blocks the session's requests carry beside the history
         # (``_turn_context``); never saved in it.
         self._resident_turn_context = []
+        # Passive memory cooldowns and active recall exclusions tied to history
+        # anchors (``_turn_context``); never persisted.
+        self._memory_turn_context = []
+        self._recalled_memory_context = []
+        self._turn_context_settled_turns = 0
         self._stream_task = None
         self._pending_images = []  # Store pending images to send with next text
         # Separate staging for plugin-read images. Sharing _pending_images would make any eviction policy hurt users:

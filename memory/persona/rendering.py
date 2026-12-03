@@ -1836,6 +1836,24 @@ class RenderingMixin:
             now=now,
         )
 
+    def _persona_with_expired_suppressions_lifted(self, persona: dict) -> dict:
+        """Shallow-copy persona sections and lift elapsed temporary cooldowns
+        in memory without mutating cached dicts or writing to disk."""
+        copied: dict = {}
+        for key, section in persona.items():
+            if isinstance(section, dict) and isinstance(section.get('facts'), list):
+                copied[key] = {
+                    **section,
+                    'facts': [
+                        dict(entry) if isinstance(entry, dict) else entry
+                        for entry in section['facts']
+                    ],
+                }
+            else:
+                copied[key] = section
+        self._apply_update_suppressions(copied)
+        return copied
+
     async def arecall_residency(
         self, name: str,
         pending_reflections: list[dict] | None = None,
@@ -1844,15 +1862,34 @@ class RenderingMixin:
         """What the private persona render keeps in the system prompt, for recall.
 
         Runs the same selection as the legacy (private) path of
-        ``arender_persona_markdown`` without composing any text. Returns the
-        non-protected persona entries that selection leaves out, each copied
-        with its ``entity`` section key, and the ids of the reflections it
-        keeps. Left-out entries are not in the prompt, so recall may bring
-        them back; kept reflections already are. Suppressed entries never
-        reach either list (they render in their own section, and recall's
-        hard filter drops them anyway); protected entries always render.
+        ``arender_persona_markdown`` without composing any text. Refreshes
+        expired temporary mention cooldowns first (matching
+        ``arender_persona_markdown``) so entries whose cooldown elapsed during
+        a long session are no longer treated as suppressed. Because residency
+        is recomputed against the refreshed view rather than freezing the
+        session-start prompt snapshot, an un-suppressed entry enters
+        ``left_out`` only when persona exceeds its render budget; when under
+        budget it is treated as resident here (and surfaces in the system
+        prompt on the next session). Returns the non-protected persona
+        entries that selection leaves out, each copied with its ``entity``
+        section key, and the ids of the reflections it keeps. Left-out entries
+        are not in the prompt, so recall may bring them back; kept reflections
+        already are. Suppressed entries never reach either list (they render in
+        their own section, and recall's hard filter drops them anyway);
+        protected entries always render.
         """
+        refreshed = False
+        try:
+            await self.aupdate_suppressions(name)
+            refreshed = True
+        except Exception as exc:  # noqa: BLE001 - recall stays available in maintenance/read-only mode
+            logger.debug(
+                "[Persona] %s: arecall_residency suppression refresh skipped (%s)",
+                name, type(exc).__name__,
+            )
         persona = await self.aensure_persona(name)
+        if not refreshed or persona is not self._personas.get(name):
+            persona = self._persona_with_expired_suppressions_lifted(persona)
         now = datetime.now()
         prep = self._prepare_render(persona, pending_reflections, confirmed_reflections)
         kept_persona, _ = await self._ascore_trim_entries(

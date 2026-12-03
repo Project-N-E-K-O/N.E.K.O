@@ -4917,7 +4917,95 @@
             "heavyPlanHint": "方案較長，請到聊天視窗或使魔詳文審批",
             "heavyPermissionHint": "需檢視完整內容後再決定",
             "heavyQuestionsHint": "包含多項選擇，請在聊天視窗中完成",
-            "heavyQuestionsSummary": "{{count}} 個問題待確認"
+            "heavyQuestionsSummary": "{{count}} 個問題待確認",
+            "settings": {
+                "title": "調整設定",
+                "categories": {
+                    "self_setting": "自身設定",
+                    "self_persona": "檔案與人設"
+                },
+                "risk": {
+                    "low": "低風險",
+                    "medium": "中風險",
+                    "persona": "檔案與人設"
+                },
+                "before": "改前",
+                "after": "改後",
+                "diffToggleShow": "查看變更內容",
+                "diffToggleHide": "收起變更內容",
+                "diffMissing": "缺少變更前後對比，為安全起見已禁止批准。",
+                "emptyValue": "（空）",
+                "valueOn": "開啟",
+                "valueOff": "關閉",
+                "restartsSession": "此變更會結束目前的語音或對話工作階段。",
+                "clearsRecentHistory": "此變更會清空近期對話紀錄（復原無法恢復已清空的對話）。",
+                "conflicts": {
+                    "privacy_mode_blocks_vision": "目前已開啟隱私模式，視覺主動搭話不會生效。如需關閉隱私模式，請前往「{{location}}」手動調整。",
+                    "proactive_main_switch_off": "主動搭話總開關目前處於關閉狀態，此子項將在開啟主動搭話後生效（不會自動開啟總開關）。",
+                    "custom_prompt_conflicts_with_preset": "目前角色卡包含自訂設定，人設預設可能會與手寫設定衝突或部分覆蓋。如需修改原始設定，請前往「{{location}}」。",
+                    "voice_incompatible_or_starting": "該音色與目前語音線路不相容，或語音工作階段正在啟動中。請檢查「{{location}}」或稍後重試。",
+                    "independent_asr_disabled": "獨立 ASR 目前未開啟，此辨識引擎偏好將在開啟獨立 ASR 後生效。",
+                    "concurrent_drift": "等待確認期間該設定已被其他地方修改，已中止覆蓋以避免衝突。"
+                },
+                "uiLocations": {
+                    "permissions": "使魔執行環境 → 權限",
+                    "usage_limit": "使魔執行環境 → 上下文與壓縮 → 用量上限",
+                    "landing_settings": "使魔執行環境 → 權限 → 合回",
+                    "api_settings": "API密鑰",
+                    "privacy": "隱私模式",
+                    "visit": "串門 → 允許串門",
+                    "character_editor": "角色設置 → 通用設置（角色卡管理）",
+                    "memory_manager": "記憶瀏覽",
+                    "storage": "存儲位置選擇",
+                    "plugin_manager": "外掛管理",
+                    "remote_access": "設定 → 進階 → 遠端存取",
+                    "widget_mode": "設定 → 啟用貼邊探身",
+                    "desktop_settings": "系統匣 → 設定"
+                },
+                "settingKeys": {
+                    "proactive": {
+                        "mode": "主動搭話模式"
+                    },
+                    "proactiveChatEnabled": "主動搭話",
+                    "proactiveVisionChatEnabled": "螢幕分享",
+                    "proactiveNewsChatEnabled": "新聞網站",
+                    "proactiveCommunityChatEnabled": "喵宇宙",
+                    "proactiveVideoChatEnabled": "影片網站",
+                    "proactivePersonalChatEnabled": "個人動態",
+                    "proactiveMusicEnabled": "音樂推薦",
+                    "proactiveMemeEnabled": "表情包分享",
+                    "proactiveMiniGameInviteEnabled": "小遊戲邀請",
+                    "proactiveTheaterInviteEnabled": "小劇場",
+                    "proactiveChatInterval": "主動搭話間隔",
+                    "proactiveVisionInterval": "視覺搭話間隔",
+                    "subtitleEnabled": "即時字幕",
+                    "mergeMessagesEnabled": "合併消息",
+                    "avatarReactionBubbleEnabled": "表情氣泡",
+                    "slopFilterEnabled": "自然表達",
+                    "focusModeEnabled": "專注模式",
+                    "focusCognitionEnabled": "凝神模式",
+                    "noiseReductionEnabled": "降噪",
+                    "voiceInputResourceOptimizationEnabled": "智慧資源最佳化",
+                    "screenshot": {
+                        "local_save_enabled": "儲存截圖到本機"
+                    },
+                    "character": {
+                        "voice_id": "角色音色",
+                        "language_preference": "角色語言偏好",
+                        "persona_preset": "人設預設"
+                    },
+                    "ui": {
+                        "language": "介面語言"
+                    },
+                    "autoMemoryRecallEnabled": "自動想起記憶",
+                    "independentAsrEnabled": "獨立 ASR",
+                    "independentAsrProviderPreference": "獨立 ASR 引擎偏好",
+                    "user": {
+                        "profile": "我的檔案",
+                        "rename": "我的稱呼"
+                    }
+                }
+            }
         },
         "taskOutcome": {
             "statusCompleted": "已完成",
@@ -4967,7 +5055,8 @@
                 "scout": "偵察貓",
                 "inspector": "監工貓",
                 "planner": "軍師貓",
-                "general": "打工貓"
+                "general": "打工貓",
+                "messenger": "信使貓"
             }
         },
         "hudNotice": {

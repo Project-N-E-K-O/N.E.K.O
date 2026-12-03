@@ -103,7 +103,11 @@ class BillingUsageMixin:
             raise ValueError("not_changeable")
         if not await self._ledger.session_alive(kept):
             raise ValueError("ended")
-        if not isinstance(preset, str) or not preset.strip() or preset in (PRESET_OF_KIND["project"], SHADOW):
+        if (
+            not isinstance(preset, str)
+            or not preset.strip()
+            or preset in (PRESET_OF_KIND["project"], PRESET_OF_KIND["dialogue"], SHADOW)
+        ):
             raise ValueError("bad_preset")
         at_work = self._held_by.get(kept.id) is not None
         if preset == kept.preset:
@@ -1327,6 +1331,22 @@ class BillingUsageMixin:
                     else:
                         return {"stop": True}
             return _with_fallback_policy(None)
+        dialogue_budget_map = getattr(self, "_dialogue_budget", None)
+        dialogue_meta = (
+            dialogue_budget_map.get(session_id) if isinstance(dialogue_budget_map, dict) else None
+        )
+        if dialogue_meta is not None:
+            if dialogue_meta.get("quota_exhausted"):
+                return {"stop": True}
+            if dialogue_meta.get("free") and has_free_quota_tracking:
+                if await self._check_shared_free_quota_blocked(f"dialogue:{session_id}"):
+                    dialogue_meta["quota_exhausted"] = True
+                    return {"stop": True}
+            turn_limit = int(dialogue_meta.get("usage_limit_tokens") or 0)
+            if turn_limit > 0 and int(dialogue_meta.get("tokens_used") or 0) >= turn_limit:
+                dialogue_meta["quota_exhausted"] = True
+                return {"stop": True}
+            return None
         if commission_id is not None and session is not None and not session.closing and has_free_quota_tracking:
             uses_free_primary = bool(session.free)
             uses_free_fallback = not uses_free_primary and bool(getattr(session, "fallback_free", False))

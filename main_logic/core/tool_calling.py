@@ -28,7 +28,7 @@ from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic import public_knowledge
 from main_logic import nekopower_enable
 from main_logic.activity.system_signals import is_remote_backend_deployment
-from main_logic.core._shared import _reply_observation_owner
+from main_logic.core._shared import _recall_memory_ids_sink, _reply_observation_owner, _tool_call_fallback_turn_id
 from main_logic.tool_calling import ToolCall, ToolDefinition, ToolOwnerCheck, ToolResult
 from config.prompts.prompts_sys import _loc
 from config.turn_context_settings import (
@@ -77,11 +77,33 @@ from config.prompts.prompts_memory import (
     RECALL_MEMORY_TOOL_FOUND_HEADER,
     _normalize_memory_prompt_lang,
 )
+from config.prompts.prompts_turn_context import RECALL_MEMORY_TIME_FALLBACK_HEADER
 from ._shared import logger
 
 
 class ToolCallingMixin:
     """Tool-calling surface methods (see module docstring)."""
+
+    def _self_settings_tool_name(self) -> str:
+        """Return the built-in self_settings tool name without requiring an eager import."""
+        try:
+            from main_logic.self_settings import service as self_settings_service
+
+            return str(getattr(self_settings_service, "TOOL_NAME", "self_settings") or "self_settings")
+        except ImportError:
+            return "self_settings"
+
+    def _defers_acted_mark(self, tool_name: str) -> bool:
+        """Whether a built-in tool decides ``_turn_acted_through_tools`` based on its own execution.
+
+        ``self_settings`` serves both read-only queries (``list`` / ``get``) and
+        state-changing actions (``set`` / ``undo`` / confirmation card emission).
+        Deferring the mark keeps pure lookups separate from actual mutations.
+        """
+        if tool_name != self._self_settings_tool_name():
+            return False
+        held = self.tool_registry.get(tool_name)
+        return held is None or (held.metadata or {}).get("source") == "builtin"
 
     def _only_looks_up(self, tool_name: str) -> bool:
         """Whether a tool is one of the built-in ones that only look something up.
@@ -208,7 +230,11 @@ class ToolCallingMixin:
         call. Forwards to the registry (process-global, outliving any
         single session), then routes any images the tool returned.
         """
-        if not self._only_looks_up(call.name):
+        # Capture the current speech_id BEFORE the first await (light_bubble) so
+        # unowned calls (reply_owner=None) still detect a turn switch that happens
+        # while the wait-bubble send is in flight.
+        fallback_turn_id = str(getattr(self, "current_speech_id", "") or "")
+        if not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
             self._turn_acted_through_tools = True
         light_bubble = getattr(self, "_push_focus_thinking", None)
         if light_bubble is not None and not getattr(self, "_turn_has_spoken", False):
@@ -228,14 +254,25 @@ class ToolCallingMixin:
                 call.host_reply = reply_tail_registry.tool_context(
                     self, call.reply_owner, call.call_id, str(tool.metadata.get("source", "")),
                 )
-        if call.name == DISPATCH_TOOL_NAME:
+        if call.name in (DISPATCH_TOOL_NAME, self._self_settings_tool_name()):
             # The reply that emitted the call may finish after a new user input.
             # A provider without reply ownership has no attributable input here.
             owner_token = _reply_observation_owner.set(call.reply_owner)
+            turn_token = _tool_call_fallback_turn_id.set(fallback_turn_id)
             try:
                 result = await self.tool_registry.execute(call)
             finally:
+                _tool_call_fallback_turn_id.reset(turn_token)
                 _reply_observation_owner.reset(owner_token)
+        elif call.name == "recall_memory":
+            recalled_ids: list[str] = []
+            recall_token = _recall_memory_ids_sink.set(recalled_ids)
+            try:
+                result = await self.tool_registry.execute(call)
+            finally:
+                _recall_memory_ids_sink.reset(recall_token)
+            if recalled_ids:
+                result.recalled_memory_ids = tuple(recalled_ids)
         else:
             result = await self.tool_registry.execute(call)
         if result.images:
@@ -345,7 +382,103 @@ class ToolCallingMixin:
         )
         self.tool_registry.register(recall_tool, replace=True)
         self._register_public_knowledge_tool()
+        self._register_self_settings_tool()
         self._register_task_tools()
+
+    # ------------------------------------------------------------------
+    # Built-in tool: self_settings (main_logic/self_settings/)
+    # ------------------------------------------------------------------
+    # Always offered regardless of whether NekoPower is switched on, so default
+    # installations can view, adjust, and undo her own settings through dialogue.
+
+    def _register_self_settings_tool(self) -> bool:
+        """Register the built-in 2-param ``self_settings`` tool in the current session language.
+
+        Returns whether the registry changed.
+        """
+        if os.environ.get("NEKO_DISABLE_BUILTIN_TOOLS", "").strip().lower() in ("1", "true", "yes"):
+            return False
+        try:
+            from main_logic.self_settings import service as self_settings_service
+        except ImportError:
+            return False
+        tool_name = str(getattr(self_settings_service, "TOOL_NAME", "self_settings") or "self_settings")
+        current = self.tool_registry.get(tool_name)
+        if current is not None and (current.metadata or {}).get("source") != "builtin":
+            return False
+        _lang = _normalize_memory_prompt_lang(self.user_language)
+        definition = self_settings_service.build_tool_definition(_lang)
+        metadata = dict(definition.metadata or {})
+        metadata.setdefault("source", "builtin")
+        bound = ToolDefinition(
+            name=definition.name,
+            description=definition.description,
+            parameters=definition.parameters,
+            handler=self._handle_self_settings_call,
+            metadata=metadata,
+        )
+        if (
+            current is not None
+            and current.description == bound.description
+            and current.parameters == bound.parameters
+        ):
+            return False
+        self.tool_registry.register(bound, replace=True)
+        return True
+
+    async def _handle_self_settings_call(self, arguments: dict) -> object:
+        """Execute ``self_settings`` in-process and set ``_turn_acted_through_tools`` only on writes/cards.
+
+        Card emission over ``self.websocket`` and ``CARD_SECONDS`` expiry withdrawal
+        are owned by ``main_logic.self_settings.service.execute_tool_call``.
+        """
+        try:
+            from main_logic.self_settings import service as self_settings_service
+        except ImportError:
+            return {"output": "self_settings service is unavailable", "is_error": True}
+
+        _lang = _normalize_memory_prompt_lang(self.user_language)
+        args_dict = arguments if isinstance(arguments, dict) else {}
+        # Fail closed on user-utterance provenance: unlike ``dispatch_task``,
+        # ``self_settings`` uses ``raw_user_text`` to authorize direct auto-apply
+        # for LOW-risk settings without a confirmation card. Realtime voice
+        # ``ToolCall`` invocations intentionally carry ``reply_owner=None``
+        # because ASR transcripts arrive asynchronously and ``_latest_user_utterance``
+        # may still hold the previous turn's text; passing "" ensures voice-mode
+        # LOW changes always fall back to an explicit confirmation card.
+        owner = _reply_observation_owner.get()
+        current_turn = str(getattr(self, "current_speech_id", "") or "")
+        owner_speech_id = str(getattr(owner, "speech_id", "") or "") if owner is not None else ""
+        fallback_turn_id = _tool_call_fallback_turn_id.get() or current_turn
+        origin_turn_id = owner_speech_id or fallback_turn_id
+        user_text = (
+            getattr(self, "_latest_user_utterance", "")
+            if owner is not None and owner_speech_id and owner_speech_id == current_turn
+            else ""
+        )
+
+        def _is_turn_stale() -> bool:
+            if not origin_turn_id:
+                return False
+            return str(getattr(self, "current_speech_id", "") or "") != origin_turn_id
+
+        raw_result = await self_settings_service.execute_tool_call(
+            lanlan_name=self.lanlan_name,
+            lang=_lang,
+            arguments=args_dict,
+            raw_user_text=user_text or "",
+            via="tool",
+            websocket=getattr(self, "websocket", None),
+            session_manager={self.lanlan_name: self},
+            abort_if_stale=_is_turn_stale,
+        )
+        if isinstance(raw_result, tuple) and len(raw_result) == 2:
+            text, acted = raw_result
+        else:
+            text, acted = raw_result, False
+        if acted and not _is_turn_stale():
+            self._turn_acted_through_tools = True
+        return text
 
     # ------------------------------------------------------------------
     # Built-in tools: dispatch_task / query_tasks
@@ -801,14 +934,20 @@ class ToolCallingMixin:
         """The tools holding the names of the builtins that yield to other sources, before a removal."""
         return {
             name: self.tool_registry.get(name)
-            for name in (public_knowledge.TOOL_NAME, DISPATCH_TOOL_NAME, QUERY_TOOL_NAME, ENABLE_NEKOPOWER_TOOL_NAME)
+            for name in (
+                public_knowledge.TOOL_NAME,
+                self._self_settings_tool_name(),
+                DISPATCH_TOOL_NAME,
+                QUERY_TOOL_NAME,
+                ENABLE_NEKOPOWER_TOOL_NAME,
+            )
         }
 
     def _refill_vacated_builtins(self, previous_holders: dict[str, ToolDefinition | None] | None) -> None:
         """Take a builtin's name back from another source's tool just removed.
 
         Only for builtins that yield to same-name tools of other sources
-        (``query_public_knowledge``, the two task tools and ``enable_nekopower``): when such a tool
+        (``query_public_knowledge``, ``self_settings``, the two task tools and ``enable_nekopower``): when such a tool
         goes away neither the availability flag nor a switch changes, so
         nothing else would restore the builtin. Removing the builtin itself
         (e.g. clearing the "builtin" source) is respected: nothing is put back.
@@ -827,6 +966,8 @@ class ToolCallingMixin:
 
         if vacated(public_knowledge.TOOL_NAME) and public_knowledge.tool_available():
             self._register_public_knowledge_tool()
+        if vacated(self._self_settings_tool_name()):
+            self._register_self_settings_tool()
         if vacated(DISPATCH_TOOL_NAME) or vacated(QUERY_TOOL_NAME) or vacated(ENABLE_NEKOPOWER_TOOL_NAME):
             # Registers what the switches call for and leaves the rest alone
             # (enable_nekopower is registered on the same path).
@@ -877,7 +1018,8 @@ class ToolCallingMixin:
         raw_time = args_dict.get("time")
         if isinstance(raw_time, str):
             time_arg = raw_time.strip()
-        session_kind = type(self.session).__name__ if self.session is not None else "no-session"
+        session_ref = self.session
+        session_kind = type(session_ref).__name__ if session_ref is not None else "no-session"
 
         # Return early on empty input: the model sometimes sends empty args to "check whether the tool is available," avoiding an HTTP call.
         # But input with time (time-based recall does not require query) is not empty.
@@ -971,10 +1113,75 @@ class ToolCallingMixin:
         # the event loop could also stall voice sessions. Keep rendering itself a synchronous function (matching
         # memory_bridge.render_relevant_memory on the plugin side and directly testable); offload
         # only at this sole async call site.
-        return await asyncio.to_thread(self._render_recall_block, results, _lang)
+        fallback_nearest = (
+            bool(result_payload.get("fallback_nearest"))
+            if isinstance(result_payload, dict)
+            else False
+        )
+        rendered_text, kept_ids = await asyncio.to_thread(
+            self._render_recall_block_with_ids,
+            results,
+            _lang,
+            fallback_nearest=fallback_nearest,
+        )
+        if recall_request_ok and kept_ids:
+            sink = _recall_memory_ids_sink.get()
+            if sink is not None:
+                sink.extend(kept_ids)
+            elif (
+                session_ref is not None
+                and self.session is session_ref
+                and hasattr(session_ref, "record_recalled_memory_ids")
+            ):
+                session_ref.record_recalled_memory_ids(kept_ids)
+        return rendered_text
 
     @staticmethod
-    def _render_recall_block(results: list, _lang: str) -> str:
+    def _render_recall_block_with_ids(
+        results: list,
+        _lang: str,
+        *,
+        fallback_nearest: bool = False,
+    ) -> tuple[str, list[str]]:
+        """Render recall hits through the shared entry point and return the ids
+        that survived the token budget (so passive turn context only excludes
+        memories the model actually received)."""
+        from config import RECALL_RENDER_TOTAL_MAX_TOKENS
+        from memory.recall_render import render_recall_block
+
+        header_table = (
+            RECALL_MEMORY_TIME_FALLBACK_HEADER
+            if fallback_nearest
+            else RECALL_MEMORY_TOOL_FOUND_HEADER
+        )
+        block = render_recall_block(
+            results, _lang,
+            header_template=_loc(header_table, _lang),
+        )
+        if block.dropped:
+            logger.info(
+                "[recall_memory] rendered block over %d tok budget; dropped "
+                "trailing %d entries", RECALL_RENDER_TOTAL_MAX_TOKENS, block.dropped,
+            )
+        rendered_candidates = [
+            item for item in (results or [])
+            if isinstance(item, dict) and str(item.get("text") or "").strip()
+        ]
+        kept_ids = [
+            str(item.get("id") or "").strip()
+            for item in rendered_candidates[:block.kept]
+            if str(item.get("id") or "").strip()
+        ]
+        return block.text, kept_ids
+
+    @classmethod
+    def _render_recall_block(
+        cls,
+        results: list,
+        _lang: str,
+        *,
+        fallback_nearest: bool = False,
+    ) -> str:
         """Render recall hits through the shared entry point, with a header.
 
         Format: ``1. [fact/about user] text  (2026-05-01, 23 days ago)``, under an
@@ -996,19 +1203,10 @@ class ToolCallingMixin:
         Deliberately synchronous, and called through ``asyncio.to_thread``
         — see the caller.
         """  # noqa: DOCSTRING_CJK
-        from config import RECALL_RENDER_TOTAL_MAX_TOKENS
-        from memory.recall_render import render_recall_block
-
-        block = render_recall_block(
-            results, _lang,
-            header_template=_loc(RECALL_MEMORY_TOOL_FOUND_HEADER, _lang),
+        text, _kept_ids = cls._render_recall_block_with_ids(
+            results, _lang, fallback_nearest=fallback_nearest,
         )
-        if block.dropped:
-            logger.info(
-                "[recall_memory] rendered block over %d tok budget; dropped "
-                "trailing %d entries", RECALL_RENDER_TOTAL_MAX_TOKENS, block.dropped,
-            )
-        return block.text
+        return text
 
     async def _sync_tools_to_active_session(self, *, raise_on_failure: bool = False) -> None:
         """Sync the registry's current state to all active clients.

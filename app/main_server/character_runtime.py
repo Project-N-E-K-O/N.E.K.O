@@ -2759,7 +2759,12 @@ def _ensure_character_slots(k: str) -> bool:
     return False
 
 
-async def _init_character_resources(k: str, is_new_character: bool):
+async def _init_character_resources(
+    k: str,
+    is_new_character: bool,
+    *,
+    reload_pending: bool = False,
+):
     """Complete the session_manager update + sync connector task check/restart for a single neko.
 
     Depends on module globals: master_name, lanlan_prompt, lanlan_basic_config (the caller must refresh them first).
@@ -2776,9 +2781,31 @@ async def _init_character_resources(k: str, is_new_character: bool):
         if role_state.get(k) is not rs:
             logger.info(f"{k} 的角色资源已被并发删除，跳过初始化")
             return
-        # Preserve the websocket reference if a connection already exists.
+        # When a reload_page notice was just sent, the frontend delays reloading by ~2.5s;
+        # do not copy that dying WebSocket onto the recreated (or retained) manager, or
+        # proactive callbacks queued right after reload would be flushed into the page about
+        # to unload. Callers may signal this via ``reload_pending=True`` (used by self-settings
+        # reload flows) or via ``old_mgr._reload_pending`` (set by persona-switch routes that
+        # preserve the legacy ``init_one_catgirl(name, is_new=False)`` call signature).
+        effective_reload_pending = bool(
+            reload_pending or getattr(rs.session_manager, "_reload_pending", False)
+        )
+        old_reload_generation = getattr(rs.session_manager, "_reload_generation", 0)
+        if (
+            reload_pending
+            and rs.session_manager is not None
+            and not getattr(rs.session_manager, "_reload_pending", False)
+        ):
+            rs.session_manager._reload_pending = True
+            old_reload_generation += 1
+            rs.session_manager._reload_generation = old_reload_generation
+        # Preserve the websocket reference if a connection already exists and is not reloading.
         old_websocket = None
-        if rs.session_manager is not None and rs.session_manager.websocket:
+        if (
+            not effective_reload_pending
+            and rs.session_manager is not None
+            and rs.session_manager.websocket
+        ):
             old_websocket = rs.session_manager.websocket
             logger.info(f"保留 {k} 的现有WebSocket连接")
 
@@ -2825,6 +2852,10 @@ async def _init_character_resources(k: str, is_new_character: bool):
                 logger.error(f"更新 {k} 的活跃session配置失败: {e}", exc_info=True)
                 # Configuration update failed; keep the old configuration to protect the running session.
                 # Apply any required configuration update when the session next restarts.
+            if effective_reload_pending:
+                mgr._reload_pending = True
+                mgr._reload_generation = max(old_reload_generation, 1)
+                mgr.websocket = None
         elif has_starting_session:
             # start_session is running: keep the instance to avoid orphan leaks, but never hot-update
             # lanlan_prompt / voice_id: start_session in core.py uses
@@ -2832,6 +2863,10 @@ async def _init_character_resources(k: str, is_new_character: bool):
             # to select the voice/TTS branch. Updating now would mix old and new configuration during startup,
             # leaving the session prompt / voice inconsistent with the latest settings.
             # Apply this round's new prompt / voice on the next start_session.
+            if effective_reload_pending:
+                mgr._reload_pending = True
+                mgr._reload_generation = max(old_reload_generation, 1)
+                mgr.websocket = None
             logger.info(
                 f"{k} session 正在启动中（is_starting），保留现有 session_manager，"
                 "本轮不热更新 prompt/voice_id 以免污染 in-flight 启动"
@@ -2880,10 +2915,17 @@ async def _init_character_resources(k: str, is_new_character: bool):
             except Exception as e:
                 logger.warning(f"重放 {k} 的远端工具注册失败: {e}")
 
-            # Restore the websocket reference, if any.
-            if old_websocket:
-                new_mgr.websocket = old_websocket
-                logger.info(f"已恢复 {k} 的WebSocket连接")
+            # Restore the websocket reference unless the page is in a reload_page countdown.
+            if effective_reload_pending:
+                new_mgr._reload_pending = True
+                new_mgr._reload_generation = max(old_reload_generation, 1)
+                new_mgr.websocket = None
+                logger.info(f"{k} 正在等待页面刷新重连，新 session_manager 不继承旧 WebSocket 连接")
+            else:
+                new_mgr._reload_generation = old_reload_generation
+                if old_websocket:
+                    new_mgr.websocket = old_websocket
+                    logger.info(f"已恢复 {k} 的WebSocket连接")
 
             rs.session_manager = new_mgr
 
@@ -3149,19 +3191,24 @@ async def switch_current_catgirl_fast():
     logger.info(f"[fast-switch] 已刷新 globals，当前猫娘: {her_name}")
 
 
-async def init_one_catgirl(name: str, *, is_new: bool = False):
+async def init_one_catgirl(name: str, *, is_new: bool = False, reload_pending: bool = False):
     """Fast path for adding / editing a single neko.
 
     - is_new=True: addition; force-starts the sync connector thread
     - is_new=False: edit (prompt / voice_id etc.) — only refreshes the session_manager's
                     prompt/voice_id, does not restart the thread
+    - reload_pending=True: do not inherit the dying WebSocket during a frontend reload_page countdown
     """
     await _refresh_character_globals()
     if name not in lanlan_prompt:
         logger.warning(f"[init-one] '{name}' 不在 config 中，跳过（可能是并发删除）")
         return
     slot_new = _ensure_character_slots(name)
-    await _init_character_resources(name, is_new_character=is_new or slot_new)
+    await _init_character_resources(
+        name,
+        is_new_character=is_new or slot_new,
+        reload_pending=reload_pending,
+    )
 
 
 async def remove_one_catgirl(name: str):

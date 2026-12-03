@@ -34,6 +34,9 @@
       <el-tab-pane :label="t('power.runtime.tabs.places')" name="places" lazy>
         <PlacesTab />
       </el-tab-pane>
+      <el-tab-pane :label="t('power.runtime.tabs.settings')" name="settings" lazy>
+        <SettingChangesTab />
+      </el-tab-pane>
     </el-tabs>
   </div>
 </template>
@@ -54,8 +57,9 @@ import UsageLimitCard from '@/components/power/UsageLimitCard.vue'
 import WindowTab from '@/components/power/WindowTab.vue'
 
 const CronTab = defineAsyncComponent(() => import('@/components/power/CronTab.vue'))
+const SettingChangesTab = defineAsyncComponent(() => import('@/components/power/SettingChangesTab.vue'))
 
-const TABS = ['runtime', 'plugins', 'builtin', 'permissions', 'roles', 'window', 'cron', 'places']
+const TABS = ['runtime', 'plugins', 'builtin', 'permissions', 'roles', 'window', 'cron', 'places', 'settings']
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()

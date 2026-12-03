@@ -384,6 +384,17 @@ class _ReplyTurn:
 
 
 _reply_observation_owner = contextvars.ContextVar("reply_observation_owner", default=None)
+_tool_call_fallback_turn_id: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "tool_call_fallback_turn_id",
+    default="",
+)
+# Per-call sink populated by ``_handle_recall_memory_call`` so ``_on_tool_call``
+# can attach budget-surviving memory ids onto ``ToolResult`` and let
+# ``OmniOfflineClient._run_tool_round`` anchor them strictly to persisted tool
+# rounds (ignoring nonpersistent turns such as ``prompt_ephemeral(persist_response=False)``).
+_recall_memory_ids_sink: contextvars.ContextVar[list | None] = contextvars.ContextVar(
+    "recall_memory_ids_sink", default=None,
+)
 
 
 def _taken_over_reply_turn(kind) -> _ReplyTurn | None:

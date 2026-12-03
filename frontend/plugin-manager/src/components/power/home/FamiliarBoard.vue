@@ -17,7 +17,7 @@
         <header>
           <h2>{{ hive.name }}</h2>
           <p class="muted">
-            {{ hive.loose ? t('power.home.looseHint') : hive.workdir || t('power.home.defaultWorkdir') }}
+            {{ hive.key === 'channels' ? t('power.roleModels.advice.messenger') : hive.loose ? t('power.home.looseHint') : hive.workdir || t('power.home.defaultWorkdir') }}
             <template v-if="!hive.loose && hive.doneToday"> · {{ t('power.home.doneToday', { count: hive.doneToday }) }}</template>
           </p>
         </header>
@@ -131,6 +131,18 @@ const hives = computed<Hive[]>(() => {
     }))
   if (now.loose?.length) {
     made.push({ key: 'loose', name: t('power.home.loose'), loose: true, led: false, workdir: null, doneToday: 0, members: now.loose })
+  }
+  const channelCards = (now.channels ?? []).map(item => item.card).filter((c): c is BoardCard => Boolean(c?.id))
+  if (channelCards.length) {
+    made.push({
+      key: 'channels',
+      name: t('power.home.presets.messenger'),
+      loose: true,
+      led: false,
+      workdir: null,
+      doneToday: 0,
+      members: channelCards,
+    })
   }
   return made
 })

@@ -11456,6 +11456,29 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 [data-theme="dark"] .nekopower-ask-button.is-plain { color: inherit; border-color: rgba(160, 176, 204, .45); }
 [data-theme="dark"] .nekopower-ask-result { color: #6fcf8d; }
 [data-theme="dark"] .nekopower-ask-result.is-gone { color: inherit; }
+.nekopower-ask-setting { display: grid; gap: 6px; min-width: 0; }
+.nekopower-ask-setting-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+.nekopower-ask-setting-key { font-weight: 600; overflow-wrap: anywhere; }
+.nekopower-ask-setting-badge { padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; background: rgba(214, 150, 48, .18); color: #9c5f08; }
+.nekopower-ask-setting-badge.is-persona { background: rgba(178, 58, 58, .14); color: #a82828; }
+.nekopower-ask-setting-badge.is-low { background: rgba(47, 104, 223, .12); color: #2454b8; }
+.nekopower-ask-setting-warnings { display: grid; gap: 4px; }
+.nekopower-ask-setting-warning { margin: 0; padding: 5px 8px; border-radius: 8px; border: 1px solid rgba(214, 150, 48, .45); background: rgba(214, 150, 48, .14); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.nekopower-ask-setting-diffs { display: grid; gap: 6px; padding: 8px 10px; max-height: 180px; overflow: auto; border-radius: 8px; background: rgba(104, 127, 165, .12); font-size: 12px; }
+.nekopower-ask-setting-diff-row { display: grid; gap: 2px; min-width: 0; }
+.nekopower-ask-setting-diff-field { font-weight: 600; overflow-wrap: anywhere; }
+.nekopower-ask-setting-diff-values { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; min-width: 0; }
+.nekopower-ask-setting-diff-before, .nekopower-ask-setting-diff-after { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.nekopower-ask-setting-diff-before small, .nekopower-ask-setting-diff-after small { font-size: 11px; opacity: .7; }
+.nekopower-ask-setting-diff-before code, .nekopower-ask-setting-diff-after code { font: 12px/1.45 Consolas, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
+.nekopower-ask-setting-diff-before code { opacity: .8; }
+.nekopower-ask-setting-diff-after code { font-weight: 600; }
+.nekopower-ask-setting-diff-arrow { opacity: .6; }
+[data-theme="dark"] .nekopower-ask-setting-badge { background: rgba(226, 164, 67, .22); color: #f0be67; }
+[data-theme="dark"] .nekopower-ask-setting-badge.is-persona { background: rgba(239, 138, 138, .2); color: #f4a4a4; }
+[data-theme="dark"] .nekopower-ask-setting-badge.is-low { background: rgba(141, 180, 255, .2); color: #a8c6ff; }
+[data-theme="dark"] .nekopower-ask-setting-warning { border-color: rgba(226, 164, 67, .45); background: rgba(226, 164, 67, .16); }
+[data-theme="dark"] .nekopower-ask-setting-diffs { background: rgba(160, 176, 204, .16); }
 
 
 .proactive-recommendation {

@@ -1511,10 +1511,10 @@
                         settleStaleFollowerCapture();
                         return;
                     }
-                    // A failed attempt can restore the initial IPC scope without ever
-                    // committing a character. Verify its named type without switching chat.
-                    const coldFollower = !model && !S._committedChatScopeAttempt &&
-                        !bootstrapIdentity.revision && !S.isSwitchingCatgirl;
+                    // A cold desktop chat page (including one carrying a startup switch_revision or
+                    // restored after an initial failed switch) has no local renderer to react to
+                    // reload_model. Verify its named type under the current attempt fence.
+                    const coldFollower = !model && !S._committedChatScopeAttempt && !S.isSwitchingCatgirl;
                     await mod.onCharacterScopeCommitted(
                         bootstrapIdentity.name, model?.revision ?? bootstrapIdentity.revision, true, signal, undefined, coldFollower
                     );
@@ -2134,7 +2134,7 @@
             // The key can already be ready while the newer attempt discarded Pet's portrait.
             // Retry only an existing exact scope; never turn an unstamped model into a stamped one.
             const scope = getCommittedBroadcastAvatarScope();
-            if (scope?.revision === model.revision) {
+            if (scope && scope.revision === model.revision) {
                 window.dispatchEvent(new CustomEvent('neko:avatar-scope-restored', { detail: { ...scope } }));
             }
             return;
