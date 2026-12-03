@@ -393,6 +393,9 @@ function runtime(options = {}) {
     cancelAnimationFrame(id) { frames.delete(id); },
     setTimeout(fn) { timers.set(++sequence, fn); return sequence; },
     clearTimeout(id) { timers.delete(id); },
+    // Leave background artwork warmup idle while testing drag ownership.
+    setInterval() { return ++sequence; },
+    clearInterval() {},
     matchMedia: () => ({ matches: !!options.reduceMotion }),
   };
   const context = vm.createContext({
@@ -2659,6 +2662,7 @@ function installDragProducer(r, model, { fromCreation = false } = {}) {
   if (manager && fromCreation) {
     // Exercise the production initialization gate, not just its drag helper.
     // The button is normally constructed while hidden and revealed later.
+    loadAvatarFunction(r, 'idle-assets-and-question.js', '_scheduleNekoIdleThoughtBubbleItemPrime');
     const savedStyle = { ...r.container.style };
     const element = () => ({ style: style(), setAttribute() {}, addEventListener() {}, appendChild() {} });
     const created = [r.container, r.button, r.art, element(), element(), element()];
