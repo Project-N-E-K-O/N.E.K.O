@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import socket
+import stat
 from typing import Any
 
 #: Default ports of the real application's main and memory servers.
@@ -41,7 +42,16 @@ def snapshot(roots: tuple[str, ...] | list[str]) -> Snapshot:
     """Map every file below ``roots`` to ``(size, mtime_ns)``. Missing roots are skipped."""
     files = Snapshot()
     for root in roots:
-        if not os.path.isdir(root):
+        # os.path.isdir() answers False for "not there" and for "there, but I
+        # may not look" alike. Only the first means there is nothing to list.
+        try:
+            is_directory = stat.S_ISDIR(os.stat(root).st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            files.unreadable.append(root)
+            continue
+        if not is_directory:
             continue
         stack = [root]
         while stack:

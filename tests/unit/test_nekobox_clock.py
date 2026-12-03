@@ -6,10 +6,14 @@ self-check program installs it in a process of its own and reports as JSON.
 """
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import json
 import subprocess
 import sys
 import textwrap
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -139,6 +143,95 @@ def test_a_cancelled_executor_future_does_not_hide_the_running_thread(selfcheck)
     assert selfcheck["busy_after_the_cancelled_job_returned"] is False
     # ... but not for a job that was cancelled before any thread picked it up.
     assert selfcheck["jobs_after_a_queued_job_was_cancelled"] == []
+
+
+class _WallClock:
+    """The real monotonic clock, in the shape the loop asks its clock for."""
+
+    monotonic = staticmethod(time.monotonic)
+    real_monotonic = staticmethod(time.monotonic)
+
+
+class _SlowStartExecutor:
+    """Marks a job as running, then holds it at the door until released.
+
+    That is the moment between a pool thread taking a job and the job's
+    function being entered, stretched so that a test can stand in it.
+    """
+
+    def __init__(self) -> None:
+        self.taken = threading.Event()
+        self.release = threading.Event()
+
+    def submit(self, fn, /, *args):
+        future: concurrent.futures.Future = concurrent.futures.Future()
+
+        def work() -> None:
+            future.set_running_or_notify_cancel()
+            self.taken.set()
+            self.release.wait(10)
+            try:
+                future.set_result(fn(*args))
+            except BaseException as exc:  # noqa: BLE001 - handed to whoever waits on the future
+                future.set_exception(exc)
+
+        threading.Thread(target=work, daemon=True).start()
+        return future
+
+
+def test_a_job_cancelled_while_its_thread_is_only_starting_stays_in_flight(tmp_path):
+    # The pool has taken the job but the function has not been entered yet. A
+    # cancel in that moment used to look like "never ran": the record was
+    # dropped and the thread went on to run the function unseen.
+    from tests.nekobox.clock.sim_loop import SimEventLoop
+
+    loop = SimEventLoop(_WallClock(), repo_root=str(tmp_path))
+    executor = _SlowStartExecutor()
+    ran = threading.Event()
+
+    async def scenario() -> tuple[bool, bool, bool, bool]:
+        future = loop.run_in_executor(executor, ran.set)
+        while not executor.taken.is_set():
+            await asyncio.sleep(0.005)
+        future.cancel()
+        await asyncio.sleep(0.05)
+        in_flight_at_the_door = loop._nb_executor_busy()
+        ran_at_the_door = ran.is_set()
+        executor.release.set()
+        for _ in range(400):
+            if not loop._nb_executor_busy():
+                break
+            await asyncio.sleep(0.005)
+        return in_flight_at_the_door, ran_at_the_door, ran.is_set(), loop._nb_executor_busy()
+
+    try:
+        assert loop.run_until_complete(scenario()) == (True, False, True, False)
+    finally:
+        loop.close()
+
+
+def test_the_default_executor_is_still_the_loops_own(tmp_path):
+    # run_in_executor(None, ...) goes through the loop's default executor, also
+    # one the product set itself, and closing the loop shuts it down.
+    from tests.nekobox.clock.sim_loop import SimEventLoop
+
+    loop = SimEventLoop(_WallClock(), repo_root=str(tmp_path))
+    own = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="product-pool")
+
+    async def scenario() -> tuple[str, str, bool]:
+        first = await loop.run_in_executor(None, lambda: threading.current_thread().name)
+        loop.set_default_executor(own)
+        second = await asyncio.to_thread(lambda: threading.current_thread().name)
+        await asyncio.sleep(0.05)
+        return first, second, loop._nb_executor_busy()
+
+    try:
+        first, second, busy = loop.run_until_complete(scenario())
+    finally:
+        loop.close()
+    assert first.startswith("asyncio") and second.startswith("product-pool") and busy is False
+    with pytest.raises(RuntimeError):
+        own.submit(print)  # shut down together with the loop
 
 
 class _TickingClock:

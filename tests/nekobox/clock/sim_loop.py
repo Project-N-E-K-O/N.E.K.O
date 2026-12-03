@@ -151,6 +151,24 @@ class OriginClassifier:
         return result
 
 
+class _SubmitCapture:
+    """Stands in for an executor for one ``run_in_executor`` call and keeps the future it returned.
+
+    The base class submits the job and returns only an asyncio wrapper around
+    the executor's future; this is how the loop gets hold of the latter.
+    """
+
+    __slots__ = ("_executor", "future")
+
+    def __init__(self, executor: Any) -> None:
+        self._executor = executor
+        self.future: Any = None
+
+    def submit(self, fn, /, *args, **kwargs):
+        self.future = self._executor.submit(fn, *args, **kwargs)
+        return self.future
+
+
 class SimEventLoop(_BaseLoop):  # type: ignore[misc, valid-type]
     """An asyncio loop whose clock is the simulated monotonic clock."""
 
@@ -170,6 +188,7 @@ class SimEventLoop(_BaseLoop):  # type: ignore[misc, valid-type]
         self._nb_coalesce_seconds = max(0.0, coalesce_seconds)
         self._nb_busy_probe = busy_probe
         self._nb_tags: dict[int, TimerTag] = {}
+        self._nb_default_executor: Any = None
         # The delay call_later() was asked for, on its way down to call_at().
         self._nb_requested_delay: float | None = None
         # key -> (real start, function name, parked from the start)
@@ -300,28 +319,27 @@ class SimEventLoop(_BaseLoop):  # type: ignore[misc, valid-type]
 
     # --------------------------------------------------------------- executor
 
+    def set_default_executor(self, executor):  # type: ignore[override]
+        super().set_default_executor(executor)
+        self._nb_default_executor = executor
+
     def run_in_executor(self, executor, func, *args):  # type: ignore[override]
+        # A job counts as in flight until the executor's own future is done,
+        # not until the future the caller holds is done. The caller's is an
+        # asyncio wrapper around the executor's; cancelling the wrapper does
+        # not stop a thread that has already started, and only the executor's
+        # future knows whether it had. That future is done exactly when the
+        # work has returned, raised, or was cancelled before anything ran.
+        if executor is None:
+            if self._nb_default_executor is None:
+                # What the base class would make on first use; made here so
+                # that the job can be handed to it through the capture below.
+                self.set_default_executor(concurrent.futures.ThreadPoolExecutor(thread_name_prefix="asyncio"))
+            executor = self._nb_default_executor
+        capture = _SubmitCapture(executor)
+        future = super().run_in_executor(capture, func, *args)
         self._nb_executor_seq += 1
         key = self._nb_executor_seq
-        # A job counts as in flight until the function has returned in its
-        # thread, not until the future the caller holds is done: cancelling
-        # that future does not stop the thread. So the function reports its own
-        # return. Only for thread pools: a process pool needs the function
-        # itself (it is pickled), and there the future is all there is to go by.
-        in_thread = executor is None or isinstance(executor, concurrent.futures.ThreadPoolExecutor)
-        entered: list[bool] = []
-        if in_thread:
-
-            def tracked(*call_args):
-                entered.append(True)
-                try:
-                    return func(*call_args)
-                finally:
-                    self._nb_executor_returned(key)
-
-            future = super().run_in_executor(executor, tracked, *args)
-        else:
-            future = super().run_in_executor(executor, func, *args)
         name = getattr(func, "__qualname__", None) or getattr(func, "__name__", None) or type(func).__name__
         wrapped = getattr(func, "func", None)  # functools.partial, as asyncio.to_thread passes
         if wrapped is not None:
@@ -333,21 +351,13 @@ class SimEventLoop(_BaseLoop):  # type: ignore[misc, valid-type]
         self._nb_executor_jobs[key] = (self._nb_clock.real_monotonic(), str(name), str(name) in PARKING_CALLS)
         if self._nb_advance_executor is not None:
             self._nb_advance_executor[str(name)] += 1
-        future.add_done_callback(lambda done, _key=key: self._nb_executor_future_done(_key, done, entered))
+        # Runs in whichever thread completes the executor's future: a worker
+        # when the work returns, this thread when a queued job is cancelled.
+        capture.future.add_done_callback(lambda _done, _key=key: self._nb_executor_returned(_key))
         return future
 
-    def _nb_executor_future_done(self, key: int, future: asyncio.Future, entered: list[bool]) -> None:
-        if future.cancelled() and entered:
-            # Cancelled by the caller while the thread is inside the function:
-            # the work goes on, and ``tracked`` reports when it returns. (A job
-            # cancelled before a thread picked it up never runs and is dropped
-            # here. A thread picking it up at this very moment is dropped too;
-            # that is a window of microseconds.)
-            return
-        self._nb_executor_done(key)
-
     def _nb_executor_returned(self, key: int) -> None:
-        """Called in the worker thread when a tracked function has returned."""
+        """The executor's future of a job is done. Called from any thread."""
         try:
             self.call_soon_threadsafe(self._nb_executor_done, key)
         except RuntimeError:

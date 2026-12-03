@@ -427,6 +427,32 @@ def test_a_directory_that_could_not_be_listed_is_not_reported_as_unchanged(tmp_p
     assert complete["complete"] is True and complete["clean"] is True
 
 
+def test_a_root_that_may_not_be_looked_at_is_not_taken_for_a_missing_one(tmp_path, monkeypatch):
+    present = tmp_path / "present"
+    present.mkdir()
+    (present / "a.json").write_text("{}", encoding="utf-8")
+    denied = tmp_path / "denied"
+    denied.mkdir()
+    a_file = tmp_path / "file.txt"
+    a_file.write_text("x", encoding="utf-8")
+    real_stat = os.stat
+
+    def stat(path, *args, **kwargs):
+        if str(path) == str(denied):
+            raise PermissionError(13, "Access is denied", str(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(realroot.os, "stat", stat)
+    roots = [str(present), str(denied), str(tmp_path / "missing"), str(a_file)]
+    listing = realroot.snapshot(roots)
+    # A root that is not there, or is a file, has nothing to list. One that
+    # cannot be looked at is a different matter.
+    assert len(listing) == 1 and listing.unreadable == [str(denied)]
+    report = realroot.report(roots=roots, before=listing, after=listing, refused=[],
+                             real_app_ports_before=[], real_app_ports_after=[])
+    assert report["complete"] is False and report["clean"] is False
+
+
 def test_two_writers_of_one_file_never_share_a_temporary_file(tmp_path, monkeypatch):
     # The second writer starts and finishes while the first is about to move
     # its temporary file into place. With one shared "<target>.tmp" the second
