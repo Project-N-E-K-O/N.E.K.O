@@ -901,7 +901,8 @@ class CorrectionsMixin:
                         if conservative != current_trust:
                             existing[f'{prefix}_speaker_trust'] = conservative
                             changed = True
-                if is_clarification_pending(existing) or is_pending_settle_sync(existing):
+                was_pending_settle_sync = is_pending_settle_sync(existing)
+                if is_clarification_pending(existing) or was_pending_settle_sync:
                     # An idempotent background retry or non-confirming signal
                     # (such as ``ignored`` feedback lowering reinforcement) must
                     # NOT reopen a pending clarification or settle-sync row into forced keep_new.
@@ -916,6 +917,12 @@ class CorrectionsMixin:
                     _record_seen_positive_evidence(
                         existing, new_source, new_source_id, new_initial_evidence,
                     )
+                    if was_pending_settle_sync:
+                        # The prior correction_id was already stamped onto the
+                        # kept persona entry before sidecar sync failed; mint a
+                        # fresh replay identity so the new confirmation is not
+                        # skipped as already_applied during arbitration.
+                        existing['correction_id'] = uuid.uuid4().hex
                     for clr_key in (
                         'status',
                         'clarification_marked_at',

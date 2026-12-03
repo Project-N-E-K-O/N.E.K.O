@@ -2572,3 +2572,86 @@ def test_settled_marker_separates_event_windows_from_windowless_conflicts(tmp_pa
     assert not queued[0].get("clarification_reopened")
 
 
+def test_reopening_pending_settle_sync_mints_fresh_correction_id_for_keep_new(
+    tmp_path, monkeypatch,
+):
+    """When fresh confirmation reopens a pending_settle_sync row before sidecar
+    sync succeeds, a fresh correction_id must be minted so keep_new is not
+    skipped as already_applied."""
+    import memory.persona.corrections as corr_mod
+
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "住在北京"}]},
+    })
+    ref_v1 = {
+        "id": "ref_sync_reopen_cid",
+        "entity": "master",
+        "text": "住在上海",
+        "user_fact_reinforce_count": 1,
+        "user_confirm_count": 1,
+        "confirmed_at": "2026-11-01T10:00:00",
+    }
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_sync_reopen_cid",
+        new_initial_evidence=ref_v1,
+    ))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+
+    # Reopen once with count=2, then resolve as keep_old while sidecar write fails.
+    ref_v2 = {**ref_v1, "user_confirm_count": 2}
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_sync_reopen_cid",
+        new_initial_evidence=ref_v2,
+    ))
+    reopened = _read_corrections(tmp_path, _NAME)
+    old_cid = reopened[0]["correction_id"]
+
+    orig_atomic = corr_mod.atomic_write_json
+
+    def fail_sidecar_atomic(path, data, **kwargs):
+        if str(path).endswith("clarification_state.json"):
+            raise OSError("disk temporarily unavailable")
+        return orig_atomic(path, data, **kwargs)
+
+    monkeypatch.setattr(corr_mod, "atomic_write_json", fail_sidecar_atomic)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, reopened, {0}, [{"index": 0, "action": "keep_old"}],
+    )) == 1
+
+    # Old correction_id is stamped onto the kept persona entry; row waits in pending_settle_sync.
+    kept_entry = _read_persona(tmp_path, _NAME)["master"]["facts"][0]
+    assert old_cid in (kept_entry.get("applied_correction_ids") or [])
+    parked_rows = _read_corrections(tmp_path, _NAME)
+    assert len(parked_rows) == 1 and parked_rows[0]["status"] == "pending_settle_sync"
+
+    # Fresh confirmation count=3 arrives BEFORE sidecar recovers -> mints a new correction_id.
+    ref_v3 = {**ref_v1, "user_confirm_count": 3}
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_sync_reopen_cid",
+        new_initial_evidence=ref_v3,
+    ))
+    reopened_v3 = _read_corrections(tmp_path, _NAME)
+    assert len(reopened_v3) == 1
+    assert reopened_v3[0].get("status") is None
+    assert reopened_v3[0].get("clarification_reopened") is True
+    assert reopened_v3[0]["correction_id"] != old_cid
+
+    # Applying keep_new must NOT be skipped as already_applied!
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, reopened_v3, {0}, [{"index": 0, "action": "keep_new"}],
+    )) == 1
+    assert _read_corrections(tmp_path, _NAME) == []
+    assert [f["text"] for f in _read_persona(tmp_path, _NAME)["master"]["facts"]] == ["住在上海"]
+
+
+
