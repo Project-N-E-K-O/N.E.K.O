@@ -142,7 +142,7 @@ from .characters import CharactersMixin
 from .core_config import CoreConfigMixin
 from .migrations import MigrationsMixin
 from .quota import QuotaMixin, extract_billable_tokens  # noqa: F401
-from .storage_roots import StorageRootsMixin
+from .storage_roots import StorageRootsMixin, reset_announced_app_data_dirs
 from .voice_storage import VoiceStorageMixin
 from .workshop import WorkshopMixin
 
@@ -206,6 +206,25 @@ class ConfigManager(
 # Global configuration-manager instance
 _config_manager = None
 _config_manager_migrated = False
+_config_manager_lock = threading.RLock()
+
+
+def _reset_config_manager_lock_after_fork() -> None:
+    """Give a forked child a fresh singleton lock.
+
+    ``app/main_server`` uses the "fork" start method on POSIX and the plugin host
+    spawns from a worker thread, so a child can inherit this lock while another
+    parent thread holds it. The owning thread does not exist in the child, so the
+    inherited lock would never be released; the child has no other threads, so a
+    new lock protects nothing less than the old one did.
+    """
+    global _config_manager_lock
+    _config_manager_lock = threading.RLock()
+
+
+if hasattr(os, "register_at_fork"):
+    # POSIX only, which is also the only place fork exists.
+    os.register_at_fork(after_in_child=_reset_config_manager_lock_after_fork)
 
 
 def _ensure_config_manager_migrated():
@@ -272,19 +291,28 @@ def _ensure_config_manager_migrated():
 def reset_config_manager_cache() -> None:
     """Clear the process-local ConfigManager singleton cache."""
     global _config_manager, _config_manager_migrated
-    _config_manager = None
-    _config_manager_migrated = False
+    with _config_manager_lock:
+        _config_manager = None
+        _config_manager_migrated = False
+        reset_announced_app_data_dirs()
 
 
 def get_config_manager(app_name=None, *, migrate=True):
-    """Get the config manager singleton, defaulting to APP_NAME from config."""
+    """Get the config manager singleton, defaulting to APP_NAME from config.
+
+    The singleton is only rebuilt by an explicit ``reset_config_manager_cache()``.
+    Many modules keep the instance in module-level variables, so silently
+    replacing it would split caches and locks across two live instances.
+    """
     global _config_manager, _config_manager_migrated
-    if _config_manager is None:
-        _config_manager = ConfigManager(app_name)
-        _config_manager_migrated = False
+    with _config_manager_lock:
+        if _config_manager is None:
+            _config_manager = ConfigManager(app_name)
+            _config_manager_migrated = False
+        manager = _config_manager
     if migrate:
         _ensure_config_manager_migrated()
-    return _config_manager
+    return manager
 
 
 def peek_app_docs_dir():
@@ -320,11 +348,109 @@ def get_runtime_config_path(filename):
     return get_config_manager().get_runtime_config_path(filename)
 
 
+def _manager_matches_storage_env(manager) -> bool:
+    """Whether ``manager`` still matches ``NEKO_STORAGE_SELECTED_ROOT`` / ``NEKO_STORAGE_ANCHOR_ROOT``.
+
+    When set, the selected root must equal ``app_docs_dir`` and the anchor root must
+    equal ``anchor_root`` (StorageRootsMixin.__init__ takes both verbatim after
+    normalization; without a selected root the anchor's storage policy decides
+    ``app_docs_dir``, so an anchor change alone can move the runtime root).
+    Paths are compared after normalization, so re-exporting the same roots in
+    canonical form (as the plugin host does) does not count as a change.
+    """
+    from utils.storage_policy import paths_equal
+
+    for env_name, attr_name in (
+        ("NEKO_STORAGE_SELECTED_ROOT", "app_docs_dir"),
+        ("NEKO_STORAGE_ANCHOR_ROOT", "anchor_root"),
+    ):
+        env_value = os.environ.get(env_name, "").strip()
+        if not env_value:
+            continue
+        manager_value = getattr(manager, attr_name, None)
+        if not manager_value:
+            continue
+        try:
+            if not paths_equal(env_value, manager_value):
+                return False
+        except (OSError, RuntimeError, ValueError):
+            # Normalization can fail (e.g. RuntimeError on a symlink loop on 3.11). Treat it
+            # as a cache miss so ConfigManager.__init__'s own fallback resolution applies.
+            return False
+    return True
+
+
+def _manager_runtime_root_usable(manager) -> bool:
+    """Whether the cached manager's runtime root may still be reused as resolved.
+
+    Uses the same availability predicate as StorageRootsMixin.__init__
+    (``is_runtime_root_available``: exists, is a directory, readable and
+    searchable), and never reuses a manager that was built in recovery mode
+    (committed root unavailable), since that state is expected to change.
+    On False, ``get_plugins_directory()`` builds a throwaway manager, i.e. it
+    resolves the root exactly as before the singleton was reused here. That
+    does not by itself prevent recreating the old root: when
+    ``NEKO_STORAGE_SELECTED_ROOT`` still names it, the fresh resolution returns
+    it again and ``ensure_plugins_directory()`` recreates it, as before.
+    """
+    if bool(getattr(manager, "recovery_committed_root_unavailable", False)):
+        return False
+    app_docs_dir = getattr(manager, "app_docs_dir", None)
+    if not app_docs_dir:
+        return True
+    from utils.storage_policy import is_runtime_root_available
+
+    try:
+        return is_runtime_root_available(app_docs_dir)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def get_plugins_directory(app_name=None):
-    """Get the user plugin root directory, defaulting to ``plugins`` under the app documents directory."""
-    manager = ConfigManager(app_name)
-    manager.ensure_plugins_directory()
-    return manager.plugins_dir
+    """Get the user plugin root directory, defaulting to ``plugins`` under the app documents directory.
+
+    The process-wide singleton (without migrations) is only used when
+    ``NEKO_STORAGE_SELECTED_ROOT`` pins the runtime root, as it does for every
+    service the launcher starts; it is created on first use if needed. Without
+    that pin the root follows the anchor's storage policy, which can change at
+    any time, so each call resolves a fresh manager (the pre-existing behavior
+    that ``plugin.settings`` documents as staying fresh after policy changes).
+    """
+    # Reuse the singleton only when the root is pinned by env, it belongs to the requested
+    # app, it still matches the storage env and its root is still usable; otherwise build
+    # a throwaway manager and leave the singleton alone. Check and acquisition share one
+    # lock (RLock, so get_config_manager can re-enter).
+    requested_app_name = app_name if app_name is not None else APP_NAME
+    selected_root_pinned = bool(os.environ.get("NEKO_STORAGE_SELECTED_ROOT", "").strip())
+    manager = None
+    with _config_manager_lock:
+        current = _config_manager
+        if not selected_root_pinned:
+            use_singleton = False
+        elif current is None:
+            use_singleton = requested_app_name == APP_NAME
+        else:
+            use_singleton = (
+                getattr(current, "app_name", None) == requested_app_name
+                and _manager_matches_storage_env(current)
+                and _manager_runtime_root_usable(current)
+            )
+        if use_singleton:
+            manager = get_config_manager(app_name, migrate=False)
+    if manager is None:
+        # The throwaway instance never touches global state, so build it (directory
+        # probes, write test) outside the lock instead of stalling other getters.
+        manager = ConfigManager(app_name)
+    plugins_dir = manager.plugins_dir
+    try:
+        plugins_dir_ready = Path(plugins_dir).is_dir()
+    except OSError:
+        # is_dir() re-raises e.g. EACCES on an untraversable root; let the
+        # ensure path below handle and report it as before this fast path existed.
+        plugins_dir_ready = False
+    if not plugins_dir_ready:
+        manager.ensure_plugins_directory()
+    return plugins_dir
 
 
 PLUGIN_DEV_DIRECTORY_NAME = "plugin_dev"
