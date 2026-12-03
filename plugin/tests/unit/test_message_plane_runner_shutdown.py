@@ -279,37 +279,114 @@ def test_runner_stop_retains_pending_cleanup_until_blocked_thread_exits(
 @pytest.mark.plugin_unit
 def test_pub_server_publish_and_close_are_thread_safe() -> None:
     """Concurrent publish() calls from ingest/RPC threads and close() must be serialized."""
-    import zmq
     from plugin.message_plane.pub_server import MessagePlanePubServer
 
-    ctx = zmq.Context()
-    pub = MessagePlanePubServer(endpoint="inproc://pub-thread-safe-test", ctx=ctx)
-    errors: list[BaseException] = []
-    start_barrier = threading.Barrier(2)
+    state_lock = threading.Lock()
+    events: list[str] = []
+    active_sends = 0
+    max_concurrent_sends = 0
+    close_during_send = False
+    send_entered = {1: threading.Event(), 2: threading.Event()}
+    release_send = {1: threading.Event(), 2: threading.Event()}
+    socket_closed = threading.Event()
 
-    def _publisher(worker_idx: int) -> None:
+    class _ControlledPubSocket:
+        def __init__(self) -> None:
+            self.linger = 0
+            self.bound: str | None = None
+            self.send_count = 0
+
+        def bind(self, endpoint: str) -> None:
+            self.bound = endpoint
+
+        def send_multipart(self, parts: list[bytes]) -> None:
+            nonlocal active_sends, max_concurrent_sends
+            del parts
+            with state_lock:
+                self.send_count += 1
+                seq = self.send_count
+                active_sends += 1
+                max_concurrent_sends = max(max_concurrent_sends, active_sends)
+                events.append(f"send.{seq}.enter")
+            try:
+                if seq in send_entered:
+                    send_entered[seq].set()
+                    assert release_send[seq].wait(timeout=5.0)
+            finally:
+                with state_lock:
+                    active_sends -= 1
+                    events.append(f"send.{seq}.exit")
+
+        def close(self, linger: int = 0) -> None:
+            nonlocal close_during_send
+            del linger
+            with state_lock:
+                if active_sends > 0:
+                    close_during_send = True
+                events.append("close")
+            socket_closed.set()
+
+    sock = _ControlledPubSocket()
+
+    class _ControlledCtx:
+        def socket(self, _sock_type: int) -> _ControlledPubSocket:
+            return sock
+
+    pub = MessagePlanePubServer(endpoint="inproc://pub-thread-safe-test", ctx=_ControlledCtx())  # type: ignore[arg-type]
+    errors: list[BaseException] = []
+    second_pub_ready = threading.Event()
+    close_ready = threading.Event()
+
+    def _run_guarded(fn) -> None:
         try:
-            start_barrier.wait(timeout=5.0)
-            for seq in range(50):
-                pub.publish(f"topic.{worker_idx}", {"worker": worker_idx, "seq": seq})
+            fn()
         except BaseException as exc:  # pragma: no cover - asserted empty below
             errors.append(exc)
 
-    threads = [threading.Thread(target=_publisher, args=(i,)) for i in range(2)]
+    def _second_publish() -> None:
+        second_pub_ready.set()
+        pub.publish("topic.2", {"seq": 2})
+
+    def _close_pub() -> None:
+        close_ready.set()
+        pub.close()
+
+    t_pub1 = threading.Thread(target=_run_guarded, args=(lambda: pub.publish("topic.1", {"seq": 1}),))
+    t_pub2 = threading.Thread(target=_run_guarded, args=(_second_publish,))
+    t_close = threading.Thread(target=_run_guarded, args=(_close_pub,))
+
     try:
-        for t in threads:
-            t.start()
-        # Close mid-flight while both publishers are active; must not crash or raise.
-        pub.close()
-        for t in threads:
-            t.join(timeout=5.0)
-            assert not t.is_alive()
-        # Publishing after close must cleanly no-op rather than raising on None socket.
-        pub.publish("topic.after_close", {"seq": -1})
-        assert errors == []
+        # Phase 1: publisher 2 must block until publisher 1 exits send_multipart().
+        t_pub1.start()
+        assert send_entered[1].wait(timeout=5.0)
+        t_pub2.start()
+        assert second_pub_ready.wait(timeout=5.0)
+        assert not send_entered[2].wait(timeout=0.05)
+
+        release_send[1].set()
+        assert send_entered[2].wait(timeout=5.0)
+
+        # Phase 2: close() must block until publisher 2 exits send_multipart().
+        t_close.start()
+        assert close_ready.wait(timeout=5.0)
+        assert not socket_closed.wait(timeout=0.05)
     finally:
-        pub.close()
-        ctx.destroy(linger=0)
+        release_send[1].set()
+        release_send[2].set()
+
+    for t in (t_pub1, t_pub2, t_close):
+        t.join(timeout=5.0)
+        assert not t.is_alive()
+
+    assert errors == []
+    assert socket_closed.is_set()
+    assert max_concurrent_sends == 1
+    assert not close_during_send
+    assert events == ["send.1.enter", "send.1.exit", "send.2.enter", "send.2.exit", "close"]
+
+    # Publishing after close must cleanly no-op without touching the socket.
+    pub.publish("topic.after_close", {"seq": -1})
+    assert sock.send_count == 2
 
 
 @pytest.mark.plugin_unit
