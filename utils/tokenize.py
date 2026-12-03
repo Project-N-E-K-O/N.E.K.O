@@ -162,6 +162,88 @@ async def acount_tokens(
     return await asyncio.to_thread(count_tokens, text, encoding)
 
 
+def _trim_incomplete_utf8_suffix(raw_bytes: bytes) -> bytes:
+    """Drop a trailing incomplete multi-byte UTF-8 sequence from a valid UTF-8 prefix."""
+    end = len(raw_bytes)
+    if end == 0:
+        return raw_bytes
+    lead = end - 1
+    while lead > 0 and (raw_bytes[lead] & 0xC0) == 0x80:
+        lead -= 1
+    b = raw_bytes[lead]
+    if b < 0x80:
+        expected = 1
+    elif (b & 0xE0) == 0xC0:
+        expected = 2
+    elif (b & 0xF0) == 0xE0:
+        expected = 3
+    elif (b & 0xF8) == 0xF0:
+        expected = 4
+    else:
+        return raw_bytes[:lead]
+    if end - lead < expected:
+        return raw_bytes[:lead]
+    return raw_bytes
+
+
+def _trim_leading_utf8_continuations(raw_bytes: bytes) -> bytes:
+    """Drop leading UTF-8 continuation bytes (10xxxxxx) from a valid UTF-8 suffix."""
+    start = 0
+    while start < len(raw_bytes) and (raw_bytes[start] & 0xC0) == 0x80:
+        start += 1
+    return raw_bytes[start:]
+
+
+def _decode_prefix_tokens(enc, head_tokens: list[int], max_tokens: int, text: str) -> str:
+    """Decode a leading BPE token slice on a clean UTF-8 code-point boundary."""
+    if not head_tokens or max_tokens <= 0:
+        return ""
+    decode_bytes = getattr(enc, "decode_bytes", None)
+    if callable(decode_bytes):
+        raw_bytes = decode_bytes(head_tokens)
+        if isinstance(raw_bytes, (bytes, bytearray)):
+            raw_bytes = bytes(raw_bytes)
+            trimmed = _trim_incomplete_utf8_suffix(raw_bytes)
+            decoded = trimmed.decode("utf-8", errors="replace")
+            if len(trimmed) < len(raw_bytes) and decoded and len(enc.encode(decoded, disallowed_special=())) > max_tokens:
+                for drop in range(1, len(head_tokens) + 1):
+                    sub_raw = bytes(decode_bytes(head_tokens[:-drop]))
+                    sub_trimmed = _trim_incomplete_utf8_suffix(sub_raw)
+                    decoded = sub_trimmed.decode("utf-8", errors="replace")
+                    if not decoded or len(enc.encode(decoded, disallowed_special=())) <= max_tokens:
+                        break
+            return decoded
+    decoded = enc.decode(head_tokens)
+    while decoded.endswith("\ufffd") and not text.startswith(decoded):
+        decoded = decoded[:-1]
+    return decoded
+
+
+def _decode_suffix_tokens(enc, tail_tokens: list[int], max_tokens: int, text: str) -> str:
+    """Decode a trailing BPE token slice on a clean UTF-8 code-point boundary."""
+    if not tail_tokens or max_tokens <= 0:
+        return ""
+    decode_bytes = getattr(enc, "decode_bytes", None)
+    if callable(decode_bytes):
+        raw_bytes = decode_bytes(tail_tokens)
+        if isinstance(raw_bytes, (bytes, bytearray)):
+            raw_bytes = bytes(raw_bytes)
+            trimmed = _trim_leading_utf8_continuations(raw_bytes)
+            decoded = trimmed.decode("utf-8", errors="replace")
+            if len(trimmed) < len(raw_bytes) and decoded and len(enc.encode(decoded, disallowed_special=())) > max_tokens:
+                for drop in range(1, len(tail_tokens) + 1):
+                    sub_raw = bytes(decode_bytes(tail_tokens[drop:]))
+                    sub_trimmed = _trim_leading_utf8_continuations(sub_raw)
+                    decoded = sub_trimmed.decode("utf-8", errors="replace")
+                    if not decoded or len(enc.encode(decoded, disallowed_special=())) <= max_tokens:
+                        break
+            return decoded
+    decoded = enc.decode(tail_tokens)
+    while decoded.startswith("\ufffd") and not text.endswith(decoded):
+        decoded = decoded[1:]
+    return decoded
+
+
 def truncate_to_tokens(
     text: str,
     max_tokens: int,
@@ -170,12 +252,9 @@ def truncate_to_tokens(
     """Return ``text`` truncated to at most ``max_tokens`` tokens.
 
     If ``text`` already fits, it is returned unchanged. Otherwise the
-    tiktoken-encoded token sequence is sliced and decoded back to a
-    string. Decoding may yield a string slightly shorter than the original
-    cut boundary because BPE merges can split a multi-byte char across
-    tokens — that is acceptable for our budget-trim use cases (LLM prompt
-    truncation, log truncation): we'd rather drop a partial char than
-    leak past the limit.
+    tiktoken-encoded token sequence is sliced and decoded back on a complete
+    UTF-8 code-point boundary so multi-byte CJK/emoji characters never emit
+    trailing U+FFFD replacement characters.
 
     Heuristic fallback: when tiktoken is unavailable, we under-estimate
     `max_tokens` worth of chars by inverting the same per-class density
@@ -197,7 +276,7 @@ def truncate_to_tokens(
     tokens = enc.encode(text, disallowed_special=())
     if len(tokens) <= max_tokens:
         return text
-    return enc.decode(tokens[:max_tokens])
+    return _decode_prefix_tokens(enc, tokens[:max_tokens], max_tokens, text)
 
 
 async def atruncate_to_tokens(
@@ -235,31 +314,7 @@ def truncate_tail_tokens(
     tokens = enc.encode(text, disallowed_special=())
     if len(tokens) <= max_tokens:
         return text
-    tail = tokens[-max_tokens:]
-    if hasattr(enc, "decode_bytes"):
-        # Slicing a byte-level BPE stream from the tail can cut inside a multi-byte
-        # UTF-8 code point; drop only leading UTF-8 continuation bytes (10xxxxxx)
-        # so the result stays a valid code-point suffix while preserving any
-        # genuine U+FFFD that started on a valid boundary in the retained tail.
-        raw_bytes = enc.decode_bytes(tail)
-        start = 0
-        while start < len(raw_bytes) and (raw_bytes[start] & 0xC0) == 0x80:
-            start += 1
-        decoded = raw_bytes[start:].decode("utf-8", errors="replace")
-        if start > 0 and decoded and len(enc.encode(decoded, disallowed_special=())) > max_tokens:
-            for drop in range(1, len(tail) + 1):
-                raw_bytes = enc.decode_bytes(tail[drop:])
-                sub_start = 0
-                while sub_start < len(raw_bytes) and (raw_bytes[sub_start] & 0xC0) == 0x80:
-                    sub_start += 1
-                decoded = raw_bytes[sub_start:].decode("utf-8", errors="replace")
-                if not decoded or len(enc.encode(decoded, disallowed_special=())) <= max_tokens:
-                    break
-        return decoded
-    decoded = enc.decode(tail)
-    while decoded.startswith("\ufffd") and not text.endswith(decoded):
-        decoded = decoded[1:]
-    return decoded
+    return _decode_suffix_tokens(enc, tokens[-max_tokens:], max_tokens, text)
 
 
 async def atruncate_tail_tokens(
@@ -441,8 +496,10 @@ def truncate_head_tail_tokens(
     assert tokens is not None
     head_tok = tokens[:head_alloc] if head_alloc else []
     tail_tok = tokens[-tail_alloc:] if tail_alloc > 0 else []
-    head_str = enc.decode(head_tok) if head_tok else ""
-    tail_str = enc.decode(tail_tok) if tail_tok else ""
+    head_str = _decode_prefix_tokens(enc, head_tok, head_alloc, text) if head_tok else ""
+    tail_str = _decode_suffix_tokens(enc, tail_tok, tail_alloc, text) if tail_tok else ""
+    if not head_str and not tail_str:
+        return ""
     return f"{head_str}{separator}{tail_str}"
 
 

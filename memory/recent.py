@@ -308,10 +308,10 @@ async def _await_recent_mutation_to_completion(func, *args):
 
 _REVIEW_TRUNCATION_SEPARATOR = "…[省略中段]…"
 _OUTER_FENCE_OPEN_RE = re.compile(
-    r'^(?P<fence>`{3,})[ \t]*(?:[a-zA-Z][a-zA-Z0-9_-]*)?[ \t]*(?:\r?\n|[ \t]+)'
+    r'^(?P<fence>`{3,})[ \t]*(?P<lang>[a-zA-Z][a-zA-Z0-9_-]*)?[ \t]*(?:\r?\n|[ \t]+)'
 )
 _FENCE_LINE_OPEN_RE = re.compile(
-    r'(?:^|\r?\n)[ \t]*(?P<fence>`{3,})[ \t]*(?:json)?[ \t]*\r?\n',
+    r'(?:^|\r?\n)[ \t]*(?P<fence>`{3,})[ \t]*(?P<lang>json)?[ \t]*\r?\n',
     re.IGNORECASE,
 )
 _FENCE_LINE_CLOSE_RE = re.compile(
@@ -319,7 +319,7 @@ _FENCE_LINE_CLOSE_RE = re.compile(
     re.MULTILINE,
 )
 _INLINE_FENCE_OPEN_RE = re.compile(
-    r'(?<!`)(?P<fence>`{3,})(?!`)(?:[ \t]*json(?![a-zA-Z0-9_-]))?[ \t]*',
+    r'(?<!`)(?P<fence>`{3,})(?!`)(?:[ \t]*(?P<lang>json)(?![a-zA-Z0-9_-]))?[ \t]*',
     re.IGNORECASE,
 )
 _INLINE_FENCE_CLOSE_RE = re.compile(r'(?<!`)(?P<fence>`{3,})(?!`)')
@@ -418,11 +418,48 @@ def _parse_llm_json_response(response_content: str):
         parsed = _try_candidate(close_end_re.sub('', rest))
         if parsed is not _PARSE_MISS:
             return parsed
-        parsed = _try_closing_spans(m_open.end(), fence, close_lines, max_close_line_len)
+
+    line_open_matches = list(_FENCE_LINE_OPEN_RE.finditer(text))
+    inline_fences: list[tuple[int, str]] = [
+        (cm.start(), cm.group("fence"))
+        for cm in _INLINE_FENCE_CLOSE_RE.finditer(text)
+    ]
+    max_inline_fence_len = max((len(f) for _, f in inline_fences), default=0)
+    inline_open_matches = list(_INLINE_FENCE_OPEN_RE.finditer(text))
+
+    # Prioritize explicit ```json openings (line-level then inline) before bare
+    # fences so earlier non-JSON code blocks whose closing ``` lines also match
+    # bare openings cannot exhaust the shared attempt/byte budget first.
+    for m_line in line_open_matches:
+        if not m_line.group("lang"):
+            continue
+        parsed = _try_closing_spans(
+            m_line.end(), m_line.group("fence"), close_lines, max_close_line_len,
+        )
         if parsed is not _PARSE_MISS:
             return parsed
 
-    for m_line in _FENCE_LINE_OPEN_RE.finditer(text):
+    for m_inline in inline_open_matches:
+        if not m_inline.group("lang"):
+            continue
+        parsed = _try_closing_spans(
+            m_inline.end(), m_inline.group("fence"), inline_fences, max_inline_fence_len,
+        )
+        if parsed is not _PARSE_MISS:
+            return parsed
+
+    if m_open:
+        open_lang = (m_open.group("lang") or "").lower()
+        if open_lang and open_lang != "json":
+            parsed = _try_closing_spans(
+                m_open.end(), m_open.group("fence"), close_lines, max_close_line_len,
+            )
+            if parsed is not _PARSE_MISS:
+                return parsed
+
+    for m_line in line_open_matches:
+        if m_line.group("lang"):
+            continue
         parsed = _try_closing_spans(
             m_line.end(), m_line.group("fence"), close_lines, max_close_line_len,
         )
@@ -430,16 +467,12 @@ def _parse_llm_json_response(response_content: str):
             return parsed
 
     # Inline fenced spans with optional surrounding prose, e.g.:
-    #   Here is the result: ```json {"summary": "remember this"} ```
+    #   Here is the result: ```{"summary": "remember this"}```
     # Try the outermost (last) matching closing fence first so embedded
     # triple-backtick code blocks inside JSON string values stay intact.
-    inline_fences: list[tuple[int, str]] = [
-        (cm.start(), cm.group("fence"))
-        for cm in _INLINE_FENCE_CLOSE_RE.finditer(text)
-    ]
-    max_inline_fence_len = max((len(f) for _, f in inline_fences), default=0)
-
-    for m_inline in _INLINE_FENCE_OPEN_RE.finditer(text):
+    for m_inline in inline_open_matches:
+        if m_inline.group("lang"):
+            continue
         parsed = _try_closing_spans(
             m_inline.end(), m_inline.group("fence"), inline_fences, max_inline_fence_len,
         )
@@ -761,7 +794,10 @@ THEATER_RECENT_EPISODES_PER_STORY = 3
 THEATER_RECENT_EPISODES_TOTAL = 30
 
 
-def _copy_message_metadata(message, metadata):
+_REVIEW_EDIT_INVALIDATED_KWARGS = frozenset({"anti_repeat_visible_text_length"})
+
+
+def _copy_message_metadata(message, metadata, *, additional_kwargs=None):
     """Copy internal messages with replaced metadata without mutating caller objects."""  # noqa: DOCSTRING_CJK
 
     message_type = getattr(message, "type", "system")
@@ -770,17 +806,42 @@ def _copy_message_metadata(message, metadata):
         "ai": AIMessage,
         "system": SystemMessage,
     }.get(message_type, SystemMessage)
-    raw_additional = getattr(message, "additional_kwargs", None)
-    additional_kwargs = (
+    raw_additional = (
+        additional_kwargs
+        if additional_kwargs is not None
+        else getattr(message, "additional_kwargs", None)
+    )
+    copied_additional = (
         copy.deepcopy(raw_additional)
         if isinstance(raw_additional, dict) and raw_additional
         else {}
     )
     return message_class(
         content=getattr(message, "content", ""),
-        additional_kwargs=additional_kwargs,
+        additional_kwargs=copied_additional,
         metadata=dict(metadata),
     )
+
+
+def _preserved_review_additional_kwargs(orig, replacement) -> dict:
+    """Return ``additional_kwargs`` from ``orig`` safe to keep on ``replacement``.
+
+    When review edits the message content, drops character-offset fields such as
+    ``anti_repeat_visible_text_length`` that only apply to the original verbatim
+    text while preserving provenance markers like ``dialog_source`` and
+    ``memory_line_context``.
+    """
+    raw = getattr(orig, "additional_kwargs", None)
+    if not isinstance(raw, dict) or not raw:
+        return {}
+    merged = copy.deepcopy(raw)
+    if getattr(replacement, "content", None) != getattr(orig, "content", None):
+        for key in _REVIEW_EDIT_INVALIDATED_KWARGS:
+            merged.pop(key, None)
+    existing = getattr(replacement, "additional_kwargs", None)
+    if isinstance(existing, dict) and existing:
+        merged.update(copy.deepcopy(existing))
+    return merged
 
 
 def _positive_metadata_int(value) -> int:
@@ -3221,7 +3282,6 @@ class CompressedRecentHistoryManager:
             range_holds_a_diary = bool(diary_keys)
             retained = []
             retained_sources = []
-            restored_truncated = 0
             for replacement, source_index in zip(corrected_messages, sources, strict=True):
                 if source_index is not None:
                     # Concurrent compression can already have removed part of this snapshot.
@@ -3232,12 +3292,19 @@ class CompressedRecentHistoryManager:
                     previous = message_metadata(snapshot[source_index])
                     if any(key in previous and previous[key] != source.get(key) for key in sync_keys):
                         return ('failed', None, 'review_source_changed')
+                    orig = snapshot[source_index]
                     if source_index in truncated_set:
                         # Oversized message was shown truncated to the review LLM: restore
                         # original full content verbatim instead of writing back a preview.
-                        orig = snapshot[source_index]
                         replacement = _copy_message_metadata(orig, message_metadata(orig))
-                        restored_truncated += 1
+                    else:
+                        preserved_kwargs = _preserved_review_additional_kwargs(orig, replacement)
+                        if preserved_kwargs:
+                            replacement = _copy_message_metadata(
+                                replacement,
+                                message_metadata(replacement),
+                                additional_kwargs=preserved_kwargs,
+                            )
                     sync_metadata = {key: source[key] for key in sync_keys if key in source}
                     diary_key = diary_keys.pop(source_slot, None)
                     if diary_key is not None:
@@ -3251,9 +3318,14 @@ class CompressedRecentHistoryManager:
             take_count = min(capacity, len(retained))
             if take_count == 0:
                 return ('white', None, 'review sources no longer present')
+            final_retained = retained[-take_count:]
+            final_sources = retained_sources[-take_count:]
+            restored_truncated = (
+                sum(1 for source in final_sources if source in truncated_set)
+                if truncated_set
+                else 0
+            )
             if truncated_set:
-                final_retained = retained[-take_count:]
-                final_sources = retained_sources[-take_count:]
                 unresolved_truncated_types = {
                     snapshot[idx].type
                     for idx in truncated_set
@@ -3273,7 +3345,7 @@ class CompressedRecentHistoryManager:
                         f"[RecentReview] {lanlan_name}: 审阅结果含来源不明的截断消息，放弃本次审阅以防原消息受损"
                     )
                     return ('failed', None, 'unresolved_truncated_review_message')
-            if range_holds_a_diary and any(source is None for source in retained_sources[-take_count:]):
+            if range_holds_a_diary and any(source is None for source in final_sources):
                 # Judged on what would actually be written, after the cut to
                 # capacity. A message of unknown source in a range that held a
                 # diary may be the diary, or a copy of it, without its key
