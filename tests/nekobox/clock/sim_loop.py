@@ -314,6 +314,7 @@ class SimEventLoop(_BaseLoop):  # type: ignore[misc, valid-type]
         try:
             await asyncio.wait_for(activity.wait(), timeout=limit)
         except asyncio.TimeoutError:
+            # Nothing finished within the limit; the caller looks again anyway.
             pass
 
     def nb_executor_jobs(self) -> list[dict[str, Any]]:

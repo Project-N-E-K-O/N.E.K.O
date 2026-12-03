@@ -252,6 +252,8 @@ class StackProcess:
             try:
                 await self._client.post("/nekobox/shutdown", json={"reason": reason})
             except httpx.HTTPError:
+                # The control channel is already gone (the child is exiting or
+                # hung). Either way the wait below decides, and kills it if needed.
                 pass
             deadline = time.monotonic() + STOP_TIMEOUT_SECONDS
             while process.poll() is None and time.monotonic() < deadline:

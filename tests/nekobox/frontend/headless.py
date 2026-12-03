@@ -148,6 +148,7 @@ class HeadlessFrontend:
             try:
                 await self._ws.close()
             except Exception:  # noqa: BLE001 - closing a socket the server already dropped
+                # There is nothing to do about a close that failed: the socket is gone either way.
                 pass
         for task in (self._pinger, self._reader):
             if task is not None:
