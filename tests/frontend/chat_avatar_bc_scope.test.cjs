@@ -1802,3 +1802,64 @@ test('restored Pet scope expires at the start of a retry even if the page stamp 
     assert.equal(owner.window.appChatAvatar.getScopedOwnerPreview(scope), null);
     assert.equal(owner.window.appChatAvatar.getScopedOwnerPreview({...scope, revision: 13})?.dataUrl, portraitA);
 });
+
+for (const route of ['/chat', '/chat_full']) {
+    test(route + ' stamped cold first refresh reconciles a renderer type change after initial rollback', async () => {
+        windows.length = 0; queue.length = 0;
+        const failedRoster = hold();
+        let captures = 0;
+        const cards = {
+            A: {model_type: 'live2d', live2d: '/A.model3.json'},
+            B: {model_type: 'live2d', live2d: '/B.model3.json'},
+        };
+        const follower = fixture(route, 'live2d', {
+            cards,
+            beforeFirstCharacterRead: async () => {
+                await failedRoster.promise;
+                throw Error('controlled B roster failure');
+            },
+        });
+        const {window} = follower;
+        delete window.cubism4Model;
+        window.__NEKO_MULTI_WINDOW__ = true;
+        window.avatarPortrait = {capture: async () => {
+            captures++;
+            return {dataUrl: portraitA, modelType: 'vrm'};
+        }};
+        assert.equal(window.lanlan_config.switch_revision, 10);
+
+        await queueSwitch(follower, 'B', 'A', 11);
+        await settleSwitch();
+        failedRoster.release();
+        await settleSwitch();
+        assert.equal(window.lanlan_config.lanlan_name, 'A');
+        assert.equal(window.lanlan_config.switch_revision, 10);
+
+        cards.A = {model_type: 'live3d', live3d_sub_type: 'vrm', vrm: '/A-restored.vrm'};
+        await window.appChatAvatar.showPopup(null, {forceRefresh: true, showCard: false});
+        await settleSwitch();
+        assert.equal(captures, 1);
+        assert.equal(window.lanlan_config.model_type, 'live3d');
+        assert.equal(window.lanlan_config.live3d_sub_type, 'vrm');
+        assert.equal(follower.dataUrl(), portraitA);
+        assert.equal(window.appChatAvatar.getCachedPreview()?.cacheKey, 'vrm:/A-restored.vrm');
+        assert.deepEqual(committedRevisions(follower), [10]);
+        assert.deepEqual(follower.writes, []);
+    });
+}
+
+test('resumeRestoredFollowerAvatar skips empty scope-restored dispatch when no scope is committed', async () => {
+    windows.length = 0; queue.length = 0;
+    const follower = fixture('/chat_full', 'live2d', {
+        cards: {A: {model_type: 'live2d', live2d: '/A.model3.json'}},
+    });
+    const restoredEvents = [];
+    follower.window.addEventListener('neko:avatar-scope-restored', e => restoredEvents.push(e.detail));
+    delete follower.window.lanlan_config.switch_revision;
+    delete follower.window.cubism4Model;
+
+    await follower.window.appChatAvatar.onCharacterScopeCommitted('A', undefined, true);
+    assert.equal(follower.window.appChatAvatar.getCurrentAvatarModelType(), 'live2d');
+    follower.window.appChatAvatar.resumeRestoredFollowerAvatar();
+    assert.deepEqual(restoredEvents, []);
+});
