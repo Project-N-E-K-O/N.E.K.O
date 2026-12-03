@@ -121,6 +121,10 @@ _VALID_SECTIONS = frozenset(
 _VALID_POLARITIES = frozenset({"positive", "negative", "neutral"})
 _INCREMENTAL_OPS = frozenset({"add", "refine", "weaken", "expire"})
 _WEEKLY_OPS = frozenset({"refine", "weaken", "expire"})
+# Matches the per-pass op cap instructed in config/prompts/prompts_user_profile.py
+# so a full-cap incremental response keeps uncovered evidence pending instead of
+# advancing the watermark over every shown fact.
+_INCREMENTAL_PROMPT_MAX_OPS = 12
 
 _SECTION_ID_PREFIX = {
     "identity": "id",
@@ -1263,6 +1267,7 @@ class UserProfileStore:
         require_evidence_for_ops: frozenset[str] | None = None,
         now: float,
         applied_source_keys_out: set[str] | None = None,
+        protected_chars: set[str] | frozenset[str] = frozenset(),
     ) -> dict[str, int]:
         """Apply validated dialectic operations to ``profile`` in place."""
         counts = {"added": 0, "refined": 0, "weakened": 0, "expired": 0, "rejected": 0}
@@ -1271,6 +1276,13 @@ class UserProfileStore:
             if require_evidence_for_ops is None
             else require_evidence_for_ops
         )
+
+        def _is_protected(entry: Mapping[str, Any]) -> bool:
+            if not protected_chars:
+                return False
+            skeys = _normalize_str_list(entry.get("source_keys"), limit=12)
+            return any(_source_key_character(sk) in protected_chars for sk in skeys)
+
         for raw in ops:
             section = str(raw.get("section") or "").strip()
             op = str(raw.get("op") or "").strip().lower()
@@ -1308,6 +1320,9 @@ class UserProfileStore:
                     counts["rejected"] += 1
                     continue
                 target = items[target_idx]
+                if _is_protected(target):
+                    counts["rejected"] += 1
+                    continue
 
                 if op == "expire":
                     items.pop(target_idx)
@@ -1507,18 +1522,28 @@ class UserProfileStore:
                     counts["added"] += 1
                     _record_applied_sources()
 
-        # Enforce per-section caps cleanly.
+        # Enforce per-section caps cleanly while reserving slots for temporarily
+        # unverifiable entries from recovering characters so healthy-source adds
+        # never evict them while their processed_source_keys remain preserved.
         for section, limit in _SECTION_LIMITS.items():
-            if section == "interests":
-                profile[section].sort(
-                    key=lambda r: (float(r.get("heat") or 0.0), float(r.get("updated_at") or 0.0)),
-                    reverse=True,
-                )
+            sort_key = (
+                (lambda r: (float(r.get("heat") or 0.0), float(r.get("updated_at") or 0.0)))
+                if section == "interests"
+                else (lambda r: float(r.get("updated_at") or 0.0))
+            )
+            if protected_chars:
+                protected_items = [r for r in profile[section] if _is_protected(r)]
+                mutable_items = [r for r in profile[section] if not _is_protected(r)]
+                protected_items.sort(key=sort_key, reverse=True)
+                kept_protected = protected_items[:limit]
+                remaining_cap = max(0, limit - len(kept_protected))
+                mutable_items.sort(key=sort_key, reverse=True)
+                kept = kept_protected + mutable_items[:remaining_cap]
+                kept.sort(key=sort_key, reverse=True)
+                profile[section] = kept
             else:
-                profile[section].sort(
-                    key=lambda r: float(r.get("updated_at") or 0.0), reverse=True,
-                )
-            profile[section] = profile[section][:limit]
+                profile[section].sort(key=sort_key, reverse=True)
+                profile[section] = profile[section][:limit]
         return counts
 
     # ── Prompt builders for synthesis ────────────────────────────────
@@ -1925,17 +1950,22 @@ class UserProfileStore:
             else:
                 ops, ops_truncated = raw_ops, False
             if ops is None:
-                def _record_inc_attempt() -> bool:
+                def _record_inc_attempt() -> tuple[bool, float]:
+                    attempt_ts = float(now) if now is not None else max(ts, float(_now()))
                     with _file_lock_for(self.profile_path):
-                        fresh = self._read_unlocked(now=ts)
-                        fresh["meta"]["last_incremental_attempt_at"] = ts
-                        return self._write_unlocked(fresh)
+                        fresh = self._read_unlocked(now=attempt_ts)
+                        fresh["meta"]["last_incremental_attempt_at"] = attempt_ts
+                        return self._write_unlocked(fresh), attempt_ts
 
-                attempt_saved = await asyncio.to_thread(_record_inc_attempt)
-                self._last_incremental_attempt_mem = None if attempt_saved else ts
+                attempt_saved, attempt_ts = await asyncio.to_thread(_record_inc_attempt)
+                self._last_incremental_attempt_mem = None if attempt_saved else attempt_ts
                 return {"failed": True, "purged": purged}
 
+            commit_ts_box: list[float] = [ts]
+
             def _commit() -> dict[str, Any]:
+                commit_ts = float(now) if now is not None else max(ts, float(_now()))
+                commit_ts_box[0] = commit_ts
                 with _file_lock_for(self.profile_path):
                     latest_chars = (
                         characters_data
@@ -1947,7 +1977,7 @@ class UserProfileStore:
                     _, _, latest_active_skeys, latest_recovering_chars = (
                         self._collect_private_evidence_with_state(characters_data=latest_chars)
                     )
-                    fresh = self._read_unlocked(now=ts)
+                    fresh = self._read_unlocked(now=commit_ts)
                     cleaned, removed = self._filter_profile_by_provenance(
                         fresh,
                         characters_data=latest_chars,
@@ -1981,14 +2011,23 @@ class UserProfileStore:
                         ops,
                         allowed_ops=_INCREMENTAL_OPS,
                         evidence_id_to_source_keys=shown_ev_map,
-                        now=ts,
+                        now=commit_ts,
                         applied_source_keys_out=applied_skeys,
+                        protected_chars=latest_recovering_chars,
                     )
-                    # When salvaging a truncated JSON array, only advance the
-                    # watermark for sources actually applied by surviving ops so
-                    # cut-off facts remain pending for the next pass instead of
-                    # being dropped as processed.
-                    newly_processed = applied_skeys if ops_truncated else shown_skeys
+                    # Partial batch: either the JSON array was truncated mid-stream
+                    # and salvaged, or the model hit the prompt's 12-op ceiling
+                    # while leaving some shown evidence uncovered. In both cases
+                    # only advance the watermark for sources actually applied by
+                    # surviving ops so uncovered facts stay pending for the next
+                    # pass, while complete sub-cap responses (including ``[]`` for
+                    # "no update needed") still advance all shown keys.
+                    op_cap_hit = (
+                        len(ops) >= _INCREMENTAL_PROMPT_MAX_OPS
+                        and not shown_skeys.issubset(applied_skeys)
+                    )
+                    partial_batch = ops_truncated or op_cap_hit
+                    newly_processed = applied_skeys if partial_batch else shown_skeys
                     merged_processed = (
                         set(fresh["meta"].get("processed_source_keys") or []) | newly_processed
                     )
@@ -2001,15 +2040,15 @@ class UserProfileStore:
                         if sk in latest_active_skeys
                         or _source_key_character(sk) in latest_recovering_chars
                     )
-                    fresh["meta"]["last_incremental_at"] = ts
-                    fresh["meta"]["last_incremental_attempt_at"] = ts
+                    fresh["meta"]["last_incremental_at"] = commit_ts
+                    fresh["meta"]["last_incremental_attempt_at"] = commit_ts
                     # Seed the weekly calibration clock on first-ever synthesis so
                     # a freshly built profile does not immediately pay for a
                     # thinking-on weekly calibration in the exact same idle tick.
                     if fresh["meta"].get("last_weekly_at") is None:
-                        fresh["meta"]["last_weekly_at"] = ts
+                        fresh["meta"]["last_weekly_at"] = commit_ts
                     fresh["meta"]["processed_source_keys"] = kept_processed
-                    if not ops_truncated and latest_active_skeys.issubset(kept_processed):
+                    if not partial_batch and latest_active_skeys.issubset(kept_processed):
                         fresh["meta"]["last_evidence_fingerprint"] = fingerprint
                     else:
                         fresh["meta"]["last_evidence_fingerprint"] = ""
@@ -2018,6 +2057,7 @@ class UserProfileStore:
                     return {
                         "saved": saved,
                         "truncated": ops_truncated,
+                        "op_cap_hit": op_cap_hit,
                         "evidence_count": len(evidence),
                         "shown_count": len(shown_ev_map),
                         "purged": purged + removed,
@@ -2027,7 +2067,9 @@ class UserProfileStore:
             outcome = await asyncio.to_thread(_commit)
             if "skipped" in outcome:
                 return outcome
-            self._last_incremental_attempt_mem = None if outcome.get("saved") else ts
+            self._last_incremental_attempt_mem = (
+                None if outcome.get("saved") else commit_ts_box[0]
+            )
             logger.info(
                 "[UserProfile] incremental done fp=%s ev=%d shown=%d added=%d refined=%d weakened=%d expired=%d rejected=%d purged=%d saved=%s",
                 fingerprint[:8],
@@ -2188,17 +2230,22 @@ class UserProfileStore:
             if ops is _PRECONDITION_CANCELLED:
                 return {"skipped": cancel_reason[0], "purged": purged}
             if ops is None:
-                def _record_weekly_attempt() -> bool:
+                def _record_weekly_attempt() -> tuple[bool, float]:
+                    attempt_ts = float(now) if now is not None else max(ts, float(_now()))
                     with _file_lock_for(self.profile_path):
-                        fresh = self._read_unlocked(now=ts)
-                        fresh["meta"]["last_weekly_attempt_at"] = ts
-                        return self._write_unlocked(fresh)
+                        fresh = self._read_unlocked(now=attempt_ts)
+                        fresh["meta"]["last_weekly_attempt_at"] = attempt_ts
+                        return self._write_unlocked(fresh), attempt_ts
 
-                attempt_saved = await asyncio.to_thread(_record_weekly_attempt)
-                self._last_weekly_attempt_mem = None if attempt_saved else ts
+                attempt_saved, attempt_ts = await asyncio.to_thread(_record_weekly_attempt)
+                self._last_weekly_attempt_mem = None if attempt_saved else attempt_ts
                 return {"failed": True, "purged": purged}
 
+            commit_ts_box: list[float] = [ts]
+
             def _commit() -> dict[str, Any]:
+                commit_ts = float(now) if now is not None else max(ts, float(_now()))
+                commit_ts_box[0] = commit_ts
                 with _file_lock_for(self.profile_path):
                     latest_chars = (
                         characters_data
@@ -2210,7 +2257,7 @@ class UserProfileStore:
                     _, _, latest_active_skeys, latest_recovering_chars = (
                         self._collect_private_evidence_with_state(characters_data=latest_chars)
                     )
-                    fresh = self._read_unlocked(now=ts)
+                    fresh = self._read_unlocked(now=commit_ts)
                     cleaned, removed = self._filter_profile_by_provenance(
                         fresh,
                         characters_data=latest_chars,
@@ -2249,19 +2296,22 @@ class UserProfileStore:
                         allowed_ops=_WEEKLY_OPS,
                         evidence_id_to_source_keys=shown_ev_map,
                         require_evidence_for_ops=frozenset({"refine"}),
-                        now=ts,
+                        now=commit_ts,
+                        protected_chars=latest_recovering_chars,
                     )
                     # Never advance incremental processed_source_keys or
                     # last_evidence_fingerprint from weekly calibration.
-                    fresh["meta"]["last_weekly_at"] = ts
-                    fresh["meta"]["last_weekly_attempt_at"] = ts
+                    fresh["meta"]["last_weekly_at"] = commit_ts
+                    fresh["meta"]["last_weekly_attempt_at"] = commit_ts
                     saved = self._write_unlocked(fresh)
                     return {"saved": saved, "purged": max(purged, removed), **counts}
 
             outcome = await asyncio.to_thread(_commit)
             if "skipped" in outcome:
                 return outcome
-            self._last_weekly_attempt_mem = None if outcome.get("saved") else ts
+            self._last_weekly_attempt_mem = (
+                None if outcome.get("saved") else commit_ts_box[0]
+            )
             logger.info(
                 "[UserProfile] weekly calibration done refined=%d weakened=%d expired=%d rejected=%d purged=%d saved=%s",
                 outcome.get("refined", 0),

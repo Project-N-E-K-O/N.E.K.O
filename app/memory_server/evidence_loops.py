@@ -813,9 +813,11 @@ async def _maintain_shared_user_profile() -> None:
     store = getattr(runtime, "user_profile_store", None)
     if store is None:
         return
+    if not await gates._ais_powerful_memory_enabled():
+        return
     if await _ais_user_profile_write_fenced():
         return
-    if not await gates._ais_powerful_memory_enabled() or not gates._is_idle():
+    if not gates._is_idle():
         return
     now_mono = time.monotonic()
     if (
@@ -827,9 +829,11 @@ async def _maintain_shared_user_profile() -> None:
     _last_user_profile_idle_check_mono = now_mono
 
     async def _can_start_model_call() -> bool:
+        if not await gates._ais_powerful_memory_enabled():
+            return False
         if await _ais_user_profile_write_fenced():
             return False
-        return bool(await gates._ais_powerful_memory_enabled() and gates._is_idle())
+        return bool(gates._is_idle())
 
     await store.amaintain_incremental(should_call_model=_can_start_model_call)
     if await _can_start_model_call():

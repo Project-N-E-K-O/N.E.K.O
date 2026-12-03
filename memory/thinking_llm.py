@@ -254,26 +254,39 @@ async def ainvoke_thinking(
     effective_timeout = min(timeout, MEMORY_LLM_HARD_TIMEOUT_SECONDS)
     deadline = time.monotonic() + effective_timeout
     transient_retries_used = 0
+    pending_transient_exc: Exception | None = None
     step = 0
     call_timeout: float = effective_timeout
 
+    async def _await_before_invoke() -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"{call_label}: timeout budget exhausted before before_invoke")
+        if pending_transient_exc is not None and remaining < _MIN_RETRY_REMAINING_SECONDS:
+            raise pending_transient_exc
+        assert before_invoke is not None
+        if not await asyncio.wait_for(before_invoke(), timeout=remaining):
+            raise ThinkingCallCancelled()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"{call_label}: timeout budget exhausted during before_invoke")
+        if pending_transient_exc is not None and remaining < _MIN_RETRY_REMAINING_SECONDS:
+            raise pending_transient_exc
+        return remaining
+
     while True:
         if before_invoke is not None:
-            if not await before_invoke():
-                raise ThinkingCallCancelled()
-            call_timeout = deadline - time.monotonic()
-            if call_timeout <= 0:
-                raise TimeoutError(f"{call_label}: timeout budget exhausted during before_invoke")
+            call_timeout = await _await_before_invoke()
         output_cap = caps[step]
         llm = await _acreate(api_config, timeout=call_timeout, output_cap=output_cap)
         try:
             try:
                 if before_invoke is not None:
-                    if not await before_invoke():
-                        raise ThinkingCallCancelled()
+                    call_timeout = await _await_before_invoke()
+                elif pending_transient_exc is not None:
                     call_timeout = deadline - time.monotonic()
-                    if call_timeout <= 0:
-                        raise TimeoutError(f"{call_label}: timeout budget exhausted during before_invoke")
+                    if call_timeout < _MIN_RETRY_REMAINING_SECONDS:
+                        raise pending_transient_exc
                 response = await asyncio.wait_for(
                     llm.ainvoke(prompt),  # noqa: LLM_INPUT_BUDGET  # caller passes an already budgeted prompt.
                     timeout=call_timeout,
@@ -295,6 +308,7 @@ async def ainvoke_thinking(
                     f"[MemoryThinking] {call_label}: 模型拒绝 {output_cap} 输出额度，"
                     f"改用 {caps[step + 1]} 重试"
                 )
+                pending_transient_exc = None
                 step += 1
                 call_timeout = remaining
                 continue
@@ -309,6 +323,7 @@ async def ainvoke_thinking(
                     )
                     raise
                 transient_retries_used += 1
+                pending_transient_exc = exc
                 logger.warning(
                     f"[MemoryThinking] {call_label}: 上游瞬态错误 "
                     f"({type(exc).__name__}, status={_extract_status_code(exc)})，"

@@ -1812,6 +1812,15 @@ async def handle_proactive_chat(
             except Exception as e:
                 logger.debug(f"[{lanlan_name}] 回调话题获取失败（不影响主流程）: {e}")
 
+        # Phase1 preemption before optional profile GET: if user intervened during
+        # followup topic fetch, skip the profile HTTP round-trip and exit early.
+        if _round_preempted():
+            return await _end_proactive(
+                ProactiveChatResult(
+                    body=_proactive_preempted_json("phase1_post_reflect")
+                )
+            )
+
         # Shared cross-character user profile slices (Phase 1: interests/fatigue,
         # gated by _allow_reminiscence during restricted_screen_only; Phase 2 /
         # Messenger Cat: 0-LLM activity rhythm only, since dialog traits already
@@ -2646,11 +2655,26 @@ async def handle_proactive_chat(
         # Keep open_threads in activity state section above, outside memory_context.
         phase2_memory_context = memory_context
         if user_profile_p2_section:
-            phase2_memory_context = (
-                phase2_memory_context + "\n" + user_profile_p2_section
-                if phase2_memory_context
-                else user_profile_p2_section
+            if _round_preempted():
+                return await _end_proactive(
+                    ProactiveChatResult(
+                        body=_proactive_preempted_json("phase1_pre_prepare")
+                    )
+                )
+            # Re-fetch Phase 2 slice right before prompt assembly so toggling
+            # share_user_profile off during Phase 1 immediately withholds
+            # rhythm context from Phase 2 without relying on _round_preempted().
+            _, user_profile_p2_section = await _fetch_proactive_user_profile_slices(
+                lanlan_name,
+                proactive_lang,
+                memory_server_port=MEMORY_SERVER_PORT,
             )
+            if user_profile_p2_section:
+                phase2_memory_context = (
+                    phase2_memory_context + "\n" + user_profile_p2_section
+                    if phase2_memory_context
+                    else user_profile_p2_section
+                )
         if followup_topics_prompt:
             phase2_memory_context = phase2_memory_context + "\n" + followup_topics_prompt
 

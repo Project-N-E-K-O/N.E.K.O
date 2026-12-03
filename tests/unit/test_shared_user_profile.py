@@ -2934,15 +2934,366 @@ def test_thinking_before_invoke_latency_deducted_from_call_timeout(monkeypatch):
     assert seen_timeouts == []
 
 
+def test_thinking_before_invoke_bounded_by_remaining_timeout_and_retry_floor(monkeypatch):
+    import pytest
+    from memory import thinking_llm as thinking_mod
+    from tests.fake_clock import patch_module_clock
+
+    # 1. Hanging post-client before_invoke is bounded by remaining budget and closes client.
+    closed = [0]
+    gate_calls = [0]
+
+    async def hang_on_second_gate() -> bool:
+        gate_calls[0] += 1
+        if gate_calls[0] == 1:
+            return True
+        await asyncio.sleep(5.0)
+        return True
+
+    class _TrackedLLM:
+        async def ainvoke(self, prompt):
+            raise AssertionError("should not dispatch when second gate times out")
+
+        async def aclose(self):
+            closed[0] += 1
+
+    async def fake_acreate_hang(api_config, *, timeout, output_cap):
+        return _TrackedLLM()
+
+    monkeypatch.setattr(thinking_mod, "_acreate", fake_acreate_hang)
+    with pytest.raises(TimeoutError):
+        asyncio.run(thinking_mod.ainvoke_thinking(
+            {"model": "m", "base_url": "http://localhost", "api_key": "k"},
+            "hello",
+            timeout=0.05,
+            call_label="test_before_invoke_wall_timeout",
+            before_invoke=hang_on_second_gate,
+        ))
+    assert closed[0] == 1
+
+    # 2. On transient retry, if before_invoke drops remaining below _MIN_RETRY_REMAINING_SECONDS,
+    # abandon retry with the original transient exception and close any created client.
+    clock = [100.0]
+    patch_module_clock(monkeypatch, thinking_mod, monotonic=lambda: clock[0])
+
+    class _Transient503(Exception):
+        status_code = 503
+
+    monkeypatch.setattr(thinking_mod, "_compute_transient_backoff", lambda exc: 1.0)
+
+    async def fake_sleep(delay: float) -> None:
+        clock[0] += delay
+
+    monkeypatch.setattr(thinking_mod.asyncio, "sleep", fake_sleep)
+
+    dispatches = [0]
+    retry_closed = [0]
+    retry_gate_calls = [0]
+
+    async def slow_retry_gate() -> bool:
+        retry_gate_calls[0] += 1
+        # Calls 1-2: attempt 1. Call 3: retry pre-client gate (leaves 5.5s).
+        # Call 4: retry post-client gate consumes 2.0s -> 3.5s < _MIN_RETRY_REMAINING_SECONDS (5.0s).
+        if retry_gate_calls[0] == 4:
+            clock[0] += 2.0
+        return True
+
+    class _FlakyLLM:
+        async def ainvoke(self, prompt):
+            dispatches[0] += 1
+            clock[0] += 3.5  # Attempt 1 took 3.5s of a 10s budget; after 1s sleep -> 5.5s left.
+            raise _Transient503("upstream busy")
+
+        async def aclose(self):
+            retry_closed[0] += 1
+
+    async def fake_acreate_retry(api_config, *, timeout, output_cap):
+        return _FlakyLLM()
+
+    monkeypatch.setattr(thinking_mod, "_acreate", fake_acreate_retry)
+    with pytest.raises(_Transient503):
+        asyncio.run(thinking_mod.ainvoke_thinking(
+            {"model": "m", "base_url": "http://localhost", "api_key": "k"},
+            "hello",
+            timeout=10.0,
+            call_label="test_retry_floor_after_gate",
+            before_invoke=slow_retry_gate,
+        ))
+    assert dispatches[0] == 1
+    assert retry_closed[0] == 2
 
 
+def test_incremental_twelve_op_cap_keeps_uncovered_evidence_pending_while_empty_advances(
+    tmp_path, monkeypatch,
+):
+    chars = {"主人": {"档案名": "阿明"}, "猫娘": {"小天": {}}}
+    store = _make_store(tmp_path, characters=chars)
+    facts = [{"id": f"p{i}", "text": f"测试偏好条目编号{i}"} for i in range(13)]
+    _write_char_json(tmp_path, "小天", "persona.json", {"master": {"facts": facts}})
+
+    # First pass: model emits a valid non-truncated 12-op array covering ev_1..ev_12,
+    # leaving ev_13 uncovered due to the 12-op prompt cap.
+    ops_12 = [
+        {
+            "op": "add",
+            "section": "interests",
+            "topic": f"兴趣{i}",
+            "polarity": "positive",
+            "heat": 0.7,
+            "why": f"原因{i}",
+            "evidence_ids": [f"ev_{i}"],
+        }
+        for i in range(1, 13)
+    ]
+    seen_prompts: list[str] = []
+
+    async def fake_model_pass1(prompt: str, *, should_call_model=None):
+        seen_prompts.append(prompt)
+        return (ops_12, False)
+
+    monkeypatch.setattr(store, "_acall_incremental_model", fake_model_pass1)
+    res1 = asyncio.run(store.amaintain_incremental(now=_T0, characters_data=chars))
+    assert res1["saved"] is True
+    assert res1["op_cap_hit"] is True
+    prof1 = store.load_profile(now=_T0)
+    assert len(prof1["meta"]["processed_source_keys"]) == 12
+    assert prof1["meta"]["last_evidence_fingerprint"] == ""
+
+    # Second pass after cooldown: the 13th uncovered fact is included as pending;
+    # returning [] ("no update needed") still advances all shown keys and seals
+    # the fingerprint so pass 3 skips without calling the model again.
+    async def fake_model_pass2(prompt: str, *, should_call_model=None):
+        seen_prompts.append(prompt)
+        return ([], False)
+
+    monkeypatch.setattr(store, "_acall_incremental_model", fake_model_pass2)
+    t1 = _T0 + 30 * 3600
+    res2 = asyncio.run(store.amaintain_incremental(now=t1, characters_data=chars))
+    assert res2["saved"] is True
+    assert res2["op_cap_hit"] is False
+    assert "测试偏好条目编号12" in seen_prompts[1]
+    prof2 = store.load_profile(now=t1)
+    assert len(prof2["meta"]["processed_source_keys"]) == 13
+    assert prof2["meta"]["last_evidence_fingerprint"] != ""
+
+    # Third pass with unchanged evidence skips immediately without calling the model.
+    t2 = t1 + 30 * 3600
+    res3 = asyncio.run(store.amaintain_incremental(now=t2, characters_data=chars))
+    assert res3["skipped"] == "unchanged"
+    assert len(seen_prompts) == 2
 
 
+def test_section_cap_preserves_recovering_character_entries(tmp_path, monkeypatch):
+    from memory.user_profile import _SECTION_LIMITS
+    from utils.config_manager.reserved_schema import assign_new_character_uid, get_character_uid
+
+    rec_cfg: dict = {}
+    healthy_cfg: dict = {}
+    assign_new_character_uid(rec_cfg)
+    assign_new_character_uid(healthy_cfg)
+    rec_owner = f"uid:{get_character_uid(rec_cfg)}"
+    chars = {
+        "主人": {"档案名": "阿明"},
+        "猫娘": {
+            "小天": rec_cfg,
+            "小夜": healthy_cfg,
+        },
+    }
+    store = _make_store(tmp_path, characters=chars)
+    # Recovering char A has unreadable persona.json; healthy char B has enough facts
+    # to pass USER_PROFILE_COLD_START_MIN_EVIDENCE.
+    p_a = tmp_path / "小天" / "persona.json"
+    p_a.parent.mkdir(parents=True, exist_ok=True)
+    p_a.write_text("{broken json", encoding="utf-8")
+    n_facts = max(5, USER_PROFILE_COLD_START_MIN_EVIDENCE)
+    _write_char_json(tmp_path, "小夜", "persona.json", {
+        "master": {
+            "facts": [{"id": f"b{i}", "text": f"健康角色事实{i}"} for i in range(n_facts)]
+        }
+    })
+    ev, _, _, recovering = store._collect_private_evidence_with_state(characters_data=chars)
+    assert rec_owner in recovering
+    healthy_skey = ev[0]["source_key"]
+    rec_skey = f"{rec_owner}|persona|recovering123"
+
+    cap = _SECTION_LIMITS["identity"]
+    prof = store.load_profile(now=_T0)
+    # Fill identity to cap: 1 oldest entry from recovering char A + (cap - 1) healthy entries.
+    prof["identity"].append({
+        "id": "id_recovering_oldest",
+        "text": "恢复中角色的旧身份条目",
+        "confidence": 0.8,
+        "evidence_ids": ["ev_old"],
+        "source_keys": [rec_skey],
+        "updated_at": _T0 - 10000,
+    })
+    for idx in range(cap - 1):
+        prof["identity"].append({
+            "id": f"id_healthy_{idx}",
+            "text": f"健康身份条目{idx}",
+            "confidence": 0.8,
+            "evidence_ids": ["ev_h"],
+            "source_keys": [healthy_skey],
+            "updated_at": _T0 - 5000 + idx * 10,
+        })
+    prof["meta"]["processed_source_keys"] = [rec_skey]
+    with open(store.profile_path, "w", encoding="utf-8") as f:
+        json.dump(prof, f, ensure_ascii=False)
+
+    async def fake_inc(prompt: str, *, should_call_model=None):
+        return (
+            [{
+                "op": "add",
+                "section": "identity",
+                "text": "新加入的健康身份条目",
+                "confidence": 0.9,
+                "evidence_ids": ["ev_1"],
+            }],
+            False,
+        )
+
+    monkeypatch.setattr(store, "_acall_incremental_model", fake_inc)
+    res = asyncio.run(store.amaintain_incremental(now=_T0 + 100, characters_data=chars))
+    assert res["saved"] is True
+    after = store.load_profile(now=_T0 + 100)
+    assert len(after["identity"]) == cap
+    ids = {row["id"] for row in after["identity"]}
+    assert "id_recovering_oldest" in ids
+    assert "id_healthy_0" not in ids
+    assert any(row["text"] == "新加入的健康身份条目" for row in after["identity"])
 
 
+def test_commit_uses_current_time_so_expired_concern_is_not_resurrected(tmp_path, monkeypatch):
+    from memory import user_profile as up_mod
+
+    chars = {"主人": {"档案名": "阿明"}, "猫娘": {"小天": {}}}
+    store = _make_store(tmp_path, characters=chars)
+    n_facts = max(5, USER_PROFILE_COLD_START_MIN_EVIDENCE)
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [{"id": f"p{i}", "text": f"测试日常事实条目{i}"} for i in range(n_facts)]
+        }
+    })
+    ev, _, _, _ = store._collect_private_evidence_with_state(characters_data=chars)
+    skey = ev[0]["source_key"]
+
+    clock = [_T0]
+    monkeypatch.setattr(up_mod, "_now", lambda: clock[0])
+
+    # 1. Incremental commit must read with commit-time clock so expired concern is pruned.
+    prof = store.load_profile(now=_T0)
+    prof["active_concerns"].append({
+        "id": "con_expiring",
+        "text": "快到期的临期关注事项",
+        "ttl_days": 3,
+        "expires_at": _T0 + 2.0,
+        "evidence_ids": ["ev_1"],
+        "source_keys": [skey],
+        "updated_at": _T0 - 100.0,
+    })
+    with open(store.profile_path, "w", encoding="utf-8") as f:
+        json.dump(prof, f, ensure_ascii=False)
+
+    async def slow_inc_model(prompt: str, *, should_call_model=None):
+        clock[0] = _T0 + 10.0
+        return (
+            [{
+                "op": "refine",
+                "section": "active_concerns",
+                "target_id": "con_expiring",
+                "text": "企图续命的关注事项",
+                "ttl_days": 7,
+                "evidence_ids": ["ev_1"],
+            }],
+            False,
+        )
+
+    monkeypatch.setattr(store, "_acall_incremental_model", slow_inc_model)
+    res = asyncio.run(store.amaintain_incremental(characters_data=chars))
+    assert res["saved"] is True
+    assert res["refined"] == 0
+    assert res["rejected"] == 1
+    assert store.load_profile(now=_T0 + 10.0)["active_concerns"] == []
+
+    # 2. Weekly calibration commit must likewise use commit-time clock.
+    t_week = _T0 + (USER_PROFILE_WEEKLY_INTERVAL_DAYS + 1) * _DAY
+    clock[0] = t_week
+    prof_w = store.load_profile(now=t_week)
+    prof_w["active_concerns"].append({
+        "id": "con_weekly_expiring",
+        "text": "周校准期间到期的关注事项",
+        "ttl_days": 3,
+        "expires_at": t_week + 2.0,
+        "evidence_ids": ["ev_1"],
+        "source_keys": [skey],
+        "updated_at": t_week - 100.0,
+    })
+    with open(store.profile_path, "w", encoding="utf-8") as f:
+        json.dump(prof_w, f, ensure_ascii=False)
+
+    async def slow_weekly_model(prompt: str, *, should_call_model=None):
+        clock[0] = t_week + 10.0
+        return [{
+            "op": "refine",
+            "section": "active_concerns",
+            "target_id": "con_weekly_expiring",
+            "text": "周校准企图续命的关注事项",
+            "ttl_days": 7,
+            "evidence_ids": ["ev_1"],
+        }]
+
+    monkeypatch.setattr(store, "_acall_weekly_model", slow_weekly_model)
+    res_w = asyncio.run(store.amaintain_weekly(characters_data=chars))
+    assert res_w["saved"] is True
+    assert res_w["refined"] == 0
+    assert res_w["rejected"] == 1
+    assert store.load_profile(now=t_week + 10.0)["active_concerns"] == []
 
 
+def test_idle_maintenance_dispatch_gate_rechecks_fence_after_powerful_memory(monkeypatch):
+    from app.memory_server import evidence_loops, gates, runtime
+    from utils import cloudsave_runtime
 
+    fenced = [False]
+    gate_results: list[bool] = []
 
+    async def flip_fence_during_powerful_check():
+        # Cloudsave maintenance starts during the async powerful-memory config read.
+        fenced[0] = True
+        return True
 
+    async def fake_inc(*, should_call_model=None):
+        assert should_call_model is not None
+        gate_results.append(await should_call_model())
+        return {"skipped": "test"}
+
+    monkeypatch.setattr(runtime, "_memory_storage_blocked_after_init", False)
+    monkeypatch.setattr(
+        runtime,
+        "user_profile_store",
+        SimpleNamespace(amaintain_incremental=fake_inc, amaintain_weekly=AsyncMock()),
+    )
+    monkeypatch.setattr(gates, "_is_idle", lambda: True)
+    monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", flip_fence_during_powerful_check)
+    monkeypatch.setattr(evidence_loops, "_last_user_profile_idle_check_mono", None)
+    monkeypatch.setattr(cloudsave_runtime, "is_write_fence_active", lambda cm: fenced[0])
+
+    # Entry gate sees fenced flip during powerful_memory check and exits before invoking store.
+    asyncio.run(evidence_loops._maintain_shared_user_profile())
+    assert gate_results == []
+
+    # Now allow entry (fence off at entry), then flip fence during dispatch gate's powerful_memory read.
+    calls = [0]
+
+    async def flip_on_second_call():
+        calls[0] += 1
+        if calls[0] >= 2:
+            fenced[0] = True
+        return True
+
+    fenced[0] = False
+    monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", flip_on_second_call)
+    monkeypatch.setattr(evidence_loops, "_last_user_profile_idle_check_mono", None)
+    asyncio.run(evidence_loops._maintain_shared_user_profile())
+    assert gate_results == [False]
 
