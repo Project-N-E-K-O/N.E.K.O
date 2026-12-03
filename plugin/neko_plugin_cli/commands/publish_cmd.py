@@ -622,6 +622,10 @@ def _ensure_release_ruff_passes(plugin_dir: Path) -> None:
                 # "./" anchors the sync work dirs to the plugin root, matching
                 # the build rules; a bare pattern would match at any depth.
                 extra_excludes=tuple(f"./{pattern}" for pattern in VENDOR_SYNC_GLOBS),
+                # Run from the plugin directory for the excludes and gitignore
+                # above, but sort imports as Market CI does from its workspace
+                # root, where the plugin's top-level modules are third-party.
+                first_party_from_cwd=False,
             ),
             cwd=plugin_dir,
             encoding="utf-8",

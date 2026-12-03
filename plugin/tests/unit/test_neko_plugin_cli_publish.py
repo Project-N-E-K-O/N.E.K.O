@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -33,10 +34,12 @@ def release_ruff_process(
         "exception": None,
         "returncode": 0,
         "stdout": "",
+        # A test that sets this runs the real pinned ruff.
+        "real": False,
     }
 
     def run(command: list[str], *args: Any, **kwargs: Any) -> Any:
-        if command[:2] == ["uvx", "ruff==0.12.4"]:
+        if command[:2] == ["uvx", "ruff==0.12.4"] and not state["real"]:
             state["calls"].append({"command": command, "kwargs": kwargs})
             if state["exception"] is not None:
                 raise state["exception"]
@@ -1128,6 +1131,9 @@ def test_release_ruff_excludes_dependency_sync_work_dirs(
     # Publishing keeps respecting gitignore; precheck follows the stricter CI scan.
     assert "--no-respect-gitignore" not in command
     assert command[-1] == "."
+    assert release_ruff_process["calls"][0]["kwargs"]["cwd"] == tmp_path
+    # Run from the plugin directory, but without its modules counting as first-party.
+    assert command[command.index("--config") + 1] == "src = []"
     excludes = command[command.index("--exclude") + 1].split(",")
     hex8 = "[0-9a-f]" * 8
     assert excludes == [
@@ -1136,6 +1142,84 @@ def test_release_ruff_excludes_dependency_sync_work_dirs(
         f"./.vendor.backup-{hex8}",
         f"./.vendor.backup-{hex8}.pending",
     ]
+
+
+# Sorted as Market CI sorts it from its workspace root, where the plugin's
+# top-level ``helpers_mod`` is third-party like ``requests``.
+_CI_SORTED_IMPORTS = """import json
+
+import helpers_mod
+import requests
+
+print(json, helpers_mod, requests)
+"""
+# Sorted as ruff sorts it run from the plugin directory, where ``helpers_mod``
+# is first-party.
+_PLUGIN_DIR_SORTED_IMPORTS = """import json
+
+import requests
+
+import helpers_mod
+
+print(json, helpers_mod, requests)
+"""
+_MARKET_CI_RUFF = [
+    "uvx", "ruff==0.12.4", "check", "--ignore-noqa", "--isolated", "--no-respect-gitignore",
+    "--target-version", "py311", "--line-length", "120", "--select", "E4,E7,E9,F,I",
+    "--exclude", "vendor",
+]
+
+
+@pytest.mark.skipif(shutil.which("uvx") is None, reason="uvx is needed to run the pinned ruff")
+@pytest.mark.parametrize(
+    ("source", "ci_passes"),
+    [
+        pytest.param(_CI_SORTED_IMPORTS, True, id="ci-sorted"),
+        pytest.param(_PLUGIN_DIR_SORTED_IMPORTS, False, id="plugin-dir-sorted"),
+    ],
+)
+def test_release_ruff_sorts_imports_as_market_ci_and_keeps_its_file_selection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    release_ruff_process: dict[str, Any],
+    source: str,
+    ci_passes: bool,
+) -> None:
+    release_ruff_process["real"] = True
+    monkeypatch.delenv("NEKO_PLUGIN_UV", raising=False)
+    # Market CI's workspace: the N.E.K.O checkout and the plugin repository side by side.
+    workspace = tmp_path / "workspace"
+    (workspace / "neko" / "plugin").mkdir(parents=True)
+    plugin_dir = workspace / "plugin-repo" / "demo"
+    plugin_dir.mkdir(parents=True)
+    _run_git(workspace / "plugin-repo", "init", "-q")
+    (plugin_dir / "helpers_mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (plugin_dir / "probe.py").write_text(source, encoding="utf-8")
+
+    def market_ci_passes() -> bool:
+        ci = subprocess.run(
+            [*_MARKET_CI_RUFF, "plugin-repo/demo"], cwd=workspace, capture_output=True, text=True, check=False
+        )
+        assert ci.returncode in (0, 1), ci.stdout + ci.stderr
+        return ci.returncode == 0
+
+    assert market_ci_passes() is ci_passes
+
+    # Files publishing leaves out and Market CI's build would not ship: a dependency-sync
+    # work dir at the plugin root and a gitignored file. Both fail ruff when scanned.
+    undefined_name = "print(undefined_name)\n"
+    (plugin_dir / f".vendor.staging-{'0' * 8}").mkdir()
+    (plugin_dir / f".vendor.staging-{'0' * 8}" / "work.py").write_text(undefined_name, encoding="utf-8")
+    (plugin_dir / ".gitignore").write_text("scratch/\n", encoding="utf-8")
+    (plugin_dir / "scratch").mkdir()
+    (plugin_dir / "scratch" / "notes.py").write_text(undefined_name, encoding="utf-8")
+    assert market_ci_passes() is False
+
+    if ci_passes:
+        publish_cmd._ensure_release_ruff_passes(plugin_dir)
+    else:
+        with pytest.raises(RuntimeError, match="Ruff check failed"):
+            publish_cmd._ensure_release_ruff_passes(plugin_dir)
 
 
 def test_publish_stops_before_tag_when_ruff_fails(
