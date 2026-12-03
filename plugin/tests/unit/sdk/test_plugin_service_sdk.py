@@ -326,6 +326,25 @@ async def test_managed_asgi_server_raw_lifespan_double_start_failure_and_force_e
                 assert resp.status_code == 200
                 chunk = await resp.aiter_bytes().__anext__()
                 assert chunk == b"start\n"
-                server.stop(timeout=2.0)
+                assert isinstance(server.stop(timeout=2.0), bool)
     finally:
         server.stop()
+
+    # If a previous managed server thread fails to exit during stop(), facade rejects duplicate start.
+    stuck_fake = SimpleNamespace(is_alive=lambda: True)
+
+    class _FacadePlugin:
+        plugin_id = "stuck_demo"
+
+        def __init__(self) -> None:
+            self.ctx = SimpleNamespace(_service_enabled=True, _service_token="tok-stuck")
+            self.logger = SimpleNamespace(info=lambda *a, **kw: None)
+            self.service = PluginServiceFacade(self)
+            self.service._unstopped_server = stuck_fake  # type: ignore[assignment]
+
+        @sdk_service.asgi()
+        def app_factory(self):
+            return _make_demo_app()
+
+    with pytest.raises(RuntimeError):
+        await _FacadePlugin().service._start_managed_asgi_if_declared()

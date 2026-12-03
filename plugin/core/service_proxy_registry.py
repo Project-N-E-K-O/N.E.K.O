@@ -15,6 +15,7 @@ import secrets
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from http.cookiejar import CookieJar
 from urllib.parse import urlsplit
 
 import httpx
@@ -30,6 +31,22 @@ DEFAULT_WRITE_TIMEOUT = 60.0
 DEFAULT_POOL_TIMEOUT = 5.0
 
 _CLOSING_TASKS: set[asyncio.Task] = set()
+
+
+class _NullCookieJar(CookieJar):
+    """No-op CookieJar preventing shared proxy clients from persisting or reusing Set-Cookie."""
+
+    def extract_cookies(self, response, request) -> None:  # type: ignore[override]
+        return
+
+    def add_cookie_header(self, request) -> None:  # type: ignore[override]
+        return
+
+    def set_cookie(self, cookie) -> None:  # type: ignore[override]
+        return
+
+    def set_cookie_if_ok(self, cookie, request) -> None:  # type: ignore[override]
+        return
 
 
 def _is_reserved_host_port(port: int) -> bool:
@@ -85,6 +102,14 @@ def _schedule_client_close(
     if client is None or client.is_closed:
         return
     if loop is not None and not loop.is_closed() and loop.is_running():
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        if running_loop is loop:
+            _track_close_task(loop.create_task(client.aclose()))
+            return
+
         def _start_close() -> None:
             if client.is_closed:
                 return
@@ -224,7 +249,6 @@ class PluginServiceRegistry:
         with self._lock:
             token = self._plugin_tokens.get(plugin_id)
             grant = self._grants.get(token) if token else None
-            has_port = grant is not None and grant.port is not None
         if grant is None:
             return None
         # Check liveness outside the lock: Process.is_alive() must never block under RLock.
@@ -235,10 +259,9 @@ class PluginServiceRegistry:
         if not alive:
             self.revoke(grant.token)
             return None
-        if not has_port:
-            with self._lock:
-                if self._grants.get(grant.token) is not grant or grant.port is None:
-                    return None
+        with self._lock:
+            if self._grants.get(grant.token) is not grant or grant.port is None:
+                return None
         return grant
 
     def get_http_client(self, grant: ServiceGrant) -> httpx.AsyncClient:
@@ -261,6 +284,7 @@ class PluginServiceRegistry:
             client = httpx.AsyncClient(
                 trust_env=False,
                 follow_redirects=False,
+                cookies=_NullCookieJar(),
                 limits=httpx.Limits(
                     max_connections=MAX_CONNECTIONS_PER_PLUGIN,
                     max_keepalive_connections=MAX_KEEPALIVE_CONNECTIONS_PER_PLUGIN,
@@ -321,6 +345,23 @@ class PluginServiceRegistry:
                     pass
             else:
                 _schedule_client_close(client, client_loop)
+        pending_closes = [t for t in tuple(_CLOSING_TASKS) if not t.done()]
+        same_loop_closes = [t for t in pending_closes if t.get_loop() is running]
+        if same_loop_closes:
+            await asyncio.wait(same_loop_closes, timeout=2.0)
+        other_loop_closes = [t for t in pending_closes if t.get_loop() is not running and not t.done()]
+        if other_loop_closes:
+            import concurrent.futures
+
+            for task in other_loop_closes:
+                loop = task.get_loop()
+                if loop.is_closed() or not loop.is_running():
+                    continue
+                try:
+                    fut = asyncio.run_coroutine_threadsafe(asyncio.shield(task), loop)
+                    await asyncio.wrap_future(fut)
+                except (RuntimeError, concurrent.futures.CancelledError, Exception):
+                    pass
 
     @staticmethod
     def _cancel_tasks(tasks: tuple[asyncio.Task, ...] | list[asyncio.Task]) -> None:

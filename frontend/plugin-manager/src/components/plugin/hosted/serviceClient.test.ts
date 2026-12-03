@@ -12,12 +12,17 @@ type LoadedClient = {
   }
 }
 
-function loadServiceClient(fetchImpl: typeof fetch, origin = 'http://127.0.0.1:48911'): LoadedClient {
+function loadServiceClient(
+  fetchImpl: typeof fetch,
+  origin = 'http://127.0.0.1:48911',
+  baseURI?: string,
+): LoadedClient {
   const sandboxGlobal: Record<string, any> = {
     location: {
       origin,
       href: `${origin}/plugin/demo/service/`,
     },
+    document: baseURI ? { baseURI } : undefined,
     fetch: fetchImpl,
     Headers,
     Request,
@@ -31,14 +36,14 @@ function loadServiceClient(fetchImpl: typeof fetch, origin = 'http://127.0.0.1:4
 }
 
 describe('static/plugin-ui-sdk/service.js', () => {
-  it('reads data.csrf_token and injects X-CSRF-Token only for same-origin mutating requests', async () => {
-    const calls: Array<{ url: string; method: string; csrfHeader: string | null }> = []
+  it('reads data.csrf_token and injects X-CSRF-Token + mode=same-origin only for same-origin mutating requests', async () => {
+    const calls: Array<{ url: string; method: string; csrfHeader: string | null; mode: RequestMode | undefined }> = []
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = input instanceof Request ? input.url : String(input)
       const method = (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase()
       const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined))
-      calls.push({ url, method, csrfHeader: headers.get('X-CSRF-Token') })
-      if (url === '/security/csrf-token') {
+      calls.push({ url, method, csrfHeader: headers.get('X-CSRF-Token'), mode: init?.mode })
+      if (url === 'http://127.0.0.1:48911/security/csrf-token') {
         return new Response(JSON.stringify({ csrf_token: 'tok-from-host' }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -49,33 +54,61 @@ describe('static/plugin-ui-sdk/service.js', () => {
 
     const { NekoPluginService } = loadServiceClient(fetchMock as unknown as typeof fetch)
 
-    // Safe methods skip token fetch & header injection
+    // Safe methods skip token fetch & header injection and resolve against location.href
     await NekoPluginService.fetch('/plugin/demo/service/items')
     await NekoPluginService.fetch('/plugin/demo/service/items', { method: 'HEAD' })
     await NekoPluginService.fetch('/plugin/demo/service/items', { method: 'OPTIONS' })
-    expect(calls.every((c) => c.csrfHeader === null)).toBe(true)
+    expect(calls.every((c) => c.csrfHeader === null && c.mode === undefined)).toBe(true)
 
-    // Mutating same-origin requests fetch csrf_token and attach X-CSRF-Token
+    // Mutating same-origin requests fetch csrf_token and attach X-CSRF-Token + same-origin mode
     await NekoPluginService.fetch('/plugin/demo/service/items', { method: 'POST', body: '{}' })
     await NekoPluginService.fetch('http://127.0.0.1:48911/plugin/demo/service/items/1', { method: 'PATCH', body: '{}' })
-    expect(calls.filter((c) => c.url === '/security/csrf-token')).toHaveLength(1)
-    expect(calls.find((c) => c.method === 'POST')?.csrfHeader).toBe('tok-from-host')
+    expect(calls.filter((c) => c.url === 'http://127.0.0.1:48911/security/csrf-token')).toHaveLength(1)
+    const postCall = calls.find((c) => c.method === 'POST')
+    expect(postCall?.csrfHeader).toBe('tok-from-host')
+    expect(postCall?.mode).toBe('same-origin')
+    expect(postCall?.url).toBe('http://127.0.0.1:48911/plugin/demo/service/items')
     expect(calls.find((c) => c.method === 'PATCH')?.csrfHeader).toBe('tok-from-host')
 
-    // Cross-origin POST must NEVER receive host CSRF token
+    // Cross-origin POST must NEVER receive host CSRF token or same-origin mode override
     await NekoPluginService.fetch('https://evil.example/collect', { method: 'POST', body: '{}' })
     const crossCall = calls.find((c) => c.url === 'https://evil.example/collect')
     expect(crossCall?.csrfHeader).toBeNull()
+    expect(crossCall?.mode).toBeUndefined()
   })
 
-  it('retries once on FastAPI nested detail token 403 and does not retry origin/non-JSON 403', async () => {
+  it('respects document.baseURI so cross-origin <base href> relative paths never receive CSRF token', async () => {
+    const calls: Array<{ url: string; csrfHeader: string | null }> = []
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input)
+      const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined))
+      calls.push({ url, csrfHeader: headers.get('X-CSRF-Token') })
+      if (url === 'http://127.0.0.1:48911/security/csrf-token') {
+        return new Response(JSON.stringify({ csrf_token: 'tok-base' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response('ok', { status: 200 })
+    })
+
+    const { NekoPluginService } = loadServiceClient(
+      fetchMock as unknown as typeof fetch,
+      'http://127.0.0.1:48911',
+      'https://cdn.example/app/',
+    )
+    await NekoPluginService.fetch('api/save', { method: 'POST', body: '{}' })
+    expect(calls).toEqual([{ url: 'https://cdn.example/app/api/save', csrfHeader: null }])
+  })
+
+  it('retries only on host X-CSRF-Failure=token header, never on spoofable JSON body', async () => {
     let tokenSeq = 0
     let attempt = 0
     const seenTokens: Array<string | null> = []
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = input instanceof Request ? input.url : String(input)
-      if (url === '/security/csrf-token') {
+      if (url.endsWith('/security/csrf-token')) {
         tokenSeq += 1
         return new Response(JSON.stringify({ csrf_token: `tok-${tokenSeq}` }), {
           status: 200,
@@ -86,7 +119,13 @@ describe('static/plugin-ui-sdk/service.js', () => {
       const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined))
       seenTokens.push(headers.get('X-CSRF-Token'))
 
-      if (url.endsWith('/nested-403') && attempt === 1) {
+      if (url.endsWith('/host-token-403') && attempt === 1) {
+        return new Response(
+          JSON.stringify({ detail: { error_code: 'csrf_validation_failed', csrf_failure: 'token' } }),
+          { status: 403, headers: { 'Content-Type': 'application/json', 'X-CSRF-Failure': 'token' } },
+        )
+      }
+      if (url.endsWith('/upstream-spoof-403')) {
         return new Response(
           JSON.stringify({ detail: { error_code: 'csrf_validation_failed', csrf_failure: 'token' } }),
           { status: 403, headers: { 'Content-Type': 'application/json' } },
@@ -95,32 +134,23 @@ describe('static/plugin-ui-sdk/service.js', () => {
       if (url.endsWith('/origin-403')) {
         return new Response(
           JSON.stringify({ detail: { error_code: 'csrf_validation_failed', csrf_failure: 'origin' } }),
-          {
-            status: 403,
-            headers: { 'Content-Type': 'application/json', 'X-CSRF-Failure': 'origin' },
-          },
+          { status: 403, headers: { 'Content-Type': 'application/json', 'X-CSRF-Failure': 'origin' } },
         )
-      }
-      if (url.endsWith('/html-403')) {
-        return new Response('<html>blocked</html>', {
-          status: 403,
-          headers: { 'Content-Type': 'text/html' },
-        })
       }
       return new Response('done', { status: 200 })
     })
 
     const { NekoPluginService } = loadServiceClient(fetchMock as unknown as typeof fetch)
 
-    const okRes = await NekoPluginService.fetch('/plugin/demo/service/nested-403', { method: 'POST', body: 'hi' })
+    const okRes = await NekoPluginService.fetch('/plugin/demo/service/host-token-403', { method: 'POST', body: 'hi' })
     expect(okRes.status).toBe(200)
     expect(seenTokens).toEqual(['tok-1', 'tok-2'])
 
+    const spoofRes = await NekoPluginService.fetch('/plugin/demo/service/upstream-spoof-403', { method: 'POST', body: 'x' })
+    expect(spoofRes.status).toBe(403)
+
     const originRes = await NekoPluginService.fetch('/plugin/demo/service/origin-403', { method: 'POST', body: 'x' })
     expect(originRes.status).toBe(403)
-
-    const htmlRes = await NekoPluginService.fetch('/plugin/demo/service/html-403', { method: 'DELETE' })
-    expect(htmlRes.status).toBe(403)
     expect(tokenSeq).toBe(2)
   })
 
@@ -129,7 +159,7 @@ describe('static/plugin-ui-sdk/service.js', () => {
     const receivedBodies: string[] = []
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = input instanceof Request ? input.url : String(input)
-      if (url === '/security/csrf-token') {
+      if (url.endsWith('/security/csrf-token')) {
         tokenSeq += 1
         return new Response(JSON.stringify({ csrf_token: `tok-${tokenSeq}` }), {
           status: 200,
@@ -148,7 +178,6 @@ describe('static/plugin-ui-sdk/service.js', () => {
 
     const { NekoPluginService } = loadServiceClient(fetchMock as unknown as typeof fetch)
 
-    // Request object retry preserves unread cloned body
     const req = new Request('http://127.0.0.1:48911/plugin/demo/service/req-retry', {
       method: 'POST',
       body: 'payload-123',
@@ -157,19 +186,17 @@ describe('static/plugin-ui-sdk/service.js', () => {
     expect(reqRes.status).toBe(200)
     expect(receivedBodies).toEqual(['payload-123', 'payload-123'])
 
-    // ReadableStream body does NOT retry after 403 (cannot replay consumed stream)
     const stream = new ReadableStream({
       start(controller) {
         controller.enqueue(new TextEncoder().encode('stream-chunk'))
         controller.close()
       },
     })
-    // Wait: reset token to force tok-1 or return 403 on tok-2? Make separate client for clean assertion.
     const streamCalls: number[] = []
     const streamClient = loadServiceClient(
       vi.fn(async (input: RequestInfo | URL) => {
         const url = input instanceof Request ? input.url : String(input)
-        if (url === '/security/csrf-token') {
+        if (url.endsWith('/security/csrf-token')) {
           return new Response(JSON.stringify({ csrf_token: 'tok-stream' }), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -187,35 +214,41 @@ describe('static/plugin-ui-sdk/service.js', () => {
     expect(streamCalls).toHaveLength(1)
   })
 
-  it('deduplicates concurrent CSRF token fetches and concurrent forced refreshes', async () => {
-    let tokenFetches = 0
+  it('deduplicates concurrent CSRF token fetches and prevents stale initial fetch from overwriting forceRefresh', async () => {
+    let resolveInitial!: (res: Response) => void
+    let fetchCount = 0
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = input instanceof Request ? input.url : String(input)
-      if (url === '/security/csrf-token') {
-        tokenFetches += 1
-        await new Promise((resolve) => setTimeout(resolve, 10))
-        return new Response(JSON.stringify({ csrf_token: `tok-${tokenFetches}` }), {
+      if (url.endsWith('/security/csrf-token')) {
+        fetchCount += 1
+        if (fetchCount === 1) {
+          return new Promise<Response>((res) => {
+            resolveInitial = res
+          })
+        }
+        return new Response(JSON.stringify({ csrf_token: 'tok-forced-new' }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         })
       }
-      return new Response('', { status: 403, headers: { 'X-CSRF-Failure': 'token' } })
+      return new Response('ok', { status: 200 })
     })
 
     const { NekoPluginService } = loadServiceClient(fetchMock as unknown as typeof fetch)
-    const [a, b, c] = await Promise.all([
-      NekoPluginService.getCsrfToken(),
-      NekoPluginService.getCsrfToken(),
-      NekoPluginService.getCsrfToken(),
-    ])
-    expect([a, b, c]).toEqual(['tok-1', 'tok-1', 'tok-1'])
-    expect(tokenFetches).toBe(1)
+    const p1 = NekoPluginService.getCsrfToken()
+    const p2 = NekoPluginService.getCsrfToken()
+    // forceRefresh starts and completes BEFORE the initial fetch resolves
+    const forced = await NekoPluginService.getCsrfToken({ forceRefresh: true })
+    expect(forced).toBe('tok-forced-new')
 
-    // Two concurrent POSTs both failing with stale 'tok-1' share one refresh
-    await Promise.all([
-      NekoPluginService.fetch('/plugin/demo/service/a', { method: 'POST', body: '1' }),
-      NekoPluginService.fetch('/plugin/demo/service/b', { method: 'POST', body: '2' }),
-    ])
-    expect(tokenFetches).toBe(2)
+    resolveInitial(new Response(JSON.stringify({ csrf_token: 'tok-stale-old' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }))
+    const [r1, r2] = await Promise.all([p1, p2])
+    expect(r1).toBe('tok-forced-new')
+    expect(r2).toBe('tok-forced-new')
+    expect(await NekoPluginService.getCsrfToken()).toBe('tok-forced-new')
+    expect(fetchCount).toBe(2)
   })
 })

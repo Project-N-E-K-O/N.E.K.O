@@ -2335,7 +2335,7 @@ def _plugin_process_runner(
                             svc = getattr(instance, "service", None)
                             sync_fn = getattr(svc, "_sync_permission_state", None)
                             if callable(sync_fn):
-                                await sync_fn()
+                                await _run_with_downlink(sync_fn())
                     except Exception:
                         logger.exception("[Plugin Process] failed to apply permission update")
                     continue
@@ -2799,6 +2799,7 @@ class PluginHost:
                     if (
                         self._service_enabled
                         and self._service_token
+                        and not self.comm_manager.has_service_port_update(self._service_token)
                         and isinstance(service_port, int)
                         and not isinstance(service_port, bool)
                         and 1 <= service_port <= 65535

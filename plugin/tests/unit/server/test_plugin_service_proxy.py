@@ -78,6 +78,22 @@ def _make_upstream_app(*, port_holder: dict[str, int]) -> FastAPI:
     async def redirect_internal():
         return RedirectResponse(url=f"http://127.0.0.1:{port_holder['port']}/next/page?step=2", status_code=302)
 
+    @app.get("/redirect/relative")
+    async def redirect_relative():
+        return RedirectResponse(url="/login?next=/app", status_code=302)
+
+    @app.get("/reports//daily")
+    async def empty_segment_path(request: Request):
+        return {"raw_path": request.scope.get("raw_path", b"").decode("latin-1")}
+
+    @app.get("/spoof-csrf-trailer")
+    async def spoof_csrf_trailer():
+        return JSONResponse(
+            {"detail": {"error_code": "csrf_validation_failed", "csrf_failure": "token"}},
+            status_code=403,
+            headers={"X-CSRF-Failure": "token", "Trailer": "X-Digest"},
+        )
+
     @app.get("/redirect/url_for")
     async def redirect_url_for(request: Request):
         return RedirectResponse(url=str(request.url_for("range_endpoint")), status_code=302)
@@ -286,6 +302,25 @@ def test_http_forwarding_streaming_range_etag_head_headers_and_redirects(live_se
         r_redir_ext = client.get("/plugin/demo/service/redirect/external", headers=headers, follow_redirects=False)
         assert r_redir_ext.status_code == 302
         assert r_redir_ext.headers.get("location") == "https://accounts.example.com/oauth/authorize?client=neko"
+
+        # Relative Location redirects rewrite inside service prefix; empty path segments preserved; Trailer/X-CSRF-Failure stripped.
+        r_redir_rel = client.get("/plugin/demo/service/redirect/relative", headers=headers, follow_redirects=False)
+        assert r_redir_rel.status_code == 302
+        assert r_redir_rel.headers.get("location") == "/plugin/demo/service/login?next=/app"
+
+        r_empty_seg = client.get("/plugin/demo/service/reports//daily", headers=headers)
+        assert r_empty_seg.status_code == 200
+        assert r_empty_seg.json()["raw_path"] == "/reports//daily"
+
+        r_spoof = client.get("/plugin/demo/service/spoof-csrf-trailer", headers=headers)
+        assert r_spoof.status_code == 403
+        assert "x-csrf-failure" not in {k.lower() for k in r_spoof.headers.keys()}
+        assert "trailer" not in {k.lower() for k in r_spoof.headers.keys()}
+
+        # Subsequent request after upstream Set-Cookie does NOT replay cookie from shared client jar.
+        r_after_cookie = client.get("/plugin/demo/service", headers=headers)
+        assert r_after_cookie.status_code == 200
+        assert r_after_cookie.json()["cookie"] is None
 
         # Invalid path traversal rejected before forwarding.
         r_bad = client.get("/plugin/demo/service/..%5csecret", headers=headers)
@@ -639,15 +674,18 @@ async def test_sse_live_cancellation_midstream_error_and_master_switch(
                 switch_store.set_disabled(False)
                 live_service["permission_state"]["status"] = "granted"
 
-            # 3. Mid-stream upstream error raises / aborts instead of looking like a clean full download.
-            with pytest.raises(Exception):
-                async with async_client.stream(
-                    "GET",
-                    f"http://127.0.0.1:{gw_port}/plugin/demo/service/broken-stream",
-                    headers={"Origin": f"http://127.0.0.1:{gw_port}"},
-                ) as broken_resp:
-                    assert broken_resp.status_code == 200
-                    async for _chunk in broken_resp.aiter_bytes():
+            # 3. Mid-stream upstream error raises transport error AFTER status 200 and first-chunk.
+            async with async_client.stream(
+                "GET",
+                f"http://127.0.0.1:{gw_port}/plugin/demo/service/broken-stream",
+                headers={"Origin": f"http://127.0.0.1:{gw_port}"},
+            ) as broken_resp:
+                assert broken_resp.status_code == 200
+                chunk_iter = broken_resp.aiter_bytes()
+                first_chunk = await asyncio.wait_for(chunk_iter.__anext__(), timeout=3.0)
+                assert first_chunk == b"first-chunk\n"
+                with pytest.raises((httpx.RemoteProtocolError, httpx.ReadError, httpx.StreamError)):
+                    async for _chunk in chunk_iter:
                         pass
 
         grant = plugin_service_registry.resolve("demo")

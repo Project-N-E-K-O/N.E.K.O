@@ -109,6 +109,10 @@ class PluginCommunicationResourceManager:
     # shutdown has cancelled only to wake them; see _poll_transport.
     _polling_tasks: set = field(default_factory=set, init=False, repr=False)
     _poll_wakeups: set = field(default_factory=set, init=False, repr=False)
+    _service_port_tokens_seen: set[str] = field(default_factory=set, init=False, repr=False)
+
+    def has_service_port_update(self, token: str) -> bool:
+        return bool(token) and token in self._service_port_tokens_seen
 
     # ── lifecycle ────────────────────────────────────────────────
 
@@ -525,6 +529,7 @@ class PluginCommunicationResourceManager:
             "type": PERMISSIONS_UPDATE,
             "revision": snapshot.get("revision"),
             "states": dict(snapshot.get("states") or {}),
+            "checks_disabled": bool(snapshot.get("checks_disabled")),
         }
         try:
             await self.transport.send_command(msg)
@@ -1087,6 +1092,7 @@ class PluginCommunicationResourceManager:
                     plugin_id,
                 )
                 return
+            self._service_port_tokens_seen.add(token)
             port = msg.get("port")
             if port is None:
                 if plugin_service_registry.unbind_port(plugin_id, token):

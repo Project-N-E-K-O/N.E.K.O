@@ -1049,6 +1049,8 @@ async function handleHostedRequest(data: any) {
 async function refreshContext() {
   if (props.surface.mode === 'service') {
     if (!componentMounted || !shouldRenderExternalIframe.value) return
+    hostedRequestGeneration += 1
+    abortAllHostedRequests('service-reload')
     display.invalidateDocument()
     staticSurfaceReady.value = false
     pendingStaticSurfaceMessages.length = 0
@@ -1160,6 +1162,8 @@ watch(
     // only lives on the iframe attribute, so a title change needs no reload.
     if (isExternalIframeMode.value) {
       if (!localeChanged) return
+      hostedRequestGeneration += 1
+      abortAllHostedRequests('service-reload')
       display.invalidateDocument()
       staticSurfaceReady.value = false
       pendingStaticSurfaceMessages.length = 0

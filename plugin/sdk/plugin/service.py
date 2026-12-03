@@ -294,7 +294,7 @@ class ManagedAsgiServer:
 
         return self.port
 
-    def stop(self, *, timeout: float = _SHUTDOWN_WAIT_TIMEOUT_SECONDS) -> None:
+    def stop(self, *, timeout: float = _SHUTDOWN_WAIT_TIMEOUT_SECONDS) -> bool:
         self._stopping = True
         server = self._server
         thread = self._thread
@@ -305,13 +305,19 @@ class ManagedAsgiServer:
         if thread is not None and thread.is_alive() and server is not None:
             server.force_exit = True
             thread.join(timeout=0.5)
-        sock = self._sock
-        self._sock = None
-        if sock is not None and (thread is None or not thread.is_alive()):
-            try:
-                sock.close()
-            except Exception:
-                pass
+        stopped = thread is None or not thread.is_alive()
+        if stopped:
+            sock = self._sock
+            self._sock = None
+            if sock is not None:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+        return stopped
+
+    def is_alive(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
 
 
 class PluginServiceFacade:
@@ -320,8 +326,10 @@ class PluginServiceFacade:
     def __init__(self, plugin: Any) -> None:
         self._plugin = plugin
         self._lock = threading.Lock()
+        self._emit_lock = threading.Lock()
         self._bound_port: int | None = None
         self._managed_server: ManagedAsgiServer | None = None
+        self._unstopped_server: ManagedAsgiServer | None = None
 
     @property
     def _ctx(self) -> Any:
@@ -371,13 +379,26 @@ class PluginServiceFacade:
                 "token": self.token,
             })
 
-    def _unbind_port_on_exit(self) -> None:
+    def _publish_current_port(self) -> None:
+        with self._emit_lock:
+            with self._lock:
+                port = self._bound_port
+            self._emit_port_update(port)
+
+    def _unbind_port_on_exit(self, server: ManagedAsgiServer | None = None) -> None:
+        changed = False
         with self._lock:
+            if server is not None and self._managed_server is not server:
+                if self._unstopped_server is server and not server.is_alive():
+                    self._unstopped_server = None
+                return
             if self._managed_server is None:
                 return
             self._managed_server = None
             self._bound_port = None
-        self._emit_port_update(None)
+            changed = True
+        if changed:
+            self._publish_current_port()
 
     def bind_port(self, port: int) -> None:
         """Bind a plugin-started loopback server port to the host reverse proxy."""
@@ -393,8 +414,11 @@ class PluginServiceFacade:
             self._managed_server = None
             self._bound_port = port
         if old_server is not None:
-            old_server.stop()
-        self._emit_port_update(port)
+            if not old_server.stop():
+                with self._lock:
+                    if old_server.is_alive():
+                        self._unstopped_server = old_server
+        self._publish_current_port()
 
     def _permission_denied(self) -> bool:
         ctx = self._ctx
@@ -415,6 +439,14 @@ class PluginServiceFacade:
         with self._lock:
             if self._bound_port is not None:
                 return self._bound_port
+            if self._managed_server is not None and self._managed_server.is_alive():
+                return self._managed_server.port or None
+            if self._unstopped_server is not None:
+                if self._unstopped_server.is_alive():
+                    raise RuntimeError(
+                        f"Plugin '{getattr(self._plugin, 'plugin_id', '')}' previous ASGI service thread did not finish stopping"
+                    )
+                self._unstopped_server = None
         provider = find_asgi_provider(self._plugin)
         if provider is None:
             return None
@@ -434,19 +466,46 @@ class PluginServiceFacade:
         if app is None:
             return None
 
+        exit_state = {"exited": False}
+        server_holder: list[ManagedAsgiServer] = []
+
+        def _on_server_exit() -> None:
+            exit_state["exited"] = True
+            self._unbind_port_on_exit(server_holder[0] if server_holder else None)
+
         server = ManagedAsgiServer(
             app,
             plugin_id=str(getattr(self._plugin, "plugin_id", "plugin")),
             expected_token=self.token,
             root_path=self.public_path,
             logger=getattr(self._plugin, "logger", None),
-            on_exit=self._unbind_port_on_exit,
+            on_exit=_on_server_exit,
         )
-        port = await asyncio.to_thread(server.start)
+        server_holder.append(server)
         with self._lock:
+            if self._bound_port is not None:
+                return self._bound_port
             self._managed_server = server
-            self._bound_port = port
-        self._emit_port_update(port)
+
+        try:
+            port = await asyncio.to_thread(server.start)
+        except BaseException:
+            stopped = await asyncio.to_thread(server.stop, timeout=_SHUTDOWN_WAIT_TIMEOUT_SECONDS)
+            with self._lock:
+                if self._managed_server is server:
+                    self._managed_server = None
+                if not stopped and server.is_alive():
+                    self._unstopped_server = server
+            raise
+
+        committed = False
+        with self._lock:
+            if self._managed_server is server and not exit_state["exited"]:
+                self._bound_port = port
+                committed = True
+        if not committed:
+            return None
+        self._publish_current_port()
         return port
 
     def _stop_managed_asgi(self, *, timeout: float = _SHUTDOWN_WAIT_TIMEOUT_SECONDS) -> None:
@@ -456,7 +515,9 @@ class PluginServiceFacade:
             if server is not None:
                 self._bound_port = None
         if server is not None:
-            server.stop(timeout=timeout)
+            if not server.stop(timeout=timeout) and server.is_alive():
+                with self._lock:
+                    self._unstopped_server = server
 
     async def _sync_permission_state(self) -> None:
         if not self.enabled:
@@ -467,7 +528,7 @@ class PluginServiceFacade:
                 has_managed = self._managed_server is not None
             if has_managed:
                 await asyncio.to_thread(self._stop_managed_asgi)
-                self._emit_port_update(None)
+                self._publish_current_port()
             return
         await self._start_managed_asgi_if_declared()
 

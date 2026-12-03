@@ -2,34 +2,65 @@
   'use strict';
 
   var cachedToken = '';
+  var tokenEpoch = 0;
   var inflightTokenPromise = null;
   var inflightRefreshPromise = null;
 
   function resolveTokenUrl() {
+    var loc = global.location;
+    if (loc && typeof loc.origin === 'string' && loc.origin && loc.origin !== 'null') {
+      try {
+        return new URL('/security/csrf-token', loc.origin).href;
+      } catch (_err) {
+        return '/security/csrf-token';
+      }
+    }
     return '/security/csrf-token';
   }
 
-  function isSameOriginRequest(input) {
+  function resolveRequestTarget(input) {
+    var isRequestObj = typeof Request !== 'undefined' && input instanceof Request;
     var rawUrl = '';
-    if (typeof Request !== 'undefined' && input instanceof Request) {
+    if (isRequestObj) {
       rawUrl = input.url;
+    } else if (typeof URL !== 'undefined' && input instanceof URL) {
+      rawUrl = input.href;
     } else if (typeof input === 'string') {
       rawUrl = input;
     } else if (input && typeof input.toString === 'function') {
       rawUrl = input.toString();
     }
+
     var loc = global.location;
     if (!loc || typeof loc.origin !== 'string' || !loc.origin || loc.origin === 'null') {
-      return Boolean(rawUrl && rawUrl.charAt(0) === '/' && rawUrl.charAt(1) !== '/');
+      return {
+        sameOrigin: Boolean(rawUrl && rawUrl.charAt(0) === '/' && rawUrl.charAt(1) !== '/'),
+        url: rawUrl,
+        isRequest: isRequestObj,
+      };
     }
+
+    var doc = global.document;
+    var baseHref = (doc && typeof doc.baseURI === 'string' && doc.baseURI)
+      ? doc.baseURI
+      : (typeof loc.href === 'string' ? loc.href : loc.origin);
     try {
-      return new URL(rawUrl, loc.href).origin === loc.origin;
+      var resolved = isRequestObj ? new URL(rawUrl) : new URL(rawUrl, baseHref);
+      return {
+        sameOrigin: resolved.origin === loc.origin,
+        url: resolved.href,
+        isRequest: isRequestObj,
+      };
     } catch (_err) {
-      return false;
+      return {
+        sameOrigin: false,
+        url: rawUrl,
+        isRequest: isRequestObj,
+      };
     }
   }
 
-  function requestTokenFromHost() {
+  function requestTokenFromHost(requestEpoch) {
     return global.fetch(resolveTokenUrl(), {
       method: 'GET',
       credentials: 'same-origin',
@@ -40,8 +71,11 @@
       }
       var data = await res.json();
       var token = (data && typeof data.csrf_token === 'string') ? data.csrf_token : '';
-      cachedToken = token;
-      return token;
+      if (requestEpoch === tokenEpoch) {
+        cachedToken = token;
+        return token;
+      }
+      return cachedToken || token;
     });
   }
 
@@ -53,7 +87,8 @@
       if (inflightTokenPromise) {
         return inflightTokenPromise;
       }
-      var initialPromise = requestTokenFromHost().finally(function () {
+      var initialEpoch = tokenEpoch;
+      var initialPromise = requestTokenFromHost(initialEpoch).finally(function () {
         if (inflightTokenPromise === initialPromise) {
           inflightTokenPromise = null;
         }
@@ -68,7 +103,9 @@
     if (inflightRefreshPromise) {
       return inflightRefreshPromise;
     }
-    var refreshPromise = requestTokenFromHost().finally(function () {
+    tokenEpoch += 1;
+    var refreshEpoch = tokenEpoch;
+    var refreshPromise = requestTokenFromHost(refreshEpoch).finally(function () {
       if (inflightRefreshPromise === refreshPromise) {
         inflightRefreshPromise = null;
       }
@@ -83,38 +120,13 @@
     return upper === 'GET' || upper === 'HEAD' || upper === 'OPTIONS';
   }
 
-  function isJsonResponse(response) {
-    var contentType = response && response.headers && response.headers.get
-      ? String(response.headers.get('content-type') || '').toLowerCase()
-      : '';
-    return contentType.indexOf('application/json') !== -1 || contentType.indexOf('+json') !== -1;
-  }
-
-  async function shouldRetryCsrfToken(response) {
-    if (!response || response.status !== 403) {
-      return false;
-    }
-    var failureHeader = response.headers && response.headers.get('X-CSRF-Failure');
-    if (failureHeader === 'token') {
-      return true;
-    }
-    if (failureHeader) {
-      return false;
-    }
-    if (!isJsonResponse(response)) {
-      return false;
-    }
-    try {
-      var payload = await response.clone().json();
-      var detailObj = (payload && payload.detail && typeof payload.detail === 'object') ? payload.detail : payload;
-      return Boolean(
-        detailObj &&
-        detailObj.error_code === 'csrf_validation_failed' &&
-        detailObj.csrf_failure === 'token'
-      );
-    } catch (_err) {
-      return false;
-    }
+  function isHostTokenRetryResponse(response) {
+    return Boolean(
+      response &&
+      response.status === 403 &&
+      response.headers &&
+      response.headers.get('X-CSRF-Failure') === 'token'
+    );
   }
 
   function hasReadableStreamBody(body) {
@@ -123,15 +135,16 @@
 
   async function serviceFetch(input, init) {
     var options = Object.assign({}, init || {});
-    var isRequestObj = typeof Request !== 'undefined' && input instanceof Request;
-    var method = options.method || (isRequestObj ? input.method : 'GET');
-    if (isSafeMethod(method) || !isSameOriginRequest(input)) {
-      return global.fetch(input, options);
+    var target = resolveRequestTarget(input);
+    var fetchTarget = target.isRequest ? input : target.url;
+    var method = options.method || (target.isRequest ? input.method : 'GET');
+    if (isSafeMethod(method) || !target.sameOrigin) {
+      return global.fetch(fetchTarget, options);
     }
 
     var retryable = !hasReadableStreamBody(options.body);
     var retryRequest = null;
-    if (retryable && isRequestObj) {
+    if (retryable && target.isRequest) {
       try {
         retryRequest = input.clone();
       } catch (_err) {
@@ -140,26 +153,29 @@
     }
 
     var token = await fetchCsrfToken(false);
-    var headers = new Headers(options.headers || (isRequestObj ? input.headers : undefined));
+    var headers = new Headers(options.headers || (target.isRequest ? input.headers : undefined));
     if (token) {
       headers.set('X-CSRF-Token', token);
+      // Prevent cross-origin redirects from forwarding the host X-CSRF-Token header.
+      options.mode = 'same-origin';
     }
     options.headers = headers;
 
-    var response = await global.fetch(input, options);
+    var response = await global.fetch(fetchTarget, options);
     if (!retryable) {
       return response;
     }
-    if (await shouldRetryCsrfToken(response)) {
+    if (isHostTokenRetryResponse(response)) {
       var refreshed = await fetchCsrfToken(true, token);
       var retryHeaders = new Headers(options.headers);
+      var retryOptions = Object.assign({}, options, { headers: retryHeaders });
       if (refreshed) {
         retryHeaders.set('X-CSRF-Token', refreshed);
+        retryOptions.mode = 'same-origin';
       } else {
         retryHeaders.delete('X-CSRF-Token');
       }
-      var retryOptions = Object.assign({}, options, { headers: retryHeaders });
-      return global.fetch(retryRequest || input, retryOptions);
+      return global.fetch(retryRequest || fetchTarget, retryOptions);
     }
     return response;
   }

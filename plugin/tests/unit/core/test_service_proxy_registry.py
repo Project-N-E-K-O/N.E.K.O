@@ -104,10 +104,25 @@ async def test_registry_stream_slot_cap_and_cancellation() -> None:
         with pytest.raises(RuntimeError):
             reg.get_http_client(grant)
 
+        # Unbinding port while is_alive is checked still returns None from resolve().
+        tok_race = reg.issue("race_unbind", lambda: reg.unbind_port("race_unbind", tok_race) or True)
+        assert reg.bind_port("race_unbind", tok_race, 9124) is True
+        assert reg.resolve("race_unbind") is None
+
         # Fork reset clears lock/grants/tokens cleanly.
         reg.issue("after_fork", lambda: True)
         reg._reset_after_fork()
         assert reg.active_plugin_ids() == ()
+
+        # _CLOSING_TASKS from revoke() are awaited before close_all() returns.
+        tok_close = reg.issue("close_wait", lambda: True)
+        reg.bind_port("close_wait", tok_close, 9125)
+        g_close = reg.resolve("close_wait")
+        assert g_close is not None
+        client_close = reg.get_http_client(g_close)
+        reg.revoke(tok_close)
+        await reg.close_all()
+        assert client_close.is_closed
     finally:
         for t in tasks:
             if not t.done():
@@ -124,14 +139,25 @@ async def test_communication_service_port_update_requires_valid_token() -> None:
 
     tok = plugin_service_registry.issue("comm_svc", lambda: True)
     try:
-        mgr = PluginCommunicationResourceManager(plugin_id="comm_svc", transport=SimpleNamespace())
+        sent_msgs: list[dict] = []
+
+        class _MockTransport:
+            async def send_command(self, msg: dict) -> None:
+                sent_msgs.append(msg)
+
+        mgr = PluginCommunicationResourceManager(plugin_id="comm_svc", transport=_MockTransport())
+        await mgr._push_permissions_local({"revision": 3, "states": {}, "checks_disabled": True})
+        assert sent_msgs[-1]["checks_disabled"] is True
+
         await mgr._handle_service_port_update({"type": "SERVICE_PORT_UPDATE", "port": 19101})
         assert plugin_service_registry.resolve("comm_svc") is None
 
         await mgr._handle_service_port_update({"type": "SERVICE_PORT_UPDATE", "port": 19101, "token": "wrong"})
         assert plugin_service_registry.resolve("comm_svc") is None
+        assert mgr.has_service_port_update(tok) is False
 
         await mgr._handle_service_port_update({"type": "SERVICE_PORT_UPDATE", "port": 19101, "token": tok})
+        assert mgr.has_service_port_update(tok) is True
         grant = plugin_service_registry.resolve("comm_svc")
         assert grant is not None and grant.port == 19101
 

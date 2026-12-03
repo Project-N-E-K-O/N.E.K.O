@@ -59,7 +59,7 @@ _HOP_BY_HOP_HEADERS = frozenset({
     "proxy-authenticate",
     "proxy-authorization",
     "te",
-    "trailers",
+    "trailer",
     "transfer-encoding",
     "upgrade",
 })
@@ -80,6 +80,7 @@ _RESPONSE_STRIP_HEADERS = _HOP_BY_HOP_HEADERS | frozenset({
     "set-cookie",
     "date",
     "server",
+    "x-csrf-failure",
 })
 _WS_HANDSHAKE_STRIP_HEADERS = _REQUEST_STRIP_HEADERS | frozenset({
     "sec-websocket-key",
@@ -304,10 +305,14 @@ def _websocket_origin_allowed(websocket: WebSocket) -> bool:
 
 
 def _build_upstream_path(raw_path: str, request_path: str) -> str | None:
-    """Validate and encode a relative subpath, preserving trailing slash semantics."""
-    if not raw_path:
+    """Validate and encode a relative subpath, preserving interior empty segments and trailing slash."""
+    if not raw_path or raw_path == "/":
         return "/"
-    segments = [seg for seg in raw_path.split("/") if seg != ""]
+    has_trailing_slash = request_path.endswith("/") or raw_path.endswith("/")
+    rel = raw_path[1:] if raw_path.startswith("/") else raw_path
+    if has_trailing_slash and rel.endswith("/"):
+        rel = rel[:-1]
+    segments = rel.split("/")
     if any(
         seg in (".", "..")
         or "\\" in seg
@@ -315,10 +320,8 @@ def _build_upstream_path(raw_path: str, request_path: str) -> str | None:
         for seg in segments
     ):
         return None
-    if not segments:
-        return "/"
     encoded = "/" + "/".join(quote(seg, safe="-._~!$&'()*+,;=:@") for seg in segments)
-    if request_path.endswith("/") or raw_path.endswith("/"):
+    if has_trailing_slash and not encoded.endswith("/"):
         encoded += "/"
     return encoded
 
@@ -368,14 +371,35 @@ def _filter_request_headers(
     return forwarded_headers
 
 
-def _rewrite_location_header(value: str, *, plugin_id: str, upstream_port: int) -> str:
+def _rewrite_location_header(
+    value: str,
+    *,
+    plugin_id: str,
+    upstream_port: int,
+    upstream_path: str = "/",
+) -> str:
+    raw = value.strip()
     try:
-        parsed = urlsplit(value.strip())
+        parsed = urlsplit(raw)
         port = parsed.port if parsed.port is not None else 80
     except ValueError:
         return value
     if not parsed.scheme and not parsed.netloc:
-        return value
+        from urllib.parse import urljoin
+
+        base_path = upstream_path if upstream_path.startswith("/") else f"/{upstream_path}"
+        resolved = urlsplit(urljoin(f"http://127.0.0.1:{upstream_port}{base_path}", raw))
+        target_path = resolved.path or "/"
+        prefix = _service_prefix(plugin_id)
+        if target_path == prefix or target_path.startswith(prefix + "/"):
+            rewritten = target_path
+        else:
+            rewritten = f"{prefix}{target_path}"
+        if resolved.query:
+            rewritten += f"?{resolved.query}"
+        if resolved.fragment:
+            rewritten += f"#{resolved.fragment}"
+        return rewritten
     host = (parsed.hostname or "").lower()
     if parsed.scheme.lower() != "http" or host not in _LOCALHOST_HOSTS:
         return value
@@ -409,6 +433,7 @@ def _build_response_headers(
     grant: ServiceGrant,
     is_sse: bool,
     method: str,
+    upstream_path: str = "/",
 ) -> list[tuple[str, str]]:
     dynamic_hop = _connection_header_tokens(upstream.headers)
     is_redirect = 300 <= upstream.status_code < 400
@@ -426,7 +451,12 @@ def _build_response_headers(
             continue
         value = raw_value
         if is_redirect and lowered == "location" and grant.port is not None:
-            value = _rewrite_location_header(value, plugin_id=plugin_id, upstream_port=grant.port)
+            value = _rewrite_location_header(
+                value,
+                plugin_id=plugin_id,
+                upstream_port=grant.port,
+                upstream_path=upstream_path,
+            )
         if lowered == "x-content-type-options":
             has_xcto = True
         elif lowered == "x-frame-options":
@@ -514,6 +544,14 @@ async def _proxy_http_request(request: Request, plugin_id: str, path: str) -> Re
     has_body = method not in {"GET", "HEAD", "OPTIONS"} or (
         "content-length" in request.headers or "transfer-encoding" in request.headers
     )
+    upload_done = asyncio.Event()
+
+    async def _tracked_upload_stream() -> AsyncIterator[bytes]:
+        try:
+            async for chunk in request.stream():
+                yield chunk
+        finally:
+            upload_done.set()
 
     try:
         client = plugin_service_registry.get_http_client(grant)
@@ -531,7 +569,7 @@ async def _proxy_http_request(request: Request, plugin_id: str, path: str) -> Re
         method=method,
         url=upstream_url,
         headers=forwarded_headers,
-        content=request.stream() if has_body else None,
+        content=_tracked_upload_stream() if has_body else None,
         timeout=httpx.Timeout(
             connect=DEFAULT_CONNECT_TIMEOUT,
             read=None,
@@ -539,11 +577,32 @@ async def _proxy_http_request(request: Request, plugin_id: str, path: str) -> Re
             pool=DEFAULT_POOL_TIMEOUT,
         ),
     )
+
+    async def _send_upstream_request() -> httpx.Response:
+        if not has_body:
+            return await asyncio.wait_for(client.send(req, stream=True), timeout=DEFAULT_READ_TIMEOUT)
+        send_task = asyncio.create_task(client.send(req, stream=True))
+        upload_wait = asyncio.create_task(upload_done.wait())
+        try:
+            while not send_task.done() and not upload_done.is_set():
+                await asyncio.wait({send_task, upload_wait}, return_when=asyncio.FIRST_COMPLETED)
+            if not send_task.done():
+                return await asyncio.wait_for(asyncio.shield(send_task), timeout=DEFAULT_READ_TIMEOUT)
+            return await send_task
+        except BaseException:
+            if not send_task.done():
+                send_task.cancel()
+                with contextlib.suppress(BaseException):
+                    await send_task
+            raise
+        finally:
+            if not upload_wait.done():
+                upload_wait.cancel()
+                with contextlib.suppress(BaseException):
+                    await upload_wait
+
     try:
-        upstream = await asyncio.wait_for(
-            client.send(req, stream=True),
-            timeout=DEFAULT_READ_TIMEOUT,
-        )
+        upstream = await _send_upstream_request()
     except ClientDisconnect:
         return Response(status_code=499)
     except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
@@ -602,6 +661,7 @@ async def _proxy_http_request(request: Request, plugin_id: str, path: str) -> Re
             grant=grant,
             is_sse=is_sse and method != "HEAD",
             method=method,
+            upstream_path=upstream_path,
         )
 
         if method == "HEAD" or upstream.status_code == 204 or upstream.status_code == 304:
@@ -647,54 +707,54 @@ async def _proxy_http_request(request: Request, plugin_id: str, path: str) -> Re
                     await upstream.aclose()
                 plugin_service_registry.release_stream_slot(grant, slot_task)
 
-            if await asyncio.to_thread(_is_listen_permission_denied, plugin_id):
-                await _cleanup_sse()
-                response_handed_off = True
-                _deny_http_permission(plugin_id)
-
-            async def _sse_body() -> AsyncIterator[bytes]:
-                iterator = upstream.aiter_raw()
-                while not slot_task.done():
-                    if await request.is_disconnected():
-                        break
-                    next_task = asyncio.create_task(iterator.__anext__())
-                    try:
-                        while not next_task.done():
-                            done, _ = await asyncio.wait(
-                                {next_task, slot_task},
-                                timeout=_SSE_DISCONNECT_POLL_SECONDS,
-                                return_when=asyncio.FIRST_COMPLETED,
-                            )
-                            if slot_task in done or await request.is_disconnected():
-                                return
-                            if next_task in done:
-                                break
-                        chunk = await next_task
-                    except StopAsyncIteration:
-                        break
-                    except (httpx.ReadTimeout, httpx.HTTPError):
-                        break
-                    finally:
-                        if not next_task.done():
-                            next_task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration, httpx.HTTPError, Exception):
-                            await next_task
-                    if chunk:
-                        yield chunk
-
-            resp = _ManagedProxyStreamingResponse(
-                _sse_body(),
-                status_code=upstream.status_code,
-                cleanup=_cleanup_sse,
-            )
             try:
+                if await asyncio.to_thread(_is_listen_permission_denied, plugin_id):
+                    await _cleanup_sse()
+                    response_handed_off = True
+                    _deny_http_permission(plugin_id)
+
+                async def _sse_body() -> AsyncIterator[bytes]:
+                    iterator = upstream.aiter_raw()
+                    while not slot_task.done():
+                        if await request.is_disconnected():
+                            break
+                        next_task = asyncio.create_task(iterator.__anext__())
+                        try:
+                            while not next_task.done():
+                                done, _ = await asyncio.wait(
+                                    {next_task, slot_task},
+                                    timeout=_SSE_DISCONNECT_POLL_SECONDS,
+                                    return_when=asyncio.FIRST_COMPLETED,
+                                )
+                                if slot_task in done or await request.is_disconnected():
+                                    return
+                                if next_task in done:
+                                    break
+                            chunk = await next_task
+                        except StopAsyncIteration:
+                            break
+                        except (httpx.ReadTimeout, httpx.HTTPError):
+                            break
+                        finally:
+                            if not next_task.done():
+                                next_task.cancel()
+                            with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration, httpx.HTTPError, Exception):
+                                await next_task
+                        if chunk:
+                            yield chunk
+
+                resp = _ManagedProxyStreamingResponse(
+                    _sse_body(),
+                    status_code=upstream.status_code,
+                    cleanup=_cleanup_sse,
+                )
                 _apply_header_pairs(resp, response_headers)
+                response_handed_off = True
+                return resp
             except BaseException:
                 await _cleanup_sse()
                 response_handed_off = True
                 raise
-            response_handed_off = True
-            return resp
 
         cleaned_http = False
 
