@@ -19,9 +19,9 @@
       <el-button data-testid="surface-apply-locale" @click="applyDocumentLocale">{{ t('common.surfaceApplyLanguage') }}</el-button>
     </div>
 
-    <!-- Preserve standard alert/confirm/prompt behavior authored by static plugins. -->
+    <!-- Preserve standard alert/confirm/prompt behavior authored by static and service plugins. -->
     <iframe
-      v-if="surface.mode === 'static' && surfaceUrl"
+      v-if="shouldRenderExternalIframe"
       ref="iframeRef"
       :key="`${iframeKey}:${staticSandbox}`"
       :src="surfaceUrl"
@@ -57,7 +57,17 @@
       <p v-if="loading" class="hosted-surface-frame__slow-message" aria-live="polite">
         <span v-if="loadSlow" data-testid="surface-load-slow">{{ t('plugins.ui.loadingSlow') }}</span>
       </p>
-      <div v-if="surface.available !== false && (surface.mode === 'hosted-tsx' || surface.mode === 'markdown')" class="hosted-surface-frame__load-actions">
+      <div v-if="surface.available !== false && surface.mode === 'service' && !isPluginRunning" class="hosted-surface-frame__load-actions">
+        <el-button
+          type="primary"
+          :loading="startingServicePlugin"
+          data-testid="surface-start-plugin"
+          @click="handleStartServicePlugin"
+        >
+          {{ t('plugins.start') }}
+        </el-button>
+      </div>
+      <div v-else-if="surface.available !== false && (surface.mode === 'hosted-tsx' || surface.mode === 'markdown')" class="hosted-surface-frame__load-actions">
         <template v-if="error || (loading && loadActionsAvailable)">
           <el-button v-if="!rendererReloadRequired" data-testid="surface-retry" @click="loadHostedTsx">{{ t('market.retry') }}</el-button>
           <el-button data-testid="surface-open-logs" @click="emit('openLogs')">{{ t('plugins.ui.openLogs') }}</el-button>
@@ -103,6 +113,7 @@
 </template>
 
 <script setup lang="ts">
+import { getActivePinia } from 'pinia'
 import { computed, onMounted, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Document, Loading, WarningFilled } from '@element-plus/icons-vue'
@@ -115,6 +126,9 @@ import { OptionalModuleError } from '@/utils/retryableModule'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { usePluginDisplayFrame } from '@/composables/usePluginDisplay'
 import { displayRevision } from '@/composables/usePluginDisplayDialog'
+import { usePluginStartGate } from '@/composables/usePluginStartGate'
+import { showActionError } from '@/composables/usePluginStopAction'
+import { usePluginStore } from '@/stores/plugin'
 
 const props = withDefaults(defineProps<{
   pluginId: string
@@ -136,18 +150,28 @@ const emit = defineEmits<{
 }>()
 
 const { locale, t } = useI18n()
+const pluginStore = getActivePinia() ? usePluginStore() : null
+const startGate = getActivePinia() ? usePluginStartGate() : null
+const startingServicePlugin = ref(false)
+const isExternalIframeMode = computed(() => props.surface.mode === 'static' || props.surface.mode === 'service')
+const isPluginRunning = computed(() => pluginStore?.getPluginById(props.pluginId)?.status === 'running')
 const staticSandbox = computed(() => {
   const flags = 'allow-scripts allow-forms allow-popups allow-same-origin allow-modals'
   return props.surface.kind === 'panel' && props.surface.permissions?.includes('file:download')
     ? flags + ' allow-downloads'
     : flags
 })
-const staticDocumentSandbox = computed(() => props.surface.mode === 'static' ? staticSandbox.value : null)
+const staticDocumentSandbox = computed(() => isExternalIframeMode.value ? staticSandbox.value : null)
 const iframeRef = ref<HTMLIFrameElement | null>(null)
 const displayTarget = ref<HTMLElement | null>(null)
 const display = usePluginDisplayFrame({
   target: displayTarget,
-  active: () => props.active && props.surface.kind === 'panel' && props.surface.available !== false,
+  active: () => (
+    props.active
+    && props.surface.kind === 'panel'
+    && props.surface.available !== false
+    && (props.surface.mode !== 'service' || isPluginRunning.value)
+  ),
   identity: () => `${props.pluginId}:${props.surface.kind}:${props.surface.id}:${props.surface.mode}:${props.surface.entry}:${props.surface.url}`,
   name: () => props.pluginId,
   connect: (connectionId) => {
@@ -382,13 +406,26 @@ const surfaceUrl = computed(() => {
     // Later this URL should come from the unified surface metadata.
     return `/plugin/${encodeURIComponent(props.pluginId)}/ui/`
   }
+  if (props.surface.mode === 'service') {
+    return `/plugin/${encodeURIComponent(props.pluginId)}/service/`
+  }
   return ''
 })
+
+const shouldRenderExternalIframe = computed(() => (
+  (props.surface.mode === 'static' && Boolean(surfaceUrl.value))
+  || (
+    props.surface.mode === 'service'
+    && props.surface.available !== false
+    && isPluginRunning.value
+    && Boolean(surfaceUrl.value)
+  )
+))
 
 // PR #1480 review-fix 1.30: trust boundary for postMessage between this
 // component and the embedded iframe. Two iframe modes coexist:
 //
-//   - ``surface.mode === 'static'``: iframe loads ``surfaceUrl`` (an http(s)
+//   - ``surface.mode === 'static'`` / ``'service'``: iframe loads ``surfaceUrl`` (an http(s)
 //     URL or a same-origin path). Legacy static plugins rely on same-origin
 //     `/runs`, `/security/csrf-token`, `/plugin/{id}/ui-api/*`, ES modules,
 //     and `localStorage`, so keep same-origin until static plugins move to a
@@ -400,7 +437,7 @@ const surfaceUrl = computed(() => {
 //     origin), so we accept the literal string ``'null'`` as the trusted
 //     origin sentinel for srcdoc iframes.
 const trustedIframeOrigin = computed(() => {
-  if (props.surface.mode === 'static') {
+  if (isExternalIframeMode.value) {
     const url = surfaceUrl.value
     if (!url) return window.location.origin
     try {
@@ -425,6 +462,7 @@ const placeholderTitle = computed(() => {
   if (loading.value) return loadPhaseTitle.value
   if (error.value) return t('plugins.ui.loadError')
   if (props.surface.available === false) return t('plugins.ui.surfaceUnavailable')
+  if (props.surface.mode === 'service' && !isPluginRunning.value) return t('plugins.ui.serviceNotRunningTitle')
   if (props.surface.mode === 'hosted-tsx') return t('plugins.ui.hostedTsxPending')
   if (props.surface.mode === 'markdown') return t('plugins.ui.markdownPending')
   if (props.surface.mode === 'auto') return t('plugins.ui.autoPending')
@@ -444,6 +482,7 @@ const placeholderText = computed(() => {
     return t('plugins.ui.loadingResourcesHint')
   }
   if (props.surface.available === false) return t('plugins.ui.surfaceEntryMissing')
+  if (props.surface.mode === 'service' && !isPluginRunning.value) return t('plugins.ui.serviceNotRunningDescription')
   if (props.surface.mode === 'static') return t('plugins.ui.noUI')
   return t('plugins.ui.hostedRuntimePending')
 })
@@ -495,12 +534,24 @@ function normalizeHostedBridgeError(caught: any): HostedBridgeError {
 
 function handleLoad() {
   display.connectDocument()
-  if (props.surface.mode === 'static') {
+  if (isExternalIframeMode.value) {
     staticSurfaceReady.value = true
     flushStaticSurfaceMessages()
   }
   postActivation()
   emit('load')
+}
+
+async function handleStartServicePlugin() {
+  if (!startGate || startingServicePlugin.value) return
+  startingServicePlugin.value = true
+  try {
+    await startGate.startWithReview(props.pluginId)
+  } catch (caught: any) {
+    showActionError(caught, t('messages.startFailed'))
+  } finally {
+    startingServicePlugin.value = false
+  }
 }
 
 function postActivation() {
@@ -532,7 +583,7 @@ function flushStaticSurfaceMessages() {
 }
 
 function sendSurfaceMessage(message: unknown) {
-  if (props.surface.mode !== 'static') return
+  if (!isExternalIframeMode.value) return
   const target = iframeRef.value?.contentWindow
   if (target && staticSurfaceReady.value) {
     const targetOrigin = trustedIframeOrigin.value === 'null' ? '*' : trustedIframeOrigin.value
@@ -996,6 +1047,17 @@ async function handleHostedRequest(data: any) {
 }
 
 async function refreshContext() {
+  if (props.surface.mode === 'service') {
+    if (!componentMounted || !shouldRenderExternalIframe.value) return
+    display.invalidateDocument()
+    staticSurfaceReady.value = false
+    pendingStaticSurfaceMessages.length = 0
+    error.value = ''
+    runtimeError.value = ''
+    runtimeErrorFatal.value = false
+    iframeKey.value += 1
+    return
+  }
   if (props.surface.mode !== 'hosted-tsx' || !componentMounted || !hostedDocument.value) return
   const requestGeneration = hostedRequestGeneration
   const context = await readContextInOrder()
@@ -1058,16 +1120,45 @@ watch(
 )
 
 watch(
+  shouldRenderExternalIframe,
+  (visible, wasVisible) => {
+    if (!visible && wasVisible) {
+      staticSurfaceReady.value = false
+      pendingStaticSurfaceMessages.length = 0
+      if (props.surface.mode === 'service') {
+        display.invalidateDocument()
+        error.value = ''
+        runtimeError.value = ''
+        runtimeErrorFatal.value = false
+        abortAllHostedRequests('service-stopped')
+      }
+    }
+  },
+)
+
+watch(
+  () => [props.pluginId, props.surface.mode, isPluginRunning.value] as const,
+  ([pluginId, mode, running], [prevPluginId, prevMode, wasRunning]) => {
+    if (mode === 'service' && pluginId === prevPluginId && mode === prevMode && running && !wasRunning) {
+      error.value = ''
+      runtimeError.value = ''
+      runtimeErrorFatal.value = false
+      iframeKey.value += 1
+    }
+  },
+)
+
+watch(
   () => [locale.value, props.surface.mode, props.pluginId, props.surface.id, props.surface.entry, surfaceTitle.value],
   (current, previous) => {
     if (current.slice(1, 5).some((value, index) => !Object.is(value, previous[index + 1]))) return
     const localeChanged = !Object.is(current[0], previous[0])
     if (!localeChanged && Object.is(current[5], previous[5])) return
-    // Static plugin documents cannot receive the hosted locale handshake.
+    // Static and service plugin documents cannot receive the hosted locale handshake.
     // Reload them when the app locale changes, matching the old full-page
     // reload behavior while keeping the rest of the app mounted. Their title
     // only lives on the iframe attribute, so a title change needs no reload.
-    if (props.surface.mode === 'static') {
+    if (isExternalIframeMode.value) {
       if (!localeChanged) return
       display.invalidateDocument()
       staticSurfaceReady.value = false

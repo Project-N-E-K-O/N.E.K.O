@@ -20,8 +20,35 @@ const apiMocks = vi.hoisted(() => ({
 
 vi.mock('@/api/plugins', () => apiMocks)
 
+const serviceModeMocks = vi.hoisted(() => ({
+  piniaActive: false,
+  startWithReview: vi.fn(async () => true),
+}))
+
+const pluginStatusRef = ref<'stopped' | 'running'>('stopped')
+
+vi.mock('pinia', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>()
+  return {
+    ...actual,
+    getActivePinia: () => (serviceModeMocks.piniaActive ? {} : undefined),
+  }
+})
+
+vi.mock('@/stores/plugin', () => ({
+  usePluginStore: () => ({
+    getPluginById: () => ({ id: 'study_companion', status: pluginStatusRef.value }),
+  }),
+}))
+
+vi.mock('@/composables/usePluginStartGate', () => ({
+  usePluginStartGate: () => ({
+    startWithReview: serviceModeMocks.startWithReview,
+  }),
+}))
+
 const elementPlusMocks = vi.hoisted(() => ({
-  ElMessage: vi.fn(),
+  ElMessage: Object.assign(vi.fn(), { error: vi.fn() }),
   ElMessageBox: {
     confirm: vi.fn(() => Promise.resolve('confirm')),
     close: vi.fn(),
@@ -34,7 +61,8 @@ vi.mock('element-plus', async (importOriginal) => ({
 }))
 
 const localeRef = ref('zh-CN')
-vi.mock('vue-i18n', () => ({
+vi.mock('vue-i18n', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   useI18n: () => ({
     locale: localeRef,
     t: (key: string) => key,
@@ -2037,5 +2065,141 @@ describe('HostedSurfaceFrame open-path scope and action confirmation', () => {
     await flushPromises()
 
     expect(actionDialog()).toBeNull()
+  })
+})
+
+describe('HostedSurfaceFrame service mode', () => {
+  beforeEach(() => {
+    serviceModeMocks.piniaActive = true
+    pluginStatusRef.value = 'stopped'
+    serviceModeMocks.startWithReview.mockClear()
+  })
+
+  afterEach(() => {
+    serviceModeMocks.piniaActive = false
+    pluginStatusRef.value = 'stopped'
+  })
+
+  it('shows start-plugin placeholder while stopped and mounts iframe once plugin starts running', async () => {
+    const surface: PluginUiSurface = {
+      id: 'service_panel',
+      kind: 'panel',
+      mode: 'service',
+      title: 'Web Service Panel',
+      available: true,
+      url: 'data:text/html,<html><body>service-ready</body></html>',
+    } as PluginUiSurface
+
+    const frame = await mountFrame(surface, { requireIframe: false })
+    expect(frame.iframe()).toBeNull()
+    expect(frame.container.querySelector('[data-testid="surface-placeholder"]')?.textContent).toContain(
+      'plugins.ui.serviceNotRunningTitle',
+    )
+
+    const startBtn = frame.container.querySelector<HTMLButtonElement>('[data-testid="surface-start-plugin"]')
+    expect(startBtn).not.toBeNull()
+    startBtn!.click()
+    await flushPromises()
+    expect(serviceModeMocks.startWithReview).toHaveBeenCalledWith('study_companion')
+
+    pluginStatusRef.value = 'running'
+    await flushPromises()
+    const mountedIframe = frame.iframe()
+    expect(mountedIframe).not.toBeNull()
+    expect(mountedIframe?.getAttribute('src')).toBe('data:text/html,<html><body>service-ready</body></html>')
+  })
+
+  it('mounts iframe immediately for service mode when plugin is already running', async () => {
+    pluginStatusRef.value = 'running'
+    const surface: PluginUiSurface = {
+      id: 'service_panel',
+      kind: 'panel',
+      mode: 'service',
+      title: 'Web Service Panel',
+      available: true,
+      url: 'data:text/html,<html><body>already-running</body></html>',
+    } as PluginUiSurface
+
+    const frame = await mountFrame(surface, { requireIframe: true })
+    expect(frame.iframe()?.getAttribute('src')).toBe('data:text/html,<html><body>already-running</body></html>')
+    expect(frame.container.querySelector('[data-testid="surface-start-plugin"]')).toBeNull()
+  })
+
+  it('unmounts iframe cleanly on running -> stopped -> running transitions without leaving stale display state', async () => {
+    pluginStatusRef.value = 'running'
+    const surface: PluginUiSurface = {
+      id: 'service_panel',
+      kind: 'panel',
+      mode: 'service',
+      title: 'Web Service Panel',
+      available: true,
+      url: 'data:text/html,<html><body>lifecycle</body></html>',
+    } as PluginUiSurface
+
+    const frame = await mountFrame(surface, { requireIframe: true })
+    await frame.setActive(true)
+    const firstIframe = frame.iframe()
+    expect(firstIframe).not.toBeNull()
+    expect(frame.postMessage.mock.calls.some(([msg]) => msg?.type === 'neko-hosted-surface-activated')).toBe(true)
+
+    pluginStatusRef.value = 'stopped'
+    await flushPromises()
+    expect(frame.iframe()).toBeNull()
+    expect(frame.container.querySelector('[data-testid="surface-start-plugin"]')).not.toBeNull()
+
+    frame.postMessage.mockClear()
+    await frame.setActivationRevision(2)
+    expect(frame.postMessage).not.toHaveBeenCalled()
+
+    pluginStatusRef.value = 'running'
+    await flushPromises()
+    const remountedIframe = frame.iframe()
+    expect(remountedIframe).not.toBeNull()
+    expect(remountedIframe).not.toBe(firstIframe)
+  })
+
+  it('recreates the service iframe on refreshContext while running', async () => {
+    pluginStatusRef.value = 'running'
+    const surface: PluginUiSurface = {
+      id: 'service_panel',
+      kind: 'panel',
+      mode: 'service',
+      title: 'Web Service Panel',
+      available: true,
+      url: 'data:text/html,<html><body>reloadable</body></html>',
+    } as PluginUiSurface
+
+    const frame = await mountFrame(surface, { requireIframe: true })
+    const initialIframe = frame.iframe()
+    expect(initialIframe).not.toBeNull()
+
+    await frame.refreshContext()
+    await flushPromises()
+    const reloadedIframe = frame.iframe()
+    expect(reloadedIframe).not.toBeNull()
+    expect(reloadedIframe).not.toBe(initialIframe)
+  })
+
+  it('handles startWithReview rejection gracefully and notifies the user', async () => {
+    serviceModeMocks.startWithReview.mockRejectedValueOnce(new Error('start blocked'))
+    elementPlusMocks.ElMessage.error.mockReset()
+
+    const surface: PluginUiSurface = {
+      id: 'service_panel',
+      kind: 'panel',
+      mode: 'service',
+      title: 'Web Service Panel',
+      available: true,
+      url: 'data:text/html,<html><body>err</body></html>',
+    } as PluginUiSurface
+
+    const frame = await mountFrame(surface, { requireIframe: false })
+    const startBtn = frame.container.querySelector<HTMLButtonElement>('[data-testid="surface-start-plugin"]')
+    expect(startBtn).not.toBeNull()
+    startBtn!.click()
+    await flushPromises()
+
+    expect(elementPlusMocks.ElMessage.error).toHaveBeenCalled()
+    expect(frame.iframe()).toBeNull()
   })
 })

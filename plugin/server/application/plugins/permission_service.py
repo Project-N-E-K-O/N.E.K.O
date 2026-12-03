@@ -1013,6 +1013,7 @@ def permission_snapshot(plugin_id: str) -> dict:
     snapshot: dict = {
         "revision": revision,
         "states": {permission: state_to_wire(state) for permission, state in states.items()},
+        "checks_disabled": checks_disabled(),
     }
     if read_failed:
         # Host-side marker (not sent): the push service retries until a read works.

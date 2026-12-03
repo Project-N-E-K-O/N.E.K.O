@@ -1,0 +1,497 @@
+"""SDK facade and managed ASGI runner for plugin-local HTTP/SSE/WebSocket services.
+
+A plugin declares ``[plugin.service] enabled = true`` in ``plugin.toml`` and
+exposes an ASGI app factory via ``@service.asgi()`` (or binds an external
+loopback server port via ``self.service.bind_port(port)``). The host routes
+browser and local calls through ``/plugin/{plugin_id}/service/...`` while
+injecting a per-instance ``X-Neko-Plugin-Token`` header validated before the
+inner ASGI app receives any HTTP or WebSocket scope.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hmac
+import inspect
+import socket
+import sys
+import threading
+from collections.abc import Awaitable, Callable, Iterable
+from typing import Any, TypeVar
+from urllib.parse import quote
+
+F = TypeVar("F", bound=Callable[..., object])
+
+SERVICE_ASGI_META_ATTR = "__neko_service_asgi__"
+SERVICE_TOKEN_HEADER = "X-Neko-Plugin-Token"
+LISTEN_PERMISSION = "system.network:listen"
+_STARTUP_WAIT_TIMEOUT_SECONDS = 10.0
+_SHUTDOWN_WAIT_TIMEOUT_SECONDS = 1.2
+
+
+def _sync_service_meta_to_wrapped(fn: Callable[..., object], attr: str, meta: dict[str, Any]) -> None:
+    current: Any = fn
+    seen: set[int] = set()
+    while callable(current) and id(current) not in seen:
+        seen.add(id(current))
+        try:
+            setattr(current, attr, dict(meta))
+        except Exception:
+            pass
+        current = getattr(current, "__wrapped__", None)
+
+
+def asgi() -> Callable[[F], F]:
+    """Mark a plugin method returning a FastAPI / Starlette / ASGI application."""
+
+    def decorator(fn: F) -> F:
+        _sync_service_meta_to_wrapped(fn, SERVICE_ASGI_META_ATTR, {"kind": "asgi"})
+        return fn
+
+    return decorator
+
+
+def find_asgi_provider(instance: object) -> Callable[..., object] | None:
+    """Return the bound ``@service.asgi()`` method on ``instance``, if any."""
+    for name in dir(instance):
+        if name.startswith("__") and name.endswith("__"):
+            continue
+        cls_attr = getattr(type(instance), name, None)
+        if isinstance(cls_attr, property):
+            continue
+        try:
+            member = getattr(instance, name)
+        except Exception:
+            continue
+        if not callable(member):
+            continue
+        raw = getattr(member, "__func__", member)
+        if getattr(raw, SERVICE_ASGI_META_ATTR, None) is not None or getattr(
+            member, SERVICE_ASGI_META_ATTR, None
+        ) is not None:
+            return member
+    return None
+
+
+def _extract_header(headers: Iterable[tuple[bytes, bytes]] | None, target_name: bytes) -> str:
+    if not headers:
+        return ""
+    for raw_name, raw_value in headers:
+        if raw_name.lower() == target_name:
+            try:
+                return raw_value.decode("latin-1").strip()
+            except Exception:
+                return ""
+    return ""
+
+
+class TokenAuthAsgiMiddleware:
+    """Enforce per-instance ``X-Neko-Plugin-Token`` and inject ``root_path``."""
+
+    def __init__(
+        self,
+        app: Any,
+        *,
+        expected_token: str,
+        root_path: str = "",
+    ) -> None:
+        self._app = app
+        self._expected_bytes = expected_token.encode("utf-8")
+        self._root_path = root_path.rstrip("/")
+
+    async def __call__(
+        self,
+        scope: dict[str, Any],
+        receive: Callable[[], Awaitable[dict[str, Any]]],
+        send: Callable[[dict[str, Any]], Awaitable[None]],
+    ) -> None:
+        scope_type = scope.get("type")
+        if scope_type not in ("http", "websocket"):
+            await self._app(scope, receive, send)
+            return
+
+        if not self._expected_bytes:
+            await self._deny(scope_type, send, method=str(scope.get("method") or ""))
+            return
+
+        raw_headers = scope.get("headers") or ()
+        presented = _extract_header(raw_headers, b"x-neko-plugin-token")
+        try:
+            presented_bytes = presented.encode("utf-8")
+        except Exception:
+            presented_bytes = b""
+
+        if not presented_bytes or not hmac.compare_digest(presented_bytes, self._expected_bytes):
+            await self._deny(scope_type, send, method=str(scope.get("method") or ""))
+            return
+
+        stripped_headers = [
+            (k, v)
+            for k, v in raw_headers
+            if k.lower() != b"x-neko-plugin-token"
+        ]
+        updated_scope = {**scope, "headers": stripped_headers}
+        if self._root_path and not str(scope.get("root_path") or ""):
+            updated_scope["root_path"] = self._root_path
+
+        await self._app(updated_scope, receive, send)
+
+    @staticmethod
+    async def _deny(
+        scope_type: str,
+        send: Callable[[dict[str, Any]], Awaitable[None]],
+        *,
+        method: str = "",
+    ) -> None:
+        if scope_type == "websocket":
+            await send({"type": "websocket.close", "code": 4403, "reason": "Forbidden"})
+            return
+        body = b"" if method.upper() == "HEAD" else b'{"detail":"Forbidden"}'
+        content_len = str(len(b'{"detail":"Forbidden"}') if method.upper() == "HEAD" else len(body))
+        await send({
+            "type": "http.response.start",
+            "status": 403,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", content_len.encode("ascii")),
+            ],
+        })
+        await send({"type": "http.response.body", "body": body, "more_body": False})
+
+
+class ManagedAsgiServer:
+    """Runs an ASGI app inside a dedicated daemon thread bound to ``127.0.0.1:0``."""
+
+    def __init__(
+        self,
+        app: Any,
+        *,
+        plugin_id: str,
+        expected_token: str,
+        root_path: str = "",
+        logger: Any = None,
+        on_exit: Callable[[], None] | None = None,
+    ) -> None:
+        self._plugin_id = plugin_id
+        self._logger = logger
+        self._on_exit = on_exit
+        self._wrapped_app = TokenAuthAsgiMiddleware(
+            app,
+            expected_token=expected_token,
+            root_path=root_path,
+        )
+        self._sock: socket.socket | None = None
+        self.port: int = 0
+        self._server: Any = None
+        self._thread: threading.Thread | None = None
+        self._ready = threading.Event()
+        self._startup_error: BaseException | None = None
+        self._stopping = False
+
+    def start(self, *, timeout: float = _STARTUP_WAIT_TIMEOUT_SECONDS) -> int:
+        if self._thread is not None and self._thread.is_alive():
+            return self.port
+
+        import uvicorn
+
+        self._stopping = False
+        self._ready.clear()
+        self._startup_error = None
+
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if sys.platform != "win32":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("127.0.0.1", 0))
+            sock.listen(128)
+            sock.setblocking(False)
+            self.port = int(sock.getsockname()[1])
+        except Exception:
+            try:
+                sock.close()
+            except Exception:
+                pass
+            raise
+
+        self._sock = sock
+        ready = self._ready
+        outer = self
+
+        class _PluginUvicornServer(uvicorn.Server):
+            def install_signal_handlers(self) -> None:
+                return
+
+            async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+                try:
+                    await super().startup(sockets=sockets)
+                except SystemExit as exc:
+                    err = RuntimeError(f"ASGI server startup aborted (exit={exc.code})")
+                    outer._startup_error = err
+                    ready.set()
+                    raise err from exc
+                except BaseException as exc:
+                    outer._startup_error = exc
+                    ready.set()
+                    raise
+                if self.should_exit or not self.started:
+                    outer._startup_error = RuntimeError("ASGI server failed to finish startup")
+                ready.set()
+
+        config = uvicorn.Config(
+            self._wrapped_app,
+            host="127.0.0.1",
+            port=self.port,
+            log_config=None,
+            access_log=False,
+            lifespan="auto",
+            timeout_graceful_shutdown=1.0,
+        )
+        server = _PluginUvicornServer(config)
+        self._server = server
+
+        def _serve() -> None:
+            try:
+                asyncio.run(server.serve(sockets=[sock]))
+            except BaseException as exc:
+                if not ready.is_set():
+                    outer._startup_error = exc
+                    ready.set()
+                elif outer._logger is not None:
+                    outer._logger.warning(
+                        "[PluginService] ASGI server exited unexpectedly: err_type={}",
+                        type(exc).__name__,
+                    )
+            finally:
+                if not ready.is_set():
+                    outer._startup_error = outer._startup_error or RuntimeError("ASGI server exited during startup")
+                    ready.set()
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+                if not outer._stopping and outer._on_exit is not None:
+                    try:
+                        outer._on_exit()
+                    except Exception:
+                        pass
+
+        thread = threading.Thread(
+            target=_serve,
+            name=f"plugin-service-{self._plugin_id}",
+            daemon=True,
+        )
+        self._thread = thread
+        thread.start()
+
+        if not ready.wait(timeout=max(0.1, float(timeout))):
+            self.stop(timeout=_SHUTDOWN_WAIT_TIMEOUT_SECONDS)
+            raise TimeoutError(f"Plugin '{self._plugin_id}' ASGI service timed out starting up")
+
+        if self._startup_error is not None:
+            err = self._startup_error
+            self.stop(timeout=_SHUTDOWN_WAIT_TIMEOUT_SECONDS)
+            raise err
+
+        return self.port
+
+    def stop(self, *, timeout: float = _SHUTDOWN_WAIT_TIMEOUT_SECONDS) -> None:
+        self._stopping = True
+        server = self._server
+        thread = self._thread
+        if server is not None:
+            server.should_exit = True
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=max(0.1, float(timeout)))
+        if thread is not None and thread.is_alive() and server is not None:
+            server.force_exit = True
+            thread.join(timeout=0.5)
+        sock = self._sock
+        self._sock = None
+        if sock is not None and (thread is None or not thread.is_alive()):
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+
+class PluginServiceFacade:
+    """Developer-facing ``self.service`` facade on :class:`NekoPluginBase`."""
+
+    def __init__(self, plugin: Any) -> None:
+        self._plugin = plugin
+        self._lock = threading.Lock()
+        self._bound_port: int | None = None
+        self._managed_server: ManagedAsgiServer | None = None
+
+    @property
+    def _ctx(self) -> Any:
+        host_ctx = getattr(self._plugin, "_host_ctx", None)
+        return host_ctx if host_ctx is not None else getattr(self._plugin, "ctx", None)
+
+    @property
+    def enabled(self) -> bool:
+        return bool(getattr(self._ctx, "_service_enabled", False))
+
+    @property
+    def websocket_enabled(self) -> bool:
+        return bool(getattr(self._ctx, "_service_websocket", False))
+
+    @property
+    def public_path(self) -> str:
+        ctx = self._ctx
+        explicit = getattr(ctx, "_service_public_path", "")
+        if isinstance(explicit, str) and explicit:
+            return explicit
+        plugin_id = str(getattr(self._plugin, "plugin_id", "plugin"))
+        return f"/plugin/{quote(plugin_id, safe='')}/service"
+
+    @property
+    def url(self) -> str:
+        ctx = self._ctx
+        base = str(getattr(ctx, "_service_host_base_url", "") or "").rstrip("/")
+        path = self.public_path
+        return f"{base}{path}" if base else path
+
+    @property
+    def token(self) -> str:
+        return str(getattr(self._ctx, "_service_token", "") or "")
+
+    @property
+    def local_port(self) -> int | None:
+        with self._lock:
+            return self._bound_port
+
+    def _emit_port_update(self, port: int | None) -> None:
+        notifier = getattr(self._plugin, "_notify_host_comm", None)
+        if callable(notifier):
+            notifier({
+                "type": "SERVICE_PORT_UPDATE",
+                "plugin_id": getattr(self._plugin, "plugin_id", ""),
+                "port": port,
+                "token": self.token,
+            })
+
+    def _unbind_port_on_exit(self) -> None:
+        with self._lock:
+            if self._managed_server is None:
+                return
+            self._managed_server = None
+            self._bound_port = None
+        self._emit_port_update(None)
+
+    def bind_port(self, port: int) -> None:
+        """Bind a plugin-started loopback server port to the host reverse proxy."""
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise ValueError(f"Service port must be an integer in 1..65535, got {port!r}")
+        if not self.enabled:
+            raise RuntimeError(
+                "Plugin service is not enabled; declare [plugin.service] enabled = true in plugin.toml"
+            )
+        old_server: ManagedAsgiServer | None
+        with self._lock:
+            old_server = self._managed_server
+            self._managed_server = None
+            self._bound_port = port
+        if old_server is not None:
+            old_server.stop()
+        self._emit_port_update(port)
+
+    def _permission_denied(self) -> bool:
+        ctx = self._ctx
+        if bool(getattr(ctx, "_service_permission_checks_disabled", False)):
+            return False
+        perms = getattr(ctx, "permissions", None)
+        if perms is None:
+            return False
+        try:
+            state = perms.get(LISTEN_PERMISSION)
+            return getattr(state, "status", None) == "denied"
+        except Exception:
+            return False
+
+    async def _start_managed_asgi_if_declared(self) -> int | None:
+        if not self.enabled:
+            return None
+        with self._lock:
+            if self._bound_port is not None:
+                return self._bound_port
+        provider = find_asgi_provider(self._plugin)
+        if provider is None:
+            return None
+        if self._permission_denied():
+            logger = getattr(self._plugin, "logger", None)
+            if logger is not None:
+                logger.info(
+                    "Plugin '{}' service disabled because '{}' is denied",
+                    getattr(self._plugin, "plugin_id", ""),
+                    LISTEN_PERMISSION,
+                )
+            return None
+
+        app = provider()
+        if inspect.isawaitable(app):
+            app = await app
+        if app is None:
+            return None
+
+        server = ManagedAsgiServer(
+            app,
+            plugin_id=str(getattr(self._plugin, "plugin_id", "plugin")),
+            expected_token=self.token,
+            root_path=self.public_path,
+            logger=getattr(self._plugin, "logger", None),
+            on_exit=self._unbind_port_on_exit,
+        )
+        port = await asyncio.to_thread(server.start)
+        with self._lock:
+            self._managed_server = server
+            self._bound_port = port
+        self._emit_port_update(port)
+        return port
+
+    def _stop_managed_asgi(self, *, timeout: float = _SHUTDOWN_WAIT_TIMEOUT_SECONDS) -> None:
+        with self._lock:
+            server = self._managed_server
+            self._managed_server = None
+            if server is not None:
+                self._bound_port = None
+        if server is not None:
+            server.stop(timeout=timeout)
+
+    async def _sync_permission_state(self) -> None:
+        if not self.enabled:
+            return
+        if self._permission_denied():
+            has_managed = False
+            with self._lock:
+                has_managed = self._managed_server is not None
+            if has_managed:
+                await asyncio.to_thread(self._stop_managed_asgi)
+                self._emit_port_update(None)
+            return
+        await self._start_managed_asgi_if_declared()
+
+
+def collect_service_provider_names(cls: type) -> list[str]:
+    """Static metadata helper listing ``@service.asgi()`` method names on a plugin class."""
+    names: list[str] = []
+    for name in dir(cls):
+        if name.startswith("__") and name.endswith("__"):
+            continue
+        member = getattr(cls, name, None)
+        if member is not None and getattr(member, SERVICE_ASGI_META_ATTR, None) is not None:
+            names.append(name)
+    return names
+
+
+__all__ = [
+    "LISTEN_PERMISSION",
+    "ManagedAsgiServer",
+    "PluginServiceFacade",
+    "SERVICE_ASGI_META_ATTR",
+    "SERVICE_TOKEN_HEADER",
+    "TokenAuthAsgiMiddleware",
+    "asgi",
+    "collect_service_provider_names",
+    "find_asgi_provider",
+]

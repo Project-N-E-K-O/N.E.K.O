@@ -1,0 +1,331 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from starlette.applications import Starlette
+from starlette.responses import JSONResponse
+from starlette.routing import Route, WebSocketRoute
+from starlette.websockets import WebSocket
+
+from plugin.sdk.plugin import PluginServiceFacade, service as sdk_service
+from plugin.sdk.plugin.service import (
+    LISTEN_PERMISSION,
+    ManagedAsgiServer,
+    SERVICE_TOKEN_HEADER,
+    TokenAuthAsgiMiddleware,
+    collect_service_provider_names,
+    find_asgi_provider,
+)
+from plugin.sdk.shared.permissions.state import PermissionState
+
+pytestmark = pytest.mark.plugin_unit
+
+
+def _make_demo_app() -> Starlette:
+    async def hello(request):
+        return JSONResponse({
+            "root_path": request.scope.get("root_path", ""),
+            "path": request.url.path,
+            "query": request.url.query,
+        })
+
+    async def ws_echo(ws: WebSocket):
+        await ws.accept()
+        msg = await ws.receive_text()
+        await ws.send_text(f"echo:{msg}")
+        await ws.close(code=1000)
+
+    return Starlette(
+        routes=[
+            Route("/hello", hello, methods=["GET"]),
+            WebSocketRoute("/ws", ws_echo),
+        ]
+    )
+
+
+def test_asgi_decorator_and_collection_helpers() -> None:
+    class DemoPlugin:
+        @sdk_service.asgi()
+        def create_app(self):
+            return _make_demo_app()
+
+        def helper(self) -> None:
+            pass
+
+    inst = DemoPlugin()
+    assert collect_service_provider_names(DemoPlugin) == ["create_app"]
+    provider = find_asgi_provider(inst)
+    assert provider is not None
+    assert provider.__name__ == "create_app"
+
+
+@pytest.mark.asyncio
+async def test_token_auth_asgi_middleware_http_and_root_path() -> None:
+    inner = _make_demo_app()
+    wrapped = TokenAuthAsgiMiddleware(
+        inner,
+        expected_token="secret-123",
+        root_path="/plugin/demo/service",
+    )
+
+    transport = httpx.ASGITransport(app=wrapped)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        denied = await client.get("/hello")
+        assert denied.status_code == 403
+
+        wrong = await client.get("/hello", headers={SERVICE_TOKEN_HEADER: "wrong"})
+        assert wrong.status_code == 403
+
+        ok = await client.get("/hello", headers={SERVICE_TOKEN_HEADER: "secret-123"})
+        assert ok.status_code == 200
+        assert ok.json()["root_path"] == "/plugin/demo/service"
+
+        # Existing non-empty root_path is preserved rather than overwritten.
+        scope_app = TokenAuthAsgiMiddleware(inner, expected_token="secret-123", root_path="/new")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=scope_app, root_path="/existing"),
+            base_url="http://test",
+        ) as subclient:
+            kept = await subclient.get("/hello", headers={SERVICE_TOKEN_HEADER: "secret-123"})
+            assert kept.status_code == 200
+            assert kept.json()["root_path"] == "/existing"
+
+
+@pytest.mark.asyncio
+async def test_token_auth_asgi_middleware_websocket_rejects_bad_token() -> None:
+    wrapped = TokenAuthAsgiMiddleware(_make_demo_app(), expected_token="secret-ws")
+    sent: list[dict] = []
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(msg: dict):
+        sent.append(msg)
+
+    await wrapped({"type": "websocket", "path": "/ws", "headers": []}, receive, send)
+    assert sent == [{"type": "websocket.close", "code": 4403, "reason": "Forbidden"}]
+
+
+@pytest.mark.asyncio
+async def test_managed_asgi_server_starts_serves_and_stops() -> None:
+    server = ManagedAsgiServer(
+        _make_demo_app(),
+        plugin_id="demo_plugin",
+        expected_token="tok-loopback",
+        root_path="/plugin/demo_plugin/service",
+    )
+    port = server.start(timeout=5.0)
+    try:
+        assert 1 <= port <= 65535
+        async with httpx.AsyncClient(trust_env=False) as client:
+            unauth = await client.get(f"http://127.0.0.1:{port}/hello")
+            assert unauth.status_code == 403
+            ok = await client.get(
+                f"http://127.0.0.1:{port}/hello?x=1",
+                headers={SERVICE_TOKEN_HEADER: "tok-loopback"},
+            )
+            assert ok.status_code == 200
+            assert ok.json() == {
+                "root_path": "/plugin/demo_plugin/service",
+                "path": "/hello",
+                "query": "x=1",
+            }
+    finally:
+        server.stop()
+
+
+@pytest.mark.asyncio
+async def test_service_facade_bind_port_and_permission_gate() -> None:
+    sent_ipc: list[dict] = []
+
+    class FakePermissions:
+        def __init__(self, status: str) -> None:
+            self._status = status
+
+        def get(self, perm: str):
+            assert perm == LISTEN_PERMISSION
+            return PermissionState(self._status, background=False, enforced=False)  # type: ignore[arg-type]
+
+    class FakePlugin:
+        plugin_id = "demo"
+
+        def __init__(self, ctx) -> None:
+            self.ctx = ctx
+            self.logger = SimpleNamespace(info=lambda *a, **kw: None)
+            self.service = PluginServiceFacade(self)
+
+        def _notify_host_comm(self, payload: dict) -> None:
+            sent_ipc.append(payload)
+
+        @sdk_service.asgi()
+        def build_app(self):
+            return _make_demo_app()
+
+    # 1. bind_port validates enabled + range and notifies host.
+    ctx_ok = SimpleNamespace(
+        _service_enabled=True,
+        _service_websocket=True,
+        _service_token="tok-abc",
+        _service_host_base_url="http://127.0.0.1:48916",
+        _service_public_path="/plugin/demo/service",
+        _service_permission_checks_disabled=False,
+        permissions=FakePermissions("granted"),
+    )
+    plugin_ok = FakePlugin(ctx_ok)
+    assert plugin_ok.service.enabled is True
+    assert plugin_ok.service.websocket_enabled is True
+    assert plugin_ok.service.public_path == "/plugin/demo/service"
+    assert plugin_ok.service.url == "http://127.0.0.1:48916/plugin/demo/service"
+    with pytest.raises(ValueError):
+        plugin_ok.service.bind_port(0)
+    plugin_ok.service.bind_port(18080)
+    assert plugin_ok.service.local_port == 18080
+    assert sent_ipc == [{
+        "type": "SERVICE_PORT_UPDATE",
+        "plugin_id": "demo",
+        "port": 18080,
+        "token": "tok-abc",
+    }]
+
+    # 2. Denied listen permission blocks managed ASGI startup.
+    ctx_denied = SimpleNamespace(
+        _service_enabled=True,
+        _service_websocket=False,
+        _service_token="tok-denied",
+        _service_host_base_url="",
+        _service_public_path="",
+        _service_permission_checks_disabled=False,
+        permissions=FakePermissions("denied"),
+    )
+    plugin_denied = FakePlugin(ctx_denied)
+    assert await plugin_denied.service._start_managed_asgi_if_declared() is None
+    assert plugin_denied.service.local_port is None
+
+    # 3. Master switch overrides denied listen permission cleanly.
+    ctx_override = SimpleNamespace(
+        _service_enabled=True,
+        _service_websocket=False,
+        _service_token="tok-override",
+        _service_host_base_url="",
+        _service_public_path="",
+        _service_permission_checks_disabled=True,
+        permissions=FakePermissions("denied"),
+    )
+    plugin_override = FakePlugin(ctx_override)
+    port = await plugin_override.service._start_managed_asgi_if_declared()
+    try:
+        assert isinstance(port, int) and 1 <= port <= 65535
+    finally:
+        plugin_override.service._stop_managed_asgi()
+
+    # 4. bind_port raises RuntimeError when [plugin.service].enabled = false.
+    ctx_disabled = SimpleNamespace(
+        _service_enabled=False,
+        _service_websocket=False,
+        _service_token="",
+        _service_host_base_url="",
+        _service_public_path="",
+        _service_permission_checks_disabled=False,
+        permissions=FakePermissions("granted"),
+    )
+    plugin_disabled = FakePlugin(ctx_disabled)
+    with pytest.raises(RuntimeError):
+        plugin_disabled.service.bind_port(18081)
+
+
+def test_neko_plugin_base_service_allows_third_party_attribute_override() -> None:
+    from plugin.sdk.plugin.base import NekoPluginBase
+
+    class LegacyThirdPartyPlugin(NekoPluginBase):
+        def __init__(self, ctx) -> None:
+            super().__init__(ctx)
+            self.service = "legacy-domain-object"
+
+    class ServicePlugin(NekoPluginBase):
+        pass
+
+    ctx = SimpleNamespace(logger=SimpleNamespace(info=lambda *a, **kw: None))
+    legacy = LegacyThirdPartyPlugin(ctx)
+    assert legacy.service == "legacy-domain-object"
+
+    svc_plugin = ServicePlugin(ctx)
+    assert isinstance(svc_plugin.service, PluginServiceFacade)
+    assert svc_plugin.service is svc_plugin.service
+
+
+@pytest.mark.asyncio
+async def test_token_middleware_strips_token_and_head_returns_empty_body() -> None:
+    seen_headers: list[list[bytes]] = []
+
+    async def raw_app(scope, receive, send):
+        if scope["type"] == "lifespan":
+            while True:
+                msg = await receive()
+                if msg["type"] == "lifespan.startup":
+                    await send({"type": "lifespan.startup.complete"})
+                elif msg["type"] == "lifespan.shutdown":
+                    await send({"type": "lifespan.shutdown.complete"})
+                    return
+            return
+        seen_headers.append([k.lower() for k, _v in scope.get("headers", [])])
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain")]})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    wrapped = TokenAuthAsgiMiddleware(raw_app, expected_token="strip-me", root_path="/plugin/demo/service")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=wrapped), base_url="http://test") as client:
+        ok = await client.get("/x", headers={SERVICE_TOKEN_HEADER: "strip-me", "X-Other": "keep"})
+        assert ok.status_code == 200
+        assert b"x-neko-plugin-token" not in seen_headers[-1]
+        assert b"x-other" in seen_headers[-1]
+
+        head_denied = await client.head("/x")
+        assert head_denied.status_code == 403
+        assert head_denied.content == b""
+
+
+@pytest.mark.asyncio
+async def test_managed_asgi_server_raw_lifespan_double_start_failure_and_force_exit() -> None:
+    import asyncio
+    from starlette.responses import StreamingResponse
+
+    async def failing_lifespan_app(scope, receive, send):
+        if scope["type"] == "lifespan":
+            await receive()
+            await send({"type": "lifespan.startup.failed", "message": "boom"})
+            return
+
+    failing_server = ManagedAsgiServer(
+        failing_lifespan_app,
+        plugin_id="fail_demo",
+        expected_token="tok-fail",
+    )
+    with pytest.raises(RuntimeError):
+        failing_server.start(timeout=5.0)
+    failing_server.stop()
+
+    async def slow_stream(_request):
+        async def gen():
+            yield b"start\n"
+            await asyncio.sleep(30)
+
+        return StreamingResponse(gen(), media_type="text/plain")
+
+    raw_starlette = Starlette(routes=[Route("/slow", slow_stream, methods=["GET"])])
+    server = ManagedAsgiServer(raw_starlette, plugin_id="slow_demo", expected_token="tok-slow")
+    port = server.start(timeout=5.0)
+    assert server.start(timeout=1.0) == port
+    try:
+        async with httpx.AsyncClient(trust_env=False) as client:
+            async with client.stream(
+                "GET",
+                f"http://127.0.0.1:{port}/slow",
+                headers={SERVICE_TOKEN_HEADER: "tok-slow"},
+            ) as resp:
+                assert resp.status_code == 200
+                chunk = await resp.aiter_bytes().__anext__()
+                assert chunk == b"start\n"
+                server.stop(timeout=2.0)
+    finally:
+        server.stop()

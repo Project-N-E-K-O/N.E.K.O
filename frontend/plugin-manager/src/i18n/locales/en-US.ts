@@ -827,6 +827,8 @@ export default {
       openLogs: 'View logs',
       loadError: 'Failed to load plugin UI',
       noUI: 'This plugin has no custom UI',
+      serviceNotRunningTitle: 'Plugin service is not running',
+      serviceNotRunningDescription: 'Start this plugin to launch its local web service and open this panel.',
       hostedTsxPending: 'Hosted TSX rendering is coming soon',
       markdownPending: 'Markdown guide rendering is coming soon',
       autoPending: 'Auto-generated panels are coming soon',

@@ -827,6 +827,8 @@ export default {
       openLogs: 'Ver registros',
       loadError: 'Error al cargar la UI del plugin',
       noUI: 'Este plugin no tiene UI personalizada',
+      serviceNotRunningTitle: 'El servicio del plugin no está en ejecución',
+      serviceNotRunningDescription: 'Inicia este plugin para arrancar su servicio web local y cargar este panel.',
       hostedTsxPending: 'El renderizado Hosted TSX estará disponible pronto',
       markdownPending: 'El renderizado de tutoriales Markdown estará disponible pronto',
       autoPending: 'Los paneles autogenerados estarán disponibles pronto',
