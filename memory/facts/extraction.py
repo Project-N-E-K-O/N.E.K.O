@@ -173,10 +173,13 @@ class ExtractionMixin:
         to avoid self-cycling (the LLM quoting an existing reflection back as a
         new fact). Returns the raw LLM-extracted list, or None on terminal failure.
 
-        ``treat_malformed_as_failure``: a non-array payload (other than a
-        valid non-empty ``{"facts": [...]}`` wrapper with usable fact dicts,
-        which is deterministically unwrapped below) is a model-shape failure,
-        not a confirmed empty extraction.
+        ``treat_malformed_as_failure``: a non-array payload — other than a
+        strict ``{"facts": [...]}`` wrapper containing either an empty list
+        (unwrapped to ``[]``, treated as confirmed no-facts rather than a
+        retryable failure) or valid fact dicts with usable ``text`` (unwrapped
+        to the valid list) — is a model-shape failure, not a confirmed empty
+        extraction. Non-empty wrappers whose elements are invalid/blank or carry
+        extra keys still return ``None`` when ``True``.
         Path A (``aextract_facts_and_detect_signals``) and daily import pass
         ``True`` so a malformed result becomes a retryable failure rather than
         advancing cursors or checkpointing a sidecar as fact-less (Codex P2).

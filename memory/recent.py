@@ -450,24 +450,8 @@ def _parse_llm_json_response(response_content: str):
                 top_level_blocks.append((b_end, b_fence, b_info, fm.start()))
                 open_block = None
 
-    # 1. Explicit top-level ```json blocks (outermost closer first so embedded
-    #    code blocks inside JSON strings stay intact).
-    for b_end, b_fence, b_info, _b_close in top_level_blocks:
-        if b_info.lower() != "json":
-            continue
-        parsed = _try_closing_spans(b_end, b_fence, close_lines, max_close_line_len)
-        if parsed is not _PARSE_MISS:
-            return parsed
-
-    # 2. Enclosing top-level untagged ``` blocks (one candidate per block) so
-    #    prose-preceded untagged JSON containing inline ```json examples still
-    #    parses the outer JSON before inline spans.
-    for b_end, _b_fence, b_info, b_close in top_level_blocks:
-        if b_info:
-            continue
-        parsed = _try_candidate(text[b_end:b_close])
-        if parsed is not _PARSE_MISS:
-            return parsed
+    def _inside_top_level_block(pos: int) -> bool:
+        return any(b_end <= pos < b_close for b_end, _bf, _bi, b_close in top_level_blocks)
 
     line_open_matches = list(_FENCE_LINE_OPEN_RE.finditer(text))
     inline_fences: list[tuple[int, str]] = [
@@ -477,10 +461,21 @@ def _parse_llm_json_response(response_content: str):
     max_inline_fence_len = max((len(f) for _, f in inline_fences), default=0)
     inline_open_matches = list(_INLINE_FENCE_OPEN_RE.finditer(text))
 
-    # 3. Remaining explicit ```json line openings (handles unclosed earlier fences
-    #    that shifted top-level parity) and explicit inline ```json spans.
+    # 1. Explicit top-level ```json blocks (outermost closer first so embedded
+    #    code blocks inside JSON strings stay intact).
+    for b_end, b_fence, b_info, _b_close in top_level_blocks:
+        if b_info.lower() != "json":
+            continue
+        parsed = _try_closing_spans(b_end, b_fence, close_lines, max_close_line_len)
+        if parsed is not _PARSE_MISS:
+            return parsed
+
+    # 2. Remaining explicit ```json line openings (handles unclosed earlier fences
+    #    that shifted top-level parity) and independent explicit inline ```json
+    #    spans outside any top-level block (so unrelated untagged blocks cannot
+    #    return first or exhaust the shared attempt budget).
     for m_line in line_open_matches:
-        if not m_line.group("lang"):
+        if not m_line.group("lang") or _inside_top_level_block(m_line.start()):
             continue
         parsed = _try_closing_spans(
             m_line.end(), m_line.group("fence"), close_lines, max_close_line_len,
@@ -488,6 +483,26 @@ def _parse_llm_json_response(response_content: str):
         if parsed is not _PARSE_MISS:
             return parsed
 
+    for m_inline in inline_open_matches:
+        if not m_inline.group("lang") or _inside_top_level_block(m_inline.start()):
+            continue
+        parsed = _try_closing_spans(
+            m_inline.end(), m_inline.group("fence"), inline_fences, max_inline_fence_len,
+        )
+        if parsed is not _PARSE_MISS:
+            return parsed
+
+    # 3. Enclosing top-level untagged ``` blocks (one candidate per block) so
+    #    prose-preceded untagged JSON containing embedded inline ```json examples
+    #    still parses the outer JSON before those embedded spans.
+    for b_end, _b_fence, b_info, b_close in top_level_blocks:
+        if b_info:
+            continue
+        parsed = _try_candidate(text[b_end:b_close])
+        if parsed is not _PARSE_MISS:
+            return parsed
+
+    # 4. Remaining explicit ```json spans inside non-JSON blocks, plus bare fallbacks.
     for m_inline in inline_open_matches:
         if not m_inline.group("lang"):
             continue
