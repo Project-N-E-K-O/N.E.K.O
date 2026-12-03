@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import logging
 import re
@@ -139,6 +140,7 @@ CREATE TABLE IF NOT EXISTS channel_outbox (
     platform TEXT NOT NULL,
     external_chat_id TEXT NOT NULL,
     chat_type TEXT NOT NULL DEFAULT 'group',
+    peer_sender_id TEXT NOT NULL DEFAULT '',
     reply_to_message_id TEXT NOT NULL DEFAULT '',
     semantic_key TEXT NOT NULL UNIQUE,
     payload_json TEXT NOT NULL,
@@ -237,6 +239,7 @@ _SEARCH_CHANNEL_MESSAGES_TOOL_DEF: dict[str, Any] = {
 
 DownlinkPusher = Callable[[str, dict[str, Any]], Awaitable[bool]]
 PrefilterFn = Callable[[str, Sequence[dict[str, Any]]], Awaitable[bool]]
+DefaultLanlanProvider = Callable[[], str | None | Awaitable[str | None]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -420,7 +423,7 @@ class ExternalChannelAdapter:
         debounce_seconds: float | None = None,
         outbox_lease_seconds: float = 60.0,
         clock: Callable[[], float] = time.time,
-        default_lanlan_provider: Callable[[], str] | None = None,
+        default_lanlan_provider: DefaultLanlanProvider | None = None,
     ) -> None:
         self._ledger = ledger
         self._paths = paths
@@ -809,16 +812,30 @@ class ExternalChannelAdapter:
             fail_window.append(now)
         return claimed
 
+    async def _live_owner_status(self, platform: str, sender_id: str) -> tuple[bool, bool]:
+        """Return ``(is_owner, loaded)`` from ``trust_store`` via ``MemoryBridge`` (fail-closed)."""
+        if not platform or not sender_id:
+            return False, True
+        try:
+            trust_profile = await self._memory_bridge.get_trust_profile(f"{platform}:{sender_id}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - treat unreadable trust store as transiently unavailable
+            logger.debug(
+                "[Messenger] trust profile lookup unavailable for %s:%s (exc_type=%s)",
+                platform,
+                sender_id,
+                type(exc).__name__,
+            )
+            return False, False
+        if not isinstance(trust_profile, dict) or trust_profile.get("loaded", True) is False:
+            return False, False
+        return trust_profile.get("is_owner") is True, True
+
     async def _is_live_owner(self, platform: str, sender_id: str) -> bool:
         """Fail-closed live owner verdict queried from ``trust_store`` via ``MemoryBridge``."""
-        if not platform or not sender_id:
-            return False
-        trust_profile = await self._memory_bridge.get_trust_profile(f"{platform}:{sender_id}")
-        return bool(
-            isinstance(trust_profile, dict)
-            and trust_profile.get("loaded", True) is not False
-            and trust_profile.get("is_owner") is True
-        )
+        is_owner, loaded = await self._live_owner_status(platform, sender_id)
+        return loaded and is_owner
 
     async def _resolve_live_trust_tier(
         self, *, platform: str, chat_type: str, sender_ids: Sequence[str]
@@ -870,32 +887,6 @@ class ExternalChannelAdapter:
             raise ValueError("pairing_not_claimed")
         account_id = f"{claimed['platform']}:{claimed['sender_id']}"
 
-        # Snapshot pre-existing owner status so compensation never strips a prior binding.
-        was_owner_before = False
-        try:
-            pre_owner = await self._memory_bridge.get_owner_identity()
-            if isinstance(pre_owner, dict):
-                was_owner_before = any(
-                    isinstance(a, dict) and str(a.get("account_id") or "").lower() == account_id.lower()
-                    for a in (pre_owner.get("accounts") or ())
-                )
-        except Exception:  # noqa: BLE001 - best-effort pre-check
-            was_owner_before = False
-
-        async def _compensate_unbind() -> None:
-            if was_owner_before:
-                return
-            try:
-                comp = await self._memory_bridge.unbind_owner_account(account_id)
-                if not isinstance(comp, dict) or not comp.get("persisted"):
-                    logger.warning("[Messenger] owner bind compensation did not persist for %s", account_id)
-            except Exception as exc:  # noqa: BLE001 - log unrecovered compensation loudly
-                logger.warning(
-                    "[Messenger] failed to compensate owner bind for %s (exc_type=%s)",
-                    account_id,
-                    type(exc).__name__,
-                )
-
         def revert_confirming(conn: sqlite3.Connection) -> None:
             revert_status = "expired" if claimed["expires_at"] <= self._clock() else "claimed"
             conn.execute(
@@ -903,18 +894,98 @@ class ExternalChannelAdapter:
                 (revert_status, clean_code),
             )
 
-        async def _reconcile_failed_bind() -> None:
-            # A transport timeout can return persisted=False or raise after remote commit.
+        # Snapshot pre-existing owner accounts fail-closed BEFORE calling bind_owner_account
+        # so compensation can never mistakenly strip a pre-existing owner binding.
+        try:
+            pre_owner = await self._memory_bridge.get_owner_identity()
+        except Exception as exc:  # noqa: BLE001 - abort before mutating trust_store on unreadable snapshot
+            logger.warning("[Messenger] owner pre-check failed for %s (exc_type=%s)", account_id, type(exc).__name__)
+            await self._ledger.run(revert_confirming)
+            raise RuntimeError("owner_bind_failed") from exc
+        if not isinstance(pre_owner, dict) or pre_owner.get("loaded") is False:
+            await self._ledger.run(revert_confirming)
+            raise RuntimeError("owner_bind_failed")
+        pre_owner_accounts = {
+            str(a.get("account_id") or "").strip().lower()
+            for a in (pre_owner.get("accounts") or ())
+            if isinstance(a, dict) and str(a.get("account_id") or "").strip()
+        }
+        was_owner_before = account_id.lower() in pre_owner_accounts
+
+        async def _compensate_unbind(extra_accounts: Sequence[str] = ()) -> bool:
+            targets: list[str] = []
+            seen: set[str] = set()
+            candidates: list[str] = []
             if not was_owner_before:
+                candidates.append(account_id)
+            for item in extra_accounts:
+                if isinstance(item, str) and item.strip():
+                    candidates.append(item.strip())
+            for cand in candidates:
+                low = cand.lower()
+                if low in pre_owner_accounts or low in seen:
+                    continue
+                seen.add(low)
+                targets.append(cand)
+            if not targets:
+                return True
+            all_ok = True
+            for target in targets:
                 try:
-                    post_owner = await self._memory_bridge.get_owner_identity()
-                    if isinstance(post_owner, dict) and any(
-                        isinstance(a, dict) and str(a.get("account_id") or "").lower() == account_id.lower()
-                        for a in (post_owner.get("accounts") or ())
-                    ):
-                        await _compensate_unbind()
-                except Exception:  # noqa: BLE001 - best-effort reconciliation
-                    pass
+                    comp = await self._memory_bridge.unbind_owner_account(target)
+                    if not (isinstance(comp, dict) and comp.get("persisted")):
+                        logger.warning("[Messenger] owner bind compensation did not persist for %s", target)
+                        all_ok = False
+                except Exception as exc:  # noqa: BLE001 - log unrecovered compensation loudly
+                    logger.warning(
+                        "[Messenger] failed to compensate owner bind for %s (exc_type=%s)",
+                        target,
+                        type(exc).__name__,
+                    )
+                    all_ok = False
+            return all_ok
+
+        async def _reconcile_failed_bind(bind_result: Any = None) -> None:
+            # Only revert to rejectable 'claimed' when we have positive confirmation that no
+            # unintended remote binding remains; otherwise retain non-rejectable 'confirming'.
+            reported_added = (
+                [
+                    str(x).strip()
+                    for x in (bind_result.get("added_accounts") or ())
+                    if isinstance(x, str) and str(x).strip()
+                ]
+                if isinstance(bind_result, dict)
+                else []
+            )
+            if was_owner_before and not reported_added:
+                await self._ledger.run(revert_confirming)
+                return
+            try:
+                post_owner = await self._memory_bridge.get_owner_identity()
+            except Exception as exc:  # noqa: BLE001 - uncertain remote state -> keep 'confirming'
+                logger.warning(
+                    "[Messenger] owner post-check failed for %s; keeping confirming lock (exc_type=%s)",
+                    account_id,
+                    type(exc).__name__,
+                )
+                return
+            if not isinstance(post_owner, dict) or post_owner.get("loaded") is False:
+                logger.warning("[Messenger] owner post-check unreadable for %s; keeping confirming lock", account_id)
+                return
+            post_owner_map = {
+                str(a.get("account_id") or "").strip().lower(): str(a.get("account_id") or "").strip()
+                for a in (post_owner.get("accounts") or ())
+                if isinstance(a, dict) and str(a.get("account_id") or "").strip()
+            }
+            still_bound: list[str] = []
+            for cand in [account_id, *reported_added]:
+                low = cand.lower()
+                if low not in pre_owner_accounts and low in post_owner_map:
+                    still_bound.append(post_owner_map[low])
+            if still_bound:
+                compensated = await _compensate_unbind(still_bound)
+                if not compensated:
+                    return
             await self._ledger.run(revert_confirming)
 
         try:
@@ -925,8 +996,14 @@ class ExternalChannelAdapter:
             await _reconcile_failed_bind()
             raise
         if not isinstance(bind_result, dict) or not bind_result.get("persisted"):
-            await _reconcile_failed_bind()
+            await _reconcile_failed_bind(bind_result)
             raise RuntimeError("owner_bind_failed")
+
+        added_accounts = [
+            str(x).strip()
+            for x in (bind_result.get("added_accounts") or ())
+            if isinstance(x, str) and str(x).strip()
+        ]
 
         def mark_confirmed(conn: sqlite3.Connection) -> bool:
             cur = conn.execute(
@@ -939,10 +1016,10 @@ class ExternalChannelAdapter:
         try:
             confirmed_ok = await self._ledger.run(mark_confirmed)
         except BaseException:
-            await _compensate_unbind()
+            await _compensate_unbind(added_accounts)
             raise
         if not confirmed_ok:
-            await _compensate_unbind()
+            await _compensate_unbind(added_accounts)
             raise RuntimeError("owner_bind_failed")
         return {
             "code": clean_code,
@@ -1208,7 +1285,10 @@ class ExternalChannelAdapter:
         if policy_row is not None and policy_row["lanlan_name"]:
             lanlan_name = policy_row["lanlan_name"]
         elif self._default_lanlan_provider is not None:
-            lanlan_name = str(self._default_lanlan_provider() or "").strip()
+            raw_default = self._default_lanlan_provider()
+            if inspect.isawaitable(raw_default):
+                raw_default = await raw_default
+            lanlan_name = str(raw_default or "").strip()
         if not lanlan_name:
             return {"accepted": False, "reason": "no_character_bound"}
 
@@ -1411,17 +1491,22 @@ class ExternalChannelAdapter:
         matched = False
         try:
             profile = await self._memory_bridge.get_trust_profile(raw_key)
-        except Exception:  # noqa: BLE001 - fail-closed check falls back to raw key
-            profile = None
-        if isinstance(profile, dict):
-            ent = str(profile.get("entity_id") or "").strip().lower()
-            if ent and ent in blocked:
-                matched = True
-            else:
-                for linked in profile.get("entity_accounts") or ():
-                    if str(linked).strip().lower() in blocked:
-                        matched = True
-                        break
+        except Exception:  # noqa: BLE001 - fail-closed when trust profile cannot be read
+            cache[raw_key] = True
+            return True
+        if not isinstance(profile, dict) or profile.get("loaded", True) is False:
+            # Fail-closed: when share:no entries exist and linked identity cannot be resolved,
+            # exclude cross-group participant subject so stale session history rotates safely.
+            cache[raw_key] = True
+            return True
+        ent = str(profile.get("entity_id") or "").strip().lower()
+        if ent and ent in blocked:
+            matched = True
+        else:
+            for linked in profile.get("entity_accounts") or ():
+                if str(linked).strip().lower() in blocked:
+                    matched = True
+                    break
         cache[raw_key] = matched
         return matched
 
@@ -1905,9 +1990,10 @@ class ExternalChannelAdapter:
         if not guard.allowed:
             return {"queued": False, "reason": guard.reason}
         clean_type = str(chat_type or "group").strip().lower()
+        effective_peer = str(peer_sender_id or "").strip()
         dm_owner_allowed = (
-            await self._is_live_owner(platform, peer_sender_id or external_chat_id)
-            if clean_type == "dm"
+            await self._is_live_owner(platform, effective_peer)
+            if (clean_type == "dm" and effective_peer)
             else False
         )
         now = self._clock()
@@ -1947,15 +2033,16 @@ class ExternalChannelAdapter:
                 return 0, False, False
             cur = conn.execute(
                 "INSERT INTO channel_outbox "
-                "(channel_slug, plugin_id, platform, external_chat_id, chat_type, reply_to_message_id, "
-                "semantic_key, payload_json, status, attempts, next_attempt_at, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)",
+                "(channel_slug, plugin_id, platform, external_chat_id, chat_type, peer_sender_id, "
+                "reply_to_message_id, semantic_key, payload_json, status, attempts, next_attempt_at, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)",
                 (
                     channel_slug,
                     plugin_id,
                     platform,
                     external_chat_id,
                     clean_type,
+                    effective_peer,
                     str(reply_to_message_id or ""),
                     semantic_key,
                     payload_json,
@@ -1997,6 +2084,35 @@ class ExternalChannelAdapter:
             "pushed": pushed,
         }
 
+    async def expire_outbox_for_owner_unbind(self, account_id: str) -> int:
+        """Expire pending unconfigured-DM outbox rows for an unbound owner account."""
+        raw = str(account_id or "").strip()
+        if ":" not in raw:
+            return 0
+        raw_platform, raw_sender = raw.split(":", 1)
+        platform = _normalize_platform(raw_platform)
+        peer_id = _normalize_safe_id(raw_sender)
+        if not platform or not peer_id:
+            return 0
+
+        def work(conn: sqlite3.Connection) -> int:
+            cur = conn.execute(
+                "UPDATE channel_outbox "
+                "SET status = 'expired', last_error = 'owner_unbound' "
+                "WHERE status = 'pending' AND platform = ? AND chat_type = 'dm' AND peer_sender_id = ? "
+                "AND NOT EXISTS ("
+                "  SELECT 1 FROM channel_policies p "
+                "  WHERE p.platform = channel_outbox.platform "
+                "    AND p.external_chat_id = channel_outbox.external_chat_id "
+                "    AND p.chat_type = 'dm' "
+                "    AND p.authorized = 1"
+                ")",
+                (platform, peer_id),
+            )
+            return int(cur.rowcount or 0)
+
+        return await self._ledger.run(work)
+
     async def pull_outbound(self, from_plugin: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Return and lease due pending outbox rows strictly owned by an authorized ``from_plugin``."""
         clean_plugin = str(from_plugin or "").strip()
@@ -2013,51 +2129,90 @@ class ExternalChannelAdapter:
         ttl_cutoff = now - float(settings.MESSENGER_OUTBOX_TTL_SECONDS)
         lease_until = now + self._outbox_lease_seconds
 
-        def fetch_candidates(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+        def expire_stale(conn: sqlite3.Connection) -> None:
             conn.execute(
                 "UPDATE channel_outbox SET status = 'expired' "
                 "WHERE plugin_id = ? AND status = 'pending' AND created_at < ?",
                 (clean_plugin, ttl_cutoff),
             )
-            rows = conn.execute(
-                "SELECT o.id, o.platform, o.external_chat_id, o.chat_type, o.reply_to_message_id, "
-                "o.semantic_key, o.payload_json, o.attempts, o.created_at, "
-                "p.chat_type AS pol_chat_type, p.authorized AS pol_authorized "
-                "FROM channel_outbox o "
-                "LEFT JOIN channel_policies p "
-                "  ON p.platform = o.platform AND p.external_chat_id = o.external_chat_id "
-                "WHERE o.plugin_id = ? AND o.platform = ? AND o.status = 'pending' AND o.next_attempt_at <= ? "
-                "ORDER BY o.id ASC LIMIT ?",
-                (clean_plugin, bound_platform, now, limit * 2),
-            ).fetchall()
-            return [dict(r) for r in rows]
 
-        candidates = await self._ledger.run(fetch_candidates)
+        await self._ledger.run(expire_stale)
+
+        batch_size = max(limit * 2, 40)
+        after_id = 0
         approved_rows: list[dict[str, Any]] = []
-        owner_cache: dict[tuple[str, str], bool] = {}
-        for row in candidates:
-            if len(approved_rows) >= limit:
-                break
-            row_type = str(row.get("chat_type") or "group")
-            pol_type = row.get("pol_chat_type")
-            pol_auth = row.get("pol_authorized")
-            if pol_type is not None:
-                if str(pol_type) != row_type or int(pol_auth or 0) != 1:
-                    continue
-            elif row_type == "group":
-                continue
-            else:
-                key = (str(row["platform"]), str(row["external_chat_id"]))
-                if key not in owner_cache:
-                    owner_cache[key] = await self._is_live_owner(key[0], key[1])
-                if not owner_cache[key]:
-                    continue
-            approved_rows.append(row)
+        revoked_ids: list[int] = []
+        owner_cache: dict[tuple[str, str], tuple[bool, bool]] = {}
 
-        if not approved_rows:
+        while len(approved_rows) < limit:
+            cursor_id = after_id
+
+            def fetch_candidates(
+                conn: sqlite3.Connection, *, start_after: int = cursor_id
+            ) -> list[dict[str, Any]]:
+                rows = conn.execute(
+                    "SELECT o.id, o.platform, o.external_chat_id, o.chat_type, o.peer_sender_id, "
+                    "o.reply_to_message_id, o.semantic_key, o.payload_json, o.attempts, o.created_at, "
+                    "p.chat_type AS pol_chat_type, p.authorized AS pol_authorized "
+                    "FROM channel_outbox o "
+                    "LEFT JOIN channel_policies p "
+                    "  ON p.platform = o.platform AND p.external_chat_id = o.external_chat_id "
+                    "WHERE o.plugin_id = ? AND o.platform = ? AND o.status = 'pending' "
+                    "  AND o.next_attempt_at <= ? AND o.id > ? "
+                    "ORDER BY o.id ASC LIMIT ?",
+                    (clean_plugin, bound_platform, now, start_after, batch_size),
+                ).fetchall()
+                return [dict(r) for r in rows]
+
+            candidates = await self._ledger.run(fetch_candidates)
+            if not candidates:
+                break
+            for row in candidates:
+                row_id = int(row["id"])
+                after_id = row_id
+                if len(approved_rows) >= limit:
+                    break
+                row_type = str(row.get("chat_type") or "group")
+                pol_type = row.get("pol_chat_type")
+                pol_auth = row.get("pol_authorized")
+                if pol_type is not None:
+                    if str(pol_type) != row_type or int(pol_auth or 0) != 1:
+                        revoked_ids.append(row_id)
+                        continue
+                elif row_type == "group":
+                    revoked_ids.append(row_id)
+                    continue
+                else:
+                    peer_id = str(row.get("peer_sender_id") or "").strip()
+                    if not peer_id:
+                        revoked_ids.append(row_id)
+                        continue
+                    key = (str(row["platform"]), peer_id)
+                    if key not in owner_cache:
+                        owner_cache[key] = await self._live_owner_status(key[0], key[1])
+                    is_owner, loaded = owner_cache[key]
+                    if not loaded:
+                        # Transient trust-store outage: keep pending, advance past to avoid HoL blocking.
+                        continue
+                    if not is_owner:
+                        revoked_ids.append(row_id)
+                        continue
+                approved_rows.append(row)
+            if len(candidates) < batch_size:
+                break
+
+        if not approved_rows and not revoked_ids:
             return {"items": []}
 
-        def lease_approved(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+        def lease_and_retire(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+            for rid in revoked_ids:
+                conn.execute(
+                    "UPDATE channel_outbox SET status = 'expired', last_error = 'authorization_revoked' "
+                    "WHERE id = ? AND plugin_id = ? AND status = 'pending'",
+                    (rid, clean_plugin),
+                )
+            if not approved_rows:
+                return []
             # Re-verify binding inside the lease transaction and CAS next_attempt_at so
             # concurrent pull_outbound calls can never return the same item twice.
             brow = conn.execute(
@@ -2091,7 +2246,7 @@ class ExternalChannelAdapter:
                 })
             return items
 
-        items = await self._ledger.run(lease_approved)
+        items = await self._ledger.run(lease_and_retire)
         return {"items": items}
 
     async def ack_outbound(self, from_plugin: str, payload: dict[str, Any]) -> dict[str, Any]:

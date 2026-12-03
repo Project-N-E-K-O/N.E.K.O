@@ -2049,15 +2049,24 @@ _OWNER_BOUND_BY_VALUES = frozenset({"user_ui", "user_pairing_code"})
 
 
 async def abind_owner_account(
-    account_id: Any, *, bound_by: str = "user_ui",
+    account_id: Any, *, bound_by: str = "user_ui", require_unlinked: bool | None = None,
 ) -> dict[str, Any]:
-    """Bind an external account into the single persisted owner entity. HUMAN-TRIGGERED ONLY."""
+    """Bind an external account into the single persisted owner entity. HUMAN-TRIGGERED ONLY.
+
+    When ``require_unlinked`` is True (the default for ``user_pairing_code``),
+    refuses to bind an account that currently shares a non-owner entity with
+    other linked accounts so pairing a single account can never silently elevate
+    co-linked accounts to owner or leave merged accounts behind on rollback.
+    """
     normalized = normalize_account_id(account_id)
     if normalized is None:
         raise TrustIdentityError("invalid account_id")
     source_tag = str(bound_by or "").strip()
     if source_tag not in _OWNER_BOUND_BY_VALUES:
         raise TrustIdentityError("invalid bound_by for owner binding")
+    effective_require_unlinked = (
+        source_tag == "user_pairing_code" if require_unlinked is None else bool(require_unlinked)
+    )
 
     def _mutator(draft: _Draft) -> tuple[bool, Any]:
         now = _now_iso()
@@ -2069,6 +2078,20 @@ async def abind_owner_account(
         )
         if owner_id and owner_id in draft.pool["forgotten"]:
             owner_id = None
+        pre_owner_accounts: set[str] = set()
+        if owner_id is not None:
+            owner_entity = draft.entity(owner_id)
+            if owner_entity is not None:
+                pre_owner_accounts = set((owner_entity.get("accounts") or {}).keys())
+        current = draft.entity_of(normalized)
+        if current is not None and current != owner_id and effective_require_unlinked:
+            current_entity = draft.entity(current)
+            current_accounts = (current_entity or {}).get("accounts") or {}
+            if any(aid != normalized for aid in current_accounts):
+                raise TrustIdentityError(
+                    "account is linked to other accounts; unbind it first",
+                    status_code=409,
+                )
         if owner_id is None:
             draft.account(normalized, create=True, now=now)
             entity_id = draft.entity_of(normalized)
@@ -2080,13 +2103,14 @@ async def abind_owner_account(
                 entity["accounts"][normalized]["bound_at"] = now
                 entity["updated_at"] = now
             draft.pool["owner_entity_id"] = entity_id
+            post_accounts = set(((entity or {}).get("accounts") or {}).keys())
             return True, {
                 "entity_id": entity_id,
                 "owner_entity_id": entity_id,
                 "changed": True,
                 "bound_by": source_tag,
+                "added_accounts": sorted(post_accounts - pre_owner_accounts),
             }
-        current = draft.entity_of(normalized)
         if current == owner_id:
             entity = draft.entity(owner_id)
             changed = False
@@ -2101,6 +2125,7 @@ async def abind_owner_account(
                 "owner_entity_id": owner_id,
                 "changed": changed,
                 "bound_by": source_tag,
+                "added_accounts": [],
             }
         changed, bind_result = _bind_locked(
             draft, normalized, owner_id, now=now, bound_by=source_tag,
@@ -2108,9 +2133,12 @@ async def abind_owner_account(
         )
         resolved_owner = draft.resolve_entity(draft.pool.get("owner_entity_id")) or bind_result.get("entity_id")
         draft.pool["owner_entity_id"] = resolved_owner
+        resolved_entity = draft.entity(resolved_owner) if resolved_owner else None
+        post_accounts = set(((resolved_entity or {}).get("accounts") or {}).keys())
         return changed, {
             **bind_result,
             "owner_entity_id": resolved_owner,
+            "added_accounts": sorted(post_accounts - pre_owner_accounts),
         }
 
     persisted, value = await asyncio.to_thread(_with_pool_write, _mutator)

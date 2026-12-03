@@ -61,7 +61,12 @@ from typing import Any, Literal
 from nekopower.host.board import Board
 from nekopower.host.capabilities import BuiltinCapabilities, CapabilityRegistry
 from nekopower.host.channel import ChannelService, DialogueTurnResult
-from nekopower.host.channel_adapter import DownlinkPusher, ExternalChannelAdapter, PrefilterFn
+from nekopower.host.channel_adapter import (
+    DefaultLanlanProvider,
+    DownlinkPusher,
+    ExternalChannelAdapter,
+    PrefilterFn,
+)
 from nekopower.host.cron import CronScheduler
 from nekopower.host.decision import ConfiguredDecisionLLM, DecisionLLM, DecisionModel, LexicalDecisionModel
 from nekopower.host.memory_bridge import MemoryBridge, NullMemoryBridge
@@ -191,7 +196,7 @@ class NekoPowerHost:
         memory_bridge: MemoryBridge | None = None,
         downlink_pusher: DownlinkPusher | None = None,
         channel_prefilter: PrefilterFn | None = None,
-        default_lanlan_provider: Callable[[], str] | None = None,
+        default_lanlan_provider: DefaultLanlanProvider | None = None,
     ) -> None:
         self.paths = HostPaths(root)
         # What she and the user said lately, from which a commission that

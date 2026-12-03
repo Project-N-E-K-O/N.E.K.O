@@ -150,6 +150,7 @@ def register_messenger_console_routes(
         result = await host.memory_bridge.unbind_owner_account(account_id)
         if not result.get("persisted"):
             raise refuse(503, "owner_unbind_failed")
+        await host.channel_adapter.expire_outbox_for_owner_unbind(account_id)
         return {"success": True, "result": result}
 
     @router.post("/messenger/share-no")

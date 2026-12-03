@@ -8,6 +8,7 @@ import base64
 import contextlib
 import contextvars
 import copy
+import inspect
 import math
 import queue
 import threading
@@ -20,7 +21,7 @@ except ImportError:
     import tomli as tomllib
 import functools
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -368,6 +369,15 @@ class PluginContext:
     _rpc_peer: Optional[RpcPeer] = field(default=None, init=False, repr=False)
     _rpc_closed: bool = field(default=False, init=False, repr=False)
     _conversation_watchers: Dict[str, Any] = field(default_factory=dict, init=False, repr=False)
+    _messenger_outbound_handlers: list[Callable[[Dict[str, Any]], Any]] = field(
+        default_factory=list, init=False, repr=False
+    )
+    _messenger_outbound_queue: deque[Dict[str, Any]] = field(
+        default_factory=lambda: deque(maxlen=256), init=False, repr=False
+    )
+    _messenger_outbound_tasks: set[asyncio.Task[Any]] = field(
+        default_factory=set, init=False, repr=False
+    )
     _runtime_lock: Any = field(
         default_factory=threading.Lock,
         init=False,
@@ -502,8 +512,100 @@ class PluginContext:
                 "request_id": request["request_id"],
             }, timeout=0.1)
 
+    def on_messenger_outbound(
+        self, handler: Callable[[Dict[str, Any]], Any]
+    ) -> Callable[[], None]:
+        """Register a push callback for host-delivered ``MESSENGER_OUTBOUND`` frames.
+
+        Any outbound frames pushed before a handler registered are buffered
+        (bounded FIFO) and flushed immediately when the first handler subscribes.
+        Returns an unsubscribe callable.
+        """
+        if not callable(handler):
+            raise TypeError("messenger outbound handler must be callable")
+        with self._runtime_lock:
+            if self._rpc_closed:
+                raise RuntimeError("Plugin context is closed")
+            self._messenger_outbound_handlers.append(handler)
+            backlog = list(self._messenger_outbound_queue)
+            self._messenger_outbound_queue.clear()
+        for item in backlog:
+            self._invoke_messenger_outbound_handler(handler, item)
+
+        def _unsubscribe() -> None:
+            with self._runtime_lock:
+                try:
+                    self._messenger_outbound_handlers.remove(handler)
+                except ValueError:
+                    pass
+
+        return _unsubscribe
+
+    def drain_messenger_outbound(self) -> list[Dict[str, Any]]:
+        """Pop and return any buffered ``MESSENGER_OUTBOUND`` push payloads."""
+        with self._runtime_lock:
+            items = list(self._messenger_outbound_queue)
+            self._messenger_outbound_queue.clear()
+        return items
+
+    def _invoke_messenger_outbound_handler(
+        self, handler: Callable[[Dict[str, Any]], Any], payload: Dict[str, Any]
+    ) -> None:
+        try:
+            outcome = handler(dict(payload))
+        except Exception as exc:  # noqa: BLE001 - isolate plugin handler errors from downlink loop
+            self.logger.warning("Messenger outbound handler raised {}", type(exc).__name__)
+            return
+        if not inspect.isawaitable(outcome):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            if inspect.iscoroutine(outcome):
+                outcome.close()
+            self.logger.warning("Async messenger outbound handler invoked without a running event loop")
+            return
+        task = loop.create_task(outcome)
+        with self._runtime_lock:
+            if self._rpc_closed:
+                task.cancel()
+                return
+            self._messenger_outbound_tasks.add(task)
+
+        def _on_done(done_task: asyncio.Task[Any]) -> None:
+            with self._runtime_lock:
+                self._messenger_outbound_tasks.discard(done_task)
+            if done_task.cancelled():
+                return
+            exc = done_task.exception()
+            if exc is not None:
+                self.logger.warning("Async messenger outbound handler failed ({})", type(exc).__name__)
+
+        task.add_done_callback(_on_done)
+
+    def _dispatch_messenger_outbound(self, payload: Dict[str, Any]) -> None:
+        item = dict(payload)
+        with self._runtime_lock:
+            if self._rpc_closed:
+                return
+            handlers = tuple(self._messenger_outbound_handlers)
+            if not handlers:
+                self._messenger_outbound_queue.append(item)
+                return
+        for handler in handlers:
+            self._invoke_messenger_outbound_handler(handler, item)
+
     def _dispatch_rpc_response(self, response: Any) -> bool:
-        if not isinstance(response, dict) or response.get("type") not in ("IMAGE_UPLOAD_RESULT", "PLUGIN_TO_PLUGIN_RESPONSE"):
+        if not isinstance(response, dict):
+            return False
+        msg_type = response.get("type")
+        if msg_type == "MESSENGER_OUTBOUND":
+            payload = response.get("payload")
+            if not isinstance(payload, dict):
+                return False
+            self._dispatch_messenger_outbound(payload)
+            return True
+        if msg_type not in ("IMAGE_UPLOAD_RESULT", "PLUGIN_TO_PLUGIN_RESPONSE"):
             return False
         request_id = response.get("request_id")
         with self._runtime_lock:
@@ -537,6 +639,13 @@ class PluginContext:
             peer = self._rpc_peer
             watchers = tuple(self._conversation_watchers.items())
             self._conversation_watchers.clear()
+            self._messenger_outbound_handlers.clear()
+            self._messenger_outbound_queue.clear()
+            outbound_tasks = tuple(self._messenger_outbound_tasks)
+            self._messenger_outbound_tasks.clear()
+        for task in outbound_tasks:
+            if not task.done():
+                task.cancel()
         for sid, watcher in watchers:
             _watcher_pop(sid)
             try:

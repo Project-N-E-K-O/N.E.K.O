@@ -203,7 +203,10 @@ class _InMemoryScopedBridge:
         return trust_store.trust_snapshot().owner_summary()
 
     async def bind_owner_account(self, account_id: str, *, bound_by: str = "user_ui") -> dict[str, Any]:
-        return await trust_store.abind_owner_account(account_id, bound_by=bound_by)
+        try:
+            return await trust_store.abind_owner_account(account_id, bound_by=bound_by)
+        except trust_store.TrustIdentityError as exc:
+            return {"persisted": False, "status_code": exc.status_code, "detail": str(exc)}
 
     async def unbind_owner_account(self, account_id: str) -> dict[str, Any]:
         return await trust_store.aunbind_owner_account(account_id)
@@ -1719,6 +1722,385 @@ async def test_round2_outbox_lease_revocation_dm_quarantine_live_owner_dedup_spl
 
         messenger_tpl = builtin_templates()["messenger"]
         assert messenger_tpl.source == SOURCE_BUILTIN and messenger_tpl.name == "messenger"
+
+        # 10. DM pull_outbound checks peer_sender_id (not external_chat_id), _speaker_is_share_no fails closed
+        #     on unreadable trust profile, and confirm_pairing_code preserves confirming lock on uncertain bind.
+        await trust_store.abind_owner_account("qq:owner_peer", bound_by="user_pairing_code")
+        # Owner DM where external_chat_id != sender_id recovers via pull when push fails.
+        orig_pusher = adapter._downlink_pusher
+
+        async def _offline_push(_pid: str, _item: dict[str, Any]) -> bool:
+            return False
+
+        adapter._downlink_pusher = _offline_push
+        try:
+            enq_owner = await adapter.enqueue_outbound(
+                channel_slug="ext_qq_dm-diff",
+                plugin_id="qq-bridge",
+                platform="qq",
+                external_chat_id="dm_chat_999",
+                chat_type="dm",
+                peer_sender_id="owner_peer",
+                text="owner reply across distinct chat id",
+                semantic_key="sem:owner-diff-chat",
+            )
+            assert enq_owner["queued"] is True and enq_owner["pushed"] is False
+            pulled_owner = await adapter.pull_outbound("qq-bridge", {"limit": 20})
+            assert any(it["semantic_key"] == "sem:owner-diff-chat" for it in pulled_owner["items"])
+
+            # Non-owner whose external_chat_id happens to equal owner_peer cannot bypass pull after policy delete.
+            await adapter.set_channel_policy(
+                platform="qq", external_chat_id="owner_peer", chat_type="dm",
+                lanlan_name="Xiao8", authorized=True, respond_mode="always",
+            )
+            enq_stranger = await adapter.enqueue_outbound(
+                channel_slug="ext_qq_dm-spoof",
+                plugin_id="qq-bridge",
+                platform="qq",
+                external_chat_id="owner_peer",
+                chat_type="dm",
+                peer_sender_id="not_owner_xyz",
+                text="stranger reply",
+                semantic_key="sem:stranger-spoof-chat",
+            )
+            assert enq_stranger["queued"] is True
+            # Remove policy directly without expiring outbox to test pull_outbound's own peer_sender_id check.
+            await host.ledger.run(
+                lambda c: c.execute(
+                    "DELETE FROM channel_policies WHERE platform = 'qq' AND external_chat_id = 'owner_peer'"
+                )
+            )
+            pulled_stranger = await adapter.pull_outbound("qq-bridge", {"limit": 20})
+            assert all(it["semantic_key"] != "sem:stranger-spoof-chat" for it in pulled_stranger["items"])
+        finally:
+            adapter._downlink_pusher = orig_pusher
+
+        # _speaker_is_share_no fails closed when trust profile is unavailable.
+        orig_get_profile = bridge.get_trust_profile
+
+        async def _unreadable_profile(_acc: str) -> dict[str, Any] | None:
+            return {"loaded": False, "is_owner": False}
+
+        bridge.get_trust_profile = _unreadable_profile  # type: ignore[method-assign]
+        try:
+            assert await adapter._speaker_is_share_no("qq", "unlisted_user", {"qq:someone_else"}, {}) is True
+        finally:
+            bridge.get_trust_profile = orig_get_profile  # type: ignore[method-assign]
+
+        # confirm_pairing_code keeps non-rejectable confirming lock when bind & post-check both fail.
+        p_uncertain = await adapter.start_pairing_code()
+        await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "dm", "external_chat_id": "u_uncertain", "sender_id": "u_uncertain",
+             "external_message_id": "mp_unc", "text": p_uncertain["code"]},
+        )
+        orig_bind_owner = bridge.bind_owner_account
+        orig_get_owner = bridge.get_owner_identity
+        owner_calls = 0
+
+        async def _flaky_owner() -> dict[str, Any]:
+            nonlocal owner_calls
+            owner_calls += 1
+            if owner_calls == 1:
+                return {"loaded": True, "owner_entity_id": None, "accounts": []}
+            return {"loaded": False, "owner_entity_id": None, "accounts": []}
+
+        async def _timeout_bind(_acc: str, *, bound_by: str = "user_ui") -> dict[str, Any]:
+            del bound_by
+            return {"persisted": False}
+
+        bridge.get_owner_identity = _flaky_owner  # type: ignore[method-assign]
+        bridge.bind_owner_account = _timeout_bind  # type: ignore[method-assign]
+        try:
+            with pytest.raises(RuntimeError, match="owner_bind_failed"):
+                await adapter.confirm_pairing_code(p_uncertain["code"])
+            # Uncertain remote state -> code remains 'confirming' so reject_pairing_code refuses it!
+            assert await adapter.reject_pairing_code(p_uncertain["code"]) is False
+        finally:
+            bridge.get_owner_identity = orig_get_owner  # type: ignore[method-assign]
+            bridge.bind_owner_account = orig_bind_owner  # type: ignore[method-assign]
+    finally:
+        await adapter.shutdown()
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_round3_codex_fixes_downlink_pagination_default_char_and_pairing_rollback(
+    tmp_path: Path, isolated_trust_pool: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify CH_RESP MESSENGER_OUTBOUND dispatch, outbox pagination, default lanlan wiring, and linked-entity pairing guard."""
+    import logging
+    from plugin.core.context import PluginContext
+
+    del isolated_trust_pool
+    await trust_store.adeclare_platform_identity_scope(
+        "qq", channel="napcat", actor_scope="global", conversation_scope="global", asserted_by="test"
+    )
+
+    # 1. PluginContext._dispatch_rpc_response routes MESSENGER_OUTBOUND instead of dropping it.
+    ctx = PluginContext(
+        plugin_id="qq-bridge",
+        config_path=tmp_path / "plugin.toml",
+        logger=logging.getLogger("test.messenger.ctx"),  # type: ignore[arg-type]
+        status_queue=None,
+    )
+    try:
+        # Malformed payload returns False.
+        assert ctx._dispatch_rpc_response({"type": "MESSENGER_OUTBOUND", "payload": "bad"}) is False
+        # Frame pushed before handler registration is buffered and flushed on subscribe.
+        assert ctx._dispatch_rpc_response({"type": "MESSENGER_OUTBOUND", "payload": {"outbox_id": 1, "text": "early"}}) is True
+        received_sync: list[dict[str, Any]] = []
+        received_async: list[dict[str, Any]] = []
+        unsub_sync = ctx.on_messenger_outbound(received_sync.append)
+        assert [x["outbox_id"] for x in received_sync] == [1]
+
+        async def _async_handler(item: dict[str, Any]) -> None:
+            received_async.append(item)
+
+        unsub_async = ctx.on_messenger_outbound(_async_handler)
+        assert ctx._dispatch_rpc_response({"type": "MESSENGER_OUTBOUND", "payload": {"outbox_id": 2, "text": "live"}}) is True
+        await asyncio.sleep(0.02)
+        assert [x["outbox_id"] for x in received_sync] == [1, 2]
+        assert [x["outbox_id"] for x in received_async] == [2]
+        unsub_sync()
+        unsub_async()
+        # Unsubscribed -> buffered for drain_messenger_outbound.
+        assert ctx._dispatch_rpc_response({"type": "MESSENGER_OUTBOUND", "payload": {"outbox_id": 3, "text": "queued"}}) is True
+        drained = ctx.drain_messenger_outbound()
+        assert [x["outbox_id"] for x in drained] == [3]
+    finally:
+        ctx.close()
+
+    # 2. Outbox pagination advances past >40 unauthorized DM rows and unbind expires pending DM outbox.
+    from nekopower.host.service import NekoPowerHost
+
+    host = NekoPowerHost(root=tmp_path / "host_round3")
+    bridge = _InMemoryScopedBridge()
+    fake_channels = _FakeChannelService(host.ledger)
+
+    async def _offline_push(_pid: str, _item: dict[str, Any]) -> bool:
+        return False
+
+    adapter = ExternalChannelAdapter(
+        ledger=host.ledger,
+        paths=host.paths,
+        channels=fake_channels,  # type: ignore[arg-type]
+        memory_bridge=bridge,  # type: ignore[arg-type]
+        downlink_pusher=_offline_push,
+        debounce_seconds=0.0,
+        outbox_lease_seconds=60.0,
+        default_lanlan_provider=lambda: "Xiao8",
+    )
+    try:
+        await adapter.bind_plugin_platform("qq-bridge", "qq")
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="grp_alive", chat_type="group",
+            lanlan_name="Xiao8", authorized=True, respond_mode="always",
+        )
+        await trust_store.abind_owner_account("qq:old_owner", bound_by="user_pairing_code")
+
+        for idx in range(45):
+            enq = await adapter.enqueue_outbound(
+                channel_slug="ext_qq_dm-old",
+                plugin_id="qq-bridge",
+                platform="qq",
+                external_chat_id="dm_old_chat",
+                chat_type="dm",
+                peer_sender_id="old_owner",
+                text=f"pending dm {idx}",
+                semantic_key=f"sem:old-dm-{idx}",
+            )
+            assert enq["queued"] is True
+        enq_grp = await adapter.enqueue_outbound(
+            channel_slug="ext_qq_group-alive",
+            plugin_id="qq-bridge",
+            platform="qq",
+            external_chat_id="grp_alive",
+            chat_type="group",
+            text="group still authorized",
+            semantic_key="sem:grp-alive-1",
+        )
+        assert enq_grp["queued"] is True
+
+        # Unbind owner WITHOUT calling expire_outbox_for_owner_unbind first -> pull_outbound still reaches grp_alive!
+        await trust_store.aunbind_owner_account("qq:old_owner")
+        pulled = await adapter.pull_outbound("qq-bridge", {"limit": 20})
+        assert [it["semantic_key"] for it in pulled["items"]] == ["sem:grp-alive-1"]
+
+        def count_expired_revoked(conn: Any) -> int:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM channel_outbox "
+                "WHERE peer_sender_id = 'old_owner' AND status = 'expired' AND last_error = 'authorization_revoked'"
+            ).fetchone()
+            return int(row["cnt"])
+
+        assert await host.ledger.run(count_expired_revoked) == 45
+
+        # Transient trust outage (loaded=False): keeps pending DM row without expiring AND still delivers group row.
+        await trust_store.abind_owner_account("qq:owner_transient", bound_by="user_pairing_code")
+        await adapter.enqueue_outbound(
+            channel_slug="ext_qq_dm-tr",
+            plugin_id="qq-bridge",
+            platform="qq",
+            external_chat_id="dm_tr_chat",
+            chat_type="dm",
+            peer_sender_id="owner_transient",
+            text="transient dm",
+            semantic_key="sem:tr-dm",
+        )
+        await adapter.enqueue_outbound(
+            channel_slug="ext_qq_group-alive",
+            plugin_id="qq-bridge",
+            platform="qq",
+            external_chat_id="grp_alive",
+            chat_type="group",
+            text="group during trust outage",
+            semantic_key="sem:grp-alive-2",
+        )
+        orig_get_profile = bridge.get_trust_profile
+
+        async def _transient_down(_acc: str) -> dict[str, Any]:
+            return {"loaded": False, "is_owner": False}
+
+        bridge.get_trust_profile = _transient_down  # type: ignore[method-assign]
+        try:
+            pulled_outage = await adapter.pull_outbound("qq-bridge", {"limit": 20})
+            assert [it["semantic_key"] for it in pulled_outage["items"]] == ["sem:grp-alive-2"]
+        finally:
+            bridge.get_trust_profile = orig_get_profile  # type: ignore[method-assign]
+        # Once trust store recovers, the owner DM row was NOT wrongly expired and pulls cleanly.
+        pulled_recovered = await adapter.pull_outbound("qq-bridge", {"limit": 20})
+        assert [it["semantic_key"] for it in pulled_recovered["items"]] == ["sem:tr-dm"]
+        ack_res = await adapter.ack_outbound(
+            "qq-bridge", {"outbox_id": pulled_recovered["items"][0]["outbox_id"], "status": "delivered"}
+        )
+        assert ack_res["ok"] is True
+
+        # Explicit expire_outbox_for_owner_unbind expires pending unconfigured DM rows immediately.
+        await adapter.enqueue_outbound(
+            channel_slug="ext_qq_dm-tr",
+            plugin_id="qq-bridge",
+            platform="qq",
+            external_chat_id="dm_tr_chat",
+            chat_type="dm",
+            peer_sender_id="owner_transient",
+            text="dm to expire on unbind",
+            semantic_key="sem:tr-dm-unbind",
+        )
+        expired_cnt = await adapter.expire_outbox_for_owner_unbind("qq:owner_transient")
+        assert expired_cnt == 1
+
+        # 3. Async default_lanlan_provider works on first unconfigured owner DM, AND mount_nekopower_host wires it.
+        async def _async_default_char() -> str:
+            return "AsyncNeko"
+
+        adapter._default_lanlan_provider = _async_default_char
+        inbound_dm = await adapter.handle_inbound(
+            "qq-bridge",
+            {
+                "platform": "qq",
+                "chat_type": "dm",
+                "external_chat_id": "dm_first_async",
+                "sender_id": "owner_transient",
+                "external_message_id": "m_async_dm_1",
+                "text": "hello first dm",
+            },
+        )
+        assert inbound_dm["accepted"] is True
+        await asyncio.sleep(0.05)
+        assert any(call["lanlan_name"] == "AsyncNeko" for call in fake_channels.calls)
+
+        from app.agent_server import nekopower_mount
+        from nekopower.host import mount as host_mount
+
+        captured_opts: dict[str, Any] = {}
+        orig_configure = host_mount.configure
+        monkeypatch.setattr(host_mount, "configure", lambda **kw: captured_opts.update(kw))
+        try:
+            nekopower_mount.mount_nekopower_host()
+        finally:
+            monkeypatch.setattr(host_mount, "configure", orig_configure)
+        assert callable(captured_opts.get("default_lanlan_provider"))
+
+        # 4. Pairing code refuses multi-account non-owner entities so co-linked accounts never gain owner privileges.
+        await trust_store.aunbind_owner_account("qq:owner_transient")
+        eid_linked = await trust_store.aensure_account("qq:linked_x")
+        await trust_store.abind_account("qq:linked_y", eid_linked, bound_by="test_setup")
+
+        # Case A: owner_entity_id is None -> pairing code bind MUST refuse (409) and promote neither account.
+        with pytest.raises(trust_store.TrustIdentityError) as exc_info:
+            await trust_store.abind_owner_account("qq:linked_x", bound_by="user_pairing_code")
+        assert exc_info.value.status_code == 409
+        assert trust_store.trust_snapshot().is_owner_account("qq:linked_x") is False
+        assert trust_store.trust_snapshot().is_owner_account("qq:linked_y") is False
+
+        # Case B: another owner already exists -> pairing code confirm MUST fail and promote neither account.
+        await trust_store.abind_owner_account("qq:real_owner", bound_by="user_pairing_code")
+        p_linked = await adapter.start_pairing_code()
+        claim_linked = await adapter.handle_inbound(
+            "qq-bridge",
+            {
+                "platform": "qq",
+                "chat_type": "dm",
+                "external_chat_id": "dm_linked_x",
+                "sender_id": "linked_x",
+                "external_message_id": "m_pair_linked",
+                "text": p_linked["code"],
+            },
+        )
+        assert claim_linked["accepted"] is True and claim_linked["pairing_claimed"] is True
+        with pytest.raises(RuntimeError, match="owner_bind_failed"):
+            await adapter.confirm_pairing_code(p_linked["code"])
+        assert trust_store.trust_snapshot().is_owner_account("qq:linked_x") is False
+        assert trust_store.trust_snapshot().is_owner_account("qq:linked_y") is False
+        assert trust_store.trust_snapshot().is_owner_account("qq:real_owner") is True
+
+        # Case C: defense-in-depth compensation unbinds EVERY reported added_accounts if mark_confirmed fails.
+        p_multi_comp = await adapter.start_pairing_code()
+        await adapter.handle_inbound(
+            "qq-bridge",
+            {
+                "platform": "qq",
+                "chat_type": "dm",
+                "external_chat_id": "dm_comp_m1",
+                "sender_id": "comp_m1",
+                "external_message_id": "m_pair_comp_m1",
+                "text": p_multi_comp["code"],
+            },
+        )
+        unbound_calls: list[str] = []
+        orig_bind = bridge.bind_owner_account
+        orig_unbind = bridge.unbind_owner_account
+
+        async def _fake_multi_bind(acc: str, *, bound_by: str = "user_ui") -> dict[str, Any]:
+            del bound_by
+            return {"persisted": True, "added_accounts": [acc, "qq:comp_m2"]}
+
+        async def _record_unbind(acc: str) -> dict[str, Any]:
+            unbound_calls.append(acc)
+            return {"persisted": True}
+
+        bridge.bind_owner_account = _fake_multi_bind  # type: ignore[method-assign]
+        bridge.unbind_owner_account = _record_unbind  # type: ignore[method-assign]
+        orig_ledger_run = host.ledger.run
+        run_count = 0
+
+        async def _fail_mark_confirmed(fn: Any) -> Any:
+            nonlocal run_count
+            run_count += 1
+            if getattr(fn, "__name__", "") == "mark_confirmed":
+                raise RuntimeError("disk_full")
+            return await orig_ledger_run(fn)
+
+        monkeypatch.setattr(host.ledger, "run", _fail_mark_confirmed)
+        try:
+            with pytest.raises(RuntimeError, match="disk_full"):
+                await adapter.confirm_pairing_code(p_multi_comp["code"])
+        finally:
+            monkeypatch.setattr(host.ledger, "run", orig_ledger_run)
+            bridge.bind_owner_account = orig_bind  # type: ignore[method-assign]
+            bridge.unbind_owner_account = orig_unbind  # type: ignore[method-assign]
+        assert sorted(unbound_calls) == ["qq:comp_m1", "qq:comp_m2"]
     finally:
         await adapter.shutdown()
         await host.shutdown()

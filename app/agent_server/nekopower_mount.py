@@ -1262,6 +1262,19 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
             host = await ready_host()
             return host.channel_adapter
 
+        async def _default_messenger_lanlan() -> str:
+            from utils.config_manager import get_config_manager
+
+            try:
+                _, her_name, *_rest = await get_config_manager().aget_character_data()
+            except Exception as exc:  # noqa: BLE001 - degraded to no default character
+                logger.warning(
+                    "[Agent] reading default character for messenger failed (exc_type=%s)",
+                    type(exc).__name__,
+                )
+                return ""
+            return her_name.strip() if isinstance(her_name, str) else ""
+
         mount.configure(
             enabled=nekopower_on,
             plugins_enabled=_plugins_enabled,
@@ -1284,6 +1297,7 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
             # never imports memory or reads MEMORY_SERVER_PORT directly).
             memory_bridge=HttpMemoryBridge(),
             downlink_pusher=push_messenger_outbound,
+            default_lanlan_provider=_default_messenger_lanlan,
         )
         register_messenger_bridge(resolver=_resolve_messenger_bridge)
         if _unsubscribe is None:
