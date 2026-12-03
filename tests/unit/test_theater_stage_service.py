@@ -519,3 +519,139 @@ def test_missing_music_plugin_marks_music_unavailable(tmp_path):
     assert svc.ace_settings() == {}
     assert svc._music_status()['available'] is False
     assert stage_service.find_music_synth('') == {}
+
+
+# ---------------------------------------------------------------- peer waits and index saving (T5)
+
+def _job(mid, key, want, peers=None):
+    return {'id': mid, 'key': key, 'text': 't', 'want': want, 'peers': peers or {},
+            'state': 'queued', 'notes': [], 'result': {'key': key, 'text': 't'}}
+
+
+def test_background_is_indexed_before_waiting_for_the_peer_music(media, monkeypatch):
+    """B draws the background, A is still making the music: B's background must already be
+    in index.json at the moment B starts waiting (wehos: a paid background must survive the
+    program closing during the wait, which can be 600 s for music + 900 s for the run)."""
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: {'title': 't', 'bg': {}, 'bgm': {}})
+    monkeypatch.setattr(media, '_media_bg', lambda key, card: {'url': '/bg.jpg'})
+    _, music = media.media_start({'text': '教室', 'want': ['bgm']})
+    _, both = media.media_start({'text': '教室', 'want': ['bg', 'bgm']})
+    jobs = media._media_state()['jobs']
+    a, b = jobs[music['media_id']], jobs[both['media_id']]
+    assert b['want'] == ['bg']
+    seen = {}
+
+    def checking_wait(job, poll=1.0):
+        # Look at the on-disk index at the moment the wait begins.
+        with open(media.index_file, 'r', encoding='utf-8') as f:
+            seen['index'] = json.load(f)
+        job['state'] = 'bg'   # stay waiting; the peer never finishes here
+
+    monkeypatch.setattr(media, '_media_take_from_peers', checking_wait)
+    media._media_run(b)
+    entry = seen.get('index', {}).get(b['key'], {})
+    # The background was already committed to index.json when the wait started, so a
+    # program close during that wait (600 s music queue + 900 s run) does not lose it.
+    assert entry.get('bg') == {'url': '/bg.jpg'}, seen
+
+
+def test_background_peer_result_is_visible_before_music_starts(media, monkeypatch):
+    """When the background peer finishes first, the combo job must have result.bg set
+    before _media_bgm runs."""
+    order = []
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: {'title': 't', 'bg': {}, 'bgm': {}})
+
+    def bgm(key, card, secs):
+        order.append(('bgm', dict(job['result']).get('bg')))
+        return {'url': '/m.ogg'}
+
+    monkeypatch.setattr(media, '_media_bgm', bgm)
+    st = media._media_state()
+    peer = _job('md-peer', 'k1', ['bg'], None)
+    peer['state'] = 'done'
+    peer['result']['bg'] = {'url': '/bg-peer.jpg'}
+    st['jobs']['md-peer'] = peer
+    job = _job('md-combo', 'k1', ['bgm'], {'bg': peer})
+    st['jobs']['md-combo'] = job
+    media._media_run(job)
+    assert order and order[0][0] == 'bgm'
+    # The peer's background was copied in before the music call ran.
+    assert order[0][1] == {'url': '/bg-peer.jpg'}
+
+
+def test_failed_background_is_not_saved_again_before_the_wait(media, monkeypatch):
+    """A background that failed carries an error and is not committed; with no peer to wait
+    for there is no reason to save the index a second time before the music starts."""
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: {'title': 't', 'bg': {}, 'bgm': {}})
+    monkeypatch.setattr(media, '_media_bgm', lambda key, card, secs: {'url': '/m.ogg'})
+
+    def failing_bg(key, card):
+        raise RuntimeError('quota exceeded')
+
+    monkeypatch.setattr(media, '_media_bg', failing_bg)
+    calls = []
+    merge = media._media_merge_index
+    monkeypatch.setattr(media, '_media_merge_index', lambda job: calls.append(job['id']) or merge(job))
+    st = media._media_state()
+    job = _job('md-bgfail', 'k1', ['bg', 'bgm'], None)
+    st['jobs'][job['id']] = job
+    media._media_run(job)
+    # Only the final save at the end of the job; nothing was saved purely because a
+    # failed background was mistaken for a finished one.
+    assert calls == ['md-bgfail'], calls
+    assert job['state'] == 'done'
+    assert job['result']['bg']['error']
+    assert media._media_state()['index']['k1'].get('bg') is None
+    assert media._media_state()['index']['k1'].get('bgm') == {'url': '/m.ogg'}
+
+
+def test_peer_wait_is_bounded_by_a_limit(media, monkeypatch, tmp_path):
+    """A peer that never ends must not hang the job forever: the wait gives up at the limit."""
+    monkeypatch.setattr(gen_scene_media, 'PEER_WAIT_LIMIT', 0.05)
+    monkeypatch.setattr(gen_scene_media, '_peer_wait_poll', 0.01)
+    st = media._media_state()
+    peer = _job('md-stuck', 'k1', ['bg'], None)
+    peer['state'] = 'bg'   # never advances
+    st['jobs']['md-stuck'] = peer
+    job = _job('md-wait', 'k1', ['bgm'], {'bg': peer})
+    st['jobs']['md-wait'] = job
+    media._media_take_from_peers(job)
+    # Gave up without hanging; a note explains which kind was skipped.
+    assert any('超时' in n for n in job['notes']), job['notes']
+    assert 'bg' not in job['result']   # the stuck peer contributed nothing
+
+
+def test_dependency_only_job_is_done_only_after_the_index_is_saved(media, monkeypatch):
+    """A want=[] job with peers must commit the copied result to the index before 'done'."""
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: {'title': 't', 'bg': {}, 'bgm': {}})
+    st = media._media_state()
+    pic = _job('md-pic', 'k1', ['bg'], None)
+    pic['state'], pic['result']['bg'] = 'done', {'url': '/bg'}
+    mus = _job('md-mus', 'k1', ['bgm'], None)
+    mus['state'], mus['result']['bgm'] = 'done', {'url': '/bgm'}
+    st['jobs'].update({'md-pic': pic, 'md-mus': mus})
+    job = _job('md-dep', 'k1', [], {'bg': pic, 'bgm': mus})
+    st['jobs']['md-dep'] = job
+    media._media_run(job)
+    assert job['state'] == 'done'
+    assert media._media_state()['index']['k1'].get('bg') == {'url': '/bg'}
+    assert media._media_state()['index']['k1'].get('bgm') == {'url': '/bgm'}
+
+
+def test_dependency_only_job_fails_when_the_index_save_fails(media, monkeypatch):
+    """If the save fails, the dependency-only job stays failed: it must not report done."""
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: {'title': 't', 'bg': {}, 'bgm': {}})
+    st = media._media_state()
+    pic = _job('md-pic', 'k1', ['bg'], None)
+    pic['state'], pic['result']['bg'] = 'done', {'url': '/bg'}
+    st['jobs']['md-pic'] = pic
+    job = _job('md-dep', 'k2', [], {'bg': pic})
+    st['jobs']['md-dep'] = job
+
+    def failing_save():
+        raise OSError('disk full')
+
+    monkeypatch.setattr(media, '_media_save_index', failing_save)
+    media._media_run(job)
+    assert job['state'] == 'failed'
+    assert 'k2' not in media._media_state()['index']

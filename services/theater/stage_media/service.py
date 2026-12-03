@@ -10,8 +10,10 @@ through ``asyncio.to_thread``.
 Model use: the text model is the user's conversation slot (``utils.llm_client``), the
 image model is the one set under the main app's API settings
 (``utils.image_generation``), music comes from the music_synth plugin. Nothing is
-generated until the user agrees once per source (see ``sources.py``). Keys and prompt
-bodies are never logged or returned.
+generated until the user agrees once per source (see ``sources.py``). Keys are never
+logged or returned, and prompt bodies are never returned: they stay in the media index
+(a later regeneration reuses them) but every response that hands a result or an index
+entry to the page is cleaned by ``scene_media._public_media()``.
 
 Data lives under ``theater_root(config_manager) / "stage"``:
   sources.json       the user's source choices
@@ -160,20 +162,31 @@ class StageMediaService(SourcesMixin, SceneMediaMixin, SceneCGMixin, ExprBinding
         gate = self.__dict__.setdefault('_model_gate', threading.BoundedSemaphore(2))
         pace = self.__dict__.setdefault('_model_pace', {'t': 0.0, 'lk': threading.Lock()})
         last_err = None
-        for attempt in range(4):
+        attempts = 4
+        for attempt in range(attempts):
             with gate:
                 with pace['lk']:
-                    wait = pace['t'] + 1.2 - time.time()
+                    # Monotonic time: a system clock that jumps backwards must not turn the
+                    # spacing into a long wait while pace['lk'] is held (every other scene
+                    # card would queue behind it). The 1.2 s spacing itself is unchanged.
+                    now = time.monotonic()
+                    wait = pace['t'] + 1.2 - now
                     if wait > 0:
                         time.sleep(wait)
-                    pace['t'] = time.time()
+                    # The release time, not the time before the sleep: recording the pre-sleep
+                    # reading (while two calls may run together) let the next call start only
+                    # ~0.1 s after this one and lose the 1.2 s spacing.
+                    pace['t'] = time.monotonic()
                 try:
                     return self._call_real_model_raw(messages, **options)
                 except RuntimeError as e:
                     if 'model_http_429' not in str(e):
                         raise
                     last_err = e
-            time.sleep(2.5 * (attempt + 1))
+            # Back off only when another attempt follows: the last failure must return at
+            # once instead of delaying the error (and the caller's own fallback) by 10 s.
+            if attempt < attempts - 1:
+                time.sleep(2.5 * (attempt + 1))
         raise last_err
 
     def _call_real_model_raw(self, messages, **options):

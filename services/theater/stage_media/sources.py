@@ -83,25 +83,33 @@ class SourcesMixin(object):
         return False
 
     def sources_get(self):
+        # Each choice and each availability is read exactly once and the response is
+        # built from that one snapshot: asking source_allows() again could see a later
+        # write and answer e.g. image=api with effective.image=false in the same body.
         p = self._sources_prefs()
+        image_status, music_status = self._image_status(), self._music_status()
         return 200, {'ok': True, 'image': p['image'], 'music': p['music'],
-                     'status': {'image': self._image_status(), 'music': self._music_status()},
-                     'effective': {'image': self.source_allows('image'), 'music': self.source_allows('music')}}
+                     'status': {'image': image_status, 'music': music_status},
+                     'effective': {'image': p['image'] == 'api' and image_status['available'],
+                                   'music': p['music'] == 'plugin' and music_status['available']}}
 
     def sources_put(self, payload):
         payload = payload if isinstance(payload, dict) else {}
-        p = self._sources_prefs()
-        for k, opts in CHOICES.items():
-            v = payload.get(k)
-            if v is not None:
-                if v not in opts:
-                    return 400, {'ok': False, 'reason': 'bad_%s' % k}
-                p[k] = v
+        # The lock covers read → merge → replace: two tabs saving different fields
+        # (one turning images off, one turning music on) must not let the later write
+        # put back what the earlier one removed. Only the fields in this request change.
         prefs_file = self.prefs_file
         with _lock:
+            p = self._sources_prefs()
+            for k, opts in CHOICES.items():
+                v = payload.get(k)
+                if v is not None:
+                    if v not in opts:
+                        return 400, {'ok': False, 'reason': 'bad_%s' % k}
+                    p[k] = v
             os.makedirs(os.path.dirname(prefs_file), exist_ok=True)
             tmp = prefs_file + '.tmp'
             with open(tmp, 'w', encoding='utf-8') as f:
                 json.dump(p, f, ensure_ascii=False)
             os.replace(tmp, prefs_file)
-        return self.sources_get()
+            return self.sources_get()

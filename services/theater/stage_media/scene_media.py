@@ -96,6 +96,33 @@ _IMAGE_GATE = threading.BoundedSemaphore(2)
 # Finished jobs kept for polling: at most this many, and none older than this.
 MAX_FINISHED_JOBS = 200
 FINISHED_JOB_TTL = 30 * 60
+# A job waits for peers making the other kinds. Music can queue for the GPU (up to ~600 s)
+# and then run (up to ~900 s); the wait must still have a ceiling so a stuck peer cannot
+# hang a job forever. On timeout that kind is skipped and a note is recorded.
+PEER_WAIT_LIMIT = 1800
+_peer_wait_poll = 1.0
+
+# Fields the generation models were asked with. They stay in the media index and the
+# job table (a later regeneration reuses them) but are stripped from every response that
+# hands a result or an index entry to the page: keys and prompt bodies are never returned
+# (CodeRabbit 4786109801). Every such response goes through _public_media().
+_PROMPT_FIELDS = ('prompt', 'body')
+
+
+def _public_media(value):
+    """A job result / index entry with every prompt field removed, at any depth.
+
+    Non-dict values (a failed kind, a string) pass through unchanged. Nested kinds lose
+    their own ``prompt`` / ``body`` too: ``result.bg.prompt``, the illustration's
+    ``body``, and the same inside the scene card (``result.card.bg.prompt`` /
+    ``result.card.bgm.prompt``). Only the copy sent to the page is cleaned; the job
+    table and index.json keep their fields.
+    """
+    if isinstance(value, dict):
+        return {k: _public_media(v) for k, v in value.items() if k not in _PROMPT_FIELDS}
+    if isinstance(value, list):
+        return [_public_media(v) for v in value]
+    return value
 
 # System prompt for the scene card. {language} is the user's language for the
 # human-readable fields; prompts for the generation models stay in English.
@@ -530,12 +557,14 @@ class SceneMediaMixin(object):
             if cached:
                 have = [w for w in want if cached.get(w) and cached[w].get('url')]
                 if len(have) == len(want):
-                    return 200, {'ok': True, 'cached': True, 'media_id': None, 'key': key, 'result': cached}
+                    return 200, {'ok': True, 'cached': True, 'media_id': None, 'key': key,
+                                 'result': _public_media(cached)}
                 # Reuse what exists and only fill the gaps; a background that failed
                 # (quota / config) is not retried for 10 minutes.
                 want = [w for w in want if w not in have]
                 if want == ['bg'] and cached.get('bg_failed_at') and time.time() - cached['bg_failed_at'] < 600:
-                    return 200, {'ok': True, 'cached': True, 'media_id': None, 'key': key, 'result': cached}
+                    return 200, {'ok': True, 'cached': True, 'media_id': None, 'key': key,
+                                 'result': _public_media(cached)}
             running = [j for j in st['jobs'].values()
                        if j['key'] == key and j['state'] in ('queued', 'card', 'bg', 'bgm')]
             for j in running:
@@ -567,23 +596,42 @@ class SceneMediaMixin(object):
         if not job:
             return 404, {'ok': False, 'reason': 'media_not_found'}
         return 200, {'ok': True, 'media_id': mid, 'state': job['state'], 'notes': job['notes'][-6:],
-                     'result': job['result'], 'error': job.get('error')}
+                     'result': _public_media(job['result']), 'error': job.get('error')}
 
     def media_list(self):
         st = self._media_state()
-        return 200, {'ok': True, 'items': list(st['index'].values())[-50:]}
+        return 200, {'ok': True, 'items': [_public_media(item) for item in list(st['index'].values())[-50:]]}
 
     # ------------------------------------------------------------ jobs
     def _media_note(self, job, text):
         job['notes'].append('%s %s' % (time.strftime('%H:%M:%S'), text))
         self.log('media %s: %s' % (job['id'], text))
 
-    def _media_run(self, job):
+    def _media_merge_index(self, job):
+        """Merge this job's own results into the index entry and save it.
+
+        Errors are recorded on the entry (a kind whose own result carries an ``error`` is
+        not merged) but are not filtered out of a peer's result here: the caller decides
+        what to keep. A failed save raises, so the caller can mark the job failed.
+        """
         st = self._media_state()
+        with st['lock']:
+            old = st['index'].get(job['key']) or {}
+            merged = dict(old)
+            merged.update({k: v for k, v in job['result'].items()
+                           if not (isinstance(v, dict) and v.get('error'))})
+            merged['updated'] = _now()
+            self._media_commit_index(job['key'], merged)
+
+    def _media_run(self, job):
         try:
             if not job['want'] and job.get('peers'):   # everything asked for is being made by other jobs
                 self._media_take_from_peers(job)
+                # Pure dependency jobs must also go through the shared merge+save path: only
+                # a saved index makes the copied result reusable, else the next request pays again.
+                self._media_merge_index(job)
                 self._media_finish(job, 'done')
+                self._media_note(job, '复用同场景的媒体（已入索引）')
                 return
             job['state'] = 'card'
             card = self._media_card(job['text'], job.get('lang'))
@@ -602,6 +650,17 @@ class SceneMediaMixin(object):
                     job['result']['bg'] = {'error': code, 'why': image_why(code)}
                     job['result']['bg_failed_at'] = time.time()
                     self._media_note(job, '背景失败：%s' % image_why(code)[:80])
+            # Save our own paid work before blocking on a peer: the wait below can be
+            # 600 s (music queue) + 900 s (run), and the program may close meanwhile.
+            # Only the background is checked here: the music has not started yet, and a
+            # background that failed carries an error and must not be committed as a result.
+            if job['result'].get('bg') and not job['result']['bg'].get('error'):
+                self._media_merge_index(job)
+            # If the background is made by a peer, wait for it and copy it in *before* the
+            # music starts, so the curtain shows the picture as soon as it exists.
+            bg_peer = (job.get('peers') or {}).get('bg')
+            if bg_peer is not None and 'bgm' in job['want']:
+                self._media_take_from_peers(job, kinds=('bg',))
             if 'bgm' in job['want']:
                 job['state'] = 'bgm'
                 try:
@@ -611,30 +670,38 @@ class SceneMediaMixin(object):
                 except Exception as e:
                     job['result']['bgm'] = {'error': str(e)[:120]}
                     self._media_note(job, 'BGM 失败：%s' % str(e)[:80])
+            # Wait for any remaining peers, then merge everything and save once more.
             self._media_take_from_peers(job)
-            with st['lock']:
-                old = st['index'].get(job['key']) or {}
-                merged = dict(old)
-                merged.update({k: v for k, v in job['result'].items()
-                               if not (isinstance(v, dict) and v.get('error'))})
-                merged['updated'] = _now()
-                self._media_commit_index(job['key'], merged)
+            self._media_merge_index(job)
             self._media_finish(job, 'done')   # only once the index that makes it reusable is on disk
         except Exception as e:
             job['error'] = str(e)[:160]
             self._media_finish(job, 'failed')
             self._media_note(job, '失败：%s' % str(e)[:100])
 
-    def _media_take_from_peers(self, job, poll=1.0):
+    def _media_take_from_peers(self, job, poll=None, kinds=None, limit=None):
         """Wait for the jobs making this job's other kinds, then copy their results in.
 
         The job keeps reporting the peer's stage meanwhile, so the page keeps polling;
         a peer that ends without that kind leaves it out (the page shows what exists).
+        The wait is bounded by PEER_WAIT_LIMIT: a peer that never ends is skipped with
+        a note, so the job never hangs. ``kinds`` restricts which peers to wait for.
         """
-        for kind, peer in (job.get('peers') or {}).items():
+        limit = PEER_WAIT_LIMIT if limit is None else limit
+        poll = _peer_wait_poll if poll is None else poll
+        peers = job.get('peers') or {}
+        for kind, peer in peers.items():
+            if kinds is not None and kind not in kinds:
+                continue
+            waited = 0.0
             while peer['state'] not in ('done', 'failed'):
+                if waited >= limit:
+                    job['notes'].append('%s 等待同场景的 %s 超时（%d 秒），先用已有的' % (
+                        time.strftime('%H:%M:%S'), kind, int(limit)))
+                    break
                 job['state'] = peer['state'] if peer['state'] in ('card', 'bg', 'bgm') else kind
                 time.sleep(poll)
+                waited += poll
             got = (peer.get('result') or {}).get(kind)
             if got is not None:
                 job['result'][kind] = got
@@ -938,7 +1005,8 @@ class SceneCGMixin(object):
         with st['lock']:
             cached = st['index'].get(key)
             if cached and (cached.get('cg') or {}).get('url'):
-                return 200, {'ok': True, 'cached': True, 'media_id': None, 'key': key, 'result': cached}
+                return 200, {'ok': True, 'cached': True, 'media_id': None, 'key': key,
+                             'result': _public_media(cached)}
             for j in st['jobs'].values():
                 if j['key'] == key and j['state'] in ('queued', 'card', 'cg'):
                     return 200, {'ok': True, 'cached': False, 'media_id': j['id'], 'key': key}
