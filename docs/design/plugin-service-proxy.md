@@ -94,7 +94,7 @@ class MyPlugin(NekoPluginBase):
 
 - 支持同步函数（`def`）与异步函数（`async def`，启动期可用 `await self.config.get(...)` 等）。
 - **依赖边界**：承载 ASGI 应用的 `uvicorn` 由宿主运行环境提供，插件开发者无需在 `pyproject.toml` 声明或 `vendor/` 打包 `uvicorn`；插件自带的 Web 框架（如 `fastapi`、`starlette`、`litestar`）仍按 `pyproject.toml` + `uv.lock` 流程声明与安装。
-- SDK 自动绑定 `127.0.0.1:0` 空闲端口，在外层包裹 `TokenAuthAsgiMiddleware`（校验 `X-Neko-Plugin-Token` 并注入 `root_path = f"/plugin/{plugin_id}/service"`），在 `startup` 阶段等待监听与 lifespan 就绪后通过 `STARTUP_RESULT` 回传 `service_port`；退出阶段优先停止 ASGI 服务（限时 `1.2s`）再执行后续清理。
+- SDK 自动绑定 `127.0.0.1:0` 空闲端口，在外层包裹 `TokenAuthAsgiMiddleware`（常量时间校验 `X-Neko-Plugin-Token` 后，按 ASGI 2.3 / `uvicorn --root-path` 规范原子恢复 `Host`/`scheme` 与 `root_path = "/plugin/{plugin_id}/service"` + `scope["path"]`/`raw_path` 前缀，使路由匹配、`request.url`、`url_for()`、`redirect_slashes` 与 `/docs` 全部对齐公开 URL），在 `startup` 阶段等待监听与 lifespan 就绪后通过 `STARTUP_RESULT` 回传 `service_port`；退出阶段优先停止 ASGI 服务（限时 `1.2s`）再执行后续清理。
 
 ### 4.2 逃生口：`self.service`
 
@@ -111,7 +111,7 @@ class MyPlugin(NekoPluginBase):
 ## 5. 协议、性能与连接池隔离
 
 - **HTTP/1.1 全双工流式**：
-  - `GET/HEAD /plugin/{plugin_id}/service` 无尾部斜杠时返回相对 `307` 重定向至 `/plugin/{plugin_id}/service/`（保留 query string），使相对资源路径固定按 `/plugin/{plugin_id}/service/` 目录解析；
+  - `GET/HEAD /plugin/{plugin_id}/service` 无尾部斜杠时返回站内路径 `307` 重定向至 `/plugin/{plugin_id}/service/`（保留 query string），使相对资源路径固定按 `/plugin/{plugin_id}/service/` 目录解析；
   - 上行大请求体经 `request.stream()` 流式转发，不在宿主整包缓冲（并对分块间停滞施加空闲超时）；
   - 下行经 `client.send(req, stream=True)` + `StreamingResponse` 分块透传（非 SSE 流式响应分块读取受 60s `DEFAULT_READ_TIMEOUT` 空闲超时保护），无损保留 `Range` / `206 Partial Content`、`ETag` / `304`、`HEAD`（只传响应头并立即关闭上游）。
 - **SSE (`text/event-stream`)**：
@@ -141,12 +141,12 @@ class MyPlugin(NekoPluginBase):
    - **请求侧剥离**：RFC 9110 hop-by-hop 头、`Host`、`Accept-Encoding`（环回明文免除二次解压错位）、以及宿主/外置网关凭据头（`Cookie`、`Authorization`、`X-CSRF-Token`、`Forwarded`、`X-Real-IP`、`X-Forwarded-*`、`X-Neko-Plugin-Token`）。同时注入内层 `X-Neko-Plugin-Token` 与 `X-Forwarded-Proto/Host/Prefix`。
    - **响应侧剥离**：hop-by-hop 头与 `Set-Cookie`（防止覆盖同源宿主 Cookie）；补 `X-Content-Type-Options: nosniff`。
 3. **重定向 `Location` 重写**：
-   - 将指向 `http://127.0.0.1:<port>`、`http://localhost:<port>` 的本地地址及插件相对重定向（含仅 `#fragment` 保留原 query）映射为 `/plugin/{plugin_id}/service...`；**外部重定向（如 OAuth 登录跳转）原样透传**。
+   - 将指向 `http://127.0.0.1:<port>`、`https://localhost:<port>`、`//127.0.0.1:<port>` 等本地上游地址及未带插件命名空间前缀的相对重定向（含仅 `#fragment` 保留原 query）映射为 `/plugin/{plugin_id}/service...`；对已显式指向 `/plugin/{plugin_id}/...`（如 `/service/` 或 `/ui/`）的站内路径免除重复加前缀，**外部重定向（如 OAuth 登录跳转）原样透传**。前端辅助脚本 `/plugin-ui-sdk/service.js` 保持透明 `RequestInit` 包装，仅在同源写请求上附加 `X-CSRF-Token`，不篡改调用方的 `mode` / `redirect` 选项。
 4. **内层实例隔离**：
    - 每次启动签发 32 字节随机 `service_token`；子进程 `@service.asgi()` 默认校验 `X-Neko-Plugin-Token`，未携带或错误一律 `403` / WS `4403`，避免同机其他页面/进程绕过宿主直连内部端口。
 
 ### 6.2 权限系统接入（复用 `system.network:listen`）
 
 - 继续使用权限目录中已有的 **`system.network:listen`**（`TIER_LOW`、8 语言 UI 文案齐全）。
-- `PRIVACY_GROUPS` 中 `"listen"` 分组标记 `partial_block = True`：表示通过宿主反代暴露的服务受权限拦截（当状态为 `denied` 且未关闭全局权限检查时，子进程不启动 ASGI 服务、宿主反代直接返回 `403 PLUGIN_PERMISSION_DENIED` 并立刻切断既有长连接），而插件自行裸开 `socket` 端口仍按既有机制仅做静态披露。
+- `PRIVACY_GROUPS` 中 `"listen"` 分组标记 `partial_block = True`：表示通过宿主反代暴露的服务受权限拦截（当状态为 `denied` 或权限存储读取失败时，反代层采用无状态 **fail-closed** 策略直接返回 `403 PLUGIN_PERMISSION_DENIED` 并立即切断既有 SSE/WebSocket 长连接；区别于在主事件循环做非阻断观察审计的 `capability_gate`，反代作为真实拦截边界运行在工作线程，不做退避旧缓存放行，确保吊销权限零窗口生效），而插件自行裸开 `socket` 端口仍按既有机制仅做静态披露。
 - `capability_analysis.py` 静态扫描同步识别 `@service.asgi`、`service.bind_port` 与 `[plugin.service] enabled = true`。

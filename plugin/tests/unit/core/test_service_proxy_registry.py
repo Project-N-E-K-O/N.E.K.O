@@ -78,10 +78,18 @@ async def test_registry_stream_slot_cap_and_cancellation() -> None:
         overflow = asyncio.create_task(asyncio.sleep(60), name="overflow")
         tasks.append(overflow)
         assert reg.acquire_stream_slot(grant, overflow) is False
+        assert reg.acquire_stream_slot_status(grant, overflow) == "limit"
 
         # Releasing one slot frees capacity.
         reg.release_stream_slot(grant, tasks[0])
         assert reg.acquire_stream_slot(grant, overflow) is True
+
+        # Unbound or revoked grants report 'inactive' rather than 'limit'.
+        probe = asyncio.create_task(asyncio.sleep(60), name="probe")
+        tasks.append(probe)
+        reg.unbind_port("stream_demo", tok)
+        assert reg.acquire_stream_slot_status(grant, probe) == "inactive"
+        reg.bind_port("stream_demo", tok, 9123)
 
         # cancel_active_streams cancels tasks without revoking the grant.
         reg.cancel_active_streams("stream_demo")

@@ -1,6 +1,6 @@
 import { fileURLToPath, URL } from 'node:url'
 
-import { defineConfig } from 'vite'
+import { defineConfig, type ProxyOptions } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import vueDevTools from 'vite-plugin-vue-devtools'
 import Components from 'unplugin-vue-components/vite'
@@ -20,6 +20,39 @@ try {
 } catch {
   // 解析失败，假定为本地
   PROXY_TARGET_HOSTNAME = 'localhost'
+}
+
+function rewriteSameOriginProxyHeader(
+  proxyReq: { setHeader: (name: string, value: string) => void },
+  req: { headers: { origin?: string | string[]; host?: string } },
+): void {
+  const rawOrigin = Array.isArray(req.headers.origin)
+    ? req.headers.origin[0]
+    : req.headers.origin
+  if (!rawOrigin || !req.headers.host) return
+  let sameOrigin = false
+  try {
+    const parsedOrigin = new URL(rawOrigin)
+    sameOrigin =
+      (parsedOrigin.protocol === 'http:' || parsedOrigin.protocol === 'https:') &&
+      parsedOrigin.host === req.headers.host
+  } catch {
+    sameOrigin = false
+  }
+  if (sameOrigin) proxyReq.setHeader('origin', BACKEND_ORIGIN)
+}
+
+type ViteProxyServer = Parameters<NonNullable<ProxyOptions['configure']>>[0]
+
+function attachSameOriginProxy(proxy: ViteProxyServer, includeWs: boolean): void {
+  proxy.on('proxyReq', (proxyReq, req) => {
+    rewriteSameOriginProxyHeader(proxyReq, req)
+  })
+  if (includeWs) {
+    proxy.on('proxyReqWs', (proxyReq, req) => {
+      rewriteSameOriginProxyHeader(proxyReq, req)
+    })
+  }
 }
 
 // 组件测试普遍用 `app.component('el-tabs', stub)` 之类的全局桩替掉 Element Plus，
@@ -106,7 +139,13 @@ export default defineConfig({
         target: BACKEND_TARGET,
         changeOrigin: true,
         secure: false,
-        ws: true
+        ws: true,
+        // Match the /market/ policy: rewrite Origin on HTTP & WS upgrades only
+        // when the request came same-origin from this Vite dev server, keeping
+        // cross-origin / null-origin rejections intact on the backend.
+        configure: (proxy) => {
+          attachSameOriginProxy(proxy, true)
+        },
       },
       '^/plugin-consent(?:/.*)?(?:\\?.*)?$': {
         target: BACKEND_TARGET,
@@ -129,17 +168,7 @@ export default defineConfig({
         // own requests are rewritten: one another local site sends here
         // cross-origin keeps its Origin and is refused by the backend.
         configure: (proxy) => {
-          proxy.on('proxyReq', (proxyReq, req) => {
-            const origin = req.headers.origin
-            if (!origin) return
-            let sameOrigin = false
-            try {
-              sameOrigin = new URL(origin).host === req.headers.host
-            } catch {
-              sameOrigin = false
-            }
-            if (sameOrigin) proxyReq.setHeader('origin', BACKEND_ORIGIN)
-          })
+          attachSameOriginProxy(proxy, false)
         },
       },
       // 只代理精确匹配 /plugins 的 API 请求（不带路径参数）

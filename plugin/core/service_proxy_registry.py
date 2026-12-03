@@ -313,16 +313,25 @@ class PluginServiceRegistry:
             _schedule_client_close(stale_client, stale_loop)
         return client
 
-    def acquire_stream_slot(self, grant: ServiceGrant, task: asyncio.Task) -> bool:
-        """Track a long-lived SSE or WebSocket task within per-plugin concurrency bounds."""
+    def is_current_token(self, plugin_id: str, token: str) -> bool:
+        """Return whether ``token`` matches the currently active grant for ``plugin_id``."""
         with self._lock:
-            if self._grants.get(grant.token) is not grant:
-                return False
+            return bool(token) and self._plugin_tokens.get(plugin_id) == token
+
+    def acquire_stream_slot_status(self, grant: ServiceGrant, task: asyncio.Task) -> str:
+        """Acquire a stream slot, distinguishing ``'ok'``, ``'inactive'``, and ``'limit'``."""
+        with self._lock:
+            if self._grants.get(grant.token) is not grant or grant.port is None:
+                return "inactive"
             grant.active_streams = {t for t in grant.active_streams if not t.done()}
             if len(grant.active_streams) >= MAX_STREAMS_PER_PLUGIN:
-                return False
+                return "limit"
             grant.active_streams.add(task)
-            return True
+            return "ok"
+
+    def acquire_stream_slot(self, grant: ServiceGrant, task: asyncio.Task) -> bool:
+        """Track a long-lived SSE or WebSocket task within per-plugin concurrency bounds."""
+        return self.acquire_stream_slot_status(grant, task) == "ok"
 
     def release_stream_slot(self, grant: ServiceGrant, task: asyncio.Task) -> None:
         with self._lock:

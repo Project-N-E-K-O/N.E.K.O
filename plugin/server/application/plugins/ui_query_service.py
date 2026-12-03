@@ -190,21 +190,14 @@ def _has_static_ui_from_meta(plugin_meta: Mapping[str, object]) -> bool:
 
 
 def _service_enabled_from_meta(plugin_meta: Mapping[str, object]) -> bool:
+    # Design decision: PluginRegistryService / plugin.core.registry already
+    # normalizes [plugin.service] into plugin_meta["service"] (None when omitted).
+    # Never fall back to reading plugin.toml synchronously from disk here — doing
+    # so would violate the packaged-metadata / non-blocking refresh invariants on
+    # every plugin that omits [plugin.service].
     service_obj = plugin_meta.get("service")
     if isinstance(service_obj, Mapping):
         return _to_bool(service_obj.get("enabled"), default=False)
-    config_path_obj = plugin_meta.get("config_path")
-    if isinstance(config_path_obj, str) and config_path_obj:
-        try:
-            import tomllib
-
-            data = tomllib.loads(Path(config_path_obj).read_text(encoding="utf-8"))
-            plugin_sec = data.get("plugin")
-            svc = plugin_sec.get("service") if isinstance(plugin_sec, Mapping) else None
-            if isinstance(svc, Mapping):
-                return _to_bool(svc.get("enabled"), default=False)
-        except Exception:
-            pass
     return False
 
 

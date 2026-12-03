@@ -187,8 +187,25 @@ class TokenAuthAsgiMiddleware:
                 updated_scope["scheme"] = forwarded_proto
             elif scope_type == "websocket" and forwarded_proto in {"http", "https", "ws", "wss"}:
                 updated_scope["scheme"] = "wss" if forwarded_proto in {"https", "wss"} else "ws"
+        # Design decision (complete ASGI mount contract, matching `uvicorn --root-path`):
+        # Once X-Neko-Plugin-Token proves the request came from N.E.K.O's prefix-stripping
+        # reverse proxy, `Host`/`scheme` and `root_path` + `path` (`raw_path`) must be
+        # restored together as one atomic unit. Setting `root_path` without prepending it
+        # to `scope["path"]` violates the ASGI 2.3 HTTP/WS scope invariant, causing
+        # Starlette/FastAPI `request.url` and `redirect_slashes` (307) to drop the mount
+        # prefix while `url_for()` includes it. With both populated, ASGI routers strip
+        # `root_path` for route matching while `request.url`, `url_for()`, `redirect_slashes`,
+        # and OpenAPI `/docs` all agree on the canonical public URL.
         if self._root_path and not str(scope.get("root_path") or ""):
             updated_scope["root_path"] = self._root_path
+            orig_path = str(scope.get("path") or "/")
+            norm_path = orig_path if orig_path.startswith("/") else f"/{orig_path}"
+            updated_scope["path"] = f"{self._root_path}{norm_path}"
+            raw_path = scope.get("raw_path")
+            if isinstance(raw_path, (bytes, bytearray)):
+                raw_bytes = bytes(raw_path)
+                norm_raw = raw_bytes if raw_bytes.startswith(b"/") else b"/" + raw_bytes
+                updated_scope["raw_path"] = self._root_path.encode("utf-8") + norm_raw
 
         await self._app(updated_scope, receive, send)
 
@@ -482,11 +499,13 @@ class PluginServiceFacade:
             old_server = self._managed_server
             self._managed_server = None
             self._bound_port = port
+            if old_server is not None:
+                self._unstopped_server = old_server
         if old_server is not None:
-            if not old_server.stop():
+            if old_server.stop() or not old_server.is_alive():
                 with self._lock:
-                    if old_server.is_alive():
-                        self._unstopped_server = old_server
+                    if self._unstopped_server is old_server:
+                        self._unstopped_server = None
         self._publish_current_port()
 
     def _permission_denied(self) -> bool:
@@ -587,10 +606,12 @@ class PluginServiceFacade:
             self._managed_server = None
             if server is not None:
                 self._bound_port = None
+                self._unstopped_server = server
         if server is not None:
-            if not server.stop(timeout=timeout) and server.is_alive():
+            if server.stop(timeout=timeout) or not server.is_alive():
                 with self._lock:
-                    self._unstopped_server = server
+                    if self._unstopped_server is server:
+                        self._unstopped_server = None
 
     async def _sync_permission_state(self) -> None:
         if not self.enabled:

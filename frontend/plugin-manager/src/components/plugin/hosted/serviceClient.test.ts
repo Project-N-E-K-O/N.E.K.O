@@ -36,13 +36,25 @@ function loadServiceClient(
 }
 
 describe('static/plugin-ui-sdk/service.js', () => {
-  it('reads data.csrf_token and injects X-CSRF-Token + mode=same-origin only for same-origin mutating requests', async () => {
-    const calls: Array<{ url: string; method: string; csrfHeader: string | null; mode: RequestMode | undefined }> = []
+  it('reads data.csrf_token, injects X-CSRF-Token only for same-origin mutating requests, and preserves caller RequestInit', async () => {
+    const calls: Array<{
+      url: string
+      method: string
+      csrfHeader: string | null
+      mode: RequestMode | undefined
+      redirect: RequestRedirect | undefined
+    }> = []
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = input instanceof Request ? input.url : String(input)
       const method = (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase()
       const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined))
-      calls.push({ url, method, csrfHeader: headers.get('X-CSRF-Token'), mode: init?.mode })
+      calls.push({
+        url,
+        method,
+        csrfHeader: headers.get('X-CSRF-Token'),
+        mode: init?.mode,
+        redirect: init?.redirect,
+      })
       if (url === 'http://127.0.0.1:48911/security/csrf-token') {
         return new Response(JSON.stringify({ csrf_token: 'tok-from-host' }), {
           status: 200,
@@ -60,17 +72,25 @@ describe('static/plugin-ui-sdk/service.js', () => {
     await NekoPluginService.fetch('/plugin/demo/service/items', { method: 'OPTIONS' })
     expect(calls.every((c) => c.csrfHeader === null && c.mode === undefined)).toBe(true)
 
-    // Mutating same-origin requests fetch csrf_token and attach X-CSRF-Token + same-origin mode
+    // Mutating same-origin requests fetch csrf_token and attach X-CSRF-Token without clobbering RequestInit
     await NekoPluginService.fetch('/plugin/demo/service/items', { method: 'POST', body: '{}' })
-    await NekoPluginService.fetch('http://127.0.0.1:48911/plugin/demo/service/items/1', { method: 'PATCH', body: '{}' })
+    await NekoPluginService.fetch('http://127.0.0.1:48911/plugin/demo/service/items/1', {
+      method: 'PATCH',
+      body: '{}',
+      mode: 'cors',
+      redirect: 'manual',
+    })
     expect(calls.filter((c) => c.url === 'http://127.0.0.1:48911/security/csrf-token')).toHaveLength(1)
     const postCall = calls.find((c) => c.method === 'POST')
     expect(postCall?.csrfHeader).toBe('tok-from-host')
-    expect(postCall?.mode).toBe('same-origin')
+    expect(postCall?.mode).toBeUndefined()
     expect(postCall?.url).toBe('http://127.0.0.1:48911/plugin/demo/service/items')
-    expect(calls.find((c) => c.method === 'PATCH')?.csrfHeader).toBe('tok-from-host')
+    const patchCall = calls.find((c) => c.method === 'PATCH')
+    expect(patchCall?.csrfHeader).toBe('tok-from-host')
+    expect(patchCall?.mode).toBe('cors')
+    expect(patchCall?.redirect).toBe('manual')
 
-    // Cross-origin POST must NEVER receive host CSRF token or same-origin mode override
+    // Cross-origin POST must NEVER receive host CSRF token
     await NekoPluginService.fetch('https://evil.example/collect', { method: 'POST', body: '{}' })
     const crossCall = calls.find((c) => c.url === 'https://evil.example/collect')
     expect(crossCall?.csrfHeader).toBeNull()

@@ -1108,9 +1108,15 @@ class PluginCommunicationResourceManager:
             if plugin_service_registry.bind_port(plugin_id, token, port):
                 self._last_service_port_update_token = token
                 self.logger.info("Bound local service port {} for plugin {}", port, plugin_id)
+            elif plugin_service_registry.is_current_token(plugin_id, token):
+                self.logger.warning(
+                    "Rejected SERVICE_PORT_UPDATE for plugin {} on reserved host port {}",
+                    plugin_id,
+                    port,
+                )
             else:
                 self.logger.debug(
-                    "SERVICE_PORT_UPDATE rejected for plugin {} (stale token or reserved port {})",
+                    "Ignoring stale SERVICE_PORT_UPDATE for plugin {} (port {})",
                     plugin_id,
                     port,
                 )

@@ -155,9 +155,15 @@
     var token = await fetchCsrfToken(false);
     var headers = new Headers(options.headers || (target.isRequest ? input.headers : undefined));
     if (token) {
+      // Design decision: keep NekoPluginService.fetch as a transparent RequestInit
+      // wrapper (never clobber caller `options.mode` or `options.redirect`).
+      // 1. Browser Fetch (WHATWG Fetch §4.4) already enforces a CORS preflight before
+      //    any cross-origin redirect can carry the non-safelisted `X-CSRF-Token` header,
+      //    and same-origin scripts already have direct access to `getCsrfToken()`.
+      // 2. Forcing `mode = 'same-origin'` breaks legitimate external redirects (e.g.
+      //    OAuth flows documented in plugin-service-proxy.md §6.1) and overrides
+      //    explicit caller options such as `redirect: 'manual'`.
       headers.set('X-CSRF-Token', token);
-      // Prevent cross-origin redirects from forwarding the host X-CSRF-Token header.
-      options.mode = 'same-origin';
     }
     options.headers = headers;
 
@@ -171,7 +177,6 @@
       var retryOptions = Object.assign({}, options, { headers: retryHeaders });
       if (refreshed) {
         retryHeaders.set('X-CSRF-Token', refreshed);
-        retryOptions.mode = 'same-origin';
       } else {
         retryHeaders.delete('X-CSRF-Token');
       }

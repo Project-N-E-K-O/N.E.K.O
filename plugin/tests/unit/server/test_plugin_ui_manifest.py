@@ -476,3 +476,15 @@ def test_build_surfaces_sync_resolves_service_mode_urls_and_requires_service_ena
     surfaces_off, warnings_off = _build_surfaces_sync("demo", meta_disabled)
     assert all(s["available"] is False for s in surfaces_off)
     assert any(w.get("code") == "service_not_enabled" for w in warnings_off)
+
+    # Even if plugin.toml on disk were mutated to enabled=true, None in pre-parsed
+    # registry metadata means [plugin.service] was omitted and must NOT trigger sync disk I/O.
+    config_path.write_text("[plugin]\nid='demo'\n[plugin.service]\nenabled = true\n", encoding="utf-8")
+    meta_none = {
+        "id": "demo",
+        "config_path": str(config_path),
+        "plugin_ui": plugin_ui,
+        "service": None,
+    }
+    surfaces_none, _ = _build_surfaces_sync("demo", meta_none)
+    assert all(s["available"] is False for s in surfaces_none)

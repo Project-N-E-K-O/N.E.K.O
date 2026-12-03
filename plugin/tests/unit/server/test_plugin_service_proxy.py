@@ -98,6 +98,10 @@ def _make_upstream_app(*, port_holder: dict[str, int]) -> FastAPI:
     async def redirect_url_for(request: Request):
         return RedirectResponse(url=str(request.url_for("range_endpoint")), status_code=302)
 
+    @app.get("/slash-items/")
+    async def slash_items(request: Request):
+        return {"url": str(request.url), "url_for": str(request.url_for("slash_items"))}
+
     @app.get("/no-content")
     async def no_content():
         return Response(status_code=204)
@@ -180,7 +184,6 @@ def live_service(monkeypatch: pytest.MonkeyPatch):
             False,
         ),
     )
-    proxy_module._permission_read_failed_at = -proxy_module._PERMISSION_READ_RETRY_SECONDS
 
     try:
         yield {
@@ -190,7 +193,6 @@ def live_service(monkeypatch: pytest.MonkeyPatch):
             "permission_state": permission_state,
         }
     finally:
-        proxy_module._permission_read_failed_at = -proxy_module._PERMISSION_READ_RETRY_SECONDS
         plugin_service_registry.revoke(token)
         server.stop()
 
@@ -248,7 +250,7 @@ def test_http_forwarding_streaming_range_etag_head_headers_and_redirects(live_se
         r_root = client.get("/plugin/demo/service?foo=bar", headers=headers)
         assert r_root.status_code == 200
         assert r_root.json() == {
-            "path": "/",
+            "path": "/plugin/demo/service/",
             "query": "foo=bar",
             "root_path": "/plugin/demo/service",
             "prefix": "/plugin/demo/service",
@@ -263,7 +265,18 @@ def test_http_forwarding_streaming_range_etag_head_headers_and_redirects(live_se
 
         r_slash = client.get("/plugin/demo/service/", headers=headers, follow_redirects=False)
         assert r_slash.status_code == 200
-        assert r_slash.json()["path"] == "/"
+        assert r_slash.json()["path"] == "/plugin/demo/service/"
+
+        # FastAPI redirect_slashes (/slash-items -> /slash-items/) preserves /plugin/demo/service prefix under X-Forwarded-Host.
+        r_auto_slash = client.get("/plugin/demo/service/slash-items", headers=headers, follow_redirects=False)
+        assert r_auto_slash.status_code == 307
+        assert r_auto_slash.headers.get("location") == f"{origin}/plugin/demo/service/slash-items/"
+        r_auto_slash_ok = client.get("/plugin/demo/service/slash-items/", headers=headers, follow_redirects=False)
+        assert r_auto_slash_ok.status_code == 200
+        assert r_auto_slash_ok.json() == {
+            "url": f"{origin}/plugin/demo/service/slash-items/",
+            "url_for": f"{origin}/plugin/demo/service/slash-items/",
+        }
 
         # Streaming POST body + response header preservation + Set-Cookie stripping.
         r_post = client.post("/plugin/demo/service/echo", content=b"stream-payload", headers=headers)
@@ -320,7 +333,7 @@ def test_http_forwarding_streaming_range_etag_head_headers_and_redirects(live_se
 
         r_empty_seg = client.get("/plugin/demo/service/reports//daily", headers=headers)
         assert r_empty_seg.status_code == 200
-        assert r_empty_seg.json()["raw_path"] == "/reports//daily"
+        assert r_empty_seg.json()["raw_path"] == "/plugin/demo/service/reports//daily"
 
         r_spoof = client.get("/plugin/demo/service/spoof-csrf-trailer", headers=headers)
         assert r_spoof.status_code == 403
@@ -815,71 +828,62 @@ async def test_trailing_empty_segment_redirect_base_query_port_and_stalled_uploa
         plugin_service_registry.revoke(tok_stall)
 
 
-def test_permission_read_fallback_backoff_and_remote_bare_read_guard(
+def test_permission_read_fail_closed_immediate_revocation_and_remote_bare_read_guard(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from types import SimpleNamespace
     from plugin.server.application.plugins import permission_service
 
-    proxy_module._permission_read_failed_at = -proxy_module._PERMISSION_READ_RETRY_SECONDS
     monkeypatch.setattr("plugin.core.capability_policy.checks_disabled", lambda: False)
     permission_service.forget_remembered_permissions("cold_plug")
     permission_service.forget_remembered_permissions("warm_plug")
-    permission_service.forget_remembered_permissions("denied_plug")
 
-    calls: list[tuple[str, bool]] = []
-    orig_resolved = permission_service.resolved_states
+    state_by_plugin: dict[str, str | Exception] = {
+        "cold_plug": RuntimeError("disk locked"),
+        "warm_plug": RuntimeError("disk locked"),
+    }
 
-    def _spy_resolved(pid: str, *, read: bool = True):
-        calls.append((pid, read))
-        return orig_resolved(pid, read=read)
+    def _mock_record(pid: str):
+        val = state_by_plugin[pid]
+        if isinstance(val, Exception):
+            raise val
+        return {"permissions": {LISTEN_PERMISSION: {"state": val}}}
 
-    def _failing_record(_plugin_id: str):
-        raise RuntimeError("disk locked")
-
-    monkeypatch.setattr(permission_service, "permission_record", _failing_record)
-    monkeypatch.setattr(permission_service, "resolved_states", _spy_resolved)
+    monkeypatch.setattr(permission_service, "permission_record", _mock_record)
     try:
-        # 1. Cold-start read failure remains fail-closed when no path has cached a record.
-        assert permission_service.has_cached_record("cold_plug") is False
-        assert proxy_module._is_listen_permission_denied("cold_plug") is True
-        # Immediate repeat backs off (`read=False`).
-        assert proxy_module._is_listen_permission_denied("cold_plug") is True
-        assert calls[-1] == ("cold_plug", False)
-
-        # 2. Record populated by another host path (e.g. capability_gate) allows fallback even on 1st proxy hit.
-        proxy_module._permission_read_failed_at = -proxy_module._PERMISSION_READ_RETRY_SECONDS
+        # 1. Store read failure ALWAYS fails closed on the enforcing proxy boundary,
+        #    even when permission_service previously remembered a granted record.
         with permission_service._snapshot_lock:
             permission_service._remember(
                 "warm_plug",
                 1,
                 {"permissions": {LISTEN_PERMISSION: {"state": "granted"}}},
             )
-        assert permission_service.has_cached_record("warm_plug") is True
-        assert proxy_module._is_listen_permission_denied("warm_plug") is False
-        calls.clear()
-        assert proxy_module._is_listen_permission_denied("warm_plug") is False
-        assert calls == [("warm_plug", False)]
-
-        # 3. Invalidating the remembered record drops back to fail-closed on read failure.
-        permission_service.forget_remembered_permissions("warm_plug")
-        assert permission_service.has_cached_record("warm_plug") is False
+        assert proxy_module._is_listen_permission_denied("cold_plug") is True
         assert proxy_module._is_listen_permission_denied("warm_plug") is True
 
-        # 4. Cached denied state stays denied during transient read failure.
-        proxy_module._permission_read_failed_at = -proxy_module._PERMISSION_READ_RETRY_SECONDS
-        with permission_service._snapshot_lock:
-            permission_service._remember(
-                "denied_plug",
-                1,
-                {"permissions": {LISTEN_PERMISSION: {"state": "denied"}}},
-            )
-        assert proxy_module._is_listen_permission_denied("denied_plug") is True
+        # 2. Immediately after a read failure (zero backoff window), revoking
+        #    system.network:listen cancels active streams on the spot.
+        tok = plugin_service_registry.issue("warm_plug", lambda: True)
+        cancelled: list[str] = []
+        monkeypatch.setattr(
+            plugin_service_registry,
+            "cancel_active_streams",
+            lambda pid: cancelled.append(pid),
+        )
+        try:
+            state_by_plugin["warm_plug"] = "granted"
+            assert proxy_module._is_listen_permission_denied("warm_plug") is False
+            # Trigger a transient failure on another plugin, then immediately revoke warm_plug.
+            assert proxy_module._is_listen_permission_denied("cold_plug") is True
+            state_by_plugin["warm_plug"] = "denied"
+            proxy_module._apply_permission_change_sync(frozenset({"warm_plug"}))
+            assert cancelled == ["warm_plug"]
+        finally:
+            plugin_service_registry.revoke(tok)
     finally:
         permission_service.forget_remembered_permissions("cold_plug")
         permission_service.forget_remembered_permissions("warm_plug")
-        permission_service.forget_remembered_permissions("denied_plug")
-        proxy_module._permission_read_failed_at = -proxy_module._PERMISSION_READ_RETRY_SECONDS
 
     # Remote non-local read without Origin/Sec-Fetch-Site/Referer/instance_identity is rejected (403).
     remote_req = SimpleNamespace(
@@ -893,7 +897,7 @@ def test_permission_read_fallback_backoff_and_remote_bare_read_guard(
     assert exc_info.value.headers["X-Error-Code"] == "origin_not_allowed"
 
 
-def test_rewrite_location_header_supports_https_loopback_and_default_ports() -> None:
+def test_rewrite_location_header_supports_https_protocol_relative_and_sibling_namespace() -> None:
     assert (
         proxy_module._rewrite_location_header(
             "https://127.0.0.1:5005/next?step=2#done",
@@ -901,6 +905,30 @@ def test_rewrite_location_header_supports_https_loopback_and_default_ports() -> 
             upstream_port=5005,
         )
         == "/plugin/demo/service/next?step=2#done"
+    )
+    assert (
+        proxy_module._rewrite_location_header(
+            "//127.0.0.1:5005/login?from=proto_rel",
+            plugin_id="demo",
+            upstream_port=5005,
+        )
+        == "/plugin/demo/service/login?from=proto_rel"
+    )
+    assert (
+        proxy_module._rewrite_location_header(
+            "//cdn.example.com/assets/app.js",
+            plugin_id="demo",
+            upstream_port=5005,
+        )
+        == "//cdn.example.com/assets/app.js"
+    )
+    assert (
+        proxy_module._rewrite_location_header(
+            "/plugin/demo/ui/done.html?ok=1",
+            plugin_id="demo",
+            upstream_port=5005,
+        )
+        == "/plugin/demo/ui/done.html?ok=1"
     )
     assert (
         proxy_module._rewrite_location_header(

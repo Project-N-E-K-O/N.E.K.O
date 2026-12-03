@@ -109,11 +109,25 @@ async def test_token_auth_asgi_middleware_websocket_rejects_bad_token() -> None:
 
 
 @pytest.mark.asyncio
-async def test_token_auth_asgi_middleware_restores_forwarded_host_and_scheme() -> None:
+async def test_token_auth_asgi_middleware_restores_forwarded_host_scheme_and_mount_path() -> None:
     async def target(request):
-        return JSONResponse({"url": str(request.url_for("target"))})
+        return JSONResponse({
+            "request_url": str(request.url),
+            "url": str(request.url_for("target")),
+        })
 
-    app = Starlette(routes=[Route("/target", target, name="target", methods=["GET"])])
+    async def items(request):
+        return JSONResponse({
+            "request_url": str(request.url),
+            "url_for": str(request.url_for("items")),
+        })
+
+    app = Starlette(
+        routes=[
+            Route("/target", target, name="target", methods=["GET"]),
+            Route("/items/", items, name="items", methods=["GET"]),
+        ]
+    )
     wrapped = TokenAuthAsgiMiddleware(
         app,
         expected_token="secret-fwd",
@@ -131,7 +145,36 @@ async def test_token_auth_asgi_middleware_restores_forwarded_host_and_scheme() -
             },
         )
         assert ok.status_code == 200
-        assert ok.json()["url"] == "https://neko.example.com:8443/plugin/demo/service/target"
+        assert ok.json() == {
+            "request_url": "https://neko.example.com:8443/plugin/demo/service/target",
+            "url": "https://neko.example.com:8443/plugin/demo/service/target",
+        }
+
+        # Starlette redirect_slashes (/items -> /items/) preserves the full /plugin/demo/service prefix.
+        slash_redirect = await client.get(
+            "/items",
+            headers={
+                SERVICE_TOKEN_HEADER: "secret-fwd",
+                "X-Forwarded-Host": "neko.example.com:8443",
+                "X-Forwarded-Proto": "https",
+            },
+        )
+        assert slash_redirect.status_code == 307
+        assert slash_redirect.headers["location"] == "https://neko.example.com:8443/plugin/demo/service/items/"
+
+        items_ok = await client.get(
+            "/items/",
+            headers={
+                SERVICE_TOKEN_HEADER: "secret-fwd",
+                "X-Forwarded-Host": "neko.example.com:8443",
+                "X-Forwarded-Proto": "https",
+            },
+        )
+        assert items_ok.status_code == 200
+        assert items_ok.json() == {
+            "request_url": "https://neko.example.com:8443/plugin/demo/service/items/",
+            "url_for": "https://neko.example.com:8443/plugin/demo/service/items/",
+        }
 
         for bad_host in ("evil.com/path", "user@evil.com", "bad host", "bad.host:99999"):
             bad = await client.get(
@@ -167,6 +210,7 @@ async def test_token_auth_asgi_middleware_restores_forwarded_host_and_scheme() -
             "type": "websocket",
             "scheme": "ws",
             "path": "/ws",
+            "raw_path": b"/ws",
             "headers": [
                 (b"host", b"127.0.0.1:50001"),
                 (b"x-neko-plugin-token", b"secret-fwd"),
@@ -179,6 +223,9 @@ async def test_token_auth_asgi_middleware_restores_forwarded_host_and_scheme() -
     )
     assert len(seen_ws_scopes) == 1
     assert seen_ws_scopes[0]["scheme"] == "wss"
+    assert seen_ws_scopes[0]["root_path"] == "/plugin/demo/service"
+    assert seen_ws_scopes[0]["path"] == "/plugin/demo/service/ws"
+    assert seen_ws_scopes[0]["raw_path"] == b"/plugin/demo/service/ws"
     ws_headers = dict(seen_ws_scopes[0]["headers"])
     assert ws_headers[b"host"] == b"neko.example.com:8443"
     assert b"x-neko-plugin-token" not in ws_headers
@@ -205,7 +252,7 @@ async def test_managed_asgi_server_starts_serves_and_stops() -> None:
             assert ok.status_code == 200
             assert ok.json() == {
                 "root_path": "/plugin/demo_plugin/service",
-                "path": "/hello",
+                "path": "/plugin/demo_plugin/service/hello",
                 "query": "x=1",
             }
     finally:
