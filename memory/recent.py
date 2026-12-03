@@ -44,6 +44,7 @@ from utils.llm_client import (
     messages_to_dict,
     openai_retry_error_types,
 )
+from bisect import bisect_right
 import copy
 import re
 import json
@@ -308,18 +309,27 @@ async def _await_recent_mutation_to_completion(func, *args):
 
 _REVIEW_TRUNCATION_SEPARATOR = "…[省略中段]…"
 _OUTER_FENCE_OPEN_RE = re.compile(
-    r'^(?P<fence>`{3,})[ \t]*(?:[a-zA-Z][a-zA-Z0-9_-]*)?[ \t]*(?:\r?\n|[ \t]+)'
+    r'^(?P<fence>`{3,})(?:[ \t]*(?P<lang>[a-zA-Z][a-zA-Z0-9_-]*))?(?:[ \t]*\r?\n|[ \t]+)'
 )
 _FENCE_LINE_OPEN_RE = re.compile(
-    r'(?:^|\r?\n)[ \t]*(?P<fence>`{3,})[ \t]*(?:json)?[ \t]*\r?\n',
-    re.IGNORECASE,
+    r'^[ \t]*(?P<fence>`{3,})[ \t]*(?:(?P<lang>json)[ \t]*)?\r?\n',
+    re.IGNORECASE | re.MULTILINE,
 )
 _FENCE_LINE_CLOSE_RE = re.compile(
     r'^[ \t]*(?P<fence>`{3,})[ \t]*\r?$',
     re.MULTILINE,
 )
+_FENCE_LINE_ANY_RE = re.compile(
+    r'^[ \t]*(?P<fence>`{3,})[ \t]*(?P<info>[^\r\n]*)\r?$',
+    re.MULTILINE,
+)
+_SAME_LINE_JSON_INFO_RE = re.compile(
+    r'^(?:json[c5]?[ \t]+)?'
+    r'(?:\{[ \t]*(?:["}]|$)|\[[ \t]*(?:[\{\["\-\d\]]|(?:true|false|null)\b|$))',
+    re.IGNORECASE,
+)
 _INLINE_FENCE_OPEN_RE = re.compile(
-    r'(?<!`)(?P<fence>`{3,})(?!`)(?:[ \t]*json(?![a-zA-Z0-9_-]))?[ \t]*',
+    r'(?<!`)(?P<fence>`{3,})(?!`)(?:[ \t]*(?P<lang>json)(?![a-zA-Z0-9_-]))?[ \t]*',
     re.IGNORECASE,
 )
 _INLINE_FENCE_CLOSE_RE = re.compile(r'(?<!`)(?P<fence>`{3,})(?!`)')
@@ -393,13 +403,16 @@ def _parse_llm_json_response(response_content: str):
         open_fence: str,
         closers: list[tuple[int, str]],
         max_len: int,
+        *,
+        min_close_start: int | None = None,
     ):
         fence_char = open_fence[0]
         fence_len = len(open_fence)
         if fence_len > max_len:
             return _PARSE_MISS
+        lower_bound = open_end if min_close_start is None else max(open_end, min_close_start)
         for close_start, close_fence in reversed(closers):
-            if close_start < open_end:
+            if close_start < lower_bound:
                 break
             if close_fence[0] != fence_char or len(close_fence) < fence_len:
                 continue
@@ -409,20 +422,249 @@ def _parse_llm_json_response(response_content: str):
         return _PARSE_MISS
 
     m_open = _OUTER_FENCE_OPEN_RE.match(text)
+    open_lang = (m_open.group("lang") or "").lower() if m_open else ""
+    m_open_body_starts_container = False
+    m_open_tried_closing_spans = False
     if m_open:
         fence = m_open.group("fence")
         rest = text[m_open.end():]
-        close_end_re = re.compile(
-            rf'(?:\r?\n|[ \t])*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$'
+        m_open_body_starts_container = rest.lstrip().startswith(("{", "["))
+        # Peel one trailing matching closing fence in O(1) without a full-string regex scan.
+        stripped_rest = rest.rstrip(" \t")
+        trailing_fence_len = len(stripped_rest) - len(stripped_rest.rstrip(fence[0]))
+        peeled_rest = (
+            stripped_rest[:-trailing_fence_len]
+            if trailing_fence_len >= len(fence)
+            else rest
         )
-        parsed = _try_candidate(close_end_re.sub('', rest))
+        parsed = _try_candidate(peeled_rest)
         if parsed is not _PARSE_MISS:
             return parsed
-        parsed = _try_closing_spans(m_open.end(), fence, close_lines, max_close_line_len)
+        # When the response itself opens with a JSON-tagged outer fence or an
+        # untagged JSON-container outer fence followed by trailing commentary,
+        # try its enclosing closing spans before any inline ```json examples
+        # embedded inside its JSON string values, while avoiding burning the
+        # attempt budget on leading non-JSON code/text blocks.
+        if open_lang in ("json", "jsonc", "json5") or (
+            not open_lang and m_open_body_starts_container
+        ):
+            m_open_tried_closing_spans = True
+            parsed = _try_closing_spans(m_open.end(), fence, close_lines, max_close_line_len)
+            if parsed is not _PARSE_MISS:
+                return parsed
+
+    # Track top-level Markdown fence open/close parity in one linear pass so
+    # closing ``` lines of prior ordinary code blocks are never mistaken for
+    # bare opening fences, and enclosing blocks beat embedded inline examples.
+    top_level_blocks: list[tuple[int, int, str, str, int, int]] = []
+    open_block: tuple[int, int, str, str] | None = None
+    skip_until_close_fence: str | None = None
+    for fm in _FENCE_LINE_ANY_RE.finditer(text):
+        fm_fence = fm.group("fence")
+        fm_info = fm.group("info").strip()
+        if open_block is None:
+            if skip_until_close_fence is not None:
+                if (
+                    not fm_info
+                    and fm_fence[0] == skip_until_close_fence[0]
+                    and len(fm_fence) >= len(skip_until_close_fence)
+                ):
+                    skip_until_close_fence = None
+                    continue
+                # A new fence opener appeared before any closing fence; reset.
+                skip_until_close_fence = None
+            # Per CommonMark §4.5, a backtick fence info string cannot contain
+            # backticks (so single-line inline spans like ```` ```json {...}``` ````
+            # are not block openers); also skip immediate JSON payloads placed
+            # on the opening fence line itself (e.g. ```` ```{"a": 1} ```` or
+            # ```` ```json {"a": 1} ````) without misclassifying attribute-style
+            # info strings like ```` ```{.python} ```` or ```` ```{r} ````.
+            if "`" in fm_info:
+                continue
+            if _SAME_LINE_JSON_INFO_RE.match(fm_info):
+                # When a same-line JSON payload spans multiple lines without
+                # closing backticks on the opener line, consume its matching
+                # closing fence line too so parity does not invert below it.
+                skip_until_close_fence = fm_fence
+                continue
+            open_end = fm.end()
+            if open_end < len(text) and text[open_end] == "\n":
+                open_end += 1
+            open_block = (fm.start("fence"), open_end, fm_fence, fm_info)
+        else:
+            b_open_start, b_end, b_fence, b_info = open_block
+            if not fm_info and fm_fence[0] == b_fence[0] and len(fm_fence) >= len(b_fence):
+                top_level_blocks.append(
+                    (b_open_start, b_end, b_fence, b_info, fm.start(), fm.end())
+                )
+                open_block = None
+
+    block_open_starts = [b_open_start for b_open_start, *_ in top_level_blocks]
+    block_body_starts = [b_end for _bs, b_end, *_ in top_level_blocks]
+
+    def _inside_top_level_body(pos: int) -> bool:
+        idx = bisect_right(block_body_starts, pos) - 1
+        return idx >= 0 and pos < top_level_blocks[idx][4]
+
+    def _inside_top_level_block(pos: int) -> bool:
+        idx = bisect_right(block_open_starts, pos) - 1
+        return idx >= 0 and pos < top_level_blocks[idx][5]
+
+    line_open_matches = list(_FENCE_LINE_OPEN_RE.finditer(text))
+    inline_fences: list[tuple[int, str]] = [
+        (cm.start(), cm.group("fence"))
+        for cm in _INLINE_FENCE_CLOSE_RE.finditer(text)
+    ]
+    max_inline_fence_len = max((len(f) for _, f in inline_fences), default=0)
+    inline_open_matches = list(_INLINE_FENCE_OPEN_RE.finditer(text))
+
+    # Pre-filter outside-block inline JSON object/array openers once in O(N log B)
+    # so large responses with many prior code blocks never scan quadratically.
+    text_len = len(text)
+    enclosing_inline_openers: list[tuple[int, int, str]] = []
+    for m_enc in inline_open_matches:
+        enc_pos = m_enc.start("fence")
+        if _inside_top_level_block(enc_pos):
+            continue
+        pos = m_enc.end()
+        while pos < text_len and text[pos].isspace():
+            pos += 1
+        if pos < text_len and text[pos] in "{[":
+            enclosing_inline_openers.append((enc_pos, m_enc.end(), m_enc.group("fence")))
+
+    # 1. Explicit top-level JSON blocks (```json / ```jsonc / ```json5),
+    #    outermost closer first so embedded code blocks inside JSON strings
+    #    stay intact, followed by remaining line-level ```json openings outside
+    #    any top-level block body (handles unclosed earlier fences that shifted
+    #    parity while still skipping nested ```json inside non-JSON blocks).
+    for _bs, b_end, b_fence, b_info, _b_close, _be in top_level_blocks:
+        if b_info.lower() not in ("json", "jsonc", "json5"):
+            continue
+        parsed = _try_closing_spans(b_end, b_fence, close_lines, max_close_line_len)
         if parsed is not _PARSE_MISS:
             return parsed
 
-    for m_line in _FENCE_LINE_OPEN_RE.finditer(text):
+    for m_line in line_open_matches:
+        if not m_line.group("lang") or _inside_top_level_body(m_line.start("fence")):
+            continue
+        parsed = _try_closing_spans(
+            m_line.end(), m_line.group("fence"), close_lines, max_close_line_len,
+        )
+        if parsed is not _PARSE_MISS:
+            return parsed
+
+    # 2. Enclosing top-level JSON container blocks ({...} / [...]): any
+    #    non-JSON-tagged outer fence at response start (e.g. ```javascript)
+    #    whose body starts with a JSON container, plus untagged top-level
+    #    blocks whose trimmed body starts with `{` or `[`. Skipping non-`{`/`[`
+    #    bodies costs zero attempts so many plain/code blocks or bare scalars
+    #    cannot block a later inline ```json answer, while genuine answer blocks
+    #    still beat inline ```json examples mentioned in surrounding prose.
+    if m_open and not m_open_tried_closing_spans and m_open_body_starts_container:
+        m_open_tried_closing_spans = True
+        parsed = _try_closing_spans(
+            m_open.end(), m_open.group("fence"), close_lines, max_close_line_len,
+        )
+        if parsed is not _PARSE_MISS:
+            return parsed
+
+    for _bs, b_end, _b_fence, b_info, b_close, _be in top_level_blocks:
+        if b_info:
+            continue
+        body = text[b_end:b_close].strip()
+        if not body.startswith(("{", "[")):
+            continue
+        parsed = _try_candidate(body)
+        if parsed is not _PARSE_MISS:
+            return parsed
+
+    # 2b. Line-level ```json container openings that fell inside a top-level
+    #     block body (e.g. when an earlier unclosed fence shifted parity) still
+    #     run ahead of incidental inline ```json snippets in prose, while
+    #     remaining behind genuine top-level ```json and untagged container
+    #     blocks (and skipping nested scalars like ```json\n123\n```).
+    for m_line in line_open_matches:
+        if not m_line.group("lang") or not _inside_top_level_body(m_line.start("fence")):
+            continue
+        pos = m_line.end()
+        while pos < text_len and text[pos].isspace():
+            pos += 1
+        if pos >= text_len or text[pos] not in "{[":
+            continue
+        parsed = _try_closing_spans(
+            m_line.end(), m_line.group("fence"), close_lines, max_close_line_len,
+        )
+        if parsed is not _PARSE_MISS:
+            return parsed
+
+    # 3. Standalone explicit inline ```json spans outside any top-level block.
+    #    Before accepting an inline ```json span, try any earlier enclosing
+    #    inline JSON object/array fence that closes past it so embedded
+    #    examples inside inline outer fences cannot preempt the enclosing JSON.
+    for m_inline in inline_open_matches:
+        inline_pos = m_inline.start("fence")
+        if not m_inline.group("lang") or _inside_top_level_block(inline_pos):
+            continue
+        for enc_pos, enc_end, enc_fence in enclosing_inline_openers:
+            if enc_pos >= inline_pos:
+                break
+            parsed = _try_closing_spans(
+                enc_end,
+                enc_fence,
+                inline_fences,
+                max_inline_fence_len,
+                min_close_start=m_inline.end(),
+            )
+            if parsed is not _PARSE_MISS:
+                return parsed
+        parsed = _try_closing_spans(
+            m_inline.end(), m_inline.group("fence"), inline_fences, max_inline_fence_len,
+        )
+        if parsed is not _PARSE_MISS:
+            return parsed
+
+    # 4. Remaining untagged top-level blocks (e.g. JSON scalars when no
+    #    structured JSON block or standalone inline ```json existed) and any
+    #    untried outer fence at response start (before probing inline ```json
+    #    snippets embedded inside non-JSON blocks).
+    for _bs, b_end, _b_fence, b_info, b_close, _be in top_level_blocks:
+        if b_info:
+            continue
+        parsed = _try_candidate(text[b_end:b_close])
+        if parsed is not _PARSE_MISS:
+            return parsed
+
+    if m_open and not m_open_tried_closing_spans:
+        parsed = _try_closing_spans(
+            m_open.end(), m_open.group("fence"), close_lines, max_close_line_len,
+        )
+        if parsed is not _PARSE_MISS:
+            return parsed
+
+    # 5. Final fallbacks: remaining inside-body line-level ```json spans (e.g.
+    #    scalars), inline ```json spans inside non-JSON blocks, then bare
+    #    line-level and inline fences.
+    for m_line in line_open_matches:
+        if not m_line.group("lang") or not _inside_top_level_body(m_line.start("fence")):
+            continue
+        parsed = _try_closing_spans(
+            m_line.end(), m_line.group("fence"), close_lines, max_close_line_len,
+        )
+        if parsed is not _PARSE_MISS:
+            return parsed
+
+    for m_inline in inline_open_matches:
+        if not m_inline.group("lang"):
+            continue
+        parsed = _try_closing_spans(
+            m_inline.end(), m_inline.group("fence"), inline_fences, max_inline_fence_len,
+        )
+        if parsed is not _PARSE_MISS:
+            return parsed
+
+    for m_line in line_open_matches:
+        if m_line.group("lang"):
+            continue
         parsed = _try_closing_spans(
             m_line.end(), m_line.group("fence"), close_lines, max_close_line_len,
         )
@@ -430,16 +672,12 @@ def _parse_llm_json_response(response_content: str):
             return parsed
 
     # Inline fenced spans with optional surrounding prose, e.g.:
-    #   Here is the result: ```json {"summary": "remember this"} ```
+    #   Here is the result: ```{"summary": "remember this"}```
     # Try the outermost (last) matching closing fence first so embedded
     # triple-backtick code blocks inside JSON string values stay intact.
-    inline_fences: list[tuple[int, str]] = [
-        (cm.start(), cm.group("fence"))
-        for cm in _INLINE_FENCE_CLOSE_RE.finditer(text)
-    ]
-    max_inline_fence_len = max((len(f) for _, f in inline_fences), default=0)
-
-    for m_inline in _INLINE_FENCE_OPEN_RE.finditer(text):
+    for m_inline in inline_open_matches:
+        if m_inline.group("lang"):
+            continue
         parsed = _try_closing_spans(
             m_inline.end(), m_inline.group("fence"), inline_fences, max_inline_fence_len,
         )
@@ -761,7 +999,10 @@ THEATER_RECENT_EPISODES_PER_STORY = 3
 THEATER_RECENT_EPISODES_TOTAL = 30
 
 
-def _copy_message_metadata(message, metadata):
+_REVIEW_EDIT_INVALIDATED_KWARGS = frozenset({"anti_repeat_visible_text_length"})
+
+
+def _copy_message_metadata(message, metadata, *, additional_kwargs=None):
     """Copy internal messages with replaced metadata without mutating caller objects."""  # noqa: DOCSTRING_CJK
 
     message_type = getattr(message, "type", "system")
@@ -770,17 +1011,42 @@ def _copy_message_metadata(message, metadata):
         "ai": AIMessage,
         "system": SystemMessage,
     }.get(message_type, SystemMessage)
-    raw_additional = getattr(message, "additional_kwargs", None)
-    additional_kwargs = (
+    raw_additional = (
+        additional_kwargs
+        if additional_kwargs is not None
+        else getattr(message, "additional_kwargs", None)
+    )
+    copied_additional = (
         copy.deepcopy(raw_additional)
         if isinstance(raw_additional, dict) and raw_additional
         else {}
     )
     return message_class(
         content=getattr(message, "content", ""),
-        additional_kwargs=additional_kwargs,
+        additional_kwargs=copied_additional,
         metadata=dict(metadata),
     )
+
+
+def _preserved_review_additional_kwargs(orig, replacement) -> dict:
+    """Return ``additional_kwargs`` from ``orig`` safe to keep on ``replacement``.
+
+    When review edits the message content, drops character-offset fields such as
+    ``anti_repeat_visible_text_length`` that only apply to the original verbatim
+    text while preserving provenance markers like ``dialog_source`` and
+    ``memory_line_context``.
+    """
+    raw = getattr(orig, "additional_kwargs", None)
+    if not isinstance(raw, dict) or not raw:
+        return {}
+    merged = copy.deepcopy(raw)
+    if getattr(replacement, "content", None) != getattr(orig, "content", None):
+        for key in _REVIEW_EDIT_INVALIDATED_KWARGS:
+            merged.pop(key, None)
+    existing = getattr(replacement, "additional_kwargs", None)
+    if isinstance(existing, dict) and existing:
+        merged.update(copy.deepcopy(existing))
+    return merged
 
 
 def _positive_metadata_int(value) -> int:
@@ -3221,7 +3487,6 @@ class CompressedRecentHistoryManager:
             range_holds_a_diary = bool(diary_keys)
             retained = []
             retained_sources = []
-            restored_truncated = 0
             for replacement, source_index in zip(corrected_messages, sources, strict=True):
                 if source_index is not None:
                     # Concurrent compression can already have removed part of this snapshot.
@@ -3232,12 +3497,19 @@ class CompressedRecentHistoryManager:
                     previous = message_metadata(snapshot[source_index])
                     if any(key in previous and previous[key] != source.get(key) for key in sync_keys):
                         return ('failed', None, 'review_source_changed')
+                    orig = snapshot[source_index]
                     if source_index in truncated_set:
                         # Oversized message was shown truncated to the review LLM: restore
                         # original full content verbatim instead of writing back a preview.
-                        orig = snapshot[source_index]
                         replacement = _copy_message_metadata(orig, message_metadata(orig))
-                        restored_truncated += 1
+                    else:
+                        preserved_kwargs = _preserved_review_additional_kwargs(orig, replacement)
+                        if preserved_kwargs:
+                            replacement = _copy_message_metadata(
+                                replacement,
+                                message_metadata(replacement),
+                                additional_kwargs=preserved_kwargs,
+                            )
                     sync_metadata = {key: source[key] for key in sync_keys if key in source}
                     diary_key = diary_keys.pop(source_slot, None)
                     if diary_key is not None:
@@ -3251,9 +3523,14 @@ class CompressedRecentHistoryManager:
             take_count = min(capacity, len(retained))
             if take_count == 0:
                 return ('white', None, 'review sources no longer present')
+            final_retained = retained[-take_count:]
+            final_sources = retained_sources[-take_count:]
+            restored_truncated = (
+                sum(1 for source in final_sources if source in truncated_set)
+                if truncated_set
+                else 0
+            )
             if truncated_set:
-                final_retained = retained[-take_count:]
-                final_sources = retained_sources[-take_count:]
                 unresolved_truncated_types = {
                     snapshot[idx].type
                     for idx in truncated_set
@@ -3273,7 +3550,7 @@ class CompressedRecentHistoryManager:
                         f"[RecentReview] {lanlan_name}: 审阅结果含来源不明的截断消息，放弃本次审阅以防原消息受损"
                     )
                     return ('failed', None, 'unresolved_truncated_review_message')
-            if range_holds_a_diary and any(source is None for source in retained_sources[-take_count:]):
+            if range_holds_a_diary and any(source is None for source in final_sources):
                 # Judged on what would actually be written, after the cut to
                 # capacity. A message of unknown source in a range that held a
                 # diary may be the diary, or a copy of it, without its key

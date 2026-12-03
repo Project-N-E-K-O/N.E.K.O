@@ -12,6 +12,7 @@ import concurrent.futures
 from datetime import datetime
 import json
 from pathlib import Path
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -36,7 +37,9 @@ from utils.llm_client import (
 from utils.tokenize import (
     atruncate_tail_tokens,
     count_tokens,
+    truncate_head_tail_tokens,
     truncate_tail_tokens,
+    truncate_to_tokens,
 )
 
 LANGS = ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
@@ -753,6 +756,348 @@ async def test_review_history_restored_truncated_message_preserves_additional_kw
     assert reloaded[1].content == "收到啦，这就帮你看"
     assert reloaded[1].additional_kwargs == {}
     assert reloaded[1].metadata.get("recent_memory_id") == "mem-ai-1"
+
+
+def test_parse_llm_json_response_prioritizes_json_tagged_fences_after_many_code_blocks():
+    # 12 prior code blocks produce > 32 bare-fence pairs if bare fences run first;
+    # explicit ```json openings (line-level and inline) must be tried first.
+    py_blocks = "".join(f"```python\nx = {i}\n```\n" for i in range(12))
+    bare_blocks = "".join(f"```\nplain {i}\n```\n" for i in range(12))
+    target = json.dumps({"summary": "found after many blocks"}, ensure_ascii=False)
+
+    assert _parse_llm_json_response(
+        f"Notes:\n{py_blocks}```json\n{target}\n```\n"
+    ) == {"summary": "found after many blocks"}
+    assert _parse_llm_json_response(
+        f"{py_blocks}```json\n{target}\n```\n"
+    ) == {"summary": "found after many blocks"}
+    assert _parse_llm_json_response(
+        f"Notes:\n{bare_blocks}```json\n{target}\n```\n"
+    ) == {"summary": "found after many blocks"}
+    assert _parse_llm_json_response(
+        f"{py_blocks}Final output: ```json {target} ``` done."
+    ) == {"summary": "found after many blocks"}
+
+    # Enclosing untagged outer/top-level fence with trailing commentary must beat
+    # an inline ```json example embedded inside its JSON string value.
+    embedded_obj = {"summary": "We discussed ```json [1, 2] ``` and agreed to ship."}
+    embedded_json = json.dumps(embedded_obj, ensure_ascii=False)
+    assert _parse_llm_json_response(
+        f"```\n{embedded_json}\n```\nTrailing commentary."
+    ) == embedded_obj
+    assert _parse_llm_json_response(
+        f"Here is the summary:\n```\n{embedded_json}\n```\nTrailing commentary."
+    ) == embedded_obj
+    scalar_embedded = {"summary": "示例 ```json 123 ``` 结束"}
+    assert _parse_llm_json_response(
+        f"说明：\n```\n{json.dumps(scalar_embedded, ensure_ascii=False)}\n```"
+    ) == scalar_embedded
+
+    # Standalone explicit inline ```json outside unrelated untagged blocks must
+    # take precedence over earlier untagged blocks (even > 32 untagged blocks).
+    assert _parse_llm_json_response(
+        'Notes:\n```\n123\n```\nFinal: ```json {"summary": "ok"} ```'
+    ) == {"summary": "ok"}
+    many_untagged = "".join(f"```\nnot-json-{i}\n```\n" for i in range(36))
+    assert _parse_llm_json_response(
+        f"Notes:\n{many_untagged}Final: ```json {target} ```"
+    ) == {"summary": "found after many blocks"}
+
+    # Enclosing untagged inline outer fence must beat an embedded ```json example.
+    assert _parse_llm_json_response(
+        f"Here is the summary: ```{embedded_json}``` trailing commentary."
+    ) == embedded_obj
+
+    # Nested ```json inside a top-level non-JSON block must stay skipped so the
+    # subsequent real JSON block is returned instead of scalar 123.
+    nested_in_py = (
+        "Notes:\n```python\n```json\n123\n```\n```\n"
+        '{"summary": "ok"}\n```'
+    )
+    assert _parse_llm_json_response(nested_in_py) == {"summary": "ok"}
+
+    # Single-line inline ```json {...}``` format examples must not open a
+    # top-level block and invert parity for the real answer block below.
+    single_line_example = (
+        'Format:\n```json {"summary": "example"}```\n'
+        'Answer:\n```json\n{"summary": "real"}\n```\nbye'
+    )
+    assert _parse_llm_json_response(single_line_example) == {"summary": "real"}
+    single_line_before_untagged = (
+        'Format:\n```json {"summary": "example"}```\n'
+        'Answer:\n```\n{"summary": "real"}\n```\nbye'
+    )
+    assert _parse_llm_json_response(single_line_before_untagged) == {"summary": "real"}
+    assert _parse_llm_json_response(
+        'Format:\n```json {"summary": "only"}```'
+    ) == {"summary": "only"}
+    assert _parse_llm_json_response(
+        'Answer:\n```json {"summary": "same-line-open"}\n```'
+    ) == {"summary": "same-line-open"}
+
+    # Untagged top-level JSON container blocks must beat incidental inline
+    # ```json snippets mentioned in surrounding prose (before or after).
+    assert _parse_llm_json_response(
+        'Here:\n```\n{"summary":"real"}\n```\nAlso e.g. ```json [5] ```'
+    ) == {"summary": "real"}
+    assert _parse_llm_json_response(
+        'Use ```json {"a":1}``` style.\n```\n{"summary":"real"}\n```'
+    ) == {"summary": "real"}
+
+    # Outer fences with non-json language tags (e.g. ```jsonc / ```javascript)
+    # plus trailing commentary must still return the full outer JSON rather than
+    # an embedded inline ```json example inside a string value.
+    for lang in ("jsonc", "javascript"):
+        assert _parse_llm_json_response(
+            f'```{lang}\n{{"summary": "We discussed ```json [1, 2] ``` ok"}}\n```\ntrailing'
+        ) == {"summary": "We discussed ```json [1, 2] ``` ok"}
+
+    # Leading many plain bare blocks at offset 0 (no prose header) must not
+    # burn the attempt budget before reaching the trailing ```json block.
+    assert _parse_llm_json_response(
+        f"{many_untagged}```json\n{target}\n```\n"
+    ) == {"summary": "found after many blocks"}
+
+    # Attribute-style info strings (e.g. Pandoc ```{.python}, Quarto ```{python},
+    # or ```[python]) must stay recognized as top-level code blocks so parity is
+    # preserved for a subsequent untagged JSON block containing embedded ```json.
+    for attr_info in ("{.python}", "{#demo .python}", "{python}", "[python]"):
+        attr_response = (
+            f"Notes:\n```{attr_info}\nprint(1)\n```\n"
+            f"Answer:\n```\n{json.dumps(scalar_embedded, ensure_ascii=False)}\n```"
+        )
+        assert _parse_llm_json_response(attr_response) == scalar_embedded
+
+    # Parity desync recovery: earlier unclosed fences or multiline same-line
+    # JSON examples must not cause the genuine line-level ```json answer block
+    # to lose to an incidental inline ```json snippet or the earlier example.
+    assert _parse_llm_json_response(
+        'Code:\n```python\nx = 1\n```json\n{"answer": 1}\n```\nAlso e.g. ```json [5] ``` ok'
+    ) == {"answer": 1}
+    assert _parse_llm_json_response(
+        '```\n```json\n{"answer": 1}\n```\nNote: format is ```json [5] ```'
+    ) == {"answer": 1}
+    assert _parse_llm_json_response(
+        'Format:\n```json {"summary": "ex",\n "x": 1}\n```\nAnswer:\n```json\n{"summary": "real"}\n```'
+    ) == {"summary": "real"}
+    assert _parse_llm_json_response(
+        'Format:\n```json {"summary": "ex",\n "x": 1}\nAnswer:\n```json\n{"summary": "real"}\n```'
+    ) == {"summary": "real"}
+    assert _parse_llm_json_response(
+        'Notes:\n```python\n```json\n123\n```\n```\nFinal: ```json {"summary": "ok"} ```'
+    ) == {"summary": "ok"}
+
+    # Linear-time regex guard: long trailing whitespace before non-whitespace
+    # on fence lines must not trigger quadratic regex backtracking.
+    for adversarial in (
+        f'x\n```json{" " * 40000}y\n```json\n{{"ok": 1}}\n```',
+        f'x\n```{" " * 40000}x\n```json\n{{"ok": 1}}\n```',
+        f'```{" " * 40000}x\n```json\n{{"ok": 1}}\n```',
+    ):
+        t0 = time.perf_counter()
+        assert _parse_llm_json_response(adversarial) == {"ok": 1}
+        assert (time.perf_counter() - t0) < 0.5
+
+
+@pytest.mark.asyncio
+async def test_review_history_preserves_additional_kwargs_on_ordinary_messages_and_drops_length_on_edit(
+    tmp_path,
+):
+    mgr, name = _make_manager(tmp_path)
+    snapshot = [
+        HumanMessage(
+            content="我在共享屏幕给你看报错",
+            additional_kwargs={"memory_line_context": "screen_share"},
+        ),
+        AIMessage(
+            content="我看到报错信息了，先检查配置",
+            additional_kwargs={
+                "dialog_source": "proactive",
+                "anti_repeat_response_id": "resp-1",
+                "anti_repeat_visible_text_length": "14",
+            },
+        ),
+        AIMessage(
+            content="原封不动保留的回复",
+            additional_kwargs={
+                "dialog_source": "proactive",
+                "anti_repeat_response_id": "resp-2",
+                "anti_repeat_visible_text_length": "9",
+            },
+        ),
+        HumanMessage(
+            content="旧消息甲",
+            additional_kwargs={"memory_line_context": "screen_a"},
+        ),
+        HumanMessage(
+            content="旧消息乙",
+            additional_kwargs={"memory_line_context": "screen_b"},
+        ),
+    ]
+    _write_recent(mgr.log_file_path[name], snapshot)
+
+    class _OrdinaryKwargsReviewLLM:
+        async def ainvoke(self, _prompt: str, **_kwargs: Any):
+            payload = {
+                "explanation": "polish first two rows, keep third verbatim, synthesize one unattributed human row",
+                "corrected_dialogue": [
+                    {"source_index": 0, "role": "Alex", "content": "我在共享屏幕给你看这个报错"},
+                    {"source_index": 1, "role": name, "content": "看到报错了，先查配置"},
+                    {"source_index": 2, "role": name, "content": "原封不动保留的回复"},
+                    # Two unmatched human snapshot rows (3 & 4) remain with distinct additional_kwargs,
+                    # so _resolve_review_sources genuinely resolves this row to source=None.
+                    {"role": "Alex", "content": "补充一句全新总结"},
+                ],
+            }
+            return SimpleNamespace(content=json.dumps(payload, ensure_ascii=False))
+
+        async def aclose(self):
+            return None
+
+    mgr._get_review_llm = lambda *_a, **_kw: _OrdinaryKwargsReviewLLM()
+    status, _fp = await mgr.review_history(name, snapshot=list(snapshot))
+    assert status == "patched"
+
+    reloaded = _read_recent(mgr.log_file_path[name])
+    assert len(reloaded) == 4
+    # Row 0 (edited ordinary message): keeps memory_line_context.
+    assert reloaded[0].content == "我在共享屏幕给你看这个报错"
+    assert reloaded[0].additional_kwargs == {"memory_line_context": "screen_share"}
+    # Row 1 (edited proactive AI message): keeps dialog_source & response_id, drops stale visible_text_length.
+    assert reloaded[1].content == "看到报错了，先查配置"
+    assert reloaded[1].additional_kwargs == {
+        "dialog_source": "proactive",
+        "anti_repeat_response_id": "resp-1",
+    }
+    # Row 2 (verbatim proactive AI message): keeps all additional_kwargs including visible_text_length.
+    assert reloaded[2].content == "原封不动保留的回复"
+    assert reloaded[2].additional_kwargs == {
+        "dialog_source": "proactive",
+        "anti_repeat_response_id": "resp-2",
+        "anti_repeat_visible_text_length": "9",
+    }
+    # Row 3 (unattributed message): does not inherit additional_kwargs from any snapshot row.
+    assert reloaded[3].content == "补充一句全新总结"
+    assert reloaded[3].additional_kwargs == {}
+
+
+def test_truncate_to_tokens_and_head_tail_preserve_utf8_boundaries():
+    # 1. truncate_to_tokens never leaks trailing U+FFFD on CJK/emoji cuts.
+    prefix_text = "😀🎉🔥🚀中文开头一二三四五六七八九十后续内容"
+    for budget in range(1, 25):
+        out = truncate_to_tokens(prefix_text, budget)
+        assert "\ufffd" not in out, f"truncate_to_tokens budget={budget} leaked U+FFFD: {out!r}"
+        assert prefix_text.startswith(out), f"budget={budget} broke prefix invariant: {out!r}"
+        assert count_tokens(out) <= budget
+
+    # Earlier genuine U+FFFD in the dropped suffix must not stop trimming split prefix cuts.
+    with_trailing_ufffd = prefix_text + "尾部真实异常\ufffd结束"
+    for budget in range(1, 20):
+        out = truncate_to_tokens(with_trailing_ufffd, budget)
+        assert with_trailing_ufffd.startswith(out)
+        assert count_tokens(out) <= budget
+        if len(out) <= len(prefix_text):
+            assert "\ufffd" not in out
+
+    # Genuine U+FFFD inside the retained prefix is kept intact.
+    kept_head = "保留前缀里的\ufffd真实字符"
+    with_kept_ufffd = kept_head + "很长的后续尾巴一二三四五六七八九十" * 10
+    head_budget = count_tokens(kept_head) + 4
+    out_kept = truncate_to_tokens(with_kept_ufffd, head_budget)
+    assert with_kept_ufffd.startswith(out_kept)
+    assert kept_head in out_kept
+    assert "\ufffd" in out_kept
+    assert count_tokens(out_kept) <= head_budget
+
+    # 2. truncate_head_tail_tokens repairs both ends cleanly without leaking U+FFFD.
+    sep = "…[省略中段]…"
+    long_cjk_emoji = (
+        "开头😀🎉🔥🚀中文内容一二三四五六七八九十"
+        + "中段真实替换符\ufffd忽略区域" * 6
+        + "结尾中文内容一二三四五六七八九十😀🎉🔥🚀"
+    )
+    sep_tokens = count_tokens(sep)
+    for half in range(4, 24):
+        out = truncate_head_tail_tokens(long_cjk_emoji, half, half, separator=sep)
+        assert count_tokens(out) <= half * 2
+        if half * 2 <= sep_tokens:
+            assert "\ufffd" not in out
+            assert long_cjk_emoji.startswith(out)
+        else:
+            assert sep in out
+            head_part, tail_part = out.split(sep, 1)
+            assert "\ufffd" not in head_part, f"half={half} head leaked U+FFFD: {head_part!r}"
+            assert "\ufffd" not in tail_part, f"half={half} tail leaked U+FFFD: {tail_part!r}"
+            assert long_cjk_emoji.startswith(head_part)
+            assert long_cjk_emoji.endswith(tail_part)
+
+    # Genuine U+FFFD inside both retained head and retained tail stays intact.
+    head_genuine = "开头真实\ufffd标记"
+    tail_genuine = "结尾真实\ufffd标记"
+    both_genuine = head_genuine + ("中段填充汉字内容" * 40) + tail_genuine
+    half_cap = max(count_tokens(head_genuine), count_tokens(tail_genuine)) + count_tokens(sep) + 4
+    out_both = truncate_head_tail_tokens(both_genuine, half_cap, half_cap, separator=sep)
+    head_part, tail_part = out_both.split(sep, 1)
+    assert head_genuine in head_part
+    assert tail_genuine in tail_part
+    assert both_genuine.startswith(head_part)
+    assert both_genuine.endswith(tail_part)
+
+    # Tiny head/tail budgets that trim both multi-byte ends to empty must
+    # degrade cleanly (prefix truncation or separator) instead of returning "".
+    tiny_emoji = "😀😀😀😀😀"
+    out_tiny = truncate_head_tail_tokens(tiny_emoji, 2, 1, separator=".")
+    assert out_tiny != ""
+    assert "\ufffd" not in out_tiny
+    assert count_tokens(out_tiny) <= 3
+
+
+def test_commit_review_restored_truncated_log_counts_only_retained_slice(tmp_path):
+    mgr, name = _make_manager(tmp_path)
+    snapshot = [
+        HumanMessage(content="oversized-0 " * 50),
+        AIMessage(content="a1"),
+        HumanMessage(content="u2"),
+    ]
+    _write_recent(mgr.log_file_path[name], snapshot)
+    file_path = mgr.log_file_path[name]
+
+    # Case 1: Model returns 4 messages for capacity=3 so source_index 0 is dropped
+    # by retained[-take_count:]; restored_truncated must NOT be logged.
+    corrected_overflow = [
+        HumanMessage(content="preview-0"),
+        AIMessage(content="a1"),
+        HumanMessage(content="u2"),
+        AIMessage(content="a3"),
+    ]
+    status, _fp, detail = mgr._commit_review_locked(
+        file_path,
+        name,
+        list(snapshot),
+        corrected_overflow,
+        source_indexes=[0, 1, 2, None],
+        truncated_source_indexes={0},
+    )
+    assert status == "patched"
+    assert "restored_truncated=" not in detail
+
+    # Case 2: Source 0 IS inside retained[-take_count:]; restored_truncated=1 is logged.
+    _write_recent(file_path, snapshot)
+    corrected_kept = [
+        HumanMessage(content="preview-0"),
+        AIMessage(content="a1"),
+        HumanMessage(content="u2"),
+    ]
+    status2, _fp2, detail2 = mgr._commit_review_locked(
+        file_path,
+        name,
+        list(snapshot),
+        corrected_kept,
+        source_indexes=[0, 1, 2],
+        truncated_source_indexes={0},
+    )
+    assert status2 == "patched"
+    assert "restored_truncated=1" in detail2
 
 
 # ── 7. Eight-locale compression prompt guardrails ───────────────────────────
