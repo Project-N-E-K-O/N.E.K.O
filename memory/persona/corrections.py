@@ -554,14 +554,15 @@ def _positive_evidence_state(
     source_id: str | None,
     initial_evidence: dict | None,
 ) -> tuple[str, dict] | None:
-    """Extract monotonically positive confirmation state for a queued source.
+    """Extract monotonically positive, user-backed confirmation state for a source.
 
     Tracks only persisted fields that advance on genuine user confirmation or
-    new supporting facts (``user_fact_reinforce_count``, ``user_confirm_count``,
-    ``source_fact_ids`` / ``counted_fact_ids``, and ``confirmed_at``).
-    Deliberately excludes ``reinforcement`` and ``rein_last_signal_at`` because
-    non-confirming feedback such as ``ignored`` decrements ``reinforcement``
-    and updates ``rein_last_signal_at`` without adding user confirmation.
+    user-authored supporting facts (``user_fact_reinforce_count``,
+    ``user_confirm_count``, ``fact_source_counts['user']``, and
+    ``confirmed_at``). Deliberately excludes ``reinforcement`` /
+    ``rein_last_signal_at`` (mutated by ``ignored`` feedback) and raw
+    ``source_fact_ids`` / ``counted_fact_ids`` (which also record
+    ``ai_disclosure`` restatements authored by the character itself).
     """
     sid = str(source_id or '').strip()
     if not sid:
@@ -572,24 +573,18 @@ def _positive_evidence_state(
         return source_key, {
             'ufr': 0,
             'uc': 0,
-            'fact_ids': [],
+            'ufc': 0,
             'confirmed_at': '',
         }
     ufr = safe_int_field(initial_evidence, 'user_fact_reinforce_count')
     uc = safe_int_field(initial_evidence, 'user_confirm_count')
-    fact_id_set: set[str] = set()
-    for list_key in ('source_fact_ids', 'counted_fact_ids'):
-        raw_ids = initial_evidence.get(list_key)
-        if isinstance(raw_ids, list):
-            for fid in raw_ids:
-                cleaned = str(fid).strip()
-                if cleaned:
-                    fact_id_set.add(cleaned)
+    raw_counts = initial_evidence.get('fact_source_counts')
+    ufc = safe_int_field(raw_counts, 'user') if isinstance(raw_counts, dict) else 0
     confirmed_at = str(initial_evidence.get('confirmed_at') or '').strip()
     return source_key, {
         'ufr': ufr,
         'uc': uc,
-        'fact_ids': sorted(fact_id_set),
+        'ufc': ufc,
         'confirmed_at': confirmed_at,
     }
 
@@ -599,12 +594,12 @@ def _correction_evidence_token(
     source_id: str | None,
     initial_evidence: dict | None,
 ) -> str | None:
-    """Build a stable version token from persisted positive-confirmation fields.
+    """Build a stable version token from persisted user-backed confirmation fields.
 
-    Distinguishes an idempotent retry or non-confirming signal (such as
-    ``ignored`` feedback) of the same upstream reflection from genuine fresh
-    user confirmation/reinforcement. Returns None when the caller did not
-    supply an identifiable upstream ``source_id``.
+    Distinguishes an idempotent retry, non-confirming signal (such as
+    ``ignored`` feedback), or AI-only ``ai_disclosure`` restatement from
+    genuine fresh user confirmation/reinforcement. Returns None when the
+    caller did not supply an identifiable upstream ``source_id``.
     """
     extracted = _positive_evidence_state(source, source_id, initial_evidence)
     if extracted is None:
@@ -612,14 +607,9 @@ def _correction_evidence_token(
     source_key, state = extracted
     if not isinstance(initial_evidence, dict):
         return source_key
-    facts_hash = (
-        hashlib.sha256('|'.join(state['fact_ids']).encode('utf-8')).hexdigest()[:12]
-        if state['fact_ids']
-        else ''
-    )
     return (
         f"{source_key}|ufr={state['ufr']}|uc={state['uc']}"
-        f"|f={facts_hash}|c={state['confirmed_at']}"
+        f"|ufc={state['ufc']}|c={state['confirmed_at']}"
     )
 
 
@@ -641,7 +631,7 @@ def _source_has_new_positive_evidence(
     source_id: str | None,
     initial_evidence: dict | None,
 ) -> bool:
-    """Return True only when the incoming source adds unseen positive confirmation."""
+    """Return True only when the incoming source adds unseen user-backed confirmation."""
     extracted = _positive_evidence_state(source, source_id, initial_evidence)
     incoming_token = _correction_evidence_token(source, source_id, initial_evidence)
     if extracted is None or incoming_token is None:
@@ -655,17 +645,12 @@ def _source_has_new_positive_evidence(
         prev = watermarks[source_key]
         prev_ufr = safe_int_field(prev, 'ufr')
         prev_uc = safe_int_field(prev, 'uc')
-        prev_fids = {
-            str(fid).strip()
-            for fid in (prev.get('fact_ids') or [])
-            if str(fid).strip()
-        }
+        prev_ufc = safe_int_field(prev, 'ufc')
         prev_confirmed = str(prev.get('confirmed_at') or '').strip()
-        cur_fids = set(state['fact_ids'])
         return bool(
             state['ufr'] > prev_ufr
             or state['uc'] > prev_uc
-            or (cur_fids - prev_fids)
+            or state['ufc'] > prev_ufc
             or (state['confirmed_at'] and state['confirmed_at'] != prev_confirmed)
         )
     return True
@@ -677,7 +662,7 @@ def _record_seen_positive_evidence(
     source_id: str | None,
     initial_evidence: dict | None,
 ) -> bool:
-    """Merge a source's positive-confirmation token and monotonic watermark onto ``target``."""
+    """Merge a source's user-backed confirmation token and monotonic watermark onto ``target``."""
     extracted = _positive_evidence_state(source, source_id, initial_evidence)
     incoming_token = _correction_evidence_token(source, source_id, initial_evidence)
     if extracted is None or incoming_token is None:
@@ -701,14 +686,7 @@ def _record_seen_positive_evidence(
     merged = {
         'ufr': max(safe_int_field(prev, 'ufr'), state['ufr']),
         'uc': max(safe_int_field(prev, 'uc'), state['uc']),
-        'fact_ids': sorted(
-            {
-                str(fid).strip()
-                for fid in (prev.get('fact_ids') or [])
-                if str(fid).strip()
-            }
-            | set(state['fact_ids'])
-        ),
+        'ufc': max(safe_int_field(prev, 'ufc'), state['ufc']),
         'confirmed_at': state['confirmed_at'] or str(prev.get('confirmed_at') or '').strip(),
     }
     if prev != merged or 'seen_source_watermarks' not in target:
@@ -2915,18 +2893,7 @@ class CorrectionsMixin:
                     merged_wm[sk] = {
                         'ufr': max(safe_int_field(old_wm, 'ufr'), safe_int_field(wm, 'ufr')),
                         'uc': max(safe_int_field(old_wm, 'uc'), safe_int_field(wm, 'uc')),
-                        'fact_ids': sorted(
-                            {
-                                str(fid).strip()
-                                for fid in (old_wm.get('fact_ids') or [])
-                                if str(fid).strip()
-                            }
-                            | {
-                                str(fid).strip()
-                                for fid in (wm.get('fact_ids') or [])
-                                if str(fid).strip()
-                            }
-                        ),
+                        'ufc': max(safe_int_field(old_wm, 'ufc'), safe_int_field(wm, 'ufc')),
                         'confirmed_at': (
                             str(wm.get('confirmed_at') or '').strip()
                             or str(old_wm.get('confirmed_at') or '').strip()
@@ -2976,13 +2943,32 @@ class CorrectionsMixin:
             return False
         source_key, _ = extracted
         scope_key = subject.scope if subject is not None else None
+        incoming_text = (
+            str(initial_evidence.get('text') or '').strip()
+            if isinstance(initial_evidence, dict)
+            else ''
+        )
+        incoming_entity = (
+            str(initial_evidence.get('entity') or '').strip()
+            if isinstance(initial_evidence, dict)
+            else ''
+        )
         persona = self._read_persona_readonly(name)
+
+        def _matches_claim(row: dict) -> bool:
+            if incoming_text and incoming_text != str(row.get('new_text') or '').strip():
+                return False
+            if incoming_entity and incoming_entity != str(row.get('entity') or '').strip():
+                return False
+            return True
 
         corrections = self._read_corrections_readonly(name) or []
         for row in corrections:
             if not isinstance(row, dict) or not is_clarification_pending(row):
                 continue
             if row.get('scope') != scope_key:
+                continue
+            if not _matches_claim(row):
                 continue
             if not self._clarification_conflict_still_live(row, persona):
                 continue
@@ -3000,6 +2986,8 @@ class CorrectionsMixin:
                 if not isinstance(marker, dict):
                     continue
                 if marker.get('scope') != scope_key:
+                    continue
+                if not _matches_claim(marker):
                     continue
                 if not self._clarification_conflict_still_live(marker, persona):
                     continue

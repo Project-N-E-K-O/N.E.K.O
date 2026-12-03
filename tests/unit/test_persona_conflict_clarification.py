@@ -1572,6 +1572,85 @@ def test_pruned_expired_clarification_persists_settlement_so_unchanged_reflectio
     assert recreated[0].get("clarification_reopened") is True
 
 
+def test_ai_disclosure_counted_facts_do_not_reopen_and_edited_reflection_unpauses(tmp_path):
+    pm = _make_pm(tmp_path)
+    _write_persona(tmp_path, _NAME, {
+        "master": {"facts": [{"id": "m1", "text": "住在北京"}]},
+    })
+    ref_v1 = {
+        "id": "ref_ai_guard",
+        "entity": "master",
+        "text": "住在上海",
+        "user_fact_reinforce_count": 1,
+        "user_confirm_count": 1,
+        "fact_source_counts": {"user": 1, "ai": 0},
+        "source_fact_ids": ["f_user_1"],
+        "counted_fact_ids": ["f_user_1"],
+        "confirmed_at": "2026-11-01T10:00:00",
+    }
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_ai_guard",
+        new_initial_evidence=ref_v1,
+    ))
+    rows = _read_corrections(tmp_path, _NAME)
+    assert asyncio.run(pm._apply_correction_results(
+        _NAME, rows, {0}, [{"index": 0, "action": "needs_confirm"}],
+    )) == 1
+
+    # 1. Character repeats itself -> _arecord_covered_facts_locked appends ai_disclosure
+    # to counted_fact_ids and increments fact_source_counts['ai'] ONLY: MUST stay paused
+    # and MUST NOT reopen needs_confirm!
+    ref_ai_repeat = {
+        **ref_v1,
+        "fact_source_counts": {"user": 1, "ai": 2},
+        "counted_fact_ids": ["f_user_1", "f_ai_1", "f_ai_2"],
+    }
+    assert pm.has_pending_clarification_for_source(
+        _NAME, source="reflection", source_id="ref_ai_guard", initial_evidence=ref_ai_repeat,
+    ) is True
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_ai_guard",
+        new_initial_evidence=ref_ai_repeat,
+    ))
+    after_ai = _read_corrections(tmp_path, _NAME)
+    assert after_ai[0]["status"] == "needs_confirm"
+    assert not after_ai[0].get("clarification_reopened")
+
+    # 2. User edits reflection text via amanual_review_reflection(decision='edit'):
+    # same ID & counters, different non-conflicting claim -> MUST NOT stay paused!
+    ref_edited = {
+        **ref_ai_repeat,
+        "text": "平时喜欢喝手冲咖啡",
+    }
+    assert pm.has_pending_clarification_for_source(
+        _NAME, source="reflection", source_id="ref_ai_guard", initial_evidence=ref_edited,
+    ) is False
+
+    # 3. Genuine user-authored supporting fact (fact_source_counts['user'] 1 -> 2) DOES reopen!
+    ref_user_backed = {
+        **ref_ai_repeat,
+        "fact_source_counts": {"user": 2, "ai": 2},
+        "counted_fact_ids": ["f_user_1", "f_ai_1", "f_ai_2", "f_user_2"],
+    }
+    assert pm.has_pending_clarification_for_source(
+        _NAME, source="reflection", source_id="ref_ai_guard", initial_evidence=ref_user_backed,
+    ) is False
+    asyncio.run(pm._aqueue_correction(
+        _NAME, "住在北京", "住在上海", "master",
+        new_source="reflection",
+        new_source_id="ref_ai_guard",
+        new_initial_evidence=ref_user_backed,
+    ))
+    after_user = _read_corrections(tmp_path, _NAME)
+    assert after_user[0].get("status") != "needs_confirm"
+    assert after_user[0].get("clarification_reopened") is True
+
+
+
 
 
 
