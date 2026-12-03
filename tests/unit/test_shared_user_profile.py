@@ -2294,6 +2294,104 @@ def test_stale_processed_keys_cleanup_mid_config_opt_out_and_cancel_aclose_error
     assert store.load_profile(now=_T0 + 25 * _HOUR + 10)["meta"]["last_incremental_attempt_at"] is None
 
 
+def test_weekly_thinking_gate_cancels_after_client_create_and_before_transient_retry(
+    tmp_path, monkeypatch,
+):
+    import memory.thinking_llm as thinking_mod
+
+    chars = {"主人": {"档案名": "阿明"}, "猫娘": {"小天": {}, "小雪": {}}}
+    store = _make_store(tmp_path, characters=chars)
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {
+            "facts": [
+                {"id": "a1", "text": "喜欢手工咖啡"},
+                {"id": "a2", "text": "在学 TypeScript"},
+                {"id": "a3", "text": "习惯早睡"},
+            ],
+        },
+    })
+    _write_char_json(tmp_path, "小雪", "persona.json", {
+        "master": {"facts": [{"id": "b1", "text": "小雪私聊偏好"}]},
+    })
+    ev, _ = store.collect_private_user_evidence()
+    a_key = next(it["source_key"] for it in ev if it["source_key"].startswith("小天|"))
+    prof = store.load_profile(now=_T0)
+    prof["identity"].append({
+        "id": "id_a",
+        "text": "偏好手工咖啡",
+        "confidence": 0.8,
+        "source_keys": [a_key],
+        "updated_at": _T0,
+    })
+    with open(store.profile_path, "w", encoding="utf-8") as f:
+        json.dump(prof, f, ensure_ascii=False)
+
+    # 1. User resumes speaking during thinking_llm._acreate -> client closed cleanly,
+    # 0 ainvoke calls, skipped=precondition_cancelled, no failure cooldown recorded.
+    idle_flag = [True]
+    invoke_count = [0]
+    close_count = [0]
+
+    class _FakeThinkingLLM:
+        async def ainvoke(self, prompt):
+            invoke_count[0] += 1
+            return SimpleNamespace(content="[]")
+
+        async def aclose(self):
+            close_count[0] += 1
+
+    async def _acreate_then_user_speaks(api_config, *, timeout, output_cap):
+        idle_flag[0] = False
+        return _FakeThinkingLLM()
+
+    monkeypatch.setattr(thinking_mod, "_acreate", _acreate_then_user_speaks)
+
+    async def _gate():
+        return idle_flag[0]
+
+    res1 = asyncio.run(store.amaintain_weekly(now=_T0 + 8 * _DAY, should_call_model=_gate))
+    assert res1["skipped"] == "precondition_cancelled"
+    assert invoke_count[0] == 0
+    assert close_count[0] == 1
+    assert store.load_profile(now=_T0 + 8 * _DAY + 10)["meta"]["last_weekly_attempt_at"] is None
+
+    # 2. First attempt hits transient 503; during backoff sleep 小雪 opts out ->
+    # retry is cancelled BEFORE recreating client/dispatching 2nd LLM call!
+    idle_flag[0] = True
+    invoke_count[0] = 0
+    close_count[0] = 0
+    create_count = [0]
+
+    class _TransientOnceLLM:
+        async def ainvoke(self, prompt):
+            invoke_count[0] += 1
+            err = RuntimeError("upstream 503")
+            err.status_code = 503
+            raise err
+
+        async def aclose(self):
+            close_count[0] += 1
+
+    async def _acreate_transient(api_config, *, timeout, output_cap):
+        create_count[0] += 1
+        return _TransientOnceLLM()
+
+    async def _sleep_then_opt_out(delay):
+        chars["猫娘"]["小雪"] = {"_reserved": {"share_user_profile": False}}
+
+    monkeypatch.setattr(thinking_mod, "_acreate", _acreate_transient)
+    monkeypatch.setattr(thinking_mod, "_compute_transient_backoff", lambda exc: 0.01)
+    monkeypatch.setattr(thinking_mod.asyncio, "sleep", _sleep_then_opt_out)
+
+    res2 = asyncio.run(store.amaintain_weekly(now=_T0 + 9 * _DAY, should_call_model=_gate))
+    assert res2["skipped"] == "sources_changed"
+    assert invoke_count[0] == 1
+    assert create_count[0] == 1
+    assert close_count[0] == 1
+    assert store.load_profile(now=_T0 + 9 * _DAY + 10)["meta"]["last_weekly_attempt_at"] is None
+
+
+
 
 
 

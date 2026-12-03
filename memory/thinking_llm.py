@@ -29,6 +29,7 @@ failure downstream is no longer silent about its cause.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import math
@@ -226,9 +227,14 @@ async def aclose_quietly(llm, call_label: str) -> None:
         logger.warning(f"[MemoryThinking] {call_label}: LLM 关闭失败: {exc}")
 
 
+class ThinkingCallCancelled(Exception):
+    """Raised when a caller-supplied ``before_invoke`` gate cancels dispatch."""
+
+
 async def ainvoke_thinking(
     api_config: dict, prompt: Any, *, timeout: float, call_label: str,
     output_caps: tuple[int, ...] | None = None,
+    before_invoke: Callable[[], Awaitable[bool]] | None = None,
 ) -> tuple[Any, int]:
     """Run one thinking-on memory call; return ``(response, output_cap_used)``.
 
@@ -238,7 +244,10 @@ async def ainvoke_thinking(
     the shared thinking allowance, then the shared guard. Transient upstream
     failures (429/5xx or connection errors, never timeouts or deterministic
     4xx) are retried at most once within the remaining timeout budget (capped
-    at ``MEMORY_LLM_HARD_TIMEOUT_SECONDS``). Any other exception, and a
+    at ``MEMORY_LLM_HARD_TIMEOUT_SECONDS``). When ``before_invoke`` is supplied,
+    it is awaited before client creation and again right before each dispatch
+    (including retries); returning ``False`` closes any created client quietly
+    and raises ``ThinkingCallCancelled``. Any other exception, and a
     rejection of the last step, propagates unchanged.
     """
     caps = output_caps or (MEMORY_THINKING_OUTPUT_MAX_TOKENS, LLM_OUTPUT_GUARD_MAX_TOKENS)
@@ -249,16 +258,22 @@ async def ainvoke_thinking(
     call_timeout: float = effective_timeout
 
     while True:
+        if before_invoke is not None and not await before_invoke():
+            raise ThinkingCallCancelled()
         output_cap = caps[step]
         llm = await _acreate(api_config, timeout=call_timeout, output_cap=output_cap)
         try:
             try:
+                if before_invoke is not None and not await before_invoke():
+                    raise ThinkingCallCancelled()
                 response = await asyncio.wait_for(
                     llm.ainvoke(prompt),  # noqa: LLM_INPUT_BUDGET  # caller passes an already budgeted prompt.
                     timeout=call_timeout,
                 )
             finally:
                 await aclose_quietly(llm, call_label)
+        except ThinkingCallCancelled:
+            raise
         except Exception as exc:
             if step + 1 < len(caps) and output_cap_rejected(exc):
                 remaining = deadline - time.monotonic()

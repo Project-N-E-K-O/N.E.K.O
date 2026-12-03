@@ -2144,7 +2144,7 @@ class UserProfileStore:
         *,
         should_call_model: Callable[[], Awaitable[bool]] | None = None,
     ) -> Any:
-        from memory.thinking_llm import ainvoke_thinking
+        from memory.thinking_llm import ThinkingCallCancelled, ainvoke_thinking
         from utils.token_tracker import set_call_type
 
         try:
@@ -2152,13 +2152,27 @@ class UserProfileStore:
             api_config = await self._config_manager.aget_model_api_config("memory")
             if should_call_model is not None and not await should_call_model():
                 return _PRECONDITION_CANCELLED
+            extra_kwargs: dict[str, Any] = {}
+            if should_call_model is not None:
+                try:
+                    params = inspect.signature(ainvoke_thinking).parameters
+                    if "before_invoke" in params or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in params.values()
+                    ):
+                        extra_kwargs["before_invoke"] = should_call_model
+                except (TypeError, ValueError):
+                    pass
             resp, _ = await ainvoke_thinking(  # noqa: LLM_INPUT_BUDGET  # current profile and evidence are token-capped before prompt assembly.
                 api_config,
                 prompt,
                 timeout=MEMORY_LLM_HARD_TIMEOUT_SECONDS,
                 call_label="shared user_profile_weekly",
+                **extra_kwargs,
             )
             return _parse_ops_json(resp)
+        except ThinkingCallCancelled:
+            return _PRECONDITION_CANCELLED
         except Exception as exc:
             logger.warning(
                 "[UserProfile] weekly calibration model call failed: %s", type(exc).__name__,
