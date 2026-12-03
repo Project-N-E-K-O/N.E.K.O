@@ -692,7 +692,7 @@ class ChannelService:
                     self._ledger.get_channel_binding(clean_name, clean_channel, clean_key), busy_deadline
                 )
             except asyncio.TimeoutError:
-                if time.monotonic() >= deadline:
+                if busy_deadline == deadline or time.monotonic() >= deadline:
                     return DialogueTurnResult(ok=False, fallback=True, reason="timeout")
                 existing_busy = None
             return DialogueTurnResult(

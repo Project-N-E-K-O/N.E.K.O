@@ -658,6 +658,26 @@ def test_nested_modal_restores_focus_in_either_close_order(close_lower_first):
     assert result == {"retainedNestedFocus": True, "restoredToOpener": True}
 
 
+def test_modal_close_focuses_lower_dialog_when_its_opening_focus_was_skipped():
+    result = _run_common_dialogs_node_scenario(
+        """
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    opener.focus();
+    const lower = window.showConfirm('Lower');
+    const upper = window.showConfirm('Upper');
+    upper.overlay.querySelector('.modal-btn-primary').focus();
+    upper.close();
+    await upper;
+    const focusedLower = lower.overlay.contains(document.activeElement);
+    lower.close();
+    await lower;
+    return { focusedLower, returnedToOpener: document.activeElement === opener };
+        """
+    )
+    assert result == {"focusedLower": True, "returnedToOpener": True}
+
+
 @pytest.mark.unit
 def test_theater_confirm_registers_compact_hit_island_and_refreshes_geometry():
     result = _run_common_dialogs_node_scenario(

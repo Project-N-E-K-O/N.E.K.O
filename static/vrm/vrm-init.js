@@ -445,10 +445,26 @@ function cleanupLive2DUIElements() {
 window.addEventListener('vrm-modules-ready', () => {
     initializeVRMManager();
 
-    // 如果不是管理页面或角色卡导出页，尝试自动加载模型
-    if (!isModelManagerPage() && !window._cardExportPage && !window._modelReloadInFlight) {
-        initVRMModel();
+    if (isModelManagerPage() || window._cardExportPage) return;
+    if (window._modelReloadInFlight && window._modelReloadPromise) {
+        const reload = window._modelReloadPromise;
+        const role = window.lanlan_config?.lanlan_name;
+        // 热重载成功时由它负责模型。失败时由仍处于 VRM 模式的原角色恢复启动。
+        reload.then(async (succeeded) => {
+            if (succeeded) return;
+            await window.pageConfigReady;
+            const config = window.lanlan_config;
+            const type = String(config?.model_type || '').toLowerCase();
+            const subtype = String(config?.live3d_sub_type || '').toLowerCase();
+            if (window._modelReloadPromise === reload && !window._modelReloadInFlight
+                && config?.lanlan_name === role && (type === 'vrm' || (type === 'live3d' && subtype === 'vrm'))
+                && !window.vrmManager?.currentModel?.vrm) {
+                await initVRMModel();
+            }
+        }).catch(error => console.warn('[VRM Init] 模型重载失败后的启动恢复异常:', error));
+        return;
     }
+    initVRMModel();
 });
 
 // A startup load can wait for config before VRMManager has a load token.

@@ -20,6 +20,7 @@ import asyncio
 import base64
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -2144,6 +2145,21 @@ async def test_dialogue_turn_bounds_hung_status_write_and_busy_lookup_without_cl
             assert res_busy_fast.fallback is True
             assert res_busy_fast.reason == "session_busy"
             assert res_busy_fast.session_id is None
+
+            # A coarse monotonic clock can still read before the deadline when
+            # the event loop has already delivered the caller's timeout.
+            async def _timeout_before_clock_tick(awaitable, _deadline):
+                awaitable.close()
+                raise asyncio.TimeoutError
+
+            with monkeypatch.context() as early_timer:
+                early_timer.setattr(channel_mod, "time", SimpleNamespace(monotonic=lambda: 100.0))
+                early_timer.setattr(channel_mod, "_await_with_deadline", _timeout_before_clock_tick)
+                early_timer.setattr(channel_mod, "_STATUS_CLEANUP_TIMEOUT_SECONDS", 1.0)
+                res_early = await host.run_dialogue_turn(
+                    lanlan_name="Xiao8", prompt_text="Busy hung before clock tick", timeout_seconds=0.2,
+                )
+                assert res_early.reason == "timeout"
         monkeypatch.setattr(host.ledger, "get_channel_binding", orig_get_binding)
 
         # 2. Hung update_session(status='running') must return timeout promptly (bounded ~0.4s, not 30s)

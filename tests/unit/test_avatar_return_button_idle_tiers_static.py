@@ -3399,7 +3399,7 @@ def test_idle_thought_bubble_is_sound_triggered_with_fade():
     assert "thoughtBubbleBg.src = _getNekoIdleThoughtBubbleBgAssetUrl(_NEKO_IDLE_THOUGHT_BUBBLE_ASSET_URL);" in source
     assert "const thoughtBubbleItem = document.createElement('img');" in source
     assert "thoughtBubbleItem.className = 'neko-idle-thought-bubble-item';" in source
-    assert "thoughtBubbleItem.src = _getNekoIdleThoughtBubbleItemAssetUrl(_NEKO_IDLE_THOUGHT_BUBBLE_ITEM_ASSET_URLS[0]);" in source
+    assert "_scheduleNekoIdleThoughtBubbleItemPrime(thoughtBubbleItem, _getNekoIdleThoughtBubbleItemAssetUrl(_NEKO_IDLE_THOUGHT_BUBBLE_ITEM_ASSET_URLS[0]));" in source
     assert "thoughtBubble.appendChild(thoughtBubbleBg);" in source
     assert "thoughtBubble.appendChild(thoughtBubbleItem);" in source
 

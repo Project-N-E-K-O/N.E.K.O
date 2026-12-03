@@ -223,6 +223,7 @@
                 // 焦点目标失效时继续沿打开链查找。
             }
         }
+        if (topOverlay) modalFocusReturns.get(topOverlay)?.focusInitialControl?.();
     }
 
     function renderMiniMarkdown(text) {
@@ -1693,24 +1694,22 @@
                 }
             }
 
-            // 自动聚焦
-            setTimeout(() => {
+            // 自动聚焦和上层弹窗关闭后的兜底使用相同的焦点目标。
+            function focusInitialControl() {
                 if (settled || topModalOverlay() !== overlay) return;
-                if (input) {
+                if (input && isModalFocusableControl(input) && isModalControlVisible(input)) {
                     input.focus();
                     input.select();
-                } else if (isTheaterSkin) {
-                    dialog.focus();
-                } else {
-                    const primaryBtn = footer.querySelector('.modal-btn-primary');
-                    const firstBtn = footer.querySelector('.modal-btn');
-                    if (primaryBtn) {
-                        primaryBtn.focus();
-                    } else if (firstBtn) {
-                        firstBtn.focus();
-                    }
+                    return;
                 }
-            }, 100);
+                const controls = modalFocusables();
+                const button = [footer.querySelector('.modal-btn-primary'), footer.querySelector('.modal-btn')]
+                    .find(control => controls.includes(control));
+                const target = isTheaterSkin ? dialog : button || controls[0] || dialog;
+                target.focus({ preventScroll: true });
+            }
+            returnFocus.focusInitialControl = focusInitialControl;
+            setTimeout(focusInitialControl, 100);
 
             // 可选的超时看门狗：调用方显式给出 timeoutMs 时才启用，
             // 避免不可隐式关闭的弹窗在异常场景下永久占住队列。

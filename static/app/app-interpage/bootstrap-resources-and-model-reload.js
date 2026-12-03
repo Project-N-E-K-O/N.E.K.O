@@ -1030,6 +1030,8 @@ I.mod = window.appInterpage;
                     if (oldModelType === 'vrm') I.cleanupVRMOverlayUI();
                     if (oldModelType === 'live3d') {
                         I.cleanupVRMOverlayUI();
+                    }
+                    if (oldModelType === 'live3d' || oldModelType === 'mmd') {
                         I.cleanupMMDOverlayUI();
                     }
                     if (oldModelType === 'pngtuber') {
@@ -1192,7 +1194,7 @@ I.mod = window.appInterpage;
                     } else {
                         console.error('[Model] VRM 管理器初始化失败');
                     }
-                } else if (newModelType === 'mmd' || (newModelType === 'live3d' && live3dSubType === 'mmd')) {
+                } else if (newModelType === 'live3d' && live3dSubType === 'mmd') {
                     // MMD mode (Live3D sub-type)
                     window.cubism4Model = '';
                     window.vrmModel = '';

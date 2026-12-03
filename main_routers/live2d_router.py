@@ -656,7 +656,10 @@ def _search_model_file_lists(
         try:
             directory_real = os.path.realpath(directory)
             directory_key = os.path.normcase(directory_real)
-            if directory_key in ancestors or not _is_within(model_root_real, directory_real):
+            if not _is_within(model_root_real, directory_real):
+                logger.info("跳过真实路径不在模型目录内的条目: %s (模型目录: %s)", directory, model_root_real)
+                return
+            if directory_key in ancestors:
                 return
             if len(ancestors) > _MODEL_SCAN_MAX_DEPTH:
                 raise _ModelScanLimitExceeded(f"depth > {_MODEL_SCAN_MAX_DEPTH}")

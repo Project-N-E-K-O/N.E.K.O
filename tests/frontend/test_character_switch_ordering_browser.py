@@ -311,3 +311,65 @@ def test_cold_2d_host_loads_three_for_mmd_switch_or_3d_reload(page: Page, entry:
 
     assert requests == ["http://neko.test/three.js"]
     assert page.evaluate(f"window.{target}Manager.currentModel.url") == model_path
+
+
+@pytest.mark.frontend
+def test_reload_removes_overlay_of_an_existing_standalone_mmd_role(page: Page, running_server: str):
+    _open_same_origin_blank(page, running_server)
+    page.set_content("""
+        <div id="live2d-container"></div><div id="vrm-container"></div>
+        <div id="mmd-container"><button id="mmd-floating-buttons">MMD</button></div>
+    """)
+    page.evaluate("""() => {
+        window.appState = {};
+        window.lanlan_config = { lanlan_name: 'A', model_type: 'mmd' };
+        window.mmdManager = {
+            _uiUpdateLoopId: 1,
+            pauseRendering() {},
+            cleanupFloatingButtons() {
+                this._uiUpdateLoopId = null;
+                document.querySelector('#mmd-floating-buttons').remove();
+            },
+        };
+        window.loadPNGTuberAvatar = async () => {};
+    }""")
+    page.add_script_tag(path=str(BOOTSTRAP_SCRIPT))
+    assert page.evaluate("""async () => {
+        await window.__appInterpageParts.handleModelReload('A', {
+            temporaryConfig: { model_type: 'pngtuber', model_path: '/idle.png' },
+            suppressToast: true,
+            throwOnError: true,
+        });
+        return window._lastModelReloadResult;
+    }""") is True
+    assert page.locator("#mmd-floating-buttons").count() == 0
+    assert page.evaluate("window.mmdManager._uiUpdateLoopId") is None
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize(("reload_succeeded", "change_role", "expected_calls"), [
+    (False, False, 1), (True, False, 0), (False, True, 0),
+])
+def test_vrm_boot_waits_for_an_inflight_reload_and_recovers_only_after_failure(
+    page: Page, reload_succeeded: bool, change_role: bool, expected_calls: int,
+):
+    page.set_content("<div id='vrm-container'></div>")
+    page.evaluate("""() => {
+        window.vrmModuleLoaded = true;
+        window.lanlan_config = { lanlan_name: 'A', model_type: 'vrm' };
+        window._modelReloadInFlight = true;
+        window._modelReloadPromise = new Promise(resolve => { window.finishReload = resolve; });
+    }""")
+    page.add_script_tag(path=str(PROJECT_ROOT / "static" / "vrm" / "vrm-init.js"))
+    result = page.evaluate("""async ({succeeded, changeRole}) => {
+        let calls = 0;
+        window.initVRMModel = async () => { calls += 1; };
+        window.dispatchEvent(new Event('vrm-modules-ready'));
+        const before = calls;
+        if (changeRole) window.lanlan_config.lanlan_name = 'B';
+        window._modelReloadInFlight = false;
+        window.finishReload(succeeded);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        return { before, after: calls };
+    }""", {"succeeded": reload_succeeded, "changeRole": change_role})
+    assert result == {"before": 0, "after": expected_calls}
